@@ -1,11 +1,16 @@
-//! End-to-end lobby RTT for native directory rows without a public game port.
+//! End-to-end lobby RTT for native directory rows that a plain connection
+//! does not measure: rows without a public game port, and direct-only rows
+//! whose listed port did not answer (their router is opened as a join does).
 use bfe_transport::turn::{TurnClient, TurnEvent, TurnState};
-use crate::browser::{BrowserState, ServerBrowser, ServerBrowserService, ServerEntry, Source};
+use crate::browser::{BrowserState, PingState, ServerBrowser, ServerBrowserService, ServerEntry, Source};
 use crate::identity::{default_identity_path, is_lower_hex_64, PlayerIdentity};
 use crate::master::{resolve_master_url, MasterClient, MasterIpFamily};
-use crate::rendezvous::{self, Signalling};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use crate::rendezvous::{self, Candidate, Signalling};
+use bfe_transport::layout::{common, limits, packet};
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -54,23 +59,82 @@ pub use bfe_transport::endpoint::public_ipv4;
 
 const BATCH: usize = 12;
 const INTERVAL: Duration = Duration::from_secs(26);
-type Measurement = (String, u32);
+/// A failed check is repeated this many times per refresh, one interval apart.
+const TRIES: u8 = 3;
+/// The longest round trip shown. Every request is answered once and named in
+/// its answer, so a late answer is never taken for a quick one.
+const LATE: Duration = Duration::from_millis(2_500);
+/// How long an earlier reading may stand in after a refresh.
+const EARLIER: Duration = Duration::from_secs(300);
+/// Openings sent to one direct-only server, and the time between two.
+const KNOCKS: usize = 2;
+const KNOCK_EVERY: Duration = Duration::from_millis(500);
 
-pub(crate) fn eligible(s: &ServerEntry) -> bool {
-    s.latency_ms.is_none() && s.address.is_none() && s.endpoints.is_empty()
+enum Report {
+    Measured(String, u32),
+    /// The servers were asked: a row without a reading did not answer.
+    Asked,
+}
+
+fn open(s: &ServerEntry) -> bool { s.latency_ms.is_none() || s.ping == PingState::Earlier }
+
+// Answers over the server's relay or tunnel.
+fn relayed(s: &ServerEntry) -> bool {
+    s.address.is_none() && s.endpoints.is_empty() && is_lower_hex_64(&s.id)
         && matches!(s.relay_policy.as_deref(), Some("always" | "auto"))
-        && is_lower_hex_64(&s.id)
+}
+
+// Lists its game port, and that port did not answer the plain check.
+pub(crate) fn game_ports(s: &ServerEntry) -> impl Iterator<Item = SocketAddr> + '_ {
+    s.endpoints.iter().take(crate::ping::MAX_PING_ENDPOINTS)
+        .filter(|e| e.port != 0 && e.transport.as_deref().is_none_or(|t| t == "udp"))
+        .filter_map(|e| Some(SocketAddr::new(crate::direct::strip_host_brackets(&e.address).parse().ok()?, e.port)))
+}
+
+fn listed_direct(s: &ServerEntry) -> bool {
+    s.relay_policy.as_deref() == Some("never") && is_lower_hex_64(&s.id) && game_ports(s).next().is_some()
+}
+
+pub(crate) fn eligible(s: &ServerEntry) -> bool { open(s) && (relayed(s) || listed_direct(s)) }
+
+/// One row to measure; `paths` are the listed game ports of a direct-only server.
+#[derive(Clone, PartialEq, Eq)]
+struct Target {
+    id: String,
+    paths: Vec<SocketAddr>,
+    policy: Option<String>,
+}
+
+impl Target {
+    fn new(s: &ServerEntry) -> Self {
+        let paths = game_ports(s).collect();
+        Self { id: s.id.clone(), paths, policy: s.relay_policy.clone() }
+    }
+
+    // Older hosts ignore this offer. Never send a gameplay offer to browse:
+    // that would spend a join quota and could start a game relay.
+    fn direct_offer(&self, nonce: &str, candidates: &[Candidate]) -> String {
+        let paths: Vec<_> = candidates.iter()
+            .filter(|c| self.paths.iter().any(|p| p.is_ipv4() == c.address.is_ipv4()
+                && (p.is_ipv4() || rendezvous::local_address(*p) == Some(c.address.ip()))))
+            .map(|c| serde_json::json!({"address":c.address.ip(), "port":c.address.port()})).collect();
+        serde_json::json!({"latency":3, "nonce":nonce, "candidates":paths}).to_string()
+    }
 }
 
 #[derive(Default)]
 pub struct BrowserPings {
     policy: Policy,
     token: crate::browser::RefreshToken,
-    attempted: std::collections::HashSet<String>,
+    attempted: HashSet<String>,
+    tries: HashMap<String, u8>,
+    known: HashMap<String, (u32, Instant, Target)>,
+    active: Vec<Target>,
     more: bool,
     cursor: usize,
     last: Option<Instant>,
-    rx: Option<Receiver<Measurement>>,
+    asked: Vec<String>,
+    rx: Option<Receiver<Report>>,
 }
 
 impl BrowserPings {
@@ -82,38 +146,107 @@ impl BrowserPings {
         }
         let policy = Policy::current();
         let changed_mode = policy != self.policy;
+        let token = browser.active_load_token();
         if changed_mode {
             self.policy = policy;
             self.rx = None;
-            self.attempted.clear();
-            self.more = true;
-            if browser.active_load_token() == self.token || !policy.direct() {
+            self.asked.clear();
+            self.known.clear();
+            self.active.clear();
+            if token == self.token || !policy.direct() {
                 browser.clear_internet_pings();
             }
         }
-        if policy.mode() == PingMode::Disabled { return changed_mode; }
-        let token = browser.active_load_token();
-        if token != self.token {
+        let mut changed = changed_mode;
+        if changed_mode || token != self.token {
             self.token = token;
-            self.rx = None;
-            self.attempted.clear();
+            // A refreshed listing may have changed routes under the same identity.
+            self.asked.retain(|id| browser.servers().iter().any(|s| s.id == *id && eligible(s)
+                && self.active.contains(&Target::new(s))));
+            self.attempted = self.asked.iter().cloned().collect();
+            self.tries.clear();
             self.more = true;
+            changed |= self.label(browser);
         }
-        if self.more && self.last.is_none_or(|t| t.elapsed() >= INTERVAL) {
+        if policy.mode() == PingMode::Disabled { return changed; }
+        self.known.retain(|id, (_, at, _)| {
+            if at.elapsed() < EARLIER { return true; }
+            changed |= browser.note_ping(id, None, PingState::Open);
+            false
+        });
+        if self.more && self.rx.is_none() && self.last.is_none_or(|t| t.elapsed() >= INTERVAL) {
             let ids = self.targets(browser);
             if !ids.is_empty() {
+                let targets: Vec<_> = ids.iter()
+                    .filter_map(|id| browser.servers().iter().find(|s| s.id == *id)).map(Target::new).collect();
                 self.last = Some(Instant::now());
+                self.active = targets.clone();
+                self.asked = ids;
                 let (tx, rx) = mpsc::channel();
                 self.rx = Some(rx);
                 let _ = std::thread::Builder::new().name("bfe-lobby-ping".into()).spawn(move || {
-                    let _ = measure(policy, ids, tx);
+                    let _ = measure(policy, targets, tx);
                 });
             }
         }
-        let mut changed = changed_mode;
-        if let Some(rx) = &self.rx {
-            for (id, ms) in rx.try_iter() {
-                changed |= browser.apply_ping(self.token, &id, ms);
+        changed | self.collect(browser)
+    }
+
+    // Every row of a new list starts with what is known: an earlier reading, or
+    // why there will be none.
+    fn label(&self, browser: &mut ServerBrowser) -> bool {
+        let mode = self.policy.mode();
+        let mut notes = Vec::new();
+        for s in browser.servers().iter().filter(|s| s.latency_ms.is_none()) {
+            let earlier = self.known.get(&s.id).filter(|(_, at, target)| at.elapsed() < EARLIER && *target == Target::new(s)).map(|(ms, ..)| *ms);
+            let state = match mode {
+                PingMode::Disabled => PingState::Off,
+                PingMode::Private if !relayed(s) => PingState::Off,
+                _ if !eligible(s) => PingState::NoAnswer,
+                _ if earlier.is_some() => PingState::Earlier,
+                _ => PingState::Open,
+            };
+            notes.push((s.id.clone(), earlier.filter(|_| state == PingState::Earlier), state));
+        }
+        let mut changed = false;
+        for (id, ms, state) in notes { changed |= browser.note_ping(&id, ms, state); }
+        changed
+    }
+
+    fn collect(&mut self, browser: &mut ServerBrowser) -> bool {
+        let Some(rx) = &self.rx else { return false };
+        let mut changed = false;
+        let mut answered = false;
+        loop {
+            match rx.try_recv() {
+                Ok(Report::Measured(id, ms)) => {
+                    if !self.asked.contains(&id) { continue; }
+                    changed |= browser.apply_ping(self.token, &id, ms);
+                    self.asked.retain(|asked| *asked != id);
+                    if let Some(target) = self.active.iter().find(|t| t.id == id) {
+                        self.known.insert(id, (ms, Instant::now(), target.clone()));
+                    }
+                }
+                Ok(Report::Asked) => answered = true,
+                Err(mpsc::TryRecvError::Empty) => {
+                    // `Asked` is the last word of a batch.
+                    if !answered { return changed; }
+                    break;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        self.rx = None;
+        for id in std::mem::take(&mut self.asked) {
+            let tries = self.tries.entry(id.clone()).or_default();
+            *tries += 1;
+            if *tries >= TRIES || answered {
+                self.known.remove(&id);
+                changed |= browser.note_ping(&id, None, PingState::NoAnswer);
+            }
+            if *tries < TRIES {
+                self.attempted.remove(&id);
+                self.more = true;
             }
         }
         changed
@@ -124,11 +257,12 @@ impl BrowserPings {
     // Keep advancing through long directories across refreshes. A numeric
     // filter can hide unmeasured rows, so those are still considered last.
     fn targets(&mut self, browser: &ServerBrowser) -> Vec<String> {
+        let direct = self.policy.mode() == PingMode::Standard;
         let rows = browser.rows();
         let mut ids = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for row in rows.into_iter().chain(browser.servers()) {
-            if eligible(row) && !self.attempted.contains(&row.id) && seen.insert(&row.id) {
+            if eligible(row) && (direct || relayed(row)) && !self.attempted.contains(&row.id) && seen.insert(&row.id) {
                 ids.push(row.id.clone());
             }
         }
@@ -175,12 +309,11 @@ struct Pending {
 fn ticket(text: &str, pending: &mut [Pending], version: u8) -> Option<(String, Answer)> {
     let envelope: Envelope = serde_json::from_str(text).ok()?;
     if envelope.kind != "answer" { return None; }
-    let item = pending.iter_mut().find(|p| p.id == envelope.from)?;
     let answer: Answer = serde_json::from_str(&envelope.payload).ok()?;
+    let item = pending.iter_mut().find(|p| p.id == envelope.from && p.nonce == answer.nonce)?;
     let valid = |s: &str, prefix: &str| s.len() == 36 && s.strip_prefix(prefix)
         .is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_hexdigit()));
-    if answer.latency != version || answer.nonce != item.nonce
-        || answer.endpoint.port() == 0 || !public_ipv4(*answer.endpoint.ip())
+    if answer.latency != version || answer.endpoint.port() == 0 || !public_ipv4(*answer.endpoint.ip())
         || !valid(&answer.query, "BFP?") || !valid(&answer.reply, "BFP!")
         || item.paths.len() >= 2 || item.paths.contains(&answer.endpoint) {
         return None;
@@ -254,23 +387,98 @@ impl PrivateRoute {
 }
 
 enum Route {
-    Standard(UdpSocket),
+    Standard(Vec<UdpSocket>),
     Private(Box<PrivateRoute>),
 }
 
+/// What signalling learned for the measuring thread.
+enum Path {
+    Ticket(String, Answer),
+    /// Addresses a direct-only server opened its router from.
+    Punched(String, Vec<SocketAddr>),
+}
+
+// Version zero asks the game port for its wire version. Even older hosts
+// echo the random session in a stateless VERSION reply, before allocating
+// a pending handshake. This is a timing sample, never proof of identity.
+struct Sample {
+    path: SocketAddr,
+    session: [u8; 4],
+    sent: Instant,
+}
+
+impl Sample {
+    fn send(udp: &UdpSocket, path: SocketAddr) -> Option<Self> {
+        let mut session = [0; 4];
+        getrandom::getrandom(&mut session).ok()?;
+        if session == [0; 4] { return None; }
+        let mut bytes = [0; limits::INITIATION_BYTES];
+        bytes[common::TYPE] = packet::INITIATION as u8;
+        bytes[common::SESSION..common::BYTES].copy_from_slice(&session);
+        let sent = Instant::now();
+        udp.send_to(&bytes, path).ok()?;
+        Some(Self { path, session, sent })
+    }
+
+    fn receive(&self, from: SocketAddr, bytes: &[u8], at: Instant) -> Option<u32> {
+        let elapsed = at.saturating_duration_since(self.sent);
+        (self.path == from && bytes.len() == common::BYTES && bytes[common::TYPE] == packet::VERSION as u8
+            && bytes[common::VERSION] != 0 && bytes[common::SESSION..] == self.session && elapsed <= LATE)
+            .then(|| elapsed.as_millis().max(1) as u32)
+    }
+}
+
+/// A single game-port check before a listed join or a directory measurement.
+pub fn game_ping(path: SocketAddr, timeout: Duration) -> Option<u32> {
+    let udp = UdpSocket::bind(if path.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).ok()?;
+    let sample = Sample::send(&udp, path)?;
+    let mut buf = [0; common::BYTES + 1];
+    loop {
+        udp.set_read_timeout(Some(timeout.checked_sub(sample.sent.elapsed())?)).ok()?;
+        let (n, from) = udp.recv_from(&mut buf).ok()?;
+        if let Some(ms) = sample.receive(from, &buf[..n], Instant::now()) { return Some(ms); }
+    }
+}
+
+struct Knock {
+    id: String,
+    paths: Vec<SocketAddr>,
+    sent: Vec<Sample>,
+    rounds: usize,
+    next: Instant,
+}
+
+impl Knock {
+    fn send(&mut self, udp: &[UdpSocket], policy: Policy) {
+        if self.rounds >= KNOCKS || Instant::now() < self.next { return; }
+        self.rounds += 1;
+        self.next = Instant::now() + KNOCK_EVERY;
+        for path in &self.paths {
+            let Some(udp) = udp.iter().find(|u| u.local_addr().is_ok_and(|a| a.is_ipv6() == path.is_ipv6())) else { continue };
+            if !policy.direct() { break; }
+            if let Some(sample) = Sample::send(udp, *path) { self.sent.push(sample); }
+        }
+    }
+}
+
 impl Route {
-    fn step(&mut self, probes: &mut [Probe]) -> Option<()> {
+    fn step(&mut self, probes: &mut [Probe], knocks: &mut Vec<Knock>) -> Option<Vec<(String, u32)>> {
+        let mut answered = Vec::new();
         match self {
-            Self::Private(route) => route.step(probes),
-            Self::Standard(udp) => {
-                let mut buf = [0; 37];
-                if let Ok((n, from)) = udp.recv_from(&mut buf) {
+            Self::Private(route) => route.step(probes)?,
+            Self::Standard(sockets) => {
+                let mut buf = [0; 1500];
+                for udp in sockets {
+                    let Ok((n, from)) = udp.recv_from(&mut buf) else { continue };
                     let at = Instant::now();
-                    for probe in probes { probe.receive(from, &buf[..n], at); }
+                    for probe in &mut *probes { probe.receive(from, &buf[..n], at); }
+                    let Some((i, ms)) = knocks.iter_mut().enumerate()
+                        .find_map(|(i, k)| Some((i, k.sent.iter().find_map(|s| s.receive(from, &buf[..n], at))?))) else { continue };
+                    answered.push((knocks.swap_remove(i).id, ms));
                 }
-                Some(())
             }
         }
+        Some(answered)
     }
 
     fn send(&mut self, p: &mut Probe, policy: Policy) {
@@ -279,7 +487,7 @@ impl Route {
         match self {
             Self::Standard(udp) if policy.direct() => {
                 p.sent = Some(Instant::now());
-                let _ = udp.send_to(query, peer);
+                let _ = udp[0].send_to(query, peer);
             }
             Self::Private(route) if route.turn.permission_ready(peer.ip()) => {
                 let mut bytes = Vec::new();
@@ -292,18 +500,30 @@ impl Route {
         }
     }
 
-    fn run(&mut self, policy: Policy, rx: Receiver<(String, Answer)>, tx: Sender<Measurement>) -> Option<()> {
-        let mut probes = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(4);
+    /// A result on either path completes this row.
+    fn run(&mut self, policy: Policy, mut knocks: Vec<Knock>, rx: Receiver<Path>,
+        tx: &Sender<Report>, measured: &Mutex<HashSet<String>>) -> Option<()> {
+        let mut probes: Vec<Probe> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(8);
         let mut receiving = true;
-        while policy == Policy::current() && Instant::now() < deadline && (receiving || !probes.is_empty()) {
+        while policy == Policy::current() && Instant::now() < deadline
+            && (receiving || !probes.is_empty() || !knocks.is_empty()) {
             loop {
                 match rx.try_recv() {
-                    Ok((id, answer)) => {
+                    Ok(Path::Ticket(id, answer)) => {
                         if let Self::Private(route) = self {
                             route.turn.permit(&[(*answer.endpoint.ip()).into()], route.now());
                         }
                         probes.push(Probe { id, answer, sent: None, result: None });
+                    }
+                    Ok(Path::Punched(id, paths)) => {
+                        let Some(knock) = knocks.iter_mut().find(|k| k.id == id) else { continue };
+                        for path in paths {
+                            if knock.paths.len() < 8 && !knock.paths.contains(&path) { knock.paths.push(path); }
+                        }
+                        // The router is open now: do not wait for the next turn.
+                        knock.next = Instant::now();
+                        knock.rounds = 0;
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => { receiving = false; break; }
@@ -312,11 +532,18 @@ impl Route {
             for p in &mut probes {
                 if p.sent.is_none() { self.send(p, policy); }
             }
-            self.step(&mut probes)?;
-            for p in &probes {
-                if let Some(ms) = p.result { tx.send((p.id.clone(), ms)).ok()?; }
+            if let Self::Standard(udp) = self {
+                for knock in &mut knocks { knock.send(udp, policy); }
             }
-            probes.retain(|p| p.result.is_none() && p.sent.is_none_or(|t| t.elapsed() < Duration::from_secs(1)));
+            let answered = self.step(&mut probes, &mut knocks)?;
+            for (id, ms) in answered.into_iter().chain(probes.iter().filter_map(|p| Some((p.id.clone(), p.result?)))) {
+                // A server may answer on two paths; the first is shown.
+                if measured.lock().ok()?.insert(id.clone()) {
+                    tx.send(Report::Measured(id, ms)).ok()?;
+                }
+            }
+            probes.retain(|p| p.result.is_none() && p.sent.is_none_or(|t| t.elapsed() < LATE));
+            knocks.retain(|k| k.rounds < KNOCKS || k.sent.last().is_some_and(|s| s.sent.elapsed() < LATE));
             if matches!(self, Self::Private(route) if route.turn.state() != TurnState::Ready) { break; }
         }
         Some(())
@@ -350,7 +577,7 @@ impl Probe {
         let Some(sent) = self.sent else { return };
         let elapsed = at.saturating_duration_since(sent);
         if from == SocketAddr::V4(self.answer.endpoint) && bytes == self.answer.reply.as_bytes()
-            && elapsed <= Duration::from_secs(1) {
+            && elapsed <= LATE {
             self.result = Some(elapsed.as_millis().max(1) as u32);
         }
     }
@@ -373,27 +600,54 @@ impl Offer {
     }
 }
 
-fn measure(policy: Policy, ids: Vec<String>, tx: Sender<Measurement>) -> Option<()> {
+// The addresses a direct-only server's answer adds: its game port as its router
+// shows it, only at an address the directory lists.
+fn punched(text: &str, targets: &[Target], nonces: &HashMap<String, String>) -> Option<Path> {
+    targets.iter().filter(|t| !t.paths.is_empty()).find_map(|t| {
+        let mut paths = rendezvous::parse_answer(text, &t.id, std::slice::from_ref(nonces.get(&t.id)?))?;
+        paths.retain(|p| t.paths.iter().any(|listed| listed.ip() == p.ip()));
+        Some(Path::Punched(t.id.clone(), paths))
+    })
+}
+
+fn measure(policy: Policy, targets: Vec<Target>, tx: Sender<Report>) -> Option<()> {
     if policy.mode() == PingMode::Disabled || policy != Policy::current() { return None; }
     let identity = PlayerIdentity::load_or_create(&default_identity_path()?).ok()?;
     let master = MasterClient::with_options(resolve_master_url(), identity,
         Duration::from_secs(2), Duration::ZERO, MasterIpFamily::Any);
-    let credentials = master.relay_credentials(Some(ids.first()?)).ok();
-    let server = credentials.as_ref().and_then(|c| rendezvous::stun_from_turn_urls(&c.urls))
+    // The directory gives no relay for a direct-only server.
+    let credentials = targets.iter().find(|t| t.paths.is_empty())
+        .and_then(|t| master.relay_credentials(Some(&t.id)).ok());
+    let host = credentials.as_ref().and_then(|c| rendezvous::stun_from_turn_urls(&c.urls));
+    let server = host.or_else(|| rendezvous::default_stun(&master))
         .and_then(|host| bfe_transport::resolve::address(&host, Instant::now() + Duration::from_secs(1))
             .ok()?.find(SocketAddr::is_ipv4));
     if policy != Policy::current() { return None; }
+    let mut candidates = Vec::new();
     let (mut route, offer) = match policy.mode() {
         PingMode::Standard => {
             let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
             // TURN on the host needs this permission. A tunnel can still answer without STUN.
-            let ip = server.and_then(|s| rendezvous::reflexive(&udp, s, Duration::from_secs(1)))
-                .and_then(|addr| match addr {
+            let mapped = server.and_then(|s| rendezvous::reflexive(&udp, s, Duration::from_secs(1)));
+            let ip = mapped.and_then(|addr| match addr {
                     SocketAddr::V4(v4) if public_ipv4(*v4.ip()) => Some(*v4.ip()),
                     _ => None,
                 });
-            udp.set_read_timeout(Some(Duration::from_millis(3))).ok()?;
-            (Route::Standard(udp), Offer::Standard(ip))
+            candidates.extend(mapped.filter(|_| ip.is_some()).map(|address| Candidate { address, kind: "srflx" }));
+            let mut sockets = vec![udp];
+            // An IPv6 server behind a firewall opens it for this address.
+            if let Some(path) = targets.iter().flat_map(|t| &t.paths).find(|p| p.is_ipv6()) {
+                if let (Some(ip), Ok(udp)) = (rendezvous::local_address(*path), UdpSocket::bind("[::]:0")) {
+                    if let Ok(local) = udp.local_addr() {
+                        if matches!(ip, IpAddr::V6(v) if v.segments()[0] & 0xe000 == 0x2000) {
+                            candidates.push(Candidate { address: SocketAddr::new(ip, local.port()), kind: "host" });
+                        }
+                        sockets.push(udp);
+                    }
+                }
+            }
+            for udp in &sockets { udp.set_read_timeout(Some(Duration::from_millis(3))).ok()?; }
+            (Route::Standard(sockets), Offer::Standard(ip))
         }
         PingMode::Private => {
             let credentials = credentials?;
@@ -403,32 +657,70 @@ fn measure(policy: Policy, ids: Vec<String>, tx: Sender<Measurement>) -> Option<
         PingMode::Disabled => return None,
     };
     if policy != Policy::current() { return None; }
-    let mut socket = Signalling::for_browser(&master)?;
-    let mut pending = Vec::new();
-    for id in ids {
-        let nonce = rendezvous::new_nonce().ok()?;
-        if policy != Policy::current() { return None; }
-        socket.send(&id, "offer", &offer.payload(&nonce)).ok()?;
-        pending.push(Pending { id, nonce, paths: Vec::new() });
-    }
+
+    let version = offer.version();
+    let mut pending: Vec<Pending> = Vec::new();
+    let mut nonces = HashMap::new();
     // Signalling reads can wait tens of milliseconds. Keep them off the RTT clock.
-    let (paths, rx) = mpsc::sync_channel(BATCH * 2);
-    let worker = std::thread::Builder::new().name("bfe-browser-rtt".into())
-        .spawn(move || route.run(policy, rx, tx)).ok()?;
+    let (paths, rx) = mpsc::sync_channel(BATCH * 4);
+    let measured = Arc::new(Mutex::new(HashSet::new()));
+    let knocks: Vec<Knock> = targets.iter().filter(|t| !t.paths.is_empty()).map(|t| Knock {
+        id: t.id.clone(), paths: t.paths.clone(), sent: Vec::new(), rounds: 0, next: Instant::now(),
+    }).collect();
+    let mut socket = Signalling::for_browser(&master);
+    // Without signalling a listed port can still be tried, but silence proves nothing.
+    if socket.is_none() && knocks.is_empty() { return None; }
+    let worker = {
+        let (tx, measured) = (tx.clone(), measured.clone());
+        std::thread::Builder::new().name("bfe-browser-rtt".into())
+            .spawn(move || route.run(policy, knocks, rx, &tx, &measured)).ok()?
+    };
     let start = Instant::now();
-    while policy == Policy::current() && start.elapsed() < Duration::from_secs(3) {
-        let text = match socket.receive(Duration::from_millis(100)) {
+    // Pace one offer per listing. A lost check waits for another window.
+    let mut remaining = targets.iter();
+    let mut next = start;
+    let mut heard = true;
+    while let Some(link) = socket.as_mut() {
+        if policy != Policy::current() || start.elapsed() >= Duration::from_secs(5)
+            || measured.lock().ok()?.len() >= targets.len() { break; }
+        if Instant::now() >= next {
+            if let Some(target) = remaining.next() {
+                if measured.lock().ok()?.contains(&target.id) { continue; }
+                let nonce = rendezvous::new_nonce().ok()?;
+                let payload = if target.paths.is_empty() { offer.payload(&nonce) }
+                    else { target.direct_offer(&nonce, &candidates) };
+                if policy != Policy::current() || link.send(&target.id, "offer", &payload).is_err() {
+                    heard = false;
+                    break;
+                }
+                next = Instant::now() + Duration::from_millis(100);
+                if target.paths.is_empty() {
+                    pending.push(Pending { id: target.id.clone(), nonce, paths: Vec::new() });
+                } else { nonces.insert(target.id.clone(), nonce); }
+            }
+        }
+        let text = match link.receive(Duration::from_millis(100)) {
             Ok(Some(text)) => text,
             Ok(None) => continue,
-            Err(_) => break,
+            Err(_) => { heard = false; break }
         };
-        if let Some(path) = ticket(&text, &mut pending, offer.version()) {
-            if paths.try_send(path).is_err() { break; }
-        }
+        let path = match ticket(&text, &mut pending, version) {
+            Some((id, answer)) => Some(Path::Ticket(id, answer)),
+            None => {
+                let path = punched(&text, &targets, &nonces);
+                if let Some(Path::Punched(id, _)) = &path { nonces.remove(id); }
+                path
+            }
+        };
+        if path.is_some_and(|path| paths.try_send(path).is_err()) { break; }
     }
     drop(paths);
-    socket.close();
-    worker.join().ok()?
+    heard &= socket.is_some();
+    if let Some(socket) = socket { socket.close(); }
+    worker.join().ok()??;
+    // A directory that broke off or a changed setting says nothing about the servers.
+    if heard && policy == Policy::current() { let _ = tx.send(Report::Asked); }
+    Some(())
 }
 
 #[cfg(test)]
@@ -525,6 +817,101 @@ mod tests {
         assert!(relay_address(relay, None).is_none());
     }
 
+    fn listed(rows: Vec<ServerEntry>) -> ServerBrowser {
+        let mut browser = ServerBrowser::default();
+        let token = browser.begin_refresh(false).unwrap();
+        browser.finish_refresh_ok(token, rows, 1);
+        browser
+    }
+
+    fn direct_only(n: usize) -> ServerEntry {
+        serde_json::from_value(json!({"id": entry(n).id, "relayPolicy": "never",
+            "endpoints": [{"address": "192.0.2.7", "port": 18461, "transport": "udp"}]})).unwrap()
+    }
+
+    // Every row says something: a number, a check under way, or why there is none.
+    #[test]
+    fn a_row_without_a_reading_says_why() {
+        let text = |b: &ServerBrowser| -> Vec<_> { b.servers().iter().map(crate::ping_text).collect() };
+        let mut browser = listed(vec![entry(1), direct_only(2)]);
+        let mut pings = BrowserPings { policy: Policy::current(), ..Default::default() };
+        pings.label(&mut browser);
+        assert_eq!(text(&browser), ["\u{2026}", "\u{2026}"]);
+
+        // The checks ended: one server answered and one did not.
+        let (tx, rx) = mpsc::channel();
+        pings.token = browser.active_load_token();
+        pings.asked = vec![entry(1).id, entry(2).id];
+        pings.active = browser.servers().iter().map(Target::new).collect();
+        pings.rx = Some(rx);
+        tx.send(Report::Measured(entry(1).id, 118)).unwrap();
+        tx.send(Report::Asked).unwrap();
+        assert!(pings.collect(&mut browser));
+        assert_eq!(text(&browser), ["118", "NO ANSWER"]);
+        assert!(pings.more, "the silent server is asked again");
+
+        // A refresh keeps the reading on show while it is taken again.
+        let token = browser.begin_refresh(false).unwrap();
+        browser.finish_refresh_ok(token, vec![entry(1), direct_only(2)], 2);
+        pings.token = token;
+        pings.label(&mut browser);
+        assert_eq!(text(&browser), ["~118", "\u{2026}"]);
+        assert!(eligible(&browser.servers()[0]));
+        assert!(browser.apply_ping(token, &entry(1).id, 121));
+        assert_eq!(text(&browser), ["121", "\u{2026}"]);
+
+        // Private browsing measures nothing that would show the player's address.
+        pings.policy = Policy(PingMode::Private as usize);
+        browser.clear_internet_pings();
+        pings.label(&mut browser);
+        let private = text(&browser);
+
+        assert_eq!(private, ["~118", "OFF"]);
+    }
+
+    #[test]
+    fn refresh_drops_a_result_for_a_changed_endpoint() {
+        let mut browser = listed(vec![direct_only(1)]);
+        let (tx, rx) = mpsc::channel();
+        let mut pings = BrowserPings {
+            policy: Policy::current(), token: browser.active_load_token(),
+            asked: vec![entry(1).id], active: vec![Target::new(&direct_only(1))],
+            rx: Some(rx), last: Some(Instant::now()), ..Default::default()
+        };
+        let mut moved = direct_only(1);
+        moved.endpoints[0].port += 1;
+        let token = browser.begin_refresh(false).unwrap();
+        browser.finish_refresh_ok(token, vec![moved], 2);
+        tx.send(Report::Measured(entry(1).id, 10)).unwrap();
+        tx.send(Report::Asked).unwrap();
+        pings.poll(&mut browser);
+        assert_eq!(browser.servers()[0].latency_ms, None);
+        assert!(pings.known.is_empty());
+    }
+
+    #[test]
+    fn a_direct_only_answer_names_listed_addresses_only() {
+        let row = direct_only(2);
+        let targets = [Target::new(&row)];
+        let nonce = "a".repeat(32);
+        let answer = |address: &str| json!({"from": row.id, "type": "answer", "payload": json!({
+            "type": "answer", "udp": 1, "nonce": nonce,
+            "candidates": [{"address": address, "port": 40000, "kind": "srflx"}]}).to_string()}).to_string();
+        let nonces = HashMap::from([(row.id.clone(), nonce.clone())]);
+        let paths = |address: &str| match punched(&answer(address), &targets, &nonces) {
+            Some(Path::Punched(_, paths)) => paths,
+            _ => Vec::new(),
+        };
+        assert_eq!(paths("192.0.2.7"), ["192.0.2.7:40000".parse().unwrap()]);
+        assert!(paths("192.0.2.8").is_empty());
+        assert!(paths("10.0.0.5").is_empty());
+        let candidates = ["192.0.2.1:3333", "[2001:db8::1]:3333"].map(|a| Candidate {
+            address: a.parse().unwrap(), kind: "host",
+        });
+        let payload = targets[0].direct_offer(&nonce, &candidates);
+        assert!(!payload.contains("2001:db8") && !payload.contains("udp") && payload.contains("192.0.2.1"));
+    }
+
     #[test]
     fn only_the_expected_server_reply_counts_after_permission_setup() {
         let peer = "1.1.1.1:49161".parse().unwrap();
@@ -540,7 +927,7 @@ mod tests {
         p.sent = Some(sent);
         p.receive(peer.into(), b"BFP?sample", at);
         p.receive("1.1.1.1:49162".parse().unwrap(), b"BFP!answer", at);
-        p.receive(peer.into(), b"BFP!answer", at + Duration::from_secs(1));
+        p.receive(peer.into(), b"BFP!answer", sent + LATE + Duration::from_millis(1));
         assert!(p.result.is_none());
         p.receive(peer.into(), b"BFP!answer", at);
         assert_eq!(p.result, Some(35));

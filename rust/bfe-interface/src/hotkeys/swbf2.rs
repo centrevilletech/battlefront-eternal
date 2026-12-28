@@ -19,7 +19,7 @@ pub(super) const MODIFIERS: [(&str, &str, &str); 6] = [
     ("ShiftRight", "ifs.controls.rshift", "RIGHT"),
 ];
 
-pub(super) fn key_name(code: &str, strings: &HashMap<String, String>) -> String {
+pub(crate) fn key_name(code: &str, strings: &HashMap<String, String>) -> String {
     if let Some(label) = strings.get(code) { return label.trim().to_uppercase(); }
     swbf2_key_caption(code, |key| strings.get(key).map(String::as_str))
 }

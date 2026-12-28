@@ -261,6 +261,11 @@ the released paths above:
   weapons normally across melee, thrown blades, and damaging powers, and thrown
   melee blades are excluded out of range (outside `MinRange..MaxRange`) and
   while reloading when weapon switching is allowed.
+- A mounted bot compares the weapons in its own seat. As in 2004, it prefers
+  an in-range weapon, then a capacity above 20 rounds, then higher damage
+  against the target. Classic skips a remote that launches a flyer. In
+  Enhanced a ground battle's vehicle crews also consider steered rockets,
+  using their direct damage and the weapon's AI target mask.
 - **Trigger cadence:** single-trigger weapons (including melee blades and
   thrown blades) emit one-tick pulses separated by a skill-scaled wait of
   `rand(0.2, 2.0) * (1 - s)` seconds, where `s = lerp(0.1, 0.9, (skill - 1) / 19)`.

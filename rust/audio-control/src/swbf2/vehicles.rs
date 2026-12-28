@@ -151,6 +151,12 @@ pub struct VehicleBank {
 }
 
 impl VehicleBank {
+    pub(super) fn discard_inputs(&mut self) {
+        self.vehicle_events_len = 0;
+        self.door_events_len = 0;
+        self.chaingun_inputs_len = 0;
+    }
+
     pub fn empty() -> Self {
         Self {
             tracks: Vec::new(),
@@ -754,9 +760,7 @@ impl Phase {
             swbf2.vehicles.cockpit_voice = SILENT;
             swbf2.vehicles.cockpit_sound = NONE;
             swbf2.vehicles.cockpit_retry.reset();
-            swbf2.vehicles.vehicle_events_len = 0;
-            swbf2.vehicles.door_events_len = 0;
-            swbf2.vehicles.chaingun_inputs_len = 0;
+            swbf2.vehicles.discard_inputs();
         }
         for i in 0..b_count {
             let v = self.swbf2().unwrap().vehicles.buildings[i].voice;

@@ -387,11 +387,14 @@ impl Phase {
             return;
         }
         self.swbf2_ambient_regions();
-        let ear = self.engine.listener.ear;
+        use crate::layout::emitter as e;
+        let own = self.emitters.get(crate::phase::index(self.frame[f::OWN]));
+        let at = own.map_or(self.engine.listener.ear, |row| [row[e::X], row[e::Y], row[e::Z]]);
+        let alive = own.is_none_or(|row| row[e::ALIVE] != 0.);
         let n = self.swbf2().map_or(0, |s| s.ambience.triggers.len());
         for i in 0..n {
             let mut tr = self.swbf2().unwrap().ambience.triggers[i];
-            let active = tr.enabled && tr.sound != NONE && tr.holds(ear);
+            let active = alive && tr.enabled && tr.sound != NONE && tr.holds(at);
             if active {
                 let live = if tr.is_stream {
                     self.streams.playing(tr.voice)
@@ -421,15 +424,20 @@ impl Phase {
                         if want_start {
                             let had_room = self.swbf2_loop_has_room(tr.sound, false);
                             let (voice, is_stream) = if is_stream_sound(&self.engine, tr.sound) {
-                                let mut opts = Options::new(tr.sound, AMBIENCE);
-                                opts.ask.position = Some(pos);
-                                if gapless {
-                                    opts.ask.looping = Some(true);
-                                    opts.fade = 0.3;
+                                let stream = self.engine.sounds.get(tr.sound).map_or(NONE, |s| s.stream);
+                                if stream != NONE && self.swbf2_logical_free(stream) {
+                                    let mut opts = Options::new(tr.sound, AMBIENCE);
+                                    opts.ask.position = Some(pos);
+                                    if gapless {
+                                        opts.ask.looping = Some(true);
+                                        opts.fade = 0.3;
+                                    } else {
+                                        opts.fade = 0.0;
+                                    }
+                                    (self.streams.play_gated(&mut self.engine, opts), true)
                                 } else {
-                                    opts.fade = 0.0;
+                                    (SILENT, true)
                                 }
-                                (self.streams.play_gated(&mut self.engine, opts), true)
                             } else {
                                 let force_loop = if gapless { Some(true) } else { None };
                                 let v = self.play_sound_at(tr.sound, AMBIENCE, NONE, Some(pos), force_loop);

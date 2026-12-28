@@ -595,26 +595,17 @@ impl StartupContentState {
                     }
                     return Self::Ready(root);
                 }
-                if let Some(install) = res.install {
-                    // A newly detected copy is checked and shown first. Reading
-                    // its archives is allowed only after the player's PREPARE.
-                    let copies = if res.installs.is_empty() {
-                        vec![install]
-                    } else {
-                        res.installs
-                    };
+                // Check newly detected copies first. Only the player's PREPARE reads archives.
+                let copies = if res.installs.is_empty() { res.install.into_iter().collect() } else { res.installs };
+                let mut setup = if copies.is_empty() && swbf2.installs.is_empty() {
+                    super::first_run::Setup::missing(res.mode == StartupMode::Outdated)
+                } else {
                     let mut setup = super::first_run::Setup::confirm_games(copies, swbf2.installs, store);
                     setup.resume = resume;
-                    return Self::FirstRun(Box::new(setup));
-                }
-                if !swbf2.installs.is_empty() {
-                    let mut setup = super::first_run::Setup::confirm_games(Vec::new(), swbf2.installs, store);
-                    setup.resume = resume;
-                    return Self::FirstRun(Box::new(setup));
-                }
-                Self::FirstRun(Box::new(super::first_run::Setup::missing(
-                    res.mode == StartupMode::Outdated,
-                )))
+                    setup
+                };
+                setup.offer_steam(store);
+                Self::FirstRun(Box::new(setup))
             }
             Err(err) => {
                 let mut model = super::first_run::Setup::missing(false);
@@ -872,6 +863,7 @@ impl StartupContentState {
             return None;
         }
         if let Self::FirstRun(model) = self {
+            model.poll_steam(store);
             model.poll();
             return None;
         }

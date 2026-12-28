@@ -72,6 +72,13 @@ struct Bolt {
     // cosmetic's key. The world's copy is never drawn a second time.
     predicted: Option<u32>,
 }
+// An impact received before launch can already have stopped a predicted
+// bolt. Keep that claim for the delayed launch, even after the shot expires.
+struct EarlyImpact {
+    key: (u32, u32),
+    point: [f64; 3],
+    predicted: Option<u32>,
+}
 // PredictedShots: the player's own bolt, drawn from the tick his weapon
 // fires in the client's replay until the world's copy would have ended. The
 // world owns hits and impacts even when a held shot uses local scatter.
@@ -99,45 +106,38 @@ struct Cosmetic {
     flown: f64,
     fade: f64,
 }
-/// Reconcile a predicted sniper streak's launch ray to the authoritative
-/// schema-1 bolt so moving, kicked or converged sniper shots stay on the true
-/// hitscan line while preserving the drawn muzzle start point. Ordinary bolts
-/// (`fade == 0.`) keep their predicted ray untouched.
-fn reconcile_cosmetic_launch(cosmetic: &mut Cosmetic, position: [f64; 3], direction: [f64; 3], orphan_point: Option<[f64; 3]>) {
-    if cosmetic.fade <= 0. {
-        return;
-    }
-    let muzzle: [f64; 3] = std::array::from_fn(|i| cosmetic.origin[i] + cosmetic.offset[i]);
-    cosmetic.origin = position;
-    cosmetic.direction = direction;
-    if cosmetic.aimed {
-        let offset: [f64; 3] = std::array::from_fn(|i| muzzle[i] - cosmetic.origin[i]);
-        cosmetic.offset = if offset.iter().map(|o| o * o).sum::<f64>() > 400. { [0.; 3] } else { offset };
+/// A confirmed shot still draws only its prediction. The launch already
+/// accounts for surfaces the world traced, even if the local ray missed them.
+/// Only a fading sniper streak also takes the world's ray, keeping the muzzle
+/// where it was drawn.
+fn reconcile_cosmetic_launch(cosmetic: &mut Cosmetic, bolt: &Bolt, orphan_point: Option<[f64; 3]>) {
+    if cosmetic.fade > 0. {
+        let muzzle: [f64; 3] = std::array::from_fn(|i| cosmetic.origin[i] + cosmetic.offset[i]);
+        cosmetic.origin = bolt.position;
+        cosmetic.direction = bolt.direction;
+        if cosmetic.aimed {
+            let offset: [f64; 3] = std::array::from_fn(|i| muzzle[i] - cosmetic.origin[i]);
+            cosmetic.offset = if offset.iter().map(|o| o * o).sum::<f64>() > 400. { [0.; 3] } else { offset };
+        }
+    } else {
+        cosmetic.shorten(bolt.life);
     }
     if let Some(point) = orphan_point {
-        reconcile_cosmetic_end(cosmetic, point, cosmetic.born);
+        reconcile_cosmetic_end(cosmetic, point);
     }
 }
 
-/// Reconcile a predicted cosmetic's end point to the authoritative schema-2
-/// impact point. Fading sniper streaks (`fade > 0.`) always settle at the exact
-/// hit point (whether closer or farther than predicted); ordinary non-fading
-/// bolts keep their original cut-only semantics once flight ends.
-fn reconcile_cosmetic_end(cosmetic: &mut Cosmetic, point: [f64; 3], now: f64) {
+/// Fading sniper streaks settle at the authoritative hit. An ordinary
+/// bolt never extends through a nearer surface or resumes after stopping.
+fn reconcile_cosmetic_end(cosmetic: &mut Cosmetic, point: [f64; 3]) {
     let along = (0..3).map(|i| (point[i] - cosmetic.origin[i]) * cosmetic.direction[i]).sum::<f64>().max(0.);
+    let answer = along / cosmetic.speed;
     if cosmetic.fade > 0. {
-        let answer = (along / cosmetic.speed).min(cosmetic.span);
         cosmetic.world_ended = true;
-        cosmetic.life = answer;
+        cosmetic.life = answer.min(cosmetic.span);
         cosmetic.until = cosmetic.born + (cosmetic.life + cosmetic.fade).max(1.);
     } else {
-        let answer = along / cosmetic.speed;
-        if now - cosmetic.born < cosmetic.life {
-            cosmetic.life = answer.max(now - cosmetic.born);
-            cosmetic.until = cosmetic.born + (cosmetic.life + cosmetic.fade).max(1.);
-        } else {
-            cosmetic.life = cosmetic.life.min(answer);
-        }
+        cosmetic.shorten(answer);
     }
 }
 
@@ -364,6 +364,13 @@ const ROCKETS: usize = 8;
 // How long a drawn rocket waits for the world's copy before it is let go.
 const ROCKET_WAIT: f64 = 1.;
 impl Cosmetic {
+    // Keep even a short shot available for matching for one second. That
+    // retention window is independent of the flight the renderer sees.
+    fn shorten(&mut self, life: f64) {
+        self.life = self.life.min(life);
+        self.until = self.born + (self.life + self.fade).max(1.);
+    }
+
     // Its flight is over: nothing more to sweep.
     fn claimed_end(&self) -> bool {
         self.flown >= self.speed * self.life
@@ -452,10 +459,7 @@ pub struct Combat {
     infantry_weapons: usize,
     // Network commands written for the owner since its last presentation.
     net_count: usize,
-    // End records whose bolt this client has not been sent yet (id,
-    // generation, the point, the tick), newest last: a launch that arrives
-    // after its end still stops there.
-    orphans: Vec<(u32, u32, [f64; 3], f64)>,
+    orphans: Vec<EarlyImpact>,
     cosmetics: Vec<Cosmetic>,
     // By weapon (its place in the battle's weapon list), then by charge
     // level: a charge can fire another class of round (the bowcaster's).
@@ -530,6 +534,10 @@ pub struct Combat {
     /// definition: the blast's scale, its share of arcs, and whether it is a
     /// hull's or building's own (then it smoulders as a wreck). Empty in 2004.
     enhanced_deaths: Vec<Option<(f64, f64, bool)>>,
+    /// Each combat definition's damage radius, in a battle with fish; empty in any other.
+    fish_radii: Vec<f64>,
+    /// Position, radius and tick. Fish never take a place from a combat effect.
+    water_blasts: Vec<([f64; 3], f64, f64)>,
     /// The map's placed effects (torches, smoke, steam).
     pub map_effects: super::map_effects::MapEffects,
     /// The hulls' thrust, damage and death effects.
@@ -664,6 +672,14 @@ fn predicted_round<'a>(
     Some((field("ordnance")?, field("ShotElevate").and_then(bfe_content::Value::as_f64).unwrap_or(0.)))
 }
 
+fn bolt_flight(round: &bfe_content::Value) -> (f64, f64) {
+    let speed = number(round, "Velocity");
+    let speed = if speed == 0. || speed.is_nan() { 100. } else { speed.clamp(1., 2000.) };
+    let span = number(round, "LifeSpan");
+    let span = if span.is_finite() && span > 0. { span } else { 1. };
+    (speed, span)
+}
+
 /// The flight of a round the player's own launcher or thrown weapon fires,
 /// drawn ahead of the world's copy from the tick his replay fires it (its
 /// class and style are the caller's): a missile, shell, grenade or sticky in
@@ -716,6 +732,44 @@ const BOLT_LOOK: &[&str] = &[
     "base", "LaserTexture", "LaserGlowColor", "LightColor", "LaserWidth", "LaserLength", "GlowLength", "BlurLength",
     "FadeOutTime", "LightRadius",
 ];
+
+/// In 2004 the weapon is embedded in a unit, vehicle or turret. The mod manifest
+/// records the enclosing entry, not a separate ordnance class. Use the same
+/// path the combat registry walked and only the pack selected for this battle.
+fn replaced_owner(
+    changes: &bfe_content::mods_changes::ModChanges,
+    path: &str,
+    map: &str,
+    vehicle_dir: &str,
+) -> bool {
+    if changes.is_empty() {
+        return false;
+    }
+    let Ok(keys) = serde_json::from_str::<Vec<String>>(path) else { return false };
+    match keys.as_slice() {
+        [root, section, owner, ..] if root == "vehicles" && section == "classes" => {
+            changes.entry(&format!("{vehicle_dir}/vehicles.json"), section, owner)
+        }
+        // Map instances are an array. The manifest marks the entire key
+        // when a mod replaces any of the embedded turret weapons.
+        [root, section, ..] if root == "props" && section == "instances" => {
+            changes.key(&format!("maps/{map}/props.json"), section)
+        }
+        [root, side, section, owner, ..] if root == "sides" => {
+            changes.entry(&format!("sides/{side}/units.json"), section, owner)
+        }
+        _ => false,
+    }
+}
+
+/// A shared image needs a second handle when it is both a core and a
+/// beam, glow or modded bolt. Fall back to the original one-handle-per-image
+/// mapping if splitting would crowd out any later style.
+fn quad_handles_fit(mut layers: impl Iterator<Item = (usize, bool)>) -> bool {
+    let mut handles = std::collections::BTreeSet::new();
+    layers.all(|layer| !handles.insert(layer) || handles.len() <= limits::HANDLES)
+}
+
 /// A combat definition's own class name (the registry names each by its path).
 pub(super) fn class_name<'a>(path: &'a str, def: &'a bfe_content::Value) -> &'a str {
     def.get("class").and_then(bfe_content::Value::as_str).unwrap_or_else(|| path.rsplit(['.', '/']).next().unwrap_or(path))
@@ -905,10 +959,33 @@ impl Combat {
         let mut definitions = vec![None; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
         let mut styles = Vec::new();
         let mut quads = Vec::new();
+        let changes = &content.mod_changes;
+        let supported = |base: &str| matches!(base,
+            "bolt" | "laser" | "bullet" | "fatray" | "beam" | "shell" | "missile" | "grenade" | "sticky" | "explosion");
+        let mut coverage = particles::Coverage::default();
+        let mut cores = [false; limits::STYLES];
+        let split = !swbf2 && quad_handles_fit(
+            prepared.textures.get("lightglow").map(|&image| (image, false)).into_iter()
+                .chain(defs.registry.definitions()
+                    .filter(|(_, def)| def.get("base").and_then(bfe_content::Value::as_str).is_some_and(supported))
+                    .take(limits::STYLES).enumerate()
+                    .filter_map(|(index, (path, def))| {
+                        let laser = def.get("LaserTexture")?.as_str()?;
+                        let image = *prepared.textures.get(laser)?;
+                        let core = def.get("base")?.as_str()? == "bolt"
+                            && !changes.class_look("ordc", class_name(path, def), BOLT_LOOK)
+                            && !changes.picture(laser)
+                            && !changes.picture("lightglow")
+                            && !replaced_owner(changes, path, &content.content.battle.map, &content.content.battle.vehicle_dir)
+                            && coverage.varies(&content.textures, image);
+                        cores[index] = core;
+                        Some((image, core))
+                    })),
+        );
         // Ordnance's bounded quad handles map to renderer batches. Effects may
         // already own other batches, so renderer ids are never used as slots.
-        let mut quad = |name: &str, prepared: &mut particles::Prepared| -> f64 {
-            let Some(batch) = prepared.ordnance(name) else {
+        let mut quad = |batch: Option<usize>| -> f64 {
+            let Some(batch) = batch else {
                 return -1.;
             };
             if let Some(id) = quads.iter().position(|b| *b == batch) {
@@ -931,7 +1008,7 @@ impl Combat {
                 bridge.r.core.state.reset();
             }
             let base = def.get("base").and_then(bfe_content::Value::as_str).unwrap_or("");
-            if !["bolt", "laser", "bullet", "fatray", "beam", "shell", "missile", "grenade", "sticky", "explosion"].contains(&base) {
+            if !supported(base) {
                 continue;
             }
             if styles.len() == limits::STYLES {
@@ -942,9 +1019,18 @@ impl Combat {
             let row = &mut ordnance.style_input[..s::STRIDE];
             row.fill(0.);
             let laser = def.get("LaserTexture").and_then(bfe_content::Value::as_str).unwrap_or("");
-            row[s::CORE_BATCH] = if laser.is_empty() { -1. } else { quad(laser, &mut prepared) };
-            row[s::GLOW_BATCH] = quad("lightglow", &mut prepared);
-            row[s::BEAM_BATCH] = if base == "beam" { quad(if laser.is_empty() { "lightglow" } else { laser }, &mut prepared) } else { -1. };
+            // The 2004 Classic bolt already has two additive glow layers.
+            // Composite its coloured core over the scene so bright ground
+            // cannot add through it. Keep mod-supplied looks as authored.
+            row[s::CORE_BATCH] = if laser.is_empty() {
+                -1.
+            } else if split && cores[index] {
+                quad(prepared.bolt_core(laser))
+            } else {
+                quad(prepared.ordnance(laser))
+            };
+            row[s::GLOW_BATCH] = quad(prepared.ordnance("lightglow"));
+            row[s::BEAM_BATCH] = if base == "beam" { quad(prepared.ordnance(if laser.is_empty() { "lightglow" } else { laser })) } else { -1. };
             let clamp_len = |v: f64| if swbf2 && v.is_finite() { v.min(style::SWBF2_MAX_BOLT_LENGTH) } else { v };
             for (at, key) in [
                 (s::LASER_WIDTH, "LaserWidth"),
@@ -1008,12 +1094,11 @@ impl Combat {
             // A class whose look an enabled mod changed (its laser's numbers or picture) keeps it:
             // the Enhanced bolt, beam and sniper looks, drawn from them, step aside for it.
             let section = if base == "explosion" { "expc" } else { "ordc" };
-            let changes = &content.mod_changes;
-            let classic = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser) || changes.picture("lightglow");
-            if swbf2 || classic {
-                row[s::STYLE_FLAGS] = f64::from(u32::from(swbf2) << sf::SWBF2 | u32::from(classic) << sf::CLASSIC);
+            let modded = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser) || changes.picture("lightglow");
+            if swbf2 || modded {
+                row[s::STYLE_FLAGS] = f64::from(u32::from(swbf2) << sf::SWBF2 | u32::from(modded) << sf::CLASSIC);
             }
-            if classic && (base == "bolt" || base == "beam") {
+            if modded && (base == "bolt" || base == "beam") {
                 super::mod_look(base, class);
             }
             if swbf2 && base == "beam" {
@@ -1069,7 +1154,7 @@ impl Combat {
                 enhanced_blast,
                 rail,
                 fade_out_ticks,
-                classic,
+                classic: modded,
             });
         }
         // PredictedShots.fire: only a bolt flies straight enough to draw
@@ -1099,14 +1184,14 @@ impl Combat {
                             return None;
                         }
                         let definition = defs.combat_id(round)? as usize;
-                        let or = |n: f64, default: f64| if n != 0. && !n.is_nan() { n } else { default };
+                        let (speed, span) = bolt_flight(round);
                         Some(Barrel {
                             mounted,
                             needs_spread: needs_spread(record, charge, swbf2, mounted),
                             definition,
                             style: definitions.get(definition).copied().flatten()?,
-                            speed: or(number(round, "Velocity"), 100.).clamp(1., 2000.),
-                            span: or(number(round, "LifeSpan"), 1.).min(1.),
+                            speed,
+                            span,
                             fade: number(round, "FadeOutTime"),
                             elevate,
                         })
@@ -1180,6 +1265,9 @@ impl Combat {
             .flat_map(|name| super::destruction::explosion_ids(&defs, name).collect::<Vec<_>>())
             .collect();
         let enhanced_deaths = if swbf2 { enhanced_deaths(&defs, &droid_explosions, &content.mod_changes) } else { Vec::new() };
+        let fish_radii = if content.fish.is_empty() { Vec::new() } else {
+            std::iter::once(0.).chain(defs.registry.combat.iter().map(|(_, def)| number(def, "DamageRadiusOuter"))).collect()
+        };
         let recon_charges = if swbf2 { recon_charge_groups(&defs.registry, &effect_names) } else { Vec::new() };
         // warmup: each group's longest particle life,
         // at most 4 s.
@@ -1274,6 +1362,8 @@ impl Combat {
             destruction,
             droid_explosions,
             enhanced_deaths,
+            fish_radii,
+            water_blasts: Vec::with_capacity(if content.fish.is_empty() { 0 } else { 2048 }),
             hull_fx: super::hull_effects::HullEffects::new(),
             space_models: Vec::new(),
         })
@@ -1374,8 +1464,8 @@ impl Combat {
         if direction.iter().any(|n| !n.is_finite()) {
             return;
         }
-        // As far as the world's round would fly: to the first surface, or
-        // its life (at most a second: the world answers well within it).
+        // Trace the full authored range. A matching launch confirms this
+        // visual instead of starting another one on the world clock.
         let reach = cast(origin, direction, barrel.speed * barrel.span).unwrap_or(f64::INFINITY);
         let life = barrel.span.min(reach / barrel.speed);
         self.serial = self.serial.wrapping_add(1).max(1);
@@ -1680,6 +1770,15 @@ impl Combat {
     pub fn present_effect(&mut self, group: Option<usize>, position: [f64; 3], seed: u32) {
         self.defer(group, position, seed, self.tick, false);
     }
+    pub(crate) fn present_water_blasts(&mut self, mut blast: impl FnMut([f64; 3], f64)) {
+        let tick = self.tick;
+        self.water_blasts.retain(|&(at, radius, due)| {
+            if tick < due { return true; }
+            if pending_within_window(tick, due) { blast(at, radius); }
+            false
+        });
+    }
+
     fn defer(&mut self, group: Option<usize>, position: [f64; 3], id: u32, tick: f64, rail: bool) {
         if group.is_none() {
             return;
@@ -1788,6 +1887,7 @@ impl Combat {
                 mission.contacts.clear();
             }
             self.pending.clear();
+            self.water_blasts.clear();
             self.orphans.clear();
             self.cosmetics.clear();
             self.rockets.clear();
@@ -1862,6 +1962,14 @@ impl Combat {
                     continue;
                 };
                 let key = (id, generation);
+                let owner = (source.view.owner.value as u32, source.owner_generation as u32);
+                let claim = |shots: &mut [Cosmetic]| {
+                    if owner == own {
+                        claim_bolt(shots, source.definition as usize, source.channel as u32, source.execution_tick)
+                    } else {
+                        None
+                    }
+                };
                 let slot = if let Some(&slot) = self.bound.get(&key) {
                     slot
                 } else {
@@ -1906,7 +2014,13 @@ impl Combat {
                             if self.orphans.len() == self.orphans.capacity() {
                                 self.orphans.remove(0);
                             }
-                            self.orphans.push((id, generation, position, stamp));
+                            let predicted = claim(&mut self.cosmetics);
+                            if let Some(key) = predicted {
+                                if let Some(shot) = self.cosmetics.iter_mut().find(|c| c.key == key) {
+                                    reconcile_cosmetic_end(shot, position);
+                                }
+                            }
+                            self.orphans.push(EarlyImpact { key, point: position, predicted });
                         }
                         if self.trace {
                             eprintln!(
@@ -1931,16 +2045,8 @@ impl Combat {
                     continue;
                 }
                 if schema == 1 {
-                    let owner = (u32::from_le_bytes(bytes[8..12].try_into().unwrap()), source.owner_generation as u32);
-                    // The player's own round, predicted from the trigger
-                    // press, flies as its cosmetic drew it: the one of this
-                    // trigger and class of round fired nearest its tick.
-                    let fired = source.execution_tick;
-                    let predicted = if owner == own {
-                        claim_bolt(&mut self.cosmetics, source.definition as usize, source.channel as u32, fired)
-                    } else {
-                        None
-                    };
+                    let orphan = self.orphans.iter().position(|e| e.key == key).map(|at| self.orphans.remove(at));
+                    let predicted = orphan.as_ref().and_then(|e| e.predicted).or_else(|| claim(&mut self.cosmetics));
                     self.serial = self.serial.wrapping_add(1).max(1);
                     self.bolts[slot] = Bolt {
                         key: self.serial,
@@ -1965,11 +2071,7 @@ impl Combat {
                     };
                     // A launch that comes after its own end record (its first
                     // copy lost, or sent late) still flies only to that point.
-                    let orphan_point = self
-                        .orphans
-                        .iter()
-                        .position(|orphan| orphan.0 == id && orphan.1 == generation)
-                        .map(|at| self.orphans.remove(at).2);
+                    let orphan_point = orphan.map(|e| e.point);
                     if let Some(point) = orphan_point {
                         let bolt = &mut self.bolts[slot];
                         if bolt.speed > 0. {
@@ -1978,12 +2080,9 @@ impl Combat {
                         }
                         bolt.terminal = true;
                     }
-                    // Reconcile the predicted cosmetic to the authoritative launch
-                    // ray so moving/kicked/converged shots never drift off hitscan.
                     if let Some(key) = self.bolts[slot].predicted {
-                        let bolt = self.bolts[slot];
                         if let Some(cosmetic) = self.cosmetics.iter_mut().find(|c| c.key == key) {
-                            reconcile_cosmetic_launch(cosmetic, bolt.position, bolt.direction, orphan_point);
+                            reconcile_cosmetic_launch(cosmetic, &self.bolts[slot], orphan_point);
                         }
                     }
                     if self.trace {
@@ -2020,9 +2119,8 @@ impl Combat {
                         // now. A class drawn on where it stops (the sniper
                         // rifles) has its streak cut there (PredictedShots.stop).
                         let rail = self.styles[style].rail.is_some();
-                        let now = self.clock;
                         if let Some(cosmetic) = self.cosmetics.iter_mut().find(|c| c.key == key) {
-                            reconcile_cosmetic_end(cosmetic, point, now);
+                            reconcile_cosmetic_end(cosmetic, point);
                         }
                         self.defer(group, point, id, stamp.min(tick), rail);
                     } else {
@@ -2062,6 +2160,11 @@ impl Combat {
                 // A 2005 explosion's own pieces (NumChunks), Classic and Enhanced alike.
                 if self.debris.bursts(definition) {
                     self.defer(Some(CHUNK_BURST + definition), position, id, stamp, false);
+                }
+                if let Some(&radius) = self.fish_radii.get(definition) {
+                    if radius > 0. && self.water_blasts.len() < self.water_blasts.capacity() {
+                        self.water_blasts.push((position, radius, stamp));
+                    }
                 }
                 // Enhanced destruction (2005): a blast, or a hull's wreck, at
                 // the explosion's own tick.
@@ -2565,7 +2668,7 @@ impl Combat {
             if reach > cosmetic.flown && !cosmetic.world_ended && !cosmetic.claimed_end() {
                 let from: [f64; 3] = std::array::from_fn(|i| cosmetic.origin[i] + cosmetic.direction[i] * cosmetic.flown);
                 if let Some(distance) = strike(from, cosmetic.direction, reach - cosmetic.flown) {
-                    cosmetic.life = cosmetic.life.min((cosmetic.flown + distance) / cosmetic.speed);
+                    cosmetic.shorten((cosmetic.flown + distance) / cosmetic.speed);
                     if self.trace {
                         eprintln!("ord: stop key={} flown={:.3} wall={:.1}", cosmetic.key, cosmetic.flown + distance, wall());
                     }
@@ -3041,6 +3144,42 @@ mod record_tests {
     }
 
     #[test]
+    fn predicted_bolts_keep_their_authored_range_on_either_side_of_one_second() {
+        use super::bolt_flight;
+        for (span, range) in [(0.5, 60.), (2.75, 330.)] {
+            let round = bfe_content::json::parse(&format!(r#"{{"base":"bolt","Velocity":120,"LifeSpan":{span}}}"#)).unwrap();
+            let (speed, life) = bolt_flight(&round);
+            assert_eq!((life, speed * life), (span, range));
+        }
+    }
+
+    #[test]
+    fn confirmed_bolt_stops_at_the_first_known_hit_in_either_delivery_order() {
+        use super::{claim_bolt, reconcile_cosmetic_end, reconcile_cosmetic_launch, Bolt, Cosmetic};
+        let shot = Cosmetic {
+            key: 7, definition: 3, direction: [0., 0., 1.], speed: 120.,
+            span: 3., life: 3., born: 10., until: 13., ..Default::default()
+        };
+        let launch = Bolt { life: 2.5, ..Default::default() };
+        let hit = [0., 0., 180.];
+        for early in [false, true] {
+            let mut shots = [shot];
+            assert_eq!(claim_bolt(&mut shots, 3, 0, 0.), Some(7));
+            assert_eq!(claim_bolt(&mut shots, 3, 0, 0.), None);
+            let c = &mut shots[0];
+            reconcile_cosmetic_launch(c, &launch, early.then_some(hit));
+            if !early {
+                assert_eq!((c.life, c.until), (2.5, 12.5));
+                reconcile_cosmetic_end(c, hit);
+            }
+            assert_eq!((c.life, c.until), (1.5, 11.5));
+        }
+        let mut blocked = Cosmetic { life: 0.25, ..shot };
+        reconcile_cosmetic_launch(&mut blocked, &launch, Some(hit));
+        assert_eq!((blocked.life, blocked.until), (0.25, 11.));
+    }
+
+    #[test]
     fn mounted_bolt_claims_the_closest_matching_definition_and_channel_once() {
         use super::{claim_bolt, Cosmetic};
         let round = |key, tick, definition, channel| Cosmetic { key, tick, definition, channel, ..Default::default() };
@@ -3123,6 +3262,45 @@ fn lookup_effect_swbf2(effect_names: &[(String, usize)], name: &str) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splitting_a_shared_beam_cannot_displace_the_last_ordnance_image() {
+        let layers = |count| (0..count).map(|image| (image, false)).chain([(1, true), (1, true)]);
+        assert!(quad_handles_fit(layers(limits::HANDLES - 1)));
+        assert!(!quad_handles_fit(layers(limits::HANDLES)));
+        assert!(quad_handles_fit((0..limits::HANDLES).map(|image| (image, false))));
+    }
+
+    #[test]
+    fn embedded_weapon_overrides_follow_the_selected_2004_owner() {
+        let mut changes = bfe_content::mods_changes::ModChanges::default();
+        let dir = "/maps/test/vehicles/one";
+        for (file, section, owner) in [
+            ("maps/test/vehicles/one/vehicles.json", "classes", "rig"),
+            ("sides/army/units.json", "units", "pilot"),
+        ] {
+            changes.files.insert(file.into());
+            changes.keys.entry(file.into()).or_default().insert(section.into(), Some([owner.into()].into()));
+        }
+        let vehicle = r#"["vehicles","classes","rig","seats","0","weapons","0","def","ordnance"]"#;
+        assert!(replaced_owner(&changes, vehicle, "test", dir));
+        assert!(!replaced_owner(&changes, vehicle, "test", "/maps/test/vehicles/two"));
+        assert!(replaced_owner(&changes, r#"["sides","army","units","pilot","weapons","0","ordnance"]"#, "test", dir));
+        assert!(!replaced_owner(&changes, r#"["sides","army","units","scout","weapons","0","ordnance"]"#, "test", dir));
+    }
+
+    #[test]
+    fn turret_overrides_follow_only_the_active_maps_instances() {
+        let mut changes = bfe_content::mods_changes::ModChanges::default();
+        let file = "maps/city/props.json";
+        changes.files.insert(file.into());
+        changes.keys.entry(file.into()).or_default().insert("instances".into(), None);
+        let turret = r#"["props","instances","0","weapon","ordnance"]"#;
+        assert!(replaced_owner(&changes, turret, "city", ""));
+        assert!(!replaced_owner(&changes, turret, "snow", ""));
+        changes.keys.get_mut(file).unwrap().clear();
+        assert!(!replaced_owner(&changes, turret, "city", ""));
+    }
 
     fn charge_player() -> crate::online::effects::Spawner {
         use bfe_presentation::layout::frame as f;
@@ -3517,14 +3695,15 @@ mod tests {
         };
         // Authoritative launch shifts origin (moving shooter) and direction (kick/convergence):
         // muzzle world position stays continuous while the ray matches the server hitscan.
-        reconcile_cosmetic_launch(&mut c, [0.4, 1.6, 0.1], [0.05_f64.sin(), 0., 0.05_f64.cos()], None);
+        let launch = Bolt { position: [0.4, 1.6, 0.1], direction: [0.05_f64.sin(), 0., 0.05_f64.cos()], ..Default::default() };
+        reconcile_cosmetic_launch(&mut c, &launch, None);
         assert!((c.origin[0] - 0.4).abs() < 1e-9);
         assert!((c.origin[0] + c.offset[0] - 0.3).abs() < 1e-9, "visual muzzle must stay continuous");
 
         // Case 1: Predicted bolt flew past a moving enemy at 40 m; schema 2 arrives 60 ms late
         // (when now - born = 0.060 s = 120 m). Sniper streak must still pull back to 40 m!
         let hit_40: [f64; 3] = std::array::from_fn(|i| c.origin[i] + c.direction[i] * 40.0);
-        reconcile_cosmetic_end(&mut c, hit_40, 10.060);
+        reconcile_cosmetic_end(&mut c, hit_40);
         assert!(c.world_ended);
         assert!((c.life * c.speed - 40.0).abs() < 1e-6, "sniper bolt must pull back to 40 m hit, got {}", c.life * c.speed);
 
@@ -3532,7 +3711,7 @@ mod tests {
         // server ray cleared the edge and hit an enemy at 180 m. Sniper streak must extend to 180 m!
         c.life = 18.0 / 2000.0;
         let hit_180: [f64; 3] = std::array::from_fn(|i| c.origin[i] + c.direction[i] * 180.0);
-        reconcile_cosmetic_end(&mut c, hit_180, 10.060);
+        reconcile_cosmetic_end(&mut c, hit_180);
         assert!((c.life * c.speed - 180.0).abs() < 1e-6, "sniper bolt must extend to 180 m hit, got {}", c.life * c.speed);
     }
 
@@ -3619,6 +3798,12 @@ mod tests {
         let dir_shifted = [0.08_f64.sin(), 0., 0.08_f64.cos()];
         let pos_shifted = [0.5, 1.6, 0.2];
         let mut decoded = Compact::default();
+        let launch = |data: &Compact| Bolt {
+            position: data.view.position.unwrap(),
+            direction: data.view.direction.unwrap(),
+            life: data.view.life,
+            ..Default::default()
+        };
 
         // Ordinary bolt: schema 1 must NOT shift its predicted origin/direction,
         // and schema 2 after local end must NOT extend/resurrect it or set world_ended.
@@ -3626,13 +3811,13 @@ mod tests {
         decode_bolt_into(1., 100., &launch_ord, &mut decoded).unwrap();
         let key_ord = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick).unwrap();
         let ord = cosmetics.iter_mut().find(|c| c.key == key_ord).unwrap();
-        reconcile_cosmetic_launch(ord, decoded.view.position.unwrap(), decoded.view.direction.unwrap(), None);
+        reconcile_cosmetic_launch(ord, &launch(&decoded), None);
         assert_eq!(ord.origin, [0., 1.6, 0.], "ordinary bolt must keep its predicted launch origin");
         assert_eq!(ord.direction, [0., 0., 1.], "ordinary bolt must keep its predicted direction");
 
         let end_ord = make_schema_2(5, [0., 1.6, 50.], 105);
         decode_bolt_into(2., 105., &end_ord, &mut decoded).unwrap();
-        reconcile_cosmetic_end(ord, decoded.view.position.unwrap(), 10.20);
+        reconcile_cosmetic_end(ord, decoded.view.position.unwrap());
         assert!(!ord.world_ended, "ordinary bolt must not set world_ended");
         assert!((ord.life - 0.10).abs() < 1e-9, "already-ended ordinary bolt must be cut-only, never resurrected to 50 m (got {} s)", ord.life);
 
@@ -3642,14 +3827,14 @@ mod tests {
         decode_bolt_into(1., 100., &launch_snp, &mut decoded).unwrap();
         let key_snp = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick).unwrap();
         let snp = cosmetics.iter_mut().find(|c| c.key == key_snp).unwrap();
-        reconcile_cosmetic_launch(snp, decoded.view.position.unwrap(), decoded.view.direction.unwrap(), None);
+        reconcile_cosmetic_launch(snp, &launch(&decoded), None);
         assert!((snp.origin[0] - pos_shifted[0]).abs() < 1e-6, "sniper streak must take authoritative launch origin");
         assert!((snp.direction[0] - dir_shifted[0]).abs() < 1e-6, "sniper streak must take authoritative launch direction");
 
         let hit_180: [f64; 3] = std::array::from_fn(|i| snp.origin[i] + snp.direction[i] * 180.0);
         let end_snp = make_schema_2(6, hit_180, 105);
         decode_bolt_into(2., 105., &end_snp, &mut decoded).unwrap();
-        reconcile_cosmetic_end(snp, decoded.view.position.unwrap(), 10.06);
+        reconcile_cosmetic_end(snp, decoded.view.position.unwrap());
         assert!(snp.world_ended);
         assert!((snp.life * snp.speed - 180.0).abs() < 1e-4, "sniper streak must extend to authoritative 180 m hit");
     }

@@ -275,7 +275,7 @@ Battlefront II infantry mover and saber state machine at 60 Hz. Class jet settin
 supply airborne thrust and select the fuel tank or the soldier’s energy reserve. The battle
 uses the prepared sound banks for the selected game. The battle screen names bots
 from the player's localized class catalog and humans from their player names.
-Direct deployment binds the equipped dispensers to the player’s current life before firing.
+Each world step binds the dispensers of every new life before that life can throw, for bots and players alike.
 A kill retains each participant's class at the time of death. The loading screen
 and active battle hide the desktop pointer. Interactive menus restore it. Character captures can
 also exercise the renderer with scripted input or with recorded states at
@@ -298,11 +298,19 @@ so a bot's or a remote player's swings, guards and casts play the clips a player
 A hit taken during a combo state does not replace it: the hit pose is blended over
 the combo pose at half weight, fading out in 0.125 s, above the hips only while the
 state moves the whole body.
-The local camera interpolates authoritative body samples. Its chase view uses
-the released five-ray obstruction test. When an obstruction pulls the near
-plane into the local soldier's published bounds, the Battlefront II camera
-hides that silhouette until the view clears. Remote players
-still need the corresponding action publications. Directional deflection
+In Battlefront II Instant Action on the ground, the camera and the player's
+soldier interpolate the last two predicted movement ticks. The prediction
+replays pending commands, including sprint and roll, from the local world's
+latest correction. Mouse motion turns the view between commands. While the
+battle is paused the drawn fraction of a tick is held. After a stall the
+commands of the slow frame share the ticks the world ran meanwhile, and the
+command clock slows with a world that cannot keep 60 ticks a second. Other
+soldiers stay on the world display clock. Seats, droidekas, remote droids,
+space battles and frames without a usable prediction keep the local world's
+body samples. The chase view uses the released five-ray obstruction test.
+When an obstruction pulls the near plane into the local soldier's bounds,
+the Battlefront II camera hides that silhouette until the view clears.
+Remote players still need the corresponding action publications. Directional deflection
 reactions need a resolved combat contact.
 Character rigs admit up to 64 mesh and animation joints combined. The loader
 checks this before reserving pose histories and visits each parent link once.

@@ -97,6 +97,10 @@ pub struct SaberBank {
 }
 
 impl SaberBank {
+    pub(super) fn discard_inputs(&mut self) {
+        self.pending_len = 0;
+    }
+
     pub fn empty() -> Self {
         Self {
             owners: Vec::new(),

@@ -124,7 +124,7 @@ impl Endpoint{
             return Some("No route to this server answered through your relay. Always Use Relay prevents a direct retry.".into());
         }
         if self.rendezvous.is_some()&&self.candidates.is_empty(){return Some("The server did not answer through the online service. It may have stopped; refresh the list.".into());}
-        if self.rendezvous.is_some(){return Some(format!("No path to the server answered ({} addresses tried, direct and through the relay). The server or your network blocks the connection.",self.candidates.len()));}
+        if self.rendezvous.is_some(){return Some(format!("No path to the server answered ({} addresses tried). The server's router or your network blocks the connection.",self.candidates.len()));}
         None
     }
     // A single monotonic origin stamps retries, RTT samples and application

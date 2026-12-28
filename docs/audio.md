@@ -889,6 +889,11 @@ The 2004 control path, mixer, and movie muting are unchanged.
   space-to-space attenuation; in Enhanced mode, the authored interior
   preset blends non-compoundingly (`INTERIOR_SPACE_BLEND = 0.65`) onto
   the measured ray-traced room while the listener is inside a space.
+  Authored `soundtrigger` groups start enabled. Hangar speakers follow the
+  live player's position, respect their playback interval across re-entry
+  and share stream slots with voice-over. Bare sound names remain script-controlled.
+  The result screen stops battle loops and script music while the victory
+  or defeat track plays. A draw has no result track.
 - **Space combat weapons, turrets, ordnance and destruction.**
   `Swbf2WeaponBank` (`rust/audio-control/src/swbf2/weapons.rs`) and
   `Sound::sync_space` drain every fixed 60 Hz space tick once per audio step
@@ -981,8 +986,6 @@ The 2004 control path, mixer, and movie muting are unchanged.
   - Whether 2005 `voiceover` `Attenuation = 0.65` ducks `main` *to*
     `0.65` or *by* `0.65` (currently implemented as `1 - 0.65 = 0.35`,
     -9.1 dB).
-  - What a `soundtrigger` world region plays when enabled (no sound
-    object in the prepared space bank resolves to the region names).
   - `SoundProperties` key `0x47c87922`, unmatched space interior and
     open-space `soundstream` region names, `INTERIOR_SPACE_BLEND = 0.65`,
     `Proximity` default range (`5..150 m`), lightsaber hum vs swing mix

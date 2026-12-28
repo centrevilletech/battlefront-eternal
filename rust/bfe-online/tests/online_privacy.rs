@@ -5,13 +5,14 @@ use bfe_online::master::MasterClient;
 use bfe_online::relay_ping::{always_relay, set_preferences, BrowserPings, PingMode};
 use bfe_online::ServerBrowser;
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, UdpSocket};
 use std::time::Duration;
 
 #[test]
 fn live_privacy_changes_clear_old_readings_and_gate_directory_connections() {
     let backend = TcpListener::bind("127.0.0.1:0").unwrap();
     backend.set_nonblocking(true).unwrap();
+    let udp = UdpSocket::bind(backend.local_addr().unwrap()).unwrap();
     let directory = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = MasterClient::new(
         format!("http://{}", directory.local_addr().unwrap()),
@@ -35,25 +36,46 @@ fn live_privacy_changes_clear_old_readings_and_gate_directory_connections() {
         }
     });
 
+    // Only Standard contacts the game port. Keep the TCP listener as a
+    // witness that neither a probe nor a fallback opens /info.
+    let standard = || std::thread::scope(|scope| {
+        udp.set_nonblocking(false).unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let reply = scope.spawn(|| {
+            use bfe_transport::crypto::{Identity, RetryTokens};
+            use bfe_transport::handshake::ServerHandshakes;
+            let mut server = ServerHandshakes::new(Identity::generate().unwrap(), RetryTokens::new().unwrap());
+            let mut packet = [0; 1500];
+            let (n, from) = udp.recv_from(&mut packet).unwrap();
+            let bytes = server.initiation(&packet[..n], "local", "local", false,
+                &serde_json::Value::Null, 0., |_| false).unwrap();
+            assert_eq!(server.pending_count(), 0);
+            udp.send_to(&bytes, from).unwrap();
+        });
+        let list = client.list_servers().unwrap();
+        reply.join().unwrap();
+        udp.set_nonblocking(true).unwrap();
+        assert_eq!(backend.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        list
+    });
     let mut browser = ServerBrowser::default();
     let mut pings = BrowserPings::default();
     assert!(!always_relay());
     let token = browser.begin_refresh(false).unwrap();
-    browser.finish_refresh_ok(token, client.list_servers().unwrap(), 0);
+    browser.finish_refresh_ok(token, standard(), 0);
     pings.poll(&mut browser);
     assert!(browser.servers()[0].latency_ms.is_some());
-    backend.accept().unwrap();
 
     for mode in [PingMode::Private, PingMode::Disabled] {
         set_preferences(mode, false);
         assert!(pings.poll(&mut browser));
         assert!(browser.servers()[0].latency_ms.is_none());
         assert!(client.list_servers().unwrap()[0].latency_ms.is_none());
+        assert_eq!(udp.recv_from(&mut [0; 1500]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         assert_eq!(backend.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
     set_preferences(PingMode::Standard, true);
     assert!(always_relay());
-    assert!(client.list_servers().unwrap()[0].latency_ms.is_some());
-    backend.accept().unwrap();
+    assert!(standard()[0].latency_ms.is_some());
     master.join().unwrap();
 }

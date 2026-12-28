@@ -57,10 +57,20 @@ struct Ticket {
 pub(crate) struct Lobby {
     window: Option<Instant>,
     requests: Vec<Request>,
+    direct: Vec<String>,
     tickets: Vec<Ticket>,
 }
 
 impl Lobby {
+    // A direct-only host uses its browser window, never its gameplay offer table.
+    pub(crate) fn direct_request(&mut self, peer: &str, now: Instant) -> bool {
+        let first = *self.window.get_or_insert(now);
+        if now.duration_since(first) >= WINDOW || self.direct.len() >= LIMIT
+            || self.direct.iter().any(|id| id == peer) { return false; }
+        self.direct.push(peer.into());
+        true
+    }
+
     // One fixed-size reply for a challenge delivered over authenticated
     // signalling. Never echo arbitrary data. TURN must match the permitted
     // browser source IP, while a local tunnel hides that IP.
@@ -255,3 +265,7 @@ mod tests {
 #[cfg(test)]
 #[path = "lobby_route_test.rs"]
 mod routing;
+
+#[cfg(test)]
+#[path = "lobby_paths_test.rs"]
+mod paths;

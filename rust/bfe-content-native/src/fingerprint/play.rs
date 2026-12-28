@@ -284,6 +284,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_fish_beside_a_map_change_neither_digest() {
+        let mut files = english();
+        let play = hash(&files, QUERY).unwrap();
+        let released = super::super::hash(&files, QUERY).unwrap();
+        files.insert("maps/dune/fish/fish.json", br#"{"missions":{"dune_b":[{"texture":"fish","size":0.8}]},"textures":{"fish":"0.png"}}"#.to_vec());
+        assert_eq!(hash(&files, QUERY).unwrap(), play);
+        assert_eq!(super::super::hash(&files, QUERY).unwrap(), released);
+    }
+
     // What the battle is simulated from still counts, and the part it belongs to is the one that differs.
     #[test]
     fn what_the_battle_plays_still_counts_and_names_its_part() {

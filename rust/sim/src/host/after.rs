@@ -5,7 +5,7 @@
 //! then `createMultiplayerWorld` mirrored the players' presses
 //! (`mirrorShots`) and their changed views (`mirror()`).
 use super::drain::Drain;
-use super::{block_row, intern, lease_rows, put, write_bank, Authority};
+use super::{block_row, lease_rows, put, write_bank, Authority};
 use crate::abi::context::Context;
 use crate::abi::context_step::bank;
 use crate::gen::{self, BlockHeader as B, F3Acknowledgement, F3Boundary, PlayerViews};
@@ -198,7 +198,8 @@ impl Authority {
                 emit_res?;
             }
         }
-        self.bind_dispensers(context)?;
+        // The lives this tick's end began: a caller's command may dispense before the next step.
+        context.owned(crate::units::f3_items::bind_lives_in).map_err(|e| e.message().to_string())?;
         if descriptor.len() >= F3Boundary::WORDS {
             let ack = F3Acknowledgement {
                 version: descriptor[F3Boundary::VERSION] as u32,
@@ -221,93 +222,6 @@ impl Authority {
                 s.round.retired.clear();
             })
             .map_err(|e| e.message().to_string())
-    }
-
-    /// `F3Items.flush`: a unit whose life or player changed
-    /// gets a dispenser binding for every weapon level that dispenses an
-    /// item, keyed by `crate::items::owned_key_text` (the character playing
-    /// it, or the body's own life when nobody plays it), the same text the
-    /// admission bound; the native dispenser later asks for that key. One
-    /// list per character and dispenser class, as the 2004 game keeps them:
-    /// MaxItems counts a character's items across his lives, and they
-    /// outlive him. The first call only learns what the admission bound; a
-    /// bot taking a stock body keeps its life but changes its player, and is
-    /// bound again then.
-    pub(super) fn bind_dispensers(&mut self, context: &Context) -> Result<(), String> {
-        self.units.refresh(context, false)?;
-        let mut changed = std::mem::take(&mut self.changed_lives);
-        changed.clear();
-        for (i, unit) in self.units.rows().iter().enumerate() {
-            if seen_again(&mut self.lives, (unit.slot, unit.gen, unit.life, unit.character), self.lives_known) {
-                changed.push(i);
-            }
-        }
-        self.lives_known = true;
-        // A new life binds its weapons: read them (the same rows, in order).
-        if !changed.is_empty() {
-            self.units.refresh(context, true)?;
-        }
-        let result = self.bind_changed(context, &changed);
-        self.changed_lives = changed;
-        result
-    }
-
-    /// Direct mission deployment can replace a stocked life during admission.
-    /// Observe its equipped dispensers before a player can fire on the first tick.
-    pub(crate) fn bind_deployed_dispensers(&mut self, context: &Context) -> Result<(), String> {
-        self.lives_known = true;
-        self.bind_dispensers(context)
-    }
-
-    /// The dispenser bindings of the units `bind_dispensers` found with a new life or player.
-    fn bind_changed(&self, context: &Context, changed: &[usize]) -> Result<(), String> {
-        for &i in changed {
-            let unit = &self.units.rows()[i];
-            let (slot, generation, life, character) = (unit.slot, unit.gen, unit.life, unit.character);
-            for weapon in self.units.weapons(unit) {
-                let levels = context
-                    .weapon_levels(weapon.0)
-                    .map_err(|e| e.message().to_string())?;
-                for (level, facts) in levels.iter().enumerate() {
-                    if !facts.item {
-                        continue;
-                    }
-                    let class = facts.class.clone().unwrap_or_default();
-                    let name = context
-                        .intern(&class)
-                        .map_err(|e| e.message().to_string())?;
-                    let class_text = String::from_utf16_lossy(&class);
-                    let list = crate::items::owned_list_name(&class_text, facts.turret);
-                    let text = crate::items::owned_key_text(list, character, slot, generation, life);
-                    let owned_key = intern(context, &text)?;
-                    let binding = gen::F3DispenserBinding {
-                        key: gen::F3UnitKey {
-                            slot,
-                            generation,
-                            life,
-                        },
-                        weapon: *weapon,
-                        level: level as u32,
-                        name,
-                        owned_key,
-                    };
-                    let mut row = [0.0; gen::F3DispenserBinding::WORDS];
-                    let mut heap = Vec::new();
-                    binding.put(&mut row, &mut heap);
-                    let call = Call {
-                        row: row.to_vec(),
-                        heap,
-                        ..Default::default()
-                    };
-                    match context.invoke_export("f3_dispenser_binding", &call) {
-                        Ok(Returned::Scalar(v)) if v != 0.0 => {}
-                        Ok(_) => return Err("stale dispenser construction".into()),
-                        Err(e) => return Err(format!("f3_dispenser_binding: {}", e.message())),
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     /// `mirrorShots()`: the presses of
@@ -359,25 +273,6 @@ impl Authority {
     }
 }
 
-/// Whether a unit's (slot, generation, life, character) differs from what
-/// the host last saw of its slot (and records it): a body bound again. A
-/// slot first seen at the start was bound by the admission; one first seen
-/// later is new.
-fn seen_again(lives: &mut Vec<(u32, u32, f64, Option<crate::store::Ref<gen::Character>>)>,
-    now: (u32, u32, f64, Option<crate::store::Ref<gen::Character>>), known: bool) -> bool {
-    match lives.iter_mut().find(|entry| entry.0 == now.0) {
-        Some(entry) => {
-            let changed = entry.1 != now.1 || entry.2 != now.2 || entry.3 != now.3;
-            *entry = now;
-            changed
-        }
-        None => {
-            lives.push(now);
-            known
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use crate::items::owned_key_text;
@@ -393,23 +288,6 @@ mod tests {
         assert_ne!(owned_key_text("mines", character, 7, 2, 4.0), owned_key_text("bombs", character, 7, 2, 4.0));
         // A body nobody plays keeps one list a life.
         assert_ne!(owned_key_text("mines", None, 7, 2, 4.0), owned_key_text("mines", None, 7, 2, 5.0));
-    }
-
-    #[test]
-    fn a_body_is_bound_again_when_its_life_or_its_player_changes() {
-        let mut lives = Vec::new();
-        let (stock, bot) = (Some(Ref::new(5, 1)), Some(Ref::new(9, 3)));
-        // The admission bound what it built: the first look learns it.
-        assert!(!super::seen_again(&mut lives, (4, 1, 1.0, None), false));
-        assert!(!super::seen_again(&mut lives, (4, 1, 1.0, None), true));
-        // A bot takes the stock body without a new life: bound again.
-        assert!(super::seen_again(&mut lives, (4, 1, 1.0, stock), true));
-        assert!(!super::seen_again(&mut lives, (4, 1, 1.0, stock), true));
-        // A new life, or another character in it.
-        assert!(super::seen_again(&mut lives, (4, 1, 2.0, stock), true));
-        assert!(super::seen_again(&mut lives, (4, 1, 2.0, bot), true));
-        // A slot first seen after the start is new.
-        assert!(super::seen_again(&mut lives, (6, 1, 1.0, None), true));
     }
 
     #[test]

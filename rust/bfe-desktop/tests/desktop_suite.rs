@@ -1199,7 +1199,7 @@ fn startup_content_without_an_install_can_still_play_maps_without_missile_target
         assert_eq!(res.mode, mode);
         assert_eq!(res.content.is_some(), mode == StartupMode::Menu);
     };
-    for maps in [17, 18] {
+    for maps in [17, 18, 19] {
         record["mapImportVersion"] = json!(maps);
         check(&record, StartupMode::Menu);
     }
@@ -1301,6 +1301,17 @@ fn startup_content_resolves_menu_confirm_prepare_and_outdated_modes() {
     )
     .unwrap();
     assert_eq!(res_prep.mode, StartupMode::Prepare);
+
+    // Steam is downloading that copy again: a Mac waits for it, other systems are as before.
+    let manifest = home.join(".local/share/Steam/steamapps").join(format!("appmanifest_{BF1_STEAM_APP}.acf"));
+    let complete = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, complete.replace('}', "\"StateFlags\" \"1026\" }")).unwrap();
+    for (platform, prepares) in [("linux", true), ("darwin", false)] {
+        let res = resolve_startup_content(&settings, std::slice::from_ref(&content_dir), Some(&home), platform, &BTreeMap::new(), None).unwrap();
+        assert_eq!(res.mode == StartupMode::Prepare, prepares, "{platform}");
+        assert_eq!(res.install.is_some(), prepares, "{platform}");
+    }
+    fs::write(&manifest, complete).unwrap();
 
     // Current prepared content at the flat root -> Menu (including when read-only).
     make_content(&content_dir, &["bes2a"], true, Some(&steam_game));
@@ -4124,4 +4135,56 @@ fn diagnose_unrecognized_folder_names_missing_files_and_disc_layouts() {
     fs::create_dir_all(&empty).unwrap();
     assert!(diagnose_unrecognized_folder(&empty, true).contains("Battlefront II (2005)"));
     assert!(!diagnose_unrecognized_folder(&empty, false).contains("Battlefront II (2005)"));
+}
+
+#[test]
+fn mac_steam_waits_for_the_download_even_when_the_game_already_looks_valid() {
+    let tmp = TempDir::new("mac-steam");
+    let home = tmp.path();
+    let steam = home.join("Library/Application Support/Steam/steamapps");
+    let drive = home.join("External Library");
+    let apps = drive.join("steamapps");
+    let game = apps.join("common/Star Wars Battlefront II");
+    fs::create_dir_all(&steam).unwrap();
+    let library = drive.to_string_lossy().replace('\\', "\\\\");
+    fs::write(steam.join("libraryfolders.vdf"), format!(r#""path" "{library}""#)).unwrap();
+    let manifest = apps.join("appmanifest_6060.acf");
+    make_swbf2_install(&game, false);
+    let options = FindGameOptions {
+        platform: "darwin".into(),
+        home: Some(home.to_owned()),
+        env: BTreeMap::new(),
+        extra: vec![game.clone()],
+    };
+    let scan = || find_game_installs_for(&options, GameFamily::Swbf2);
+    let partial = apps.join("downloading/6060");
+    for (state, downloading, ready) in [
+        ("1026", true, false), ("1026", false, false), ("1030", true, false), ("6", true, false),
+        // Complete, with an update Steam has not started: a player's working copy stays usable.
+        ("6", false, true), ("4", false, true),
+    ] {
+        if downloading { fs::create_dir_all(&partial).unwrap(); } else { let _ = fs::remove_dir_all(&partial); }
+        fs::write(&manifest, format!(r#""installdir" "Star Wars Battlefront II" "StateFlags" "{state}""#)).unwrap();
+        assert_eq!(scan().len(), usize::from(ready), "state {state}, downloading {downloading}");
+    }
+    fs::remove_dir_all(&game).unwrap();
+    assert!(scan().is_empty());
+    let config = steam.parent().unwrap().join("config");
+    fs::create_dir_all(&config).unwrap();
+    fs::rename(steam.join("libraryfolders.vdf"), config.join("libraryfolders.vdf")).unwrap();
+    let other = apps.join("common/Star Wars Battlefront (Classic, 2004)");
+    make_install(&other, false);
+    let bf1 = || find_game_installs_for(&options, GameFamily::Swbf1);
+    assert_eq!(bf1()[0].dir, other);
+    fs::create_dir_all(apps.join("downloading/1058020")).unwrap();
+    assert!(bf1().is_empty());
+    let cmd = home.join("Games/Battlefront2005");
+    make_swbf2_install(&cmd, false);
+    assert_eq!(scan()[0].dir, cmd);
+    fs::create_dir_all(cmd.join("steamapps")).unwrap();
+    fs::write(cmd.join("steamapps/appmanifest_6060.acf"), r#""StateFlags" "1026""#).unwrap();
+    assert!(scan().is_empty());
+    let cmd = home.join("Games/Battlefront2004");
+    make_install(&cmd, false);
+    assert_eq!(bf1()[0].dir, cmd);
 }

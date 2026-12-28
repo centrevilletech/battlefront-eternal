@@ -1499,6 +1499,9 @@ impl ModContext {
         // The tools' reasons ride with their headline, one per line, so the screen and the
         // record can show why nothing could be prepared (the full list stays in the receipt).
         let detailed_error = |headline: String| -> String {
+            if progress.busy {
+                return headline;
+            }
             let mut all: Vec<String> = progress.problems.clone();
             if let Ok((_, _, receipt_problems, _)) = prepare::read_receipt(&output) {
                 for problem in receipt_problems {
@@ -1531,6 +1534,10 @@ impl ModContext {
         if let Err(err) = outcome {
             let (phase, label) = if err == CANCELLED_MSG {
                 (ModInstallPhase::Cancelled, "Cancelled")
+            } else if progress.busy {
+                // The other run can still finish this mod: a failure on its record would keep
+                // MODS from picking the finished files up.
+                (ModInstallPhase::Failed, "Preparation failed")
             } else {
                 record.problems.retain(|p| !p.starts_with(PREPARATION_FAILED));
                 record.problems.push(format!("{PREPARATION_FAILED}{err}"));
@@ -2576,12 +2583,17 @@ const PARTS_STILL_TO_ADD: &str = "Still to add from the mod's page: ";
 /// How a package's note starts while its parts come from different releases.
 const PARTS_FROM_RELEASES: &str = "Its parts come from different releases of the package";
 
+/// A generic request to add missing parts. A catalogue can give more specific instructions.
+pub fn is_missing_parts_note(entry: &str) -> bool {
+    entry.starts_with(PARTS_STILL_TO_ADD)
+}
+
 /// Whether `entry`, one of a record's `problems`, keeps the mod from playing as made: its
 /// preparation failed, or parts of its package are still to add or come from different
 /// releases. The others are notes on how it was read (programs never run, menus this engine
 /// draws itself, files no battle reads): shown with the mod, but nothing wrong with it.
 pub fn is_failure(entry: &str) -> bool {
-    [PREPARATION_FAILED, PARTS_STILL_TO_ADD, PARTS_FROM_RELEASES].iter().any(|start| entry.starts_with(start))
+    is_missing_parts_note(entry) || entry.starts_with(PREPARATION_FAILED) || entry.starts_with(PARTS_FROM_RELEASES)
 }
 
 /// The name a downloaded archive is saved under, from its address's extension.
@@ -4866,6 +4878,37 @@ exit 1
             fs::read_dir(&ctx.mods_dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".staging-")),
             "no staging folder is left"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_zip_cut_short_asks_for_another_download() {
+        let root = temp("cut-zip");
+        let ctx = ModContext::new(&root, &root.join("library"));
+        let archive = root.join("quarry.zip");
+        zip(&archive, &[("QQ1/addme.script", LUA50), ("QQ1/data/_lvl_pc/qq1/qq1.lvl", b"ucfb")]);
+        let bytes = fs::read(&archive).unwrap();
+        fs::write(&archive, &bytes[..bytes.len() / 2]).unwrap();
+        assert_eq!(ctx.inspect_source(&archive).unwrap_err(), "This ZIP is damaged or incomplete: download it again.");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_another_run_still_prepares_says_so_and_records_no_failure() {
+        let root = temp("still-preparing");
+        let ctx = preparation_context(&root);
+        crate::test_programs::write(&root.join("res/toolchain/python/bin/python3"), br#"#!/bin/sh
+echo '@@{"event":"busy","message":"Another preparation is already running in /x"}'
+exit 3
+"#);
+        let archive = root.join("quarry.zip");
+        zip(&archive, &[("QQ1/addme.script", LUA50), ("QQ1/data/_lvl_pc/qq1/qq1.lvl", b"ucfb")]);
+        let kept = ctx.install_from_path(&archive, None, &CancelToken::new(), |_| {}).unwrap();
+        assert!(!kept.prepared_ready);
+        assert!(!kept.record.problems.iter().any(|p| p.starts_with(PREPARATION_FAILED)), "{:?}", kept.record.problems);
+        let error = ctx.prepare_mod(&kept.record.id, &CancelToken::new(), |_| {}).unwrap_err();
+        assert!(error.contains("still being prepared") && !error.contains("exit status"), "{error}");
         let _ = fs::remove_dir_all(&root);
     }
 

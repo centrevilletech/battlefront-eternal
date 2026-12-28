@@ -785,6 +785,125 @@ mod tests {
     }
 
     #[test]
+    fn launcher_started_install_defers_updates_to_the_launcher() {
+        use crate::update::service::{Phase, UpdateService};
+        let work = make_temp_dir("launcher-defer");
+        let http_root = work.join("http");
+        let update_root = work.join("root");
+        let signing_key = SigningKey::from_bytes(&[0x34u8; 32]);
+        let key_id = sha256_key_id_for_test(&signing_key.verifying_key());
+        let mut keys = BTreeMap::new();
+        keys.insert(key_id.clone(), encode_spki_pem(&signing_key.verifying_key()));
+        write_published_release(
+            &http_root,
+            &signing_key,
+            &key_id,
+            "development-preview",
+            "preview-43",
+            "0.1.0-preview.43",
+            "linux-x64",
+            &[
+                ("bfe-client", b"#!/bin/sh\nexit 0\n", 0o755),
+                ("resources/whats-new.txt", b"The launcher handles updates\n", 0o644),
+                ("resources/bfe-release.json", br#"{"version":"0.1.0-preview.43","channel":"development-preview"}"#, 0o644),
+            ],
+            &[],
+        );
+
+        // An ordinary user-folder install (not a package manager's paths), started by
+        // a launcher that keeps it: RECOMPLAUNCHER=1 in its environment.
+        let own_dir = work.join("apps/Battlefront Eternal");
+        fs::create_dir_all(&own_dir).unwrap();
+        let mut env = BTreeMap::new();
+        env.insert("RECOMPLAUNCHER".to_string(), "1".to_string());
+        let ctx = UpdaterContext {
+            own_dir: own_dir.clone(),
+            own_version: Some("0.1.0-preview.42".to_string()),
+            own_channel: Some("development-preview".to_string()),
+            root: Some(update_root.clone()),
+            feed_url: Some(format!("file://{}", http_root.display())),
+            keys: keys.clone(),
+            platform: "linux".to_string(),
+            arch: "x64".to_string(),
+            argv: vec!["bfe-client".to_string()],
+            is_packaged: true,
+            env,
+            home: work.clone(),
+            launch_timeout_ms: 5000,
+            fetch_timeout_ms: 5000,
+            blob_timeout_ms: 5000,
+            concurrency: 2,
+            signer: None,
+        };
+        assert!(ctx.is_launcher_managed() && ctx.is_externally_managed() && !ctx.is_package_managed());
+        // Only the exact value a launcher sets counts.
+        let mut other = ctx.clone();
+        other.env.insert("RECOMPLAUNCHER".to_string(), "0".to_string());
+        assert!(!other.is_launcher_managed() && !other.is_externally_managed());
+        // Quiver's default start leaves that variable out and passes the folder alone.
+        other.env.insert("RECOMPLAUNCHER_DATA".to_string(), "/apps/game/recompdata".to_string());
+        assert!(!other.is_launcher_managed(), "an explicit other value still wins");
+        other.env.remove("RECOMPLAUNCHER");
+        assert!(other.is_launcher_managed() && other.is_externally_managed());
+        other.env.insert("RECOMPLAUNCHER_DATA".to_string(), String::new());
+        assert!(!other.is_launcher_managed());
+
+        // Even a version an earlier start left in versions/ is not handed off to.
+        let stale = versions_dir(&update_root).join("0.1.0-preview.43");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("bfe-client"), b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::write(
+            stale.join(INSTALL_RECORD),
+            r#"{"version":"0.1.0-preview.43","platform":"linux-x64","executable":"bfe-client","files":[]}"#,
+        )
+        .unwrap();
+        assert!(!hand_off(&ctx).handed_off);
+        let _ = fs::remove_dir_all(&update_root);
+
+        let outcome = check_and_install::<fn(InstallProgress)>(&ctx, None);
+        assert_eq!(
+            outcome,
+            CheckOutcome::PackageManaged { version: "0.1.0-preview.43".to_string() }
+        );
+        assert!(!update_root.join("versions").exists());
+        assert!(!update_root.join("staging").exists());
+
+        let service = UpdateService::start(ctx.clone(), true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while service.status().phase != Phase::PackageManaged && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let status = service.status();
+        assert_eq!(status.phase, Phase::PackageManaged, "{status:?}");
+        assert!(status.launcher_managed && !status.package_managed);
+        assert_eq!(status.target, "0.1.0-preview.43");
+        assert!(status.line.contains("launcher"), "{}", status.line);
+        assert!(service.restart(None).is_err());
+        assert!(!update_root.join("versions").exists());
+        assert!(!update_root.join("staging").exists());
+        drop(service);
+
+        // settle_with writes nothing for a launcher-started copy either.
+        let mut settle_env = BTreeMap::new();
+        settle_env.insert("RECOMPLAUNCHER".to_string(), "1".to_string());
+        let settle = settle_with(&SettleOptions {
+            own_dir,
+            own_version: Some("0.1.0-preview.42".to_string()),
+            own_channel: Some("development-preview".to_string()),
+            root: Some(update_root.clone()),
+            bootstrap_version: None,
+            platform: "linux".to_string(),
+            arch: "x64".to_string(),
+            env: settle_env,
+            home: work.clone(),
+        });
+        assert!(!settle.settled);
+        assert!(!update_root.join("state.json").exists());
+
+        let _ = fs::remove_dir_all(&work);
+    }
+
+    #[test]
     fn flat_channel_feed_notes_support_new_and_fixed_up_to_eight() {
         use crate::update::service::parse_note_lines;
         let signing_key = SigningKey::from_bytes(&[0x44u8; 32]);
