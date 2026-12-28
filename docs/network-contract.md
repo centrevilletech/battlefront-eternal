@@ -63,6 +63,8 @@ changes these results:
   for a throw, and a wall in between stops the strike.
 - The Battlefront II AT-ST gunner steers his rocket. While it flies his
   controls are the rocket's, and it ends with his seat.
+- Speeder bikes and other hovers take crash damage in both games, from their
+  class's `CollisionThreshold` and `CollisionScale`.
 - Battlefront II poison is published in bit 3 of the optional soldier status
   record, which advances to revision 2. Revision 1 still reads.
 - Battlefront (2004) squad orders work from every vehicle seat. The host picks
