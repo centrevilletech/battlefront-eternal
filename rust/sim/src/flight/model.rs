@@ -751,7 +751,7 @@ impl Hull {
             recovery = true;
             self.flight.warning = Message::Ceiling;
         }
-        if let Some((lo, hi)) = env.bounds {
+        if let Some((lo, hi)) = env.bounds.or(env.extent.filter(|_| truthy(input.bot))) {
             let (min_v, max_v) = (Vector3::new(lo[0], lo[1], lo[2]), Vector3::new(hi[0], hi[1], hi[2]));
             let p = self.position;
             if p.x < min_v.x || p.x > max_v.x || p.z < min_v.z || p.z > max_v.z || env.space && (p.y < min_v.y || p.y > max_v.y) {

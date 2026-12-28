@@ -5015,7 +5015,8 @@ impl BattleController {
     }
 
     /// LEAVING BATTLEFIELD (`presentLeaving`): from what the player controls as this client
-    /// shows him, alive and outside the map's boundary.
+    /// shows him, alive and outside the map's boundary. The order to return is spoken as the
+    /// warning starts; a 2005 battle speaks it with the warning of its own mission view.
     fn present_leaving(&mut self) {
         let (own, tick) = match &self.authority {
             BattleAuthority::InstantAction { receiver, .. } => (&receiver.own, crate::online::clock::rendered_tick(receiver.clock.shown, receiver.latest)),
@@ -5024,6 +5025,11 @@ impl BattleController {
         let place = (own.alive && !own.dead && !own.removed).then_some(own.position);
         let alpha = self.leaving.alpha(tick as f64, place);
         self.scene.bridge.hud_model.input[H::LEAVING] = alpha;
+        if self.leaving.started() && self.authority.family() == GameFamily::Swbf1 {
+            if let Some(replicas) = &mut self.scene.online {
+                replicas.sound.leaving_battlefield();
+            }
+        }
     }
 
     /// Renders the faction emblems and team labels in the top-left corner of the spawn screen.

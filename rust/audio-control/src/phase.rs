@@ -400,7 +400,7 @@ impl Phase {
                 }
             }
             k::POST => { if row[ev::SECONDS] < 3.0 { self.post_event(owner, row[ev::VALUE] as usize, row[ev::SECONDS] == 0.0); } }
-            k::LEAVING => self.line(self.director.bounds[self.frame[f::TEAM] as usize]),
+            k::LEAVING => self.line(self.director.bounds.get(self.frame[f::TEAM] as usize).copied().unwrap_or(NONE)),
             k::PAUSE => {
                 let paused = row[ev::VALUE] != 0.0;
                 if paused != self.paused { self.paused = paused; if let Some(bus) = self.engine.buses.get_mut(self.pause_bus) { if paused { self.resume_level = bus.resume_level(); } bus.fade(if paused { 0.0 } else { self.resume_level }, 0.25); } }

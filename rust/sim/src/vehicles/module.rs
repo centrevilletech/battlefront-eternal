@@ -1207,6 +1207,8 @@ impl Fleet {
 
 
 #[cfg(test)]
+mod edge_tests;
+#[cfg(test)]
 mod robustness_tests {
     use super::*;
 

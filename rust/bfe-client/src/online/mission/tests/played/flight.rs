@@ -422,3 +422,105 @@ fn a_flown_craft_holds_still_in_the_picture() {
     }
     assert!(shaking.is_empty(), "{shaking:#?}");
 }
+
+fn heading(frame: &Frame) -> f64 {
+    let mut nose = Vector3::new(0., 0., 1.);
+    nose.apply_quaternion(&q(frame.frame));
+    nose.x.atan2(nose.z)
+}
+fn wrapped(angle: f64) -> f64 { angle.sin().atan2(angle.cos()) }
+
+impl Pilot {
+    /// Starts measuring how far the authority's answers move the craft that was already drawn.
+    fn watch_corrections(&mut self) {
+        let fleet = &mut self.parts().2.fleet;
+        (fleet.smoother.worst, fleet.snaps) = (0., 0);
+    }
+    /// The worst such move since, in metres, and whether any was a snap.
+    fn corrections(&mut self) -> (f64, bool) {
+        let fleet = &self.parts().2.fleet;
+        (fleet.smoother.worst, fleet.snaps != 0)
+    }
+}
+
+/// A pilot who holds his course flies out of Bespin: Platforms where the map's boundary says, is
+/// not turned back, and loses the craft when the ten seconds outside are over.
+#[test]
+#[ignore = "requires BFE_CONTENT_DIR"]
+fn a_pilot_who_holds_his_course_leaves_the_battlefield_at_its_boundary() {
+    let (entry, craft) = (var("BFE_FLIGHT_ENTRY", ENTRY), var("BFE_FLIGHT_CRAFT", "_fly_"));
+    let map = entry.trim_start_matches("swbf1/").split(':').next().unwrap();
+    let nav: serde_json::Value = serde_json::from_slice(&std::fs::read(root().join("maps").join(map).join("ai-nav.json")).unwrap()).unwrap();
+    let polygons: Vec<Vec<_>> = nav["boundary"]["references"].as_array().unwrap().iter().map(|reference| {
+        let points = nav["paths"][reference["path"].as_f64().unwrap() as usize]["points"].as_array().unwrap();
+        points.iter().map(|p| bfe_sim::ai::nav::math::Vec3 { x: p[0].as_f64().unwrap(), y: 0., z: p[2].as_f64().unwrap() }).collect()
+    }).collect();
+    let boundary = bfe_sim::ai::nav::boundary::Boundary::new(&polygons);
+    let outside = |p: [f64; 3]| boundary.outside(bfe_sim::ai::nav::math::Vec3 { x: p[0], y: p[1], z: p[2] });
+    for case in var("BFE_FLIGHT_LINKS", "solo,120").split(',') {
+        let mut pilot = if case == "solo" { Pilot::solo(&entry) } else { Pilot::online(&entry, case.parse().unwrap(), false) };
+        pilot.take_off(&craft);
+        let hands = Hands { held: 1 << Hold::Throttle as u8, ..Default::default() };
+        let first = pilot.frame(STEP, hands).expect("a predicted craft");
+        pilot.watch_corrections();
+        let (mut off, mut out, mut last) = (0f64, None, first);
+        let mut lost = None;
+        for tick in 0..60 * 90 {
+            let frame = pilot.frame(STEP, hands);
+            if !pilot.parts().0.own.alive { lost = Some(tick); break; }
+            if let Some(frame) = frame {
+                off = off.max(wrapped(heading(&frame) - heading(&first)).abs());
+                if out.is_none() && outside(frame.position) { out = Some((tick, frame.position)); }
+                last = frame;
+            }
+            if out.is_some_and(|(at, _)| tick > at + 60 * 15) { break; }
+        }
+        let (worst, snapped) = pilot.corrections();
+        let (left, at) = out.unwrap_or_else(|| panic!("{case}: never left; at {:?}, turned {off:.2} rad", last.position));
+        let count = lost.map(|tick| f64::from(tick - left) / 60.);
+        eprintln!("{case}: from {:.0?} out at {at:.0?}, lost {count:.2?} s later, turned at most {off:.3} rad, last flown at {:.0?}, worst correction {worst:.4} m, snapped {snapped}",
+            first.position, last.position);
+        assert!(off < 0.05, "{case}: turned {off} rad with no stick");
+        assert!(count.is_some_and(|s| (9.5..11.).contains(&s)), "{case}: the count is ten seconds, not {count:?}");
+        assert!(worst < 0.5 && !snapped, "{case}: corrected by {worst} m, snapped {snapped}");
+        assert!(gap(at, last.position) > 100., "{case}: the count must leave time to turn round");
+    }
+}
+
+/// The record every client gets of a 2004 craft stops at 1024 m from the middle. The pilot's own
+/// craft comes to him exactly, so he flies on past that and back without being pulled to it.
+#[test]
+#[ignore = "requires BFE_CONTENT_DIR"]
+fn a_pilot_flies_past_the_edge_of_the_shared_record_and_back() {
+    const EDGE: f64 = -1024.;
+    for case in var("BFE_FLIGHT_LINKS", "solo,120").split(',') {
+        let mut pilot = if case == "solo" { Pilot::solo(ENTRY) } else { Pilot::online(ENTRY, case.parse().unwrap(), false) };
+        pilot.take_off("_fly_");
+        let mut frame = pilot.frame(STEP, Hands { held: 1 << Hold::Throttle as u8, ..Default::default() }).expect("a predicted craft");
+        pilot.watch_corrections();
+        // By the western corner of the boundary, out over it, and back.
+        let (mut leg, mut farthest, mut told, mut record) = (0, 0f64, 0f64, 0f64);
+        let mut back = false;
+        for _ in 0..60 * 60 {
+            let p = frame.position;
+            if leg == 0 && gap([p[0], 0., p[2]], [-790., 0., -410.]) < 60. { leg = 1; }
+            if leg == 1 && p[0] < EDGE - 40. { leg = 2; }
+            if leg == 2 && p[0] > EDGE + 30. { back = true; break; }
+            let to = [[-790., -410.], [-3000., -410.], [0., -300.]][leg];
+            let error = wrapped((to[0] - p[0]).atan2(to[1] - p[2]) - heading(&frame));
+            let hands = Hands { mouse: [-900. * (error * 2.).clamp(-1., 1.), 0.], held: 1 << Hold::Throttle as u8, ..Default::default() };
+            let Some(next) = pilot.frame(STEP, hands) else { break };
+            frame = next;
+            farthest = farthest.min(frame.position[0]);
+            let own = &pilot.parts().0;
+            told = told.min(own.own.position[0]);
+            record = record.min(own.record(k::VEHICLE, own.own.vehicle, own.own.vehicle_generation).map_or(0., |row| row[r::POSITION]));
+        }
+        let (worst, snapped) = pilot.corrections();
+        eprintln!("{case}: flew to x {farthest:.0} (the server's own word {told:.0}, the shared record {record:.0}), now {:.0?} on leg {leg}, worst correction {worst:.4} m, snapped {snapped}", frame.position);
+        assert!(back, "{case}: did not come back");
+        assert!(farthest < EDGE - 40. && told < EDGE - 40., "{case}: never flew past the edge");
+        assert!(record > EDGE - 1., "{case}: the shared record ends at the edge");
+        assert!(worst < 0.5 && !snapped, "{case}: corrected by {worst} m, snapped {snapped}");
+    }
+}

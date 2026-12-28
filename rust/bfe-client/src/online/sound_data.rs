@@ -411,7 +411,7 @@ fn damaged(path: &str, error: impl std::fmt::Display) -> String {
 
 /// The sound bank folder of a battle (its `mission`, else its `map`) and that folder's parsed manifest, read through
 /// `read`; a file that is missing or does not read is a [`DAMAGED_SOUND_DATA`] error naming it.
-fn read_manifest(read: impl Fn(&str) -> Result<Vec<u8>, String>, mission: &str, map: &str) -> Result<(String, Value), String> {
+pub(super) fn read_manifest(read: impl Fn(&str) -> Result<Vec<u8>, String>, mission: &str, map: &str) -> Result<(String, Value), String> {
     const INDEX: &str = "audio/index.json";
     let index: serde_json::Value =
         serde_json::from_slice(&read(INDEX).map_err(|e| damaged(INDEX, e))?).map_err(|e| damaged(INDEX, e))?;
