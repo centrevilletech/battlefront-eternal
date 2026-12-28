@@ -478,7 +478,7 @@ impl Feed {
     /// battle reads it: a command vehicle that was alive and no longer is
     /// has lost its post. Each loss is the team that held it and its class;
     /// at most four a frame. A new battle forgets the old one's hulls.
-    pub fn lost_posts(&mut self) -> ([(u8, usize); LOST], usize) {
+    pub fn take_lost_posts(&mut self) -> ([(u8, usize); LOST], usize) {
         let mut lost = ([(0, 0); LOST], 0);
         self.hulls.retain_mut(|hull| {
             if hull.command && !hull.living && !std::mem::replace(&mut hull.lost, true) && lost.1 < LOST {

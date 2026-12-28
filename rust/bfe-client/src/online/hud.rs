@@ -1695,7 +1695,7 @@ impl Hud {
             })).map(|post| post.id as u16));
         }
         self.feed.frame(sink, receiver, &self.radar);
-        self.feed.lost_posts()
+        self.feed.take_lost_posts()
     }
     /// The bodies and hulls the radar chooses its markers from. A hull goes by the team of whoever
     /// holds it, as the simulation counts it, and by its own while it stands empty.

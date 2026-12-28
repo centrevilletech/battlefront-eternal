@@ -328,9 +328,12 @@ fn messages_and_the_player_s_own_squad_orders_reach_the_hud() {
     assert_eq!(hud.events[2..], [[C::SQUAD as f64, 2., 0., 0., 0.]]);
 }
 
-fn lost(feed: &mut Feed, receiver: &Receiver) -> ([(u8, usize); LOST], usize) {
-    feed.follow(receiver);
-    feed.lost_posts()
+impl Feed {
+    // Run the two steps of a HUD frame that track command vehicles.
+    fn lost_posts(&mut self, receiver: &Receiver) -> ([(u8, usize); LOST], usize) {
+        self.follow(receiver);
+        self.take_lost_posts()
+    }
 }
 
 #[test]
@@ -348,23 +351,23 @@ fn a_command_vehicle_that_stops_living_loses_its_post_once() {
     fact[r::CLASS_ID] = 3.;
     fact[r::TEAM] = 2.;
     fact[r::HEALTH] = 900.;
-    assert_eq!(lost(&mut feed, &receiver).1, 0);
-    assert_eq!(lost(&mut feed, &receiver).1, 0);
+    assert_eq!(feed.lost_posts(&receiver).1, 0);
+    assert_eq!(feed.lost_posts(&receiver).1, 0);
     // Burning out, it is no post any more: lost by the team it had.
     receiver.own_fact[r::STATE] = DYING;
-    assert_eq!(lost(&mut feed, &receiver), ([(2, 3), (0, 0), (0, 0), (0, 0)], 1));
-    assert_eq!(lost(&mut feed, &receiver).1, 0);
+    assert_eq!(feed.lost_posts(&receiver), ([(2, 3), (0, 0), (0, 0), (0, 0)], 1));
+    assert_eq!(feed.lost_posts(&receiver).1, 0);
     assert_eq!((feed.post_label(3), feed.post_label(1)), ("AT-AT", ""));
     // A vehicle of another class is never a post, and a new battle forgets
     // the old one's hulls without announcing them.
     receiver.own_fact[r::STATE] = 0.;
     receiver.own_fact[r::CLASS_ID] = 1.;
-    assert_eq!(lost(&mut feed, &receiver).1, 0);
+    assert_eq!(feed.lost_posts(&receiver).1, 0);
     receiver.own_fact[r::CLASS_ID] = 3.;
-    assert_eq!(lost(&mut feed, &receiver).1, 0);
+    assert_eq!(feed.lost_posts(&receiver).1, 0);
     receiver.epoch = 2.;
     receiver.own_fact[r::HEALTH] = 0.;
-    assert_eq!(lost(&mut feed, &receiver).1, 0);
+    assert_eq!(feed.lost_posts(&receiver).1, 0);
 }
 
 #[test]
@@ -402,7 +405,7 @@ fn the_own_soldier_s_repair_lock_building_health_and_vehicle_slots_are_kept() {
     push(k::MOUNT, 41., 5., 0., -1., &[]);
     feed.frame(&mut hud, &receiver, &teams);
     // The HUD asks for lost posts after the frame: the battle's first frame keeps what it read.
-    assert_eq!(lost(&mut feed, &receiver).1, 0);
+    assert_eq!(feed.lost_posts(&receiver).1, 0);
     assert_eq!(feed.repair(&receiver), Some(RepairLock::Building(3)));
     assert_eq!((feed.building_health(3), feed.building_health(4), feed.building_health(5)), (Some(450.), Some(f64::INFINITY), None));
     assert_eq!((feed.vehicle(1), feed.vehicle(0)), (Some((40, 5)), None));
@@ -411,7 +414,7 @@ fn the_own_soldier_s_repair_lock_building_health_and_vehicle_slots_are_kept() {
     assert_eq!(feed.repair(&receiver), None);
     // A new battle forgets the old one's seats and buildings.
     receiver.epoch += 1.;
-    assert_eq!(lost(&mut feed, &receiver).1, 0);
+    assert_eq!(feed.lost_posts(&receiver).1, 0);
     assert_eq!((feed.vehicle(1), feed.building_health(3)), (None, None));
 }
 
