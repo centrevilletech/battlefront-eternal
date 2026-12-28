@@ -506,6 +506,7 @@ pub struct Combat {
     /// Classic jet exhaust effects started so far.
     pub total_flames: u64,
     timed_effects: Vec<TimedEffect>,
+    recon_charges: Vec<usize>,
     missing_effects: MissingEffects,
     family: bfe_family::GameFamily,
     /// The droids' Enhanced deaths.
@@ -537,6 +538,40 @@ struct TimedEffect {
     group: usize,
     handle: u32,
     stop_at: f64,
+}
+
+fn recon_charge_groups(registry: &bfe_content::registry::EntityRegistry, effects: &[(String, usize)]) -> Vec<usize> {
+    registry.definitions()
+        .filter(|(_, d)| d.get("base").and_then(bfe_content::Value::as_str) == Some("droid"))
+        .filter_map(|(_, d)| d.get("DestructChargeEffect")?.as_str())
+        .filter_map(|name| lookup_effect_swbf2(effects, name))
+        .collect()
+}
+
+// Charge effects have a remote identity, independent of the soldier's life.
+// A pilot's correction can arrive before the public row for this droid.
+fn charge_ended(receiver: &Receiver, charges: &[usize], group: usize, owner: Option<(u32, u32)>) -> bool {
+    let Some((id, generation)) = owner else { return false };
+    if !charges.contains(&group) {
+        return false;
+    }
+    if let Some(row) = receiver.record(wk::REMOTE, f64::from(id), f64::from(generation)) {
+        return row[wire::ACTIVE] == 0.;
+    }
+    !receiver.own.remote.is_some_and(|(slot, life, _)| u32::from(slot) == id && life == generation)
+}
+
+impl TimedEffect {
+    fn finished(&self, receiver: &Receiver, charges: &[usize], clock: f64, effects: &mut super::effects::Spawner) -> bool {
+        if !effects.playing(self.handle) {
+            return true;
+        }
+        if charge_ended(receiver, charges, self.group, self.owner) {
+            // The droid died or its slot was reused. Remove its particles too.
+            return effects.try_kill(self.handle);
+        }
+        clock >= self.stop_at && effects.try_stop(self.handle)
+    }
 }
 const MISSING_EFFECT_LOG_CAP: usize = 64;
 #[derive(Default)]
@@ -1101,6 +1136,7 @@ impl Combat {
             .flat_map(|name| super::destruction::explosion_ids(&defs, name).collect::<Vec<_>>())
             .collect();
         let enhanced_deaths = if swbf2 { enhanced_deaths(&defs, &droid_explosions, &content.mod_changes) } else { Vec::new() };
+        let recon_charges = if swbf2 { recon_charge_groups(&defs.registry, &effect_names) } else { Vec::new() };
         // warmup: each group's longest particle life,
         // at most 4 s.
         let lifetime = |d: &serde_json::Value| d["transformer"]["lifetime"].as_f64().unwrap_or(0.);
@@ -1187,6 +1223,7 @@ impl Combat {
             flames: Vec::with_capacity(16),
             total_flames: 0,
             timed_effects: Vec::with_capacity(64),
+            recon_charges,
             missing_effects: MissingEffects::default(),
             family: content.content.battle.family,
             map_effects,
@@ -1698,8 +1735,7 @@ impl Combat {
         }
         let mut ti = 0;
         while ti < self.timed_effects.len() {
-            if self.clock >= self.timed_effects[ti].stop_at || !self.effects.playing(self.timed_effects[ti].handle) {
-                self.effects.stop(self.timed_effects[ti].handle);
+            if self.timed_effects[ti].finished(receiver, &self.recon_charges, self.clock, &mut self.effects) {
                 self.timed_effects.swap_remove(ti);
             } else {
                 ti += 1;
@@ -2222,6 +2258,9 @@ impl Combat {
                                 _ => None,
                             };
                             if let (Some(group), Some(dur)) = (group, event.duration.filter(|d| d.is_finite() && *d > 0.0)) {
+                                if charge_ended(receiver, &self.recon_charges, group, owner) {
+                                    continue;
+                                }
                                 let stop_at = self.clock + dur;
                                 if let Some(existing) = owner.and_then(|own_key| {
                                     self.timed_effects
@@ -3013,6 +3052,53 @@ fn lookup_effect_swbf2(effect_names: &[(String, usize)], name: &str) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recon_charge_ends_with_its_remote_generation() {
+        use bfe_presentation::layout::{frame as f, header as h};
+        let droid = bfe_content::json::parse(r#"{"base":"droid","DestructChargeEffect":"INV_Charge"}"#).unwrap();
+        let registry = bfe_content::registry::EntityRegistry { deployed: vec![("remote".into(), droid)], ..Default::default() };
+        let charges = recon_charge_groups(&registry, &[("inv_charge".into(), 1)]);
+        assert_eq!(charges, [1]);
+        let mut content: serde_json::Value = serde_json::from_str(include_str!("../../../../tests/fixtures/presentation.json")).unwrap();
+        content["groups"] = serde_json::json!([[], [0]]);
+        content["definitions"][0]["maxParticles"] = serde_json::json!([-1, -1]);
+        let limits = bfe_presentation::Limits { effects: 8, emitters: 8, particles: 64, commands: 16, events: 256 };
+        let mut effects = crate::online::effects::Spawner::new(bfe_presentation::Presentation::new(serde_json::from_value(content).unwrap(), limits));
+        effects.owner.input[f::VERSION] = bfe_presentation::layout::VERSION as f64;
+        effects.owner.input[f::PRESENT] = 1.;
+        effects.owner.input[f::DT] = 1. / 60.;
+        let handle = effects.start(1, [0.; 3], [0.; 3], None, 1).unwrap();
+        let charge = TimedEffect { owner: Some((0, 4)), group: 1, handle, stop_at: 3. };
+        effects.frame();
+        effects.owner.input[f::COMMANDS] = 0.;
+        assert!(effects.owner.header[h::PARTICLES] > 0.);
+
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.own.remote = Some((0, 4, 1));
+        assert!(!charge.finished(&receiver, &charges, 0.1, &mut effects));
+        receiver.own.remote = None;
+        let mut row = [0.; wire::STRIDE];
+        row[wire::KIND] = f64::from(wk::REMOTE);
+        row[wire::GENERATION] = 4.;
+        row[wire::ACTIVE] = 1.;
+        receiver.set_test_row(0, row);
+        assert!(!charge.finished(&receiver, &charges, 0.2, &mut effects));
+        row[wire::ACTIVE] = 0.;
+        receiver.set_test_row(0, row);
+        assert!(charge.finished(&receiver, &charges, 0.5, &mut effects));
+        effects.frame();
+        assert!(!effects.playing(handle));
+        assert_eq!(effects.owner.header[h::PARTICLES], 0.);
+
+        row[wire::GENERATION] = 5.;
+        row[wire::ACTIVE] = 1.;
+        receiver.set_test_row(0, row);
+        assert!(charge_ended(&receiver, &charges, 1, charge.owner));
+        assert!(!charge_ended(&receiver, &charges, 1, Some((0, 5))));
+        assert!(!charge_ended(&receiver, &charges, 2, charge.owner));
+        assert!(!charge_ended(&receiver, &charges, 1, None));
+    }
 
     #[test]
     fn a_delayed_headshot_flash_can_arrive_without_a_live_tracer() {

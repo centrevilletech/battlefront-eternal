@@ -363,8 +363,8 @@ impl World for NativeWorld<'_, '_> {
     fn weapon_fault(&mut self, detail: &'static str) {
         self.w.record_fault(crate::world::owner::FaultKind::WeaponTick, detail);
     }
-    fn charge(&mut self, effect: crate::store::StrId, at: Vector3, seconds: f64) {
-        f3::push_swbf2_effect_id_in(self.w, effect, a(at), None, Some(seconds), None);
+    fn charge(&mut self, droid: Ref<ReconDroid>, effect: crate::store::StrId, at: Vector3, seconds: f64) {
+        f3::push_swbf2_effect_id_in(self.w, effect, a(at), None, Some(seconds), Some((droid.slot, f64::from(droid.gen))));
     }
     fn detonate(&mut self, authority: &mut Authority, store: &mut Store, strike: u32, at: Vector3, owner: Ref<OwnerSnapshot>) {
         let def = authority.defs.strikes[strike as usize];
@@ -375,7 +375,7 @@ impl World for NativeWorld<'_, '_> {
             recon: authority,
             queries: self.queries,
         };
-        emitter.fire(self.w, services, at, owner);
+        emitter.fire(self.w, services, at, owner, DefId(def.ordnance));
         std::mem::swap(store, &mut self.w.sim.store);
     }
     // RemoteDroids.onFired is a notification after the native fire returns.
