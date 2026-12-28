@@ -29,7 +29,17 @@ export component PageButton inherits Interaction {
     preferred-height: root.dialog ? 43px : root.small ? Theme.button-small-height : Theme.button-height;
     height: self.preferred-height;
     in property <length> min-btn-width: root.small ? Theme.button-small-min-width : 0px;
-    preferred-width: max(root.min-btn-width, label-text.preferred-width + 2 * root.pad-x);
+    // Keep the natural size independent of the assigned width. In a narrow
+    // column, give up padding and letter spacing before shrinking the text.
+    natural := Text {
+        visible: false;
+        text: root.literal-label ? root.label : Theme.format-label(Theme.localized(root.label), root.dialog || !Theme.bf2);
+        font-family: Theme.font-family;
+        font-size: root.size;
+        font-weight: root.dialog ? 700 : Theme.button-weight;
+        letter-spacing: root.size * root.tracking;
+    }
+    preferred-width: max(root.min-btn-width, natural.preferred-width + 2 * root.pad-x);
     width: self.preferred-width;
     // How it moves when its screen comes or goes (motion.slint): a menu button is a row of
     // its column, the screen frame makes its bottom buttons feet; `motion-steady` keeps a
@@ -144,14 +154,18 @@ export component PageButton inherits Interaction {
             }
         }
         label-text := Text {
-            x: (parent.width - self.preferred-width) / 2;
+            x: 4px;
             y: 0px;
+            width: max(0px, parent.width - 2 * self.x);
             height: parent.height;
-            text: root.literal-label ? root.label : Theme.format-label(Theme.localized(root.label), root.dialog || !Theme.bf2);
-            font-family: Theme.font-family;
-            font-size: root.size;
-            font-weight: root.dialog ? 700 : Theme.button-weight;
-            letter-spacing: root.size * root.tracking;
+            text: natural.text;
+            font-family: natural.font-family;
+            font-weight: natural.font-weight;
+            property <length> spare: self.width - natural.preferred-width;
+            property <length> unspaced: max(1px, natural.preferred-width - natural.letter-spacing * self.text.character-count);
+            letter-spacing: max(0px, natural.letter-spacing + min(0px, self.spare) / max(1, self.text.character-count));
+            font-size: min(root.size, max(12px, root.size * (self.width / self.unspaced)));
+            overflow: elide;
             color: root.lit ? Theme.bfe-accent-ink : Theme.bfe-text;
             horizontal-alignment: center;
             vertical-alignment: center;

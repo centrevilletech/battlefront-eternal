@@ -25,7 +25,10 @@ export component ThemePicker inherits Rectangle {
     callback theme-selected(int);
     // THEME and its gap, then the box.
     width: 65px + field.width;
-    height: 39px;
+    // In short windows keep the closed field above the title, including on
+    // the second (unblurred) copy shown over dialogs and the pause menu.
+    height: clamp(5 * Theme.vh, 32px, 39px);
+    y: clamp(7 * Theme.vh - self.height - 6px, 4px, 18px);
     HorizontalLayout {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         spacing: 10px;
@@ -41,7 +44,7 @@ export component ThemePicker inherits Rectangle {
             // Wide enough for the longest look's name after the value's room.
             fit-widest: true;
             width: max(178px, self.preferred-width);
-            height: 39px;
+            height: root.height;
             uppercase: false;
             choices: ["Battlefront (2004)", "Battlefront II (2005)", "Eternal"];
             current-index <=> root.current-index;

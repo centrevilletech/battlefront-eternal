@@ -222,7 +222,7 @@ end also the online and credits rows and STEAM & DISCORD,
   INSTANT ACTION HEROES, DIFFICULTY, BATTLE AI, BATTLE SIZE, STATS LINE,
   SIMULATION RATE, RESET TO DEFAULTS.
 - **VIDEO OPTIONS:** the quality preset (its note names the GPU, and warns
-  when the graphics driver draws in software), FULLSCREEN, RESOLUTION,
+  when the graphics driver draws in software), FULLSCREEN, MONITOR, RESOLUTION,
   frame limit, adaptive resolution, render scale (0.25 to 2, with the size of
   the 3D view shown below), upscaler (its note what each costs) and
   sharpening, antialiasing, shadows, texture filtering, compressed
@@ -235,10 +235,23 @@ end also the online and credits rows and STEAM & DISCORD,
 
   FULLSCREEN starts on by default except on Omarchy and Hyprland. Change
   it here or press F11 in the menus or in battle. The game remembers either
-  choice. RESET TO DEFAULTS follows the current desktop again. In fullscreen,
-  RESOLUTION uses the desktop mode unless you choose a monitor mode on
+  choice. RESET TO DEFAULTS follows the current desktop again. MONITOR picks
+  the screen the fullscreen game fills and is remembered by name; on AUTOMATIC,
+  or with that monitor unplugged, the desktop picks. A window is placed by the
+  desktop. A new monitor must be confirmed within 15 seconds, so one that is
+  off never keeps the game. Monitors plugged in while the game runs show after
+  a restart. On macOS the game may move only after you
+  leave and enter fullscreen again, or after a restart. In fullscreen,
+  RESOLUTION is AUTOMATIC, the screen's own mode with its size beside it
+  ("AUTOMATIC (1280X800)"), unless you choose a monitor mode on
   Windows or X11 and confirm it within 15 seconds. Switching to a window
   during the preview cancels the change.
+
+  INTERFACE SCALE changes the size of menus and text. Scaling up stops
+  when the menus would have less than 1024x640 to work with. On a Steam Deck at
+  1280x800 the menus can scale up to 125%, leaving room for the controls
+  and button hints. At 1280x720 the limit is 112.5%. If you choose a larger
+  scale, the game remembers it and uses it when the display has room.
 - **AUDIO OPTIONS:** MASTER, MUSIC, SFX, SPEECH, AMBIENCE and INTERFACE
   VOLUME sliders; SOUND (ENHANCED or CLASSIC), OUTPUT MODE, DYNAMICS, MONO,
   CLARITY; SPEAKER TEST (the audio panel: speaker test and the mix, where a

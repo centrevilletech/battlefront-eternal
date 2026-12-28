@@ -26,6 +26,7 @@ export component PageListRow inherits Interaction {
         : root.badge == "ALL|IMP" ? "IMP"
         : root.badge == "IMP|REB" ? "REB" : "";
     property <color> row-ink: root.selected-row && root.visual-state == ControlState.focused ? Theme.bfe-accent-ink : Theme.bfe-text;
+    property <bool> compact: root.cells.length > 2 && root.width < 30 * Theme.list-font-size;
     preferred-height: Theme.list-row-height;
     height: self.preferred-height;
     opacity: root.visual-state == ControlState.disabled ? 0.4 : 1;
@@ -46,7 +47,7 @@ export component PageListRow inherits Interaction {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             padding-left: Theme.label-inset - 4px;
             padding-right: Theme.label-inset - 4px;
-            spacing: Theme.list-font-size;
+            spacing: (root.compact ? 0.55 : 1) * Theme.list-font-size;
             for cell[index] in root.cells: Text {
                 min-width: 0px;
                 // Column weights decide the widths, not the text's own size.
@@ -56,7 +57,7 @@ export component PageListRow inherits Interaction {
                 font-family: Theme.font-family;
                 font-size: Theme.list-font-size;
                 font-weight: 700;
-                letter-spacing: (root.uppercase ? 0.08 : 0.04) * self.font-size;
+                letter-spacing: (root.uppercase && !root.compact ? 0.08 : 0.04) * self.font-size;
                 color: index == 0 && root.label-color != transparent
                     ? (root.selected-row ? #c80000 : root.label-color) : root.row-ink;
                 vertical-alignment: center;
@@ -109,6 +110,64 @@ export component PageListRow inherits Interaction {
     }
 }
 
+// D-pad navigation changes the model's selection without moving the pointer.
+// Reveal that row when a list opens, the selection moves or its viewport
+// changes. Leave the offset alone while the player scrolls by hand.
+export component PageScroll inherits Rectangle {
+    in property <length> content-height;
+    in-out property <length> content-y <=> view.content-y;
+    in property <length> thumb-outset;
+    out property <bool> overflowing: root.content-height > root.height + 0.5px;
+    out property <length> row-width: max(0px, root.width - (root.overflowing ? 7px : 0px));
+    in property <int> selected-index: -1;
+    in property <bool> follow-selection: true;
+    // Distribute the remainder among whole rows. A list at rest should not
+    // show just the tops of the letters of the next row.
+    in property <length> base-row-height: Theme.list-row-height;
+    property <int> whole-rows: floor((root.height + root.row-spacing + 0.01px) / (root.base-row-height + root.row-spacing));
+    out property <length> row-height: root.whole-rows < 2 ? root.base-row-height
+        : (root.height + root.row-spacing) / root.whole-rows - root.row-spacing;
+    in property <length> row-spacing;
+    property <length> row-top: root.selected-index * (root.row-height + root.row-spacing);
+    function clamp-offset() {
+        root.content-y = clamp(root.content-y, min(0px, root.height - root.content-height), 0px);
+    }
+    public function show-region(top: length, extent: length) {
+        let bottom = top + min(extent, root.height);
+        let offset = clamp(-root.content-y, bottom - root.height, top);
+        root.content-y = -clamp(offset, 0px, max(0px, root.content-height - root.height));
+    }
+    function reveal() {
+        if (!root.follow-selection || root.selected-index < 0 || root.height <= 0px) {
+            root.clamp-offset();
+            return;
+        }
+        root.show-region(root.row-top, root.row-height);
+    }
+    init => { root.reveal(); }
+    changed content-height => { root.clamp-offset(); }
+    changed row-top => { root.reveal(); }
+    changed follow-selection => { if (root.follow-selection) { root.reveal(); } }
+    changed row-height => { root.reveal(); }
+    changed height => { root.reveal(); }
+
+    view := Flickable {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        interactive: root.overflowing;
+        content-width: self.width;
+        content-height: max(self.height, root.content-height);
+        @children
+    }
+    if root.overflowing: Rectangle {
+        x: root.width - 5px + root.thumb-outset;
+        y: clamp(-root.content-y / max(1px, root.content-height - root.height), 0, 1) * (root.height - self.height);
+        width: 4px;
+        height: min(root.height, max(16px, root.height * (root.height / max(1px, root.content-height))));
+        background: Theme.bfe-scroll;
+        border-radius: 2px;
+    }
+}
+
 export component PageList inherits FocusScope {
     in property <[ListEntry]> entries;
     in property <[float]> columns;
@@ -124,23 +183,15 @@ export component PageList inherits FocusScope {
     callback row-activated(int);
     callback list-entered();
     focus-on-tab-navigation: !root.disabled;
-    property <length> stride: Theme.list-row-height + root.row-spacing;
     function focus-from-pointer() {
         if (!root.disabled) {
             if (!root.has-focus && !root.list-focused) {
                 Theme.sound-requested(MenuSound.select);
             }
-            root.focus();
+            // A model-driven list can be under an open dropdown. Passing the
+            // pointer over an exposed row must not take focus from that field.
+            if (!root.model-focus) { root.focus(); }
             root.list-entered();
-        }
-    }
-    changed selected-index => {
-        if (root.selected-index >= 0 && scroll.height > 0px) {
-            if (root.selected-index * root.stride < -scroll.viewport-y) {
-                scroll.viewport-y = -(root.selected-index * root.stride);
-            } else if ((root.selected-index + 1) * Theme.list-row-height + root.selected-index * root.row-spacing > -scroll.viewport-y + scroll.height) {
-                scroll.viewport-y = scroll.height - ((root.selected-index + 1) * Theme.list-row-height + root.selected-index * root.row-spacing);
-            }
         }
     }
     focus-gained(reason) => {
@@ -160,17 +211,19 @@ export component PageList inherits FocusScope {
             }
         }
     }
-    scroll := Flickable {
+    scroll := PageScroll {
         x: 4px; y: 4px;
         width: parent.width - 8px;
         height: parent.height - 8px;
-        viewport-width: self.width;
-        viewport-height: max(self.height, root.entries.length * Theme.list-row-height + max(0, root.entries.length - 1) * root.row-spacing);
+        selected-index: root.selected-index;
+        row-spacing: root.row-spacing;
+        content-height: root.entries.length * scroll.row-height + max(0, root.entries.length - 1) * root.row-spacing;
         rows := VerticalLayout {
             x: 0px; y: 0px;
-            width: scroll.width;
+            width: scroll.row-width;
             spacing: root.row-spacing;
             for entry[index] in root.entries: row := PageListRow {
+                height: scroll.row-height;
                 cells: entry.cells;
                 columns: root.columns;
                 badge: entry.badge;
@@ -195,15 +248,6 @@ export component PageList inherits FocusScope {
                 }
             }
         }
-    }
-    // The thin scrollbar (scrollbar-width: thin, --bfe-scroll thumb on a clear track), shown only when the rows overflow.
-    if scroll.viewport-height > scroll.height + 0.5px: Rectangle {
-        x: root.width - 7px;
-        y: scroll.y + (-scroll.viewport-y / scroll.viewport-height) * scroll.height;
-        width: 4px;
-        height: max(16px, scroll.height * scroll.height / scroll.viewport-height);
-        background: Theme.bfe-scroll;
-        border-radius: 2px;
     }
     key-pressed(event) => {
         if (root.disabled) { return reject; }

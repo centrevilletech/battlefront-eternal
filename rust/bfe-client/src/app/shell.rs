@@ -827,6 +827,8 @@ pub struct ShellHost {
     pub(super) options_scroll_delta: Option<f32>,
     /// Mirrored from `OptionsModel`: whether the Options > UPDATES panel has more content below.
     pub(super) options_can_scroll_down: bool,
+    /// The open option page's panel (left, top, right, bottom in logical pixels), as `OptionsModel` lays it out.
+    pub(super) options_panel: Option<[f64; 4]>,
     /// Mirrored from `OptionsModel`: whether the Options > UPDATES panel is scrolled into notes.
     pub(super) options_scrolled_into_notes: bool,
     /// An Options > UPDATES request for the window app ("updates", "update-check" ...).
@@ -1068,6 +1070,7 @@ impl ShellHost {
             popup_scroll_delta: None,
             options_scroll_delta: None,
             options_can_scroll_down: false,
+            options_panel: None,
             options_scrolled_into_notes: false,
             update_request: None,
             renderer_restart: None,
@@ -1363,7 +1366,7 @@ impl ShellHost {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         opt_ctx.surface_height = self.interface_surface.height;
-        opt_ctx.viewport = Some([self.layout_size[0].max(1) as u32, self.layout_size[1].max(1) as u32]);
+        opt_ctx.viewport = Some(self.size.map(|v| v.max(1) as u32));
         self.options_ctrl = OptionsController::new(settings.interface.clone(), opt_ctx);
 
         // The release's own version (PREVIEW N on the version line); a source
@@ -1443,7 +1446,7 @@ impl ShellHost {
         if self.options_ctrl.stack.is_empty() {
             let mut ctx = self.options_ctrl.context.clone();
             ctx.surface_height = self.interface_surface.height;
-            ctx.viewport = Some([self.layout_size[0].max(1) as u32, self.layout_size[1].max(1) as u32]);
+            ctx.viewport = Some(self.size.map(|v| v.max(1) as u32));
             self.options_ctrl = OptionsController::new(settings.interface.clone(), ctx);
         }
         if let ScreenId::OptionsPage(page) = self.app.current_screen() {
@@ -1499,7 +1502,7 @@ impl ShellHost {
         ctx.has_audio_panel = true;
         ctx.audio_output = crate::online::sound_output::details();
         ctx.surface_height = self.interface_surface.height;
-        ctx.viewport = Some([self.layout_size[0].max(1) as u32, self.layout_size[1].max(1) as u32]);
+        ctx.viewport = Some(self.size.map(|v| v.max(1) as u32));
         self.front_end_options.get_or_insert(front_end);
         self.options_ctrl = OptionsController::new(settings.interface.clone(), ctx);
         if page == "controls" {
@@ -2782,6 +2785,17 @@ impl ShellHost {
         if std::env::var_os("BFE_MENU_INPUT_TRACE").is_some() {
             eprintln!("[menu input] {:?} key={key:?}", self.app.current_screen());
         }
+        // The theme picker is above the entire shell, including the mod
+        // manager and its sheets. Its confirmation must not activate a mod.
+        if let Some(selection) = self.page.dropdown_key(key) {
+            if let Some(index) = selection {
+                self.app.settings.menu_theme = ["bf1", "bf2", "eternal"][index].into();
+                self.options_ctrl
+                    .settings
+                    .set("menuTheme", self.app.settings.menu_theme.clone());
+            }
+            return self.flush_events(settings, audio_router);
+        }
         // A Get and join sheet over the server browser holds the keys until it is answered.
         if let Some(mods) = self.mods.as_mut().filter(|m| m.join.is_some()) {
             mods.key(key, shift);
@@ -2822,15 +2836,6 @@ impl ShellHost {
             }
             return self.flush_events(settings, audio_router);
         }
-        if let Some(selection) = self.page.dropdown_key(key) {
-            if let Some(index) = selection {
-                self.app.settings.menu_theme = ["bf1", "bf2", "eternal"][index].into();
-                self.options_ctrl
-                    .settings
-                    .set("menuTheme", self.app.settings.menu_theme.clone());
-            }
-            return self.flush_events(settings, audio_router);
-        }
         if key == "Tab"
             && matches!(
                 self.app.current_screen(),
@@ -2839,7 +2844,7 @@ impl ShellHost {
             && !self.app.profile.editing
             && self.app.popup.is_none()
         {
-            self.page.dropdown = true;
+            self.page.open_theme_picker(&self.app.settings.menu_theme);
             return self.flush_events(settings, audio_router);
         }
         if self.app.current_screen() == ScreenId::HostDialog
@@ -3076,12 +3081,11 @@ impl ShellHost {
         }
         match self.page.hit(x_px, y_px) {
             Some(bfe_shell::page::Hit::Theme) => {
-                self.page.dropdown = !self.page.dropdown;
-                self.page.dropdown_cursor = match self.app.settings.menu_theme.as_str() {
-                    "bf1" => 0,
-                    "bf2" => 1,
-                    _ => 2,
-                };
+                if self.page.dropdown {
+                    self.page.dropdown = false;
+                } else {
+                    self.page.open_theme_picker(&self.app.settings.menu_theme);
+                }
                 return self.flush_events(settings, audio_router);
             }
             Some(bfe_shell::page::Hit::Look(index)) => {
@@ -3426,8 +3430,7 @@ impl ShellHost {
         self.layout_size = layout_size;
         self.interface_surface = shell_textures_to_interface_surface(&self.textures, layout_size);
         self.options_ctrl.context.surface_height = self.interface_surface.height;
-        self.options_ctrl.context.viewport =
-            Some([layout_size[0] as u32, layout_size[1] as u32]);
+        self.options_ctrl.context.viewport = Some(new_size.map(|v| v as u32));
         self.options_ctrl.refresh_active_screen();
         self.frames = 0;
         Ok(())

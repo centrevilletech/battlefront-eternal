@@ -210,6 +210,16 @@ impl Default for DesktopSettings {
 }
 
 impl DesktopSettings {
+    /// Only the player's explicit answer enables sharing. The legacy
+    /// `discordPresence` flag defaults to true even on an unanswered install.
+    pub fn discord_detail(&self) -> &'static str {
+        match self.presence.as_ref().and_then(|p| p.discord.as_deref()) {
+            Some("full") => "full",
+            Some("game") => "game",
+            _ => "off",
+        }
+    }
+
     /// Ports `enhancedSoundWanted` from the desktop host: returns true
     /// unless the player explicitly set `enhancedSound` to `false`.
     pub fn enhanced_sound_wanted(&self) -> bool {

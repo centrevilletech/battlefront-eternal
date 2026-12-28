@@ -570,7 +570,14 @@ impl SlintHost {
         } else {
             1.0
         };
-        if (self.adapter.effective_scale.get() - scale).abs() > 1e-4 {
+        let old = self.adapter.effective_scale.get();
+        if (old - scale).abs() > 1e-4 {
+            // A stationary mouse or stick pointer can click before the next
+            // motion event. Keep the cached hit position at the same pixel.
+            let factor = (old / scale) as f32;
+            self.cursor_position.x *= factor;
+            self.cursor_position.y *= factor;
+            self.gate.rescale(factor);
             self.adapter.effective_scale.set(scale);
             self.resize();
         }
@@ -694,16 +701,19 @@ impl SlintHost {
         if self.root.global::<Theme>().get_menu_theme().as_str() != menu_theme {
             self.root.global::<Theme>().set_menu_theme(menu_theme.into());
         }
-        if self.root.get_theme_index() != theme_idx {
-            self.root.set_theme_index(theme_idx);
-        }
-
         if shell.page.dropdown != self.last_shell_dropdown {
             self.root.set_theme_picker_open(shell.page.dropdown);
-            self.last_shell_dropdown = shell.page.dropdown;
+        } else if self.root.get_theme_picker_open() && !shell.page.dropdown {
+            shell.page.open_theme_picker(menu_theme);
         } else {
             shell.page.dropdown = self.root.get_theme_picker_open();
-            self.last_shell_dropdown = shell.page.dropdown;
+        }
+        self.last_shell_dropdown = shell.page.dropdown;
+        // Show the cursor while browsing without applying a different look
+        // until the player confirms it.
+        let shown = if shell.page.dropdown { shell.page.dropdown_cursor as i32 } else { theme_idx };
+        if self.root.get_theme_index() != shown {
+            self.root.set_theme_index(shown);
         }
 
         let id = if shell.app.current_screen() == ScreenId::Popup {
@@ -1369,6 +1379,8 @@ impl SlintHost {
             } if !locked
                 && !((self.root.get_profile_editing() || self.mp_text_focused())
                     && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape)))
+                // The host form's two text boxes: Tab is the form's own step.
+                && !(self.host_text_focused() && matches!(event.logical_key, WinitKey::Named(NamedKey::Tab)))
                 // The bug report's message box: Escape leaves the sheet and Tab steps to SEND,
                 // both through the pause menu; every other key is the box's (Enter is a new line).
                 && !(self.bug_text_focused()

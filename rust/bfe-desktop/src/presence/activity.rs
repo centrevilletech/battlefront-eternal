@@ -203,6 +203,7 @@ pub fn discord_activity(
             let text = match state.loader.as_deref() {
                 Some("update") => "Updating the game",
                 Some("preparing") => "Preparing game data",
+                Some("battle") => "Loading a battle",
                 _ => "Starting up",
             };
             activity.insert("details".to_string(), Value::String(text.to_string()));

@@ -738,6 +738,9 @@ impl ShellApp {
             HostControl::Page(page) => {
                 self.host_form.page = page.and_then(|i| Self::host_pages().get(i).copied());
                 self.host_form.choice = None;
+                if self.host_form.page.is_some() && matches!(self.host_form.focus, 4 | 6 | 9 | 10) {
+                    self.host_form.focus = 5;
+                }
                 self.sound_queue.push("shell_select_change");
             }
             HostControl::Setting(id, value) => {
@@ -794,17 +797,21 @@ impl ShellApp {
             }
             return true;
         }
-        // Focus ids: 1 network, 0 session name, 9 game, 4 maps, 6 playlist, 10
-        // ready-made, 12 back, 13 start.
-        const ORDER: [usize; 8] = [1, 0, 9, 4, 6, 10, 12, 13];
+        // Network, session name, password, the session picker (game, maps, playlist, ready-made),
+        // relay, back, start. A settings page replaces the picker.
+        let order: &[usize] = if self.host_form.page.is_some() {
+            &[1, 0, 2, 5, 12, 13]
+        } else {
+            &[1, 0, 2, 9, 4, 6, 10, 5, 12, 13]
+        };
         let focus = self.host_form.focus;
-        let at = ORDER.iter().position(|f| *f == focus).unwrap_or(0);
+        let at = order.iter().position(|f| *f == focus).unwrap_or(0);
         let selects = |f: usize| matches!(f, 1 | 5 | 9 | 10);
         match key {
             "Escape" => self.host_control(HostControl::Cancel),
             "Tab" => {
-                let step = if shift { ORDER.len() - 1 } else { 1 };
-                self.host_form.focus = ORDER[(at + step) % ORDER.len()];
+                let step = if shift { order.len() - 1 } else { 1 };
+                self.host_form.focus = order[(at + step) % order.len()];
             }
             "ArrowUp" | "ArrowDown" if focus == 4 || focus == 6 => {
                 let down = key == "ArrowDown";
@@ -826,7 +833,10 @@ impl ShellApp {
                 f if selects(f) => HostControl::Select(f),
                 4 => HostControl::AddMaps,
                 12 => HostControl::Cancel,
-                _ => HostControl::Start,
+                13 => HostControl::Start,
+                // Confirming a playlist row or an unfocused editor must never
+                // start a server. The two text inputs handle their own Return.
+                _ => return true,
             }),
             _ => {}
         }

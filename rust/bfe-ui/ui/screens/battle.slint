@@ -698,7 +698,7 @@ export component BattleScoreboardScreen inherits Rectangle {
 
     if BattleModel.score-show-left-foot : PageButton {
         x: root.edge;
-        y: 97.0 * Theme.vh - self.height;
+        y: root.height - Theme.footer-bottom - self.height;
         variant: ButtonVariant.small;
         label: BattleModel.score-left-foot-label;
         activated => { BattleModel.score-left-foot-clicked(); }
@@ -706,7 +706,7 @@ export component BattleScoreboardScreen inherits Rectangle {
 
     if BattleModel.score-show-mid-foot : PageButton {
         x: (root.width - self.width) * 0.5;
-        y: 97.0 * Theme.vh - self.height;
+        y: root.height - Theme.footer-bottom - self.height;
         variant: ButtonVariant.small;
         label: Theme.localized("DETAILS");
         activated => { BattleModel.score-mid-foot-clicked(); }
@@ -714,7 +714,7 @@ export component BattleScoreboardScreen inherits Rectangle {
 
     if BattleModel.score-show-right-foot : PageButton {
         x: root.width - root.edge - self.width;
-        y: 97.0 * Theme.vh - self.height;
+        y: root.height - Theme.footer-bottom - self.height;
         variant: ButtonVariant.small;
         label: Theme.localized("AWARDS");
         activated => { BattleModel.score-right-foot-clicked(); }
@@ -727,7 +727,7 @@ component PauseMainBody inherits Rectangle {
     property <length> rows-height: BattleModel.pause-main-rows.length * Theme.button-height
         + max(0, BattleModel.pause-main-rows.length - 1) * Theme.bfe-gap + 8px;
     property <length> pad-top: 7 * Theme.vh;
-    property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
+    property <length> pad-bottom: Theme.frame-bottom;
     property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
     property <length> head-body-gap: 5 * Theme.vh;
 
@@ -765,7 +765,7 @@ component PauseOptionsBody inherits Rectangle {
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
     property <length> rows-height: 5 * Theme.button-height + 4 * Theme.bfe-gap + 8px;
     property <length> pad-top: 7 * Theme.vh;
-    property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
+    property <length> pad-bottom: Theme.frame-bottom;
     property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
     property <length> head-body-gap: 5 * Theme.vh;
 
@@ -805,7 +805,7 @@ component PauseOptionsBody inherits Rectangle {
 component PausePlayerListBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> pad-top: 7 * Theme.vh;
-    property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
+    property <length> pad-bottom: Theme.frame-bottom;
     clock := MotionClock {}
     property <bool> body-moves: root.leaving || clock.entering || clock.leaving;
     property <float> body-p: (root.leaving || clock.leaving) ? Motion.body-out : Motion.body-in;
@@ -834,7 +834,9 @@ component PausePlayerListBody inherits Rectangle {
             disabled: root.leaving;
             columns: [1];
             entries: BattleModel.pause-players;
-            selected-index: BattleModel.pause-selected-player;
+            model-focus: true;
+            list-focused: Theme.keyboard-nav && !BattleModel.pause-back-focused && !BattleModel.theme-picker-open;
+            selected-index <=> BattleModel.pause-selected-player;
             chosen(idx) => { if (!root.leaving) { BattleModel.pause-player-selected(idx); } }
         }
         action := PageButton {
@@ -861,7 +863,7 @@ component PausePlayerListBody inherits Rectangle {
 component PauseBugReportBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> pad-top: 7 * Theme.vh;
-    property <length> pad-bottom: 6 * Theme.vh + max(34px, min(46px, 4.6 * Theme.vh));
+    property <length> pad-bottom: Theme.frame-bottom;
     property <length> sheet-width: min(760px, 86 * Theme.vw - 16px);
     property <length> box-height: max(120px, min(320px, 34 * Theme.vh));
     property <length> gap: 2.2 * Theme.vh;
@@ -1071,7 +1073,6 @@ export component BattlePauseScreen inherits Rectangle {
         // it above the blurred page.
         if BattleModel.pause-subscreen != "confirm" && !Motion.popup-closing : ThemePicker {
             x: parent.width - Theme.bfe-edge - self.width;
-            y: 18px;
             current-index <=> BattleModel.theme-index;
             open <=> BattleModel.theme-picker-open;
             theme-selected(idx) => { BattleModel.pause-theme-changed(idx); }
@@ -1107,7 +1108,6 @@ export component BattleModalScreen inherits Rectangle {
 
         ThemePicker {
             x: parent.width - Theme.bfe-edge - self.width;
-            y: 18px;
             current-index <=> BattleModel.theme-index;
             open <=> BattleModel.theme-picker-open;
             theme-selected(idx) => { BattleModel.pause-theme-changed(idx); }

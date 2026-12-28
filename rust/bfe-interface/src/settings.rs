@@ -525,7 +525,8 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 20] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 21] = [
+    "monitor",
     "enhanceModAudio",
     "serverBrowserPrivacy",
     "alwaysUseRelay",
@@ -563,7 +564,11 @@ pub fn effective_interface_scale(phys_size: [i32; 2], display_scale: f64, settin
     } else {
         1.0
     };
-    let max_safe = (phys_w / 640.0).min(phys_h / 400.0).max(1.0);
+    // Keep room for the server filters, the battle picker and the controls list.
+    // A 1280x800 handheld reporting 2x would otherwise get a 640x400 menu.
+    // Limit the *effective* scale, so docking restores the player's choice.
+    // A window already smaller than the layout keeps its native pixels.
+    let max_safe = (phys_w / 1024.0).min(phys_h / 640.0).max(1.0);
     let auto_scale = display.max((phys_h / 1080.0).max(1.0));
     let chosen = if setting.is_empty() || setting.eq_ignore_ascii_case("auto") {
         auto_scale
@@ -586,7 +591,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 83] = [
+pub const DEFAULTS: [SettingDefault; 84] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -698,6 +703,8 @@ pub const DEFAULTS: [SettingDefault; 83] = [
     SettingDefault::s("viewDistance", "original"),
     // The host supplies the window mode when this profile has no explicit preference.
     SettingDefault::b("fullscreen", true),
+    // The monitor the full screen fills (`"auto"`, or its name as the system gives it).
+    SettingDefault::s("monitor", "auto"),
     // 37b. Full-screen output resolution (`"desktop"`, or `"WxH"`: one of the monitor's modes).
     SettingDefault::s("displayMode", "desktop"),
     // 37c. Interface scale (`"auto"` follows display scale and high-resolution panels, or a manual step).
@@ -1436,7 +1443,7 @@ impl Settings {
 
         // An older partial profile only saves this session's changes.
         // Keep these preferences across later edits.
-        if matches!(key, "fullscreen" | "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
+        if matches!(key, "fullscreen" | "monitor" | "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
             | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio") {
             self.complete = true;
         }
@@ -1857,15 +1864,33 @@ mod tests {
         assert!((effective_interface_scale([2560, 1600], 2.0, "1.25") - 1.25).abs() < 1e-6);
         assert!((effective_interface_scale([1920, 1080], 1.0, "0.75") - 0.75).abs() < 1e-6);
         assert!((effective_interface_scale([640, 480], 2.0, "auto") - 1.0).abs() < 1e-6);
-        assert!((effective_interface_scale([1280, 720], 1.0, "2") - 1.8).abs() < 1e-6);
         // Invalid scale inputs fall back safely.
         assert!((effective_interface_scale([1920, 1080], f64::NAN, "bogus") - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn interface_scale_leaves_room_for_handheld_menus_and_respects_docking() {
+        for setting in ["auto", "1.25", "1.5", "1.75", "2"] {
+            for display in [1.25, 1.5, 2.0, 2.25] {
+                let deck = effective_interface_scale([1280, 800], display, setting);
+                assert_eq!(deck, 1.25);
+                assert_eq!([1280.0 / deck, 800.0 / deck], [1024.0, 640.0]);
+                assert_eq!(effective_interface_scale([1280, 720], display, setting), 1.125);
+            }
+        }
+        // Both axes constrain layout. Keep manual reductions and restore larger
+        // steps on a screen with room, without changing the stored preference.
+        assert_eq!(effective_interface_scale([1280, 1024], 2.0, "auto"), 1.25);
+        assert_eq!(effective_interface_scale([1280, 800], 1.0, "auto"), 1.0);
+        assert_eq!(effective_interface_scale([1280, 800], 2.0, "0.75"), 0.75);
+        assert_eq!(effective_interface_scale([2560, 1440], 1.0, "2"), 2.0);
+        assert_eq!(effective_interface_scale([800, 600], 2.0, "auto"), 1.0);
     }
 
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 83);
+        assert_eq!(DEFAULTS.len(), 84);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

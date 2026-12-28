@@ -1,0 +1,525 @@
+//! Lay out the game menus without a display and hit-test the same controls a stick pointer uses.
+use super::super::slint_ui::{configure, IaModel, MpModel, ReplayEntryItem, Theme};
+use super::*;
+use i_slint_core::{renderer::RendererSealed, window::WindowInner};
+use slint::platform::{self, PointerEventButton, WindowAdapter, WindowEvent};
+use std::{cell::Cell, rc::Weak};
+
+/// Measures text with the bundled fonts and draws nothing.
+#[derive(Default)]
+struct Measure(RefCell<Option<Weak<dyn WindowAdapter>>>);
+
+impl RendererSealed for Measure {
+    fn set_window_adapter(&self, adapter: &Rc<dyn WindowAdapter>) {
+        *self.0.borrow_mut() = Some(Rc::downgrade(adapter));
+    }
+    fn window_adapter(&self) -> Option<Rc<dyn WindowAdapter>> {
+        self.0.borrow().as_ref()?.upgrade()
+    }
+    fn supports_transformations(&self) -> bool {
+        true
+    }
+}
+
+struct Screen {
+    window: slint::Window,
+    renderer: Measure,
+    size: Cell<slint::PhysicalSize>,
+}
+
+impl WindowAdapter for Screen {
+    fn window(&self) -> &slint::Window {
+        &self.window
+    }
+    fn renderer(&self) -> &dyn platform::Renderer {
+        &self.renderer
+    }
+    fn size(&self) -> slint::PhysicalSize {
+        self.size.get()
+    }
+}
+
+struct Host;
+
+// Slint installs one platform per thread. Hand it a fresh window for
+// each menu, including when a single thread runs multiple cases.
+thread_local! {
+    static NEXT_SCREEN: Cell<Option<Rc<Screen>>> = {
+        platform::set_platform(Box::new(Host)).unwrap();
+        Cell::new(None)
+    };
+}
+
+impl platform::Platform for Host {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+        Ok(NEXT_SCREEN.take().expect("test menu has a screen"))
+    }
+}
+
+struct Menu {
+    root: GameUi,
+    screen: Rc<Screen>,
+    models: OptionsModels,
+}
+
+impl Menu {
+    fn new() -> Self {
+        let screen = Rc::new_cyclic(|weak: &Weak<Screen>| Screen {
+            window: slint::Window::new(weak.clone()),
+            renderer: Measure::default(),
+            size: Cell::new(slint::PhysicalSize::new(1280, 720)),
+        });
+        NEXT_SCREEN.with(|next| next.set(Some(screen.clone())));
+        let root = GameUi::new().unwrap();
+        configure(&root, |_| {});
+        let models = OptionsModels::install(&root);
+        root.set_shell_visible(true);
+        root.set_active_screen("options".into());
+        let model = root.global::<OptionsModel>();
+        model.set_subscreen("options".into());
+        model.set_middle_label("RESET TO DEFAULTS".into());
+        Self {
+            root,
+            screen,
+            models,
+        }
+    }
+
+    /// Resolve changes to repeaters, layout and scroll position without drawing.
+    fn settle(&self) {
+        for _ in 0..6 {
+            WindowInner::from_pub(self.root.window()).ensure_tree_instantiated();
+            platform::update_timers_and_animations();
+        }
+    }
+
+    fn resize(&self, size: [u32; 2], scale: f32) {
+        self.screen
+            .size
+            .set(slint::PhysicalSize::new(size[0], size[1]));
+        self.root.global::<Theme>().set_scale_factor(scale);
+        self.root
+            .window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        self.root.window().dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(size[0] as f32 / scale, size[1] as f32 / scale),
+        });
+        self.settle();
+    }
+
+    fn page(&self, id: &str, rows: usize, bindings: usize) {
+        let options: Vec<_> = (0..rows)
+            .map(|i| OptionsRowItem {
+                label: format!("OPTION {i}").into(),
+                kind: SlintOptionKind::Choice,
+                ..Default::default()
+            })
+            .collect();
+        let entries: Vec<_> = (0..bindings)
+            .map(|i| BindingRow {
+                cells: vec![format!("COMMAND {i}").into(), "A".into()],
+                disabled: false,
+            })
+            .collect();
+        let tabs: Vec<_> = ["infantry", "vehicle", "starfighter", "jedi", "turret"]
+            .map(|id| OptionsTabItem {
+                id: id.into(),
+                label: id.to_uppercase().into(),
+            })
+            .into();
+        let model = self.root.global::<OptionsModel>();
+        model.set_subscreen(id.into());
+        model.set_has_bindings(bindings > 0);
+        sync_rows(&self.models.option_rows, &options);
+        sync_rows(&self.models.tabs, &tabs);
+        sync_binding_entries(&self.models.binding_entries, &entries);
+    }
+
+    /// The panel's top and bottom, and where the bottom buttons start.
+    fn panel(&self) -> [f32; 3] {
+        let (model, theme) = (
+            self.root.global::<OptionsModel>(),
+            self.root.global::<Theme>(),
+        );
+        let top = model.get_body_top() + model.get_panel_y();
+        let foot = theme.get_viewport_height()
+            - theme.get_footer_bottom()
+            - theme.get_button_small_height();
+        [top, top + model.get_panel_height(), foot]
+    }
+
+    fn click(&self, x: f32, y: f32) {
+        let (position, button) = (slint::LogicalPosition::new(x, y), PointerEventButton::Left);
+        self.root
+            .window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        self.root
+            .window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        self.root
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        self.settle();
+    }
+}
+
+#[test]
+fn option_pages_keep_clear_of_the_bottom_buttons_from_their_first_frame() {
+    let menu = Menu::new();
+    let model = menu.root.global::<OptionsModel>();
+    for (size, scale) in [
+        ([1280, 800], 1.),
+        ([1280, 800], 1.25),
+        ([1280, 720], 1.),
+        ([1280, 720], 1.125),
+        ([960, 720], 1.),
+        ([1920, 1080], 1.),
+        ([2560, 1440], 4. / 3.),
+        // Below the smallest menu size, as a small desktop window can still be.
+        ([1280, 800], 2.),
+    ] {
+        for look in ["bf1", "bf2", "eternal"] {
+            menu.root.global::<Theme>().set_menu_theme(look.into());
+            menu.page("options", 0, 0);
+            menu.resize(size, scale);
+            for (id, rows, bindings) in [
+                ("options-video", 40, 0),
+                ("options-game", 4, 0),
+                ("options-controls", 3, 34),
+                ("options-controls", 1, 18),
+            ] {
+                let place = format!("{id} with {rows} rows at {size:?} / {scale} in {look}");
+                menu.page(id, rows, bindings);
+                // Known before the page itself is made: the blur under it is right in its first frame.
+                let first = menu.panel();
+                menu.settle();
+                let [top, bottom, foot] = menu.panel();
+                assert!(
+                    first
+                        .iter()
+                        .zip([top, bottom, foot])
+                        .all(|(a, b)| (a - b).abs() < 0.5),
+                    "{place}: moved"
+                );
+                assert!(
+                    top > 0. && bottom > top && bottom < foot,
+                    "{place}: {top}..{bottom}, buttons at {foot}"
+                );
+                if bindings > 0 {
+                    assert!(
+                        model.get_visible_bindings() >= 5,
+                        "{place}: {} bindings",
+                        model.get_visible_bindings()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn docking_returns_the_top_row_to_view_when_the_whole_page_fits() {
+    let menu = Menu::new();
+    let model = menu.root.global::<OptionsModel>();
+    let clicked = Rc::new(Cell::new(-1));
+    let hit = clicked.clone();
+    model.on_option_activated(move |i| hit.set(i));
+    menu.resize([1280, 800], 1.25);
+    menu.page("options-game", 13, 0);
+    model.set_selected_option(12);
+    menu.settle();
+    assert!(model.get_visible_options() < 13);
+    menu.resize([1920, 1080], 1.);
+    assert!(model.get_visible_options() >= 13);
+    let y = menu.panel()[0]
+        + model.get_panel_pad_y()
+        + menu.root.global::<Theme>().get_option_height() / 2.;
+    menu.click(540., y);
+    assert_eq!(clicked.get(), 0);
+}
+
+#[test]
+fn every_binding_can_be_reached_where_the_page_scrolls_as_one() {
+    let menu = Menu::new();
+    let model = menu.root.global::<OptionsModel>();
+    let clicked = Rc::new(Cell::new((-1, -1)));
+    let (option, binding) = (clicked.clone(), clicked.clone());
+    model.on_option_activated(move |i| option.set((i, option.get().1)));
+    model.on_binding_selected(move |i| binding.set((binding.get().0, i)));
+    menu.resize([1280, 800], 2.);
+    menu.page("options-controls", 3, 34);
+    menu.settle();
+    let theme = menu.root.global::<Theme>();
+    let row = theme.get_list_row_height();
+
+    // The pad moves down to the last binding: it stands at the panel's bottom.
+    theme.set_keyboard_nav(true);
+    model.set_options_focused(false);
+    model.set_bindings_focused(true);
+    model.set_selected_binding(33);
+    menu.settle();
+    menu.click(
+        320.,
+        menu.panel()[1] - model.get_panel_pad_y() - 4. - row / 2.,
+    );
+    assert_eq!(clicked.get().1, 33);
+
+    // And back up to the first option, under the tabs.
+    theme.set_keyboard_nav(true);
+    model.set_bindings_focused(false);
+    model.set_options_focused(true);
+    menu.settle();
+    let under_tabs =
+        menu.panel()[0] + model.get_panel_pad_y() + 49. + theme.get_viewport_height() / 100.;
+    menu.click(120., under_tabs + theme.get_option_height() / 2.);
+    assert_eq!(clicked.get().0, 0);
+}
+
+#[test]
+fn page_down_moves_by_the_rows_in_view() {
+    let mut page = bfe_interface::option_pages::controls_page(
+        &Default::default(),
+        &Default::default(),
+        "infantry",
+    );
+    set_visible_rows(&mut page, 3, 7);
+    let Some(Widget::List(list)) = page.widgets.iter().find(|w| matches!(w, Widget::List(_)))
+    else {
+        panic!()
+    };
+    assert_eq!(list.shown, 7);
+    // The rows above the bindings never scroll by pages.
+    let Some(Widget::Options(opts)) = page
+        .widgets
+        .iter()
+        .find(|w| matches!(w, Widget::Options(_)))
+    else {
+        panic!()
+    };
+    assert_ne!(opts.shown, 3);
+}
+
+#[test]
+fn only_the_automatic_resolution_is_split_for_translation() {
+    fn translate(text: &str) -> &str {
+        match text {
+            "AUTOMATIC" => "AUTOMATIQUE",
+            "WGPU VULKAN (EXPERIMENTAL)" => "WHOLE LABEL",
+            _ => panic!("unexpected translation key {text}"),
+        }
+    }
+    assert_eq!(
+        value_caption("AUTOMATIC (1280x800)", translate),
+        "AUTOMATIQUE (1280x800)"
+    );
+    assert_eq!(value_caption("AUTOMATIC", translate), "AUTOMATIQUE");
+    assert_eq!(
+        value_caption("WGPU VULKAN (EXPERIMENTAL)", translate),
+        "WHOLE LABEL"
+    );
+}
+
+#[test]
+fn the_deck_pointer_reaches_the_selected_map_and_the_end_of_the_filter_list() {
+    let menu = Menu::new();
+    menu.resize([1280, 800], 1.25);
+    let theme = menu.root.global::<Theme>();
+    theme.set_keyboard_nav(true);
+    let selected = Rc::new(Cell::new(-1));
+
+    // Start Instant Action with a selection below the fold. The last map
+    // should be visible at the bottom of the left list without a first key.
+    menu.root.set_active_screen("ia".into());
+    let ia = menu.root.global::<IaModel>();
+    let maps = (0..24).map(|_| ListEntry::default()).collect::<Vec<_>>();
+    ia.set_setup_maps(Rc::new(slint::VecModel::from(maps)).into());
+    ia.set_setup_map_index(23);
+    ia.set_setup_page_index(-1);
+    let hit = selected.clone();
+    ia.on_setup_map_selected(move |index| hit.set(index));
+    menu.settle();
+    menu.click(225., 400.);
+    assert_eq!(selected.get(), 23);
+
+    // Open two neighbouring filters by pointer, then step down the second
+    // one with the pad. Only that popup should receive the click.
+    menu.root.set_active_screen("mp".into());
+    let mp = menu.root.global::<MpModel>();
+    mp.set_browser_active(true);
+    mp.set_mods_filter_shown(true);
+    let maps = (0..26)
+        .map(|i| slint::format!("Map {i}"))
+        .collect::<Vec<_>>();
+    mp.set_map_options(Rc::new(slint::VecModel::from(maps)).into());
+    let hit = selected.clone();
+    mp.on_map_selected(move |index| hit.set(index));
+    menu.settle();
+    menu.click(415., 190.);
+    assert!(mp.get_era_open());
+    menu.click(100., 190.);
+    assert!(!mp.get_era_open() && mp.get_map_open());
+    mp.set_map_index(25);
+    menu.settle();
+    menu.click(100., 500.);
+    assert_eq!(selected.get(), 25);
+    assert!(!mp.get_map_open());
+}
+
+#[test]
+fn the_server_table_keeps_whole_rows_and_follows_the_pad_after_resizing() {
+    use super::super::slint_ui::BrowserRowItem;
+
+    let menu = Menu::new();
+    menu.resize([1280, 800], 1.25);
+    menu.root.set_active_screen("mp".into());
+    let theme = menu.root.global::<Theme>();
+    theme.set_keyboard_nav(true);
+    let mp = menu.root.global::<MpModel>();
+    mp.set_browser_active(true);
+    mp.set_mods_filter_shown(true);
+    let rows = vec![BrowserRowItem::default(); 22];
+    mp.set_server_rows(Rc::new(slint::VecModel::from(rows)).into());
+    mp.set_selected_row_index(20);
+    let picked = Rc::new(Cell::new(-1));
+    let hit = picked.clone();
+    mp.on_row_selected(move |index| hit.set(index));
+    menu.settle();
+    menu.click(180., 355.);
+    assert_eq!(picked.get(), 20);
+
+    // Sorting can move the selection while the pointer is browsing the
+    // bottom of the list. Resizing alone should not jump to the first row.
+    theme.set_keyboard_nav(false);
+    mp.set_selected_row_index(0);
+    menu.resize([1600, 900], 1.25);
+    menu.click(180., 280.);
+    assert!(picked.get() > 0);
+    theme.set_keyboard_nav(true);
+    menu.settle();
+    menu.click(180., 280.);
+    assert_eq!(picked.get(), 0);
+    // Five full rows fit. The bottom edge must not hit a sliver of a sixth.
+    menu.click(180., 418.);
+    assert_eq!(picked.get(), 4);
+}
+
+#[test]
+fn host_shoulders_release_both_editors_and_the_game_popup_covers_the_next_column() {
+    let menu = Menu::new();
+    // Present an active window as the game does before entering Host.
+    menu.root.show().unwrap();
+    menu.root
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    menu.resize([1280, 800], 1.25);
+    menu.root.set_active_screen("host".into());
+    let mp = menu.root.global::<MpModel>();
+    mp.set_host_active(true);
+    mp.set_host_focus(0);
+    menu.settle();
+    assert!(mp.get_host_name_focused());
+    mp.set_host_focus(2);
+    menu.settle();
+    assert!(mp.get_host_password_focused() && !mp.get_host_name_focused());
+    menu.root.set_theme_picker_open(true);
+    menu.settle();
+    assert!(!mp.get_host_password_focused());
+    menu.root.set_theme_picker_open(false);
+    menu.settle();
+    assert!(mp.get_host_password_focused());
+    mp.set_host_focus(9);
+    menu.settle();
+    assert!(!mp.get_host_password_focused() && !mp.get_host_name_focused());
+
+    let selected = Rc::new(Cell::new(-1));
+    let hit = selected.clone();
+    mp.on_host_game_selected(move |index| hit.set(index));
+    menu.click(235., 205.);
+    assert!(mp.get_host_games_open());
+    // The right edge of the second choice lies over the Mode column.
+    menu.click(375., 270.);
+    assert_eq!(selected.get(), 1);
+    assert!(!mp.get_host_games_open());
+}
+
+#[test]
+fn a_pause_theme_preview_only_changes_the_look_on_confirm() {
+    use super::super::{gamepad::pause_theme_key, slint_ui::BattleModel};
+    use crate::input::controller::PadKey;
+
+    let menu = Menu::new();
+    let battle = menu.root.global::<BattleModel>();
+    let applied = Rc::new(Cell::new(-1));
+    let hit = applied.clone();
+    battle.on_pause_theme_changed(move |index| hit.set(index));
+    for key in [PadKey::East, PadKey::South] {
+        battle.set_theme_index(2);
+        battle.set_theme_picker_open(true);
+        pause_theme_key(&battle, PadKey::Down);
+        assert_eq!(battle.get_theme_index(), 0);
+        assert_eq!(applied.get(), -1);
+        pause_theme_key(&battle, key);
+        assert!(!battle.get_theme_picker_open());
+        assert_eq!(applied.get(), if key == PadKey::East { -1 } else { 0 });
+    }
+}
+
+#[test]
+fn browsing_ready_made_lists_only_replaces_the_playlist_on_confirm() {
+    use super::super::gamepad::ready_list_key;
+    use crate::input::controller::PadKey;
+
+    let menu = Menu::new();
+    let ia = menu.root.global::<IaModel>();
+    ia.set_setup_ready_options(
+        Rc::new(slint::VecModel::from(vec![
+            "Choose".into(),
+            "First".into(),
+            "Second".into(),
+        ]))
+        .into(),
+    );
+    let applied = Rc::new(Cell::new(-1));
+    let hit = applied.clone();
+    ia.on_setup_ready_selected(move |index| hit.set(index));
+    for key in [PadKey::East, PadKey::South] {
+        ia.set_setup_ready_open(true);
+        ready_list_key(&ia, PadKey::Down);
+        ready_list_key(&ia, PadKey::Down);
+        assert_eq!(ia.get_setup_ready_index(), 2);
+        assert_eq!(applied.get(), -1);
+        ready_list_key(&ia, key);
+        assert!(!ia.get_setup_ready_open());
+        assert_eq!(ia.get_setup_ready_index(), 0);
+        assert_eq!(applied.get(), if key == PadKey::East { -1 } else { 2 });
+    }
+}
+
+#[test]
+fn replay_actions_stay_above_the_pad_hint_with_a_full_page() {
+    let menu = Menu::new();
+    menu.resize([1280, 800], 1.25);
+    menu.root.set_active_screen("replays".into());
+    menu.root.set_replays_open(true);
+    menu.root
+        .set_pad_hint("A Select   B Back   R stick Pointer".into());
+    menu.root.set_replay_page(2);
+    menu.root.set_replay_pages(3);
+    menu.root.set_replay_entries(
+        Rc::new(slint::VecModel::from(vec![ReplayEntryItem::default(); 6])).into(),
+    );
+    let selected = Rc::new(Cell::new(-1));
+    let hit = selected.clone();
+    menu.root.on_row_activated(move |index| hit.set(index));
+    menu.settle();
+    menu.click(140., 596.);
+    assert_eq!(selected.get(), 6);
+    menu.click(512., 635.);
+    assert_eq!(
+        selected.get(),
+        6,
+        "the controller hint must not activate a button"
+    );
+}

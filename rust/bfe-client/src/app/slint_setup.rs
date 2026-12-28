@@ -595,6 +595,7 @@ fn sync_view_to_model(
         {
             continue;
         }
+        let label = super::text_language::caption(label);
         let shown = if look == 1 {
             replace_whole_word_gog(&bfe_ui::format_label(label, false))
         } else {
@@ -607,7 +608,7 @@ fn sync_view_to_model(
             used = 0.0;
         }
         rows.last_mut().unwrap().push(SetupActionItem {
-            label: super::text_language::caption(label.as_str()).into(),
+            label: label.into(),
             action_index: i as i32,
         });
         used += bw + gap;
@@ -623,6 +624,7 @@ fn sync_view_to_model(
     } else {
         cursor as i32
     });
+    model.set_focused_action(if focus == Some(cursor) { cursor as i32 } else { -1 });
 
     if let Some(link_idx) = view.link_action {
         model.set_details_visible(true);

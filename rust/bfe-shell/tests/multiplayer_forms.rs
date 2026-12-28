@@ -36,6 +36,54 @@ fn app() -> ShellApp {
     app
 }
 #[test]
+fn host_keys_reach_network_and_relay_without_stepping_hidden_controls() {
+    let mut app = app();
+    app.host_key("Tab", true);
+    assert_eq!(app.host_form.focus, 1);
+    app.host_key("Enter", false);
+    app.host_key("ArrowUp", false);
+    assert_eq!(app.host_form.choice, Some(1));
+    assert!(app.host_config.lan_only);
+    app.host_key("Enter", false);
+    assert!(!app.host_config.lan_only);
+    for expected in [0, 2, 9, 4, 6, 10, 5] {
+        app.host_key("Tab", false);
+        assert_eq!(app.host_form.focus, expected);
+    }
+    app.host_key("Enter", false);
+    app.host_key("ArrowDown", false);
+    app.host_key("Escape", false);
+    assert_eq!(app.host_config.relay_policy, "auto");
+    assert_eq!(app.current_screen(), ScreenId::HostDialog);
+    app.host_key("Tab", true);
+    assert_eq!(app.host_form.focus, 10);
+    app.host_control(HostControl::Page(Some(0)));
+    assert_eq!(app.host_form.focus, 5);
+    app.host_key("Tab", true);
+    assert_eq!(app.host_form.focus, 2);
+    app.host_key("Tab", false);
+    app.host_key("Enter", false);
+    app.host_key("ArrowDown", false);
+    app.host_key("Enter", false);
+    assert_eq!(app.host_config.relay_policy, "always");
+    assert_eq!(app.host_form.choice, None);
+    assert!(app.take_action().is_none());
+}
+#[test]
+fn confirm_only_launches_the_server_from_the_start_button() {
+    let mut app = app();
+    for field in [0, 2, 6] {
+        app.host_control(HostControl::Field(field));
+        app.host_key("Enter", false);
+        assert!(app.take_action().is_none());
+        assert_eq!(app.host_form.focus, field);
+    }
+    app.host_control(HostControl::Field(13));
+    app.host_key("Enter", false);
+    assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))));
+}
+
+#[test]
 fn host_screen_builds_a_playlist_without_using_instant_action() {
     let mut app = app();
     app.ia_entries.push(PlaylistEntry::new("tat2", Some("gcw")));

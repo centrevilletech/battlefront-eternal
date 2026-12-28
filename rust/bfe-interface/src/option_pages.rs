@@ -22,7 +22,7 @@ use crate::hotkeys::{
 use crate::input::{MenuInput, MenuInputEvent};
 use crate::options::{
     format_option_value, option_entry, option_note, options_for, reset_page, say, step_option,
-    OptionKind, PAGES,
+    OptionKind, AUTOMATIC_MODE, PAGES,
 };
 use crate::popup::{confirm_popup, key_popup, ok_popup, KeyCaptureOutcome};
 use crate::screen::MenuScreen;
@@ -151,7 +151,7 @@ pub struct OptionsContext {
     pub top_layout: RowsLayout,
     /// Virtual surface height in interface units (typically `768.0` at 4:3 or scaled for widescreen).
     pub surface_height: f64,
-    /// Current physical viewport pixel dimensions `[width, height]` used by `renderScale` notes.
+    /// Physical viewport dimensions for the resolution label and scale notes.
     pub viewport: Option<[u32; 2]>,
     /// Active adapter name for the QUALITY PRESET row's GPU note (empty when unknown).
     pub gpu_renderer: String,
@@ -386,7 +386,14 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
             continue;
         }
         let label = say(&ctx.strings, spec.label_key, spec.label);
-        let value_text = format_option_value(&spec, settings, &ctx.strings);
+        let mut value_text = format_option_value(&spec, settings, &ctx.strings);
+        // In full screen at the display's own mode the window is the display ("AUTOMATIC (1280x800)").
+        let automatic_resolution = spec.key == "displayMode" && value_text == AUTOMATIC_MODE.label;
+        if automatic_resolution {
+            if let Some([w, h]) = ctx.viewport.filter(|size| size.iter().all(|v| *v > 0)) {
+                value_text = format!("{value_text} ({w}x{h})");
+            }
+        }
         // Compute normalized `[0.0, 1.0]` fill ratio for slider bars.
         let ratio = if spec.kind == OptionKind::Slider {
             let v = settings.get_f64(spec.key);
@@ -395,12 +402,14 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
         } else {
             0.0
         };
-        let windowed = spec.key == "displayMode" && !settings.get_bool("fullscreen");
+        let windowed = crate::options::needs_fullscreen(spec.key) && !settings.get_bool("fullscreen");
         let dim = windowed || spec.key == "enhancedSound" && settings.get_string("soundEngine") != "rebuilt";
         let voice_note = ctx.audio_language_note(spec.key);
         let no_voices = voice_note.is_some() && spec.choices.len() == 1;
         let note = if let Some(note) = voice_note {
             note.into()
+        } else if automatic_resolution {
+            "AUTOMATIC USES YOUR SCREEN'S OWN RESOLUTION".into()
         } else if spec.key == "performancePreset" {
             // `note: () => gpuNote(pageGpu())`: the GPU, never the generic timing note.
             crate::gpu_note::gpu_note(&ctx.gpu_renderer).unwrap_or_default()
@@ -887,19 +896,21 @@ pub struct OptionsController {
     game_selector: bool,
     /// Most recent host-handled named action (`"integrations"`, `"audioPanel"`).
     pub last_named_action: Option<String>,
-    /// A display resolution being tried: the value to go back to and the seconds left to keep it. The host
-    /// switches the display when the setting changes; unless the player answers YES in time, the controller
-    /// puts the old value back (a mode the monitor cannot show leaves the player a black screen otherwise).
-    pub display_trial: Option<(SettingValue, f64)>,
+    /// A resolution or monitor being tried: its option, the value to go back to and the seconds left to keep
+    /// it. The host switches the display when the setting changes; unless the player answers YES in time, the
+    /// controller puts the old value back (a mode the monitor cannot show, or a monitor that is off, leaves
+    /// the player without a picture otherwise).
+    pub display_trial: Option<(&'static str, SettingValue, f64)>,
     /// The controller pages: what the client shows and the changes it collects.
     pub pad: PadOptions,
 }
 
-/// Seconds a new display resolution stays without the player's YES.
+/// Seconds a new display resolution or monitor stays without the player's YES.
 pub const DISPLAY_TRIAL_SECONDS: f64 = 15.0;
 
-fn display_trial_message(left: f64) -> String {
-    format!("KEEP THIS RESOLUTION?\nRETURNING TO THE OLD ONE IN {}", left.ceil().max(0.0) as i64)
+fn display_trial_message(key: &str, left: f64) -> String {
+    let what = if key == "monitor" { "MONITOR" } else { "RESOLUTION" };
+    format!("KEEP THIS {what}?\nRETURNING TO THE OLD ONE IN {}", left.ceil().max(0.0) as i64)
 }
 
 impl OptionsController {
@@ -963,8 +974,8 @@ impl OptionsController {
                 // A reset can remove the VR slider and restart button above this row.
                 let sel = opts.items.get(opts.selected)
                     .and_then(|old| {
-                        // F11 can disable RESOLUTION while the player is on it.
-                        let id = if old.id == "displayMode" && !self.settings.get_bool("fullscreen") {
+                        // F11 can disable MONITOR and RESOLUTION while the player is on it.
+                        let id = if crate::options::needs_fullscreen(&old.id) && !self.settings.get_bool("fullscreen") {
                             "fullscreen"
                         } else {
                             old.id.as_str()
@@ -1015,16 +1026,16 @@ impl OptionsController {
         }
     }
 
-    /// Counts down a display resolution trial (see [`Self::display_trial`]): the question's text follows the
-    /// seconds left, and at zero the old resolution comes back and the question closes. Returns whether the
+    /// Counts down a resolution or monitor trial (see [`Self::display_trial`]): the question's text follows the
+    /// seconds left, and at zero the old choice comes back and the question closes. Returns whether the
     /// screen changed. The host calls it every frame the options are open, and once more when they close.
     pub fn tick_display_trial(&mut self, dt: f64) -> bool {
-        let Some((_, left)) = &mut self.display_trial else { return false };
+        let Some((key, _, left)) = &mut self.display_trial else { return false };
         let shown = left.ceil();
         *left -= dt.max(0.0);
         if *left > 0.0 {
             if left.ceil() != shown {
-                let text = display_trial_message(*left);
+                let text = display_trial_message(key, *left);
                 if let Some(top) = self.stack.top_mut().filter(|s| s.id == "confirm") {
                     if let Some(Widget::Text(message)) = top.widget_mut("message") {
                         message.text = text;
@@ -1038,10 +1049,10 @@ impl OptionsController {
         true
     }
 
-    /// Timeout or leaving fullscreen before confirming the new resolution.
+    /// Timeout or leaving fullscreen before confirming the new resolution or monitor.
     pub fn cancel_display_trial(&mut self) {
-        let Some((before, _)) = self.display_trial.take() else { return };
-        self.settings.set("displayMode", before);
+        let Some((key, before, _)) = self.display_trial.take() else { return };
+        self.settings.set(key, before);
         if self.stack.top().is_some_and(|s| s.id == "confirm") {
             self.stack.pop();
         }
@@ -1063,9 +1074,9 @@ impl OptionsController {
                     let before = self.settings.get(spec.key);
                     if step_option(&spec, &mut self.settings, dir) {
                         self.refresh_active_screen();
-                        if spec.key == "displayMode" && self.display_trial.is_none() {
-                            self.display_trial = Some((before, DISPLAY_TRIAL_SECONDS));
-                            self.stack.push(confirm_popup(&display_trial_message(DISPLAY_TRIAL_SECONDS), &self.context.strings));
+                        if matches!(spec.key, "displayMode" | "monitor") && self.display_trial.is_none() {
+                            self.display_trial = Some((spec.key, before, DISPLAY_TRIAL_SECONDS));
+                            self.stack.push(confirm_popup(&display_trial_message(spec.key, DISPLAY_TRIAL_SECONDS), &self.context.strings));
                         }
                     }
                 }
@@ -1089,9 +1100,9 @@ impl OptionsController {
                 WidgetAction::OpenPage(page) => self.open_page(&page),
                 // Pop the current sub-page or modal popup and refresh the newly exposed top screen.
                 WidgetAction::Back => {
-                    // NO (or Escape) on the resolution question goes back to the old resolution.
-                    if let Some((before, _)) = self.display_trial.take() {
-                        self.settings.set("displayMode", before);
+                    // NO (or Escape) on the resolution or monitor question goes back to the old one.
+                    if let Some((key, before, _)) = self.display_trial.take() {
+                        self.settings.set(key, before);
                     }
                     self.stack.pop();
                     self.refresh_active_screen();
@@ -1598,10 +1609,76 @@ mod tests {
     }
 
     #[test]
+    fn the_monitor_is_chosen_in_fullscreen_and_saved_by_name() {
+        crate::options::set_monitors(&[("HDMI-1".into(), "HDMI-1 2560x1440 60 HZ".into()), ("DP-8".into(), "DP-8 2560x1440 144 HZ".into())]);
+        let mut ctrl = OptionsController::new(Settings::new(), OptionsContext::default());
+        ctrl.open_page("video");
+        let step = |ctrl: &mut OptionsController, dir| ctrl.apply_event(MenuInputEvent::StepOption { key: "monitor".into(), dir });
+        let shown = |ctrl: &OptionsController| {
+            let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else { panic!() };
+            opts.items.iter().find(|item| item.id == "monitor").unwrap().value_text.clone()
+        };
+        assert_eq!(shown(&ctrl), "AUTOMATIC");
+        assert!(!ctrl.settings.to_desktop_snapshot().values.contains_key("monitor"), "an untouched profile keeps its bytes");
+        // A monitor that is off or on another input: without an answer the old choice comes back.
+        step(&mut ctrl, -1);
+        assert_eq!(ctrl.settings.get_string("monitor"), "DP-8");
+        assert_eq!(ctrl.stack.top().unwrap().id, "confirm");
+        assert!(ctrl.tick_display_trial(DISPLAY_TRIAL_SECONDS));
+        assert_eq!(shown(&ctrl), "AUTOMATIC");
+        step(&mut ctrl, -1);
+        ctrl.apply_event(MenuInputEvent::Action(WidgetAction::Named("yes".into())));
+        assert!(ctrl.display_trial.is_none());
+        assert_eq!(shown(&ctrl), "DP-8 2560x1440 144 HZ");
+        assert_eq!(ctrl.settings.to_desktop_snapshot().values["monitor"], "DP-8");
+        // Not plugged in: the desktop picks, and the choice stays for its return.
+        ctrl.settings.set("monitor", "DP-9");
+        ctrl.refresh_active_screen();
+        assert_eq!(shown(&ctrl), "AUTOMATIC");
+        assert_eq!(ctrl.settings.get_string("monitor"), "DP-9");
+        ctrl.settings.set("fullscreen", false);
+        step(&mut ctrl, 1);
+        assert_eq!(ctrl.settings.get_string("monitor"), "DP-9", "a window is placed by the desktop");
+        ctrl.refresh_active_screen();
+        assert_eq!(shown(&ctrl), "WINDOWED");
+    }
+
+    #[test]
     fn a_new_resolution_goes_back_unless_the_player_keeps_it() {
         crate::options::set_display_modes(&[(1920, 1080), (1280, 720)], (1920, 1080));
         let mut ctrl = OptionsController::new(Settings::new(), OptionsContext::default());
         ctrl.open_page("video");
+        // The default names the display's own size; what is saved does not change.
+        let shown = |ctrl: &OptionsController| {
+            let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else { panic!() };
+            let row = opts.items.iter().find(|item| item.id == "displayMode").unwrap();
+            (row.value_text.clone(), row.note.clone())
+        };
+        assert_eq!(ctrl.settings.get_string("displayMode"), "desktop");
+        assert!(shown(&ctrl).1.starts_with("AUTOMATIC USES"));
+        for (size, label) in [
+            (None, "AUTOMATIC"),
+            (Some([1920, 1080]), "AUTOMATIC (1920x1080)"),
+            // Undocked: the window's new size, without the list of modes being read again.
+            (Some([1280, 800]), "AUTOMATIC (1280x800)"),
+        ] {
+            ctrl.context.viewport = size;
+            ctrl.refresh_active_screen();
+            assert_eq!(shown(&ctrl).0, label);
+        }
+        // A mode saved on another display runs as AUTOMATIC here and stays saved.
+        ctrl.settings.set("displayMode", "2560x1440");
+        ctrl.refresh_active_screen();
+        assert_eq!(shown(&ctrl).0, "AUTOMATIC (1280x800)");
+        assert!(shown(&ctrl).1.starts_with("AUTOMATIC USES"));
+        assert_eq!(ctrl.settings.get_string("displayMode"), "2560x1440");
+        ctrl.settings.set("displayMode", "desktop");
+        ctrl.settings.set("fullscreen", false);
+        ctrl.refresh_active_screen();
+        assert_eq!(shown(&ctrl).0, "WINDOWED");
+        assert!(!shown(&ctrl).1.contains("AUTOMATIC"));
+        ctrl.settings.set("fullscreen", true);
+        ctrl.refresh_active_screen();
         ctrl.apply_event(MenuInputEvent::StepOption { key: "displayMode".into(), dir: 1 });
         assert_eq!(ctrl.settings.get_string("displayMode"), "1920x1080");
         assert_eq!(ctrl.stack.top().unwrap().id, "confirm");
@@ -1619,11 +1696,11 @@ mod tests {
         crate::options::set_display_modes(&[(1920, 1080), (1280, 720), (1280, 960)], (1920, 1080));
         let spec = crate::options::option_entry("displayMode").unwrap();
         let labels: Vec<_> = crate::options::choices_of(spec).iter().map(|c| c.label).collect();
-        assert_eq!(labels, ["DESKTOP", "1920x1080", "1280x720", "1280x960 4:3"]);
+        assert_eq!(labels, ["AUTOMATIC", "1920x1080", "1280x720", "1280x960 4:3"]);
 
         // Leaving fullscreen via F11 while trying a mode keeps the last confirmed
         // choice and returns focus to the toggle above the now-disabled resolution.
-        for _ in 0..3 {
+        for _ in 0..4 {
             ctrl.on_key_down("ArrowDown", false);
         }
         ctrl.on_key_down("ArrowRight", false);
@@ -1788,20 +1865,21 @@ mod tests {
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            assert_eq!(opts.items.len(), 45);
+            assert_eq!(opts.items.len(), 46);
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "renderer");
             assert_eq!(opts.items[2].id, "fullscreen");
-            assert_eq!(opts.items[3].id, "displayMode");
-            assert_eq!(opts.items[4].id, "interfaceScale");
-            assert_eq!(opts.items[5].id, "brightness");
-            assert_eq!(opts.items[6].id, "contrast");
-            assert_eq!(opts.items[7].id, "fieldOfView");
-            assert_eq!(opts.items[11].id, FIELD_OF_VIEW_RESET);
+            assert_eq!(opts.items[3].id, "monitor");
+            assert_eq!(opts.items[4].id, "displayMode");
+            assert_eq!(opts.items[5].id, "interfaceScale");
+            assert_eq!(opts.items[6].id, "brightness");
+            assert_eq!(opts.items[7].id, "contrast");
+            assert_eq!(opts.items[8].id, "fieldOfView");
+            assert_eq!(opts.items[12].id, FIELD_OF_VIEW_RESET);
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
             assert!(!opts.items.iter().any(|row| matches!(&*row.id, "exhaustEffects" | "rocketEffects" | "saberEffects")));
-            assert_eq!(opts.items[42].id, "deathCamera");
-            assert_eq!(opts.items[43].id, "reticleEffects");
+            assert_eq!(opts.items[43].id, "deathCamera");
+            assert_eq!(opts.items[44].id, "reticleEffects");
         } else {
             return Err("expected Options widget on videoPage".into());
         }

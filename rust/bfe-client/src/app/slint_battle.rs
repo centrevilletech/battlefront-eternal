@@ -265,7 +265,10 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     root.global::<Theme>().set_scale_factor(battle.page_battle.scale as f32);
 
     let bm = root.global::<BattleModel>();
-    bm.set_theme_index(look_idx);
+    // Browsing the pause menu's picker moves a cursor, not the saved look.
+    if !bm.get_theme_picker_open() {
+        bm.set_theme_index(look_idx);
+    }
     sync_chat_model(root, lists, battle);
 
     let page_spawn = battle.page_battle.spawn;

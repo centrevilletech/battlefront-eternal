@@ -50,11 +50,12 @@ export component BrowserColHeader inherits Interaction {
         alignment: start;
 
         Text {
+            min-width: 0px;
             text: root.label.to-uppercase();
             font-family: Theme.font-family;
-            // `.bfe-browser-col` is a button: `.bfe-page button { font: inherit }` resets its size
-            // and weight to the screen's 16px / 400, keeping only its letter spacing.
-            font-size: 16px;
+            // Scales from 16px at 1080p down to 12px on compact viewports so narrow column
+            // headers (PLAYERS, PING, LOCATION) stay whole alongside their sort arrow.
+            font-size: min(16px, max(12px, 1.55 * Theme.vh));
             font-weight: 400;
             letter-spacing: 0.14 * self.font-size;
             color: root.text-ink;
@@ -222,8 +223,6 @@ export component BrowserServerRow inherits Interaction {
         triggered => { root.row-entered = true; }
     }
 
-    height: min(40px, max(28px, 3.7 * Theme.vh));
-
     property <length> pad-x: 1.1 * Theme.vw;
     property <length> col-gap: 1.0 * Theme.vw;
     property <length> avail-w: max(1px, root.width - 2 * root.pad-x - 6 * root.col-gap);
@@ -321,6 +320,7 @@ export component BrowserServerRow inherits Interaction {
             }
 
             name-txt := Text {
+                min-width: 0px;
                 text: root.item.name;
                 font-family: Theme.font-family;
                 font-size: root.cell-font;
@@ -393,7 +393,7 @@ export component BrowserServerRow inherits Interaction {
             }
 
             Rectangle {
-                width: 50px;
+                width: min(50px, parent.width);
                 height: 3px;
                 background: Theme.bfe-track;
                 clip: true;
@@ -545,6 +545,7 @@ component BrowserFactLabel inherits Text {
 component BrowserFactValue inherits HorizontalLayout {
     in property <string> text;
     in property <string> country: "";
+    min-width: 0px;
     spacing: 8px;
     horizontal-stretch: 1;
     if root.country != "": FlagCodeBadge {
@@ -552,6 +553,8 @@ component BrowserFactValue inherits HorizontalLayout {
         code: root.country;
     }
     Text {
+        min-width: 0px;
+        preferred-width: 0px;
         text: root.text;
         font-family: Theme.font-family;
         font-size: min(14px, max(11px, 1.45 * Theme.vh));
@@ -571,7 +574,7 @@ component BrowserFactValue inherits HorizontalLayout {
 export component BrowserFactsGrid inherits GridLayout {
     in property <[FactItem]> facts;
     in property <string> country: "";
-    spacing-horizontal: 1 * Theme.vw;
+    spacing-horizontal: max(6px, min(12px, 0.85 * Theme.vw));
     spacing-vertical: 0.45 * Theme.vh;
 
     pure function label-at(i: int) -> string {
@@ -635,13 +638,14 @@ export component BrowserPreviewCard inherits VerticalLayout {
     in property <string> caption: "";
     // Shown in an empty frame: the name of the battle's game, never a black box.
     in property <string> mark: "";
+    in property <length> max-card-width: 280px;
     spacing: 0.6 * Theme.vh;
     alignment: center;
 
-    // The earlier build gives the frame `height: 0; flex: 1 1 auto; aspect-ratio: 3 / 2`, so the column is as
-    // wide as its caption and the frame fills the height left over.
+    // Keep the 3:2 map preview proportion without collapsing for short captions or crowding details
+    // on compact screens when a caption is long.
     property <length> frame-h: max(40px, root.height - caption-text.preferred-height - 0.6 * Theme.vh);
-    width: caption-text.preferred-width;
+    width: min(root.max-card-width, max(root.frame-h * 1.5, min(caption-text.preferred-width, root.frame-h * 1.85)));
 
     Rectangle {
         height: root.frame-h;
@@ -675,6 +679,7 @@ export component BrowserPreviewCard inherits VerticalLayout {
     }
 
     caption-text := Text {
+        width: parent.width;
         text: root.caption.to-uppercase();
         font-family: Theme.font-family;
         font-size: min(14px, max(11px, 1.45 * Theme.vh));
@@ -682,6 +687,7 @@ export component BrowserPreviewCard inherits VerticalLayout {
         letter-spacing: 0.14 * self.font-size;
         color: Theme.bfe-text;
         horizontal-alignment: center;
+        overflow: elide;
     }
 }
 
@@ -754,7 +760,7 @@ export component BrowserSponsorBox inherits Rectangle {
                 font-family: Theme.font-family;
                 // `.bfe-sponsor-link` is a button: `.bfe-page button { font: inherit; color: inherit }`
                 // wins over its own size, weight and colour (hover restores the accent).
-                font-size: 16px;
+                font-size: min(16px, max(12px, 1.55 * Theme.vh));
                 font-weight: 400;
                 letter-spacing: 0.03 * self.font-size;
                 color: sponsor-link.hovered ? Theme.bfe-accent : Theme.bfe-text;

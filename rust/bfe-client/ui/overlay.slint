@@ -365,6 +365,7 @@ export component GameUi inherits Window {
         // A screen of its own: it moves in and out as the others do.
         if root.shows("host"): HostScreen {
             z: root.depth("host");
+            covered: root.theme-picker-open || root.modal-open;
             x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
@@ -395,7 +396,6 @@ export component GameUi inherits Window {
         theme-picker := ThemePicker {
             visible: root.shell-visible && !root.gameplay && !root.modal-open && !root.score-spectator && !root.replays-open;
             x: parent.width - Theme.bfe-edge - self.width;
-            y: 18px;
             current-index <=> root.theme-index;
             open <=> root.theme-picker-open;
             theme-selected(idx) => { root.theme-changed(idx); }
@@ -501,7 +501,6 @@ export component GameUi inherits Window {
         // base layer. It shares its state with the base copy.
         if root.shell-visible && !root.gameplay && !root.score-spectator && !root.replays-open: ThemePicker {
             x: parent.width - Theme.bfe-edge - self.width;
-            y: 18px;
             current-index <=> root.theme-index;
             open <=> root.theme-picker-open;
             theme-selected(idx) => { root.theme-changed(idx); }
@@ -556,7 +555,7 @@ export component GameUi inherits Window {
         }
     }
     if root.pad-hint != "" && !(root.shows("gate")) && root.render-pass != 1: Rectangle {
-        height: max(19px, root.height * 0.029);
+        height: Theme.pad-hint-height;
         width: min(hint.preferred-width + 16px, root.width);
         x: (root.width - self.width) / 2;
         y: root.height - self.height;
@@ -564,7 +563,7 @@ export component GameUi inherits Window {
         hint := Text {
             text: root.pad-hint;
             color: #f3f5f8;
-            font-size: parent.height * 0.72;
+            font-size: parent.height * 0.82;
             horizontal-alignment: center;
             vertical-alignment: center;
         }

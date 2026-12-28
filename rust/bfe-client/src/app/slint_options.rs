@@ -13,6 +13,7 @@ use crate::audio::SharedAudioRouter;
 use bfe_interface::{
     input::MenuInputEvent,
     options::OptionKind as InterfaceOptionKind,
+    screen::MenuScreen,
     sounds::SoundCue,
     widgets::{TextLook, Widget, WidgetAction},
 };
@@ -254,60 +255,38 @@ fn map_option_kind(item: &bfe_interface::widgets::OptionsItem) -> SlintOptionKin
 
 /// The key-capture prompt and the confirm and OK popups are screens of their own that are not
 /// flagged `modal`, but they sit over the screen like dialogs, so they go on the dialog layer.
-pub(super) fn shows_as_modal(screen: &bfe_interface::screen::MenuScreen) -> bool {
+pub(super) fn shows_as_modal(screen: &MenuScreen) -> bool {
     screen.modal || screen.key_capture.is_some() || matches!(screen.id.as_str(), "confirm" | "ok")
 }
 
-pub(super) fn update_visible_capacities(shell: &mut ShellHost) {
-    let h = shell.layout_size[1].max(1) as f64;
-    let heading_y = h * 0.07;
-    let heading_h = (h * 0.046).clamp(26., 50.) * 1.05;
-    let head_gap = h * 0.036;
-    let body_y = heading_y + heading_h + head_gap;
-    let footer_h = (h * 0.046).clamp(34., 46.);
-    let body_h = (h - body_y - h * 0.06 - footer_h).max(80.);
-    let note_reserve = (h * 0.015).clamp(11., 15.) * 1.4 + h * 0.012;
-    let available_h = (body_h - note_reserve).max(80.);
-    let pad_y = h * 0.024;
-    let opt_h = (h * 0.048).clamp(36., 50.);
-
-    let Some(base) = shell.options_ctrl.stack.screens.iter_mut().rfind(|s| !shows_as_modal(s)) else {
-        return;
-    };
-    let is_controls = base.id == "options-controls" || base.id == bfe_interface::option_pages::PAD_BUTTONS_PAGE;
-    let mut top_rows = 0usize;
-    for widget in &mut base.widgets {
-        if let Widget::Options(opts) = widget {
-            top_rows = opts.items.iter().filter(|i| !i.hidden).count();
-            if !is_controls {
-                let shown = ((available_h - 2. * pad_y - 2.) / opt_h).floor().max(1.) as usize;
-                opts.shown = shown;
-                let max_first = top_rows.saturating_sub(shown);
-                if opts.first > max_first {
-                    opts.first = max_first;
-                }
-            }
-        }
+/// A row's value in the menus' language; RESOLUTION's AUTOMATIC names the screen's size after it.
+fn value_caption(value: &str, translate: impl FnOnce(&str) -> &str) -> slint::SharedString {
+    match value.strip_prefix("AUTOMATIC ") {
+        Some(size) => slint::format!("{} {size}", translate("AUTOMATIC")),
+        None => translate(value).into(),
     }
-    if is_controls {
-        let panel_h = available_h.max(180.);
-        let tabs_h = 49.;
-        let rows_y = pad_y + tabs_h + h * 0.01;
-        let top_options_h = top_rows as f64 * opt_h;
-        let heading_y_in_panel = rows_y + top_options_h + h * 0.024;
-        let heading_text_h = (h * 0.019).clamp(13., 19.) * 1.25;
-        let list_y = heading_y_in_panel + heading_text_h + h * 0.012;
-        let list_h = (panel_h - list_y - pad_y).max(120.) - 8.;
-        let list_row_h = (h * 0.04).clamp(30., 42.);
-        let shown = (list_h / list_row_h).floor().max(1.) as usize;
-        for widget in &mut base.widgets {
-            if let Widget::List(list) = widget {
-                list.shown = shown;
-                let max_first = list.rows.len().saturating_sub(shown);
-                if list.first > max_first {
-                    list.first = max_first;
-                }
+}
+
+/// Whether a page shows tabs and a list of bindings (CONTROL OPTIONS, CONTROLLER BUTTONS).
+fn has_bindings(screen: &MenuScreen) -> bool {
+    screen.widgets.iter().any(|w| matches!(w, Widget::List(_)))
+}
+
+/// Gives the open page the rows its panel has room for (`OptionsModel`), which PAGE UP and PAGE DOWN move by.
+fn set_visible_rows(page: &mut MenuScreen, options: usize, bindings: usize) {
+    let with_bindings = has_bindings(page);
+    for widget in &mut page.widgets {
+        match widget {
+            Widget::Options(opts) if !with_bindings => {
+                opts.shown = options.max(1);
+                let rows = opts.items.iter().filter(|i| !i.hidden).count();
+                opts.first = opts.first.min(rows.saturating_sub(opts.shown));
             }
+            Widget::List(list) => {
+                list.shown = bindings.max(1);
+                list.first = list.first.min(list.rows.len().saturating_sub(list.shown));
+            }
+            _ => {}
         }
     }
 }
@@ -322,50 +301,14 @@ pub(super) fn dim_behind(shell: &ShellHost) -> bool {
         .is_some_and(|base| base.dim_behind)
 }
 
+/// The open page's panel in the window (left, top, right, bottom), for the blur under it; none on the hub.
 pub(super) fn panel_rect(shell: &ShellHost) -> Option<[f64; 4]> {
     let base = shell.options_ctrl.stack.screens.iter().rfind(|s| !shows_as_modal(s))?;
-    if !base
-        .widgets
+    base.widgets
         .iter()
         .any(|w| matches!(w, Widget::Options(_) | Widget::List(_)))
-    {
-        return None;
-    }
-    let w = shell.layout_size[0].max(1) as f64;
-    let h = shell.layout_size[1].max(1) as f64;
-    let gutter = (w * 0.03).clamp(20., 56.);
-    let frame_w = (w - 2. * gutter).min(1000.);
-    let heading_y = h * 0.07;
-    let heading_h = (h * 0.046).clamp(26., 50.) * 1.05;
-    let head_gap = h * 0.036;
-    let body_y = heading_y + heading_h + head_gap;
-    let footer_h = (h * 0.046).clamp(34., 46.);
-    let body_h = (h - body_y - h * 0.06 - footer_h).max(80.);
-    let note_reserve = (h * 0.015).clamp(11., 15.) * 1.4 + h * 0.012;
-    let available_h = (body_h - note_reserve).max(80.);
-    let pad_y = h * 0.024;
-    let opt_h = (h * 0.048).clamp(36., 50.);
-
-    let has_list = base.widgets.iter().any(|w| matches!(w, Widget::List(_)));
-    let has_notes = base.id == super::page_updates::PAGE
-        && shell.updates_notes.as_ref().is_some_and(|(_, notes)| !notes.is_empty());
-    let (panel_y, panel_h) = if has_list || has_notes {
-        (body_y, available_h.max(180.))
-    } else {
-        let rows: usize = base
-            .widgets
-            .iter()
-            .filter_map(|w| match w {
-                Widget::Options(opts) => Some(opts.items.iter().filter(|i| !i.hidden).count()),
-                _ => None,
-            })
-            .sum();
-        let natural_h = rows as f64 * opt_h + 2. * pad_y + 2.;
-        let ph = natural_h.min(available_h);
-        (body_y + (available_h - ph) / 2., ph)
-    };
-    let left = (w - frame_w) / 2.;
-    Some([left, panel_y, left + frame_w, panel_y + panel_h])
+        .then_some(shell.options_panel)
+        .flatten()
 }
 
 pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels) {
@@ -376,9 +319,10 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
     if theme.get_french_text() != french {
         theme.set_french_text(french);
     }
-    update_visible_capacities(shell);
-
     let model = root.global::<OptionsModel>();
+    if let Some(page) = shell.options_ctrl.stack.screens.iter_mut().rfind(|s| !shows_as_modal(s)) {
+        set_visible_rows(page, model.get_visible_options() as usize, model.get_visible_bindings() as usize);
+    }
     let screens = &shell.options_ctrl.stack.screens;
     let Some(base_idx) = screens.iter().rposition(|s| !shows_as_modal(s)) else {
         return;
@@ -467,7 +411,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
                     option_rows.push(OptionsRowItem {
                         id: item.id.as_str().into(),
                         label: caption(item.label.as_str()).into(),
-                        value_text: caption(item.value_text.as_str()).into(),
+                        value_text: value_caption(&item.value_text, caption),
                         kind: map_option_kind(item),
                         fraction: item.ratio as f32,
                         // The earlier build never dims a fixed row (only a keyboard skip), so it only reads as disabled when it is.
@@ -542,6 +486,7 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
     model.set_hub_rows_focused(hub_rows_focused);
     // And the hub keeps the last page's rows, tabs and bindings: that page stays drawn a moment while it leaves.
     if base.id != "options" {
+        model.set_has_bindings(has_bindings(base));
         sync_rows(&models.option_rows, &option_rows);
         model.set_selected_option(selected_option);
         model.set_first_option(first_option);
@@ -576,6 +521,12 @@ pub(super) fn sync(root: &GameUi, shell: &mut ShellHost, models: &OptionsModels)
             sync_rows(&models.notes_fixes, &[]);
         }
     }
+    // Read after the page's rows are in: the panel's height follows them at once.
+    shell.options_panel = (base.id != "options" && model.get_body_height() > 0.).then(|| {
+        let (width, frame) = (shell.layout_size[0] as f64, theme.get_options_frame() as f64);
+        let (left, top) = ((width - frame) / 2., (model.get_body_top() + model.get_panel_y()) as f64);
+        [left, top, left + frame, top + model.get_panel_height() as f64]
+    });
     shell.options_can_scroll_down = model.get_can_scroll_down();
     shell.options_scrolled_into_notes = model.get_scrolled_into_notes();
     if let Some(delta) = shell.options_scroll_delta.take() {
@@ -871,3 +822,7 @@ pub(super) fn drain_actions(
     shell.flush_options_controller(settings);
     shell.flush_events(settings, audio_router)
 }
+
+#[cfg(test)]
+#[path = "slint_options_tests.rs"]
+mod tests;
