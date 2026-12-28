@@ -229,6 +229,12 @@ impl Fleet {
         if !*authored_ceiling { environment.ceiling = Some(ceiling); }
         for hull in &mut self.hulls { hull.owner.set_hull_environment(environment.clone()); }
     }
+    #[cfg(test)]
+    pub(crate) fn empty_for_test(collision: &mut CollisionOwner, world: u32) -> Self {
+        let bodies = super::collision::Bodies::new(collision, world, &[], 0);
+        Self::with(world, bodies, Vec::new(), Vec::new(), None)
+    }
+
     fn with(world: u32, bodies: super::collision::Bodies, hulls: Vec<Hull>, classes: Vec<Option<usize>>,
         water: Option<bfe_sim::units::water::WaterState>) -> Self {
         Self {

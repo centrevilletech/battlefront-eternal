@@ -51,8 +51,8 @@ impl BrowserView {
                     })
                     .unwrap_or_default(),
                     s.latency_ms
-                        .map(|v| format!("{v} MS"))
-                        .unwrap_or_else(|| "-".into()),
+                        .map(|_| format!("{} MS", bfe_online::ping_text(s)))
+                        .unwrap_or_else(|| bfe_online::ping_text(s)),
                     s.location.clone(),
                 ]
             })

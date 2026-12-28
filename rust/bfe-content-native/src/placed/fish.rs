@@ -315,7 +315,7 @@ impl Shoal {
         let Some(first) = records.len().checked_sub(rows) else { return };
         let mut hidden = [0.; 16];
         (hidden[13], hidden[15]) = (AWAY, 1.);
-        for (i, pair) in records[first..].chunks_exact_mut(PARTS).enumerate() {
+        for (i, pair) in records[first..].as_chunks_mut::<PARTS>().0.iter_mut().enumerate() {
             let poses = self.fish[i % COUNT].filter(|f| f.kind == i / COUNT).map_or([hidden; PARTS], |f| self.pose(&f));
             for (row, pose) in pair.iter_mut().zip(poses) {
                 row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(&pose);
