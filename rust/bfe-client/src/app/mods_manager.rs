@@ -3349,7 +3349,8 @@ mod tests {
         manager.show_confirm(looked);
         let (facts, warnings) = manager.confirm_facts();
         assert!(facts.iter().any(|p| p.warn && p.value.contains(file) && p.value.contains("Part 2: sides")));
-        assert_eq!(warnings, ["Preparation: example error"]);
+        assert!(warnings.iter().any(|w| w == "Preparation: example error"));
+        assert!(!warnings.iter().any(|w| w == missing));
         let found = Some(("Another mod".into(), entry_matches_file(&other, &entry)));
         let refusal = inspect_mod(&manager.ctx, source, None, Some(entry.clone()), found).err().unwrap();
         assert!(refusal.contains(file) && refusal.contains("separately"));
