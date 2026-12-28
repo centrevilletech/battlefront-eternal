@@ -514,11 +514,14 @@ pub fn build(cx: &mut super::Cx<'_>) -> Result<super::Calls, AdmitError> {
     Ok(calls)
 }
 
-/// Register any remote/guided-rocket weapons mounted on ground vehicles so
+/// Register Battlefront II guided rockets mounted on ground vehicles so
 /// they share the recon/guided-missile runtime, explosion tables, and wire
 /// remote registry with infantry guided rockets. Battles without mounted
 /// remote weapons emit nothing and leave string/definition order untouched.
 pub(super) fn prepare_vehicle_recon(cx: &mut super::Cx<'_>) -> Result<super::Calls, AdmitError> {
+    if cx.options.family != bfe_family::GameFamily::Swbf2 {
+        return Ok(Vec::new());
+    }
     let Some(classes) = cx
         .battle
         .vehicle_def
@@ -532,7 +535,8 @@ pub(super) fn prepare_vehicle_recon(cx: &mut super::Cx<'_>) -> Result<super::Cal
     for (_, class_def) in classes.entries() {
         for seat in class_def.get("seats").and_then(Value::as_array).unwrap_or(&[]) {
             for weapon in seat.get("weapons").and_then(Value::as_array).unwrap_or(&[]) {
-                if let Some(gun) = weapon.get("def").filter(|g| super::recon::droid_of(g).is_some()) {
+                if let Some(gun) = weapon.get("def").filter(|g| g.get("droid")
+                    .and_then(|d| d.get("GuidedMissile")).is_some_and(Value::truthy)) {
                     guns.push(gun.clone());
                 }
             }

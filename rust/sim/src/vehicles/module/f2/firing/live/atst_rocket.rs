@@ -262,3 +262,32 @@ fn steered_rocket_and_pivot_vehicles_2005() {
     println!("steered rockets: {steered:?}\nseat pivots: {pivots:#?}");
     assert!(steered.iter().any(|n| n == "imp_walk_atst_snow"));
 }
+
+/// A gunner can lose the firing seat without dying or pressing the use key.
+#[test]
+#[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
+fn losing_the_rocket_seat_ends_the_flight_2005() {
+    for (op, bot) in [(F2SeatOp::Cycle, false), (F2SeatOp::Unboard, true), (F2SeatOp::Release, false)] {
+        let mut rig = Rig::new(bot);
+        rig.launch(40);
+        let (gunner, hull, life) = (rig.gunner, rig.hull, rig.life);
+        rig.c.owned(|w| {
+            if op == F2SeatOp::Release {
+                // Retire the walker without requesting a replacement from the host on the next tick.
+                let pad = w.sim.store.vehicles.slots.iter_mut().find(|s| s.vehicle == Some(hull)).unwrap();
+                pad.remaining = 5.;
+                assert_eq!(crate::vehicles::module::f2::f2_retire_in(w, hull.slot, hull.gen), 1);
+            } else {
+                let lease = w.sim.store.unit.get(gunner).unwrap().seat;
+                let hull_life = w.sim.store.vehicle.get(hull).unwrap().target_generation;
+                let result = command_in(w, F2SeatCommand { op, unit: Some(gunner), unit_life: life, hull: Some(hull),
+                    hull_life, lease, force: true, placement: true, direction: 1., ..Default::default() });
+                assert!(result.accepted);
+            }
+        }).unwrap();
+        assert!(!rig.seated() && rig.health(gunner) > 0.);
+        assert!(rig.tick([false; 2], None).is_none(), "{op:?}");
+        assert_eq!(rig.blasts, [5.], "{op:?}");
+        assert_ne!(rig.c.owned(|w| crate::recon::module::active_in(w, gunner)).unwrap(), Some(true));
+    }
+}

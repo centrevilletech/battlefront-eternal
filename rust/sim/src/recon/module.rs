@@ -890,6 +890,8 @@ pub(crate) fn launch_mounted_in(world_ctx: &mut crate::world::owner::World, weap
     unit: Ref<Unit>, body: Ref<Body>, mut services: f3::WorldServices<'_>) -> Option<Ref<ReconDroid>> {
     let (class, immediate) = weapon_opt_in(world_ctx, weapon)?;
     let u = world_ctx.sim.store.unit.get(unit)?;
+    let lease = u.seat?;
+    let index = world_ctx.sim.store.seat_lease.get(lease)?.index;
     let (life, team, owner) = (u.generation, u.team, F3UnitKey::of(unit, u));
     if !world_ctx.remote_publishable(class) {
         world_ctx.record_fault(crate::world::owner::FaultKind::UnpublishableRemote, "recon droid class absent from wire registry");
@@ -906,7 +908,7 @@ pub(crate) fn launch_mounted_in(world_ctx: &mut crate::world::owner::World, weap
     });
     match launched {
         Ok(droid) => {
-            authority.set_launcher(droid, body);
+            authority.slots[droid.slot as usize].launcher = Some(super::Launcher { body, lease, index });
             publish_active_in(world_ctx, authority);
             publish_in(world_ctx, authority);
             Some(droid)

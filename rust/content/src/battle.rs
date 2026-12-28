@@ -1733,7 +1733,7 @@ fn materialize_swbf2_weapon_from_classes(classes: &Value, name: &str) -> Option<
             obj.set(Rc::from(if base == "destruct" { "strike" } else { "ordnance" }), o);
         }
     }
-    Some(coerce_odf_object_numbers_with_classes(&Value::Object(Rc::new(obj)), Some(classes), false))
+    Some(coerce_odf_object_numbers_with_classes(&Value::Object(Rc::new(obj)), Some(classes), None))
 }
 
 fn parse_vec_fields(out: &mut Object, keys: &[(&str, usize)]) {
@@ -1923,7 +1923,7 @@ fn coerce_swbf2_guided_missile(val: &Value, side_classes: Option<&Value>) -> Val
 fn coerce_odf_object_numbers_with_classes(
     val: &Value,
     side_classes: Option<&Value>,
-    allow_guided_droid: bool,
+    unit_base: Option<&str>,
 ) -> Value {
     let Some(obj) = val.as_object() else {
         return val.clone();
@@ -1944,11 +1944,12 @@ fn coerce_odf_object_numbers_with_classes(
         && obj.get("ordnance").is_some_and(|v| v.as_object().is_some())
         && (matches!(weapon_base, "dispenser" | "detonator")
             || matches!(ord_base, "mine" | "powerupitem"));
-    // 2005 infantry guided-rocket remote weapons store their controllable
+    // Infantry and ground vehicle guided rockets store their controllable
     // flyer under `ordnance` with `GuidedMissile = 1`, whereas the infantry
     // remote/recon runtime reads `weapon.droid`. Craft weapons keep `ordnance`
     // intact so the space flight module builds their guided rockets from it.
-    let promote_to_droid = allow_guided_droid
+    let infantry = matches!(unit_base, Some("soldier" | "walkerdroid"));
+    let promote_to_droid = (infantry || matches!(unit_base, Some("walker" | "commandwalker" | "hover")))
         && !promote_to_item
         && weapon_base == "remote"
         && obj.get("droid").is_none_or(Value::is_null)
@@ -1965,7 +1966,7 @@ fn coerce_odf_object_numbers_with_classes(
     // Only where the side's class tables are given (a battle's load): the
     // content fingerprint materializes units without them and must not move.
     let recon_droid = side_classes.is_some()
-        && allow_guided_droid
+        && infantry
         && !promote_to_item
         && !promote_to_droid
         && weapon_base == "remote"
@@ -2449,8 +2450,6 @@ fn swbf2_unit_definition_with_classes(
     }
     if let Some(weapons) = raw.get("weapons").and_then(Value::as_array) {
         let base = raw.get("base").and_then(Value::as_str);
-        // A steered rocket flies as a droid, except from the craft whose space flight has its own rules for it.
-        let allow_guided_droid = !matches!(base, Some("flyer" | "commandflyer"));
         let authored_channels = if base == Some("soldier") {
             soldier_authored_channels(&pairs)
         } else {
@@ -2463,11 +2462,7 @@ fn swbf2_unit_definition_with_classes(
         let coerced: Vec<Value> = weapons
             .iter()
             .map(|w| {
-                let mut weapon = coerce_odf_object_numbers_with_classes(
-                    w,
-                    side_classes,
-                    allow_guided_droid,
-                );
+                let mut weapon = coerce_odf_object_numbers_with_classes(w, side_classes, base);
                 if !authored_channels.is_empty() {
                     let wname = weapon
                         .get("class")

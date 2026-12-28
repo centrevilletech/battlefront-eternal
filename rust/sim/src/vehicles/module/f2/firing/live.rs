@@ -42,6 +42,7 @@ struct Mounted {
     random_binding: u32,
     /// The rounds this weapon has emitted (an observation; nothing in a battle reads it).
     fired: u32,
+    guided: bool,
     /// The rocket its gunner steers. Until it ends, the weapon cannot fire again.
     remote: Option<Ref<ReconDroid>>,
 }
@@ -149,10 +150,11 @@ pub(crate) fn f2_firing_adopt_in(world_ctx: &mut crate::world::owner::World) {
             // The first human gunner can fire before an AI bind or a life
             // reset. Attribute that first salvo to the same trigger as later ones.
             let input = FfWeaponInput { target: -2, channel: birth.channel, ..Default::default() };
+            let guided = !first_game && class.base().get(K::Droid).get("GuidedMissile").num() > 0.0;
             let r = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.insert(Mounted {
                 random: None, lock_angles, state: birth.state.clone(), birth, class: Some(class),
                 missile_lock, homes, reach, keys, input, shots: Vec::with_capacity(32),
-                dirty: true, random_binding: u32::MAX, fired: 0, remote: None,
+                dirty: true, random_binding: u32::MAX, fired: 0, guided, remote: None,
             });
             refs.push(r);
         }
@@ -559,13 +561,13 @@ fn emit_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, seat: us
         crate::units::f3::end_spawn_on_attack_in(&mut world_ctx.units, u.slot, human);
     }
     let config = crate::flight::FlightWorld::tuning(&mut JsWorld::new_in(world_ctx, r.slot), class.unwrap_or_default());
-    let (ordnance, channel, emitter, def) = {
+    let (ordnance, channel, emitter, guided) = {
         let weapon = firing_state(&mut world_ctx.fleet.firing, &mut world_ctx.sim.strings).weapons.get(wr).unwrap();
         let b = &weapon.birth;
-        (b.ordnance, weapon.input.channel, m.emitter.map_or(b.emitter, |i| b.muzzles[i].emitter), weapon.state.def)
+        (b.ordnance, weapon.input.channel, m.emitter.map_or(b.emitter, |i| b.muzzles[i].emitter), weapon.guided.then_some(weapon.state.def))
     };
     if tow { launch_tow_in(world_ctx, r, seat, weapon, wr, &muzzle, &direction); }
-    else if f3::active_in(&world_ctx.units) && crate::recon::module::weapon_opt_in(world_ctx, def).is_some() {
+    else if let Some(def) = guided.filter(|_| f3::active_in(&world_ctx.units)) {
         let from = remote_muzzle_in(world_ctx, r, wr, &muzzle, &direction);
         let launched = match (owner, services) {
             (OrdnanceOwner::Unit(unit), Some(services)) => crate::recon::module::launch_mounted_in(world_ctx, def, from, direction, unit, body, services),
@@ -956,6 +958,7 @@ impl State {
         for seat in &craft.seats { for &reference in seat {
             let weapon = st.weapons.get_mut(reference).unwrap();
             weapon.state.clone_from(&weapon.birth.state);
+            weapon.remote = None;
             weapon.random_binding = u32::MAX;
             weapon.shots.clear(); weapon.dirty = true;
             weapon.input = FfWeaponInput {

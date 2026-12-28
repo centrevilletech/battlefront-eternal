@@ -311,8 +311,21 @@ struct Slot {
     reserved: bool,
     nonce: u64,
     droid: Option<Ref<ReconDroid>>,
-    /// The body of the vehicle that launched it.
-    launcher: Option<Ref<Body>>,
+    launcher: Option<Launcher>,
+}
+/// A seat change can keep the lease but change its index.
+#[derive(Clone, Copy)]
+struct Launcher {
+    body: Ref<Body>,
+    lease: Ref<crate::gen::SeatLease>,
+    index: f64,
+}
+impl Launcher {
+    fn occupied(self, store: &Store) -> bool {
+        store.seat_lease.get(self.lease).is_some_and(|seat| {
+            seat.index == self.index && crate::seats::lease::live(seat, self.lease, &store.unit)
+        })
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -805,11 +818,8 @@ impl Authority {
         });
         self.create(store, world, context, owner, token, class, weapon, position, velocity, yaw, team)
     }
-    /// A rocket never meets the vehicle that launched it, nor that vehicle's riders.
-    pub fn set_launcher(&mut self, droid: Ref<ReconDroid>, body: Ref<Body>) {
-        if let Some(slot) = self.slots.iter_mut().find(|s| s.droid == Some(droid)) {
-            slot.launcher = Some(body);
-        }
+    fn launcher(&self, droid: Ref<ReconDroid>) -> Option<Launcher> {
+        self.slots.get(droid.slot as usize).filter(|s| s.droid == Some(droid))?.launcher
     }
     #[allow(clippy::too_many_arguments)]
     fn create<W: World>(
@@ -1112,7 +1122,7 @@ impl Authority {
                 let explosion = def.explosion;
                 let bots = store.recon_context.get(r).unwrap().key == BOT_CONTEXT_KEY
                     && store.recon_droid.get(droid).unwrap().owner.validate(store).is_ok_and(|u| u.alive);
-                if !flying && !bots {
+                if (!flying && !bots) || self.launcher(droid).is_some_and(|mount| !mount.occupied(store)) {
                     self.kill_with_explosion(store, world, droid, explosion);
                     continue;
                 }
@@ -1180,7 +1190,16 @@ impl Authority {
             let r = self.order[i];
             i += 1;
             let c = store.recon_context.get(r).unwrap();
-            if !c.owner.validate(store).is_ok_and(|u| u.alive) {
+            let alive = c.owner.validate(store).is_ok_and(|u| u.alive);
+            // A later unit or the fleet can kill or displace a gunner after his
+            // rocket moved. The tick stamp skips flight, but not the loss of control.
+            if let Some(pilot) = c.piloted.filter(|_| c.last_tick == tick) {
+                let def = &self.defs.droids[store.recon_droid.get(pilot).unwrap().class as usize];
+                if def.guided.is_some() && (!alive || self.launcher(pilot).is_some_and(|mount| !mount.occupied(store))) {
+                    self.kill_with_explosion(store, world, pilot, def.explosion);
+                }
+            }
+            if !alive {
                 self.exit(store, r);
             }
             let id = store.recon_context.get(r).unwrap().key;
@@ -1416,7 +1435,7 @@ impl Authority {
         let mut next_pos = old_pos;
         next_pos.add_scaled_vector(&dir, step_dist);
 
-        let launcher = self.slots.iter().find(|s| s.droid == Some(r)).and_then(|s| s.launcher);
+        let launcher = self.launcher(r).map(|mount| mount.body);
         let world_hit = world.cast_guided(old_pos, dir, step_dist, launcher);
         let turret_hit = world.cast_turret(store, old_pos, dir, step_dist);
         let unit_hit = world.cast_unit_from(store, old_pos, dir, step_dist, launch_owner, launcher);
@@ -2335,6 +2354,38 @@ mod one_droid_tests {
         }
     }
 
+    #[test]
+    fn losing_one_gunner_after_flight_ends_only_his_rocket_in_that_tick() {
+        let mut auth = rockets(2);
+        let mut store = Store::default();
+        let mut world = Pad::default();
+        let mut launch = |id| {
+            let unit = store.unit.insert(Unit { alive: true, generation: 1., ..Default::default() });
+            let owner = F3UnitKey::of(unit, store.unit.get(unit).unwrap());
+            let ctx = auth.attach(&mut store, id, owner, 7).unwrap();
+            let token = auth.reserve(&store).unwrap();
+            let drone = auth.launch(&mut store, &mut world, ctx, token, 0, 1,
+                Vector3::new(0., 2., 0.), Vector3::new(0., 0., 1.), 0., 1., true).unwrap();
+            let lease = store.seat_lease.insert(crate::gen::SeatLease { unit: Some(unit), generation: 1., ..Default::default() });
+            store.unit.get_mut(unit).unwrap().seat = Some(lease);
+            auth.slots[drone.slot as usize].launcher = Some(Launcher { body: Ref::new(id, 1), lease, index: 0. });
+            (unit, ctx, drone)
+        };
+        let (first, a, rocket) = launch(1);
+        let (_, b, other) = launch(2);
+        for id in [1, 2] {
+            auth.step(&mut store, &mut world, id, 1., 1. / 60., Input::default()).unwrap();
+        }
+        store.unit.get_mut(first).unwrap().alive = false;
+        auth.finish(&mut store, &mut world, 1., 1. / 60.).unwrap();
+        assert_eq!(world.explosions, [71]);
+        assert_eq!(store.recon_context.get(a).unwrap().piloted, None);
+        assert_eq!(store.recon_context.get(b).unwrap().piloted, Some(other));
+        let reused = auth.reserve(&store).unwrap();
+        assert_eq!(reused.slot, rocket.slot);
+        assert_ne!(reused.generation, rocket.gen);
+    }
+
     /// A bot's rocket takes no player's place, passes the vehicle it left, flies straight on and
     /// damages the vehicle it meets. It ends with the bot.
     #[test]
@@ -2353,7 +2404,9 @@ mod one_droid_tests {
             let mut world = Pad { bodies: vec![(own, 1.0), (target, 9.0)], ..Default::default() };
             let token = auth.reserve(&store).unwrap();
             let r = auth.launch_by_bot(&mut store, &mut world, bot, token, 0, 1, Vector3::new(0.0, 5.0, 0.0), Vector3::new(0.0, 0.0, 1.0), 0.0, 1.0).unwrap();
-            auth.set_launcher(r, own);
+            let lease = store.seat_lease.insert(crate::gen::SeatLease { unit: Some(gunner), generation: 1.0, ..Default::default() });
+            store.unit.get_mut(gunner).unwrap().seat = Some(lease);
+            auth.slots[r.slot as usize].launcher = Some(Launcher { body: own, lease, index: 0.0 });
             for tick in 1..=60 {
                 store.unit.get_mut(gunner).unwrap().alive = !dies || tick < 20;
                 auth.finish(&mut store, &mut world, tick as f64, 1.0 / 60.0).unwrap();
