@@ -148,14 +148,18 @@ impl Default for Units {
         Self::new()
     }
 }
+const PREVIEW_NODES: usize = 1024;
 impl Units {
+    /// The most bones a preview holds: a rig has three nodes that are none.
+    pub const PREVIEW_BONES: usize = PREVIEW_NODES - 3;
+
     pub fn new() -> Self {
         Self::with_capacity(MAX_ACTORS, MAX_NODES, MAX_COMMANDS, MAX_WEAPONS)
     }
     /// A menu owns a small instance of the same kernel; it does not reserve
     /// a battle's exchange buffers for its single class preview.
     pub fn preview() -> Self {
-        Self::with_capacity(1, 1024, 64, MAX_WEAPONS)
+        Self::with_capacity(1, PREVIEW_NODES, 64, MAX_WEAPONS)
     }
     fn with_capacity(actors: usize, nodes: usize, commands: usize, weapons: usize) -> Self {
         Self {

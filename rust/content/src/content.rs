@@ -7,7 +7,9 @@
 use crate::actor::{build_actor, Actor};
 use crate::battle::Battle;
 use crate::bin_arrays::f32s;
-use crate::clips::{keep_last_tracks, leave_aimed_nodes, load_clips, load_clips_by_crc, merge_clips, Clips, CrcBindStats};
+use crate::clips::{
+    keep_last_tracks, leave_aimed_nodes, load_clips, load_clips_by_crc, load_clips_by_key, merge_clips, Clips, CrcBindStats,
+};
 use crate::collision::{
     json_shape, range_shape, range_shape_local_swbf2, range_shape_transformed_swbf2,
     BodyTriangles, MapCollision,
@@ -409,6 +411,78 @@ pub fn route_words(bin: Option<&[u8]>, routes: Option<&Value>) -> Option<Result<
     }).collect()))
 }
 
+/// A 2005 droideka's body and the animation bank it moves by.
+fn walker_bank(def: &Value) -> Option<(&str, &str)> {
+    if def.get("base").and_then(Value::as_str) != Some("walkerdroid") { return None; }
+    let model = def.get("model").and_then(Value::as_str)?;
+    let bank = def.get("properties").and_then(Value::as_array).and_then(|props| props.iter().find_map(|p| {
+        p.at(0).and_then(Value::as_str).filter(|k| k.eq_ignore_ascii_case("AnimationName"))?;
+        p.at(1).and_then(Value::as_str)
+    }));
+    Some((model, bank.unwrap_or(model)))
+}
+
+/// The joint tree of the bank `load_clips_by_key` finds under this name: None
+/// without a bank. The tree with the bank's exact name, else the first in
+/// byte order: files that differ only in the order of names have one
+/// fingerprint, so the server and a client must not choose by that order.
+fn bank_joints<'a>(meta: &'a Value, bank: &str) -> Option<&'a [Value]> {
+    let banks = meta.get("banks").and_then(Value::as_object)?;
+    let bank = banks.keys().find(|k| *k == bank).or_else(|| banks.keys().find(|k| k.eq_ignore_ascii_case(bank)))?;
+    let tree = meta.get("skeletons").and_then(Value::as_object).and_then(|all| {
+        all.entries().filter(|(name, _)| name.eq_ignore_ascii_case(bank)).min_by_key(|(name, _)| (*name != bank, *name))
+    });
+    Some(tree.and_then(|(_, tree)| tree.get("joints")).and_then(Value::as_array).unwrap_or(&[]))
+}
+
+/// The one plan every class on a body asks for, by its joint tree (None for a
+/// class that takes the body as it is). Classes that share a tree share the
+/// plan: each tree is planned once, and only the first plan is kept.
+fn agreed_plan<'a, P: PartialEq>(
+    classes: impl Iterator<Item = Option<&'a [Value]>>, mut plan: impl FnMut(&[Value]) -> Result<Option<P>, String>,
+) -> Result<Option<P>, String> {
+    let mut agreed: Option<Option<P>> = None;
+    let mut seen: Vec<&[Value]> = Vec::new();
+    for joints in classes {
+        let next = match joints {
+            Some(joints) if seen.iter().any(|tree| std::ptr::eq(*tree, joints)) => continue,
+            Some(joints) => {
+                seen.push(joints);
+                plan(joints)?
+            }
+            None => None,
+        };
+        match &agreed {
+            None => agreed = Some(next),
+            Some(first) if *first != next => return Err("its classes need different joints".into()),
+            Some(_) => {}
+        }
+    }
+    Ok(agreed.flatten())
+}
+
+/// Puts back the joints a droideka's body leaves out (`restored_joints`).
+/// Every class on a body shares its bones, so the body changes only when all
+/// of them ask for the same joints: another class, or another bank, would
+/// otherwise take its keys in the wrong frame. A body that cannot be repaired
+/// is left as it was.
+fn restore_walker_joints(side: &str, units: &crate::value::Object, meta: &Value, actors: &mut [(String, Actor)]) {
+    for (key, actor) in actors {
+        let Some(model) = key.strip_prefix(side).and_then(|k| k.strip_prefix('/')) else { continue };
+        let classes = units.entries().filter(|(_, def)| def.get("model").and_then(Value::as_str) == Some(model))
+            .filter_map(|(_, def)| match walker_bank(def) {
+                None => Some(None),
+                // A droideka without a bank has no keys to move.
+                Some((_, bank)) => bank_joints(meta, bank).map(Some),
+            });
+        match agreed_plan(classes, |joints| actor.restored_joints(joints)) {
+            Ok(Some(bones)) => actor.bones = bones,
+            Ok(None) => {}
+            Err(refused) => eprintln!("{key}: left-out joints not put back: {refused}"),
+        }
+    }
+}
+
 fn bone_names(actor: &Actor) -> Vec<String> {
     actor.bones.iter().map(|b| b.name.clone()).collect()
 }
@@ -589,16 +663,12 @@ impl Content {
             for side in &b.sides {
                 let Some(units) = side.units.as_object() else { continue };
                 let Some((meta, side_fl)) = side_floats.get(side.name.as_str()) else { continue };
+                restore_walker_joints(&side.name, units, meta, &mut actors);
                 for (class_name, def) in units.entries() {
-                    if def.get("base").and_then(Value::as_str) != Some("walkerdroid") { continue; }
-                    let Some(model) = def.get("model").and_then(Value::as_str) else { continue };
+                    let Some((model, bank)) = walker_bank(def) else { continue };
                     let body_key = format!("{}/{model}", side.name);
                     let Some((_, actor)) = actors.iter().find(|(k, _)| *k == body_key) else { continue };
-                    let bank = def.get("properties").and_then(Value::as_array).and_then(|props| props.iter().find_map(|p| {
-                        p.at(0).and_then(Value::as_str).filter(|k| k.eq_ignore_ascii_case("AnimationName"))?;
-                        p.at(1).and_then(Value::as_str)
-                    })).unwrap_or(model);
-                    let (clips, stats) = load_clips_by_crc(meta, side_fl, &[bank.to_string()], &bone_names(actor), &walker_names)?;
+                    let (clips, stats) = load_clips_by_key(meta, side_fl, &[bank.to_string()], &actor.joint_keys(), &walker_names)?;
                     if !stats.banks.is_empty() {
                         swbf2_walker_clips.push((format!("{}/{class_name}", side.name), clips));
                     }
@@ -972,6 +1042,26 @@ mod craft_rig_tests {
         // No rig for the model: nothing new to draw.
         let (name, drawn) = CraftRig::drawn_parts("made_up_walker", &[], &rigs);
         assert_eq!((name.as_str(), drawn.len()), ("made_up_walker", 0));
+    }
+}
+
+#[cfg(test)]
+mod walker_plan_tests {
+    use super::*;
+
+    #[test]
+    fn classes_that_share_a_bank_share_one_repair_plan() {
+        let trees = [vec![Value::Null], vec![Value::Null; 2]];
+        let mut built = 0;
+        let mut ask = |classes: Vec<Option<&[Value]>>| {
+            built = 0;
+            let plan = agreed_plan(classes.into_iter(), |joints| { built += 1; Ok(Some(joints.len().min(1))) });
+            (plan, built)
+        };
+        assert_eq!(ask(vec![Some(&trees[0]); 1000]), (Ok(Some(1)), 1));
+        assert_eq!(ask(vec![Some(&trees[0]), Some(&trees[1]), Some(&trees[0])]), (Ok(Some(1)), 2));
+        assert!(ask(vec![Some(&trees[0]), None]).0.is_err());
+        assert_eq!(ask(vec![None, None]), (Ok(None), 0));
     }
 }
 
