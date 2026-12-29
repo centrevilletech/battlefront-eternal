@@ -584,6 +584,9 @@ impl ModRecord {
             return None;
         }
         if let Err(error) = crate::mods_overlay::validate_prepared(self, &dir) {
+            if crate::mods_overlay::work_stopped() {
+                return None;
+            }
             eprintln!("Skipping {}. {error} Using the remaining layers over the game library.", self.id);
             return None;
         }
@@ -2289,6 +2292,94 @@ mod tests {
             assert_eq!(battle(), warm);
             assert!(crate::mods_overlay::overlay_error(&prepared).is_none());
         }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A mod of invented maps, as the tools leave it: the worlds are nearly all of its files.
+    fn invented_map_pack(mods: &Path) -> PathBuf {
+        let mut record = invented_record("pack", GameFamily::Swbf2, vec![ModKind::Map, ModKind::Side]);
+        record.installed_at = Some("2026-01-01".into());
+        record.prepared_generation = Some(swbf2_prepared_generation());
+        record.replaces.push(ModReplacement { kind: ModKind::Side, target: "side/aaa.lvl".into() });
+        record.missions.push(invented_mission("zz1", "cw", "con", "Glade"));
+        let own = [
+            ("sides/aaa/units.json", r#"{"units":{"trooper":{"hp":123}}}"#),
+            ("maps/zz1/map.json", r#"{"world":"pack"}"#),
+            ("maps/zz1/scripts/cw-con.json", "{}"),
+            ("maps/zz1/textures/ktx2.json", r#"{"files":{}}"#),
+            ("maps/zz1/textures/a.png", "art"),
+            ("maps/zz1/geometry.bin", "world"),
+            ("audio/zz1cw/sound.json", "{}"),
+            ("audio/zz1cw/bank.bin", "samples"),
+            ("missions.json", r#"{"version":2,"missions":[]}"#),
+        ];
+        let listed: Vec<&str> = own.iter().map(|(rel, _)| *rel).collect();
+        let receipt = serde_json::json!({"complete": true, "family": "swbf2", "overlayFiles": listed}).to_string();
+        let prepared = add_delta_mod(mods, &record, &own);
+        put(&family(prepared.clone()), &[(".prepare-mod.json", &receipt)]);
+        enable(mods, &["pack"], &[]);
+        prepared
+    }
+
+    #[test]
+    fn the_menus_root_leaves_out_the_worlds_and_samples_battles_read() {
+        let root = temp_dir("menus-root");
+        let (mods, library) = (root.join("mods"), root.join("library"));
+        invented_library(&family(library.clone()));
+        put(&family(library.clone()), &[("audio/qq1cw/bank.bin", "stock samples")]);
+        invented_map_pack(&mods);
+        let menus = family(shell_content_root(&mods, &library, GameFamily::Swbf2, None));
+        assert_eq!(text_of(&menus, "maps/zz1/map.json"), r#"{"world":"pack"}"#);
+        for read in ["maps/zz1/scripts/cw-con.json", "audio/zz1cw/sound.json", "sides/aaa/units.json", "common/shell/load2.json"] {
+            assert!(menus.join(read).is_file(), "{read}");
+        }
+        for unread in ["maps/zz1/textures/a.png", "maps/zz1/textures/ktx2.json", "maps/zz1/geometry.bin", "audio/zz1cw/bank.bin", "audio/qq1cw/bank.bin"] {
+            assert!(!menus.join(unread).exists(), "{unread}");
+        }
+        let battle = family(battle_content_root(&mods, &library, GameFamily::Swbf2, "zz1", None));
+        assert_eq!(text_of(&battle, "maps/zz1/geometry.bin"), "world");
+        assert_eq!(text_of(&battle, "maps/zz1/textures/a.png"), "art");
+        assert_eq!(text_of(&battle, "audio/zz1cw/bank.bin"), "samples");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn work_on_the_mods_checks_each_once_and_stops_when_told() {
+        use crate::mods_overlay::{overlay_error, watched, ModWork, CHECKS, OVERLAY_CACHE_DIR};
+        let root = temp_dir("watched");
+        let (mods, library) = (root.join("mods"), root.join("library"));
+        invented_library(&family(library.clone()));
+        let prepared = invented_map_pack(&mods);
+        let menus = || shell_content_root(&mods, &library, GameFamily::Swbf2, None);
+        let work = std::sync::Arc::new(ModWork::default());
+        work.stop();
+        // Told to stop: nothing is published, and nothing is said to be wrong with the mod.
+        assert_eq!(watched(&work, menus), library);
+        let built = || fs::read_dir(mods.join(OVERLAY_CACHE_DIR)).map_or(0, |entries| entries.count());
+        assert_eq!((built(), work.files()), (0, 0));
+        assert!(overlay_error(&prepared).is_none());
+
+        let work = std::sync::Arc::new(ModWork::default());
+        let before = CHECKS.get();
+        let composed = watched(&work, || {
+            let composed = menus();
+            assert_eq!(enabled_prepared(&mods, GameFamily::Swbf2, None).len(), 1);
+            composed
+        });
+        assert_eq!(CHECKS.get() - before, 1);
+        assert!(composed != library && work.files() > 9, "{}", work.files());
+        // What a killed start left waits until the menus have their list.
+        let left = mods.join(OVERLAY_CACHE_DIR).join(".work-swbf2-shell-left");
+        put(&left, &[("swbf2/a", "a")]);
+        prune_overlay_cache(&mods, std::time::SystemTime::now() + std::time::Duration::from_secs(1));
+        watched(&work, menus);
+        assert!(left.is_dir());
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
+        crate::mods_overlay::trim_overlay_cache(&mods, later);
+        assert!(!left.exists() && built() == 1);
+        // Outside the work every lookup checks again.
+        fs::remove_file(family(prepared).join("maps/zz1/geometry.bin")).unwrap();
+        assert_eq!(menus(), library);
         let _ = fs::remove_dir_all(root);
     }
 
