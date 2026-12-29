@@ -1565,6 +1565,7 @@ impl SpacePredictor {
             .get(world)
             .map_or(64, |w| w.order.len().max(64));
         Self {
+            gun: ShipGun::new(&meta),
             meta,
             flight_bounds: None,
             collision,
@@ -1586,7 +1587,6 @@ impl SpacePredictor {
             prev_chair_aim: [0.0; 2],
             cur_chair_aim: [0.0; 2],
             chair_offset: [0.0; 2],
-            gun: ShipGun::default(),
             last_own_rev: 0,
             last_replayed_seq: 0,
             last_replayed_tick: 0,
@@ -1966,10 +1966,7 @@ impl SpacePredictor {
 
         // The gun turns after the gunner's aim at its own speed, as the server's
         // does: his view follows the gun his shots leave.
-        let class = self.meta.building_by_index.get(&usize::from(chair_state.turret_building))
-            .and_then(|&slot| self.meta.data.buildings[slot].turret.as_ref());
-        let Some(class) = class else { return };
-        self.gun.confirm(chair_state, own_gen, ack_tick, class, &tmeta.chair);
+        self.gun.confirm(chair_state, own_gen, ack_tick);
         let mut wish = chair_state.aim;
         let mut aim = [chair_state.turret_yaw, chair_state.turret_pitch];
         let mut prev_aim = aim;
@@ -2656,11 +2653,64 @@ mod tests {
         assert_eq!(predictor.pos_offset, [0.0; 3]);
     }
 
+    #[test]
+    fn a_late_overheat_stops_predicted_fire() {
+        let (mut meta, collision) = test_meta();
+        Arc::get_mut(&mut meta).unwrap().data.buildings[0].turret.as_mut().unwrap().weapon.heat_per_shot = 0.2;
+        let mut predictor = SpacePredictor::new(meta, collision, 0);
+        let mut st = OwnChairState {
+            chair_building: 6, turret_building: 7, aim: [0.; 2], feet: [0.; 3],
+            turret_yaw: 0., turret_pitch: 0., cooldown: 0., heat: 0.9,
+            overheated: false, shots_fired: 0, target: None,
+        };
+        let mut controls = PilotControls::default();
+        let mut pending = vec![];
+        // A release reaches the server late. It fired once more and overheated.
+        for tick in 101..=110 {
+            pending.push((tick, tick, 1, controls));
+        }
+        predictor.reconcile_chair(&st, 1, 100, 100, controls, true, &pending);
+        st.overheated = true;
+        st.heat = 0.98;
+        st.shots_fired = 1;
+        controls.flight.fire_primary = true;
+        pending.push((111, 111, 1, controls));
+        predictor.reconcile_chair(&st, 1, 105, 105, PilotControls::default(), true, &pending[5..]);
+        predictor.present(1., STEP_DT);
+        let frame = Frame::default();
+        let gun = predictor.gun.placed(predictor.override_pose.as_ref(), &frame, 1.).unwrap();
+        assert_eq!(gun.since(0).count(), 0, "the server says the gun is still overheated");
+
+        // After a new life the server refuses a shot that would have overheated
+        // the gun. The next press must work, even with one tick still pending.
+        predictor.reset();
+        st.overheated = false;
+        st.heat = 0.9;
+        let up = PilotControls::default();
+        let inputs = [(121, 121, 2, controls), (122, 122, 2, up), (123, 123, 2, controls)];
+        predictor.reconcile_chair(&st, 2, 120, 120, up, true, &inputs[..2]);
+        predictor.reconcile_chair(&st, 2, 121, 121, up, true, &inputs[1..]);
+        predictor.present(1., STEP_DT);
+        let gun = predictor.gun.placed(predictor.override_pose.as_ref(), &frame, 1.).unwrap();
+        assert_eq!(gun.since(0).map(|(shot, ..)| shot.tick).collect::<Vec<_>>(), [121, 123]);
+        predictor.reset();
+        assert!(predictor.gun.placed(None, &frame, 1.).is_none());
+    }
+
     /// A gunner 12 ticks from his server swings his gun faster than it turns and
     /// holds the trigger: his view, his gun and each of his shots must be what the
     /// server makes of the same commands, at the tick he gives them.
     #[test]
     fn a_joined_gunners_view_and_shots_are_the_servers_gun() {
+        check_joined_gunner(false);
+    }
+
+    #[test]
+    fn joined_gunner_with_lost_and_late_snapshots() {
+        check_joined_gunner(true);
+    }
+
+    fn check_joined_gunner(loss: bool) {
         use bfe_sim::space::{combat::{SpaceOrdnancePool, SpaceRng}, objects::{aim_turret_toward, step_turret_fire}};
         use bfe_sim::space::local::terminal::{advance_chair_aim, chair_aim_direction};
         let (mut meta, collision) = test_meta();
@@ -2700,8 +2750,15 @@ mod tests {
                 shots_fired: gun.shots_fired as u16,
                 target: None,
             }));
-            // The gunner knows the server's gun of 12 ticks ago and his own commands since.
-            let (ack, held, state) = if queue.len() > 12 { queue.remove(0) } else { continue };
+            // Either a fixed 12 ticks, or 20 Hz reports with every fourth lost,
+            // 6 to 12 ticks of delay and stale arrivals discarded.
+            let Some((ack, held, state)) = queue.iter().copied().rev().find(|(t, ..)| {
+                if loss {
+                    t % 3 == 0 && t % 12 != 0 && t + 6 + (t * 5) % 9 <= tick
+                } else {
+                    t + 12 <= tick
+                }
+            }) else { continue };
             let pending: Vec<_> = history.iter().copied().filter(|(_, seq, ..)| *seq > ack).collect();
             predictor.reconcile_chair(&state, 1, ack, ack, held, true, &pending);
             predictor.present(1.0, STEP_DT);
@@ -2717,13 +2774,16 @@ mod tests {
         fired.retain(|(tick, ..)| *tick > 13);
         assert!(fired.len() > 5, "{fired:?}");
         assert_eq!(shown.iter().map(|(shot, ..)| shot.tick).collect::<Vec<_>>(), fired.iter().map(|f| f.0).collect::<Vec<_>>());
+        let mut reports = crate::online::ship_gun::Reports::default();
         for ((shot, origin, velocity), (tick, at, along)) in shown.iter().zip(&fired) {
             for k in 0..3 {
                 assert!((origin[k] - at[k]).abs() < 1e-6 && (velocity[k] - along[k]).abs() < 1e-6, "tick {tick}: {origin:?} {velocity:?}, server {at:?} {along:?}");
             }
-            assert_eq!(placed.answered(shot.weapon, [*tick; 2], *at), Some(shot.serial));
+            reports.remember(*shot, *origin);
+            assert_eq!(reports.take(shot.weapon, [*tick; 2], [900., 0., 0.]), None);
+            assert_eq!(reports.take(shot.weapon, [*tick; 2], *at), Some(shot.serial));
+            assert_eq!(reports.take(shot.weapon, [*tick; 2], *at), None);
         }
-        assert_eq!(placed.answered(shown[0].0.weapon, [shown[0].0.tick; 2], [900., 0., 0.]), None, "another gun's shot");
     }
 
     #[test]

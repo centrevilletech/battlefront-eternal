@@ -1158,6 +1158,17 @@ mod mounted_tests {
             c.sight_zoom()
         };
         c.select_turret_zoom(sight, true);
+        use crate::input::controller::PadKey;
+        input.controller.occupy(Swbf2, ControlContext::Turret);
+        for key in [PadKey::Ls, PadKey::Rs] {
+            for expected in [1.75, 1.] {
+                input.pad_button(key, true);
+                assert_eq!(step(&mut c, &mut input), expected);
+                assert_eq!(step(&mut c, &mut input), expected);
+                input.pad_button(key, false);
+                assert_eq!(step(&mut c, &mut input), expected);
+            }
+        }
         input.key(KeyCode::KeyW, true);
         assert_eq!(step(&mut c, &mut input), 1., "hold adjusts only an active sight");
         input.key(KeyCode::KeyW, false);

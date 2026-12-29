@@ -7,7 +7,7 @@ use crate::local::space::{Aim, Frame, History, Hull};
 use crate::local::flight_view::OwnSpaceOverride;
 use crate::online::{
     combat::Combat,
-    ship_gun::{Placed, ShipGun},
+    ship_gun::{Placed, Reports, ShipGun},
     turrets::{TurretMuzzle, Turrets},
 };
 use audio_control::swbf2::zero_hash;
@@ -104,7 +104,7 @@ pub(crate) struct SpaceEffects {
     beam_anchors: Vec<BeamAnchor>,
     /// The last shot shown of the player's own ship gun, and which of them the
     /// server's recent rounds are.
-    own_shown: u32,
+    own_shown: Reports,
     own_rounds: VecDeque<(u32, u32)>,
     last: Option<u32>,
     counts: Counts,
@@ -609,7 +609,7 @@ impl SpaceEffects {
             last_hull_tick: None,
             trails: Vec::with_capacity(limit * 4),
             beam_anchors: Vec::with_capacity(limit),
-            own_shown: 0,
+            own_shown: Reports::default(),
             own_rounds: VecDeque::with_capacity(64),
             last: None,
             counts: Counts::default(),
@@ -758,12 +758,13 @@ impl SpaceEffects {
     /// Shows the shots of the player's own ship gun as he fires them, each up to
     /// the first solid thing `cast` finds on its way.
     fn own_shots(&mut self, frame: &Frame, shown: f64, own: &Placed<'_>, cast: Cast<'_>, sink: &mut impl SpaceShotSink) {
-        for (shot, origin, velocity) in own.since(self.own_shown) {
-            self.own_shown = shot.serial;
+        for (shot, origin, velocity) in own.since(self.own_shown.last) {
+            self.own_shown.last = shot.serial;
             // A modelled round flies only as the server moves it.
             if !self.weapons.get(&shot.weapon).is_some_and(|w| w.linear.is_some()) {
                 continue;
             }
+            self.own_shown.remember(shot, origin);
             let mut round = Round {
                 serial: shot.serial.into(),
                 weapon: shot.weapon,
@@ -788,7 +789,7 @@ impl SpaceEffects {
         }
     }
 
-    fn events(&mut self, frame: &Frame, own: Option<&Placed<'_>>, sink: &mut impl SpaceShotSink) {
+    fn events(&mut self, frame: &Frame, sink: &mut impl SpaceShotSink) {
         // An online frame stands for every tick since the one before it.
         let win_start = frame.prev_tick.unwrap_or_else(|| frame.tick.saturating_sub(1));
         for (_, r) in &frame.rounds {
@@ -798,7 +799,7 @@ impl SpaceEffects {
             let mut fresh = r.born > win_start && r.born <= frame.tick;
             let mut number = r.serial;
             // The player's own ship gun has shown this shot already.
-            if let Some(shown) = own.filter(|_| fresh && w.linear.is_some()).and_then(|gun| gun.answered(r.weapon, [r.born; 2], r.origin)) {
+            if let Some(shown) = fresh.then(|| self.own_shown.take(r.weapon, [r.born; 2], r.origin)).flatten() {
                 fresh = false;
                 if self.own_rounds.len() == self.own_rounds.capacity() {
                     self.own_rounds.pop_front();
@@ -987,7 +988,7 @@ impl SpaceEffects {
         }
         let previous = self.last;
         for new in history.after(previous, frame.tick) {
-            self.events(new, gun.as_ref(), combat);
+            self.events(new, combat);
             self.last = Some(new.tick);
         }
         if self.last != previous {
@@ -1135,7 +1136,7 @@ impl SpaceEffects {
                 last_hull_tick: None,
                 trails: Vec::new(),
                 beam_anchors: Vec::with_capacity(capacity),
-                own_shown: 0,
+                own_shown: Reports::default(),
                 own_rounds: VecDeque::with_capacity(64),
                 last: None,
                 counts: Counts::default(),
@@ -1292,7 +1293,7 @@ impl SpaceBeamHarness {
             ));
         }
 
-        self.effects.events(&self.frame, None, &mut self.sink);
+        self.effects.events(&self.frame, &mut self.sink);
         let shown_yaw = short_arc_lerp(prev_angle, angle, 0.5);
         let muzzle_basis = turret_aim_basis(IDENTITY_BASIS, shown_yaw, 0.1);
         let muzzle_lookup = |building: usize, barrel: Option<usize>| -> Option<TurretMuzzle> {
@@ -1567,7 +1568,7 @@ mod tests {
                 ..Default::default()
             },
         ));
-        effects.events(&frame, None, &mut sink);
+        effects.events(&frame, &mut sink);
         let draws = sink.rounds.take_beams(40.);
         assert_eq!(draws.len(), 2);
         assert_eq!(draws[0].position, [12., 4., -8.]);
@@ -1611,7 +1612,7 @@ mod tests {
         frame.tick = 52;
         frame.rounds = vec![(0, round(11, 101., true)), (1, round(11, 101., false)), (2, round(12, 200., true))];
         frame.rounds[1].1.born = 0;
-        effects.events(&frame, Some(&own), &mut sink);
+        effects.events(&frame, &mut sink); // report after dismount
         assert_eq!(ends(&mut sink, 52.), [([101., 0., 8.], [101., 0., 38.]), ([200., 0., 8.], [200., 0., 158.])]);
     }
 
@@ -1663,7 +1664,7 @@ mod tests {
                 ..Default::default()
             },
         ));
-        effects.events(&frame, None, &mut sink);
+        effects.events(&frame, &mut sink);
 
         // Next frame: move `nearby` opposite while `owner` translates and yaws 90 deg (+Z -> +X).
         let mut turned = Quaternion::default();
@@ -1735,7 +1736,7 @@ mod tests {
                 ..Default::default()
             },
         ));
-        effects.events(&frame, None, &mut sink);
+        effects.events(&frame, &mut sink);
 
         // Next frame: the chair yaws 90 deg (+Z -> +X) and pitches up 0.25 rad while moving on a carrier.
         let yaw = std::f64::consts::FRAC_PI_2;
@@ -1803,7 +1804,7 @@ mod tests {
             contact: None,
             ..Default::default()
         }));
-        effects.events(&launch, None, &mut sink);
+        effects.events(&launch, &mut sink);
         history.publish(&mut launch);
         // Tick 31: the craft has flown 6 m along x and yawed a quarter turn.
         let mut turned = Quaternion::default();
@@ -1853,7 +1854,7 @@ mod tests {
             blast: true,
             ..Default::default()
         }));
-        effects.events(&frame, None, &mut sink);
+        effects.events(&frame, &mut sink);
         assert_eq!((effects.counts.blasts, effects.counts.impacts), (1, 0));
         // Online airburst: ImpactSnap arrives with blast=true, no shield/rigid/normal.
         frame.tick = 61;
@@ -1869,7 +1870,7 @@ mod tests {
             blast: true,
             ..Default::default()
         }));
-        effects.events(&frame, None, &mut sink);
+        effects.events(&frame, &mut sink);
         assert_eq!((effects.counts.blasts, effects.counts.impacts), (2, 0));
     }
 
