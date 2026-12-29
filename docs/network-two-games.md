@@ -1024,7 +1024,8 @@ matches). Two shared world fields:
   `rev:u16`, `tag:u8 = 1`, `launch_count:u8` (at most 32), `impact_count:u8`
   (at most 32), `death_count:u8` (at most 8), followed by 19-byte launches
   (`flags` bits 0..2 `tick_offset` 0..=5, bit 3 beam, bits 4..6 team, bit 7
-  zero), 13- or 15-byte impacts (`flags` bits 0..2 `tick_offset` 0..=5, bit 3
+  zero, followed by the origin and the same velocity codes as guided
+  rounds), 13- or 15-byte impacts (`flags` bits 0..2 `tick_offset` 0..=5, bit 3
   shield, bit 4 rigid, bit 5 normal present, bit 6 blast, bit 7 zero, with
   optional 2-byte octahedral surface normal), and 12-byte fighter/building
   destruction bursts. The authority samples `0x0214` only on 20 Hz publication

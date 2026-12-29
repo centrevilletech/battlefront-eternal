@@ -136,16 +136,25 @@ pub fn decode_pos_u24(bounds: &PositionBounds, codes: [u32; 3]) -> [f64; 3] {
     std::array::from_fn(|a| min[a] + f64::from(codes[a]) / MAX_U24 * extent[a])
 }
 
-/// A velocity past the codes' range keeps its direction and loses only speed:
-/// the fastest ship guns fire at several times what fits.
 #[inline]
 pub fn encode_vel(vel: [f64; 3], scale: f64) -> [i16; 3] {
-    let codes = vel.map(|v| if v.is_finite() { v * scale } else { 0.0 });
-    let most = codes.iter().fold(32767.0, |most: f64, c| js_max(most, c.abs()));
-    codes.map(|c| {
-        let x = if most > 32767.0 { c / most * 32767.0 } else { c };
-        js_max(-32767.0, js_min(32767.0, js_round(x))) as i16
+    vel.map(|v| {
+        let x = if v.is_finite() { v } else { 0.0 };
+        js_max(-32767.0, js_min(32767.0, js_round(x * scale))) as i16
     })
+}
+
+/// A fast round keeps its direction. Compare in metres per second before
+/// multiplying by eight, which could overflow even for a finite component.
+fn shot_velocity(vel: [f64; 3]) -> [i16; 3] {
+    const LIMIT: f64 = 32767.0 / 8.0;
+    let vel = vel.map(|v| if v.is_finite() { v } else { 0.0 });
+    let peak = vel.iter().fold(LIMIT, |p, v| js_max(p, v.abs()));
+    if peak > LIMIT {
+        vel.map(|v| js_round(v / peak * 32767.0) as i16)
+    } else {
+        encode_vel(vel, 8.0)
+    }
 }
 
 #[inline]
@@ -1984,7 +1993,7 @@ impl Bank {
                 serial,
                 weapon_idx,
                 pos: encode_pos_u24(&bounds, proj.position),
-                vel: encode_vel(proj.velocity, 8.0),
+                vel: shot_velocity(proj.velocity),
             });
         }
         let guided_count = self.guided_scratch.len();
@@ -2055,7 +2064,7 @@ impl Bank {
                                 | (u8::from(l.is_beam) << 3)
                                 | ((l.team & 7) << 4);
                             let origin = encode_pos_u24(&bounds, l.origin);
-                            let vel = encode_vel(l.velocity, 8.0);
+                            let vel = shot_velocity(l.velocity);
                             offer.payload.extend(l.serial.to_le_bytes());
                             offer.payload.extend([widx, flags]);
                             for c in origin {
@@ -2265,19 +2274,52 @@ pub(crate) fn write_own_space_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::space::flight::SpaceVehiclePad;
 
     #[test]
     fn a_shot_faster_than_its_codes_keeps_its_direction() {
         // A ship's rapid gun: 20 km/s, five times what a code holds.
         for fired in [[-18534.998, 29.147, 7513.521], [-20000., 1200., -340.], [3000., 4095.875, -10.]] {
-            let sent = decode_vel(encode_vel(fired, 8.0), 8.0);
+            let sent = decode_vel(shot_velocity(fired), 8.0);
             let length = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
             let along = (0..3).map(|k| fired[k] * sent[k]).sum::<f64>() / (length(fired) * length(sent));
             assert!(along > 1. - 1e-8, "{fired:?} arrives as {sent:?}");
         }
-        assert_eq!(encode_vel([120.5, -4095.875, f64::NAN], 8.0), [964, -32767, 0], "what fits is sent as it is");
+        assert_eq!(shot_velocity([120.5, -4095.875, f64::NAN]), [964, -32767, 0], "what fits is sent as it is");
     }
-    use crate::space::flight::SpaceVehiclePad;
+
+    #[test]
+    fn shot_codes_cover_finite_extremes_and_preserve_every_in_range_step() {
+        for n in -32767..=32767 {
+            let v = f64::from(n) / 8.;
+            let shot = [v, -v, v * 0.5];
+            assert_eq!(shot_velocity(shot), encode_vel(shot, 8.));
+        }
+        assert_eq!(shot_velocity([f64::NEG_INFINITY, -8192., 4096.]), [0, -32767, 16384]);
+        assert_eq!(shot_velocity([f64::MAX, -f64::MAX, f64::INFINITY]), [32767, -32767, 0]);
+    }
+
+    #[test]
+    fn a_full_launch_field_keeps_the_same_record_size_and_reader() {
+        let shot = [-18534.998, 29.147, 7513.521];
+        for codes in [encode_vel(shot, 8.), shot_velocity(shot)] {
+            let mut field = vec![1, MAX_LAUNCHES as u8, 0, 0];
+            for serial in 1..=MAX_LAUNCHES {
+                field.extend((serial as u16).to_le_bytes());
+                field.extend([0; 11]); // weapon, flags and origin
+                field.extend(codes.into_iter().flat_map(i16::to_le_bytes));
+            }
+            assert_eq!(field.len() + 2, 614); // including revision
+            let OrdnanceField::Events(events) = read_ordnance_field(1, &field).unwrap() else { panic!() };
+            assert_eq!(events.launches.len(), MAX_LAUNCHES);
+            assert!(events.launches.iter().all(|l| l.vel == codes));
+        }
+    }
+
+    #[test]
+    fn fighters_still_clip_each_velocity_component_separately() {
+        assert_eq!(encode_vel([2000., -200., 0.], 32.), [32767, -6400, 0]);
+    }
 
     #[test]
     fn quaternion_components_fill_their_wire_bits() {
