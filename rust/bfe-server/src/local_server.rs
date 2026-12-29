@@ -163,7 +163,7 @@ impl StartHold {
     /// (the client's `start` after its welcome, so the battle's first messages never reach a client
     /// still taking its join); players sitting a 2005 battle out are not in it, and a player who
     /// only watches never releases the hold.
-    fn waits(&mut self, u: &mut UdpGameServer, asked: bool, now: Instant) -> bool {
+    fn waits(&mut self, u: &mut UdpGameServer, world: &NativeWorldHost, now: Instant) -> bool {
         if self.started {
             return false;
         }
@@ -173,6 +173,7 @@ impl StartHold {
             .filter(|(_, p)| !p.watching && p.sitting_out.is_none() && p.session.started)
             .map(|(id, _)| id.clone())
             .collect();
+        let asked = self.hold.mode == BotHold::FirstPlayer && playing.iter().any(|id| world.spawn_asked(id));
         if self.ready(playing.len(), asked, now) {
             self.started = true;
             eprintln!("battle starts with {} players in", playing.len());
@@ -610,7 +611,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             }
             let unix_ms = UdpGameServer::unix_ms();
             let prev_tick = w.tick;
-            let waits = hold.waits(&mut u, w.spawn_asked, now);
+            let waits = hold.waits(&mut u, w, now);
             waiting_c.store(waits, Ordering::Relaxed);
             if !waits { world_ticks_c.attempted.fetch_add(1, Ordering::Relaxed); }
             let publication = match if !waits { w.step(now_ms, unix_ms) } else if hold.shows() { w.step_held(now_ms, unix_ms as f64) } else { Ok(None) } {
@@ -894,7 +895,7 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             }
             let unix_ms = UdpGameServer::unix_ms();
             let prev_tick = w.tick;
-            let waits = hold.waits(&mut u, w.spawn_asked, now);
+            let waits = hold.waits(&mut u, w, now);
             waiting_c.store(waits, Ordering::Relaxed);
             if !waits { world_ticks_c.attempted.fetch_add(1, Ordering::Relaxed); }
             let publication = match if !waits { w.step(now_ms, unix_ms) } else if hold.shows() { w.step_held(now_ms, unix_ms as f64) } else { Ok(None) } {
