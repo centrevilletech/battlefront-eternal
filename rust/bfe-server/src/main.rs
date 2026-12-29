@@ -58,6 +58,27 @@ impl OperatorControl for ServiceControl {
             .unwrap_or(0)
     }
 
+    /// Returns the live 60 Hz world-loop tick for `GET /healthz`.
+    fn health_tick(&self) -> Option<u32> {
+        self.local
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|l| l.health_tick.load(Ordering::Relaxed))
+    }
+
+    /// Reports whether an admitted, running battle is waiting for players before starting.
+    fn waiting_for_players(&self) -> bool {
+        if self.status() != "running" {
+            return false;
+        }
+        self.local
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|l| l.ready.load(Ordering::Acquire) && !l.worker_stopped() && l.waiting.load(Ordering::Relaxed))
+    }
+
     /// Returns the Unix millisecond timestamp when `serve()` started (`startedAt`).
     fn started_at(&self) -> u64 {
         self.started_at
