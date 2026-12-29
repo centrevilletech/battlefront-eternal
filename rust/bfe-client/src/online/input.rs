@@ -1490,33 +1490,32 @@ impl Sender {
                 let mut cur_tick = receiver.latest;
                 let mut prev = self.last_acked_infantry;
                 let mut pending_mouse_yaw = 0.;
-                let mut i = 0;
-                while i < self.infantry_count {
-                    let mut idx = ((self.infantry_at + i) % 128) as usize;
+                let mut earlier = None;
+                for i in 0..self.infantry_count {
+                    let idx = ((self.infantry_at + i) % 128) as usize;
                     let mut p = self.infantry_pending[idx];
-                    let gap = ((p.tick - cur_tick - 1.).round().max(0.) as usize).min(8);
-                    for _ in 0..gap {
-                        pred.step(model, prev.forward, prev.right, false, false, prev.controls, body.aim_yaw, 1. / 60.);
+                    if let Some(first) = earlier.take() {
+                        p.carry_presses(&first);
+                    } else {
+                        let gap = ((p.tick - cur_tick - 1.).round().max(0.) as usize).min(8);
+                        for _ in 0..gap {
+                            pred.step(model, prev.forward, prev.right, false, false, prev.controls, body.aim_yaw, 1. / 60.);
+                        }
                     }
                     let scale = pred.scale(model);
                     body.lock = pred.lock;
-                    // Keep each look and its receipt, but step the soldier
-                    // only once for all the commands stamped for this tick.
-                    loop {
-                        let yaw_before = body.aim_yaw;
-                        if p.x != 0. || p.y != 0. {
-                            body.look_raw_scaled(p.x / p.zoom, p.y / p.zoom, p.scale, p.invert, scale);
-                        }
-                        let dy = wrap_delta(body.aim_yaw - yaw_before);
-                        self.infantry_pending[idx].mouse_yaw = dy;
-                        pending_mouse_yaw += dy;
-                        i += 1;
-                        if i == self.infantry_count { break; }
-                        idx = ((self.infantry_at + i) % 128) as usize;
-                        let mut next = self.infantry_pending[idx];
-                        if next.tick != p.tick { break; }
-                        next.carry_presses(&p);
-                        p = next;
+                    let yaw_before = body.aim_yaw;
+                    if p.x != 0. || p.y != 0. {
+                        body.look_raw_scaled(p.x / p.zoom, p.y / p.zoom, p.scale, p.invert, scale);
+                    }
+                    let dy = wrap_delta(body.aim_yaw - yaw_before);
+                    self.infantry_pending[idx].mouse_yaw = dy;
+                    pending_mouse_yaw += dy;
+                    // Every command owns its look. Only the last command at
+                    // a tick steps the soldier, with all that tick's presses.
+                    if i + 1 < self.infantry_count && self.infantry_pending[(idx + 1) % 128].tick == p.tick {
+                        earlier = Some(p);
+                        continue;
                     }
                     prev = p.held_only();
                     let [forward, right] = if p.controls.roll {
