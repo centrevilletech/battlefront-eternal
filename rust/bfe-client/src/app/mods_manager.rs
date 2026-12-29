@@ -13,6 +13,7 @@ use bfe_desktop::mods::{
     ModInstallPhase, ModInstallProgress, ModKind, ModOptionScope, ModRecord, SessionModPlan,
 };
 use bfe_family::GameFamily;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -567,6 +568,8 @@ pub(super) struct ModsManager {
     /// row away from under the pointer and put another mod under the next click).
     row_order: Vec<String>,
     conflicts: Vec<ModConflict>,
+    /// What preparing each mod looked at takes, by id, until the list is read again.
+    needs: RefCell<BTreeMap<String, Option<String>>>,
     option_values: BTreeMap<String, BTreeMap<String, String>>,
     pub(super) classic_only: bool,
     pub(super) catalogue: Vec<CatalogueEntry>,
@@ -759,6 +762,7 @@ impl ModsManager {
             installed: Vec::new(),
             row_order: Vec::new(),
             conflicts: Vec::new(),
+            needs: RefCell::default(),
             option_values: BTreeMap::new(),
             classic_only: false,
             catalogue: Vec::new(),
@@ -886,7 +890,14 @@ impl ModsManager {
         self.apply_installed(self.ctx.list_installed());
     }
 
+    /// The disk space and time preparing `m` still takes, or would take again.
+    pub(super) fn prepare_needs(&self, m: &InstalledMod) -> Option<String> {
+        let mut needs = self.needs.borrow_mut();
+        needs.entry(m.record.id.clone()).or_insert_with(|| self.ctx.prepare_needs(&m.record).map(|n| n.text())).clone()
+    }
+
     fn apply_installed(&mut self, list: Result<Vec<InstalledMod>, String>) {
+        self.needs.get_mut().clear();
         match list {
             Ok(list) => {
                 self.installed = list;
@@ -1695,13 +1706,29 @@ impl ModsManager {
                         if reason == CANCELLED_MSG || reason.starts_with("Cancelled") {
                             self.join = None;
                             self.sheet = None;
-                            let kept = prepares.as_ref().and_then(|id| self.installed.iter().find(|m| m.record.id == *id));
+                            // A mod that was not here before was stopped while it was prepared: like one
+                            // that finishes, it starts on, and PREPARE goes on with it.
+                            let new = |m: &&InstalledMod| !previous.iter().any(|old| old.record.id == m.record.id);
+                            let arrived = self.installed.iter().find(new).map(|m| (m.record.id.clone(), m.record.game));
+                            if let Some((id, game)) = arrived.as_ref().filter(|_| prepares.is_none()) {
+                                let _ = self.ctx.set_enabled(id, true);
+                                self.game = *game;
+                                self.reload();
+                                self.set_tab(Tab::Installed);
+                                self.row = self.shown_rows().iter().position(|m| m.record.id == *id).unwrap_or(self.row);
+                            }
+                            let stopped = prepares.or(arrived.map(|(id, _)| id));
+                            let kept = stopped.as_ref().and_then(|id| self.installed.iter().find(|m| m.record.id == *id));
                             self.status = Some((match kept {
                                 Some(m) if m.enabled && m.record.needs_swbf2_refresh() && self.waits_for(&m.record.id) => format!(
                                     "Cancelled. {} still needs preparing. To play your other Battlefront II mods without it, turn it off.",
                                     m.record.name
                                 ),
-                                Some(m) => format!("Cancelled. {} stays as it was.", m.record.name),
+                                Some(m) if m.needs_prepare() => format!(
+                                    "Stopped. {} is installed and what is prepared so far is kept. Choose PREPARE on the Installed tab to continue.",
+                                    m.record.name
+                                ),
+                                Some(m) => format!("Cancelled. {} stays as it was. PREPARE AGAIN goes on from here.", m.record.name),
                                 None => "Cancelled. Nothing was installed.".to_string(),
                             }, false));
                         } else {
@@ -1861,6 +1888,10 @@ impl ModsManager {
             facts.push(fact("REPLACES", replaces_line(&inspection.replaces)));
         }
         facts.push(fact("SIZE", format!("{} in {} files", size_text(inspection.total_bytes), inspection.file_count)));
+        let needs = self.ctx.install_needs(inspection);
+        if let Some(needs) = &needs {
+            facts.push(fact("NEEDS", needs.text()));
+        }
         let authors: &[String] = catalogue_entry
             .as_ref()
             .filter(|e| !e.authors.is_empty())
@@ -1893,7 +1924,7 @@ impl ModsManager {
             ));
         }
         if let Some(free) = self.free_bytes() {
-            let need = inspection.total_bytes * 2.0 + 256.0 * 1024.0 * 1024.0;
+            let need = needs.map_or(0.0, |n| n.bytes).max(inspection.total_bytes * 2.0) + 256.0 * 1024.0 * 1024.0;
             if free < need {
                 warnings.push(format!(
                     "Your disk is nearly full: {} free, and about {} is needed. Free some space first or the install will stop.",
@@ -2481,7 +2512,8 @@ impl ModsManager {
                     }
                     let mut p = p;
                     p.cancelling = true;
-                    p.detail = "Stopping and putting everything back...".to_string();
+                    let preparing = p.steps.get(p.current) == Some(&"PREPARE");
+                    p.detail = if preparing { "Stopping. What is prepared so far is kept..." } else { "Stopping and putting everything back..." }.to_string();
                     self.sheet = Some(Sheet::Progress(p));
                 }
                 Some(Ok(_)) => {
@@ -3608,6 +3640,48 @@ mod tests {
             manager.job_event(JobEvent::Installed(Err("The add-on scripts have no game data to prepare.".into())));
             assert!(matches!(manager.sheet, Some(Sheet::Progress(ref p)) if p.outcome.as_ref().is_some_and(|o| o.as_ref().is_err_and(|text| text.contains(says)))));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_install_stopped_while_it_is_prepared_stays_on_and_says_how_to_continue() {
+        let dir = temp_profile("install-stopped");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        let mut progress = Progress::new("INSTALLING".into(), "Ember Ridge".into(), false);
+        progress.current = progress.steps.iter().position(|s| *s == "PREPARE").unwrap();
+        manager.sheet = Some(Sheet::Progress(progress));
+        manager.sheet_choose(0);
+        assert!(matches!(&manager.sheet, Some(Sheet::Progress(p)) if p.detail.contains("so far is kept")));
+        install_record(&manager.ctx, &record("ember-ridge", "Ember Ridge", GameFamily::Swbf2, &["side/rep.lvl"]));
+        manager.job_event(JobEvent::Installed(Err(CANCELLED_MSG.into())));
+        let says = manager.status.clone().unwrap().0;
+        assert_eq!(says, "Stopped. Ember Ridge is installed and what is prepared so far is kept. Choose PREPARE on the Installed tab to continue.");
+        assert!(manager.sheet.is_none() && manager.installed[0].enabled);
+        assert_eq!((manager.tab, manager.footer_labels().1), (Tab::Installed, "PREPARE"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_player_sees_what_a_mod_needs_before_it_starts() {
+        let dir = temp_profile("needs");
+        let mut ctx = ModContext::new(&dir, &dir.join("content"));
+        ctx.toolchain = repair_context(&dir).toolchain;
+        let source = ctx.mods_dir.join("ember-ridge/source/data/_lvl_pc/sound");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::File::create(source.join("rep.lvl")).unwrap().set_len(20 << 30).unwrap();
+        install_record(&ctx, &record("ember-ridge", "Ember Ridge", GameFamily::Swbf2, &["sound/rep.lvl"]));
+        let inspection = ctx.inspect_source(&ctx.mods_dir.join("ember-ridge/source")).unwrap();
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        let shown = manager.prepare_needs(&manager.installed[0]).unwrap();
+        assert_eq!(shown, "About 26.0 GB of free disk space and 1 to 3 hours. You can stop and continue later.");
+        manager.sheet = Some(Sheet::Confirm {
+            source: Source::Path(dir.clone()), inspection: Box::new(inspection), meta: None, catalogue_entry: None, found: None,
+            choose_game: false, button: 0,
+        });
+        let facts = manager.confirm_facts().0;
+        let needs = facts.iter().find(|f| f.label == "NEEDS").unwrap();
+        assert!(needs.value.starts_with("About 46.0 GB of free disk space and 1 to 3 hours."), "{}", needs.value);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

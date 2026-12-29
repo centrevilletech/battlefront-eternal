@@ -573,8 +573,9 @@ def remove_map(map_id):
 # The private memory one extraction (a map or an army) is planned to need with its archives mapped:
 # about the largest measured (2004 maps 268-639 MB, 2005 maps up to 321 MB, armies 243 MB).
 EXTRACTION_MB = {"swbf1": 500, "swbf2": 350}
-# A 2004 map reads its armies whole: with a mod that has 5 GB of them most maps held about 2 GB, one 4.1 GB.
-ARMY_SHARE = 0.3
+# A 2004 map reads its armies whole: with a mod that has 5 GB of them most maps held about 2 GB, but its own
+# large ones about 4 GB, and four of those run side by side.
+ARMY_SHARE = 0.6
 
 
 def plan_armies(replaces):
@@ -585,7 +586,8 @@ def plan_armies(replaces):
 
 def extraction_workers(jobs, free=None, total=None, running=0):
     """Extractions side by side: as many as the cores allow, at most six, that the tools' memory
-    holds at EXTRACTION_MB each; at least two, jobs permitting. The tools' memory: what is free now
+    holds at EXTRACTION_MB each; at least two, jobs permitting, unless a mod's huge armies make each
+    one too large for that (plan_armies). The tools' memory: what is free now
     and what the `running` extractions were planned at (no longer free, but theirs), less the
     smallest reserve (zero_memory.RESERVE_MIN), at most the ceiling. An extraction is short and its
     archives are mapped from the files (only its private memory counts): the eighth of the computer
@@ -598,7 +600,8 @@ def extraction_workers(jobs, free=None, total=None, running=0):
         free = zero_memory.available()
     room = zero_memory.UNKNOWN if free is None else free + running * per - zero_memory.RESERVE_MIN
     budget = min(max(512 * zero_memory.MB, room), ceiling(jobs))
-    return max(min(2, jobs), min(jobs, budget // per, 6))
+    least = 2 if per <= zero_memory.GB else 1
+    return max(min(least, jobs), min(jobs, budget // per, 6))
 
 
 def step(key, phase, label, weight, available, action, after=(), cores=1, maps=(), group=None):

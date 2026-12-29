@@ -218,7 +218,7 @@ pub(super) fn find<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(String, Vec
 }
 
 /// The setup program at `path` with the data files beside it, if any are.
-pub(super) fn beside(path: &Path) -> Result<Option<Layer>, String> {
+pub(super) fn beside(path: &Path, cancel: &CancelToken) -> Result<Option<Layer>, String> {
     let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return Ok(None) };
     let siblings: Vec<String> = fs::read_dir(dir)
         .map_err(|e| format!("Failed reading {}: {e}", dir.display()))?
@@ -229,7 +229,7 @@ pub(super) fn beside(path: &Path) -> Result<Option<Layer>, String> {
         return Ok(None);
     };
     let bytes = slices.iter().chain([&program]).filter_map(|f| fs::metadata(dir.join(f)).ok()).map(|m| m.len() as f64).sum();
-    layer(dir, SourceFormat::Directory, program, slices, None, bytes)
+    layer(dir, SourceFormat::Directory, program, slices, None, bytes, cancel)
 }
 
 /// The package a setup program and its data files make, as a layer. `None` when the program
@@ -241,10 +241,11 @@ pub(super) fn layer(
     slices: Vec<String>,
     inside: Option<&str>,
     size: f64,
+    cancel: &CancelToken,
 ) -> Result<Option<Layer>, String> {
     let mut bytes = Vec::new();
     let wanted = BTreeSet::from([program.clone()]);
-    copy_entries(archive, format, &wanted, &CancelToken::new(), &mut |_| Ok(Limited(Vec::new())), &mut |_, got| {
+    copy_entries(archive, format, &wanted, cancel, &mut |_| Ok(Limited(Vec::new())), &mut |_, got| {
         bytes = got.0;
         Ok(())
     })?;

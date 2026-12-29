@@ -16,6 +16,7 @@ pub mod catalogue;
 pub mod detect;
 pub mod identify;
 pub mod installer;
+pub mod needs;
 pub mod options;
 pub mod package;
 pub mod prepare;
@@ -466,6 +467,9 @@ pub struct ModContext {
     /// Tests serve downloads from a loopback `http://` server.
     #[cfg(test)]
     pub(crate) allow_loopback_http: bool,
+    /// The free disk space a test pretends to have.
+    #[cfg(test)]
+    pub(crate) free_for_tests: Option<f64>,
 }
 
 impl ModContext {
@@ -485,6 +489,8 @@ impl ModContext {
             play_check: None,
             #[cfg(test)]
             allow_loopback_http: false,
+            #[cfg(test)]
+            free_for_tests: None,
         }
     }
 
@@ -880,7 +886,8 @@ impl ModContext {
     ///
     /// The files are extracted into a staging folder and moved into place at the
     /// end; a cancel or any failure removes the staging folder, so nothing is left
-    /// half installed, and an earlier install of the same id stays as it was.
+    /// half installed, and an earlier install of the same id stays as it was. Stopped while
+    /// it is prepared, the mod stays installed and its preparation goes on from there next time.
     pub fn install_from_path(
         &self,
         path: &Path,
@@ -891,7 +898,7 @@ impl ModContext {
         if cancel.is_cancelled() {
             return Err(CANCELLED_MSG.to_string());
         }
-        if let Some(layers) = package::open_layers(path, 1)? {
+        if let Some(layers) = package::open_layers(path, 1, cancel)? {
             let meta = metadata.unwrap_or_default();
             return self.install_package(path, layers, None, meta, Vec::new(), &BTreeMap::new(), cancel, &mut on_progress);
         }
@@ -903,7 +910,7 @@ impl ModContext {
             return Err(format!("Prepare {} before installing this mod.", inspection.game.title()));
         }
         let (archive_bytes, archive_sha256) = if path.is_file() {
-            let (size, sha) = hash_file(path)?;
+            let (size, sha) = check_download(path, &inspection.suggested_id, cancel, &mut on_progress)?;
             (size, Some(sha))
         } else {
             (inspection.total_bytes, None)
@@ -916,6 +923,7 @@ impl ModContext {
             .filter(|s| !s.is_empty())
             .map_or_else(|| inspection.suggested_name.clone(), str::to_string);
 
+        self.check_room(self.needs_after_install(&inspection), inspection.total_bytes, "add it again")?;
         fs::create_dir_all(&self.mods_dir).map_err(|e| format!("Failed creating {}: {e}", self.mods_dir.display()))?;
         let staging = self.mods_dir.join(format!(".staging-{mod_id}-{}", random_hex_suffix()));
         let started = Instant::now();
@@ -1036,13 +1044,9 @@ impl ModContext {
             // A failed preparation keeps the install; the record says why and the manager offers it again.
             return match self.prepare_mod(&mod_id, cancel, &mut *on_progress) {
                 Ok(prepared) => Ok(prepared),
-                Err(err) if err == CANCELLED_MSG => {
-                    // A cancelled install leaves nothing behind; an update keeps its new files.
-                    if new_mod {
-                        self.remove_mod(&mod_id)?;
-                    }
-                    Err(err)
-                }
+                // Stopped while it was prepared: the mod stays with the work done so far, and
+                // PREPARE goes on from there.
+                Err(err) if err == CANCELLED_MSG => Err(err),
                 Err(err) => {
                     // The tools looked and found nothing that can be played: a new mod
                     // like that leaves nothing behind. An update keeps its files, and
@@ -1115,7 +1119,7 @@ impl ModContext {
             return Err(CANCELLED_MSG.to_string());
         }
         let first = files.first().ok_or("No part of the package was given.")?;
-        let (layers, pins) = catalogue_layers(entry, files)?;
+        let (layers, pins) = catalogue_layers(entry, files, cancel)?;
         let names = entry.required_part_names();
         self.install_package(&first.path, layers, Some(entry), catalogue_metadata(entry), names, &pins, cancel, on_progress)
     }
@@ -1154,7 +1158,7 @@ impl ModContext {
                 if cancel.is_cancelled() {
                     return Err(CANCELLED_MSG.to_string());
                 }
-                let (size, sha) = hash_file(path)?;
+                let (size, sha) = check_download(path, &first_look.suggested_id, cancel, on_progress)?;
                 if pins.get(path).is_some_and(|pinned| !pinned.eq_ignore_ascii_case(&sha)) {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     return Err(format!(
@@ -1226,6 +1230,11 @@ impl ModContext {
             .filter(|l| !matches!(l.source, package::LayerSource::Installed(_)))
             .map(|l| package::layer_bytes(l, &package::layer_skip(l, &inspection.left_out)))
             .sum();
+        // A package with parts still to come is prepared once they are in.
+        if bfe_content::mods::missing_parts_of(&package_parts, &inspection.parts).is_empty() {
+            let kept = total.min(inspection.total_bytes);
+            self.check_room(self.needs_after_install(&inspection), kept, "add it again")?;
+        }
         let work = (|| -> Result<ModRecord, String> {
             archive_io::check_free_space(&self.mods_dir, total)?;
             let label = "Unpacking the mod";
@@ -1412,6 +1421,7 @@ impl ModContext {
             }
             GameFamily::Swbf2 => (swbf2_tree::identify_install(game)?.root, self.swbf2_library()?),
         };
+        self.check_room(self.prepare_needs(&record), 0.0, "choose PREPARE")?;
         let generation = self.current_generation(family);
         let prepared_root = mod_dir.join("prepared");
         let finished = prepared_root.join(generation.to_string());
@@ -1593,16 +1603,16 @@ impl ModContext {
         };
         if source_dir.is_dir() {
             record.content_sha256 = Some(prepare::source_digest_with_progress(
-                &source_dir, &record.addon_dirs, &record.data_roots,
+                &source_dir, &record.addon_dirs, &record.data_roots, cancel,
                 |done, total| checking("Checking the mod's files", done, total),
             )?);
         }
-        let record = prepare::prepared_record(record, &output, generation, |done, total| {
+        let record = prepare::prepared_record(record, &output, generation, cancel, |done, total| {
             checking("Checking prepared files", done, total);
         })?;
         if has_addons {
             on_progress(&ModInstallProgress::new(mod_id, ModInstallPhase::Finishing, "Linking the game's files", ""));
-            prepare::fill_from_library(&output, &base, family, &record.missions)?;
+            prepare::fill_from_library(&output, &base, family, &record.missions, cancel)?;
             if family == GameFamily::Swbf2 {
                 // A 2004 root's menu catalog and sound index are written by its tools.
                 prepare::write_root_missions(&output, &record.missions)?;
@@ -2002,7 +2012,7 @@ impl ModContext {
         }
         not_the_main_zip(entry)?;
         if let Some(pinned) = entry.sha256.as_deref() {
-            let (_, sha) = hash_file(path)?;
+            let (_, sha) = check_download(path, &entry.id, cancel, &mut on_progress)?;
             if !sha.eq_ignore_ascii_case(pinned) {
                 return Err(format!(
                     "This file is not the one the catalogue lists for {}. Download it again from the mod's page.",
@@ -2024,7 +2034,7 @@ impl ModContext {
             settle_game(&mut inspection, Some(entry.game), prepared);
             return Ok(inspection);
         };
-        let (mut layers, _) = catalogue_layers(entry, &files)?;
+        let (mut layers, _) = catalogue_layers(entry, &files, &CancelToken::new())?;
         let (kept, replaced) = kept_parts(&self.mods_dir.join(&entry.id), &mut layers, entry)?;
         let note = if replaced { kept_note(&kept) } else { None };
         let release = package_release(&layers, &kept);
@@ -2360,6 +2370,7 @@ fn layer_keys(part: &ModPart) -> Vec<String> {
 fn catalogue_layers(
     entry: &CatalogueEntry,
     files: &[PackageFile],
+    cancel: &CancelToken,
 ) -> Result<(Vec<package::Layer>, BTreeMap<PathBuf, String>), String> {
     let count = u32::try_from(entry.parts.len()).unwrap_or(0);
     let mut layers: Vec<package::Layer> = Vec::new();
@@ -2374,7 +2385,7 @@ fn catalogue_layers(
         // Diagnose the file that failed, which can be a neighbouring add-on.
         // A name pattern alone must not turn an ordinary mod into this package.
         let problem = |reason: String| {
-            let Some((main, _)) = entry.main_zip() else { return reason };
+            let Some((main, _)) = entry.main_zip().filter(|_| reason != CANCELLED_MSG) else { return reason };
             // A future numbered part can share the optional add-on's position.
             let said = identify::read(path);
             let addon = entry.part_known_as(name, said.title.as_deref(), said.archive.as_deref())
@@ -2385,7 +2396,7 @@ fn catalogue_layers(
                 format!("{name}: {reason} In ADD A MOD, select the complete {main} by itself, still zipped.")
             }
         };
-        let found = match package::open_layers(path, first).map_err(problem)? {
+        let found = match package::open_layers(path, first, cancel).map_err(problem)? {
             Some(found) => found,
             None if entry.main_zip().is_some() => return Err(problem("No package installers or parts found.".into())),
             None => vec![package::plain_layer(path, first)?],
@@ -2598,6 +2609,24 @@ pub fn is_missing_parts_note(entry: &str) -> bool {
 /// draws itself, files no battle reads): shown with the mod, but nothing wrong with it.
 pub fn is_failure(entry: &str) -> bool {
     is_missing_parts_note(entry) || entry.starts_with(PREPARATION_FAILED) || entry.starts_with(PARTS_FROM_RELEASES)
+}
+
+/// The size and SHA-256 of a file the player gave; a large one takes a while, so it reports and can be stopped.
+fn check_download(
+    path: &Path, mod_id: &str, cancel: &CancelToken, on_progress: &mut dyn FnMut(&ModInstallProgress),
+) -> Result<(f64, String), String> {
+    let (started, total) = (Instant::now(), fs::metadata(path).map_or(0.0, |m| m.len() as f64));
+    let mut said = None;
+    crate::archive::hash_file_with(path, |done| {
+        if cancel.is_cancelled() {
+            return Err(CANCELLED_MSG.to_string());
+        }
+        if said.is_none_or(|at: Instant| at.elapsed().as_millis() >= 250) {
+            said = Some(Instant::now());
+            on_progress(&ModInstallProgress::new(mod_id, ModInstallPhase::Verifying, "Checking the download", "").bytes(done, total, started));
+        }
+        Ok(())
+    })
 }
 
 /// The name a downloaded archive is saved under, from its address's extension.
@@ -3005,7 +3034,8 @@ mod tests {
         assert!(installed.dir.join("source/Read me.txt").is_file());
         assert!(!installed.dir.join("source/pack/tools/launcher.exe").exists(), "programs are never installed");
         assert!(!installed.enabled && !installed.prepared_ready);
-        assert_eq!(phases.first(), Some(&ModInstallPhase::Extracting));
+        assert_eq!(phases.first(), Some(&ModInstallPhase::Verifying));
+        assert!(phases.contains(&ModInstallPhase::Extracting));
         assert_eq!(phases.last(), Some(&ModInstallPhase::Done));
         assert!(!ctx.mods_dir.join(MOD_STATE_FILE).exists(), "installing writes no state");
 
@@ -5004,7 +5034,73 @@ echo '@@{"event":"finished"}'
             .unwrap_err();
         assert_eq!(err, CANCELLED_MSG);
         assert!(begun.elapsed().as_secs() < 20, "the stand-in was stopped");
-        assert!(!ctx.mods_dir.join("slow").exists(), "a cancelled install leaves nothing");
+        // Stopped while it was prepared: the mod and the work done so far stay, off, and PREPARE goes on.
+        let stopped = ctx.list_installed().unwrap().into_iter().find(|m| m.record.id == "slow").unwrap();
+        assert!(stopped.needs_prepare() && !stopped.enabled && stopped.record.problems.is_empty(), "{stopped:?}");
+        let work = stopped.dir.join("prepared").join(format!("{generation}.work"));
+        fs::write(work.join("finished-step"), b"kept").unwrap();
+        let cancel = CancelToken::new();
+        ctx.prepare_mod("slow", &cancel, |p| if p.detail == "qq1" { cancel.cancel() }).unwrap_err();
+        assert_eq!(fs::read(work.join("finished-step")).unwrap(), b"kept", "the next run goes on in the same folder");
+        assert!(ctx.repairable().is_empty(), "it waits for the player");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A source file of `bytes` that takes no room on the disk.
+    #[cfg(unix)]
+    fn hollow(path: &Path, bytes: u32) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::File::create(path).unwrap().set_len(bytes.into()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_disk_that_cannot_hold_the_prepared_files_is_refused_before_anything_starts() {
+        const GB: u32 = 1 << 30;
+        let gb = |n: f64| Some(n * f64::from(GB));
+        let root = temp("room");
+        let mut ctx = preparation_context(&root);
+        let folder = root.join("Big");
+        fs::create_dir_all(folder.join("QQ1")).unwrap();
+        fs::write(folder.join("QQ1/addme.script"), LUA50).unwrap();
+        hollow(&folder.join("QQ1/data/_lvl_pc/qq1/qq1.lvl"), 2 * GB);
+        let seen = ctx.inspect_source(&folder).unwrap();
+        let needs = ctx.install_needs(&seen).unwrap();
+        assert_eq!(needs.text(), "About 4.6 GB of free disk space and 5 to 20 minutes. You can stop and continue later.");
+        // Room for its files, not for what is prepared from them.
+        ctx.free_for_tests = gb(3.0);
+        let refused = ctx.install_from_path(&folder, None, &CancelToken::new(), |_| panic!("nothing starts")).unwrap_err();
+        assert_eq!(refused, "Not enough free disk space. About 4.6 GB is needed to prepare this mod, and 3.0 GB is free. \
+            Free some space, then add it again.");
+        assert!(ctx.list_installed().unwrap().is_empty());
+
+        // An installed mod, prepared or not: the same, less the work already done.
+        let dir = ctx.mods_dir.join("big");
+        fs::create_dir_all(dir.join("source/QQ1")).unwrap();
+        fs::write(dir.join("source/QQ1/addme.script"), LUA50).unwrap();
+        hollow(&dir.join("source/QQ1/data/_lvl_pc/qq1/qq1.lvl"), 2 * GB);
+        put_record(&ctx, "big", serde_json::json!({"game": "swbf2", "installedAt": "2026-12-29", "addonDirs": ["QQ1"], "kinds": ["map"]}));
+        ctx.free_for_tests = gb(2.0);
+        let refused = ctx.prepare_mod("big", &CancelToken::new(), |_| panic!("nothing starts")).unwrap_err();
+        assert!(refused.contains("About 2.6 GB is needed") && refused.ends_with("then choose PREPARE."), "{refused}");
+        let work = dir.join("prepared").join(format!("{}.work", ctx.current_generation(GameFamily::Swbf2)));
+        hollow(&work.join("earlier"), GB - 1000);
+        assert!(ctx.prepare_needs(&read_mod_record(&dir).unwrap()).unwrap().text().starts_with("About 1.6 GB of free disk space and 5 to 10 minutes."));
+        let fits = |ctx: &ModContext| ctx.check_room(ctx.prepare_needs(&read_mod_record(&dir).unwrap()), 0.0, "choose PREPARE");
+        assert_eq!(fits(&ctx), Ok(()));
+        fs::remove_dir_all(&work).unwrap();
+
+        // Prepared Again beside the files that play: what they took is what it needs.
+        let mut record = read_mod_record(&dir).unwrap();
+        record.prepared_bytes = 3.0 * f64::from(GB);
+        write_mod_record(&dir, &record).unwrap();
+        let refused = ctx.prepare_mod("big", &CancelToken::new(), |_| panic!("nothing starts")).unwrap_err();
+        assert!(refused.contains("About 3.9 GB is needed"), "{refused}");
+        // An estimate under a GB refuses nothing.
+        record.prepared_bytes = 1000.0;
+        write_mod_record(&dir, &record).unwrap();
+        ctx.free_for_tests = Some(0.0);
+        assert_eq!(fits(&ctx), Ok(()));
         let _ = fs::remove_dir_all(&root);
     }
 

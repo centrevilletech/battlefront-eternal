@@ -349,7 +349,10 @@ class ExtractionMemoryTests(unittest.TestCase):
             prepare.plan_armies({"sound/imp.lvl": army})
             self.assertEqual(prepare.extraction_workers(16, free=11 * GB, total=16 * GB), 6)
             prepare.plan_armies({"side/imp.lvl": army})
-            self.assertEqual(prepare.extraction_workers(16, free=11 * GB, total=16 * GB), 2)
+            self.assertEqual(prepare.extraction_workers(32, free=40 * GB, total=64 * GB), 2)
+            self.assertEqual(prepare.extraction_workers(16, free=11 * GB, total=16 * GB), 1)
+            # Little free memory: one such map at a time, not two that do not fit.
+            self.assertEqual(prepare.extraction_workers(16, free=3 * GB, total=16 * GB), 1)
 
 
 class RunOrderTests(unittest.TestCase):

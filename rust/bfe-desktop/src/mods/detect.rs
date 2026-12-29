@@ -751,7 +751,7 @@ pub fn inspect_mod_source(
     source_path: &Path,
     prepared_games: [bool; 2],
 ) -> Result<(ModInspection, SourceListing), String> {
-    if let Some(layers) = package::open_layers(source_path, 1)? {
+    if let Some(layers) = package::open_layers(source_path, 1, &crate::mods::CancelToken::new())? {
         return inspect_layers(source_path, &layers, prepared_games);
     }
     let listing = list_source_files(source_path)?;

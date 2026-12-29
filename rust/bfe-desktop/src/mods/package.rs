@@ -160,7 +160,7 @@ fn number(mut layers: Vec<Layer>, part: u32) -> Vec<Layer> {
 /// or an archive or folder holding installer programs and no game files of its own. `None`
 /// when it is neither (an ordinary mod archive or folder). An installer of a kind not read
 /// here, or a damaged one, is refused in plain words.
-pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String> {
+pub fn open_layers(path: &Path, part: u32, cancel: &CancelToken) -> Result<Option<Vec<Layer>>, String> {
     let format = detect_source_format(path)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("installer.exe").to_string();
     if format == SourceFormat::Installer {
@@ -169,7 +169,7 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
         let mut reader = BufReader::with_capacity(1 << 16, file);
         let opened = installer::open_installer(&mut reader, len)?;
         if matches!(opened, Opened::Other(Some(installer::INNO))) {
-            if let Some(layer) = inno_set::beside(path)? {
+            if let Some(layer) = inno_set::beside(path, cancel)? {
                 return Ok(Some(number(vec![layer], part)));
             }
             return Ok(Some(number(vec![inno::layer(path, &name, None, len as f64, false)?], part)));
@@ -229,7 +229,7 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
     // A setup program with data files beside it: the data files are read only at install.
     for (program, slices) in inno_set::find(listing.files.iter().map(|f| f.rel_path.as_str())) {
         let size = slices.iter().chain([&program]).filter_map(|rel| sizes.get(rel.as_str())).sum();
-        if let Some(layer) = inno_set::layer(path, format, program.clone(), slices.clone(), Some(&name), size)? {
+        if let Some(layer) = inno_set::layer(path, format, program.clone(), slices.clone(), Some(&name), size, cancel)? {
             layers.push(layer);
             candidates.retain(|rel| *rel != program && !slices.contains(rel));
         }
@@ -243,7 +243,7 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
         path,
         format,
         &candidates,
-        &CancelToken::new(),
+        cancel,
         &mut |_| Ok(HeadTail::new()),
         &mut |rel, captured| {
             let mut reader = captured.into_reader();
@@ -306,7 +306,7 @@ pub fn open_layers(path: &Path, part: u32) -> Result<Option<Vec<Layer>>, String>
         return Err(why);
     }
     if !whole.is_empty() {
-        layers.extend(whole_layers(path, format, &whole, &sizes, &name)?);
+        layers.extend(whole_layers(path, format, &whole, &sizes, &name, cancel)?);
     }
     if layers.is_empty() {
         return match launcher {
@@ -391,6 +391,7 @@ fn whole_layers(
     wanted: &[(String, Option<InstallerInfo>)],
     sizes: &BTreeMap<&str, f64>,
     download: &str,
+    cancel: &CancelToken,
 ) -> Result<Vec<Layer>, String> {
     if let Some((rel, _)) = wanted.iter().find(|(rel, _)| rar_volume_name(file_name_of(rel))) {
         return Err(format!(
@@ -410,7 +411,7 @@ fn whole_layers(
             path,
             format,
             &rels,
-            &CancelToken::new(),
+            cancel,
             &mut |rel| {
                 let dir = temp.join((written.len() + 1).to_string());
                 fs::create_dir_all(&dir).map_err(|e| format!("Failed creating {}: {e}", dir.display()))?;

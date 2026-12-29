@@ -78,7 +78,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The game as Steam installs it, copied whole: data/game/install holds
 # GameData (the game program, and Data/_LVL_PC with the archives) and Manuals.
 # BFE_GAME_DIR reads an installation in place instead (tools/zero_paths.py).
-from zero_paths import GAME, atomic_write, read_archive, resolve, shared_lock, write_text_lf  # noqa: E402
+from zero_paths import GAME, atomic_write, read_archive, resolve, shared_lock, step_progress, write_text_lf  # noqa: E402
 from zero_paths import PUBLIC  # noqa: E402
 
 
@@ -1479,6 +1479,7 @@ def extract_map(name, shared, sides):
     if not value(dome_info, "TerrainEnable", [1])[0]:
         terrain = None
     print(f"  instances {len(instances)} terrain {'yes' if terrain else 'no'}", flush=True)
+    step_progress(0.1)
 
     # Classes lit like soldiers (ODF "Lighting dynamic"): command posts, droids.
     classes = {}
@@ -1598,6 +1599,7 @@ def extract_map(name, shared, sides):
                 far_buckets[key].extra = {"far": True}
             far_buckets[key].add(part, matrix)
     print(f"  far scene materials {len(far_buckets)}", flush=True)
+    step_progress(0.25)
 
     extra = list(far_buckets.values())
     if terrain:
@@ -1664,6 +1666,7 @@ def extract_map(name, shared, sides):
     for m in meshes:
         wanted |= set(m.get("layers") or []) | ({m["detail"]} if m.get("detail") else set())
     texture_paths = write_textures(textures, wanted, out / "textures")
+    step_progress(0.45)
 
     # Death regions: the original game kills in the regions a battle's script
     # names with AddDeathRegion (looked up by name without regard to
@@ -1754,9 +1757,10 @@ def extract_map(name, shared, sides):
     clear_single_pack(name)
     addons = {a.root for a in zero_addon.mod_add_ons()}
     failed = []
-    for mission, battle in battles.items():
+    for number, (mission, battle) in enumerate(battles.items()):
         if battle["mission"].get("world"):
             continue
+        step_progress(0.45 + 0.25 * number / len(battles))
         try:
             extract_vehicles(name, mission, shared, battle["mission"])
             battle["vehicles"] = pack_file(mission)
@@ -2029,7 +2033,8 @@ def extract_side(side, units, shared):
     fp_textures = {}
     fp_done = set()
     skeleton = fp_skeleton = None
-    for unit in units:
+    for number, unit in enumerate(units):
+        step_progress(0.1 + 0.6 * number / len(units))
         # The game's archive names are case-insensitive. Mod scripts and
         # ODFs often retain capitals where the compiled keys are lower case.
         source = unit.lower() if addon and unit not in entities else unit
@@ -2641,6 +2646,7 @@ def main():
                 return 1
             with shared_lock(f"side-{side}"):
                 extract_side(side, args.unit or playable_units(side), shared)
+                step_progress(0.8)
                 extract_side_ai(side)
                 encode_optional([PUBLIC / "sides" / side])
         return 0
@@ -2664,12 +2670,15 @@ def main():
                 names = (fp_skeleton or {"names": []})["names"]
                 fp_skeleton = {"names": names + [n for n in side_fp["names"] if n not in names]}
     wanted_effects |= extract_map(args.map, shared, sides)
+    step_progress(0.7)
     encode_optional([PUBLIC / "maps" / args.map])
+    step_progress(0.85)
     if only is None:
         with shared_lock("common"):
             extract_common(skeleton, shared, wanted_effects, fp_skeleton, maps=[map_archive(args.map)])
             encode_optional([PUBLIC / "common"])
     extract_map_audio(args.map)
+    step_progress(0.95)
     extract_ai(args.map)
     return 0
 

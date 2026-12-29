@@ -214,6 +214,12 @@ On the **INSTALLED** tab you can:
   its saved source without downloading it again. Keep the audio folder
   intact because it also contains the original sounds.
 
+Before a mod is added or prepared, the manager shows about how much free disk
+space it needs and how long it takes. If the disk is too full it says so and
+starts nothing. You can stop a preparation at any time: what is done is kept,
+and **PREPARE** or **PREPARE AGAIN** goes on from there, also after the game
+was closed. A mod stopped while it is still being unpacked is not installed.
+
 If a map pack has missing files, the Mod Manager keeps the playable maps.
 The finished screen tells you how many maps were left out. Open **NOTES**
 on the installed mod to see their names and the missing files. If an older
@@ -454,7 +460,9 @@ bfeserver mods remove some-mod
   own `tools/` and `toolchain/` (or `$BFE_TOOLS_ROOT`) and enables it
   (`--off` leaves it off). A file the featured list knows is installed as that
   entry. Preparation needs the game's own folder (`--game DIR`, else
-  `$BFE_GAME_DIR`), read only.
+  `$BFE_GAME_DIR`), read only. `add` and `prepare` first print the disk space
+  and time needed. Ctrl+C stops them, and `prepare` later goes on from there.
+  A mod whose `add` was stopped is off until `enable`.
 - Only `modsDir` and the overlay cache under it are written: the prepared
   game data may sit in a read-only shared folder.
 - `list` shows each mod's version, size, state and what it does online.

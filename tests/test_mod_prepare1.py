@@ -137,6 +137,36 @@ class Mod2004(unittest.TestCase):
             ("swbf1/qq3:cw:conquest", "qq3c", False)])
         self.assertEqual(rows[0]["mapName"], "QUARRY")
 
+    def test_a_stopped_run_starts_over_when_the_library_gains_a_class_of_a_replaced_army(self):
+        """A resumed run must end as a clean one does: a replaced army keeps the library's classes too."""
+        army = write_json(self.base / "sides/gam/units.json", {"units": {"gam_inf_guard": {}}})
+        key = lambda sides=("gam",): zero_mod1.resume_key({}, {}, set(), set(), set(), [], sides, self.base)
+        first, other = key(), key(())
+        self.assertEqual(key(), first, "the same inputs go on")
+        write_json(army, {"units": {"gam_inf_guard": {}, "gam_inf_new": {}}})
+        self.assertNotEqual(key(), first)
+        self.assertEqual(key(()), other, "a mod that leaves the army alone goes on")
+
+    def test_the_notes_say_what_a_battle_leaves_out_and_where(self):
+        def world(map_id, root, **changes):
+            mission = {"sides": ["gam"], "pools": changes.pop("pools", {}),
+                       "teams": {"1": {"classes": [["gam_inf_Guard", 4]]}, "2": {"classes": [[changes.pop("second", "gam_inf_guard"), 4]]},
+                                 "3": {"classes": [["gam_inf_none", 1]]}}}
+            write_json(root / "maps" / map_id / "map.json", {"missions": {map_id + "c": {"mission": mission}}, "spawns": {"a": [], "b": [1]},
+                                                             "commandPosts": [{"spawnPath": changes.pop("path", "b")}]})
+        write_json(self.base / "sides/gam/units.json", {"units": {"gam_inf_guard": {}, "gam_inf_gone": {}}})
+        write_json(self.public / "sides/gam/units.json", {"units": {"gam_inf_guard": {}}})
+        write_json(self.public / "common/shell/shell.json", {"maps": [{"id": "qq1", "name": "QUARRY"}]})
+        world("qq1", self.public, pools={"mine": 500}, path="a")
+        world("qq2", self.base, second="gam_inf_gone", pools={"mine": 500}, path="a")
+        world("qq3", self.public, pools={"mine": 200, "powerupitem": 56})
+        with mock.patch.object(zero_mod1, "PUBLIC", self.public):
+            self.assertEqual(zero_mod1.battle_notes(self.base, {"qq1", "qq3"}, ["gam"]), [
+                "Mines and pickups at once are limited to 128 each: QUARRY.",
+                "Soldiers the mod's armies leave out are not offered: STOCK.",
+                "Command posts without a spawn point are passed over for a first spawn: QUARRY."])
+            self.assertEqual(zero_mod1.battle_notes(self.base, {"qq3"}, []), [])
+
     def test_prepared_mod_and_base_library_contain_no_host_paths(self):
         """Walk prepared outputs of both an invented mod and an invented base library
         and assert no prepared file leaks the preparing machine's temp root or home folder."""
