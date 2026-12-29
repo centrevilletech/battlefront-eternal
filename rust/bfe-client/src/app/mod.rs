@@ -369,6 +369,10 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     settings.apply_online_preferences();
     settings.enable_async_player_save();
     bfe_desktop::linux_integration::integrate_in_background();
+    // Reconcile interrupted removals before any profile can be read or
+    // changed. Only the old folders go to the background worker.
+    let mods = bfe_desktop::mods::ModContext::new(&settings.paths.user_data_dir, &settings.paths.content_root);
+    let removals = mods.interrupted_removals();
     // An import the last session did not finish (the window closed, the computer stopped) left
     // its staging folder: it goes, in the background, so it never holds disk space for long.
     let imports = settings.paths.user_data.join("content-imports");
@@ -376,6 +380,9 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         let removed = bfe_desktop::pack::clean_interrupted_imports(&imports);
         if removed > 0 {
             eprintln!("content import: removed {removed} unfinished import folder(s)");
+        }
+        if let Err(error) = removals.and_then(|work| work.map_or(Ok(()), |old| old.finish())) {
+            eprintln!("mods: {error}");
         }
     });
 

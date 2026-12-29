@@ -20,6 +20,7 @@ pub mod options;
 pub mod package;
 pub mod prepare;
 pub mod rar;
+mod removal;
 pub(crate) mod script_options;
 pub mod session;
 pub mod volumes;
@@ -31,6 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
+pub use removal::ModCleanup;
 pub use bfe_content::mods::{
     battle_content_root, classify_impact, compare_versions, enabled_prepared, map_mod, newest_version, prune_overlay_cache,
     read_mod_record, read_mod_state, replacement_overlays, scan_installed_records,
@@ -1708,34 +1710,6 @@ impl ModContext {
         })
     }
 
-    /// Removes an installed mod: its folder `mods/<id>/` and its place in
-    /// `mods/state.json`, nothing else. With the last mod gone and "Classic only"
-    /// off, `mods/state.json` goes too.
-    pub fn remove_mod(&self, mod_id: &str) -> Result<(), String> {
-        validate_mod_id(mod_id)?;
-        let target = self.mods_dir.join(mod_id);
-        if target.exists() {
-            // Move it aside first so a half-removed folder is never read as a mod.
-            let aside = self.mods_dir.join(format!(".removing-{mod_id}-{}", random_hex_suffix()));
-            fs::rename(&target, &aside).map_err(|e| format!("Failed removing mod '{mod_id}': {e}"))?;
-            fs::remove_dir_all(&aside).map_err(|e| format!("Failed removing mod '{mod_id}': {e}"))?;
-        }
-        let state_path = self.mods_dir.join(MOD_STATE_FILE);
-        if state_path.exists() {
-            let mut state = self.load_state()?;
-            state.default.enabled.retain(|id| id != mod_id);
-            state.default.options.remove(mod_id);
-            for profile in state.profiles.values_mut() {
-                profile.enabled.retain(|id| id != mod_id);
-                profile.options.remove(mod_id);
-            }
-            // With the last mod gone the state file goes too (save_state writes nothing then).
-            self.save_state(&state)?;
-        }
-        prune_overlay_cache(&self.mods_dir, std::time::SystemTime::now());
-        Ok(())
-    }
-
     /// Effective option choices for `mod_id` in the active profile (defaults filled in).
     pub fn mod_options(&self, mod_id: &str) -> Result<BTreeMap<String, String>, String> {
         validate_mod_id(mod_id)?;
@@ -2112,10 +2086,14 @@ impl ModContext {
         if scan_installed_records(&self.mods_dir)?.is_empty() {
             let path = self.mods_dir.join(MOD_STATE_FILE);
             if path.exists() {
-                fs::remove_file(&path).map_err(|e| format!("Failed removing {}: {e}", path.display()))?;
+                crate::busy::remove_file(&path).map_err(|e| format!("Failed removing {}: {e}", path.display()))?;
             }
             return Ok(());
         }
+        self.write_state(state)
+    }
+
+    fn write_state(&self, state: &ModState) -> Result<(), String> {
         fs::create_dir_all(&self.mods_dir).map_err(|e| format!("Failed creating {}: {e}", self.mods_dir.display()))?;
         let bytes = serde_json::to_vec_pretty(state).map_err(|e| format!("Failed writing the mod state: {e}"))?;
         write_atomic(&self.mods_dir, MOD_STATE_FILE, &bytes)
@@ -2876,6 +2854,192 @@ mod tests {
         let left: Vec<_> = fs::read_dir(&ctx.mods_dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert!(left.is_empty(), "nothing left behind: {left:?}");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn removal_recovers_profiles_before_deleting_and_preserves_a_reinstall() {
+        let root = temp("remove-interrupted");
+        let ctx = context(&root, [true, true]);
+        put_record(&ctx, "base-patch", serde_json::json!({}));
+        ctx.set_enabled("base-patch", true).unwrap();
+        let package = root.join("era-pack.exe");
+        fs::write(&package, invented_inno(false)).unwrap();
+        let add = || ctx.install_from_path(&package, Some(ModInstallMetadata {
+            id: Some("era-pack".into()), version: Some("2.0".into()), game: Some(GameFamily::Swbf2),
+            requires: vec!["base-patch".into()], ..Default::default()
+        }), &CancelToken::new(), |_| {}).unwrap();
+        let installed = add();
+        assert_eq!(installed.record.requires, ["base-patch"]);
+        ctx.set_enabled("era-pack", true).unwrap();
+        let mut state = ctx.load_state().unwrap();
+        for id in ["base-patch", "era-pack"] {
+            state.default.options.entry(id.into()).or_default().insert("look".into(), "blue".into());
+        }
+        state.for_profile_mut(Some("pilot")).classic_only = true;
+        ctx.save_state(&state).unwrap();
+        let old = ctx.mods_dir.join(".removing-era-pack-0123456789abcdef");
+        fs::rename(ctx.mods_dir.join("era-pack"), &old).unwrap();
+        let cleanup = ctx.interrupted_removals().unwrap().unwrap();
+        let repaired = ctx.load_state().unwrap();
+        assert!(repaired.profiles["pilot"].classic_only);
+        for profile in [&repaired.default, &repaired.profiles["pilot"]] {
+            assert_eq!(profile.enabled, ["base-patch"]);
+            assert_eq!(profile.options["base-patch"]["look"], "blue");
+            assert!(!profile.options.contains_key("era-pack"));
+        }
+        fs::remove_file(old.join(MOD_RECORD_FILE)).unwrap();
+        assert!(ctx.interrupted_removals().unwrap().is_some());
+        let reinstalled = add();
+        assert_eq!(reinstalled.record.id, "era-pack");
+        ctx.set_enabled("era-pack", true).unwrap();
+        let retry = ctx.interrupted_removals().unwrap().unwrap();
+        cleanup.finish().unwrap();
+        retry.finish().unwrap();
+        assert!(!old.exists());
+        assert!(package.is_file() && reinstalled.dir.join("source").is_dir());
+        assert_eq!(enabled_ids(&ctx), ["base-patch", "era-pack"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removal_rolls_back_if_the_state_cannot_be_saved() {
+        let root = temp("remove-rollback");
+        let ctx = context(&root, [true, true]);
+        put_record(&ctx, "ridge", serde_json::json!({}));
+        fs::write(ctx.mods_dir.join(MOD_STATE_FILE), "broken").unwrap();
+        assert!(ctx.remove_mod("ridge").unwrap_err().contains("Kept"));
+        assert!(ctx.mods_dir.join("ridge").join(MOD_RECORD_FILE).is_file());
+        assert!(ctx.interrupted_removals().unwrap().is_none());
+        fs::remove_file(ctx.mods_dir.join(MOD_STATE_FILE)).unwrap();
+        ctx.remove_mod("ridge").unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removal_cleans_only_real_staging_folders_and_never_follows_links() {
+        let root = temp("remove-links");
+        let ctx = context(&root, [true, true]);
+        let old = ctx.mods_dir.join(".removing-test-0123456789abcdef");
+        let deep = old.join("a-long-folder-name/".repeat(18));
+        fs::create_dir_all(&deep).unwrap();
+        let file = deep.join("read-only");
+        fs::write(&file, b"old").unwrap();
+        let mut perms = fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(file, perms).unwrap();
+        let keep = [
+            ".removing-test-a", ".removing-test-0123456789abcdeG", ".removing-.hidden-0123456789abcdef",
+            ".replacing-test-0123456789abcdef", "test/.removing-test-0123456789abcdef",
+        ];
+        for name in keep {
+            fs::create_dir_all(ctx.mods_dir.join(name)).unwrap();
+        }
+        let ordinary = ctx.mods_dir.join(".removing-file-0123456789abcdef");
+        fs::write(&ordinary, b"keep").unwrap();
+        let original = ctx.content_root.join("original");
+        fs::write(&original, b"keep").unwrap();
+        let planted = ctx.mods_dir.join(".removing-link-0123456789abcdef");
+        for link in [&planted, &old.join("linked"), &ctx.mods_dir.join("linked-mod")] {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&ctx.content_root, link).unwrap();
+            #[cfg(windows)]
+            assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"])
+                .arg(link).arg(&ctx.content_root).status().unwrap().success());
+        }
+        assert!(ctx.remove_mod("linked-mod").is_err());
+        ctx.interrupted_removals().unwrap().unwrap().finish().unwrap();
+        assert!(!old.exists());
+        assert!(planted.is_dir() && original.is_file() && ordinary.is_file());
+        assert!(keep.iter().all(|name| ctx.mods_dir.join(name).is_dir()));
+        assert!(ctx.interrupted_removals().unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removal_works_in_a_linked_mods_folder_and_clears_a_vanished_mod() {
+        let root = temp("remove-linked-root");
+        let ctx = context(&root, [true, true]);
+        let drive = root.join("other drive");
+        fs::create_dir_all(&drive).unwrap();
+        fs::create_dir_all(ctx.mods_dir.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&drive, &ctx.mods_dir).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"])
+            .arg(&ctx.mods_dir).arg(&drive).status().unwrap().success());
+        for id in ["cove", "ridge", "vale"] {
+            put_record(&ctx, id, serde_json::json!({}));
+            ctx.set_enabled(id, true).unwrap();
+        }
+        fs::write(drive.join("keep.txt"), b"keep").unwrap();
+        ctx.remove_mod("ridge").unwrap();
+        assert_eq!(enabled_ids(&ctx), ["cove", "vale"]);
+        let old = drive.join(".removing-vale-0123456789abcdef");
+        fs::rename(drive.join("vale"), &old).unwrap();
+        ctx.interrupted_removals().unwrap().unwrap().finish().unwrap();
+        assert_eq!(enabled_ids(&ctx), ["cove"]);
+        fs::remove_dir_all(drive.join("cove")).unwrap();
+        ctx.remove_mod("cove").unwrap();
+        assert!(ctx.load_state().unwrap().default.enabled.is_empty());
+        assert!(!old.exists() && !drive.join("ridge").exists() && drive.join("keep.txt").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removal_waits_for_permission_to_clear_the_old_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp("remove-permission");
+        let ctx = context(&root, [true, true]);
+        put_record(&ctx, "ridge", serde_json::json!({}));
+        ctx.set_enabled("ridge", true).unwrap();
+        let cleanup = ctx.detach_mod("ridge").unwrap().unwrap();
+        let old = fs::read_dir(&ctx.mods_dir).unwrap().next().unwrap().unwrap().path();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o500)).unwrap();
+        // A privileged test runner can still delete from a read-only directory.
+        if fs::write(old.join("probe"), b"").is_err() {
+            assert!(cleanup.finish().unwrap_err().contains("reopen Mods"));
+            assert!(ctx.load_state().unwrap().default.enabled.is_empty());
+            fs::set_permissions(&old, fs::Permissions::from_mode(0o700)).unwrap();
+            ctx.interrupted_removals().unwrap().unwrap().finish().unwrap();
+            assert!(!old.exists());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn removal_retries_after_a_windows_sharing_violation() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = temp("remove-held");
+        let ctx = context(&root, [true, true]);
+        put_record(&ctx, "ridge", serde_json::json!({}));
+        ctx.set_enabled("ridge", true).unwrap();
+        let state = fs::OpenOptions::new().read(true).share_mode(1).open(ctx.mods_dir.join(MOD_STATE_FILE)).unwrap();
+        assert!(ctx.remove_mod("ridge").is_err());
+        drop(state);
+        assert_eq!(enabled_ids(&ctx), ["ridge"]);
+        let cleanup = ctx.detach_mod("ridge").unwrap().unwrap();
+        let old = fs::read_dir(&ctx.mods_dir).unwrap().next().unwrap().unwrap().path();
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(old.join(MOD_RECORD_FILE)).unwrap();
+        assert!(cleanup.finish().is_err());
+        assert!(ctx.load_state().unwrap().default.enabled.is_empty());
+        drop(held);
+        ctx.remove_mod("ridge").unwrap();
+        assert!(!old.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removal_retries_an_interrupted_delete() {
+        let root = temp("remove-retry");
+        let ctx = context(&root, [true, true]);
+        let old = ctx.mods_dir.join(".removing-glass-canyon-abcdef0123456789");
+        fs::create_dir_all(&old).unwrap();
+        ctx.remove_mod("glass-canyon").unwrap();
+        let finished = !old.exists();
+        fs::remove_dir_all(root).unwrap();
+        assert!(finished, "retry left the interrupted removal on disk");
     }
 
     #[test]
