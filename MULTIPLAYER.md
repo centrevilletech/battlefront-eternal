@@ -1085,6 +1085,7 @@ map change.
 | Spawn invincibility | Off, or 1 to 10 seconds (`spawnProtection`) | Off, as in 2004 (the 2005 game has none) |
 | Show player names | On, off | On |
 | Min players to start | A number | 0 |
+| Hold bots at start | Off, until the first player spawns, or a countdown from the first player in (`botHold`) | Off |
 | Max players | Overrides the server's | The server's |
 | Time limit | Off, or minutes | Off (BF2's modes need it) |
 | Bleed | The mission's, or off | The mission's |

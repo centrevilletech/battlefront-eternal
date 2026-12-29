@@ -3331,6 +3331,7 @@ impl BattleController {
         self.scene.arrivals_enhanced = settings.interface.get_string("destructionEffects") == "enhanced";
         // The effect looks the client reads the same two settings for.
         let own_kills_only = settings.interface.get_string("killFeed") == "own";
+        self.chat.log.long = settings.interface.get_string("chatDuration") == "long";
         if let Some(online) = &mut self.scene.online {
             online.hud.set_own_kills_only(own_kills_only);
             let enhanced = |name: &str| settings.interface.get_string(name) != "classic";
@@ -3729,12 +3730,13 @@ impl BattleController {
             browsing: self.spawn_wait.browsing,
             due: self.spawn_port.mission.deploy_due,
             no_reinforcements,
+            over: self.authority.receiver().waiting_for_players.is_some(),
             ..Default::default()
         };
         if let (Some(o), Some(pick)) = (o, self.spawn_answer.pick()) {
             // The battle's record of him: chosen as which class.
             let me = o.local_character;
-            facts.over = o.score.outcome.is_some();
+            facts.over |= o.score.outcome.is_some();
             facts.chosen = o.deploying;
             facts.class = me.and_then(|(slot, _)| o.roster.get(slot).copied().flatten()).and_then(|p| p.class);
             if self.spawn_answer.hero_pick() {

@@ -1267,9 +1267,8 @@ impl ShellApp {
     }
 
     /// Opens the Host Server screen (`ScreenId::HostDialog`) with the host's
-    /// saved settings and playlist. A playlist that is empty, or names a battle
-    /// this computer can no longer host, starts as the ready-made list of the
-    /// games the host has (both games alternating when he has both).
+    /// saved settings and playlist. Keep the available battles in their saved
+    /// order. Only an empty list starts with the ready-made selection.
     pub fn open_host_dialog(&mut self) {
         self.host_form = HostForm::default();
         if !self.mod_maps_pending {
@@ -1279,11 +1278,22 @@ impl ShellApp {
         self.push_screen(ScreenId::HostDialog);
     }
 
+    /// Drops the battles this computer cannot host, naming the first, and fills an empty list.
     pub(super) fn prepare_host_playlist(&mut self) {
         // A saved form from before the Max Players setting existed gets the first-host count too.
         self.host_config.settings.entry("maxPlayers".to_string()).or_insert(FIRST_HOST_MAX_PLAYERS);
         let (swbf1, swbf2) = self.host_offers();
-        self.host_config.playlist.retain(|entry| swbf1.contains(entry) || swbf2.contains(entry));
+        let mut skipped = None;
+        self.host_config.playlist.retain(|entry| {
+            let available = swbf1.contains(entry) || swbf2.contains(entry);
+            if !available && skipped.is_none() {
+                skipped = Some(host::rotation_entry(entry));
+            }
+            available
+        });
+        if let Some(id) = skipped {
+            self.host_form.error = Some(format!("Skipped unavailable battle {id}. Check your games and mods."));
+        }
         if self.host_config.playlist.is_empty() {
             let ready = match (swbf1.is_empty(), swbf2.is_empty()) {
                 (false, false) => host::ReadyMade::Mixed,
@@ -1314,16 +1324,25 @@ impl ShellApp {
         false
     }
 
+    /// Show the failed battle in the editable list. The server's order may
+    /// have been shuffled, so a position in its rotation is not enough.
+    pub fn select_host_mission(&mut self, id: &str) {
+        if let Some(index) = self.host_config.playlist.iter().position(|entry| host::rotation_entry(entry) == id) {
+            self.host_form.page = None;
+            self.host_control(HostControl::Entry(index));
+        }
+    }
+
     /// Builds a [`ServerEntry`] from `self.host_config` (its first battle is the
     /// playlist's first) and sets `pending_action = Some(ShellAction::LaunchMultiplayer(launch))`.
     pub fn execute_host(&mut self) {
         // A profile or mod refresh can change availability after the dialog opens.
-        if self.data.later_online.as_ref().is_some_and(|online| {
-            self.host_config.playlist.iter().any(|entry| {
-                entry.family == GameFamily::Swbf2 && !online.contains(&host::rotation_entry(entry))
-            })
+        if let Some(id) = self.data.later_online.as_ref().and_then(|online| {
+            self.host_config.playlist.iter().filter(|entry| entry.family == GameFamily::Swbf2)
+                .map(host::rotation_entry).find(|id| !online.contains(id))
         }) {
-            self.host_form.error = Some("The playlist includes a battle unavailable for multiplayer.".into());
+            self.select_host_mission(&id);
+            self.host_form.error = Some(format!("{id} is unavailable for multiplayer. Remove it or check Mods."));
             return;
         }
         if self.host_config.playlist.is_empty() {
