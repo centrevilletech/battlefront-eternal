@@ -285,7 +285,7 @@ fn a_droideka_camera_glides_to_rest_when_its_ball_stops_dead() {
     let mut cam = Camera { p: Vector3::new(0., 0., 0.), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.), fov: 65., aspect: 1.5, near: 0.3, far: 1000. };
     let mut camera = soldier::Soldier::new();
     let input = |z: f64| soldier::Input {
-        feet: Vector3::new(0., 0., z), yaw: 0., pitch: 0., posture: 0, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 27., rise: 0.,
+        feet: Vector3::new(0., 0., z), yaw: 0., pitch: 0., posture: 0, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 27., tension: 0.0,
     };
     let dt = 1. / 60.;
     let mut z = 0.;
@@ -311,68 +311,52 @@ fn a_droideka_camera_glides_to_rest_when_its_ball_stops_dead() {
     assert!((gaps[12] - settled).abs() < 0.01, "at rest behind the body within 12 frames: {gaps:?}, settled {settled}");
 }
 
-// A 2004 soldier's jump: the camera's height climbs after him on the way up,
-// so he rises up the screen, and closes on him as he comes back down; it never
-// hangs above him, so he lands on his place with no dip. Across and along the
-// ground (a dive, a run that turns) it keeps up at once; turning is never trailed.
+// The 2004 soldier's tether: the camera's place eases to where the soldier and
+// his aim put it, so running and turning both show a short lag that closes.
+// The view eases to the aim too, faster; a zoomed camera keeps up at once.
 #[test]
-fn a_2004_soldier_camera_trails_his_jump_only_and_never_hangs_above_him() {
+fn a_2004_soldier_camera_is_tethered_in_movement_and_turning() {
     use bfe_presentation::cameras::{motion::Motion, soldier, Camera};
     let (def, motion) = (soldier::Def::default(), Motion::default());
     let mut world = World { casts: 0, random: 0, wall: false };
     let mut cam = Camera { p: Vector3::new(0., 0., 0.), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.), fov: 65., aspect: 1.5, near: 0.3, far: 1000. };
     let mut camera = soldier::Soldier::new();
-    let input = |x: f64, y: f64, yaw: f64| soldier::Input {
-        feet: Vector3::new(x, y, 0.), yaw, pitch: 0., posture: 0, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 0., rise: 8.,
+    camera.chase = Some(1.);
+    let input = |x: f64, yaw: f64, zoom: f64| soldier::Input {
+        feet: Vector3::new(x, 0., 0.), yaw, pitch: 0., posture: 0, zoom, first: false, responsive: true, eye: None, crouch: 0., follow: 0., tension: 15.,
     };
     let dt = 1. / 60.;
-    camera.frame::<V8, _>(dt, &input(0., 0., 0.), &def, &motion, &mut cam, &mut world);
+    camera.frame::<V8, _>(dt, &input(0., 0., 1.), &def, &motion, &mut cam, &mut world);
     let rest = cam.p;
-    // Take-off at 8 m/s under 18 m/s/s.
-    let (mut gaps, mut t) = (Vec::new(), 0.0);
-    loop {
-        t += dt;
-        let y: f64 = (8. * t - 9. * t * t).max(0.);
-        camera.frame::<V8, _>(dt, &input(0., y, 0.), &def, &motion, &mut cam, &mut world);
-        assert!(cam.p.x.abs() < 1e-9 && (cam.p.z - rest.z).abs() < 1e-9, "no trail where he does not move");
-        gaps.push(cam.p.y - (rest.y + y));
-        if y == 0. {
-            break;
-        }
-    }
-    let low = gaps.iter().cloned().fold(0., f64::min);
-    assert!(low < -0.3, "the camera trails him on the way up: {low}");
-    assert!(gaps.iter().all(|gap| *gap <= 1e-12), "never above him: {gaps:?}");
-    assert!(gaps.last().unwrap().abs() < 1e-12, "lands on his place: {gaps:?}");
-    // A side dive at 7.65 m/s for 0.85 s, then a run that turns as it goes:
-    // across and along the ground the camera keeps up at once, so the body
-    // never slides across the view (it did by up to a metre, online too).
+    // A side run at 6 m/s settles to a steady trail, then closes once he stops.
     let mut x = 0.;
-    for _ in 0..51 {
-        x += 7.65 * dt;
-        camera.frame::<V8, _>(dt, &input(x, 0., 0.), &def, &motion, &mut cam, &mut world);
-        assert!(((rest.x + x) - cam.p.x).abs() < 1e-9 && (cam.p.z - rest.z).abs() < 1e-9, "no trail across the ground");
+    for _ in 0..90 {
+        x += 6. * dt;
+        camera.frame::<V8, _>(dt, &input(x, 0., 1.), &def, &motion, &mut cam, &mut world);
     }
-    let (mut z, mut yaw) = (0_f64, 0_f64);
-    let at = |x: f64, z: f64, yaw: f64| soldier::Input { feet: Vector3::new(x, 0., z), ..input(0., 0., yaw) };
-    for _ in 0..120 {
-        yaw += 0.02;
-        x += 6. * dt * yaw.sin();
-        z += 6. * dt * yaw.cos();
-        camera.frame::<V8, _>(dt, &at(x, z, yaw), &def, &motion, &mut cam, &mut world);
-        // Where a camera with no history puts the eye for the same soldier.
-        let (mut untrailed, mut fresh) = (cam, soldier::Soldier::new());
-        fresh.frame::<V8, _>(dt, &at(x, z, yaw), &def, &motion, &mut untrailed, &mut world);
-        assert!(untrailed.p.distance_to(&cam.p) < 1e-9, "running and turning, the eye keeps to the body: {}", untrailed.p.distance_to(&cam.p));
+    let trail = rest.x + x - cam.p.x;
+    assert!(trail > 0.3 && trail < 0.4, "running trail {trail}");
+    for _ in 0..60 {
+        camera.frame::<V8, _>(dt, &input(x, 0., 1.), &def, &motion, &mut cam, &mut world);
     }
-    // Turning on the spot moves the camera round him at once.
-    for _ in 0..300 {
-        camera.frame::<V8, _>(dt, &input(x, 0., 0.), &def, &motion, &mut cam, &mut world);
-    }
-    camera.frame::<V8, _>(dt, &input(x, 0., 1.0), &def, &motion, &mut cam, &mut world);
-    let at_once = cam.p;
-    camera.frame::<V8, _>(dt, &input(x, 0., 1.0), &def, &motion, &mut cam, &mut world);
-    assert!(at_once.distance_to(&cam.p) < 1e-9, "turning is not trailed");
+    assert!((rest.x + x - cam.p.x).abs() < 0.001, "closes after stopping");
+    // A turn: the view and the place both take a few frames.
+    let before = cam;
+    camera.frame::<V8, _>(dt, &input(x, 1., 1.), &def, &motion, &mut cam, &mut world);
+    let (mut wanted, mut fresh) = (cam, soldier::Soldier::new());
+    fresh.chase = Some(1.);
+    fresh.frame::<V8, _>(dt, &input(x, 1., 1.), &def, &motion, &mut wanted, &mut world);
+    // At 30 a second a sixtieth closes 1 - e^-0.5 of the turn.
+    let angle = |a: three::Quaternion, b: three::Quaternion| 2. * (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w).abs().min(1.).acos();
+    let share = angle(before.q, cam.q) / angle(before.q, wanted.q);
+    assert!((share - (1. - (-0.5_f64).exp())).abs() < 0.01, "the view eases: {share}");
+    let (moved, left) = (before.p.distance_to(&cam.p), cam.p.distance_to(&wanted.p));
+    assert!(moved > 0.1 && left > moved, "moved {moved}, left {left}");
+    // Zooming takes the place at once.
+    camera.frame::<V8, _>(dt, &input(x, 1., 2.), &def, &motion, &mut cam, &mut world);
+    fresh.reset(&def);
+    fresh.frame::<V8, _>(dt, &input(x, 1., 2.), &def, &motion, &mut wanted, &mut world);
+    assert!(cam.p.distance_to(&wanted.p) < 1e-9, "no trail when zoomed");
 }
 
 struct BoxWorld {
@@ -484,7 +468,7 @@ fn swbf2_soldier_camera_round_robin_rays_and_frame_filter() {
         eye: None,
         crouch: 0.0,
         follow: 0.0,
-        rise: 0.0,
+        tension: 0.0,
     };
     let dt = 1.0 / 60.0;
     let pivot = Vector3::new(0.0, 1.55, 0.0);
@@ -703,7 +687,7 @@ fn swbf2_soldier_camera_keeps_near_plane_in_front_of_hit_and_body_visible() {
             eye: None,
             crouch: 0.0,
             follow: 0.0,
-            rise: 0.0,
+            tension: 0.0,
         };
         TRACK.with(|f| f.set(true));
         let before = ALLOCS.with(Cell::get);
@@ -749,7 +733,7 @@ fn swbf2_soldier_camera_keeps_near_plane_in_front_of_hit_and_body_visible() {
         eye: None,
         crouch: 0.0,
         follow: 0.0,
-        rise: 0.0,
+        tension: 0.0,
     };
     soldier_2004.frame::<V8, _>(dt, &back_input, &def, &motion, &mut cam_2004, &mut wall_only);
     assert!(
@@ -791,7 +775,7 @@ fn swbf2_soldier_camera_keeps_near_plane_in_front_of_hit_and_body_visible() {
             eye: None,
             crouch: 0.0,
             follow: 0.0,
-            rise: 0.0,
+            tension: 0.0,
         };
         door_cam.frame::<V8, _>(dt, &input, &def, &motion, &mut cam, &mut doorway);
         assert_game_properties(
@@ -820,7 +804,7 @@ fn swbf2_soldier_camera_keeps_near_plane_in_front_of_hit_and_body_visible() {
         eye: None,
         crouch: 0.0,
         follow: 0.0,
-        rise: 0.0,
+        tension: 0.0,
     };
     for step in 0..10 {
         angled_cam.frame::<V8, _>(dt, &angled_input, &def, &motion, &mut cam, &mut wall_only);
@@ -870,7 +854,7 @@ fn swbf2_soldier_camera_boom_shorter_than_near_casts_back_past_track_center() {
         eye: None,
         crouch: 0.0,
         follow: 0.0,
-        rise: 0.0,
+        tension: 0.0,
     };
     let mut camera = soldier::Soldier::new();
     camera.near_clearance = true;
@@ -949,7 +933,7 @@ fn a_thrown_soldiers_chase_camera_stays_in_front_of_a_wall_within_the_sweeps_bou
                 eye: None,
                 crouch: 0.0,
                 follow: 0.0,
-                rise: 0.0,
+                tension: 0.0,
             };
             camera.frame::<V8, _>(dt, &input, &def, &Motion::default(), &mut cam, &mut world);
             let section = def.sections[0];
@@ -997,7 +981,7 @@ fn a_2005_soldiers_chase_camera_eases_its_place_at_thirty_a_second_and_never_tra
         eye: None,
         crouch: 0.0,
         follow: 0.0,
-        rise: 0.0,
+        tension: 0.0,
     };
     let target = |x: f64, cam: &Camera| {
         let pivot = soldier::pivot::<V8>(Vector3::new(x, 0.0, 0.0), 0.0, soldier::v(section.center));
@@ -1077,7 +1061,7 @@ fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
     };
     let mut input = soldier::Input {
         feet: Vector3::default(), yaw: 0., pitch: -0.06, posture: 0, zoom: 1., first: false,
-        responsive: true, eye: None, crouch: 0., follow: 0., rise: 8.,
+        responsive: true, eye: None, crouch: 0., follow: 0., tension: 15.,
     };
     let motion = Motion::default();
     let mut world = BoxWorld { boxes: vec![([-20., -1., -20.], [20., 0., 20.])] };
@@ -1100,7 +1084,8 @@ fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
         TRACK.with(|f| f.set(false));
         assert_eq!(ALLOCS.with(Cell::get), before);
         let behind = (input.feet.x - cam.p.x) * input.yaw.sin() + (input.feet.z - cam.p.z) * input.yaw.cos();
-        assert!(behind > 3., "frame {frame}: eye only {behind} m behind the soldier");
+        // A tethered eye cuts a little inside the circle he crawls.
+        assert!(behind > 2.9, "frame {frame}: eye only {behind} m behind the soldier");
     }
 
     input.feet = Vector3::default();
@@ -1145,15 +1130,16 @@ fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
         camera.lens = lens;
         let mut ground = Slope(x, z);
         camera.reset(&def);
-        for pitch in [0.4, 0.25, 0.05, 0., -0.4] {
-            input.pitch = pitch;
+        // Settled, then tethered: the eye trails the pitch, and still keeps clear of the ground.
+        for (tension, pitch) in [0., 15.].into_iter().flat_map(|t| [0.4, 0.25, 0.05, 0., -0.4].map(|p| (t, p))) {
+            (input.pitch, input.tension) = (pitch, tension);
             camera.frame::<V8, _>(1. / 60., &input, &def, &motion, &mut cam, &mut ground);
             let top = cam.near * v8math::tan(cam.fov * DEG * 0.5);
             let height = |p: Vector3| p.y - x * p.x - z * p.z;
             assert!(cam.near > 0.);
-            if z != 0. || pitch == -0.4 {
+            if tension == 0. && (z != 0. || pitch == -0.4) {
                 assert_eq!(cam.near, soldier::CHASE_NEAR);
-            } else if pitch == 0.4 {
+            } else if tension == 0. && pitch == 0.4 {
                 assert!(cam.near < soldier::CHASE_NEAR);
             }
             assert!(cam.p.z < -0.5, "pitch {pitch}: pulled into the soldier");
@@ -1211,7 +1197,7 @@ fn prone_chase_clears_a_slope_when_the_other_corner_hits_cover() {
     };
     let input = soldier::Input {
         feet: Vector3::new(0., 0.08, 0.), yaw: 0., pitch: 0.08, posture: 2, zoom: 1., first: false,
-        responsive: true, eye: None, crouch: 0., follow: 0., rise: 8.,
+        responsive: true, eye: None, crouch: 0., follow: 0., tension: 15.,
     };
     for (x, left, right) in [(0.8, -2., -0.3), (-0.8, 0.3, 2.)] {
         let boxes = vec![([left, -1., -2.5], [right, 0.6, -1.1])];
@@ -1248,7 +1234,7 @@ fn prone_chase_stays_back_when_zoomed_and_above_ground_against_a_wall() {
     };
     let mut input = soldier::Input {
         feet: Vector3::default(), yaw: 0., pitch: -0.06, posture: 2, zoom: 1., first: false,
-        responsive: true, eye: None, crouch: 0., follow: 0., rise: 8.,
+        responsive: true, eye: None, crouch: 0., follow: 0., tension: 15.,
     };
     // A weapon that zooms in third person keeps the camera behind him, in and out of its zoom.
     let mut camera = soldier::Soldier::new();
@@ -1292,7 +1278,7 @@ fn rising_from_prone_at_a_wall_keeps_the_eye_continuous() {
     };
     let mut input = soldier::Input {
         feet: Vector3::default(), yaw: 0., pitch: 5. * DEG, posture: 2, zoom: 1., first: false,
-        responsive: true, eye: None, crouch: 0., follow: 0., rise: 8.,
+        responsive: true, eye: None, crouch: 0., follow: 0., tension: 15.,
     };
     let mut world = BoxWorld { boxes: vec![([-8., -1., -2.], [8., 6., -1.05])] };
     for frame in 0..60 {
@@ -1333,7 +1319,7 @@ fn the_chase_camera_stays_inside_a_low_tunnel() {
                 camera.near_clearance = swbf2;
                 camera.chase = Some(1.0);
                 for _ in 0..240 {
-                    let input = soldier::Input { feet: Vector3::new(0., 0., 0.), yaw, pitch: -0.05, posture, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 0., rise: if swbf2 { 0. } else { 8. } };
+                    let input = soldier::Input { feet: Vector3::new(0., 0., 0.), yaw, pitch: -0.05, posture, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 0., tension: if swbf2 { 0. } else { 15. } };
                     camera.frame::<V8, _>(1. / 60., &input, &def, &Motion::default(), &mut cam, &mut world);
                 }
                 let what = format!("swbf2={swbf2} posture {posture} yaw {yaw}: the eye is at {:?}", cam.p);
@@ -1388,7 +1374,7 @@ fn a_soldier_backed_against_a_wall_is_never_seen_from_inside() {
                 eye: None,
                 crouch: 0.,
                 follow: 0.,
-                rise: if swbf2 { 0. } else { 8. },
+                tension: if swbf2 { 0. } else { 15. },
             };
             let mut world = Counting { world: &mut walls, casts: 0 };
             camera.frame::<V8, _>(dt, &input, &def, &Motion::default(), &mut cam, &mut world);
