@@ -135,6 +135,7 @@ pub struct Mission {
     specialists: [bfe_sim::battle::spawning::Specialists; 2],
     notices: VecDeque<NoticeAt>,
     sequence: u32,
+    local_slot: Option<usize>,
     // The last observed place of each soldier, and the weapon each hand held.
     poses: Vec<Option<(LifeId, u32, Pose)>>,
     held: [Option<(u32, u32)>; 2],
@@ -209,6 +210,7 @@ impl Mission {
             specialists: Default::default(),
             notices: VecDeque::with_capacity(NOTICES),
             sequence: 0,
+            local_slot: None,
             poses: vec![None; l::SLOTS],
             held: [None; 2],
             own_leaving: None,
@@ -256,6 +258,7 @@ impl Mission {
             self.sequence = 0;
         }
         self.begun = false;
+        self.local_slot = None;
         (self.state, self.timer, self.held) = (None, None, [None; 2]);
         self.personal.fill(None);
         self.tallies.fill(None);
@@ -487,9 +490,16 @@ impl Mission {
                     None => label(weapon(*id).as_deref().unwrap_or("")),
                 } },
         };
-        if self.notices.len() == NOTICES { self.notices.pop_front(); }
-        self.notices.push_back(NoticeAt { sequence: notice.sequence, until: notice.until.into(), value });
+        self.queue(NoticeAt { sequence: notice.sequence, until: notice.until.into(), value });
         Ok(())
+    }
+
+    fn queue(&mut self, notice: NoticeAt) {
+        if self.notices.len() == NOTICES {
+            let drop_at = crate::local::mission_view::evict_notice(&self.notices, self.local_slot);
+            self.notices.remove(drop_at);
+        }
+        self.notices.push_back(notice);
     }
 
     /// The match, once the authority has said it.
@@ -572,6 +582,7 @@ impl Mission {
             out.roster[slot] = Some(Participant { slot, human: row.human, class: self.classes.get(slot).copied().flatten() });
         }
         let team = if receiver.own.team != 0 { receiver.own.team } else { own.team };
+        self.local_slot = receiver.roster.local;
         out.local_character = receiver.roster.local.filter(|_| matches!(team, 1 | 2)).map(|slot| (slot, team));
         out.personal.clear();
         out.personal.extend(self.personal.iter().enumerate().filter_map(|(slot, points)| Some((slot, (*points)?))));
@@ -751,10 +762,7 @@ impl Mission {
                 continue;
             };
             if ev.kind == "deployRefused" && ev.label == "turret" && (ev.owner_id, ev.owner_generation) == own {
-                if self.notices.len() == NOTICES {
-                    self.notices.pop_front();
-                }
-                self.notices.push_back(NoticeAt {
+                self.queue(NoticeAt {
                     sequence: self.sequence,
                     until: tick.saturating_add(wire::NOTICE_TICKS),
                     value: Notice::message(None, crate::local::mission_view::TURRET_LIMIT_NOTICE),
