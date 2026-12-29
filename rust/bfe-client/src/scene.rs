@@ -3931,7 +3931,7 @@ impl Scene {
             if let Some(online) = &mut self.online {
                 online.publish_headset_weather(eyes, &mut self.resources, &mut self.bridge);
             }
-            world.publish_effects(self.online.as_deref(), &self.bridge, if eyes.is_some() { [0; 2] } else { self.size })?;
+            world.publish_effects(self.online.as_deref(), &self.bridge, view, if eyes.is_some() { [0; 2] } else { self.size })?;
         }
         let bridge = &mut *self.bridge;
         bridge.frame_begin_frame();

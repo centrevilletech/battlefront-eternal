@@ -165,7 +165,8 @@ impl Pipeline {
                 storm.apply_flash(&mut camera, bank);
             }
             queue.write_buffer(&self.frames[bank].0, 0, bytemuck::cast_slice(&camera));
-            let frustum = visibility::camera(&camera);
+            let clip = visibility::clip_matrix(&camera);
+            let frustum = bfe_render::math::Frustum::from_matrix(&clip);
             let horizon = (bank == 1 && fade && backdrop.is_none())
                 .then(|| horizon::Snapshot::capture(device, &mut encoder, self, target, &world.shadows, color));
             let background = backdrop.filter(|_| bank == 1);
@@ -458,7 +459,7 @@ impl Pipeline {
                         draws += layers.before_fountains(&mut pass);
                     }
                     if section == sprites {
-                        draws += layers.before_distortion(&mut pass);
+                        draws += layers.before_distortion(&mut pass, &camera, &clip);
                         draws += world.atmosphere.draw(
                             &mut pass,
                             &self.atmosphere,

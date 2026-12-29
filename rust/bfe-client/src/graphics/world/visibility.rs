@@ -7,13 +7,17 @@ use std::ops::Range;
 /// The world shader uses GL clip coordinates before remapping depth. Apply
 /// the temporal offset to X and Y with the same homogeneous W as the shader.
 pub(super) fn camera(uniforms: &[f32; 244]) -> Frustum {
+    Frustum::from_matrix(&clip_matrix(uniforms))
+}
+
+pub(super) fn clip_matrix(uniforms: &[f32; 244]) -> math::Mat4 {
     let mut projection = std::array::from_fn(|i| f64::from(uniforms[i]));
     let view = std::array::from_fn(|i| f64::from(uniforms[16 + i]));
     for col in projection.as_chunks_mut::<4>().0 {
         col[0] += f64::from(uniforms[236]) * col[3];
         col[1] += f64::from(uniforms[237]) * col[3];
     }
-    Frustum::from_matrix(&math::mul(&projection, &view))
+    math::mul(&projection, &view)
 }
 
 /// Shadow matrices already use the [0, W] depth range. Transform it to

@@ -2,9 +2,12 @@
 //! clocks, socket transforms and lifetimes stay with the presentation owner.
 //! Only live rows cross to wgpu, once per frame for both eyes.
 mod gpu;
+#[cfg(test)]
+mod order_tests;
 pub(super) use gpu::{Pipelines, Resident};
-use crate::online::particles::Recipe;
+use crate::online::particles::{Recipe, SORT_ROWS};
 use bfe_render::effects as fx;
+use fx::particle_order::{Kind, Order};
 use std::ops::Range;
 
 const ANALYTIC: u32 = 1;
@@ -33,6 +36,7 @@ struct Material {
 }
 
 struct Draw {
+    record: usize,
     batch: usize,
     order: u32,
     instances: Range<u32>,
@@ -41,34 +45,43 @@ struct Draw {
 #[derive(Default)]
 pub(crate) struct Frame {
     swbf2: bool,
-    tracks: Vec<f32>,
     materials: Vec<Option<Material>>,
     tracer_handle: Option<usize>,
     tracers: Range<u32>,
     emitters: Vec<f32>,
     sprites: Vec<Sprite>,
     draws: Vec<Draw>,
+    order: Order,
+    live: usize,
 }
 
 impl Frame {
     pub(super) fn counts(&self) -> [usize; 2] {
         let tracers = self.tracers.len();
-        [self.sprites.len() - tracers, tracers]
+        [self.live - tracers, tracers]
     }
 
     pub(super) fn omit_sprites(&mut self) {
         self.draws.clear();
+        self.order.clear();
     }
 
     pub(crate) fn new(swbf2: bool, tracks: &[f32]) -> Self {
         Self {
             swbf2,
-            tracks: tracks.to_vec(),
+            order: Order::new(tracks, SORT_ROWS),
+            draws: Vec::with_capacity(fx::MAX_DRAWS),
+            emitters: Vec::with_capacity(MAX_EMITTERS * OWNER_WORDS),
+            // One original prefix plus at most one extra copy per live
+            // instance when the main view would fragment a draw.
+            sprites: Vec::with_capacity(2 * SORT_ROWS),
             ..Self::default()
         }
     }
 
     pub(crate) fn register(&mut self, handle: u32, recipe: Recipe) {
+        let kind = Kind::sprite(recipe.analytic, recipe.bolt, recipe.additive);
+        self.order.register(handle, kind);
         let index = handle as usize;
         if index >= self.materials.len() {
             self.materials.resize(index + 1, None);
@@ -89,6 +102,11 @@ impl Frame {
 
     pub(crate) fn register_tracers(&mut self, handle: u32) {
         self.tracer_handle = Some(handle as usize);
+        self.order.register(handle, Kind::Capsule);
+    }
+
+    pub(crate) fn register_sniper(&mut self, handle: u32) {
+        self.order.register(handle, Kind::Sniper);
     }
 
     // Enhanced light streaks publish four planes instead of interleaved
@@ -116,6 +134,7 @@ impl Frame {
     }
 
     pub(crate) fn publish(&mut self, input: &[f64], data: &[f32]) {
+        self.order.collect(input, data);
         self.emitters.clear();
         self.sprites.clear();
         self.draws.clear();
@@ -130,9 +149,10 @@ impl Frame {
                 self.emitters.extend_from_slice(rows);
             }
         }
-        for draw in input[fx::DRAW_AT..]
+        for (record, draw) in input[fx::DRAW_AT..]
             .as_chunks::<{ fx::DRAW_STRIDE }>().0.iter()
-            .take(input[fx::IN_DRAWS] as usize)
+            .take((input[fx::IN_DRAWS] as usize).min(fx::MAX_DRAWS))
+            .enumerate()
         {
             if draw[0] != fx::KIND_BATCH as f64 {
                 continue;
@@ -142,6 +162,14 @@ impl Frame {
                 continue;
             };
             let count = draw[2] as usize;
+            if count > SORT_ROWS - self.sprites.len()
+                && (self.tracer_handle == Some(batch) || self.materials.get(batch).is_some_and(Option::is_some))
+            {
+                // The admitted pools fit in full. Refuse a malformed
+                // excess batch without growing or indexing a partial run.
+                self.order.clear();
+                continue;
+            }
             if self.tracer_handle == Some(batch) {
                 self.append_tracers(rows, count);
                 continue;
@@ -185,12 +213,76 @@ impl Frame {
             let end = self.sprites.len() as u32;
             if first < end {
                 self.draws.push(Draw {
+                    record,
                     batch,
                     order: draw[fx::DRAW_KEY + 5] as u32,
                     instances: first..end,
                 });
             }
         }
+        self.live = self.sprites.len();
         self.draws.sort_unstable_by_key(|d| (d.order, d.batch));
     }
+
+    #[cfg(test)]
+    pub(super) fn pack(&mut self, axis: [f32; 3]) {
+        self.order.sort(axis);
+        self.pack_sorted();
+    }
+
+    pub(super) fn pack_view(&mut self, view: &crate::scene::View) {
+        use bfe_render::math;
+        let projection = std::array::from_fn(|i| view.values[i]);
+        let matrix = std::array::from_fn(|i| view.values[16 + i]);
+        let clip = math::mul(&projection, &matrix);
+        self.order.sort_view(
+            [2, 6, 10].map(|i| matrix[i] as f32), matrix[14] as f32, &clip, 0.,
+        );
+        self.pack_sorted();
+    }
+
+    /// Scattered births on either side of one bolt should still take
+    /// only two smoke draws. Preserve the original range for other views.
+    fn pack_sorted(&mut self) {
+        self.sprites.truncate(self.live);
+        if self.order.split().0.is_empty() {
+            return;
+        }
+        let mut starts = [0; fx::MAX_DRAWS];
+        for draw in &self.draws {
+            starts[draw.record] = draw.instances.start;
+        }
+        self.order.pack_runs(|run| {
+            let base = if run[0].kind == Kind::Capsule {
+                self.tracers.start
+            } else {
+                starts[run[0].draw as usize]
+            };
+            let slot = self.sprites.len() as u32 - base;
+            for row in run {
+                self.sprites.push(self.sprites[base as usize + row.index as usize]);
+            }
+            slot
+        });
+    }
+}
+
+// A mirror can clear all of the smoke that was split in the main view.
+// Use the longest consecutive range available in either representation.
+fn ranges(mut rows: &[fx::particle_order::Row]) -> impl Iterator<Item = Range<u32>> + '_ {
+    std::iter::from_fn(move || {
+        let first = rows.first()?;
+        let (mut original, mut packed) = (true, true);
+        let mut n = 1;
+        for pair in rows.windows(2) {
+            let a = original && pair[0].index + 1 == pair[1].index;
+            let b = packed && pair[0].slot + 1 == pair[1].slot;
+            if !a && !b { break; }
+            (original, packed) = (a, b);
+            n += 1;
+        }
+        let start = if original { u32::from(first.index) } else { first.slot };
+        rows = &rows[n..];
+        Some(start..start + n as u32)
+    })
 }
