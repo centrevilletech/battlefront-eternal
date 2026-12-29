@@ -5,7 +5,7 @@
 use super::{probe, BladeShown};
 use crate::generated_input::{ClientAction, ClientHeld};
 use bfe_sim::units::infantry::contact::{Cause, LifeId, Outcome};
-use bfe_sim::battle::rules::hero_award::{HeroAssign, HeroSettings, HeroUnlock};
+use bfe_sim::battle::rules::hero_award::{HeroSettings, HeroUnlock};
 use bfe_sim::world::{admit::mission::{MissionPreferences, MissionSelection}, owner::World};
 
 /// A battle with one hero on foot and everyone who draws him.
@@ -139,7 +139,7 @@ fn slash_shows_offline() {
     for side in ["all", "imp"] {
         let selection = MissionSelection { family: bfe_family::GameFamily::Swbf2, map: "hot1".into(), mode: "con".into(), era: "gcw".into(), seed: 5 };
         // The hero is his after a second of battle.
-        let heroes = HeroSettings { unlock: HeroUnlock::Seconds(1), assign: HeroAssign::Best, respawn: None };
+        let heroes = HeroSettings { unlock: HeroUnlock::Seconds(1), respawn: None, ..Default::default() };
         let preferences = MissionPreferences { bots_per_team: Some(0), direct_spawn: true, heroes: Some(heroes), ..Default::default() };
         let mut battle = probe::open_in(selection, side.into(), None, preferences).unwrap();
         the_slash_shows("offline", "Player", &mut battle);

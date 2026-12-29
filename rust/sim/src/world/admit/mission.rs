@@ -1141,8 +1141,9 @@ pub(super) fn prepare<T>(
     // the body and weapon factories have been sealed. Reserve cold stock
     // only for additional soldiers in this mission's loaded side packages.
     // The declaration itself must still name one of them at deployment.
+    let ai_heroes = battle_rules.ai_heroes && !preferences.heroes.is_some_and(|page| page.humans_only);
     let scripted_classes = (options.heroes && options.bots.fielded && bots > 0 && scale > 0.
-        && battle_rules.ai_heroes && rules.host().selects_classes).then(|| {
+        && ai_heroes && rules.host().selects_classes).then(|| {
         let mut names = Vec::new();
         for class in &roster.classes {
             if class.has_actor && matches!(class.base.as_str(), "soldier" | "walkerdroid")
@@ -1318,7 +1319,7 @@ pub(super) fn prepare<T>(
         crate::battle::rules::awards::MedalCareer::Career(preferences.career.unwrap_or_default())
     });
     fresh.set_award_weapons_disabled(!battle_rules.award_weapons);
-    fresh.battle.ai_heroes = battle_rules.ai_heroes;
+    fresh.battle.ai_heroes = ai_heroes;
     if opt.heroes && !opt.bots.fielded {
         admit_player_heroes(&mut fresh.sim.store.spawning);
     }

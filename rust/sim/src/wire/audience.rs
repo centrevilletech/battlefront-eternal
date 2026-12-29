@@ -107,11 +107,10 @@ impl Audience {
 
     pub(crate) fn permits_field(&self, field: &WireField) -> bool {
         if field.schema == f64::from(super::mission::HERO_OFFER_SCHEMA) {
-            return self.offer.is_some_and(|slot| {
-                field.id == f64::from(slot)
-                    && super::mission::read_hero_offer(&field.payload)
-                        .is_ok_and(|offer| offer.slot == slot)
-            });
+            let Some(slot) = self.offer.filter(|&slot| field.id == f64::from(slot)) else { return false };
+            // The mission bank prefixes every body with its record revision.
+            let Ok((super::mission::REVISION, body)) = super::revisions::split_revision(&field.payload) else { return false };
+            return super::mission::read_hero_offer(body).is_ok_and(|offer| offer.slot == slot);
         }
         if field.schema == 6.
             || field.schema == f64::from(crate::movement::soldier::swbf2::body::DISPLAY_SCHEMA)

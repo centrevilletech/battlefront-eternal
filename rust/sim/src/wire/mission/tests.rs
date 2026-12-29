@@ -316,6 +316,33 @@ fn a_hero_offer_reads_back_as_written() {
     assert_eq!(read_hero_offer(&classless), Err(INVALID), "and his class");
 }
 
+#[test]
+fn only_the_recipient_sees_the_mission_banks_hero_offer_and_accepted_class() {
+    use crate::gen::WireField;
+    use crate::wire::audience::Audience;
+    let mut bank = Bank::default();
+    let mine = Audience { offer: Some(3), ..Default::default() };
+    let other = Audience { offer: Some(2), ..Default::default() };
+    for due in [999, 0] {
+        let offer = HeroOffer { slot: 3, due, hero: "Ridge Keeper", class: "ridge_keeper" };
+        let sent = bank.add(HERO_OFFER_SCHEMA, 3, 12., |out| write_hero_offer(&offer, out));
+        let mut field = WireField {
+            schema: f64::from(sent.schema), id: f64::from(sent.id), payload: sent.payload.clone(), ..Default::default()
+        };
+        assert!(mine.permits_field(&field));
+        assert!(!other.permits_field(&field));
+        assert!(!Audience::default().permits_field(&field));
+        field.id = 2.;
+        assert!(!other.permits_field(&field), "body names someone else");
+        assert!(!mine.permits_field(&field), "wrong field id");
+        field.id = 3.;
+        field.payload[..2].copy_from_slice(&(REVISION + 1).to_le_bytes());
+        assert!(!mine.permits_field(&field));
+        field.payload.truncate(1);
+        assert!(!mine.permits_field(&field));
+    }
+}
+
 // The battle's offers become fields at the offered human's ROSTER slot (an offer names his place in the
 // spawning list, which need not be in the roster's order), ending at the tick its seconds run out.
 #[test]
