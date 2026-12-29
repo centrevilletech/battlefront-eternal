@@ -1697,6 +1697,12 @@ tick's flight step consumes them. Nothing else of a craft is written.
   second bot may take a free gunner seat of a craft whose pilot seat is taken,
   and on a transport any free seat; marines prefer riding a transport to
   flying a fighter.
+- **A lost pilot.** When a pilot dies, leaves the match or ejects in
+  flight, the last bot gunner in seat order takes the stick. It flies
+  out of the home hangar, continues a transport's boarding run or joins
+  the fight. Human passengers keep their seats and can trade with the bot.
+  Switching seats without leaving the craft does not call for a relief
+  pilot. A crewed craft still counts against its pad's limit.
 - **Whose craft.** A hangar's vehicle spawn serves a team read in its
   properties' order: `Team` sets it and `ControlZone` sets it to the team of
   the command post it names (some maps' hangar spawns say team 0 and take

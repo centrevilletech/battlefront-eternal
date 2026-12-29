@@ -496,6 +496,8 @@ pub struct PilotCensus {
     pub raids_landed: u32,
     pub relaunches: u32,
     pub gunner_dismounts: u32,
+    /// Gunners who took the stick of a craft left without its pilot in flight.
+    pub gunner_takeovers: u32,
     pub hull_avoidances: u32,
     pub craft_avoidances: u32,
     pub evasions: u32,
@@ -814,6 +816,42 @@ impl PilotBots {
                 };
                 bot.step = 0;
             }
+        }
+    }
+
+    /// On an actual departure in flight the last bot in seat order moves
+    /// up. A person in another seat stays there and can trade with the bot.
+    /// A seat change alone never triggers a handover.
+    pub(super) fn relieve_pilot(
+        &mut self, world: &World, f: &mut SpaceFighter, bounds: &SpaceBounds, profile: &super::flight::SpaceFlightProfile,
+    ) {
+        if self.disabled || !f.alive || f.state != SpaceFlightState::Flying || f.pilot.is_some() {
+            return;
+        }
+        for (i, gunner) in f.gunners.iter_mut().enumerate().rev() {
+            let Some(crew) = gunner.filter(|g| !g.is_human) else { continue };
+            let Some(unit) = super::living_occupant(world, crew.owner) else { continue };
+            let Some(rider) = soldier(world, unit.slot) else { continue };
+            let slot = unit.slot as usize;
+            let seat = SpaceSeat { fighter: f.id, generation: f.generation, seat: i as u8 + 1, owner: crew.owner };
+            if !self.bots.get(slot).is_some_and(|b| {
+                b.active && b.life.to_bits() == rider.life.to_bits() && b.phase == PilotPhase::Gunner && b.receipt == Some(seat)
+            }) {
+                continue;
+            }
+            f.pilot = gunner.take();
+            f.gunner_inputs[i] = SpacePilotInput::default();
+            f.pending_input = SpacePilotInput::default();
+            self.reseat(slot, Some(SpaceSeat { seat: 0, ..seat }), f.state);
+            let home = bounds.landing_zones.iter().find(|z| z.contains(f.position))
+                .is_some_and(|z| zone_team(&self.routes, z) == f.team);
+            if home {
+                self.bots[slot].phase = PilotPhase::Parked;
+            } else if ProfileView::of(profile).transport {
+                self.bots[slot].phase = PilotPhase::Raid;
+            }
+            bump(&mut self.census.gunner_takeovers, 1);
+            return;
         }
     }
 

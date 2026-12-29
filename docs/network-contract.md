@@ -57,7 +57,9 @@ update before joining.
 **Battlefront II Space after Preview 503.** In `bfe-sim-66`, remote guns
 with a full turn of yaw can turn and fire past the rear in either direction.
 A fast sweep can request up to half a turn ahead of the barrel. Limited
-arcs keep their stops. Space shots that exceed the velocity field's range
+arcs keep their stops. When a ship loses its pilot in flight, the last
+bot gunner in seat order takes the stick. Other riders keep their seats.
+Space shots that exceed the velocity field's range
 now keep their direction when encoded. The record layout stays the same.
 Update clients and servers together.
 
