@@ -171,8 +171,10 @@ impl FlightMap {
                 // The input fraction wraps several times per online snapshot.
                 // Sample the mark and reticle together on the craft's clock.
                 let amount = Sample { previous: from, current: t.fraction }.at(alpha as f32);
-                // Elapsed seconds can round up to the duration on the wire.
-                let amount = if t.locked { amount } else { amount.min(1_f32.next_down()) };
+                // Either endpoint can round up to the duration on the wire.
+                // Keep a new confirmation on its tick even when both read 1.
+                let complete = t.locked && (!continuing || prev.locked || alpha >= 1.);
+                let amount = if complete { 1. } else { amount.min(1_f32.next_down()) };
                 Gauge { value: Sample::steady(amount), maximum: 1. }
             });
             Target {
@@ -424,9 +426,14 @@ mod tests {
         publish(&mut history, 39, Some(33), 2, 2, 4., false);
         let (_, lock, amount) = mark(&history, 39.);
         assert!(lock == Lock::Acquiring && amount < 1.);
+        // A rounded observation is still incomplete throughout the interval
+        // leading up to the next snapshot's confirmation.
+        publish(&mut history, 40, Some(39), 2, 2, 4., true);
+        let (_, lock, amount) = mark(&history, 39.75);
+        assert!(lock == Lock::Acquiring && amount < 1.);
         // A new target first seen with a full lock has no earlier sample.
-        publish(&mut history, 42, Some(39), 3, 1, 4., true);
-        assert_eq!(mark(&history, 40.), (Some(1), Lock::Locked, 1.));
+        publish(&mut history, 42, Some(40), 3, 1, 4., true);
+        assert_eq!(mark(&history, 41.), (Some(1), Lock::Locked, 1.));
     }
 
     #[test]
