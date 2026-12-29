@@ -157,6 +157,21 @@ impl FlightMap {
             bounds = Some([(prev.position, prev.radius), (t.position, t.radius)]);
             let current = camera.and_then(|c| bracket(c, t.position, t.radius));
             let previous = camera.and_then(|c| bracket(c, prev.position, prev.radius));
+            let progress = t.launcher.map_or_else(Gauge::default, |channel| {
+                // A seat can keep its target through a loss of sight. Never blend
+                // a previous lock into a new acquisition between snapshots.
+                let i = usize::from(channel != 0);
+                let continuing = (prev.launcher == t.launcher || (prev.fraction == 0. && !t.locked))
+                    && prev.fraction <= t.fraction
+                    && old.weapons[i].map(|w| w.index) == now.weapons[i].map(|w| w.index);
+                let from = if continuing { prev.fraction } else { t.fraction };
+                // The input fraction wraps several times per online snapshot.
+                // Sample the mark and reticle together on the craft's clock.
+                let amount = Sample { previous: from, current: t.fraction }.at(alpha as f32);
+                // Elapsed seconds can round up to the duration on the wire.
+                let amount = if t.locked { amount } else { amount.min(1_f32.next_down()) };
+                Gauge { value: Sample::steady(amount), maximum: 1. }
+            });
             Target {
                 subject: Subject {
                     id: t.id,
@@ -165,13 +180,8 @@ impl FlightMap {
                 team: t.team,
                 name: label,
                 health: Some(gauge(prev.hp, t.hp, t.max_hp)),
-                lock: if t.locked {
-                    Lock::Locked
-                } else {
-                    Lock::Acquiring
-                },
-                // Without a launcher the target is only held.
-                progress: if t.launcher.is_some() { gauge(prev.fraction, t.fraction, 1.) } else { Gauge::default() },
+                lock: if t.locked && progress.value.current == 1. { Lock::Locked } else { Lock::Acquiring },
+                progress,
                 bracket: current.map(|c| {
                     std::array::from_fn(|i| Sample {
                         previous: previous.unwrap_or(c)[i],
@@ -340,6 +350,76 @@ pub(super) fn bracket(camera: &View, [x, y, z]: [f64; 3], radius: f64) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_lock_marks_follow_the_craft_clock_and_never_replay_a_lost_lock() {
+        use crate::local::space::{
+            instruments::{Cockpit as Instruments, CockpitInput, CockpitLockInput, CockpitTargetFacts, CockpitWeaponInput, Names},
+            Frame,
+        };
+        use bfe_sim::space::flight::{SpaceFlightProfile, SpaceLockTargetKind, SpaceOrdnanceKind, SpaceWeaponSpec};
+        use bfe_sim::space::SPACE_FIXED_DT as DT;
+
+        let profile = SpaceFlightProfile {
+            weapons: vec![SpaceWeaponSpec {
+                channel: 1, launcher: true, ordnance_kind: SpaceOrdnanceKind::Missile, lock_time: 4. * DT,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let names = std::sync::Arc::new(Names::from_parts(std::slice::from_ref(&profile), &[], None));
+        let map = FlightMap::default();
+        let catalog = bfe_render::hud_model2::catalog::Catalog::default();
+        let mut history = History::new(Default::default());
+        let publish = |history: &mut History, tick, prev_tick, id, life, ticks: f64, locked| {
+            let cockpit = Instruments::build(CockpitInput {
+                slot: 0, generation: 1, seat: 0, can_land: false, flight_state: 2, team: 1,
+                profile_index: 0, profile: &profile, hull: 1., hull_max: 1., speed: 0., energy: 1.,
+                weapons: &[CockpitWeaponInput { index: 0, selected: true, ammo_in_clip: 1, heat: 0. }],
+                lock: Some(CockpitLockInput {
+                    kind: SpaceLockTargetKind::Fighter, weapon_index: 0, target_index: id, progress: ticks * DT, locked,
+                }),
+            }, |_, index| Some(CockpitTargetFacts {
+                id: index as u32, life, team: 2, name: ContactName::Craft(0), hp: 1., max_hp: 1.,
+                position: [0., 0., 100.], radius: 1.,
+            }));
+            history.publish(&mut Frame {
+                tick, prev_tick, labels: Some(names.clone()), cockpit: Some(cockpit), ..Default::default()
+            });
+        };
+        let mark = |history: &History, at| {
+            let c = map.sample(history, at, None, &catalog).unwrap();
+            let t = c.locked.unwrap();
+            // Neither end of an input tick should change the sampled mark.
+            assert_eq!(t.progress.fill(0.), t.progress.fill(1.));
+            (c.launcher, t.lock, t.progress.fill(0.))
+        };
+        publish(&mut history, 10, None, 1, 1, 0., false);
+        assert_eq!(mark(&history, 10.), (None, Lock::Acquiring, 0.));
+        publish(&mut history, 11, None, 1, 1, 1., false);
+        assert_eq!(mark(&history, 10.5), (Some(1), Lock::Acquiring, 0.125));
+        publish(&mut history, 12, None, 1, 1, 2., false);
+        assert_eq!(mark(&history, 11.5), (Some(1), Lock::Acquiring, 0.375));
+        publish(&mut history, 15, Some(12), 1, 1, 4., true);
+        assert_eq!(mark(&history, 13.5), (Some(1), Lock::Acquiring, 0.75));
+        assert_eq!(mark(&history, 15.), (Some(1), Lock::Locked, 1.));
+        // The zero after losing sight fell between snapshots.
+        publish(&mut history, 18, Some(15), 1, 1, 1., false);
+        assert_eq!(mark(&history, 15.5), (Some(1), Lock::Acquiring, 0.25));
+        // A different craft and a new life both start with their own sample.
+        publish(&mut history, 21, Some(18), 2, 1, 2., false);
+        assert_eq!(mark(&history, 19.), (Some(1), Lock::Acquiring, 0.5));
+        publish(&mut history, 24, Some(21), 2, 1, 4., true);
+        assert_eq!(mark(&history, 24.), (Some(1), Lock::Locked, 1.));
+        publish(&mut history, 27, Some(24), 2, 2, 0., false);
+        assert_eq!(mark(&history, 25.), (None, Lock::Acquiring, 0.));
+        // A completed lock on the first update needs no extra animation.
+        publish(&mut history, 33, Some(27), 2, 2, 4., true);
+        assert_eq!(mark(&history, 32.), (Some(1), Lock::Locked, 1.));
+        publish(&mut history, 39, Some(33), 2, 2, 4., false);
+        let (_, lock, amount) = mark(&history, 39.);
+        assert!(lock == Lock::Acquiring && amount < 1.);
+    }
 
     #[test]
     fn radar_uses_only_the_selected_maps_symbols_and_shares_class_art() {
