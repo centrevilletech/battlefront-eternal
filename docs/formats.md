@@ -1654,6 +1654,11 @@ from the ordered `paths` lists when a later path of the name differs.
 Spawn yaw is twice `atan2(y, w)`. A region named in a post or by a script
 is likewise the first of its name.
 
+A command post can name a spawn path or a capture region its mission does
+not have. The game keeps such a post: nobody spawns there without the path,
+and without the region it stays with its team and cannot be captured. The
+reader does the same. A map with no paths at all is refused.
+
 | Chunk | Layout |
 | --- | --- |
 | `wrld` | Named world with `inst`, `regn` and optional `anim`, `anmg`, `anmh` children. The latter name curves, groups and object hierarchies. |
