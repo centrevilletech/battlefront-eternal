@@ -252,7 +252,7 @@ fn turret_frames_retain_storage_and_reject_nonfinite_aim() {
     let node=|parent,z|Node {parent,pose:[0.0,0.0,z,0.0,0.0,0.0,1.0,1.0,1.0,1.0],matrix,auto:true,skinned:false};
     let mut p=Props::new();
     p.add_turret(Descriptor {seat:0,source_shown:false,turn_rate:0.0,scene:Input {nodes:vec![node(-1,0.0),node(0,0.0),node(1,-0.5)],bones:vec![],parent:None},
-        drum:1,gun:-1,parent_turn:Some([0.0,0.0,0.0,1.0]),gun_bind:None,up:[0.0,1.0,0.0],yaw_factor:1.0,pitch_factor:0.0});
+        drum:1,gun:-1,parent_turn:Some([0.0,0.0,0.0,1.0]),gun_bind:None,up:[0.0,1.0,0.0],yaw_factor:1.0,pitch_factor:0.0,barrels:vec![]});
     p.input[fr::VERSION]=layout::VERSION as f64;
     // A full stream of new angles uses the registered storage. Corrupt
     // aim retains the last valid frame instead of poisoning drawn matrices.
@@ -263,6 +263,122 @@ fn turret_frames_retain_storage_and_reject_nonfinite_aim() {
     TRACK.with(|v|v.set(false));
     assert_eq!(ALLOCS.with(Cell::get),0);
     assert_eq!(p.nodes[2*n::STRIDE+n::WORLD+12],before);
+}
+
+#[test]
+fn a_turret_barrel_kicks_its_authored_distance_and_leaves_the_fire_point_alone() {
+    use bfe_presentation::{
+        layout::{scene_node as n, turret_presentation_input as t},
+        scene::{Input, Node},
+        turrets::{BarrelInput, Descriptor},
+    };
+    let matrix = three::Matrix4::default().elements;
+    let node = |parent, at: [f64; 3]| Node {
+        parent,
+        pose: [at[0], at[1], at[2], 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        matrix,
+        auto: true,
+        skinned: false,
+    };
+    // Root, drum, gun, then two barrels under the gun, each with its fire point.
+    let nodes = vec![
+        node(-1, [0.0; 3]),
+        node(0, [0.0, 1.0, 0.0]),
+        node(1, [0.0, 0.5, 0.0]),
+        node(2, [-1.0, 0.0, 0.5]),
+        node(2, [1.0, 0.0, 0.5]),
+        node(3, [0.0, 0.0, 2.0]),
+        node(4, [0.0, 0.0, 2.0]),
+    ];
+    let mut p = Props::new();
+    p.add_turret(Descriptor {
+        scene: Input {
+            nodes,
+            bones: vec![],
+            parent: None,
+        },
+        seat: 0,
+        source_shown: false,
+        turn_rate: 0.0,
+        drum: 1,
+        gun: 2,
+        parent_turn: Some([0.0, 0.0, 0.0, 1.0]),
+        gun_bind: Some([0.0, 0.0, 0.0, 1.0]),
+        up: [0.0, 1.0, 0.0],
+        yaw_factor: 1.0,
+        pitch_factor: 0.0,
+        barrels: vec![
+            BarrelInput {
+                node: 3,
+                recoil: 0.25,
+            },
+            BarrelInput {
+                node: 4,
+                recoil: 0.5,
+            },
+        ],
+    });
+    p.input[fr::VERSION] = layout::VERSION as f64;
+    // Turned and raised, so the kick has to follow the barrel and not the world.
+    p.turret_input[t::YAW] = 0.7;
+    p.turret_input[t::GUN_PITCH] = 0.3;
+    let world = |p: &Props, node: usize| -> [f64; 16] {
+        std::array::from_fn(|k| p.nodes[node * n::STRIDE + n::WORLD + k])
+    };
+    p.input[fr::TICK] = 600.0;
+    p.frame();
+    let rest: Vec<_> = (0..7).map(|i| world(&p, i)).collect();
+    assert_eq!(p.turret_rest_offset(0, 6), None);
+
+    p.kick_turret(0, 1, 10.0);
+    TRACK.with(|v| v.set(true));
+    for (tick, back) in [
+        (599.0, 0.0),
+        (600.0, 0.5),
+        (606.0, 0.3),
+        (612.0, 0.1),
+        (615.0, 0.0),
+        (640.0, 0.0),
+    ] {
+        p.input[fr::TICK] = tick;
+        p.frame();
+        let offset = p.turret_rest_offset(0, 6);
+        assert_eq!(offset.is_some(), back > 0.0, "tick {tick}");
+        for k in 12..15 {
+            // The barrel and its fire point travel back along the barrel's own z.
+            for node in [4, 6] {
+                let want = rest[node][k] - back * rest[4][k - 4];
+                assert!(
+                    (world(&p, node)[k] - want).abs() < 1e-12,
+                    "tick {tick} node {node}"
+                );
+            }
+            // The resting fire point stays where the round leaves from.
+            let muzzle = world(&p, 6)[k] + offset.map_or(0.0, |o| o[k - 12]);
+            assert!(
+                (muzzle - rest[6][k]).abs() < 1e-12,
+                "tick {tick} fire point"
+            );
+        }
+        for node in [0, 1, 2, 3, 5] {
+            assert_eq!(
+                world(&p, node),
+                rest[node],
+                "tick {tick}: node {node} does not kick"
+            );
+        }
+    }
+    TRACK.with(|v| v.set(false));
+    assert_eq!(ALLOCS.with(Cell::get), 0);
+
+    // A shot predicted after the frame is drawn in it, and another life starts at rest.
+    p.kick_turret(0, 0, 11.0);
+    p.recoil_turret(0, 11.0);
+    assert!((world(&p, 3)[12] - (rest[3][12] - 0.25 * rest[3][8])).abs() < 1e-12);
+    p.settle_turret(0);
+    p.input[fr::TICK] = 660.0;
+    p.frame();
+    assert_eq!(world(&p, 3), rest[3]);
 }
 
 // A soldier's skeleton as riderPoints reads it (DummyRoot, bone_root and

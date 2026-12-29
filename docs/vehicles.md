@@ -732,7 +732,12 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   is drawn only: its own rounds and flashes leave from the resting fire point.
   A Battlefront II aimer that gives a recoil without naming a barrel (the
   AT-AT's chin guns, the combat speeder's guns) draws no kick, as in the
-  original. Stationary turrets draw none yet.
+  original.
+- Battlefront II's stationary turrets kick by the same rule, as drawn only: a
+  shot moves the barrel its class ties to that fire point, else the one that
+  carries it in the model. A class that names no barrel, or gives it no
+  `BarrelRecoil`, draws none. The guns of a space battle's capital ships draw
+  none yet, since an online launch does not say which gun it left.
 - A walker's turret, aimer and barrel nodes start from the model's rest pose
   on every frame, crewed or empty, standing, walking or dying: only the aim
   and the recoil move them, as the original draws them. Its clips' keys for

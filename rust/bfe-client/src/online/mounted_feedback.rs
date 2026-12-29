@@ -2,7 +2,44 @@
 //! Sound and rumble each track only the cues they actually played. A different
 //! barrel channel, seat, or life must still get its own feedback.
 
+use super::publications::Field;
+use bfe_presentation::network_layout::{net_kind as k, net_record as r};
+
 type Seat = (u32, u32, usize);
+
+/// A replicated round from a seat's or a fixed gun's weapon.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MountedShot<'a> {
+    kind: &'a str,
+    #[serde(default)]
+    pub owner_id: u32,
+    #[serde(default)]
+    pub owner_generation: u32,
+    #[serde(default)]
+    pub mount_id: u32,
+    #[serde(default)]
+    pub mount_generation: u32,
+    #[serde(default)]
+    pub seat: usize,
+    #[serde(default)]
+    pub channel: usize,
+    #[serde(default)]
+    pub weapon_id: usize,
+    #[serde(default)]
+    pub position: Option<[f64; 3]>,
+    #[serde(default)]
+    repair: bool,
+}
+impl<'a> MountedShot<'a> {
+    pub fn read(field: &'a Field) -> Option<Self> {
+        if field.row[r::KIND] != k::COMBAT as f64 || field.row[r::SCHEMA] != 8. {
+            return None;
+        }
+        let shot = serde_json::from_slice::<Self>(&field.bytes[..field.length]).ok()?;
+        (shot.kind == "shot" && shot.mount_id != 0 && !shot.repair).then_some(shot)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Cue {
