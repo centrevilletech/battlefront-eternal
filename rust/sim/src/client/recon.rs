@@ -987,6 +987,20 @@ mod tests {
     }
 
     #[test]
+    fn two_taps_with_missing_corrections_respect_the_fire_interval() {
+        for (gap, count) in [(4, 1), (12, 2), (13, 2)] {
+            let tapped = |tick| tick == 40 || tick == 40 + gap;
+            for delay in [2, 14] {
+                let (shown, fired) = flight(serde_json::json!({}), tapped, |_| delay, |tick| {
+                    (!(42..54).contains(&tick)).then_some(3)
+                });
+                assert_eq!(fired.len(), count, "gap {gap}, delay {delay}, fired {fired:?}");
+                assert_eq!(shown.len(), count, "gap {gap}, delay {delay}, shown {shown:?}");
+            }
+        }
+    }
+
+    #[test]
     fn other_droid_guns_show_each_round_once_when_the_world_fires_late() {
         let presses = |tick: u32| tick > 20 && tick < 220 && tick % 50 < 4;
         let held = |tick: u32| (40..110).contains(&tick) || (150..200).contains(&tick);
@@ -1018,6 +1032,13 @@ mod tests {
         for (source, rounds) in [(1., 1), (1., 0), (2., 1), (2., 0)] {
             replay(&mut client, &mut ground, &from, source, &press, 0.);
             assert_eq!(client.shots().len(), rounds, "droid {source}");
+        }
+        // Leaving on the following tick preserves the press through a repeat.
+        let mut last = [command(11., 1., PRIMARY, true), command(12., 2., 0, false)];
+        last[1].actions |= 1 << ClientAction::Use as u8;
+        for count in [1, 0] {
+            replay(&mut client, &mut ground, &from, 4., &last, 0.);
+            assert_eq!(client.shots().len(), count);
         }
         // The same tick's return takes the controls before the gun does.
         let mut leave = [command(11., 1., PRIMARY, true)];

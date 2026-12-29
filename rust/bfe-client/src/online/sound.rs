@@ -5423,7 +5423,7 @@ mod batch_tests {
         };
         receiver.latest = 100.;
         assert_eq!(heard(&mut receiver, &mut replay), 0);
-        let serial = replay.recon_shots.fired(2., 2, 0, 105., 40.);
+        let serial = replay.recon_shots.fired(&receiver, 2, 0, 105., 40.);
         replay.shots.push(Shot {
             tick: 105., weapon: 0, level: 0, button: 0, spread: [0.; 2], position: [0.; 3], aim: [0.; 2], fire: [0.; 2],
             posture: 0, air: false, walker: false, gun: 0., vehicle: None,

@@ -573,7 +573,7 @@ impl ReconReplay {
             if out_shots.len() == out_shots.capacity() {
                 break;
             }
-            let serial = account.fired(r.own.generation, gun.round, shot.channel, shot.tick, shot.sequence);
+            let serial = account.fired(r, gun.round, shot.channel, shot.tick, shot.sequence);
             out_shots.push(Shot {
                 tick: shot.tick,
                 weapon: shot.weapon as usize,
