@@ -1012,7 +1012,8 @@ matches). Two shared world fields:
 - `id = 0` (`tag = 0`, live guided, homing, bomb and timebomb rounds):
   `rev:u16`, `tag:u8 = 0`, `count:u8` (at most 44), then 19 bytes per round
   (`slot:u8`, `serial:u16`, `weapon_idx:u8`, `position:[u24; 3]`,
-  `velocity:[i16; 3]` at 0.125 m/s).
+  `velocity:[i16; 3]` at 0.125 m/s; a faster round's velocity is scaled whole
+  to fit, so it keeps its direction).
 - `id = 1` (`tag = 1`, launches, impacts and destruction bursts across the
   current and preceding 20 Hz publication windows, capped at 896 bytes):
   `rev:u16`, `tag:u8 = 1`, `launch_count:u8` (at most 32), `impact_count:u8`
