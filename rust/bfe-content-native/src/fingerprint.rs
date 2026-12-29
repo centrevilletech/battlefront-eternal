@@ -83,7 +83,7 @@ fn manifest_with(files:&dyn Files,query:&str,play_only:bool)->Result<Vec<(String
     if !valid_name(map)||!valid_name(side){return Err("invalid content selection".into());}
     let world_path=format!("/maps/{map}/map.json");let raw=files.read(&world_path).ok_or("missing map content")?;
     let map_view=played(raw.clone());
-    let world=select_mission(&parsed(&map_view)?,&query);
+    let world=select_mission(&parsed(&map_view).map_err(|e|format!("{world_path}: {e}"))?,&query);
     let mission=world.get("mission");let mut sides=BTreeSet::new();sides.insert(side.to_string());
     if let Some(names)=mission.and_then(|m|m.get("sides")).and_then(Value::as_array){for name in names{let name=name.as_str().ok_or("invalid mission side")?;if !valid_name(name){return Err("invalid mission side".into());}sides.insert(name.to_string());}}
     let vehicles=world.get("vehicles").and_then(Value::as_str).unwrap_or("vehicles/vehicles.json");let parts=vehicles.split('/').collect::<Vec<_>>();
@@ -233,7 +233,7 @@ pub fn manifest_for_family(
     }
     let world_path = format!("/maps/{map}/map.json");
     let raw = files.read(&world_path).ok_or("missing map content")?;
-    let world = parsed(&raw)?;
+    let world = parsed(&raw).map_err(|e| format!("{world_path}: {e}"))?;
     if world.as_object().is_none() {
         return Err("invalid map content".into());
     }
@@ -586,6 +586,17 @@ mod family_tests {
 
     const SCRIPT_A: &[u8] = include_bytes!("../../../tests/fixtures/mission-scripts/bobbin.luac");
     const SCRIPT_B: &[u8] = include_bytes!("../../../tests/fixtures/mission-scripts/weft.luac");
+
+    /// The scene reads the map before the world does, so this error is the one a player's log keeps.
+    #[test]
+    fn a_damaged_map_record_is_named_in_both_games() {
+        let mut files = bfe_content::files::MemFiles::default();
+        files.insert("maps/bay1/map.json", b"!{}".to_vec());
+        for family in GameFamily::ALL {
+            let error = manifest_for_family(&files, family, "map=bay1&era=cw&mode=con").unwrap_err();
+            assert!(error.starts_with("/maps/bay1/map.json: "), "{family:?}: {error}");
+        }
+    }
 
     #[test]
     fn swbf1_for_family_matches_released_hash_exactly() {

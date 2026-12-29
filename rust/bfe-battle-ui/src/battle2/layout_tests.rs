@@ -2379,6 +2379,20 @@ fn a_gunner_sees_the_empty_pilot_seat_lowest_and_his_own_above_it_by_the_tiny_li
 }
 
 #[test]
+fn a_gunners_sight_covers_his_view() {
+    let (mut screens, mut surface, mut view) = seated();
+    surface.textures.insert("gun_sight".into(), 934);
+    let seats = [SeatRow { position: GUNNER_POSITION, occupant: Occupant::Own, name: Caption::Literal("ref") }];
+    view.vehicle = Some(seat_view(&seats, Seat::Gunner, 540, 540));
+    view.aim.scope = Some("gun_sight");
+    for (size, count) in [([800., 600.], 4), ([3440., 1440.], 6)] {
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, size, 0.);
+        assert_eq!(quads_of(&surface, 934).len(), count);
+    }
+}
+
+#[test]
 fn a_bot_in_the_other_seat_is_drawn_in_the_bots_look() {
     let (mut screens, mut surface, mut view) = seated();
     let seats = [

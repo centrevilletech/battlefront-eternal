@@ -535,7 +535,8 @@ def _prepare_audio_groups(
 
     import zero_sound
 
-    default_banks = _default_mod_banks(public_dir)
+    # Only a bank of the library's has a stock version to go back to.
+    default_banks = _default_mod_banks(public_dir) & _default_mod_banks(base)
     default_streams = _default_mod_streams(public_dir)
     stream_names = _stream_hash_to_name(base)
     manifest_cache = {}

@@ -1431,6 +1431,9 @@ impl Prepared {
             world_mat: [Matrix4::default(); MAX_BONES],
             root_world: Matrix4::default(),
             poses: Poses::new(), rendered: false, last_flash: None,
+            predicted: false,
+            predicted_throw: None,
+            last_world_tick: None,
             motion_time: std::array::from_fn(|i| self.camera_motions[i].time.iter().sum()),
             cloak_fade: 0.0,
             fade_blends: std::cell::RefCell::new(crate::characters::near::Blends::default()),
@@ -1757,14 +1760,17 @@ impl Controller {
         self.slot = slot;
     }
 
-    fn cue(&mut self, seconds: f64, bank: &Bank) {
+    fn cue(&mut self, seconds: f64) {
         if !self.was_active || seconds <= 0.0 {
             return;
         }
         self.action = NONE;
         self.tossing = false;
-        let clip = Self::clip_for(bank, self.holding_set, SLOT_JUMP_LAND);
-        self.start(SLOT_JUMP_LAND, clip, false);
+        // The step chooses the clip: a reload under way keeps its own, unbroken, and a roll
+        // straight out of another plays its clip again.
+        if self.slot == SLOT_JUMP_LAND {
+            self.clip = NONE;
+        }
         self.forced_slot = SLOT_JUMP_LAND;
         self.forced_left = seconds;
     }
@@ -1907,7 +1913,7 @@ impl Controller {
         }
 
         if obs.cue_seconds > 0.0 {
-            self.cue(obs.cue_seconds, bank);
+            self.cue(obs.cue_seconds);
         }
 
         // Track airborne duration and touchdown landing cues.
@@ -2327,6 +2333,10 @@ pub struct Views {
     poses: Poses,
     rendered: bool,
     last_flash: Option<(usize, f64)>,
+    predicted: bool,
+    /// The thrown weapon whose throw is under way in the prediction.
+    predicted_throw: Option<usize>,
+    last_world_tick: Option<f64>,
     motion_time: [f64; 7],
     cloak_fade: f64,
     fade_blends: std::cell::RefCell<crate::characters::near::Blends>,
@@ -2341,7 +2351,138 @@ fn on_foot(own: &super::receiver::Own) -> bool {
         && own.mount_kind != k::VEHICLE && own.remote.is_none()
 }
 
+struct WeaponState {
+    shown_weapon: usize,
+    weapon_set: usize,
+    throwing_weapon: usize,
+    reloading: bool,
+    reload_time: f64,
+    repairing: bool,
+    preparing_throw: bool,
+    throwing_charging: bool,
+    throwing_charge: f64,
+    hand_empty: bool,
+}
+
+fn weapon_state_from_rows(
+    weapons: &[WeaponGpu],
+    by_weapon_id: &[Vec<(usize, usize)>],
+    binding: ClassBinding,
+    rows: &[bfe_sim::gen::Weapon],
+    selected: [f64; 2],
+    fallback_wire_weapon: usize,
+    restored_repair: Option<usize>,
+) -> WeaponState {
+    let mut primary_weapon = NONE;
+    let mut throwing_weapon = NONE;
+    let mut secondary_active = NONE;
+    let mut reloading = false;
+    let mut reload_time = 0.0;
+    let mut repairing = false;
+    let mut preparing_throw = false;
+    let mut throwing_charging = false;
+    let mut throwing_charge = 1.0;
+    let mut hand_empty = false;
+
+    let sel0 = selected[0] as usize;
+    let sel1 = selected[1] as usize;
+    let mut ch_counts = [0usize; 2];
+    for w in rows {
+        let idx = w.def.0.saturating_sub(1) as usize;
+        let Some(meta) = weapons.get(idx) else {
+            continue;
+        };
+        if meta.channel == 0 {
+            if ch_counts[0] == sel0 {
+                primary_weapon = idx;
+                repairing = meta.repair && w.firing;
+                if w.reload_left > 0.0 {
+                    reloading = true;
+                    if w.limit.is_finite() && w.limit > 0.0 {
+                        reload_time = w.limit;
+                    }
+                }
+                if w.hand_empty() {
+                    hand_empty = true;
+                }
+            }
+            ch_counts[0] += 1;
+        } else if meta.channel == 1 {
+            if meta.thrown.is_some() && (w.charging || w.busy()) {
+                preparing_throw = w.charging && !meta.holds_grenade_low();
+                throwing_charging = w.charging;
+                throwing_charge = w.charge;
+                throwing_weapon = idx;
+                hand_empty = w.hand_empty();
+            } else if meta.thrown.is_none()
+                && !meta.offhand
+                && ch_counts[1] == sel1
+                && (w.firing || w.reload_left > 0.0 || w.busy())
+            {
+                secondary_active = idx;
+                repairing = meta.repair && w.firing;
+                reloading = w.reload_left > 0.0;
+                if reloading && w.limit.is_finite() && w.limit > 0.0 {
+                    reload_time = w.limit;
+                }
+                hand_empty = w.hand_empty();
+            }
+            ch_counts[1] += 1;
+        }
+    }
+
+    if let Some((idx, meta)) = restored_repair.and_then(|idx| Some((idx, weapons.get(idx)?))) {
+        if meta.channel == 0 {
+            primary_weapon = idx;
+            repairing = true;
+        } else if throwing_weapon == NONE {
+            secondary_active = idx;
+            repairing = true;
+        }
+    }
+
+    if primary_weapon == NONE {
+        if let Some(idx) = weapon_for_class(by_weapon_id, binding.registry, fallback_wire_weapon) {
+            primary_weapon = idx;
+        }
+    }
+
+    let shown_weapon = if throwing_weapon != NONE {
+        throwing_weapon
+    } else if secondary_active != NONE {
+        secondary_active
+    } else {
+        primary_weapon
+    };
+    let weapon_set = if shown_weapon != NONE && shown_weapon < weapons.len() {
+        if reload_time <= 0.0 {
+            reload_time = weapons[shown_weapon].reload_time;
+        }
+        weapons[shown_weapon].set
+    } else {
+        SET_RIFLE
+    };
+
+    WeaponState {
+        shown_weapon,
+        weapon_set,
+        throwing_weapon,
+        reloading,
+        reload_time,
+        repairing,
+        preparing_throw,
+        throwing_charging,
+        throwing_charge,
+        hand_empty,
+    }
+}
+
 impl Views {
+    /// Whether `poses` currently tracks the predicted soldier clock rather than delayed world ticks.
+    pub(crate) fn is_predicted(&self) -> bool {
+        self.predicted
+    }
+
     /// The side roll drawn at the `shown` tick, if any, and the tick the poses are drawn at.
     pub(crate) fn side_roll(&self, shown: f64) -> Option<(Option<SideRoll>, f64)> {
         let (left, right, alpha, shown) = self.poses.bracket(shown)?;
@@ -2349,7 +2490,8 @@ impl Views {
         let pose = if alpha >= 1. || left.roll.is_none() { right } else { left };
         let roll = pose.roll.and_then(|roll| {
             let dive = side_roll_dive(Some(roll));
-            (dive != 0.).then_some(SideRoll { dive, start: pose.tick - roll.elapsed * 60. })
+            let start = pose.roll_start.unwrap_or(pose.tick - roll.elapsed * 60.);
+            (dive != 0.).then_some(SideRoll { dive, start })
         });
         Some((roll, shown))
     }
@@ -2414,194 +2556,64 @@ impl Views {
         Some([m.elements[12], m.elements[13], m.elements[14]])
     }
 
-    /// Consume a completed own-player publication once, including publications delivered in a batch.
-    pub(crate) fn observe(&mut self, receiver: &Receiver) {
-        let own = &receiver.own;
-        let active = on_foot(own);
-        self.active_class = self.classes.get(own.class).copied().flatten().filter(|_| active);
-        let Some(binding) = self.active_class else {
-            self.poses.clear();
-            self.rendered = false;
-            self.controller.was_active = false;
-            self.controller.life = None;
-            self.flash_weapon = None;
-            self.last_flash = None;
-            self.hand_world = None;
-            self.cloak_fade = 0.0;
-            return;
-        };
-        let life = (
-            receiver.own.id as u32,
-            receiver.own.generation as u32,
-            receiver.own.class,
-        );
-        self.cloak_fade = receiver.swbf2_cloak_fade((life.0, life.1), true);
+    fn apply_shot_action(
+        &mut self,
+        w_idx: usize,
+        repair_event: bool,
+        wstate: &WeaponState,
+        bank_idx: usize,
+        flash_tick: f64,
+    ) -> Option<(usize, f64)> {
+        let meta = self.weapons.get(w_idx)?;
+        let thrown = meta.thrown;
+        let repair = meta.repair;
+        let no_fire_anim = meta.no_fire_anim;
+        let offhand = meta.offhand;
+        let set = meta.set;
+        let has_parts = !meta.parts.is_empty();
+        let holds_low = meta.holds_grenade_low();
 
-        let previous_tick = self.poses.last_tick();
-        let same_subject = self.epoch == receiver.epoch
-            && self.controller.life.is_some_and(|(id, generation, _)| id == life.0 && generation == life.1);
-        if self.epoch != receiver.epoch {
-            self.last_event = None;
-        }
-        let changed = self.controller.life != Some(life) || self.epoch != receiver.epoch
-            || self.poses.discontinuity(own.tick, own.position);
-        if changed {
-            self.poses.clear();
-            self.last_flash = None;
-        } else if self.poses.last_tick() == Some(own.tick) {
-            return;
-        }
-        let dt = self.poses.last_tick().map_or(0., |last| (own.tick - last) / 60.);
-        // Decode authoritative arsenal from receiver.checkpoint without allocating.
-        let mut primary_weapon = NONE;
-        let mut throwing_weapon = NONE;
-        let mut secondary_active = NONE;
-        let mut reloading = false;
-        let mut reload_time = 0.0;
-        let mut repairing = false;
-        let mut preparing_throw = false;
-        let mut throwing_charging = false;
-        let mut throwing_charge = 1.0;
-        let mut hand_empty = false;
-        let mut checkpoint_received = false;
-
-        if let Some(arsenal) = &mut self.arsenal {
-            if receiver.checkpoint.get(..receiver.checkpoint_length)
-                .is_some_and(|bytes| !bytes.is_empty() && arsenal.restore(bytes).is_ok())
-            {
-                checkpoint_received = true;
-                let sel0 = arsenal.selected[0] as usize;
-                let sel1 = arsenal.selected[1] as usize;
-                let mut ch_counts = [0usize; 2];
-                for w in &arsenal.rows {
-                    let idx = w.def.0.saturating_sub(1) as usize;
-                    let Some(meta) = self.weapons.get(idx) else {
-                        continue;
-                    };
-                    if meta.channel == 0 {
-                        if ch_counts[0] == sel0 {
-                            primary_weapon = idx;
-                            repairing = meta.repair && w.firing;
-                            if w.reload_left > 0.0 {
-                                reloading = true;
-                                if w.limit.is_finite() && w.limit > 0.0 {
-                                    reload_time = w.limit;
-                                }
-                            }
-                            if w.hand_empty() {
-                                hand_empty = true;
-                            }
-                        }
-                        ch_counts[0] += 1;
-                    } else if meta.channel == 1 {
-                        if meta.thrown.is_some() && (w.charging || w.busy()) {
-                            preparing_throw = w.charging && !meta.holds_grenade_low();
-                            throwing_charging = w.charging;
-                            throwing_charge = w.charge;
-                            throwing_weapon = idx;
-                            hand_empty = w.hand_empty();
-                        } else if meta.thrown.is_none() && !meta.offhand && ch_counts[1] == sel1 && (w.firing || w.reload_left > 0.0 || w.busy()) {
-                            secondary_active = idx;
-                            repairing = meta.repair && w.firing;
-                            reloading = w.reload_left > 0.0;
-                            if reloading && w.limit.is_finite() && w.limit > 0.0 {
-                                reload_time = w.limit;
-                            }
-                            hand_empty = w.hand_empty();
-                        }
-                        ch_counts[1] += 1;
-                    }
-                }
-            }
-        }
-
-        // Fallback to own_fact weapon registry id (supports scripted captures without checkpoint).
-        if primary_weapon == NONE {
-            let reg_id = receiver.own_fact[r::WEAPON] as usize;
-            if let Some(idx) = weapon_for_class(&self.by_weapon_id, binding.registry, reg_id) {
-                primary_weapon = idx;
-            }
-        }
-
-        let shown_weapon = if throwing_weapon != NONE {
-            throwing_weapon
-        } else if secondary_active != NONE {
-            secondary_active
+        let flash = (thrown.is_none() && !repair && !no_fire_anim && !offhand)
+            .then_some((w_idx, flash_tick));
+        let act = if let Some(style) = thrown {
+            let charge = if w_idx == wstate.throwing_weapon { wstate.throwing_charge } else { 1.0 };
+            (!holds_low).then_some(ActionEvent::Throw {
+                weapon: w_idx,
+                set,
+                high: style.high(charge),
+                no_fire_anim,
+            })
+        } else if repair_event || repair {
+            Some(ActionEvent::Repair { weapon: w_idx, set })
+        } else if offhand && !no_fire_anim && !has_parts {
+            None
         } else {
-            primary_weapon
+            Some(ActionEvent::Shoot {
+                weapon: w_idx,
+                set,
+                no_fire_anim,
+            })
         };
-        let weapon_set = if shown_weapon != NONE && shown_weapon < self.weapons.len() {
-            if reload_time <= 0.0 {
-                reload_time = self.weapons[shown_weapon].reload_time;
-            }
-            self.weapons[shown_weapon].set
-        } else {
-            SET_RIFLE
-        };
+        if let Some(act) = act {
+            self.controller.apply_event(act, &self.banks[bank_idx]);
+        }
+        flash
+    }
 
-        let (velocity, posture, air) = (own.velocity, own.posture, own.air);
+    #[allow(clippy::too_many_arguments)]
+    fn ingest_world_events(
+        &mut self,
+        receiver: &Receiver,
+        binding: ClassBinding,
+        wstate: &WeaponState,
+        first: f64,
+        skip_ahead_shots: Option<Option<&super::lightning::Guns>>,
+        filter_stale_actions: bool,
+        flash_tick_override: Option<f64>,
+    ) -> Option<(usize, f64)> {
         let own_id = receiver.own.id as u32;
-        let local_inf = receiver
-            .infantry
-            .filter(|s| s.id == own_id && s.generation == receiver.own.generation);
-        let sprint = local_inf.is_some_and(|s| s.sprint);
-        let roll = local_inf.and_then(|s| s.roll);
-        let rolling = roll.is_some();
-        let cue = roll.filter(|r| !self.poses.same_roll(*r)).map_or(0., |r| {
-            match r.direction {
-                RollDirection::Left => self.motion_time[0],
-                RollDirection::Right => self.motion_time[1],
-                _ => 0.,
-            }
-        });
-
-        let mut obs = Observation {
-            life,
-            active,
-            zoomed: receiver.own.zoom > 1.0,
-            weapon: shown_weapon,
-            weapon_set,
-            reloading,
-            reload_time,
-            repairing,
-            preparing_throw,
-            hand_empty,
-            velocity,
-            posture,
-            air,
-            sprint,
-            rolling,
-            cue_seconds: cue,
-            recovered_phase: None,
-        };
-
-        let rig = &self.rigs[binding.rig];
-        let bank = &self.banks[binding.bank];
-        if changed {
-            self.controller.reset_for_rig(&rig.bones);
-            self.controller.life = Some(life);
-            self.epoch = receiver.epoch;
-            self.flash_weapon = None;
-            self.flash_left = 0.;
-            self.flash_lit = false;
-            self.flash_tick = -1.;
-            self.controller.step(&obs, 0., &rig.bones, rig.root, bank, &self.anims,
-                &mut self.local_pos, &mut self.local_rot);
-        }
-        // Ingest schema-8 combat events for this player.
         let own_gen = receiver.own.generation as u32;
         let mut flash_triggered: Option<(usize, f64)> = None;
-
-        // A shot stamped N can be delivered with the completed state at N+1.
-        // The retained journal already suppresses retransmissions. Its last consumed
-        // identity distinguishes a new boundary event from a row seen in an earlier poll.
-        let first = if changed && same_subject {
-            own.tick
-        } else if changed {
-            own.tick - 1.
-        } else {
-            previous_tick.unwrap_or(own.tick)
-        };
         let records = || receiver.publications.iter().filter(|field| {
             field.row[r::KIND] == k::COMBAT as f64 && field.row[r::SCHEMA] == 8.
         });
@@ -2610,7 +2622,7 @@ impl Views {
             .map_or(0, |i| i + 1);
         for field in records().skip(start) {
             let tick = field.row[r::TICK];
-            if !tick.is_finite() || tick > own.tick {
+            if !tick.is_finite() || tick > receiver.own.tick {
                 continue;
             }
             self.last_event = Some(key(&field.row));
@@ -2647,12 +2659,12 @@ impl Views {
             let w_idx = match ev.weapon_id {
                 Some(id) => weapon_for_class(&self.by_weapon_id, binding.registry, id),
                 None if ev.kind == "weaponAction" => {
-                    if ev.prepare && throwing_weapon != NONE {
-                        Some(throwing_weapon)
-                    } else if (ev.action == Some("reload") && reloading)
-                        || (ev.action == Some("repair") && repairing)
+                    if ev.prepare && wstate.throwing_weapon != NONE {
+                        Some(wstate.throwing_weapon)
+                    } else if (ev.action == Some("reload") && wstate.reloading)
+                        || (ev.action == Some("repair") && wstate.repairing)
                     {
-                        Some(shown_weapon)
+                        Some(wstate.shown_weapon)
                     } else {
                         None
                     }
@@ -2660,72 +2672,88 @@ impl Views {
                 None => None,
             };
             let Some(w_idx) = w_idx.filter(|&index| index < self.weapons.len()) else { continue };
-            let meta = &self.weapons[w_idx];
             if ev.kind == "shot" && !ev.melee {
-                if meta.thrown.is_none() && !meta.repair && !meta.no_fire_anim && !meta.offhand {
-                    flash_triggered = Some((w_idx, tick));
-                }
-                let act = if let Some(style) = meta.thrown {
-                    let charge = if w_idx == throwing_weapon { throwing_charge } else { 1.0 };
-                    (!meta.holds_grenade_low()).then_some(ActionEvent::Throw {
-                        weapon: w_idx,
-                        set: meta.set,
-                        high: style.high(charge),
-                        no_fire_anim: meta.no_fire_anim,
-                    })
-                } else if ev.repair || meta.repair {
-                    Some(ActionEvent::Repair { weapon: w_idx, set: meta.set })
-                } else if meta.offhand && !meta.no_fire_anim && meta.parts.is_empty() {
-                    // Offhand buffs with no weapon model leave the held primary in view.
-                    None
-                } else {
-                    Some(ActionEvent::Shoot {
-                        weapon: w_idx,
-                        set: meta.set,
-                        no_fire_anim: meta.no_fire_anim,
-                    })
+                // A thrown weapon's gesture began with its predicted throw. Its release, a round
+                // trip late, must not play it again.
+                let predicted_by_client = (filter_stale_actions && self.weapons[w_idx].thrown.is_some()) || match skip_ahead_shots {
+                    Some(Some(guns)) => ev.weapon_id.is_some_and(|id| guns.ahead.get(id).copied().unwrap_or(false)),
+                    Some(None) => true,
+                    None => false,
                 };
-                if let Some(act) = act {
-                    self.controller.apply_event(act, bank);
+                if predicted_by_client {
+                    continue;
+                }
+                let flash_tick = flash_tick_override.unwrap_or(tick);
+                if let Some(flash) = self.apply_shot_action(w_idx, ev.repair, wstate, binding.bank, flash_tick) {
+                    flash_triggered = Some(flash);
                 }
             } else if ev.kind == "weaponAction" {
-                let act = if ev.prepare && meta.holds_grenade_low() {
-                    Some(ActionEvent::HoldGrenade { weapon: w_idx, set: meta.set })
-                } else if ev.prepare && meta.thrown.is_some() {
+                let meta = &self.weapons[w_idx];
+                let holds_low = meta.holds_grenade_low();
+                let thrown = meta.thrown;
+                let repair = meta.repair;
+                let no_fire_anim = meta.no_fire_anim;
+                let set = meta.set;
+                let act = if ev.prepare && filter_stale_actions {
+                    // The prediction began this throw a round trip ago (`predicted_throw`).
+                    None
+                } else if ev.prepare && holds_low {
+                    Some(ActionEvent::HoldGrenade { weapon: w_idx, set })
+                } else if ev.prepare && thrown.is_some() {
                     Some(ActionEvent::PrepareThrow {
                         weapon: w_idx,
-                        set: meta.set,
-                        charged: throwing_charging,
+                        set,
+                        charged: wstate.throwing_charging,
                         high: ev.action.is_some_and(|a| a != "shoot"),
-                        no_fire_anim: meta.no_fire_anim,
+                        no_fire_anim,
                     })
                 } else if ev.action == Some("reload") {
-                    Some(ActionEvent::Reload { weapon: w_idx, set: meta.set })
-                } else if ev.action == Some("repair") || (meta.repair && ev.action == Some("shoot")) {
-                    Some(ActionEvent::Repair { weapon: w_idx, set: meta.set })
+                    (!filter_stale_actions || wstate.reloading)
+                        .then_some(ActionEvent::Reload { weapon: w_idx, set })
+                } else if ev.action == Some("repair") || (repair && ev.action == Some("shoot")) {
+                    (!filter_stale_actions || wstate.repairing)
+                        .then_some(ActionEvent::Repair { weapon: w_idx, set })
                 } else {
                     None
                 };
                 if let Some(a) = act {
-                    self.controller.apply_event(a, bank);
+                    self.controller.apply_event(a, &self.banks[binding.bank]);
                 }
             }
         }
+        flash_triggered
+    }
 
-        if changed || dt > 1. / 60. {
-            if checkpoint_received {
-                obs.recovered_phase = self.arsenal.as_ref().and_then(|arsenal| {
-                    let meta = self.weapons.get(shown_weapon)?;
-                    let row = arsenal.rows.iter().find(|w| w.def.0 as usize == shown_weapon + 1)?;
-                    meta.checkpoint_phase(row)
-                });
-            }
-            if obs.recovered_phase.is_none() && self.controller.action == NONE {
-                obs.recovered_phase = roll.map(|r| (SLOT_JUMP, r.elapsed));
-            }
-        }
+    fn reset_inactive(&mut self) {
+        self.poses.clear();
+        self.rendered = false;
+        self.controller.was_active = false;
+        self.controller.life = None;
+        self.flash_weapon = None;
+        self.last_flash = None;
+        self.hand_world = None;
+        self.cloak_fade = 0.0;
+        self.predicted = false;
+        self.last_world_tick = None;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_step_pose(
+        &mut self,
+        binding: ClassBinding,
+        obs: &Observation,
+        dt: f64,
+        tick: f64,
+        feet: [f64; 3],
+        aim_yaw: f64,
+        aim_pitch: f64,
+        roll: Option<bfe_sim::movement::soldier::swbf2::Roll>,
+        flash_triggered: Option<(usize, f64)>,
+    ) {
+        let rig = &self.rigs[binding.rig];
+        let bank = &self.banks[binding.bank];
         let weapon = self.controller.step(
-            &obs,
+            obs,
             dt,
             &rig.bones,
             rig.root,
@@ -2734,24 +2762,496 @@ impl Views {
             &mut self.local_pos,
             &mut self.local_rot,
         );
-
         if let Some(flash) = flash_triggered {
             self.last_flash = Some(flash);
         }
         let mut lag = Quaternion::default();
         if binding.aim_tension > 0. {
             use bfe_presentation::cameras::math::{euler, V8};
-            let aim = euler::<V8>(own.pitch, own.yaw + std::f64::consts::PI, 0., false);
+            let aim = euler::<V8>(aim_pitch, aim_yaw + std::f64::consts::PI, 0., false);
             self.controller.aim_lag = if self.controller.aim_lag_valid {
                 slerp_q(self.controller.aim_lag, aim, 1. - (-binding.aim_tension * dt).exp())
-            } else { aim };
+            } else {
+                aim
+            };
             self.controller.aim_lag_valid = true;
             lag = aim;
             lag.conjugate();
             lag.multiply(&self.controller.aim_lag);
         }
-        self.poses.push(Pose { tick: own.tick, feet: own.position, weapon, visible: self.controller.visible,
-            pos: self.local_pos, rot: self.local_rot, lag, roll, flash: self.last_flash });
+        let roll_start = self.poses.next_roll_start(tick, roll);
+        self.poses.push(Pose {
+            tick,
+            feet,
+            weapon,
+            visible: self.controller.visible,
+            pos: self.local_pos,
+            rot: self.local_rot,
+            lag,
+            roll,
+            roll_start,
+            flash: self.last_flash,
+        });
+    }
+
+    /// Consume a completed own-player publication once, including publications delivered in a batch.
+    pub(crate) fn observe(&mut self, receiver: &Receiver) {
+        self.predicted = false;
+        let own = &receiver.own;
+        let active = on_foot(own);
+        self.active_class = self.classes.get(own.class).copied().flatten().filter(|_| active);
+        let Some(binding) = self.active_class else {
+            self.reset_inactive();
+            return;
+        };
+        let life = (
+            receiver.own.id as u32,
+            receiver.own.generation as u32,
+            receiver.own.class,
+        );
+        self.cloak_fade = receiver.swbf2_cloak_fade((life.0, life.1), true);
+
+        let previous_tick = self.poses.last_tick();
+        let same_subject = self.epoch == receiver.epoch
+            && self.controller.life.is_some_and(|(id, generation, _)| id == life.0 && generation == life.1);
+        if self.epoch != receiver.epoch {
+            self.last_event = None;
+        }
+        let changed = self.controller.life != Some(life) || self.epoch != receiver.epoch
+            || self.poses.discontinuity(own.tick, own.position);
+        if changed {
+            self.poses.clear();
+            self.last_flash = None;
+        } else if self.poses.last_tick() == Some(own.tick) {
+            return;
+        }
+        let dt = self.poses.last_tick().map_or(0., |last| (own.tick - last) / 60.);
+        let mut checkpoint_received = false;
+        let wstate = {
+            let (rows, selected): (&[bfe_sim::gen::Weapon], [f64; 2]) = if let Some(arsenal) = &mut self.arsenal {
+                if receiver.checkpoint.get(..receiver.checkpoint_length)
+                    .is_some_and(|bytes| !bytes.is_empty() && arsenal.restore(bytes).is_ok())
+                {
+                    checkpoint_received = true;
+                    (&arsenal.rows, arsenal.selected)
+                } else {
+                    (&[], [0.; 2])
+                }
+            } else {
+                (&[], [0.; 2])
+            };
+            weapon_state_from_rows(
+                &self.weapons,
+                &self.by_weapon_id,
+                binding,
+                rows,
+                selected,
+                receiver.own_fact[r::WEAPON] as usize,
+                None,
+            )
+        };
+
+        let (velocity, posture, air) = (own.velocity, own.posture, own.air);
+        let own_id = receiver.own.id as u32;
+        let local_inf = receiver
+            .infantry
+            .filter(|s| s.id == own_id && s.generation == receiver.own.generation);
+        let (sprint, roll) = match local_inf {
+            Some(s) => (s.sprint, s.roll),
+            None => receiver
+                .swbf2_display(own_id, receiver.own.generation as u32)
+                .map_or((false, None), |d| {
+                    let r = d.roll.map(|(direction, start_tick, _)| {
+                        bfe_sim::movement::soldier::swbf2::Roll {
+                            direction,
+                            elapsed: (own.tick - f64::from(start_tick) + 1.).max(0.) / 60.,
+                        }
+                    });
+                    (d.sprint, r)
+                }),
+        };
+        let rolling = roll.is_some();
+        let cue = roll.filter(|r| !self.poses.same_roll(*r)).map_or(0., |r| {
+            match r.direction {
+                RollDirection::Left => self.motion_time[0],
+                RollDirection::Right => self.motion_time[1],
+                _ => 0.,
+            }
+        });
+
+        let mut obs = Observation {
+            life,
+            active,
+            zoomed: receiver.own.zoom > 1.0,
+            weapon: wstate.shown_weapon,
+            weapon_set: wstate.weapon_set,
+            reloading: wstate.reloading,
+            reload_time: wstate.reload_time,
+            repairing: wstate.repairing,
+            preparing_throw: wstate.preparing_throw,
+            hand_empty: wstate.hand_empty,
+            velocity,
+            posture,
+            air,
+            sprint,
+            rolling,
+            cue_seconds: cue,
+            recovered_phase: None,
+        };
+
+        if changed {
+            let rig = &self.rigs[binding.rig];
+            let bank = &self.banks[binding.bank];
+            self.controller.reset_for_rig(&rig.bones);
+            self.controller.life = Some(life);
+            self.epoch = receiver.epoch;
+            self.flash_weapon = None;
+            self.flash_left = 0.;
+            self.flash_lit = false;
+            self.flash_tick = -1.;
+            self.controller.step(&obs, 0., &rig.bones, rig.root, bank, &self.anims,
+                &mut self.local_pos, &mut self.local_rot);
+        }
+
+        let first = if changed && same_subject {
+            own.tick
+        } else if changed {
+            own.tick - 1.
+        } else {
+            previous_tick.unwrap_or(own.tick)
+        };
+        let flash_triggered = self.ingest_world_events(
+            receiver,
+            binding,
+            &wstate,
+            first,
+            None,
+            false,
+            None,
+        );
+        self.last_world_tick = Some(own.tick);
+
+        if changed || dt > 1. / 60. {
+            if checkpoint_received {
+                obs.recovered_phase = self.arsenal.as_ref().and_then(|arsenal| {
+                    let meta = self.weapons.get(wstate.shown_weapon)?;
+                    let row = arsenal.rows.iter().find(|w| w.def.0 as usize == wstate.shown_weapon + 1)?;
+                    meta.checkpoint_phase(row)
+                });
+            }
+            if obs.recovered_phase.is_none() && self.controller.action == NONE {
+                obs.recovered_phase = roll.map(|r| (SLOT_JUMP, r.elapsed));
+            }
+        }
+        self.push_step_pose(
+            binding,
+            &obs,
+            dt,
+            own.tick,
+            own.position,
+            own.yaw,
+            own.pitch,
+            roll,
+            flash_triggered,
+        );
+    }
+
+    /// Observe predicted 2005 soldier ticks when prediction is active, falling back to
+    /// authoritative `observe` when unpredicted (e.g. local Space hangar or replay playback).
+    pub(crate) fn observe_predicted(
+        &mut self,
+        receiver: &Receiver,
+        replay: &super::replay::Replay,
+        guns: Option<&super::lightning::Guns>,
+    ) {
+        let Some((pred_tick, _)) = replay.swbf2_predicted_ticks() else {
+            if self.predicted {
+                self.poses.clear();
+                self.last_flash = None;
+                self.last_world_tick = None;
+                self.predicted = false;
+            }
+            self.observe(receiver);
+            return;
+        };
+        let fallback_step;
+        let steps = if !replay.swbf2_steps().is_empty() {
+            replay.swbf2_steps()
+        } else if let Some(body) = &replay.body {
+            let sw = replay.swbf2_state();
+            fallback_step = [bfe_sim::client::Swbf2StepPose {
+                tick: pred_tick,
+                position: body.position,
+                velocity: body.velocity,
+                aim_yaw: body.aim_yaw,
+                aim_pitch: body.aim_pitch,
+                posture: body.posture as usize,
+                air: body.air.map_or(0, |a| a as u8 + 1),
+                sprint: sw.is_some_and(|s| s.sprint_time.is_some()),
+                roll: sw.and_then(|s| s.roll),
+                zoomed: replay.display_zoom(&receiver.own) > 1.0,
+            }];
+            &fallback_step[..]
+        } else {
+            return;
+        };
+        let (pred_rows, pred_sel) = replay.swbf2_weapons();
+        let shots = if replay.shots_ahead() { &replay.shots[..] } else { &[] };
+        self.observe_predicted_steps(
+            receiver,
+            steps,
+            pred_rows,
+            pred_sel,
+            replay.restored_repair(&receiver.own),
+            replay.shots_ahead(),
+            shots,
+            guns,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn observe_predicted_steps(
+        &mut self,
+        receiver: &Receiver,
+        steps: &[bfe_sim::client::Swbf2StepPose],
+        pred_rows: &[bfe_sim::gen::Weapon],
+        pred_sel: [f64; 2],
+        restored_repair: Option<usize>,
+        shots_ahead: bool,
+        shots: &[super::replay::Shot],
+        guns: Option<&super::lightning::Guns>,
+    ) {
+        let own = &receiver.own;
+        let active = on_foot(own);
+        self.active_class = self.classes.get(own.class).copied().flatten().filter(|_| active);
+        let Some(binding) = self.active_class else {
+            self.reset_inactive();
+            return;
+        };
+        let Some(&newest) = steps.last() else {
+            return;
+        };
+        let life = (own.id as u32, own.generation as u32, own.class);
+        self.cloak_fade = receiver.swbf2_cloak_fade((life.0, life.1), true);
+
+        let same_subject = self.epoch == receiver.epoch
+            && self.controller.life.is_some_and(|(id, generation, _)| id == life.0 && generation == life.1);
+        if self.epoch != receiver.epoch {
+            self.last_event = None;
+        }
+        let changed = !self.predicted
+            || self.controller.life != Some(life)
+            || self.epoch != receiver.epoch
+            || self.poses.discontinuity(newest.tick, newest.position);
+
+        let mut checkpoint_received = false;
+        let wstate = {
+            let (rows, selected): (&[bfe_sim::gen::Weapon], [f64; 2]) = if !pred_rows.is_empty() {
+                checkpoint_received = true;
+                (pred_rows, pred_sel)
+            } else if let Some(arsenal) = &mut self.arsenal {
+                if receiver.checkpoint.get(..receiver.checkpoint_length)
+                    .is_some_and(|bytes| !bytes.is_empty() && arsenal.restore(bytes).is_ok())
+                {
+                    checkpoint_received = true;
+                    (&arsenal.rows, arsenal.selected)
+                } else {
+                    (&[], [0.; 2])
+                }
+            } else {
+                (&[], [0.; 2])
+            };
+            weapon_state_from_rows(
+                &self.weapons,
+                &self.by_weapon_id,
+                binding,
+                rows,
+                selected,
+                receiver.own_fact[r::WEAPON] as usize,
+                restored_repair,
+            )
+        };
+
+        let mut initial_reset = false;
+        if changed {
+            self.poses.clear();
+            self.last_flash = None;
+            self.last_world_tick = None;
+            self.predicted = true;
+            let first_step = steps[0];
+            let init_obs = Observation {
+                life,
+                active,
+                zoomed: first_step.zoomed,
+                weapon: wstate.shown_weapon,
+                weapon_set: wstate.weapon_set,
+                reloading: wstate.reloading,
+                reload_time: wstate.reload_time,
+                repairing: wstate.repairing,
+                preparing_throw: wstate.preparing_throw,
+                hand_empty: wstate.hand_empty,
+                velocity: first_step.velocity,
+                posture: first_step.posture,
+                air: first_step.air,
+                sprint: first_step.sprint,
+                rolling: first_step.roll.is_some(),
+                cue_seconds: 0.0,
+                recovered_phase: None,
+            };
+            let rig = &self.rigs[binding.rig];
+            let bank = &self.banks[binding.bank];
+            self.controller.reset_for_rig(&rig.bones);
+            self.controller.life = Some(life);
+            self.epoch = receiver.epoch;
+            self.flash_weapon = None;
+            self.flash_left = 0.;
+            self.flash_lit = false;
+            self.flash_tick = -1.;
+            self.controller.step(
+                &init_obs,
+                0.,
+                &rig.bones,
+                rig.root,
+                bank,
+                &self.anims,
+                &mut self.local_pos,
+                &mut self.local_rot,
+            );
+            initial_reset = true;
+        }
+
+        let world_first = if changed && same_subject {
+            own.tick
+        } else if changed {
+            own.tick - 1.
+        } else {
+            self.last_world_tick.unwrap_or(own.tick)
+        };
+        let skip_ahead = shots_ahead.then_some(guns);
+        let world_flash = self.ingest_world_events(
+            receiver,
+            binding,
+            &wstate,
+            world_first,
+            skip_ahead,
+            true,
+            Some(newest.tick),
+        );
+        self.last_world_tick = Some(own.tick);
+
+        // A throw's gesture starts on the tick the prediction starts the throw, as the server's
+        // notice starts it for a world tick (that notice comes a round trip later).
+        let throwing = pred_rows
+            .iter()
+            .filter(|w| w.busy())
+            .map(|w| (w.def.0.saturating_sub(1) as usize, w.charge))
+            .find(|&(weapon, _)| self.weapons.get(weapon).is_some_and(|meta| meta.thrown.is_some()));
+        let started = throwing.filter(|&(weapon, _)| !changed && self.predicted_throw != Some(weapon));
+        self.predicted_throw = throwing.map(|(weapon, _)| weapon);
+        if let Some((weapon, charge)) = started {
+            let meta = &self.weapons[weapon];
+            let act = if meta.holds_grenade_low() {
+                ActionEvent::HoldGrenade { weapon, set: meta.set }
+            } else {
+                ActionEvent::PrepareThrow {
+                    weapon,
+                    set: meta.set,
+                    charged: false,
+                    high: meta.thrown.is_some_and(|style| style.high(charge)),
+                    no_fire_anim: meta.no_fire_anim,
+                }
+            };
+            self.controller.apply_event(act, &self.banks[binding.bank]);
+        }
+
+        let mut pending_world_flash = world_flash;
+        let mut stepped = false;
+        for &step in steps {
+            if self.poses.last_tick().is_some_and(|last| step.tick <= last) {
+                continue;
+            }
+            stepped = true;
+            let dt = self.poses.last_tick().map_or(0., |last| (step.tick - last) / 60.);
+            let mut flash_triggered = pending_world_flash.take();
+            if shots_ahead {
+                for shot in shots {
+                    if shot.walker || shot.vehicle.is_some() || shot.recon.is_some() || shot.tick != step.tick {
+                        continue;
+                    }
+                    let ahead = guns.is_none_or(|g| {
+                        g.ids
+                            .get(shot.weapon)
+                            .and_then(|&id| g.ahead.get(id))
+                            .copied()
+                            .unwrap_or(true)
+                    });
+                    if !ahead {
+                        continue;
+                    }
+                    if let Some(flash) = self.apply_shot_action(shot.weapon, false, &wstate, binding.bank, step.tick) {
+                        flash_triggered = Some(flash);
+                    }
+                }
+            }
+            let cue = step.roll.filter(|r| !self.poses.same_roll(*r)).map_or(0., |r| {
+                match r.direction {
+                    RollDirection::Left => self.motion_time[0],
+                    RollDirection::Right => self.motion_time[1],
+                    _ => 0.,
+                }
+            });
+            let mut obs = Observation {
+                life,
+                active,
+                zoomed: step.zoomed,
+                weapon: wstate.shown_weapon,
+                weapon_set: wstate.weapon_set,
+                reloading: wstate.reloading,
+                reload_time: wstate.reload_time,
+                repairing: wstate.repairing,
+                preparing_throw: wstate.preparing_throw,
+                hand_empty: wstate.hand_empty,
+                velocity: step.velocity,
+                posture: step.posture,
+                air: step.air,
+                sprint: step.sprint,
+                rolling: step.roll.is_some(),
+                cue_seconds: cue,
+                recovered_phase: None,
+            };
+            if initial_reset || dt > 1. / 60. {
+                if checkpoint_received {
+                    let phase_rows = if !pred_rows.is_empty() {
+                        pred_rows
+                    } else {
+                        self.arsenal.as_ref().map_or(&[][..], |a| &a.rows[..])
+                    };
+                    obs.recovered_phase = self.weapons.get(wstate.shown_weapon).and_then(|meta| {
+                        let row = phase_rows.iter().find(|w| w.def.0 as usize == wstate.shown_weapon + 1)?;
+                        meta.checkpoint_phase(row)
+                    });
+                }
+                if obs.recovered_phase.is_none() && self.controller.action == NONE {
+                    obs.recovered_phase = step.roll.map(|r| (SLOT_JUMP, r.elapsed));
+                }
+                initial_reset = false;
+            }
+            self.push_step_pose(
+                binding,
+                &obs,
+                dt,
+                step.tick,
+                step.position,
+                step.aim_yaw,
+                step.aim_pitch,
+                step.roll,
+                flash_triggered,
+            );
+        }
+        if let Some(flash) = pending_world_flash.filter(|_| !stepped) {
+            self.last_flash = Some(flash);
+            self.poses.set_last_flash(self.last_flash);
+        }
     }
 
     pub fn frame(&mut self, receiver: &Receiver, displayed: Option<&bfe_sim::gen::Soldier>,
@@ -2762,11 +3262,31 @@ impl Views {
     pub fn frame_zoomed(&mut self, receiver: &Receiver, _displayed: Option<&bfe_sim::gen::Soldier>,
         camera: &[f64; 16], _cue: f64, _dt: f64, zoomed: bool) {
         self.observe(receiver);
+        self.pose_at(receiver.clock.shown, camera, zoomed);
+    }
+
+    pub(crate) fn frame_predicted(
+        &mut self,
+        receiver: &Receiver,
+        replay: &super::replay::Replay,
+        camera: &[f64; 16],
+        _cue: f64,
+        _dt: f64,
+        zoomed: bool,
+    ) {
+        self.observe_predicted(receiver, replay, None);
+        let shown = replay
+            .swbf2_predicted_ticks()
+            .map_or(receiver.clock.shown, |(_, s)| s);
+        self.pose_at(shown, camera, zoomed);
+    }
+
+    fn pose_at(&mut self, shown: f64, camera: &[f64; 16], zoomed: bool) {
         self.hand_world = None;
         self.drawn_weapon = NONE;
         self.rendered = false;
         let Some(binding) = self.active_class.filter(|_| self.enabled) else { return };
-        let Some((left, right, alpha, shown)) = self.poses.bracket(receiver.clock.shown) else { return };
+        let Some((left, right, alpha, shown)) = self.poses.bracket(shown) else { return };
         let state = if alpha >= 1. { right } else { left };
         self.drawn_weapon = state.weapon;
         self.rendered = state.visible && !zoomed;
@@ -2980,12 +3500,49 @@ pub fn side_roll_dive(roll: Option<bfe_sim::movement::soldier::swbf2::Roll>) -> 
 }
 
 #[cfg(test)]
+pub(crate) fn synthetic_views_for_class(class: usize) -> Views {
+    let mut views = tests::fixture::admitted();
+    // Freeze the idle slot to its first keyframe so latency tests detect the
+    // first non-idle arm reaction (run/roll) without idle breathing drift.
+    let bank = &views.banks[0];
+    for set in &bank.sets {
+        let clip_idx = set[SLOT_IDLE];
+        if clip_idx == NONE { continue; }
+        let clip = &bank.clips[clip_idx];
+        for track in &clip.tracks {
+            let first: [f32; 7] = views.anims[track.offset..track.offset + 7].try_into().unwrap();
+            for frame in 1..clip.frames {
+                let at = track.offset + frame * 7;
+                views.anims[at..at + 7].copy_from_slice(&first);
+            }
+        }
+    }
+    let binding = views.classes[1].take().unwrap();
+    if views.classes.len() <= class {
+        views.classes.resize(class + 1, None);
+    }
+    views.classes[class] = Some(ClassBinding { registry: class, ..binding });
+    views
+}
+
+#[cfg(test)]
+pub(crate) fn synthetic_roll_curves() -> Vec<MotionKeys> {
+    tests::side_roll_curves()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    mod fixture;
+    pub(super) mod fixture;
     use fixture::HotPoseDriver;
+
+    impl Views {
+        pub(crate) fn without_cockpits() -> Self {
+            fixture::admitted()
+        }
+    }
 
     fn synthetic_bank_and_anims() -> (Bank, Vec<f32>, Vec<Bone>) {
         let fixture = HotPoseDriver::synthetic();
@@ -3953,7 +4510,7 @@ mod tests {
 
     /// Invented curves: a side roll's camera motion of 0.6 s, longer than the roll itself, and a
     /// getting-up motion that would show if it played after one.
-    fn side_roll_curves() -> Vec<MotionKeys> {
+    pub(super) fn side_roll_curves() -> Vec<MotionKeys> {
         let mut keys: Vec<MotionKeys> = (0..7).map(|_| MotionKeys::default()).collect();
         for (key, side) in [(0, -0.2), (1, 0.2)] {
             keys[key] = MotionKeys {
@@ -4267,5 +4824,278 @@ mod tests {
         recovered.step(&obs, 1.0 / 60.0, &bones, Some(0), &bank, &anims, &mut pos, &mut rot);
         assert_eq!(recovered.slot, SLOT_RELOAD);
         assert!((recovered.time - dur * 0.5).abs() < 1e-9, "recovered reload midpoint: {}", recovered.time);
+    }
+
+    fn step_pose(tick: f64, velocity: [f64; 3], air: u8, roll: Option<bfe_sim::movement::soldier::swbf2::Roll>) -> bfe_sim::client::Swbf2StepPose {
+        bfe_sim::client::Swbf2StepPose {
+            tick,
+            position: [0., 0., tick * 0.05],
+            velocity,
+            aim_yaw: 0.,
+            aim_pitch: 0.,
+            posture: usize::from(roll.is_some()),
+            air,
+            sprint: false,
+            roll,
+            zoomed: false,
+        }
+    }
+
+    #[test]
+    fn predicted_arms_and_side_roll_stay_smooth_at_low_frame_rates_and_through_back_to_back_rolls() {
+        use bfe_presentation::cameras::motion::Motion;
+        use bfe_sim::movement::soldier::swbf2::Roll;
+        let keys = side_roll_curves();
+        let roll_at = |tick: u32| -> Option<Roll> {
+            for start in [30u32, 55] {
+                if (start..start + 24).contains(&tick) {
+                    return Some(Roll {
+                        direction: RollDirection::Right,
+                        elapsed: f64::from(tick - start + 1) / 60.,
+                    });
+                }
+            }
+            None
+        };
+        let identity = Matrix4::default().elements;
+        for hz in [24.0_f64, 30., 60., 120., 144.] {
+            let mut view = fixture::admitted();
+            let mut receiver = Receiver::new(json!({}));
+            receiver.own = super::super::receiver::Own {
+                id: 6., generation: 3., class: 1, alive: true, tick: 1., ..Default::default()
+            };
+            receiver.own_fact[r::WEAPON] = 5.;
+            let mut input = RollInput::default();
+            let mut motion = Motion::new();
+            let mut published = 0u32;
+            let mut samples = Vec::new();
+            let mut saw_roll_cue = false;
+            for frame in 1..=(hz * 2.0) as u32 {
+                let shown = f64::from(frame) * 60. / hz;
+                let newest = (shown.ceil() as u32).max(1);
+                let mut steps = Vec::new();
+                for tick in published..=newest {
+                    steps.push(step_pose(f64::from(tick), [0., 0., 0.], 0, roll_at(tick)));
+                }
+                published = newest;
+                // Keep authoritative world tick trailing by 4 ticks (~67 ms), as in play.
+                receiver.own.tick = f64::from(newest.saturating_sub(4)).max(1.);
+                receiver.clock.shown = (shown - 4.).max(0.);
+                view.observe_predicted_steps(&receiver, &steps, &[], [0.; 2], None, true, &[], None);
+                if (30..=36).contains(&newest) && view.controller.forced_slot == SLOT_JUMP_LAND {
+                    saw_roll_cue = true;
+                }
+                let (dive, clock) = input.frame(view.side_roll(shown));
+                motion.roll = clock;
+                motion.update(1. / hz, 0, 0, dive, Vector3::new(0., 0., 0.), true, &keys);
+                view.pose_at(shown, &identity, false);
+                assert!(view.hand_world().is_some(), "{hz} Hz frame {frame}: arms missing");
+                samples.push((shown, motion.offset()));
+            }
+            assert!(saw_roll_cue, "{hz} Hz: roll cue was clobbered by multi-tick step");
+            let first_peak = samples.iter().filter(|(t, _)| (29. ..54.).contains(t)).map(|(_, o)| o.y).fold(0., f64::min);
+            let second_peak = samples.iter().filter(|(t, _)| (54. ..95.).contains(t)).map(|(_, o)| o.y).fold(0., f64::min);
+            let settled = samples.last().unwrap().1.length();
+            assert!(first_peak < -0.35 && second_peak < -0.35, "{hz} Hz: peaks ({first_peak}, {second_peak})");
+            assert!(settled < 1e-9, "{hz} Hz: roll motion did not settle cleanly: {settled}");
+            // Check no mid-roll backward jump between consecutive frames after the second roll starts.
+            for pair in samples.windows(2) {
+                let step = pair[0].1.distance_to(&pair[1].1);
+                assert!(step < 0.25, "{hz} Hz jump {step} between ticks {:.2} and {:.2}", pair[0].0, pair[1].0);
+            }
+        }
+    }
+
+    #[test]
+    fn predicted_arms_ignore_brief_stair_drops_and_trigger_predicted_landing() {
+        let mut view = fixture::admitted();
+        let mut receiver = Receiver::new(json!({}));
+        receiver.own = super::super::receiver::Own {
+            id: 6., generation: 3., class: 1, alive: true, tick: 1., ..Default::default()
+        };
+        receiver.own_fact[r::WEAPON] = 5.;
+        // Steady run followed by a 2-tick stair step (air=2, small downward speed): no landing cue.
+        for tick in 1..=15u32 {
+            let (air, vy) = if (10..=11).contains(&tick) { (2, -1.2) } else { (0, 0.) };
+            let steps = [step_pose(f64::from(tick - 1), [0., 0., 5.], 0, None), step_pose(f64::from(tick), [0., vy, 5.], air, None)];
+            view.observe_predicted_steps(&receiver, &steps, &[], [0.; 2], None, true, &[], None);
+            assert_ne!(view.controller.forced_slot, SLOT_JUMP_LAND, "stair drop triggered landing cue at tick {tick}");
+        }
+        // Real jump (air=1) landing at tick 25 triggers SLOT_JUMP_LAND on the exact predicted tick.
+        for tick in 16..=25u32 {
+            let (air, vy) = if tick < 25 { (1, -4.5) } else { (0, 0.) };
+            let steps = [step_pose(f64::from(tick), [0., vy, 5.], air, None)];
+            view.observe_predicted_steps(&receiver, &steps, &[], [0.; 2], None, true, &[], None);
+            if tick == 25 {
+                assert_eq!(view.controller.forced_slot, SLOT_JUMP_LAND, "predicted landing must cue on touchdown tick");
+            }
+        }
+    }
+
+    #[test]
+    fn predicted_arms_tolerate_corrections_and_mid_roll_shifts_without_jitter() {
+        use bfe_presentation::cameras::motion::Motion;
+        use bfe_sim::movement::soldier::swbf2::Roll;
+        let keys = side_roll_curves();
+        let mut view = fixture::admitted();
+        let mut receiver = Receiver::new(json!({}));
+        receiver.own = super::super::receiver::Own {
+            id: 6., generation: 3., class: 1, alive: true, tick: 1., ..Default::default()
+        };
+        receiver.own_fact[r::WEAPON] = 5.;
+        let mut input = RollInput::default();
+        let mut motion = Motion::new();
+        // Start roll at tick 10 (roll_start = 9.0).
+        for tick in 8..=15u32 {
+            let roll = (tick >= 10).then(|| Roll {
+                direction: RollDirection::Left,
+                elapsed: f64::from(tick - 9) / 60.,
+            });
+            let steps = [step_pose(f64::from(tick), [0., 0., 0.], 0, roll)];
+            view.observe_predicted_steps(&receiver, &steps, &[], [0.; 2], None, true, &[], None);
+            let (dive, clock) = input.frame(view.side_roll(f64::from(tick)));
+            motion.roll = clock;
+            motion.update(1. / 60., 0, 0, dive, Vector3::new(0., 0., 0.), true, &keys);
+        }
+        let before = motion.offset();
+        // Simulate an online correction: replays ticks 12..=16 AND shifts roll.elapsed back by 2 ticks.
+        let mut corrected = Vec::new();
+        for tick in 12..=16u32 {
+            let roll = Some(Roll {
+                direction: RollDirection::Left,
+                elapsed: f64::from(tick - 11) / 60.,
+            });
+            corrected.push(step_pose(f64::from(tick), [0., 0., 0.], 0, roll));
+        }
+        view.observe_predicted_steps(&receiver, &corrected, &[], [0.; 2], None, true, &[], None);
+        let (roll_after, _) = view.side_roll(16.).unwrap();
+        assert_eq!(roll_after.unwrap().start, 9.0, "mid-roll correction shift must preserve roll start");
+        let (dive, clock) = input.frame(view.side_roll(16.));
+        motion.roll = clock;
+        motion.update(1. / 60., 0, 0, dive, Vector3::new(0., 0., 0.), true, &keys);
+        assert!(motion.offset().distance_to(&before) < 0.08, "mid-roll correction jumped tilt");
+        assert!(motion.offset().y <= before.y + 1e-6, "mid-roll correction restarted roll curve");
+    }
+
+    #[test]
+    fn a_side_roll_during_a_reload_does_not_start_the_reload_again() {
+        let mut view = fixture::admitted();
+        let mut receiver = Receiver::new(json!({}));
+        receiver.own = super::super::receiver::Own {
+            id: 6., generation: 3., class: 1, alive: true, tick: 40., ..Default::default()
+        };
+        receiver.own_fact[r::WEAPON] = 5.;
+        let mut time = 0.;
+        for tick in 45..=80u32 {
+            let reload_left = if tick < 50 { 0. } else { f64::from(110 - tick) / 60. };
+            let rows = [bfe_sim::gen::Weapon {
+                def: bfe_sim::store::DefId(1), throw_time: -1., reload_left, limit: 1., ..Default::default()
+            }];
+            let roll = (tick >= 60).then(|| bfe_sim::movement::soldier::swbf2::Roll {
+                direction: RollDirection::Left,
+                elapsed: f64::from(tick - 59) / 60.,
+            });
+            let steps = [step_pose(f64::from(tick), [0.; 3], 0, roll)];
+            view.observe_predicted_steps(&receiver, &steps, &rows, [0.; 2], None, true, &[], None);
+            if tick >= 50 {
+                assert_eq!(view.controller.slot, SLOT_RELOAD, "tick {tick}");
+                assert!(view.controller.time > time, "the reload began again at tick {tick}");
+                time = view.controller.time;
+            }
+        }
+    }
+
+    /// A held roll goes straight from one roll into the next: each plays the arms' clip.
+    #[test]
+    fn back_to_back_side_rolls_each_start_the_arms_clip() {
+        let mut view = fixture::admitted();
+        view.motion_time = [55. / 60.; 7];
+        let mut receiver = Receiver::new(json!({}));
+        receiver.own = super::super::receiver::Own {
+            id: 6., generation: 3., class: 1, alive: true, tick: 40., ..Default::default()
+        };
+        receiver.own_fact[r::WEAPON] = 5.;
+        let rows = [bfe_sim::gen::Weapon { def: bfe_sim::store::DefId(1), throw_time: -1., ..Default::default() }];
+        let mut starts = Vec::new();
+        let mut time = f64::INFINITY;
+        for tick in 45..=200u32 {
+            let roll = (tick >= 50).then(|| bfe_sim::movement::soldier::swbf2::Roll {
+                direction: RollDirection::Left,
+                elapsed: f64::from((tick - 50) % 50) / 60.,
+            });
+            let steps = [step_pose(f64::from(tick), [0.; 3], 0, roll)];
+            view.observe_predicted_steps(&receiver, &steps, &rows, [0.; 2], None, true, &[], None);
+            if tick >= 50 {
+                assert_eq!(view.controller.slot, SLOT_JUMP_LAND, "tick {tick}");
+                if view.controller.time < time { starts.push(tick); }
+                time = view.controller.time;
+            }
+        }
+        assert_eq!(starts, [50, 100, 150, 200]);
+    }
+
+    /// A mine's throw starts with the prediction, plays once, and neither its release nor the
+    /// server's notices of both, a round trip later, begin it again.
+    #[test]
+    fn a_predicted_throw_starts_on_its_own_tick_and_plays_once() {
+        let mut view = fixture::admitted();
+        view.weapons[1].thrown = Some(ThrowStyle::Underhand);
+        view.weapons[1].set = SET_GRENADE;
+        let mut receiver = Receiver::new(json!({}));
+        receiver.own = super::super::receiver::Own {
+            id: 6., generation: 3., class: 1, alive: true, tick: 40., ..Default::default()
+        };
+        receiver.own_fact[r::WEAPON] = 5.;
+        let gun = |def, throw_time| bfe_sim::gen::Weapon { def: bfe_sim::store::DefId(def), throw_time, ..Default::default() };
+        let mut time = 0.;
+        for tick in 45..=75u32 {
+            // The press is on tick 50; the mine leaves the hand on tick 60 and the throw ends on tick 70.
+            let throwing = (50..70).contains(&tick);
+            let rows = [gun(1, -1.), gun(2, if throwing { f64::from(tick - 50) / 60. } else { -1. })];
+            receiver.own.tick = f64::from(tick - 5);
+            for (at, notice) in [
+                (62, br#"{"kind":"weaponAction","action":"shoot","prepare":true,"ownerId":6,"ownerGeneration":3}"#.as_slice()),
+                (72, br#"{"kind":"shot","ownerId":6,"ownerGeneration":3,"weaponId":8}"#.as_slice()),
+            ] {
+                if tick == at {
+                    let mut row = [0.; r::STRIDE];
+                    row[r::KIND] = k::COMBAT as f64;
+                    row[r::SCHEMA] = 8.;
+                    row[r::ID] = f64::from(at);
+                    row[r::GENERATION] = 1.;
+                    row[r::TICK] = receiver.own.tick;
+                    receiver.publications.push(&row, notice);
+                }
+            }
+            let steps = [step_pose(f64::from(tick), [0.; 3], 0, None)];
+            view.observe_predicted_steps(&receiver, &steps, &rows, [0.; 2], None, false, &[], None);
+            if throwing {
+                assert_eq!((view.controller.slot, view.controller.holding), (SLOT_SHOOT, 1), "tick {tick}");
+                assert!(view.controller.time > time, "the throw began again at tick {tick}");
+                time = view.controller.time;
+            } else if tick >= 70 {
+                assert!(view.controller.slot != SLOT_SHOOT || view.controller.time > time, "the throw began again at tick {tick}");
+                time = view.controller.time;
+            }
+        }
+    }
+
+    #[test]
+    fn predicted_arms_fall_back_cleanly_to_authoritative_observations_when_unpredicted() {
+        let mut view = fixture::admitted();
+        let mut receiver = Receiver::new(json!({}));
+        receiver.own = super::super::receiver::Own {
+            id: 6., generation: 3., class: 1, alive: true, tick: 40., ..Default::default()
+        };
+        receiver.own_fact[r::WEAPON] = 5.;
+        let steps = [step_pose(44., [0., 0., 0.], 0, None), step_pose(45., [0., 0., 5.], 0, None)];
+        view.observe_predicted_steps(&receiver, &steps, &[], [0.; 2], None, true, &[], None);
+        assert!(view.is_predicted());
+        assert_eq!(view.poses.last_tick(), Some(45.));
+        // Transition to unpredicted (e.g. local Space hangar): resets cleanly to world tick 40.
+        receiver.clock.shown = 40.;
+        view.observe(&receiver);
+        assert!(!view.is_predicted());
+        assert_eq!(view.poses.last_tick(), Some(40.));
     }
 }

@@ -7,6 +7,7 @@ inputs; the last class reads the installed game when there is one.
     python3 -m unittest tests/test_mission_export.py
 """
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -65,6 +66,20 @@ class MissionTests(unittest.TestCase):
                 mock.patch.object(extract, 'mission_setup', return_value={'teams': {'1': team}}), \
                 mock.patch.object(extract, 'archive_classes', return_value={'rep_inf_cadet', 'rep_inf_jedi'}):
             self.assertEqual(extract.playable_units('custom'), ['rep_inf_Cadet', 'rep_inf_jedi'])
+
+    def test_a_replaced_army_keeps_the_classes_only_an_installed_add_on_fields(self):
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.dict(os.environ, {'BFE_BASE_CONTENT': root, 'BFE_MOD_SIDES': ''}), \
+                mock.patch.object(extract.zero_addon, 'missions', return_value={}), \
+                mock.patch.object(extract.zero_addon, 'is_mod_run', return_value=True), \
+                mock.patch.object(extract, 'archive_classes', return_value={'gam_inf_guard', 'gam_inf_new'}):
+            self.assertEqual(extract.playable_units('gam'), [])
+            army = Path(root) / 'sides' / 'gam'
+            army.mkdir(parents=True)
+            (army / 'units.json').write_text(json.dumps({'units': {'gam_inf_guard': {}, 'gam_inf_gone': {}}}))
+            self.assertEqual(extract.playable_units('gam'), ['gam_inf_guard'])
+            os.environ['BFE_MOD_SIDES'] = 'gam'
+            self.assertEqual(extract.playable_units('gam'), [], "an add-on's own army of the name is its own")
 
     def test_only_omit_a_missing_addon_class_when_its_army_has_another(self):
         roster = [['x_old', 2], ['x_new', 3], ['x_extra', 2], ['x_Cadet', 1], ['stock_other', 1]]

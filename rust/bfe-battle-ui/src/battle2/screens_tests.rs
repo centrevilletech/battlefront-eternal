@@ -911,8 +911,10 @@ fn flight_rings_keep_their_spacing_and_aim_anchor_in_chase_view() {
     weapon.clip.as_mut().unwrap().value = Sample::steady(4.);
     weapon.refire = secondary.unwrap().refire;
 
-    for enhanced in [false, true] {
+    // The gun of a ship's chair has no flight of its own.
+    for (enhanced, flight) in [(false, Flight::Flying), (true, Flight::Flying), (false, Flight::None)] {
         screens.reticle.enhanced = enhanced;
+        v.vehicle.as_mut().unwrap().flight = flight;
         for size in [[1920., 1017.], [1920., 1080.]] {
             v.aim.position = Some([0.5, 0.5]);
             surface.batch.begin();
@@ -937,6 +939,30 @@ fn flight_rings_keep_their_spacing_and_aim_anchor_in_chase_view() {
                             && (x - 0.625).abs() < 1e-6 && (y - 0.375).abs() < 1e-6
                     )));
                 }
+            }
+        }
+    }
+    // A sight hides the rings.
+    surface.textures.insert("gun_sight".into(), 934);
+    v.aim.scope = Some("gun_sight");
+    surface.batch.begin();
+    screens.draw(&mut surface, &v, [1920., 1080.], 0.5);
+    assert!(!surface.batch.draws.iter().any(|d| (910..=913).contains(&d.texture)));
+}
+
+#[test]
+fn a_pilots_rings_do_not_jump_to_the_middle_when_the_nose_leaves_the_view() {
+    let (mut screens, mut surface, mut v) = flight_weapons();
+    surface.sharp = surface.textures.clone();
+    for enhanced in [false, true] {
+        screens.reticle.enhanced = enhanced;
+        for size in [[1440., 1080.], [5120., 1440.]] {
+            for visible in [true, false, true] {
+                v.aim.visible = visible;
+                v.aim.position = Some([0.625, 0.375]);
+                surface.batch.begin();
+                screens.draw(&mut surface, &v, size, 0.5);
+                assert_eq!(surface.batch.draws.iter().any(|d| (910..=913).contains(&d.texture)), visible);
             }
         }
     }
@@ -1612,6 +1638,62 @@ fn menu_chat_uses_the_same_glyphs_positions_tints_and_expiry_as_live_play() {
         if let (Some(page), Some(live)) = (page[2], live[2]) {
             assert!(page.0 > live.0 && (page.0 - page.1 - (live.0 - live.1)).abs() < 1e-3);
             assert_eq!(page.2, live.2);
+        }
+    }
+}
+
+#[test]
+fn wrapped_deploy_chat_keeps_the_sender_and_last_word_until_the_live_line_expires() {
+    let (mut screens, mut surface) = chat_hud();
+    let events = [said(0, 100, Message::Chat {
+        sender: Some("Cedar"),
+        text: "wait for the rest of the squad to cross the ridge at Sundown",
+    })];
+    let until = events[0].until_tick;
+    for size in [[1280., 720.], [1280., 800.], [2560., 1440.]] {
+        let width = size[0] * 0.36;
+        for enhanced in [false, true] {
+            screens.reticle.enhanced = enhanced;
+            for tick in [120, until - 1, until + 30] {
+                surface.batch.begin();
+                screens.draw_page_chat(&mut surface, size, &events, tick, 0., Some(width));
+                let [first, last] = [962, 963].map(|page| lettered(&surface, page));
+                if tick < until {
+                    let (first, last) = (first.unwrap(), last.unwrap());
+                    assert!(last.0 < first.1, "last word should wrap below the sender");
+                    assert_eq!(first.2, last.2);
+                } else {
+                    assert!(first.is_none() && last.is_none());
+                }
+                surface.batch.begin();
+                let v = BattleView { tick, events: &events, ..view() };
+                screens.draw(&mut surface, &v, size, 0.);
+                for (page, menu) in [(962, first), (963, last)] {
+                    assert_eq!(lettered(&surface, page).map(|g| g.2), menu.map(|g| g.2));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn deploy_chat_column_holds_the_longest_announcement_and_player_line() {
+    let (mut screens, mut surface) = chat_hud();
+    // The 2005 launcher at 1280x720, and 1280x800 at 1.25 scale, in physical pixels.
+    let announcement = format!("{}S", "x".repeat(239));
+    let name = format!("C{}", "n".repeat(47));
+    let player = format!("{}S", "x".repeat(61));
+    for (size, width) in [([1280., 720.], 488.), ([1280., 800.], 452.)] {
+        for enhanced in [false, true] {
+            screens.reticle.enhanced = enhanced;
+            for (sender, text, first) in [(None, announcement.as_str(), 964), (Some(name.as_str()), player.as_str(), 962)] {
+                let events = [said(0, 100, Message::Chat { sender, text })];
+                surface.batch.begin();
+                screens.draw_page_chat(&mut surface, size, &events, 120, 0., Some(width));
+                let [sender, end] = [first, 963].map(|page| inked(&surface, page));
+                assert_eq!((sender.2, end.2), (1, 1), "{size:?} {enhanced}");
+                assert!(end.0 < sender.1);
+            }
         }
     }
 }

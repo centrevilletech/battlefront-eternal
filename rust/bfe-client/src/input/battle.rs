@@ -896,6 +896,27 @@ mod sprint_tests {
         input.sample_battle(*tick, 1, true, 1.0, 1.0, false)
     }
 
+    #[test]
+    fn pilot_view_switches_once_per_key_or_pad_press() {
+        use crate::input::controller::PadKey;
+        let mut input = swbf2_input(ControlContext::Starfighter);
+        input.controller.occupy(GameFamily::Swbf2, ControlContext::Starfighter);
+        let mut tick = 0;
+        for key in [Some(KeyCode::KeyV), Some(KeyCode::End), None] {
+            let press = |input: &mut BattleInput, down| match key {
+                Some(code) => input.key(code, down),
+                None => input.pad_button(PadKey::Down, down),
+            };
+            press(&mut input, true);
+            for expected in [true, false] {
+                let ((cmd, _, flight, view), _) = step(&mut input, &mut tick);
+                assert_eq!(view.perspective, expected, "{key:?}");
+                assert_eq!((cmd.actions, flight.actions), (0, 0));
+            }
+            press(&mut input, false);
+        }
+    }
+
     // The level alone marks from a seat, so a tap that came and went between two samples is down for one.
     #[test]
     fn a_lock_tap_between_samples_is_held_for_one_sample_in_every_seat() {

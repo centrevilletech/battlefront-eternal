@@ -12,7 +12,7 @@ use bfe_render::{
     },
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::Arc};
 use three::{CoordinateSystem, Matrix4};
 // store_summaries.rs battle payload: four booleans, loser team, then
 // overTime and the two nullable clocks. The preceding team table is variable.
@@ -526,6 +526,21 @@ pub struct Prepared {
 pub struct Aim {
     pub point: [f64; 3],
     pub project_x: bool,
+    pub detached_pilot: bool,
+}
+impl Aim {
+    /// Classic keeps the pilot on the centre line. Only Enhanced follows
+    /// a detached pilot sideways. Neither draws a sight through the eye.
+    pub(crate) fn anchor(self, view: &crate::scene::View, enhanced: bool) -> Option<[f64; 2]> {
+        let [mut x, y] = aim_anchor(view, self.point)?;
+        if !self.project_x || (self.detached_pilot && !enhanced) {
+            x = 0.5;
+        }
+        if self.detached_pilot && (!(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y)) {
+            return None;
+        }
+        Some([x, y])
+    }
 }
 /// The two health bars can change owners independently of the camera or seat number.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -536,6 +551,7 @@ struct HealthSubject {
 }
 
 pub struct Hud {
+    enhanced_reticle: bool,
     // What a 2005 battle's screens call each weapon, by definition; empty in a
     // 2004 battle.
     loadouts: Vec<super::mission::Loadout>,
@@ -586,6 +602,8 @@ pub struct Hud {
     /// weapon's scope picture shows zoomed through the eyes, whether the
     /// weapon itself forces that view or the player chose it.
     pub scope_view: bool,
+    /// The picture of the gun sight the player looks through, on the ground or aboard a ship.
+    pub gun_scope: Option<Arc<str>>,
     pub(crate) sight: crate::graphics::eye_hud::Sight,
     pub reticle_at: [f64; 2],
     pub reticle_visible: bool,
@@ -1586,6 +1604,7 @@ impl Prepared {
         let mut hud = Hud {
             loadouts: self.loadouts,
             sharp: self.sharp,
+            enhanced_reticle: true,
             weapons,
             mounts,
             remotes: self.remotes,
@@ -1616,6 +1635,7 @@ impl Prepared {
             zoom_first_person: false,
             scoped: false,
             scope_view: false,
+            gun_scope: None,
             sight: Default::default(),
             reticle_at: [0.5, 0.5],
             reticle_visible: true,
@@ -1923,6 +1943,23 @@ impl Hud {
         (icon, if scale.is_finite() && scale > 0. { scale } else { 1. })
     }
 
+    #[cfg(test)]
+    pub(crate) fn empty_for_test() -> Self {
+        heading_tests::empty_hud()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_map_icon_for_test(&mut self, class: usize, icon: &str, scale: f64) {
+        if self.map_icons.len() <= class {
+            self.map_icons.resize(class + 1, String::new());
+        }
+        if self.unit_defs.len() <= class {
+            self.unit_defs.resize(class + 1, [0.; U::WORDS]);
+        }
+        self.map_icons[class] = icon.to_owned();
+        self.unit_defs[class][U::SCALE] = scale;
+    }
+
     /// A class's CollisionRootScale as the reticle's targets take it (1 for one it does not know).
     pub(crate) fn class_scale(&self, class: usize) -> f64 {
         self.targets.class(class).scale
@@ -2076,6 +2113,7 @@ impl Hud {
     }
     /// The reticleEffects setting: Enhanced unless it says "classic".
     pub fn set_reticle_enhanced(&mut self, enhanced: bool) {
+        self.enhanced_reticle = enhanced;
         if let Some(r) = self.sharp.as_mut() {
             r.enhanced = enhanced;
         }
@@ -2679,10 +2717,8 @@ impl Hud {
         x[H::RETICLE_X] = 0.5;
         x[H::RETICLE_Y] = 0.5;
         if let Some(point) = point {
-            if let Some([ax, ay]) = aim_anchor(view, point.point) {
-                if point.project_x {
-                    x[H::RETICLE_X] = ax;
-                }
+            if let Some([ax, ay]) = point.anchor(view, self.enhanced_reticle) {
+                x[H::RETICLE_X] = ax;
                 x[H::RETICLE_Y] = ay;
             } else {
                 x[H::RETICLE] = 0.;
@@ -2763,6 +2799,9 @@ impl Hud {
     }
 
     pub fn active_scope(&self) -> Option<&str> {
+        if let Some(scope) = &self.gun_scope {
+            return Some(scope);
+        }
         // Zoomed through the eyes: the player's own first-person view counts
         // beside a weapon that forces it, as the 2004 HUD's scope does. A
         // launcher or mortar sight therefore shows in first person even
@@ -3664,6 +3703,20 @@ mod tests {
         assert_eq!(aim_anchor(&view, [0., -25., -100.]), Some([0.5, 0.75]));
         assert_eq!(aim_anchor(&view, [50., 0., -100.]), Some([0.75, 0.5]));
         assert_eq!(aim_anchor(&view, [0., 0., 100.]), None);
+        let pilot = |point| super::Aim { point, project_x: true, detached_pilot: true };
+        for enhanced in [false, true] {
+            for z in [0., 0.001, 100.] {
+                assert_eq!(pilot([1., 0., z]).anchor(&view, enhanced), None);
+            }
+            assert_eq!(pilot([0., 1., -1e-12]).anchor(&view, enhanced), None);
+        }
+        for side in [-1., 1.] {
+            let aim = pilot([side, 0., -1e-12]);
+            assert_eq!(aim.anchor(&view, true), None);
+            assert_eq!(aim.anchor(&view, false), Some([0.5, 0.5]));
+            let gunner = super::Aim { detached_pilot: false, ..pilot([side, 0., -2.]) };
+            assert_eq!(gunner.anchor(&view, false), Some([0.5 + side * 0.25, 0.5]));
+        }
     }
 
     #[test]
@@ -4079,9 +4132,11 @@ mod heading_tests {
             scope: 0,
             scope_weapon: None,
             sharp: None,
+            enhanced_reticle: true,
             zoom_first_person: false,
             scoped: false,
             scope_view: false,
+            gun_scope: None,
             sight: Default::default(),
             reticle_at: [0., 0.],
             reticle_visible: false,

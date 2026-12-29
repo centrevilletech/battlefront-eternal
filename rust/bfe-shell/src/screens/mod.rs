@@ -366,6 +366,8 @@ pub struct ShellApp {
     pub host_form: HostForm,
     /// Host game configuration (`SET GAME OPTIONS` on `ScreenId::HostDialog`).
     pub host_config: HostConfig,
+    /// While the map list is incomplete, opening Host must leave the saved rotation alone.
+    pub mod_maps_pending: bool,
     /// Pending multiplayer action after the profile prompt finishes.
     pub(super) pending_mp_after_profile: Option<PendingMpAction>,
     /// Active modal popup (`Notice`, `ConfirmExit`, or `HostClosePrompt`), if any.
@@ -441,6 +443,7 @@ impl ShellApp {
             direct_field: 0,
             host_form: HostForm::default(),
             host_config: HostConfig::default(),
+            mod_maps_pending: false,
             pending_mp_after_profile: None,
             popup: None,
             gate_elapsed: 0.0,
@@ -1483,6 +1486,29 @@ mod tests {
         // A battle that cannot load is named in words, never the loader's text.
         assert_eq!(app.cannot_play_message(GameFamily::Swbf2, "zq1a"), "FIELD OF ASH cannot be played yet in this version. Choose another battle.");
         assert!(app.cannot_play_message(GameFamily::Swbf2, "dea1").starts_with("DEATH STAR cannot"));
+    }
+
+    #[test]
+    fn opening_host_while_mod_maps_are_pending_preserves_the_saved_rotation() {
+        let mut app = ShellApp::new(test_shell_data(), None);
+        let saved = vec![PlaylistEntry::with_family_and_mode(GameFamily::Swbf2, "zq1a", Some("cw"), "con")];
+        app.host_config.playlist = saved.clone();
+        app.mod_maps_pending = true;
+        app.open_host_dialog();
+        assert_eq!(app.host_config.playlist, saved, "the settings save sees the original playlist");
+        app.data.maps.push(swbf2_test_map("zq1a", "FIELD OF ASH"));
+        app.data.later_online = Some(["swbf2/zq1a:cw:con".into()].into());
+        app.settle_mod_maps();
+        assert_eq!(app.host_config.playlist, saved);
+        assert!(!app.mod_maps_pending);
+
+        app.mod_maps_pending = true;
+        app.back();
+        app.ia_entries = saved.clone();
+        app.data.maps.retain(|map| map.id != "zq1a");
+        app.finish_mod_read();
+        assert_eq!(app.ia_entries, saved);
+        assert_eq!(app.host_config.playlist, saved);
     }
 
     #[test]

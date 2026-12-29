@@ -162,26 +162,35 @@ starts as usual.
 
 ### The application
 
-Discord shows "Playing <name>" from a Discord application. Battlefront
-Eternal's is `1561126739894210652`, named "Battlefront Eternal" with its
-icon and the `logo` art asset set (made 2026-10-17). It was made once in the
-Discord Developer Portal by the project owner:
+Battlefront Eternal uses the Discord application **Battlefront Eternal**
+(`1561126739894210652`, created on 2026-10-17). The owner can update its
+artwork in the [Discord Developer Portal](https://discord.com/developers/applications).
+Open the existing application so installed copies keep using the same ID.
 
-1. At <https://discord.com/developers/applications>, choose **New
-   Application** and name it **Battlefront Eternal** (the name players'
-   friends see). A Team can own it.
-2. Under **General Information**, upload the application icon (`icon.png`),
-   and copy the **Application ID**.
-3. Under **Rich Presence > Art Assets**, upload `icon.png` with the key `logo`
-   (assets take about 10 minutes to appear).
-4. Set `DISCORD_APPLICATION_ID` and `DISCORD_LARGE_IMAGE = "logo"` in
-   `rust/bfe-desktop/src/presence/`.
+Use the [approved app icon](https://battlefronteternal.com/images/app-icon.png),
+the gold-framed battle droid on a blue and red background. The packaging
+icons under `build/native/assets/` still show the old chevrons. Discord asks for
+images of at least 1024 × 1024 pixels and the linked copy is 256 × 256, so use
+it to recognize the artwork and upload the full-size original. Check both places
+below and replace any outdated artwork.
 
-The application id is public (it is sent in the clear to the local Discord
-client) and Rich Presence needs no secret, OAuth or approval. Never put the
-application's client secret or a bot token in the client. Until an id is set,
-the client makes no Discord connection; `BFE_DISCORD_APP_ID` overrides it for
-testing.
+- **General Information** holds the application icon.
+- **Rich Presence > Art Assets** holds the large image the client requests
+  in menus and battles. Keep its key set to `logo`.
+
+After Discord refreshes its cache, start a new session with **Map and Server**
+selected under **Discord Activity** and activity sharing enabled in Discord.
+From a friend's account, check the Messages card on iOS and the desktop
+profile, first in the menu and again in a battle. Confirm that the icon
+is sharp and fully framed and the details match [What friends see](#what-friends-see).
+Record which artwork changed. Crop messages, player names and other accounts
+out of any screenshots.
+
+The client sets `DISCORD_APPLICATION_ID` and `DISCORD_LARGE_IMAGE` in
+`rust/bfe-desktop/src/presence/`. The application ID is public and
+`BFE_DISCORD_APP_ID` overrides it for testing. Without an ID the client
+makes no Discord connection. Rich Presence needs no OAuth or approval.
+Never put the application's client secret or a bot token in the client.
 
 ### The connection
 

@@ -164,6 +164,19 @@ pub enum BattleLoadTarget {
 }
 
 impl BattleLoadTarget {
+    /// Identify the selected round in the report even when loading stopped before the world opened.
+    fn log_label(&self) -> String {
+        match self {
+            Self::InstantAction { request, playlist_index } => {
+                let battle = request.battle_at(*playlist_index);
+                let era = battle.era.or(request.era.as_deref()).unwrap_or("cw");
+                format!("instant action {}/{}:{era}:{}", battle.family.as_str(), battle.map, battle.mode)
+            }
+            Self::Replay(target) => format!("replay {}/{}", target.family.as_str(), target.map),
+            Self::Online { .. } => "online join".into(),
+        }
+    }
+
     /// Returns the map identifier (`"nab2"`, `"tat1"`, `"bes1"`, etc.) for the battle being loaded.
     pub fn map_id(&self) -> &str {
         match self {
@@ -1290,6 +1303,12 @@ impl StandaloneWindowApp {
             && !self.shell.as_ref().is_some_and(|shell| shell.mods.is_some());
         if !in_menus {
             Self::pause_optional_work(&mut self.additions, &mut self.later);
+            return;
+        }
+        if let Some(folder) = self.shell.as_ref().and_then(|shell| shell.late_look()) {
+            eprintln!("mods: reloading the menu with their look");
+            self.menu_after_add = true;
+            self.state = AppState::StartupLoader(StartupContentState::Ready(folder));
             return;
         }
         // Files added since the content was prepared come first: seconds of work, under the
@@ -3924,6 +3943,10 @@ impl StandaloneWindowApp {
                         StartupContentState::Ready(dir) if update_view.is_none() => Some(dir.clone()),
                         _ => None,
                     };
+                    // The mods are read off this thread, and the menus wait for them only briefly.
+                    let ready_dir = ready_dir.filter(|dir| {
+                        self.shell.as_mut().is_none_or(|shell| shell.mods_ready(dir, &self.settings))
+                    });
                     let presented = Instant::now();
                     if let Some((fb, sz)) = blit_info {
                         self.blit_framebuffer_to_window(fb, sz)?;
@@ -4107,14 +4130,17 @@ impl StandaloneWindowApp {
                         let (content_dir, family) = self.sound_left.remove(0);
                         self.sound_session = startup::menu_sound_session(&content_dir, family, &self.settings);
                     }
-                    if transition.is_none() {
-                        if let (Some(gate), Some(shell)) = (&mut self.gate, &mut self.shell) {
-                            transition = gate.step_shell(shell, &mut self.settings)?;
+                    let automatic = self.gate.is_some() || self.opts.replay.is_some() || self.bench.is_some();
+                    if automatic && self.shell.as_deref().map_or(Ok(true), ShellHost::automatic_start_ready)? {
+                        if transition.is_none() {
+                            if let (Some(gate), Some(shell)) = (&mut self.gate, &mut self.shell) {
+                                transition = gate.step_shell(shell, &mut self.settings)?;
+                            }
                         }
-                    }
-                    if let Some(path) = self.opts.replay.take() { transition = Some(ShellTransition::PlayReplay(path)); }
-                    if let Some(bench) = &mut self.bench {
-                        transition = bench.launch(self.shell.as_ref().map(|shell| &shell.core.gl)).or(transition);
+                        if let Some(path) = self.opts.replay.take() { transition = Some(ShellTransition::PlayReplay(path)); }
+                        if let Some(bench) = &mut self.bench {
+                            transition = bench.launch(self.shell.as_ref().map(|shell| &shell.core.gl)).or(transition);
+                        }
                     }
                     // A change held for the fade is made once the window is black; nothing else starts meanwhile.
                     let released = self.held_shell.is_some() && self.curtain.closed();
@@ -4264,7 +4290,7 @@ impl StandaloneWindowApp {
                             pace,
                             move || context.gl(),
                         )
-                    });
+                    }).map_err(|error| (error, target.log_label()));
                     let mut handover = None;
                     let drawing = Instant::now();
                     let frame = if let Some(shell) = self.shell.as_mut().filter(|_| result.is_ok()) {
@@ -4322,7 +4348,7 @@ impl StandaloneWindowApp {
                             }
                         }
                     }
-                    if let Err(error) = result {
+                    if let Err((error, what)) = result {
                         // A battle whose sound files are damaged says so in plain words, by whether the start-up
                         // sound step is still repairing them or what would let it; the error itself goes to the log.
                         let plain = sound_repair::for_failure(
@@ -4346,10 +4372,6 @@ impl StandaloneWindowApp {
                             if !asked {
                                 // The error itself (a driver's compiler line, a file name) is kept in a
                                 // log beside the preparation's: this program has no console on Windows.
-                                let what = match &planned {
-                                    Some((family, map)) => format!("{} {map}", family.as_str()),
-                                    None => "online join".to_owned(),
-                                };
                                 // A mission whose own script stopped it: the script's reason goes with it.
                                 let reason = bfe_sim::battle::script::take_setup_fault().filter(|_| planned.is_some());
                                 let logged = reason.map_or_else(|| error.clone(), |reason| format!("{error}\nreason: {reason}"));
@@ -4938,6 +4960,24 @@ impl Drop for StandaloneWindowApp {
 #[cfg(test)]
 mod preparing_help_tests {
     use super::*;
+
+    #[test]
+    fn a_report_includes_the_failed_round_and_its_reason() {
+        use bfe_desktop::bug_report::{prepare, Report, Scrubber};
+        use bfe_shell::launch::{parse_rotation, BattleRequest};
+
+        let entries = parse_rotation(Some("swbf2/geo1:cw:con,swbf2/cor1:gcw:ctf"));
+        let request = BattleRequest::from_rotation(None, None, entries, 0, false).unwrap();
+        let target = BattleLoadTarget::InstantAction { request, playlist_index: 1 };
+        let dir = tempfile::tempdir().unwrap();
+        battle_fault::record(&dir.path().join(battle_fault::LOG), "build", &target.log_label(), "gpu", "driver",
+            "Content: prepared mission scripts: missing mission manifest maps/cor1/scripts/gcw-ctf.json");
+        let report = Report { log_places: vec![dir.path().to_owned()], ..Default::default() };
+        let prepared = prepare(&report, &Scrubber::default(), "");
+        let (_, log) = prepared.fields.iter().find(|(name, _)| name == "log battle-errors.log").unwrap();
+        assert!(log.contains("instant action swbf2/cor1:gcw:ctf"), "{log}");
+        assert!(log.contains("error: Content: prepared mission scripts: missing mission manifest maps/cor1/scripts/gcw-ctf.json"), "{log}");
+    }
 
     /// OPEN LOG FOLDER starts the system's own file browser on the logs folder.
     #[test]

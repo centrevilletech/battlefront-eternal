@@ -38,7 +38,8 @@ pub const BUNDLED_CATALOGUE_JSON: &str = include_str!("catalog.json");
 /// What this client can install, as a catalogue entry's `supported_from_level` counts it:
 /// Level 2 reads supported installers as data and joins packages published in several downloads.
 /// Level 3 handles v1.3 eras and modes, and supported legacy Inno data packages.
-pub const CATALOGUE_LEVEL: u32 = 3;
+/// Level 4 reads Inno Setup packages with numbered data files beside the program.
+pub const CATALOGUE_LEVEL: u32 = 4;
 
 /// What an entry waits for on a client below its `supported_from_level` (the card: "Coming:
 /// needs <note>"). The catalogue gives the same words in `support_note` for clients that know
@@ -1195,13 +1196,13 @@ mod tests {
     }
 
     #[test]
-    fn bundled_catalogue_ships_the_websites_nineteen_featured_mods_with_credit_and_pages() {
+    fn bundled_catalogue_ships_the_websites_twenty_featured_mods_with_credit_and_pages() {
         let cat = bundled_catalogue();
         assert_eq!(cat.schema, 1);
-        assert_eq!(cat.mods.len(), 19);
+        assert_eq!(cat.mods.len(), 20);
         let swbf1 = cat.mods.iter().filter(|m| m.game == GameFamily::Swbf1).count();
         let swbf2 = cat.mods.iter().filter(|m| m.game == GameFamily::Swbf2).count();
-        assert_eq!((swbf1, swbf2), (9, 10));
+        assert_eq!((swbf1, swbf2), (10, 10));
         for entry in &cat.mods {
             assert!(entry.is_featured(), "{} must be featured", entry.id);
             assert!(!entry.name_quoted, "{} should show its title directly", entry.id);

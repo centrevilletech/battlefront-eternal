@@ -18,7 +18,7 @@ pub(super) fn flight(
     tick: u32,
     f: f32,
     overheat: &mut super::playing::Pulse,
-    (offset, pivot): ([f64; 2], [f64; 2]),
+    rings: Option<([f64; 2], [f64; 2])>,
 ) {
     use bfe_render::interface::Instrument;
     let first = p.surface.batch_mut().count;
@@ -29,7 +29,7 @@ pub(super) fn flight(
     p.mark_instrument(first, Instrument::Health);
     equipment(p, &seat.slots, tick, f);
     // Ground seats already drew their rings with the reticle in playing::draw.
-    if seat.ground.is_none() {
+    if let Some((offset, pivot)) = rings.filter(|_| seat.ground.is_none()) {
         p.place(CENTRE);
         weapon_rings(p, &seat.slots, tick, f, offset, overheat, Some(pivot));
     }

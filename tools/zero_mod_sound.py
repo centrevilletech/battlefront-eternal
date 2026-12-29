@@ -18,10 +18,12 @@ the files the library holds byte for byte at the same place are dropped with the
 of library files, and the overlay takes them from the library again (rust/content/src/mods_overlay.rs).
 """
 
+import hashlib
 import json
 import math
 import os
 import shutil
+from functools import lru_cache
 from pathlib import Path
 
 from zero_retry import replace, rmtree
@@ -55,6 +57,128 @@ def banks_in(audio):
     if not audio.is_dir():
         return []
     return sorted(p.parent.name for p in audio.glob("*/sound.json") if p.parent.name not in SKIP_BANKS)
+
+
+def _requests(banks, root):
+    """What a mission's bank requests name, in order: [(request, its sub-level's bytes, None for a
+    file of the game)]. Requests that find nothing are left out."""
+    from zero_addon import normalize_addon_path, readable_archive
+    from zero_paths import read_archive
+    from zero_sound import archive_contents, bank_span, sound_file
+
+    def level(request):
+        path = sound_file(request, root)
+        if not readable_archive(path):
+            return None
+        data, name = read_archive(path), request.partition(";")[2]
+        span = bank_span(archive_contents(data), name, len(data))
+        return memoryview(data)[span[0]:span[1]] if span else None
+
+    found = []
+    for bank in banks:
+        request = normalize_addon_path(bank)[0]
+        own = level(bank)
+        if own is None:
+            continue
+        if request.lower().startswith("dc:"):
+            # An add-on's copy of a sub-level of the game's is the game's.
+            if level(request[3:]) != own:
+                found.append((request.lower(), own))
+                continue
+            request = request[3:]
+        found.append((request.lower(), None))
+    return found
+
+
+@lru_cache(maxsize=64)
+def _library_requests(manifest):
+    """What the library made a bank from, by its record. None when it has no such bank."""
+    record = _read_json(manifest)
+    banks = ((record or {}).get("mission") or {}).get("banks")
+    return _requests(banks, None) if banks else None
+
+
+def bank_name(library, name, primary, banks, root):
+    """The folder of the sound bank a mod's mission plays, from what its bank requests name.
+
+    A bank takes the library's name only when the library made its own from the same requests, so a
+    mod that changed nothing in it shares the library's and one that replaced its archives replaces
+    it. Any other set of archives has a folder of its own, named by them: maps that open the same
+    ones share it, and two that differ (one adds a bank, or has its own of the same name) never
+    write one folder. The name does not follow the samples in common.bnk, so a mod's sound choices
+    (tools/zero_mod_options.py) find the bank under it too."""
+    requests = _requests(banks, root)
+    if name.isascii():
+        for folder in sorted(library.iterdir()) if library.is_dir() else ():
+            if folder.name.lower() == name.lower() and _library_requests(folder / "sound.json") == requests:
+                return folder.name
+    digest = hashlib.sha256()
+    for request, own in requests:
+        text = request if own is None else request.rpartition("/")[2]
+        digest.update(json.dumps([text, None if own is None else len(own)]).encode())
+        digest.update(own or b"")
+    plain = primary.lower() if primary.isascii() and primary.replace("_", "").isalnum() else "bank"
+    return f"{plain}_{digest.hexdigest()[:16]}"
+
+
+def shared_record(record):
+    """A mod's sub-level without what belongs to one mission, which its own record (`<mission>.json`)
+    has: what two maps that open the same archives write alike."""
+    return {"sublevel": record["sublevel"], "map": None, "sides": [], "objects": record["objects"],
+            "samples": record["samples"], "streams": [], "mission": {}, "classes": {},
+            "world": {"regions": [], "emitters": [], "posts": {}, "materials": []}, "names": {}}
+
+
+def _same_sounds(one, other):
+    """Whether two records of a bank, the first a mod's (shared_record), name the same sounds."""
+    one, other = _read_json(one), _read_json(other)
+    return (one is not None and other is not None and one.get("map") is None and not one.get("classes")
+            and all(one.get(key) == other.get(key) for key in ("objects", "samples")))
+
+
+def _played_record(public, base, bank):
+    """A mod's bank with what its missions play, for the Enhanced sound: every stream they open that
+    is prepared, and who plays each sound (tools/enhance_audio.py's kinds). What the library's record
+    of the bank says comes first, so what the mod left alone is treated as the library's was."""
+    folder = public / "audio" / bank
+    record = _read_json(folder / "sound.json")
+    if record is None or record.get("map") is not None:
+        return record
+    missions = {path.stem: _read_json(path) or {} for path in sorted(folder.glob("*.json")) if path.name != "sound.json"}
+    streams, names, classes, effects, emitters = set(), {}, {}, {}, []
+    for script, own in [("", _read_json(base / "audio" / bank / "sound.json") or {}), *missions.items()]:
+        mission = own.get("mission") or {}
+        if script:
+            streams.update(call[1] for call in mission.get("streamRequests") or mission.get("streams") or ())
+        for key, name in (own.get("names") or {}).items():
+            names.setdefault(key, name)
+        classes.update({f"{script}/{name}": sounds for name, sounds in (own.get("classes") or {}).items()})
+        effects.update({f"{script}/{key}": name for key, name in (mission.get("effects") or {}).items()})
+        emitters.extend((own.get("world") or {}).get("emitters") or ())
+    return {**record, "names": names, "classes": classes, "mission": {"effects": effects},
+            "world": {**record["world"], "emitters": emitters},
+            "streams": sorted(name for name in streams
+                              if any((root / "audio/streams" / f"{name}.json").is_file() for root in (public, base)))}
+
+
+def keep_streams(work, root, key, written):
+    """Leave out of what step `key` wrote under `work` each stream that a step with a greater key has
+    installed in `root`: steps end in any order, and one stream is always the same step's. `written`
+    has the files of each step before this one. Call it under the lock the files are moved under."""
+    from zero_mod_resume import _disk_name
+    folder = "audio/streams/"
+    mine = [path for path in (work / folder).glob("*") if path.is_file()]
+    if not mine or not (root / folder).is_dir():
+        return
+    listed = {folder + path.name for path in (root / folder).iterdir()}
+
+    def on_disk(rel):
+        # Two spellings are one file where the disk says so, whatever its rules for letters.
+        return rel if rel in listed else _disk_name(root, rel)
+    owned = {on_disk(rel) for other, files in written if other > key for rel in files if rel.startswith(folder)}
+    for path in mine:
+        if (name := on_disk(folder + path.name)) and name in owned:
+            path.unlink()
 
 
 def bank_streams(audio, bank):
@@ -114,6 +238,10 @@ def keep_audio_pairs(root, base, same):
         return
     for index in audio.glob("*/sound.json"):
         data = index.with_name("bank.bin")
+        # A mod's missions keep their settings of a bank in records of their own beside it. A bank
+        # that is otherwise the library's must not play over one an earlier mod replaced.
+        if data in same and index not in same and _same_sounds(index, base / index.relative_to(root)):
+            same.add(index)
         if data.is_file() and (index not in same or data not in same):
             same.difference_update((index, data))
     enhanced = (audio / "enhanced").is_dir()
@@ -189,8 +317,12 @@ def seed(public, base, work, banks):
     mine = public / "audio"
     for bank in sorted(set(banks_in(lib)) | set(banks)):
         folder = mine / bank if (mine / bank / "sound.json").is_file() else lib / bank
-        for name in ("sound.json", "bank.bin"):
-            _link(folder / name, audio / bank / name)
+        _link(folder / "bank.bin", audio / bank / "bank.bin")
+        if folder.parent == mine and (record := _played_record(public, base, bank)) is not None:
+            (audio / bank).mkdir(parents=True, exist_ok=True)
+            (audio / bank / "sound.json").write_text(json.dumps(record), encoding="utf-8")
+        else:
+            _link(folder / "sound.json", audio / bank / "sound.json")
     for name in ("index.json",):
         _link(mine / name if (mine / name).is_file() else lib / name, audio / name)
     shell = Path("common") / "shell" / "shell.json"

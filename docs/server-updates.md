@@ -7,6 +7,73 @@ data that release's own tools prepared, which is what every player's client of
 that release has. A server set up without the updater is updated with the
 server archive's `install-server.sh` instead (below).
 
+## Pelican and Pterodactyl
+
+Use the [Pelican egg](../build/native/eggs/egg-battlefront-eternal.yaml) or
+the [Pterodactyl egg](../build/native/eggs/egg-pterodactyl-battlefront-eternal.json).
+The panel runs the updater in the server container. It needs a Linux release
+that includes `resources/host-runtime/update/egg.js` and the native server's
+`stop-if-empty` command. Preview 502 predates both. The installer checks
+for the launcher and reports when it is missing.
+
+1. Import the egg, select its Node.js 24 image and allocate the game port for
+   UDP and TCP. Keep the loopback operator port private. Reserve space for
+   your games, the current and previous libraries and a new preparation.
+2. For an existing server, back up its files, stop it when empty, update the
+   egg and the startup command, then run the panel installer once on the
+   existing volume. Keep `bfe-state/`, the game installations and prepared
+   data in place. The installer verifies the release signature and package
+   checksum. Subsequent engine updates run without a panel reinstall.
+3. Supply your own game files. With SFTP, leave the Steam fields blank and
+   upload the full `GameData` folder under `game/`. For both games, use
+   `game/swbf1/GameData` and `game/swbf2/GameData`. The egg also recognises
+   `retail/` and checks it first. Set **Retail Directory** to select a
+   different installation or a folder containing both. Alternatively, on
+   x86_64 select **Steam Games** and supply the credentials of an account
+   that owns those games for installation. Clear the Steam fields afterwards.
+4. Start the server. Preparation runs automatically, one job at a time.
+   Watch the console for `bfeserver-egg: Ready on`. Allow enough time for
+   the first preparation in the panel's startup timeout. The game port
+   follows the allocation. Server Name and Max Players initialise a new
+   [configuration](native-server.md). Edit the existing `bfe-state/config.json`
+   to change settings or the rotation. The egg keeps the server identity,
+   moderation database and online listing choice in that directory.
+
+The panel volume must be writable. Paths are relative to the server's working
+directory. The launcher can use an existing library at `prepared/` or
+`bfe-data/`, including its `mods/` directory. If your setup script uses
+different paths, set **Existing Prepared Data** and **Server State** to the
+corresponding folders before starting. The launcher puts new releases, working
+files and replacement libraries under `bfe-managed/`. Leave that folder to
+the updater. It never rebuilds a library in place or downloads games from
+Steam during automatic maintenance.
+
+Every five minutes the launcher asks the running server whether it is empty.
+Players, spectators, connecting clients or an unavailable answer defer the
+check. Bots can stay. When an update is ready, the server checks again and
+closes admission in the same operation. This protects a player who joined
+during the download. The launcher waits for a clean stop before preparing
+new data so the match and the preparation workers do not compete for memory.
+It checks data even if the release is unchanged. Set **Automatic Updates**
+to `0` to keep the installed release while retaining automatic data repair.
+
+The launcher verifies the playlist, network contract and advancing server
+ticks before keeping the new version. If preparation or startup fails, it
+tries the last working server and library and retries later while empty.
+After three failed attempts it leaves that release alone for a day or until
+a newer one. Delete `bfe-managed/attempt.json` to try again sooner. After an
+interrupted attempt, the next start runs the working version first. If the
+rotation plays a game whose original files are missing, the launcher keeps
+its prepared data instead of rebuilding without it.
+Check the panel console and `bfe-managed/failed-prepare.log` for missing
+retail files or storage problems. A panel stop during preparation leaves
+the last working pair intact. The next start discards unfinished work.
+
+To change the panel imports, edit [the generator](../build/native/eggs/generate.py)
+or [the installer](../build/native/eggs/install.sh) and run
+`python3 build/native/eggs/generate.py`. Test both with
+`python3 -B tests/test_server_eggs.py` on Linux with Node.js 24.
+
 ## The updater
 
 The updater is a small Node.js program (Node 22.13 or later, at

@@ -60,6 +60,8 @@ pub struct MapCamera {
     subject_eye: [f64; 3],
     flight_mode: bool,
     flight_first_person: bool,
+    /// Battlefront II restores the on-foot choice on leaving an aircraft.
+    separate_flight_view: bool,
     /// The view on foot, kept while a craft shows its own.
     ground_first_person: bool,
     far_plane: f64,
@@ -127,6 +129,7 @@ impl MapCamera {
             subject_eye: position,
             flight_mode: false,
             flight_first_person: false,
+            separate_flight_view: false,
             ground_first_person: false,
             far_plane: 20000.0,
             extended_fog: None,
@@ -195,17 +198,18 @@ impl MapCamera {
         self.first_person = !self.first_person;
         true
     }
-    /// The VIEWPOINT option's choice: the view now and, aboard a craft, the one the next battle starts in too.
+    /// VIEWPOINT changes the current view. In 2004 it also sets the view after exiting.
     pub fn choose_perspective(&mut self, first: bool) {
         self.first_person = first;
-        self.ground_first_person = first;
+        if !self.flight_mode || !self.separate_flight_view {
+            self.ground_first_person = first;
+        }
     }
     /// The view last used on foot, aboard a craft too: the one the next battle starts in.
     pub fn ground_perspective(&self) -> bool {
         if self.flight_mode { self.ground_first_person } else { self.first_person }
     }
-    // Boarding loads flightFirstPerson. Leaving keeps the active view, as
-    // VehicleDriver.exit does; later ground toggles do not change that setting.
+    // Boarding loads flightFirstPerson. Later ground toggles leave it alone.
     pub fn set_flight_perspective(&mut self, first: bool) {
         self.flight_first_person = first;
         if self.flight_mode {
@@ -219,6 +223,9 @@ impl MapCamera {
                 self.first_person = self.flight_first_person;
             } else {
                 self.flight_first_person = self.first_person;
+                if self.separate_flight_view {
+                    self.first_person = self.ground_first_person;
+                }
             }
             self.flight_mode = flight;
         }
@@ -2463,6 +2470,7 @@ impl Scene {
             ],
             size,
         )?;
+        camera.separate_flight_view = is_swbf2;
         if is_swbf2 && spawn_shots.is_empty() {
             let (sin, cos) = (camera.pitch * 0.5).sin_cos();
             spawn_shots.push(bfe_battle_ui::spawn::CameraShot {
@@ -3704,7 +3712,7 @@ impl Scene {
             };
             resources.hud.target(&mut self.bridge, receiver, replay, ray);
             let reticle = mounted.or_else(||
-                resources.reticle_point(receiver, replay).map(|point| crate::online::hud::Aim { point, project_x: false }));
+                resources.reticle_point(receiver, replay).map(|point| crate::online::hud::Aim { point, project_x: false, detached_pilot: false }));
             resources.hud.aim(&mut self.bridge, camera.snapshot(), reticle, &resources.hulls);
             if let Some((frame, alpha)) = receiver.space.as_ref().and_then(|s| s.sample(receiver.clock.shown)) {
                 frame.draw_lock(alpha, camera.snapshot(), &mut self.bridge, &mut resources.hud.sight.lock);
@@ -5728,6 +5736,26 @@ mod camera_tests {
         assert!(camera.snapshot().values.iter().zip(placed.iter()).all(|(a, b)| (a - b).abs() < 1e-12));
         camera.draw_lifted(0.);
         assert!(camera.snapshot().values.iter().zip(placed.iter()).all(|(a, b)| (a - b).abs() < 1e-12));
+    }
+
+    #[test]
+    fn pilot_view_in_2005_survives_reboarding_without_changing_the_view_on_foot() {
+        let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+        camera.separate_flight_view = true;
+        for ground in [false, true] {
+            camera.choose_perspective(ground);
+            camera.set_flight_perspective(ground);
+            camera.set_flight_mode(true);
+            assert!(camera.toggle_perspective());
+            camera.set_flight_mode(false);
+            assert_eq!(camera.first_person, ground);
+            camera.set_flight_mode(true);
+            assert_eq!(camera.first_person, !ground);
+            camera.choose_perspective(!ground);
+            assert_eq!(camera.ground_perspective(), ground);
+            camera.set_flight_mode(false);
+            assert_eq!(camera.first_person, ground);
+        }
     }
 
     #[test]

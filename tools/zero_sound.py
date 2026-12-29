@@ -447,6 +447,13 @@ def sound_file(path, root=None):
     return data_file(path, root, GAME) or sound_archive(path.split(";", 1)[0].split("\\")[-1])
 
 
+def bank_span(contents, sub, size):
+    """The bytes a bank request contributes, for both loading and naming the bank."""
+    if sub:
+        return contents["sublevels"].get(fnv1a(sub))
+    return (0, size) if contents["banks"] or contents["configs"] else None
+
+
 def write_bank(path, pcm):
     """A battle can continue reading its complete bank while preparation replaces it. A bank that is there
     with these very bytes stays as it is, with its time: a map prepared again (an update of the maps) writes
@@ -879,7 +886,7 @@ def addon_audio(public, map_id, mission, addon):
 def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_archives, common_data, out_root=PUBLIC, root=None,
                 class_sections=None, world_spans=None, *, mission_reader=read_mission_audio,
                 config_reader=config_objects, class_reader=class_sounds, manifest_writer=write_manifest,
-                own_record=False):
+                own_record=False, library=None):
     """The audio a battle loads: its sound sub-level's configs and samples,
     the streams it opens, its class sound keys, and the map's emitters.
     public/audio/index.json maps each mission (and map) to its sub-level.
@@ -887,7 +894,10 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
     With own_record, the mission's own parts (OWN_PARTS) also go to
     <sub-level>/<mission>.json, which only its map writes: several maps'
     missions share a sub-level (the 2005 space battles), and the sub-level's
-    prepared sound.json holds the parts of the greatest map ID that writes it."""
+    prepared sound.json holds the parts of the greatest map ID that writes it.
+    With library (a mod's run: the audio folder of the game's prepared library), a sub-level's name
+    stands for the sound archives it was made from (zero_mod_sound.bank_name) and its sound.json
+    holds nothing of any one mission, so each map that writes it writes the same bytes."""
     if own_record and not (mission_name.isascii() and mission_name.replace("_", "").isalnum()):
         raise ValueError(f"A mission name that cannot name its sound record: {mission_name!r}")
     mission = mission_reader(mission_calls)
@@ -899,20 +909,17 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
     for bank_req in mission["banks"]:
         norm_req, _ = normalize_addon_path(bank_req)
         file_part, _, req_sub = norm_req.replace("\\", "/").split("/")[-1].partition(";")
-        if file_part.lower() == "tat.lvl":
-            loads_tat = True
         path = sound_file(bank_req, root)
         if not readable_archive(path):
             continue
         bdata = read_archive(path)
         contents = archive_contents(bdata)
-        if req_sub:
-            span = contents["sublevels"].get(fnv1a(req_sub))
-            if span is None:
-                continue
-            resolved_levels.append((req_sub, bdata, sublevel_contents(bdata, span), norm_req.lower().startswith("dc:")))
-        elif contents["banks"] or contents["configs"]:
-            resolved_levels.append(("", bdata, contents, norm_req.lower().startswith("dc:")))
+        span = bank_span(contents, req_sub, len(bdata))
+        if span is None:
+            continue
+        loads_tat |= file_part.lower() == "tat.lvl"
+        level = sublevel_contents(bdata, span) if req_sub else contents
+        resolved_levels.append((req_sub, bdata, level, norm_req.lower().startswith("dc:")))
     if not resolved_levels:
         file, _, sub = mission["banks"][0].split("\\")[-1].partition(";")
         print(f"  audio: no sub-level {sub} in {file}", flush=True)
@@ -927,6 +934,9 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
         sub = f"{map_name}_{primary_sub}"
     else:
         sub = primary_sub
+    if library is not None:
+        from zero_mod_sound import bank_name
+        sub = bank_name(library, sub, primary_sub, mission["banks"], root)
 
     # core.lvl's buses, interface sounds, and reverb presets come first; the
     # sub-level's objects follow.
@@ -1002,7 +1012,11 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
         "world": world,
         "names": names,
     }
-    manifest_writer(out_dir / "sound.json", manifest)
+    if library is None:
+        manifest_writer(out_dir / "sound.json", manifest)
+    else:
+        from zero_mod_sound import shared_record
+        manifest_writer(out_dir / "sound.json", shared_record(manifest))
     if own_record:
         manifest_writer(out_dir / f"{mission_name}.json", {key: manifest[key] for key in OWN_PARTS})
     # The index is every map's: a map's one shared read-modify-write, under

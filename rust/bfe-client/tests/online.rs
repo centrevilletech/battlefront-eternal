@@ -199,7 +199,7 @@ fn online_space_receive_publish_and_predict_allocate_nothing() {
     };
     let turret = SpaceTurretState {
         pilot_type: SpaceTurretPilotType::Remote,
-        weapon: SpaceWeaponSpec::default(),
+        weapon: SpaceWeaponSpec { name: "chair_laser".into(), ..Default::default() },
         filter: TurretTargetFilter::default(),
         yaw: 0.0,
         pitch: 0.0,
@@ -218,7 +218,7 @@ fn online_space_receive_publish_and_predict_allocate_nothing() {
         heat: 0.0,
         overheated: false,
         shots_fired: 0,
-        muzzle_offsets: Vec::new(),
+        muzzle_offsets: vec![[0., 0., 1.]],
         muzzle_pivot: [0.0; 3],
         remote_operator: None,
         pending_remote_aim: None,
