@@ -1080,6 +1080,7 @@ impl Replicas {
             };
             effects.frame(history, receiver.clock.shown, own, &mut probe, &mut self.combat);
         }
+        self.combat.note_recon(&prediction.recon_shots);
         self.combat.frame(receiver, tick, dt);
         // The Space rounds' models, and their trails into the effects player's batch the
         // combat frame has just opened.
@@ -1107,6 +1108,21 @@ impl Replicas {
         // A missing rig leaves the authoritative launch in charge.
         let mut recoiled_slot = None;
         for shot in &prediction.shots {
+            if let Some(recon) = shot.recon {
+                let (collision, world) = (&self.collision, self.world);
+                self.combat.predict_recon(
+                    &recon,
+                    shot.tick,
+                    &mut |from, direction, far| {
+                        let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx: direction[0], dy: direction[1], dz: direction[2] };
+                        collision
+                            .borrow_mut()
+                            .ray_hit_masked(world, ray, far, -1, bfe_content::collision::mask::ORDNANCE)
+                            .map(|(_, hit)| hit.distance)
+                    },
+                );
+                continue;
+            }
             let (origin, aim, ignored) = if let Some(gun) = shot.vehicle {
                 let Some(ray) = mounted_ray(
                     gun,
@@ -2250,7 +2266,12 @@ impl Replicas {
         let mut at = 0;
         while at < self.presented.mounted_flashes.len() {
             let entry = &mut self.presented.mounted_flashes[at];
-            let Some(mf) = self.guns.mounted_flashes.get(entry.weapon).copied().flatten() else {
+            let mf = if entry.recon {
+                self.guns.recon_flashes.get(entry.weapon).copied().flatten()
+            } else {
+                self.guns.mounted_flashes.get(entry.weapon).copied().flatten()
+            };
+            let Some(mf) = mf else {
                 self.presented.mounted_flashes.swap_remove(at);
                 continue;
             };

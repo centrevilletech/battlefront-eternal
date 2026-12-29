@@ -3531,7 +3531,7 @@ impl Scene {
             let mut world=Matrix4::default();
             world.elements.copy_from_slice(&camera.snapshot().values[16..32]);world.invert();
             resources.items.hide_piloted_remote = receiver.own.remote.is_some()
-                && (camera.first_person || receiver.own.remote_zoom_step != 0);
+                && (camera.first_person || replay.recon.map_or(receiver.own.remote_zoom_step != 0, |d| d.zoom > 1.));
             resources.animation_view(camera);
             let replica_timer = self.bridge.r.core.profile.clock();
             resources.frame(receiver,receiver.clock.shown,dt.min(8./60.),camera.position,

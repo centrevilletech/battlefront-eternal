@@ -106,6 +106,8 @@ mod space_doors;
 
 #[cfg(test)]
 mod mounted_gun_tests;
+#[cfg(test)]
+mod recon_latency_tests;
 pub(crate) mod ground_doors;
 #[cfg(test)]
 mod swbf2_guns_census;

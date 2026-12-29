@@ -221,6 +221,7 @@ pub(super) struct MountedShotFlash {
     pub(super) fired: f64,
     pub(super) weapon: usize,
     pub(super) lit: bool,
+    pub(super) recon: bool,
 }
 
 const MOUNTED_FLASHES: usize = 64;
@@ -263,6 +264,8 @@ pub struct Presented {
     // 2004 vehicle/turret muzzle flashes & flash lights, plus prediction claim table.
     pub(super) mounted_flashes: Vec<MountedShotFlash>,
     mounted_feedback: super::super::mounted_feedback::MountedFeedback,
+    // Decodes the launches of droid guns, reused by every one of them.
+    bolt: bfe_sim::wire::cosmetics::Compact,
     // The server epoch the kept records belong to.
     epoch: f64,
     // `Math.random()` for the blast and its bone; it decides nothing shared.
@@ -323,6 +326,7 @@ impl Presented {
             swbf2_bones: Vec::new(),
             mounted_flashes: Vec::with_capacity(MOUNTED_FLASHES),
             mounted_feedback: Default::default(),
+            bolt: bfe_sim::wire::cosmetics::Compact { offset: Vec::with_capacity(3), ..Default::default() },
             epoch: f64::NAN,
             rng: jsrt::rng::ClassicRandom::new(
                 std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |t| t.as_nanos() as u32 as f64),
@@ -752,6 +756,25 @@ impl Replicas {
         }
         let classic_mounted_flashes = self.combat.mission_effects.is_none();
         for shot in &prediction.shots {
+            if let Some(recon) = shot.recon {
+                if classic_mounted_flashes
+                    && !shot.suppressed.get()
+                    && self.guns.recon_flashes.get(recon.round).copied().flatten().is_some()
+                {
+                    if self.presented.mounted_flashes.len() == MOUNTED_FLASHES {
+                        self.presented.mounted_flashes.remove(0);
+                    }
+                    self.presented.mounted_flashes.push(MountedShotFlash {
+                        position: recon.origin,
+                        direction: recon.direction,
+                        fired: tick,
+                        weapon: recon.round,
+                        lit: false,
+                        recon: true,
+                    });
+                }
+                continue;
+            }
             if let Some(seat) = shot.mount_key() {
                 if classic_mounted_flashes && !shot.suppressed.get() {
                     let weapon = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
@@ -774,6 +797,7 @@ impl Replicas {
                             fired: tick,
                             weapon,
                             lit: false,
+                            recon: false,
                         });
                     }
                 }
@@ -785,7 +809,31 @@ impl Replicas {
             }
         }
         for field in receiver.publications.iter() {
-            if field.row[r::KIND] != k::COMBAT as f64 || field.row[r::SCHEMA] != 8. {
+            if field.row[r::KIND] != k::COMBAT as f64 {
+                continue;
+            }
+            if field.row[r::SCHEMA] == 1. {
+                let bytes = &field.bytes[..field.length];
+                let round = bytes.get(4..8).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+                let key = (field.row[r::ID] as u32, field.row[r::GENERATION] as u32);
+                // His own droid's flash showed at his trigger press.
+                if classic_mounted_flashes
+                    && self.guns.recon_flashes.get(round).copied().flatten().is_some()
+                    && !prediction.recon_shots.answers(key)
+                    && bfe_sim::wire::cosmetics::decode_bolt_into(1., field.row[r::TICK], bytes, &mut self.presented.bolt).is_ok()
+                {
+                    let bolt = &self.presented.bolt;
+                    if let (Some(position), Some(direction)) = (bolt.view.position, bolt.view.direction) {
+                        let flash = MountedShotFlash { position, direction, fired: bolt.launch_tick, weapon: round, lit: false, recon: true };
+                        if self.presented.mounted_flashes.len() == MOUNTED_FLASHES {
+                            self.presented.mounted_flashes.remove(0);
+                        }
+                        self.presented.mounted_flashes.push(flash);
+                    }
+                }
+                continue;
+            }
+            if field.row[r::SCHEMA] != 8. {
                 continue;
             }
             let Ok(source) = serde_json::from_slice::<Input>(&field.bytes[..field.length]) else {
@@ -851,6 +899,7 @@ impl Replicas {
                             fired: field.row[r::TICK],
                             weapon: source.weapon_id,
                             lit: false,
+                            recon: false,
                         });
                     }
                 }

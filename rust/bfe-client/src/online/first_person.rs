@@ -301,7 +301,7 @@ impl Views {
         // played again.
         let ahead = |weapon: usize| guns.ahead.get(weapon) == Some(&true);
         for shot in &prediction.shots {
-            if shot.vehicle.is_some() { continue; }
+            if shot.vehicle.is_some() || shot.recon.is_some() { continue; }
             let at = units.input[f::COMMANDS] as usize * c::STRIDE;
             if !ahead(guns.ids.get(shot.weapon).copied().unwrap_or(0)) || at + c::STRIDE > units.commands.len() {
                 continue;

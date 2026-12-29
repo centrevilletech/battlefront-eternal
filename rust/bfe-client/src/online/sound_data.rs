@@ -1171,11 +1171,26 @@ impl Prepared {
                 .filter(|span| span.is_finite() && *span > 0.)
         })).collect();
         let mut turret_fire = vec![usize::MAX; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
-        for (_, item) in defs.registry.deployed.iter().filter(|(_, d)| text(d.get("base")) == "portableturret") {
-            let Some(gun) = item.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapon")) else { continue };
-            let (Some(round), Some(&class)) = (gun.get("ordnance"), classes.get(text(gun.get("class")))) else { continue };
-            if let Some(at) = defs.registry.definitions().position(|(_, d)| d.same(round)) {
-                turret_fire[at + 1] = class;
+        for (_, item) in defs.registry.definitions() {
+            match text(item.get("base")) {
+                "portableturret" => {
+                    let Some(gun) = item.get(bfe_content::battle::DEPLOYED_KEY).and_then(|d| d.get("weapon")) else { continue };
+                    let (Some(round), Some(&class)) = (gun.get("ordnance"), classes.get(text(gun.get("class")))) else { continue };
+                    if let Some(at) = defs.registry.definitions().position(|(_, d)| d.same(round)) {
+                        turret_fire[at + 1] = class;
+                    }
+                }
+                "droid" => {
+                    for gun in bfe_sim::world::admit::rows::recon::droid_guns(item)
+                        .and_then(Value::as_array)
+                        .unwrap_or_default()
+                    {
+                        if let (Some(round), Some(&class)) = (super::checkpoint::recon_round(&defs, gun), classes.get(text(gun.get("class")))) {
+                            turret_fire[round] = class;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         // SoundControl.post reads mission-authored VO by listener/owner side.

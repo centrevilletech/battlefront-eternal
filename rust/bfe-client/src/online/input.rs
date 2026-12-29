@@ -1390,9 +1390,8 @@ impl Sender {
     pub fn preview(&mut self, receiver: &Receiver) {
         let own = &receiver.own;
         self.recon_zoom = None;
-        // Instant Action uses the released input encoding for both games.
-        // Select by the battle family, independently of that encoding.
-        if receiver.control_family == bfe_family::GameFamily::Swbf2 && own.alive {
+        // Both games' non-guided recon droids steer from their own correction.
+        if own.alive {
             if let Some((_, _, id)) = own.remote {
                 if let Some(&(_, controls)) = self.recon_turns.iter().find(|(key, _)| *key == id) {
                     let ([yaw, pitch], zoom) = self.history.recon_aim(own, controls);
