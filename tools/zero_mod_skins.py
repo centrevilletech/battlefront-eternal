@@ -44,7 +44,7 @@ import zero_memory
 from zero_family import script_tool, script_tool_args
 from zero_mod_options import load_options_spec
 from zero_mod_replace import SWBF2_NO_EFFECT_TARGETS, load_replaces
-from zero_paths import GAME, PUBLIC, write_text_lf
+from zero_paths import GAME, PUBLIC, step_progress, write_text_lf
 from zero_retry import rmtree
 from zero_skin_sources import BODY_NAME, SkinSources, side_reads
 
@@ -186,11 +186,6 @@ def present_files(groups, chosen, physical=()):
     disabled = {norm_target(sub.get("target")) for choice in chosen.values() for sub in choice.get("files") or []
                 if (sub.get("action") or {}).get("kind") == "disable"}
     return sorted((set(physical) | {k for k, v in flags.items() if v}) - disabled)
-
-
-def step_progress(fraction):
-    if os.environ.get("BFE_STEP_PROGRESS"):
-        print("@@" + json.dumps({"event": "progress", "progress": round(fraction, 3)}), flush=True)
 
 
 class _BatchFailed(Exception):

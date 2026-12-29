@@ -153,10 +153,63 @@ pub fn select_mission(world: &Value, query: &Query) -> Value {
     let battle = name.as_deref().and_then(|n| world.get("missions").and_then(|m| m.get(n))).filter(|b| b.truthy());
     let part = |key: &str| battle.and_then(|b| b.get(key)).filter(|v| v.truthy()).cloned().unwrap_or(Value::Null);
     let mut object: Object = world.as_object().cloned().unwrap_or_default();
-    object.set(Rc::from("mission"), part("mission"));
+    object.set(Rc::from("mission"), trim_pools(part("mission")));
     object.set(Rc::from("spawnScreen"), part("spawnScreen"));
     object.set(Rc::from("vehicles"), part("vehicles"));
     Value::Object(Rc::new(object))
+}
+
+/// The mines and pickups a battle can hold at once, as the game online carries them.
+pub const ITEM_PLACES: f64 = 256.0;
+
+/// A mod written for a patched game may set item pools past what a battle can carry (EGM asks
+/// for 500 mines and 300 pickups). Each of the two then keeps at most half the places; a
+/// mission that fits plays as authored.
+fn trim_pools(mission: Value) -> Value {
+    let Some(pools) = mission.get("pools").and_then(Value::as_object) else { return mission };
+    let size = |name: &str, usual: f64| pools.get(name).map_or(usual, |v| to_number(Some(v)));
+    if size("mine", 50.0) + size("powerupitem", 25.0) <= ITEM_PLACES {
+        return mission;
+    }
+    let mut trimmed = pools.clone();
+    for name in ["mine", "powerupitem"] {
+        if size(name, 0.0) > ITEM_PLACES / 2.0 {
+            trimmed.set(Rc::from(name), Value::Number(ITEM_PLACES / 2.0));
+        }
+    }
+    let mut out = mission.as_object().cloned().unwrap_or_default();
+    out.set(Rc::from("pools"), Value::Object(Rc::new(trimmed)));
+    Value::Object(Rc::new(out))
+}
+
+/// A mod may replace an army and leave out classes a map it does not touch still lists. Those
+/// classes leave the two armies' rosters, so nobody is offered or given one, where the battle was
+/// refused for them; a team with none left is kept as authored, to be refused by name. Locals
+/// without their class have always played, so they stay as authored.
+pub fn fielded_classes(world: Value, has: impl Fn(&str) -> bool) -> Value {
+    let Some(teams) = world.get("mission").and_then(|m| m.get("teams")).and_then(Value::as_object) else { return world };
+    let mut kept_teams = teams.clone();
+    let mut changed = false;
+    for (key, team) in teams.entries() {
+        let classes = team.get("classes").and_then(Value::as_array).unwrap_or(&[]);
+        let held = |entry: &&Value| class_name_of(entry).and_then(Value::as_str).is_none_or(&has);
+        let kept: Vec<Value> = classes.iter().filter(held).cloned().collect();
+        if !matches!(key, "1" | "2") || kept.is_empty() || kept.len() == classes.len() {
+            continue;
+        }
+        let mut team = team.as_object().cloned().unwrap_or_default();
+        team.set(Rc::from("classes"), Value::Array(Rc::new(kept)));
+        kept_teams.set(Rc::from(key), Value::Object(Rc::new(team)));
+        changed = true;
+    }
+    if !changed {
+        return world;
+    }
+    let mut mission = world.get("mission").and_then(Value::as_object).cloned().unwrap_or_default();
+    mission.set(Rc::from("teams"), Value::Object(Rc::new(kept_teams)));
+    let mut out = world.as_object().cloned().unwrap_or_default();
+    out.set(Rc::from("mission"), Value::Object(Rc::new(mission)));
+    Value::Object(Rc::new(out))
 }
 
 /// `selectAIMission(data, mission)`.
@@ -330,4 +383,33 @@ fn a_variant_archive_uses_its_roster_before_the_stock_default() {
     assert_eq!(choice.class_name, "cis_inf_droid");
     assert_eq!(choice.side, "cis_s7");
     assert_eq!(spawn_policy(&Query::parse("?side=rep9"), Some(&battle)).class_name, DEFAULT_UNIT);
+}
+
+#[test]
+fn item_pools_past_what_a_battle_can_carry_are_trimmed() {
+    let pools = |text: &str| {
+        let world = crate::json::parse(&format!(r#"{{"missions":{{"m1c":{{"mission":{{"map":"m1c","pools":{text}}}}}}}}}"#)).unwrap();
+        let mission = select_mission(&world, &Query::parse("?mission=m1c")).get("mission").cloned().unwrap();
+        assert_eq!(mission.get("map").and_then(Value::as_str), Some("m1c"));
+        ["mine", "powerupitem", "bullet"].map(|name| mission.get("pools").and_then(|p| p.get(name)).map(|v| to_number(Some(v))))
+    };
+    assert_eq!(pools(r#"{"mine":500,"powerupitem":300,"bullet":900}"#), [Some(128.), Some(128.), Some(900.)]);
+    assert_eq!(pools(r#"{"mine":250}"#), [Some(128.), None, None]);
+    assert_eq!(pools(r#"{"mine":200,"powerupitem":56}"#), [Some(200.), Some(56.), None], "a full table plays as authored");
+}
+
+#[test]
+fn a_class_nobody_has_leaves_the_armies_and_never_the_locals() {
+    let listed = |classes: &str| {
+        let world = crate::json::parse(&format!(r#"{{"mission":{{"teams":{{"1":{{"classes":[{classes}]}},"3":{{"classes":[{classes}]}}}}}}}}"#)).unwrap();
+        let out = fielded_classes(world, |name| name != "gone");
+        ["1", "3"].map(|team| {
+            let team = out.get("mission").and_then(|m| m.get("teams")).and_then(|t| t.get(team));
+            team.and_then(|t| t.get("classes")).and_then(Value::as_array).unwrap()
+                .iter().map(|c| class_name_of(c).and_then(Value::as_str).unwrap().to_string()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(listed(r#"["gone",10],["b",4]"#), [vec!["b"], vec!["gone", "b"]]);
+    assert_eq!(listed(r#"["b",10],["gone",4]"#), [vec!["b"], vec!["b", "gone"]]);
+    assert_eq!(listed(r#"["gone",10]"#), [vec!["gone"], vec!["gone"]], "an army with none left is refused by name");
 }

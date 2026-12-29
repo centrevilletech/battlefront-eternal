@@ -41,6 +41,8 @@ const STILL_PREPARING: &str = "This mod is still being prepared by an earlier st
 #[derive(Debug, Default)]
 pub(crate) struct RunProgress {
     weights: BTreeMap<String, f64>,
+    /// The tools are still finding out what there is to prepare: their plan is not the whole.
+    finding: bool,
     finished: BTreeSet<String>,
     partial: BTreeMap<String, f64>,
     /// Weight of the steps this run finished itself (not found finished already).
@@ -69,6 +71,7 @@ impl RunProgress {
         let text = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or("").to_string();
         match event.get("event").and_then(Value::as_str) {
             Some("plan") => {
+                self.finding = event.get("more").and_then(Value::as_bool).unwrap_or(false);
                 for step in event.get("steps").and_then(Value::as_array).into_iter().flatten() {
                     let key = step.get("key").and_then(Value::as_str).unwrap_or("").to_string();
                     let weight = step.get("weight").and_then(Value::as_f64).filter(|w| w.is_finite() && *w > 0.0);
@@ -171,14 +174,14 @@ impl RunProgress {
         // completion event, including while a long script batch is running.
         let complete = self.weights.keys().all(|key| self.finished.contains(key));
         let ceiling = if complete { 1.0 } else { 0.99 };
-        if total > 0.0 { (self.done() / total).clamp(0.0, ceiling) as f32 } else { 0.0 }
+        if total > 0.0 && !self.finding { (self.done() / total).clamp(0.0, ceiling) as f32 } else { 0.0 }
     }
 
     /// Seconds left at this run's measured rate, excluding cached work.
     pub(crate) fn eta(&self, now: Instant) -> Option<f64> {
         let started = self.first_start?;
         let ran = self.ran + self.partial_weight();
-        (ran > 0.0).then(|| now.duration_since(started).as_secs_f64() * (self.total() - self.done()).max(0.0) / ran)
+        (ran > 0.0 && !self.finding).then(|| now.duration_since(started).as_secs_f64() * (self.total() - self.done()).max(0.0) / ran)
     }
 }
 
@@ -260,11 +263,11 @@ pub(crate) fn read_receipt(dir: &Path) -> Result<(bool, Vec<ModMission>, Vec<Str
 /// of how it plays online left out, and so are the Enhanced sound, which a player may leave out
 /// and whose encoded bytes differ from system to system, and the record of what the mod changed,
 /// made from the rest) and its bytes.
-fn prepared_digest(dir: &Path, progress: impl FnMut(usize, usize)) -> Result<(String, f64), String> {
+fn prepared_digest(dir: &Path, cancel: &CancelToken, progress: impl FnMut(usize, usize)) -> Result<(String, f64), String> {
     let skip = [RECEIPT, LOCK, crate::mods::options::OPTIONS_RECEIPT, bfe_content::mods::MOD_PLAY_FILE];
     let mut files = BTreeMap::new();
     list_files(dir, dir, &skip, &mut files)?;
-    hash_files(files, |rel| rel.starts_with("audio/enhanced/") || rel == bfe_content::mods_changes::CHANGES_FILE, progress)
+    hash_files(files, |rel| rel.starts_with("audio/enhanced/") || rel == bfe_content::mods_changes::CHANGES_FILE, cancel, progress)
 }
 
 /// The SHA-256 of the files a mod plays with: each file under its add-on folders and data
@@ -276,7 +279,7 @@ fn prepared_digest(dir: &Path, progress: impl FnMut(usize, usize)) -> Result<(St
 /// under any spelling of its folders and under any id. A mod with neither hashes every file of
 /// its `source/` folder the same way, by its path in lower case.
 pub(crate) fn source_digest_with_progress(
-    source: &Path, addon_dirs: &[String], data_roots: &[String], progress: impl FnMut(usize, usize),
+    source: &Path, addon_dirs: &[String], data_roots: &[String], cancel: &CancelToken, progress: impl FnMut(usize, usize),
 ) -> Result<String, String> {
     fn ordered(dirs: &[String]) -> Vec<&String> {
         let mut dirs: Vec<&String> = dirs.iter().collect();
@@ -308,12 +311,12 @@ pub(crate) fn source_digest_with_progress(
         everything.into_iter().filter_map(|(rel, path)| Some((mod_setting(&rel)?, rel.to_lowercase(), path))).collect();
     settings.sort();
     files.extend(settings.into_iter().map(|(leaf, _, path)| (format!("setting/{leaf}"), path)));
-    hash_files(files, |_| false, progress).map(|(hash, _)| hash)
+    hash_files(files, |_| false, cancel, progress).map(|(hash, _)| hash)
 }
 
 #[cfg(test)]
 pub(crate) fn source_digest(source: &Path, addon_dirs: &[String], data_roots: &[String]) -> Result<String, String> {
-    source_digest_with_progress(source, addon_dirs, data_roots, |_, _| {})
+    source_digest_with_progress(source, addon_dirs, data_roots, &CancelToken::new(), |_, _| {})
 }
 
 /// A file beside a mod's game files that says nothing of how it plays: a read-me, a document,
@@ -361,7 +364,7 @@ fn list_files(base: &Path, at: &Path, skip: &[&str], out: &mut BTreeMap<String, 
 
 /// Each file's path, size and SHA-256, in path order, and their bytes.
 fn hash_files(
-    files: BTreeMap<String, PathBuf>, unhashed: impl Fn(&str) -> bool, mut progress: impl FnMut(usize, usize),
+    files: BTreeMap<String, PathBuf>, unhashed: impl Fn(&str) -> bool, cancel: &CancelToken, mut progress: impl FnMut(usize, usize),
 ) -> Result<(String, f64), String> {
     let mut whole = Sha256::new();
     let mut bytes = 0.0;
@@ -372,7 +375,9 @@ fn hash_files(
         if unhashed(&rel) {
             bytes += fs::metadata(&path).map_or(0.0, |meta| meta.len() as f64);
         } else {
-            let (size, sha) = crate::archive::hash_file(&path)?;
+            let (size, sha) = crate::archive::hash_file_with(&path, |_| {
+                if cancel.is_cancelled() { Err(CANCELLED_MSG.to_string()) } else { Ok(()) }
+            })?;
             bytes += size;
             whole.update(format!("{rel}\0{size}\0{sha}\n").as_bytes());
         }
@@ -489,12 +494,12 @@ const SWBF1_LIBRARY_DIRS: &[&str] = &["audio", "common", "sides"];
 /// Enhanced version of (whose files the same as the library's its preparation left out). Writes
 /// the record of what the mod changed (bfe_content::mods_changes). Returns how many files were
 /// linked and how many copied.
-pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, missions: &[ModMission]) -> Result<(u32, u32), String> {
+pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, missions: &[ModMission], cancel: &CancelToken) -> Result<(u32, u32), String> {
     fn walk(
         base: &Path,
         dir: &Path,
         rel: &str,
-        (top, sound): (&[&str], &OwnSound),
+        (top, sound, cancel): (&[&str], &OwnSound, &CancelToken),
         counts: &mut (u32, u32),
     ) -> Result<(), String> {
         let from = if rel.is_empty() { base.to_path_buf() } else { base.join(rel) };
@@ -504,6 +509,9 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, mis
             .collect();
         entries.sort_by_key(fs::DirEntry::file_name);
         for entry in entries {
+            if cancel.is_cancelled() {
+                return Err(CANCELLED_MSG.to_string());
+            }
             let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
             let kind = entry.file_type().map_err(|e| format!("Failed reading {}: {e}", entry.path().display()))?;
             // Standalone servers can keep this very work folder below the
@@ -517,7 +525,7 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, mis
                 continue;
             }
             if kind.is_dir() {
-                walk(base, dir, &child, (top, sound), counts)?;
+                walk(base, dir, &child, (top, sound, cancel), counts)?;
             } else if kind.is_file() {
                 let target = dir.join(&child);
                 if target.exists() {
@@ -556,7 +564,7 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, mis
         .filter(|bank| sound.enhanced_from_library(bank))
         .collect();
     let mut counts = (0, 0);
-    walk(base, dir, "", (top, &sound), &mut counts)?;
+    walk(base, dir, "", (top, &sound, cancel), &mut counts)?;
     if !sound.streams.is_empty() {
         for bank in sound.enhanced.iter().filter(|bank| !sound.manifests.contains(&bank.to_ascii_lowercase())) {
             strip_streams(&dir.join("audio/enhanced").join(bank).join("manifest.json"), &sound.streams)?;
@@ -866,10 +874,10 @@ pub(crate) fn report(mod_id: &str, progress: &RunProgress, now: Instant) -> ModI
 
 /// The record of a mod after a complete preparation into `dir` for `generation`.
 pub(crate) fn prepared_record(
-    mut record: ModRecord, dir: &Path, generation: u32, progress: impl FnMut(usize, usize),
+    mut record: ModRecord, dir: &Path, generation: u32, cancel: &CancelToken, progress: impl FnMut(usize, usize),
 ) -> Result<ModRecord, String> {
     let (_, missions, problems, _) = read_receipt(dir)?;
-    let (hash, bytes) = prepared_digest(dir, progress)?;
+    let (hash, bytes) = prepared_digest(dir, cancel, progress)?;
     record.missions = missions;
     record.prepared_hash = Some(hash);
     record.prepared_generation = Some(generation);
@@ -887,6 +895,38 @@ pub(crate) fn prepared_record(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finding_the_maps_is_not_the_whole_preparation() {
+        let now = Instant::now();
+        let mut run = RunProgress::default();
+        let mut say = |line: &str| assert!(run.line(line, now), "{line}");
+        say(r#"@@{"event":"plan","more":true,"steps":[{"key":"catalog","weight":1}]}"#);
+        say(r#"@@{"event":"step","key":"catalog","status":"start","label":"Reading the mod's maps"}"#);
+        say(r#"@@{"event":"step","key":"catalog","status":"done","label":"Reading the mod's maps"}"#);
+        assert_eq!((run.fraction(), run.eta(now + Duration::from_secs(9))), (0.0, None), "the rest is not planned yet");
+        run.line(r#"@@{"event":"plan","steps":[{"key":"catalog","weight":1},{"key":"map:qq1","weight":9}]}"#, now);
+        assert_eq!(run.fraction(), 0.1);
+        run.line(r#"@@{"event":"step","key":"map:qq1","status":"start","label":"Quarry"}"#, now);
+        run.line(r#"@@{"event":"step","key":"map:qq1","status":"running","label":"Quarry","progress":0.5}"#, now);
+        assert_eq!((run.fraction(), run.label.as_str()), (0.55, "Quarry (50%)"), "a long map moves");
+    }
+
+    #[test]
+    fn checking_and_linking_stop_when_told_to() {
+        let base = std::env::temp_dir().join(format!("bfe-mods-stop-{}-{}", std::process::id(), crate::archive::random_hex_suffix()));
+        let (dir, library) = (base.join("mod"), base.join("library"));
+        fs::create_dir_all(library.join("common/shell")).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(library.join("common/shell/shell.json"), b"{}").unwrap();
+        fs::write(dir.join("a.lvl"), b"ucfb").unwrap();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert_eq!(prepared_digest(&dir, &cancel, |_, _| {}).unwrap_err(), CANCELLED_MSG);
+        assert_eq!(source_digest_with_progress(&dir, &[], &[], &cancel, |_, _| {}).unwrap_err(), CANCELLED_MSG);
+        assert_eq!(fill_from_library(&dir, &library, GameFamily::Swbf1, &[], &cancel).unwrap_err(), CANCELLED_MSG);
+        let _ = fs::remove_dir_all(base);
+    }
 
     #[test]
     fn a_mods_shader_patch_settings_are_found_wherever_it_keeps_them_nearest_the_top_first() {
@@ -939,7 +979,7 @@ mod tests {
             let root = base.join(folder).join("pack/prepared/21.work/swbf2/.content");
             fs::create_dir_all(&root).unwrap();
             fs::write(root.join("own"), b"addon").unwrap();
-            fill_from_library(&root, base, GameFamily::Swbf2, &[]).unwrap();
+            fill_from_library(&root, base, GameFamily::Swbf2, &[], &CancelToken::new()).unwrap();
             assert_eq!(fs::read(root.join("common/common.json")).unwrap(), b"library");
             assert!(!root.join("mods").exists() && !root.join(folder).exists());
         }
@@ -957,7 +997,7 @@ mod tests {
         fs::write(library.join("common/shell/load2.json"), catalog.to_string()).unwrap();
         fs::write(library.join(".prepare-swbf2.json"), b"{}").unwrap();
         fs::create_dir_all(&root).unwrap();
-        fill_from_library(&root, &library, GameFamily::Swbf2, &[]).unwrap();
+        fill_from_library(&root, &library, GameFamily::Swbf2, &[], &CancelToken::new()).unwrap();
         let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
             map_color: None,
             map_name_key: None, mode_description: None,
@@ -1018,7 +1058,7 @@ mod tests {
             map_name_key: None, mode_description: None,
             era: "cw".into(), era_name: String::new(), mode: "con".into(), mode_name: String::new(),
             script: "qq1c_con".into(), singleplayer: true, online: true };
-        fill_from_library(&root, &library, GameFamily::Swbf2, &[mission]).unwrap();
+        fill_from_library(&root, &library, GameFamily::Swbf2, &[mission], &CancelToken::new()).unwrap();
         assert!(!root.join("audio/unused").exists());
         assert!(!root.join("audio/enhanced/unused").exists());
         assert!(!root.join("audio/streams/s3.bin").exists());
@@ -1138,15 +1178,15 @@ mod tests {
         }));
         assert_eq!(problems.len(), 1);
         let mut checks = Vec::new();
-        let (hash, bytes) = prepared_digest(&dir, |done, total| checks.push((done, total))).unwrap();
+        let (hash, bytes) = prepared_digest(&dir, &CancelToken::new(), |done, total| checks.push((done, total))).unwrap();
         assert_eq!(checks, [(0, 1), (1, 1)]);
         fs::write(dir.join(RECEIPT), b"{\"complete\":true,\"game\":\"elsewhere\"}").unwrap();
-        assert_eq!(prepared_digest(&dir, |_, _| {}).unwrap(), (hash.clone(), bytes), "the record is not part of the content");
+        assert_eq!(prepared_digest(&dir, &CancelToken::new(), |_, _| {}).unwrap(), (hash.clone(), bytes), "the record is not part of the content");
         assert_eq!(bytes, 2.0);
         fs::write(dir.join(bfe_content::mods::MOD_PLAY_FILE), b"{}").unwrap();
-        assert_eq!(prepared_digest(&dir, |_, _| {}).unwrap(), (hash.clone(), bytes), "how it plays online is not part of it");
+        assert_eq!(prepared_digest(&dir, &CancelToken::new(), |_, _| {}).unwrap(), (hash.clone(), bytes), "how it plays online is not part of it");
         fs::write(dir.join("maps/qq1/map.json"), b"{ }").unwrap();
-        assert_ne!(prepared_digest(&dir, |_, _| {}).unwrap().0, hash);
+        assert_ne!(prepared_digest(&dir, &CancelToken::new(), |_, _| {}).unwrap().0, hash);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1162,7 +1202,7 @@ mod tests {
         fs::write(one.join("data/_lvl_pc/maps/qq1.lvl"), b"first").unwrap();
         fs::write(two.join("data/_lvl_pc/side/aaa.lvl"), b"first").unwrap();
         let mut checks = Vec::new();
-        let hash = source_digest_with_progress(&one, &[], &[], |done, total| checks.push((done, total))).unwrap();
+        let hash = source_digest_with_progress(&one, &[], &[], &CancelToken::new(), |done, total| checks.push((done, total))).unwrap();
         assert_eq!(checks.first(), Some(&(0, 2)));
         assert_eq!(checks.last(), Some(&(2, 2)));
         assert_eq!(hash, source_digest(&two, &[], &[]).unwrap(), "written in another order");

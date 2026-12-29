@@ -440,6 +440,9 @@ pub fn run_stages(world: &mut World, content: &Content, cx: &mut Cx, rows: &mut 
                 receipts.setup.state_a = cx.options.seed;
                 receipts.setup.state_b = cx.options.seed ^ 0x9e37_79b9;
                 receipts.setup.unit_scale = cx.options.bots.unit_scale();
+                if cx.battle.family == bfe_family::GameFamily::Swbf1 {
+                    receipts.setup.most_a_team = rows::ai::ROSTER_CAPACITY;
+                }
                 receipts.setup.tier = cx.options.bots.tier();
                 cx.ids.ai = Some(receipts);
                 let calls = super::rows::ai::run_stage(world, cx)?;

@@ -654,8 +654,8 @@ fn apply_environment(config: &mut ServerConfig) -> Result<(), String> {
     config.check_external()
 }
 
-/// Runs the headless dedicated server (`bfeserver --serve` or the menu's Start server).
-fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result<(), String> {
+/// Has `SIGINT` and `SIGTERM` ask for a shutdown instead of ending the program.
+fn catch_signals() {
     // SAFETY: `handle_signal` is an `extern "C"` function that only performs an atomic store to
     // `SHUTDOWN_REQUESTED`, which is async-signal-safe under POSIX for `SIGINT` and `SIGTERM`.
     unsafe {
@@ -668,6 +668,11 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             handle_signal as *const () as libc::sighandler_t,
         );
     }
+}
+
+/// Runs the headless dedicated server (`bfeserver --serve` or the menu's Start server).
+fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result<(), String> {
+    catch_signals();
 
     let started_at = now_unix_ms();
     // Why no match can start, for stderr and the health page; `fault` when the config is broken.
@@ -1067,8 +1072,20 @@ fn main() {
             return;
         }
         Command::Mods(arguments) => {
+            let cancel = bfe_desktop::mods::CancelToken::new();
             let outcome = bfe_server::mods_cli::parse(&arguments).and_then(|args| {
-                bfe_server::mods_cli::run(&cli.dir.clone().unwrap_or_else(state_dir), args, &mut std::io::stdout())
+                if args.command.can_stop() {
+                    // Ctrl+C stops it where it can go on, not in the middle of a file.
+                    catch_signals();
+                    let stop = cancel.clone();
+                    std::thread::spawn(move || {
+                        while !SHUTDOWN_REQUESTED.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        stop.cancel();
+                    });
+                }
+                bfe_server::mods_cli::run(&cli.dir.clone().unwrap_or_else(state_dir), args, &cancel, &mut std::io::stdout())
             });
             if let Err(error) = outcome {
                 eprintln!("bfeserver: {error}");
