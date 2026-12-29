@@ -1,6 +1,6 @@
 //! The console layouts use physical button positions, independent of the player's keyboard map.
 pub mod assist;
-use super::{Action, BattleCommands, FlightAction, FlightHeld, Held, Swbf2Actions};
+use super::{Action, BattleCommands, ClientLook, FlightAction, FlightHeld, Held, Swbf2Actions};
 use bfe_family::GameFamily;
 use bfe_interface::hotkeys::ControlContext;
 use serde::{Deserialize, Serialize};
@@ -399,6 +399,8 @@ pub struct Controller {
     pub(super) fire_presses: [u32; 2],
     stance_tap: Option<u32>,
     full_ticks: u16,
+    /// Mouse counts in this command before the on-foot stick and assist were added ([`StickTurn`]).
+    pub(crate) mouse_before_stick: Option<[f64; 2]>,
     /// The seat is a 2005 turret on a server that turns it by its class speeds: the look stick
     /// is a speed (sent as the pad's axes), not mouse movement the turret would bank.
     pub rate_turret: bool,
@@ -413,6 +415,7 @@ impl Controller {
         self.axes = [0.; 4];
         self.stance_tap = None;
         self.full_ticks = 0;
+        self.mouse_before_stick = None;
         self.seat = None;
         self.assist = assist::Assist::default();
         self.fire_presses = [0; 2];
@@ -454,6 +457,7 @@ impl Controller {
     }
 
     pub fn sample(&mut self, commands: &mut BattleCommands, extra: &mut Swbf2Actions) {
+        self.mouse_before_stick = None;
         let Some((game, seat)) = self.seat else {
             return;
         };
@@ -498,9 +502,13 @@ impl Controller {
                 let counts = 24. * gain * accel * (1. - self.assist.slowdown);
                 let mouse_sign = if cmd.invert == Some(true) { -1. } else { 1. };
                 let scale = if cmd.mouse_scale.is_finite() && cmd.mouse_scale > 0. { cmd.mouse_scale.min(2.) } else { 1. };
+                let mouse = [look.x, look.y];
                 look.x += (aim[0] * counts + self.assist.follow[0]) / scale;
                 look.y +=
                     (aim[1] * counts * invert + self.assist.follow[1]) * mouse_sign / scale;
+                if second && matches!(seat, ControlContext::Infantry | ControlContext::Jedi) && mouse != [look.x, look.y] {
+                    self.mouse_before_stick = Some(mouse);
+                }
             }
             // Keep the direction holds for gestures, recon and seat changes. A
             // movement key (even an opposing pair) owns the entire foot sample.
@@ -647,6 +655,50 @@ impl Controller {
                 }
             }
         }
+    }
+}
+
+/// The turn of the look stick on foot in a local 2005 battle, between two ticks. The stick is read
+/// once a tick, so its whole turn at once would show as a step on a faster display. Each frame draws
+/// the part that belongs to it instead, and a command takes only what its frame draws, as it does
+/// with the mouse: the world's aim, and so every shot, is the crosshair's.
+#[derive(Default)]
+pub(crate) struct StickTurn {
+    /// The look counts of the stick and the aim assist in the newest tick.
+    counts: [f64; 2],
+    /// The part of them (0 to 1) the commands have taken.
+    taken: f64,
+}
+
+impl StickTurn {
+    /// Gives a frame's commands the turn the frame draws, `alpha` of the way into its newest tick:
+    /// what the last frame's commands left, each earlier tick's turn and that part of the newest.
+    /// The first command takes all of it, as it takes the mouse. Each look comes with its counts
+    /// before the stick was added, if it was. Without a command nothing changes.
+    pub(crate) fn take<'a>(&mut self, looks: impl Iterator<Item = (&'a mut ClientLook, Option<[f64; 2]>)>, alpha: f64) {
+        let mut turn = [0.; 2];
+        let mut first = None;
+        for (look, mouse) in looks {
+            let left = self.loose(1.);
+            turn = [turn[0] + left[0], turn[1] + left[1]];
+            let [x, y] = mouse.unwrap_or([look.x, look.y]);
+            *self = Self { counts: [look.x - x, look.y - y], taken: 0. };
+            (look.x, look.y) = (x, y);
+            if first.is_none() {
+                first = Some(look);
+            }
+        }
+        if let Some(look) = first {
+            let part = self.loose(alpha);
+            self.taken = alpha.clamp(0., 1.);
+            look.x += turn[0] + part[0];
+            look.y += turn[1] + part[1];
+        }
+    }
+
+    /// The counts a frame `alpha` of the way into the newest tick draws and no command has taken.
+    pub(crate) fn loose(&self, alpha: f64) -> [f64; 2] {
+        self.counts.map(|count| count * (alpha.clamp(0., 1.) - self.taken).max(0.))
     }
 }
 
@@ -838,6 +890,52 @@ mod tests {
                 (0, 0., 0., [0.; 4])
             );
         }
+    }
+
+    // What the commands have taken and the loose rest are always the drawn turn. A frame that sends a
+    // command leaves nothing loose, and the mouse goes with the first command at once.
+    #[test]
+    fn commands_take_the_stick_turn_their_frame_draws_and_all_of_the_mouse() {
+        let mut input = BattleInput::default();
+        input.controller.occupy(Swbf2, Infantry);
+        input.controller.axes = [0., 0., 0.8, -0.4];
+        let mut stick = StickTurn::default();
+        // The turn of every tick before the newest (with the mouse), the newest one's, and what was taken.
+        let (mut before, mut newest, mut taken) = ([0.; 2], [0.; 2], [0.; 2]);
+        let mut tick = 0;
+        for (steps, alpha, motion) in [
+            (1, 0.25, 0.), (0, 0.75, 0.), (1, 0.5, 7.), (3, 0.125, -4.), (0, 0.5, 0.), (0, 1., 0.), (1, 0., 3.), (1, 1., 0.), (1, 0.75, 0.),
+        ] {
+            input.motion(motion, 0.);
+            before[0] += motion;
+            let mut looks = Vec::new();
+            for _ in 0..steps {
+                tick += 1;
+                let ((_, look, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+                let mouse = input.controller.mouse_before_stick.unwrap();
+                before = [before[0] + newest[0], before[1] + newest[1]];
+                newest = [look.x - mouse[0], look.y - mouse[1]];
+                assert!(newest[0] > 0. && newest[1] < 0.);
+                looks.push((look, Some(mouse)));
+            }
+            stick.take(looks.iter_mut().map(|(look, mouse)| (look, *mouse)), alpha);
+            for (i, (look, _)) in looks.iter().enumerate() {
+                assert!(i == 0 || (look.x, look.y) == (0., 0.), "the first command takes the frame's turn");
+                taken = [taken[0] + look.x, taken[1] + look.y];
+            }
+            let loose = stick.loose(alpha);
+            assert!(steps == 0 || loose == [0.; 2]);
+            let off = |i: usize| (taken[i] + loose[i] - before[i] - newest[i] * alpha).abs();
+            assert!(off(0) < 1e-9 && off(1) < 1e-9, "{steps} {alpha}");
+        }
+        // Letting go of the pad (or opening a menu) ends the turn already begun with the next command.
+        input.release_controller();
+        let ((_, look, ..), _) = input.sample_battle(tick + 1, 1, true, 1., 1., false);
+        let mut looks = [(look, input.controller.mouse_before_stick)];
+        assert_eq!(looks[0].1, None);
+        stick.take(looks.iter_mut().map(|(look, mouse)| (look, *mouse)), 0.25);
+        assert!((looks[0].0.x - newest[0] * 0.25).abs() < 1e-9 && (looks[0].0.y - newest[1] * 0.25).abs() < 1e-9);
+        assert_eq!(stick.loose(1.), [0.; 2]);
     }
 
     #[test]
