@@ -1270,6 +1270,15 @@ impl Replicas {
             self.slots[slot].weapon = self.weapon_classes.get(row[r::WEAPON] as usize).copied().flatten();
             self.slots[slot].walker = kind == k::DROIDEKA;
             self.slots[slot].class = row[r::CLASS_ID] as usize;
+            // Two guns can share a bank. A reload belongs to the gun that started it.
+            let actor = self.slots[slot].actor;
+            if self.slots[slot].primary != row[r::WEAPON] as usize
+                && self.units.actor_animation(actor).and_then(|a| a.acting()) == Some(bfe_pose::display::RELOAD)
+            {
+                if let Some(end) = self.command(actor, kind::END_WEAPON) {
+                    end[command::ACTION] = -1.;
+                }
+            }
             self.slots[slot].primary = row[r::WEAPON] as usize;
             self.slots[slot].charge = row[r::CHARGE];
             if kind == k::DROIDEKA {
