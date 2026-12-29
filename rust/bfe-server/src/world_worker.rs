@@ -1826,7 +1826,8 @@ impl NativeWorldHost {
                 && !matches!(mission.as_ref().map(|m| &m.startup), Some(MissionStartup::Parked(_))) => return Err(err.to_string()),
             // A refused admission leaves the service up and not ready. Discard
             // partial native owners before admitting any synthetic connections.
-            Err(_err) => {
+            Err(err) => {
+                eprintln!("The battle on {map} could not start: {err}");
                 let _ = context.dispose();
                 context = Context::new();
                 let _ = context.players_init();

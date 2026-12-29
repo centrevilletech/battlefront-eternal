@@ -33,6 +33,8 @@ struct Entry {
     gunner: Option<Ref<Unit>>,
     bodies: [Option<Ref<Body>>; 3],
     explosion: Option<DefId>,
+    /// Its blast is being applied now.
+    exploding: bool,
     // Trap.sphere always observes the build pad, including while logs swing.
     trap_sphere: Option<(Vector3, f64)>,
 }
@@ -276,6 +278,7 @@ pub fn f3_building_in(world_ctx: &mut crate::world::owner::World) {
         gunner: frame.gunner,
         bodies,
         explosion: input.explosion.map(DefId),
+        exploding: false,
         trap_sphere: input.trap_sphere.map(|b| (v(b.center), b.radius)),
     });
     // TurretTarget and ObjectiveTarget already have their mixed registry ids.
@@ -486,7 +489,9 @@ impl props::World for BuildingWorld<'_, '_> {
         if let Some(definition) = f3::props_in(&mut self.w.units).entries[self.index].explosion {
             // Game builds these callbacks with a null explosion owner, even
             // when the building remembers who killed its turret gunner.
+            f3::props_in(&mut self.w.units).entries[self.index].exploding = true;
             crate::combat::live::blast_in(self.w, definition, a(position), OrdnanceOwner::Null, Some(self.services.reborrow()));
+            f3::props_in(&mut self.w.units).entries[self.index].exploding = false;
         }
         self.reload(frame);
     }

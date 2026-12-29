@@ -150,13 +150,16 @@ fn is_document(lower: &str) -> bool {
     DOCUMENT_EXTENSIONS.contains(&extension(name))
 }
 
-/// The folders where the game's own program would be (lowercase): the top of the source, a
-/// `GameData` folder, and the folder holding a `data/_lvl_pc` tree or an `addon` folder that
-/// is not itself an add-on.
+/// The folders where the game's own program would be (lowercase): the top of the source (unless
+/// it holds a `GameData` folder, where the program is instead), a `GameData` folder, and the
+/// folder holding a `data/_lvl_pc` tree or an `addon` folder that is not itself an add-on.
 fn game_folders(files: &[SourceFileEntry]) -> BTreeSet<String> {
     let lower: Vec<String> = files.iter().map(|f| f.rel_path.to_ascii_lowercase()).collect();
     let addons: BTreeSet<&str> = lower.iter().filter(|p| file_name(p) == "addme.script").map(|p| parent_dir(p)).collect();
-    let mut out = BTreeSet::from([String::new()]);
+    let mut out = BTreeSet::new();
+    if !lower.iter().any(|p| p.starts_with("gamedata/")) {
+        out.insert(String::new());
+    }
     for path in &lower {
         let parts: Vec<&str> = path.split('/').collect();
         for (index, segment) in parts.iter().enumerate().take(parts.len().saturating_sub(1)) {
@@ -262,10 +265,18 @@ pub fn user_script_slot(rel: &str) -> Option<&str> {
     (!slot.is_empty() && slot.bytes().all(|b| b.is_ascii_digit())).then_some(slot)
 }
 
+/// First-person models only the 2005 game has. Both games have an `fpm/` folder, and every
+/// file name in the 2004 game's is in the 2005 game's too.
+const SWBF2_ONLY_FPM: &[&str] = &[
+    "all/allbothn.lvl", "all/alleng.lvl", "all/allhstat.lvl", "all/allhstrm.lvl", "all/allleia.lvl",
+    "all/alllstat.lvl", "all/alllstrm.lvl", "cis/cisfett.lvl", "cis/cisoff.lvl", "imp/impboba.lvl",
+    "rep/repcomm.lvl", "rep/repfelsn.lvl",
+];
+
 /// File names only the 2005 game's `data/_lvl_pc` holds (lowercase, relative to a root).
 fn swbf2_only(rel_under_root: &str) -> bool {
     matches!(rel_under_root, "ingame.lvl" | "inshell.lvl" | "global.lvl")
-        || rel_under_root.starts_with("fpm/")
+        || rel_under_root.strip_prefix("fpm/").is_some_and(|name| SWBF2_ONLY_FPM.contains(&name))
         || rel_under_root == "sound/global.lvl"
         || (!rel_under_root.contains('/') && user_script_slot(rel_under_root).is_some())
 }
@@ -740,7 +751,16 @@ pub fn inspect_mod_source(
     source_path: &Path,
     prepared_games: [bool; 2],
 ) -> Result<(ModInspection, SourceListing), String> {
-    if let Some(layers) = package::open_layers(source_path, 1)? {
+    inspect_with_cancel(source_path, prepared_games, &crate::mods::CancelToken::new())
+}
+
+pub(super) fn inspect_with_cancel(
+    source_path: &Path, prepared_games: [bool; 2], cancel: &crate::mods::CancelToken,
+) -> Result<(ModInspection, SourceListing), String> {
+    if cancel.is_cancelled() {
+        return Err(super::CANCELLED_MSG.to_string());
+    }
+    if let Some(layers) = package::open_layers(source_path, 1, cancel)? {
         return inspect_layers(source_path, &layers, prepared_games);
     }
     let listing = list_source_files(source_path)?;
@@ -779,7 +799,7 @@ pub fn inspect_layers(
     if let Some(first) = installers.first() {
         let kind = crate::mods::installer::InstallerKind::label_of(&first.part.kind);
         notes.push(if installers.len() == 1 {
-            format!("Read from its installer program, a {kind} (\"{}\"), as data: the installer is never run.", first.part.title)
+            format!("Read from its installer program ({kind}, \"{}\"), as data: the installer is never run.", first.part.title)
         } else {
             let titles: Vec<String> = installers.iter().map(|l| format!("\"{}\"", l.part.title)).collect();
             format!(
@@ -1138,7 +1158,8 @@ mod tests {
     #[test]
     fn layout_markers_tell_the_games_apart() {
         assert!(swbf2_only("ingame.lvl"));
-        assert!(swbf2_only("fpm/abc.lvl"));
+        assert!(swbf2_only("fpm/all/alleng.lvl"));
+        assert!(!swbf2_only("fpm/all/allfalcon.lvl"), "both games have an fpm folder");
         assert!(!swbf2_only("side/abc.lvl"));
         assert!(swbf1_only("common/eng/common.lvl"));
         assert!(swbf1_only("load/load.lvl"));
