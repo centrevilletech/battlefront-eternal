@@ -659,6 +659,8 @@ pub fn choose_post_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r: Ref
         if r.slot.is_multiple_of(2) && !world.droideka_class(c.class_name) {
             if let Some(at) = idle_vehicle_by_spawn(s, list, c.team) { goal = at; }
         }
+        // Keep map distance for both initial deployment and respawns. Using the objective's
+        // walking distance here concentrates both teams on the same Cloud City deck.
         let mut best = None;
         let mut best_distance = f64::INFINITY;
         for (i, p) in list.views.iter().enumerate() {
