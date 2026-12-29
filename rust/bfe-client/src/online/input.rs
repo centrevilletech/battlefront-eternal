@@ -326,8 +326,25 @@ fn wrap_delta(delta: f64) -> f64 {
 }
 fn local_on_foot(receiver: &Receiver) -> bool {
     let own = &receiver.own;
-    receiver.infantry_view.is_some() && receiver.space.is_none()
+    // Interior ground maps also publish space records. The own seat decides.
+    receiver.infantry_view.is_some() && !receiver.space_mounted()
         && own.alive && !own.walker && own.mount.is_none() && own.vehicle == 0. && own.remote.is_none()
+}
+
+// Both the target search and the picture get immediate mouse counts. Apply
+// them from each pitch separately since either can reach a stop.
+fn preview_loose(
+    body: &mut Soldier, loose: super::replay::Loose, zoom: f64, scale: Option<f64>, pitch_left: f64,
+) -> f64 {
+    let (yaw, pitch) = (body.aim_yaw, body.aim_pitch);
+    loose.turn_scaled(body, zoom, scale);
+    let target_pitch = body.aim_pitch;
+    if pitch_left != 0. {
+        body.aim_yaw = yaw;
+        body.aim_pitch = pitch - pitch_left;
+        loose.turn_scaled(body, zoom, scale);
+    }
+    target_pitch
 }
 /// The furthest ahead of the server an online command may be stamped (the client's 24 ticks).
 const ONLINE_MAX_LEAD: f64 = 24.;
@@ -1442,11 +1459,14 @@ impl Sender {
     }
     /// Keep mouse motion immediate. Interpolate pitch before loose counts hit
     /// the pitch stops, and yaw after correction easing sees the full turn.
-    pub(crate) fn preview_local(&mut self, receiver: &Receiver, dt: f64) {
+    /// Return the original full aim for target selection and controller assist.
+    pub(crate) fn preview_local(&mut self, receiver: &Receiver, dt: f64) -> [f64; 2] {
         let left = if local_on_foot(receiver) { 1. - self.history.loose.alpha } else { 0. };
-        self.preview_look(receiver, None, self.latest_stick_turn[1] * left);
+        let pitch = self.preview_look(receiver, None, self.latest_stick_turn[1] * left);
         self.ease_walker_turn(receiver, dt);
+        let yaw = self.yaw;
         self.yaw -= self.latest_stick_turn[0] * left;
+        [yaw, pitch]
     }
 
     // BodyPreview starts from the most recent applied correction, then
@@ -1455,7 +1475,7 @@ impl Sender {
         self.preview_look(receiver, None, 0.);
     }
 
-    fn preview_look(&mut self, receiver: &Receiver, mouse: Option<Pointer>, pitch_left: f64) {
+    fn preview_look(&mut self, receiver: &Receiver, mouse: Option<Pointer>, pitch_left: f64) -> f64 {
         let own = &receiver.own;
         self.recon_zoom = None;
         // Both games' non-guided recon droids steer from their own correction.
@@ -1467,7 +1487,7 @@ impl Sender {
                     self.pitch = pitch;
                     self.recon_zoom = Some(zoom);
                     self.infantry_predicted_mouse = false;
-                    return;
+                    return pitch;
                 }
             }
         }
@@ -1575,14 +1595,13 @@ impl Sender {
                 self.per_count = one.aim_yaw - body.aim_yaw;
                 let yaw_before = body.aim_yaw;
                 let zoom = self.look_zoom(own);
-                body.aim_pitch -= pitch_left;
-                self.history.loose.turn_scaled(&mut body, zoom, Some(current_scale));
+                let target_pitch = preview_loose(&mut body, self.history.loose, zoom, Some(current_scale), pitch_left);
                 let loose_yaw = wrap_delta(body.aim_yaw - yaw_before);
                 self.infantry_mouse_yaw = self.infantry_acked_mouse_yaw + pending_mouse_yaw + loose_yaw;
                 self.infantry_predicted_mouse = true;
                 self.yaw = body.aim_yaw;
                 self.pitch = body.aim_pitch;
-                return;
+                return target_pitch;
             }
         }
         self.infantry_predicted_mouse = false;
@@ -1613,10 +1632,10 @@ impl Sender {
         // And the counts no command has taken yet (none while a command is
         // being made: its own look is the newest pointer above).
         let zoom = self.look_zoom(own);
-        body.aim_pitch -= pitch_left;
-        self.history.loose.turn_scaled(&mut body, zoom, current_scale);
+        let target_pitch = preview_loose(&mut body, self.history.loose, zoom, current_scale, pitch_left);
         self.yaw = body.aim_yaw;
         self.pitch = body.aim_pitch;
+        target_pitch
     }
     /// Once a frame, after `preview`, for a droideka the player controls: the part of a correction's
     /// turn that the mouse does not account for is shown over the time to the next correction (see
@@ -2771,13 +2790,15 @@ mod tests {
         assert_eq!(pitch, 0.5);
         input.release_controller();
         sender.set_loose(&input.device.loose_look(), 1., false, 0.5);
-        sender.preview_local(&r, 1. / 120.);
+        assert_eq!(sender.preview_local(&r, 1. / 120.), [yaw, pitch]);
         assert!((sender.pitch - 0.4995).abs() < 1e-12);
         assert!((sender.yaw - yaw * 0.5).abs() < 1e-12);
 
         input.device.motion(4., -4.);
         sender.set_loose(&input.device.loose_look(), 1., false, 0.75);
-        sender.preview_local(&r, 1. / 240.);
+        let target = sender.preview_local(&r, 1. / 240.);
+        assert!((target[0] - (yaw - 4. * 2. / 2048.)).abs() < 1e-12);
+        assert_eq!(target[1], 0.5);
         assert!((sender.yaw - (yaw * 0.75 - 4. * 2. / 2048.)).abs() < 1e-12);
         assert_eq!(sender.pitch, 0.5);
         input.device.motion(-4., 4.);

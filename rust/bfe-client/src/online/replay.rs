@@ -550,6 +550,9 @@ pub struct Replay {
     class: usize,
     pub body: Option<Soldier>,
     pub displayed: Option<Soldier>,
+    /// Full local look when the camera is partway through a controller turn.
+    /// The hover search and the next command's aim assist share this aim.
+    pub(crate) target_aim: Option<[f64; 2]>,
     before: Option<Soldier>,
     // How far the last displayed frame was into its tick.
     alpha: f64,
@@ -826,7 +829,7 @@ impl Replay {
             swbf2_refused,
             words: Vec::with_capacity(16384),
             class: usize::MAX,
-            body: None, displayed: None, before: None, alpha: 0., look_yaw: 0., shown_tick: 0., shown_position: [0.; 3],
+            body: None, displayed: None, target_aim: None, before: None, alpha: 0., look_yaw: 0., shown_tick: 0., shown_position: [0.; 3],
             smoother: Default::default(), snaps: 0, correction_metres: 0., display: Default::default(),
             walker_view: Default::default(), walker: None, view: [0.; 2], recon: None, recon_replay, recon_shots: Default::default(), predicted_zoom: None, life: [0.; 3],
             ticks: 0,

@@ -1941,9 +1941,13 @@ fn advance_instant_action_request(
 }
 
 fn present_local_view(receiver: &Receiver, sender: &mut Sender, replay: &mut Replay, dt: f64) {
+    replay.target_aim = None;
     if receiver.infantry_view.is_some() {
-        sender.preview_local(receiver, dt);
+        let aim = sender.preview_local(receiver, dt);
         replay.present_local(receiver, sender, dt);
+        if replay.displayed.is_some() && aim != [sender.yaw, sender.pitch] {
+            replay.target_aim = Some(aim);
+        }
         sender.note_replayed_zoom(replay.predicted_zoom());
     } else {
         sender.preview(receiver);
@@ -7120,7 +7124,7 @@ mod local_own_shot_tests {
             super::present_local_view(r, sender, &mut replay, dt);
             let mut own = r.own;
             replay.follow(r, sender, &mut own, dt);
-            (replay.view[0], own.position[0])
+            (replay.view[0], own.position[0], replay.target_aim)
         };
 
         // A centred look stick follows a target while strafing. The third
@@ -7135,15 +7139,22 @@ mod local_own_shot_tests {
                 sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
             }
             r.clock.shown = 10. + time;
-            let (yaw, x) = draw(&r, &mut sender, time.fract(), (time - previous) * super::STEP);
+            let (yaw, x, target) = draw(&r, &mut sender, time.fract(), (time - previous) * super::STEP);
             assert!((x - time).abs() < 1e-12);
             let error = yaw - (start + turn * time);
             assert!(error.sin().atan2(error.cos()).abs() < 1e-12, "{time}: {yaw}");
+            let error = target.unwrap()[0] - (start + turn * sender.command_sequence());
+            assert!(error.sin().atan2(error.cos()).abs() < 1e-12);
             if previous == 0. {
                 // The correction represents the same facing on the other side of the seam.
                 r.own.yaw = start + turn + TAU;
                 r.corrected_sequence = sender.command_sequence();
                 sender.feedback(&mut r);
+                // A terrain-less interior also has space records while on foot.
+                use crate::local::space::{Counts, Frame, History};
+                let mut history = History::new(Counts { props: 1, ..Default::default() });
+                history.publish(&mut Frame::default());
+                r.space = Some(history);
             }
             previous = time;
         }
@@ -7152,17 +7163,25 @@ mod local_own_shot_tests {
         let mut accumulator = 0.;
         for alpha in [0.75, 0.1, 0.9] {
             let fraction = super::drawn_alpha(&mut held, true, alpha, &mut accumulator);
-            let (yaw, _) = draw(&r, &mut sender, fraction, 1. / 120.);
+            let (yaw, _, _) = draw(&r, &mut sender, fraction, 1. / 120.);
             assert!((yaw - (start + turn * 2.75 + TAU)).abs() < 1e-12);
         }
         let ((cmd, look, flight, _), _) = input.sample_battle(4, 1, false, 1., 1., false);
         sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
-        assert!((draw(&r, &mut sender, 0., 0.).0 - (start + turn * 3. + TAU)).abs() < 1e-12);
+        let (yaw, _, target) = draw(&r, &mut sender, 0., 0.);
+        assert!((yaw - (start + turn * 3. + TAU)).abs() < 1e-12);
+        assert_eq!(target, None);
 
         input.controller.occupy(GameFamily::Swbf2, Infantry);
         input.controller.axes[2] = 0.8;
         let ((cmd, look, flight, _), _) = input.sample_battle(5, 1, true, 1., 1., false);
         sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+        // A real space seat must not carry the soldier's unfinished turn.
+        r.space.as_mut().unwrap().latest_mut().unwrap().mount = Some(0);
+        let (yaw, _, target) = draw(&r, &mut sender, 0.25, 0.);
+        assert_eq!(yaw, sender.fire_aim.unwrap()[0]);
+        assert_eq!(target, None);
+        r.space.as_mut().unwrap().latest_mut().unwrap().mount = None;
         r.own.alive = false;
         r.infantry_view.as_mut().unwrap().publish(&r.own);
         assert_eq!(draw(&r, &mut sender, 0.25, 0.).0, sender.fire_aim.unwrap()[0]);
