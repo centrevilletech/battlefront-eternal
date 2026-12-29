@@ -387,17 +387,21 @@ again. Progress is reported per step with the time left from the steps the run
 has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away. A failed preparation
 keeps the install and its reason. A preparation stopped by the player keeps
-the install too, turned on, and **PREPARE** goes on from the finished steps.
-An install stopped while it still unpacks leaves nothing.
+the install too. The manager turns a new mod on and keeps an updated mod's
+previous setting. The server leaves a new mod off. **PREPARE** continues from
+the finished steps. Stopping before the files move into place discards the
+staged files and leaves any earlier install alone.
 
 What an install or a preparation needs (`needs.rs`) is worked out from the
 size of the mod's own files before anything is written: as much again for the
 prepared files (a quarter when the mod replaces armies only), a third more for
 temporary files, and 3 to 10 minutes for each GB. A mod prepared before uses
-the size of its prepared files, and work already done counts as done. The
-confirm sheet, the Installed tab and `bfeserver mods` show it. When an
-estimate of 1 GB or more does not fit on the disk, nothing starts and the
-message says how much is needed.
+the size of its prepared files. Work already done reduces the estimate.
+The temporary game tree is excluded because it can contain links to entire
+archives. The confirm sheet, the Installed tab and `bfeserver mods` show the
+estimate. For preparations estimated at 1 GB or more, the check applies
+even when less than 1 GB remains. If that space is missing the message
+says how much is needed.
 
 Battlefront II generation 24 corrects the weapon pictures on the battle
 display. Nothing a map borrows changed, so mods prepared with generation 23

@@ -392,6 +392,11 @@ impl Progress {
 
     fn apply(&mut self, p: &ModInstallProgress) {
         self.nothing_to_prepare |= p.nothing_to_prepare;
+        // Automatic preparation starts after the source has landed, even for an update
+        // whose id was already installed. A stop from here can be continued.
+        if p.phase == ModInstallPhase::Preparing {
+            self.installed_id.clone_from(&p.mod_id);
+        }
         let step = self.step_of(p.phase);
         if step >= self.current || (p.phase == ModInstallPhase::Downloading && p.done_bytes <= 0.0) {
             self.current = step;
@@ -480,6 +485,7 @@ fn inspect_mod(
     meta: Option<ModInstallMetadata>,
     catalogue_entry: Option<CatalogueEntry>,
     found: Option<(String, bool)>,
+    cancel: &CancelToken,
 ) -> Result<Looked, String> {
     let path = source.path();
     let catalogue_entry = match catalogue_entry {
@@ -501,11 +507,7 @@ fn inspect_mod(
         Some(entry) => Some(entry),
         None => ctx.catalogue_part_entry(path),
     };
-    let inspection = match &catalogue_entry {
-        Some(entry) => ctx.inspect_catalogue_file(entry, path),
-        None => ctx.inspect_source(path),
-    }
-    .map_err(|reason| {
+    let inspection = ctx.inspect_for_install(catalogue_entry.as_ref(), path, cancel).map_err(|reason| {
         // This hint changes no identification or checks. The legacy Windows installer
         // is a different download from the checksum-pinned archive in Featured.
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
@@ -1765,7 +1767,10 @@ impl ModsManager {
                         self.changed |= self.installed != previous;
                         if reason == CANCELLED_MSG || reason.starts_with("Cancelled") {
                             self.join = None;
-                            self.sheet = None;
+                            let preparing = match self.sheet.take() {
+                                Some(Sheet::Progress(p)) => p.installed_id,
+                                _ => None,
+                            };
                             // A mod that was not here before was stopped while it was prepared: like one
                             // that finishes, it starts on, and PREPARE goes on with it.
                             let new = |m: &&InstalledMod| !previous.iter().any(|old| old.record.id == m.record.id);
@@ -1777,7 +1782,7 @@ impl ModsManager {
                                 self.set_tab(Tab::Installed);
                                 self.row = self.shown_rows().iter().position(|m| m.record.id == *id).unwrap_or(self.row);
                             }
-                            let stopped = prepares.or(arrived.map(|(id, _)| id));
+                            let stopped = prepares.or(preparing).or(arrived.map(|(id, _)| id));
                             let kept = stopped.as_ref().and_then(|id| self.installed.iter().find(|m| m.record.id == *id));
                             self.status = Some((match kept {
                                 Some(m) if m.enabled && m.record.needs_swbf2_refresh() && self.waits_for(&m.record.id) => format!(
@@ -2047,8 +2052,9 @@ impl ModsManager {
         let (tx, rx) = mpsc::channel();
         let ctx = self.ctx.clone();
         let cancel = CancelToken::new();
+        let worker_cancel = cancel.clone();
         let _ = std::thread::Builder::new().name("bfe-mods-inspect".into()).spawn(move || {
-            let result = inspect_mod(&ctx, Source::Path(path), meta, catalogue_entry, found);
+            let result = inspect_mod(&ctx, Source::Path(path), meta, catalogue_entry, found, &worker_cancel);
             let _ = tx.send(JobEvent::Inspected(result.map(Box::new)));
         });
         self.job = Some(Job { rx, cancel, catalogue_id: None, prepares: None });
@@ -2098,7 +2104,7 @@ impl ModsManager {
             .and_then(|(path, _, _)| {
                 let source = Source::Downloaded(path.clone(), url.clone());
                 let meta = ModInstallMetadata { source_url: Some(url), ..Default::default() };
-                inspect_mod(&ctx, source, Some(meta), None, None).inspect_err(|_| discard_download(&ctx, &path))
+                inspect_mod(&ctx, source, Some(meta), None, None, &worker_cancel).inspect_err(|_| discard_download(&ctx, &path))
             });
             let _ = tx.send(JobEvent::Inspected(result.map(Box::new)));
         });
@@ -2119,8 +2125,8 @@ impl ModsManager {
             .unwrap_or_else(|| inspection.suggested_name.clone());
         let download = matches!(source, Source::Downloaded(..));
         let mut progress = Progress::new(format!("INSTALLING {}", name.to_uppercase()), name, download);
-        // The download and its check are done already.
-        progress.current = progress.steps.iter().position(|s| *s == "UNPACK").unwrap_or(1);
+        // Files are checked before unpacking. A folder goes straight to unpacking.
+        progress.current = progress.steps.iter().position(|s| *s == "CHECK").unwrap_or(0);
         self.sheet = Some(Sheet::Progress(progress));
         let (tx, rx) = mpsc::channel();
         let ctx = self.ctx.clone();
@@ -3628,7 +3634,7 @@ mod tests {
         std::fs::create_dir_all(other.join("side")).unwrap();
         std::fs::write(other.join("side/aaa.lvl"), b"ucfb invented").unwrap();
         let source = Source::Path(other.clone());
-        let mut looked = inspect_mod(&manager.ctx, source.clone(), None, None, None).unwrap();
+        let mut looked = inspect_mod(&manager.ctx, source.clone(), None, None, None, &CancelToken::new()).unwrap();
         assert!(looked.catalogue_entry.is_none());
         // A partial download used to ask for separate files and a PREPARE button
         // that does not exist on the confirmation sheet.
@@ -3643,11 +3649,11 @@ mod tests {
         assert!(warnings.iter().any(|w| w == "Preparation: example error"));
         assert!(!warnings.iter().any(|w| w == missing));
         let found = Some(("Another mod".into(), entry_matches_file(&other, &entry)));
-        let refusal = inspect_mod(&manager.ctx, source, None, Some(entry.clone()), found).err().unwrap();
+        let refusal = inspect_mod(&manager.ctx, source, None, Some(entry.clone()), found, &CancelToken::new()).err().unwrap();
         assert!(refusal.contains(file) && refusal.contains("separately"));
         let bad = dir.join(file);
         std::fs::write(&bad, b"truncated").unwrap();
-        let err = inspect_mod(&manager.ctx, Source::Path(bad), None, None, None).err().unwrap();
+        let err = inspect_mod(&manager.ctx, Source::Path(bad), None, None, None, &CancelToken::new()).err().unwrap();
         assert!(err.contains(file) && err.contains("ADD A MOD"), "{err}");
         assert!(manager.ctx.list_installed().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(dir);
@@ -3753,7 +3759,7 @@ mod tests {
         let ctx = ModContext::new(&dir, &dir.join("content"));
         let path = dir.join("SWBF2-v1.3patch-r130.EXE");
         std::fs::write(&path, b"placeholder").unwrap();
-        let err = inspect_mod(&ctx, Source::Path(path), None, None, None).err().unwrap();
+        let err = inspect_mod(&ctx, Source::Path(path), None, None, None, &CancelToken::new()).err().unwrap();
         assert!(err.contains("FEATURED") && err.contains("INSTALL") && err.contains("ZIP"), "{err}");
         let patch = ctx.load_cached_catalogue().mods.into_iter().find(|e| e.id == "swbf2-unofficial-v13-patch").unwrap();
         assert!(patch.is_one_click() && patch.download_urls[0].ends_with(".zip"));
@@ -3770,7 +3776,7 @@ mod tests {
         std::fs::create_dir_all(path.join("side")).unwrap();
         std::fs::write(path.join("side/aaa.lvl"), b"ucfb invented").unwrap();
         let entry = catalogue_entry(r#"{"id":"pack","game":"swbf2","name":"Pack"}"#);
-        let looked = inspect_mod(&ctx, Source::Path(path), None, Some(entry), None).unwrap();
+        let looked = inspect_mod(&ctx, Source::Path(path), None, Some(entry), None, &CancelToken::new()).unwrap();
         let mut manager = ModsManager::new(ctx, [true, false]);
         manager.show_confirm(looked);
         assert!(matches!(manager.sheet, Some(Sheet::Message { ref eyebrow, .. }) if eyebrow == "PREPARE THE GAME FIRST"));
@@ -3810,6 +3816,26 @@ mod tests {
         assert!(manager.sheet.is_none() && manager.installed[0].enabled);
         assert_eq!((manager.tab, manager.footer_labels().1), (Tab::Installed, "PREPARE"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopping_an_update_after_unpacking_offers_to_continue_and_preserves_off() {
+        let dir = temp_profile("update-stopped");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut updated = record("ridge", "Ridge", GameFamily::Swbf1, &["side/rep.lvl"]);
+        install_record(&ctx, &updated);
+        let mut manager = ModsManager::new(ctx, [true, true]);
+        updated.version = "2.0".into();
+        updated.prepared_stale = true;
+        install_record(&manager.ctx, &updated);
+        manager.sheet = Some(Sheet::Progress(Progress::new("INSTALLING".into(), "Ridge".into(), false)));
+        let mut report = ModInstallProgress::online_check("ridge", 0, 1);
+        report.phase = ModInstallPhase::Preparing;
+        manager.job_event(JobEvent::Progress(report));
+        manager.job_event(JobEvent::Installed(Err(CANCELLED_MSG.into())));
+        assert!(manager.status.as_ref().unwrap().0.contains("Choose PREPARE"));
+        assert!(!manager.installed[0].enabled);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -29,16 +29,19 @@ const MINUTES: [f64; 2] = [3.0, 10.0];
 pub struct Needs {
     pub bytes: f64,
     pub minutes: [f64; 2],
+    // Keep the small-mod exemption tied to the whole job, even near the end of a large one.
+    credited: f64,
 }
 
 impl Needs {
     fn of(source: f64, armies_only: bool) -> Self {
-        Self { bytes: source * WORKING * if armies_only { ARMIES_ONLY } else { WHOLE }, minutes: MINUTES.map(|m| m * source / GB) }
+        Self { bytes: source * WORKING * if armies_only { ARMIES_ONLY } else { WHOLE }, minutes: MINUTES.map(|m| m * source / GB), credited: 0.0 }
     }
 
     /// Less what an earlier run already did.
     fn less(mut self, done: f64) -> Self {
         let left = if self.bytes > 0.0 { (1.0 - done / self.bytes).clamp(0.0, 1.0) } else { 1.0 };
+        self.credited = self.bytes * (1.0 - left);
         self.bytes *= left;
         self.minutes = self.minutes.map(|m| m * left);
         self
@@ -67,11 +70,13 @@ fn armies_only(addon_dirs: &[String], replaces: &[ModReplacement]) -> bool {
     addon_dirs.is_empty() && !replaces.is_empty() && replaces.iter().all(|r| r.target.starts_with("side/"))
 }
 
-/// The bytes of every file under `dir`.
-fn bytes_in(dir: &Path) -> f64 {
+/// The temporary game tree can contain hard links to whole archives. The tools
+/// discard it at restart, so none of those files count as finished work.
+fn bytes_in(dir: &Path, work_root: bool) -> f64 {
     fs::read_dir(dir).into_iter().flatten().flatten().fold(0.0, |sum, entry| {
         sum + match entry.file_type() {
-            Ok(kind) if kind.is_dir() => bytes_in(&entry.path()),
+            Ok(kind) if kind.is_dir() && work_root && entry.file_name().to_string_lossy().starts_with("replace-") => 0.0,
+            Ok(kind) if kind.is_dir() => bytes_in(&entry.path(), false),
             Ok(kind) if kind.is_file() => entry.metadata().map_or(0.0, |m| m.len() as f64),
             _ => 0.0,
         }
@@ -104,13 +109,13 @@ impl ModContext {
             return None;
         }
         let dir = self.mods_dir.join(&record.id);
-        let mut needs = Needs::of(bytes_in(&dir.join("source")), armies_only(&record.addon_dirs, &record.replaces));
+        let mut needs = Needs::of(bytes_in(&dir.join("source"), false), armies_only(&record.addon_dirs, &record.replaces));
         // The same files prepared before say more than an estimate.
         if record.prepared_bytes > 0.0 && !record.prepared_stale {
             needs.bytes = record.prepared_bytes * WORKING;
         }
         let work = dir.join("prepared").join(format!("{}.work", self.current_generation(record.game)));
-        Some(needs.less(bytes_in(&work)))
+        Some(needs.less(bytes_in(&work, true)))
     }
 
     /// The bytes free where the mods are kept.
@@ -126,7 +131,7 @@ impl ModContext {
     /// Refuses a preparation that the disk cannot hold beside `kept` bytes still to be written,
     /// before it starts. `next` is what to do once there is room.
     pub(super) fn check_room(&self, needs: Option<Needs>, kept: f64, next: &str) -> Result<(), String> {
-        let (Some(needs), Some(free)) = (needs.filter(|n| n.bytes >= CHECKED), self.free_bytes()) else { return Ok(()) };
+        let (Some(needs), Some(free)) = (needs.filter(|n| n.bytes + n.credited >= CHECKED), self.free_bytes()) else { return Ok(()) };
         let needed = kept + needs.bytes;
         if free >= needed + MARGIN {
             return Ok(());

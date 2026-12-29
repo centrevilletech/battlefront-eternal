@@ -374,20 +374,30 @@ fn add(
         let _ = writeln!(progress.out, "  {} by {} (from the featured list)", entry.name, entry.authors.join(", "));
         listed.push(entry.id.clone());
     }
-    let looked = entry.as_ref().map_or_else(|| ctx.inspect_source(path), |entry| ctx.inspect_catalogue_file(entry, path));
+    let looked = ctx.inspect_for_install(entry.as_ref(), path, cancel);
     if let Some(needs) = looked.ok().and_then(|seen| ctx.install_needs(&seen)) {
         let _ = writeln!(progress.out, "  Needs: {}", needs.text());
     }
-    let ids = || -> Vec<String> { ctx.list_installed().unwrap_or_default().into_iter().map(|m| m.record.id).collect() };
-    let before = ids();
-    let result = match &entry {
-        Some(entry) => ctx.install_catalogue_file(entry, path, cancel, |p| progress.report(p)),
-        None => ctx.install_from_path(path, None, cancel, |p| progress.report(p)),
+    let mut preparing: Option<String> = None;
+    let report = |p: &ModInstallProgress| {
+        if p.phase == ModInstallPhase::Preparing {
+            preparing.clone_from(&p.mod_id);
+        }
+        progress.report(p);
     };
-    // Stopped while it was prepared, the mod is in and goes on from there.
-    result.map(Some).map_err(|err| match ids().into_iter().find(|id| !before.contains(id)) {
-        // It is turned on only once it is prepared.
-        Some(id) if err == CANCELLED_MSG => format!("{}, then: bfeserver mods enable {id}", stopped(err, &id)),
+    let result = match &entry {
+        Some(entry) => ctx.install_catalogue_file(entry, path, cancel, report),
+        None => ctx.install_from_path(path, None, cancel, report),
+    };
+    result.map(Some).map_err(|err| match preparing {
+        Some(id) if err == CANCELLED_MSG => {
+            let message = stopped(err, &id);
+            if find(ctx, &id).is_ok_and(|m| !m.enabled) {
+                format!("{message}. To turn it on: bfeserver mods enable {id}")
+            } else {
+                message
+            }
+        }
         _ => err,
     })
 }

@@ -905,7 +905,7 @@ impl ModContext {
             return self.install_package(path, layers, None, meta, Vec::new(), &BTreeMap::new(), cancel, &mut on_progress);
         }
         let prepared = self.prepared_games();
-        let (mut inspection, _) = inspect_mod_source(path, prepared)?;
+        let (mut inspection, _) = detect::inspect_with_cancel(path, prepared, cancel)?;
         let meta = metadata.unwrap_or_default();
         settle_game(&mut inspection, meta.game, prepared);
         if inspection.needs_game_prepared {
@@ -976,7 +976,7 @@ impl ModContext {
                 package_parts: Vec::new(),
                 package_version: None,
             };
-            on_progress(&ModInstallProgress::new(&mod_id, ModInstallPhase::Finishing, "Saving the mod's record", MOD_RECORD_FILE)
+            on_progress(&ModInstallProgress::new(&mod_id, ModInstallPhase::Extracting, "Saving the mod's record", MOD_RECORD_FILE)
                 .bytes(inspection.total_bytes, inspection.total_bytes, started));
             write_mod_record(&staging, &record)?;
             Ok(record)
@@ -1014,6 +1014,12 @@ impl ModContext {
         on_progress: &mut dyn FnMut(&ModInstallProgress),
     ) -> Result<InstalledMod, String> {
         let mod_id = record.id.clone();
+        // Last chance to stop before the old source and its prepared files move.
+        if cancel.is_cancelled() {
+            let _ = fs::remove_dir_all(staging);
+            on_progress(&ModInstallProgress::new(&mod_id, ModInstallPhase::Cancelled, "Cancelled", CANCELLED_MSG));
+            return Err(CANCELLED_MSG.to_string());
+        }
         let target = self.mods_dir.join(&mod_id);
         let new_mod = !target.exists();
         let previous = if target.exists() {
@@ -1247,11 +1253,11 @@ impl ModContext {
             if cancel.is_cancelled() {
                 return Err(CANCELLED_MSG.to_string());
             }
-            on_progress(&ModInstallProgress::new(&mod_id, ModInstallPhase::Finishing, "Laying out the mod's files", "").bytes(total, total, started));
+            on_progress(&ModInstallProgress::new(&mod_id, ModInstallPhase::Extracting, "Laying out the mod's files", "").bytes(total, total, started));
             let source = staging.join("source");
             package::compose(&layers, &staging.join("parts"), &source)?;
             // What the files are, now their scripts can be read.
-            let (mut unpacked, _) = inspect_mod_source(&source, prepared)?;
+            let (mut unpacked, _) = detect::inspect_with_cancel(&source, prepared, cancel)?;
             settle_game(&mut unpacked, meta.game, prepared);
             if unpacked.needs_game_prepared {
                 return Err(format!("Prepare {} before installing this mod.", unpacked.game.title()));
@@ -2001,14 +2007,24 @@ impl ModContext {
     /// mod published in several files, every part found beside it with the ones installed
     /// before, as one mod (the inspection names the parts still missing).
     pub fn inspect_catalogue_file(&self, entry: &CatalogueEntry, path: &Path) -> Result<ModInspection, String> {
+        self.inspect_for_install(Some(entry), path, &CancelToken::new())
+    }
+
+    /// Check the download before confirmation, including a setup program inside an archive.
+    pub fn inspect_for_install(
+        &self, entry: Option<&CatalogueEntry>, path: &Path, cancel: &CancelToken,
+    ) -> Result<ModInspection, String> {
         let prepared = self.prepared_games();
+        let Some(entry) = entry else {
+            return Ok(detect::inspect_with_cancel(path, prepared, cancel)?.0);
+        };
         let Some(files) = catalogue_parts_beside(entry, path) else {
             not_the_main_zip(entry)?;
-            let (mut inspection, _) = inspect_mod_source(path, prepared)?;
+            let (mut inspection, _) = detect::inspect_with_cancel(path, prepared, cancel)?;
             settle_game(&mut inspection, Some(entry.game), prepared);
             return Ok(inspection);
         };
-        let (mut layers, _) = catalogue_layers(entry, &files, &CancelToken::new())?;
+        let (mut layers, _) = catalogue_layers(entry, &files, cancel)?;
         let (kept, replaced) = kept_parts(&self.mods_dir.join(&entry.id), &mut layers, entry)?;
         let note = if replaced { kept_note(&kept) } else { None };
         let release = package_release(&layers, &kept);
@@ -5254,6 +5270,20 @@ echo '@@{"event":"finished"}'
         assert_eq!(fits(&ctx), Ok(()));
         fs::remove_dir_all(&work).unwrap();
 
+        // A virtual game left by a stopped 2004 preparation is made of links, not finished work.
+        let mut earlier = read_mod_record(&dir).unwrap();
+        earlier.game = GameFamily::Swbf1;
+        let scratch = dir.join("prepared").join(format!("{}.work", ctx.current_generation(earlier.game)));
+        hollow(&scratch.join("replace-old/virtual-game/archive.lvl"), 2 * GB);
+        let remaining = || ctx.prepare_needs(&earlier).unwrap();
+        assert!(remaining().bytes > 2.5 * f64::from(GB));
+        hollow(&scratch.join("maps/finished"), 2 * GB);
+        let left = remaining();
+        assert!(left.bytes > 0.0 && left.bytes < f64::from(GB));
+        ctx.free_for_tests = Some(0.0);
+        assert!(ctx.check_room(Some(left), 0.0, "choose PREPARE").is_err());
+        ctx.free_for_tests = gb(2.0);
+
         // Prepared Again beside the files that play: what they took is what it needs.
         let mut record = read_mod_record(&dir).unwrap();
         record.prepared_bytes = 3.0 * f64::from(GB);
@@ -5952,6 +5982,17 @@ echo '@@{"event":"finished"}'
             .unwrap_err();
         assert_eq!(err, CANCELLED_MSG);
         assert_eq!(last, Some(ModInstallPhase::Cancelled));
+        assert_eq!(ctx.inspect_for_install(None, &path, &cancel).unwrap_err(), CANCELLED_MSG);
+
+        // A stop on the final record write must still discard staging.
+        let cancel = CancelToken::new();
+        let err = ctx.install_from_path(&path, None, &cancel, |p| {
+            if p.detail == MOD_RECORD_FILE {
+                assert_eq!(p.phase, ModInstallPhase::Extracting);
+                cancel.cancel();
+            }
+        }).unwrap_err();
+        assert_eq!(err, CANCELLED_MSG);
         let left: Vec<_> = fs::read_dir(&ctx.mods_dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert!(left.is_empty(), "{left:?}");
         let _ = fs::remove_dir_all(&root);

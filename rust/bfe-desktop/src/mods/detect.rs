@@ -751,7 +751,16 @@ pub fn inspect_mod_source(
     source_path: &Path,
     prepared_games: [bool; 2],
 ) -> Result<(ModInspection, SourceListing), String> {
-    if let Some(layers) = package::open_layers(source_path, 1, &crate::mods::CancelToken::new())? {
+    inspect_with_cancel(source_path, prepared_games, &crate::mods::CancelToken::new())
+}
+
+pub(super) fn inspect_with_cancel(
+    source_path: &Path, prepared_games: [bool; 2], cancel: &crate::mods::CancelToken,
+) -> Result<(ModInspection, SourceListing), String> {
+    if cancel.is_cancelled() {
+        return Err(super::CANCELLED_MSG.to_string());
+    }
+    if let Some(layers) = package::open_layers(source_path, 1, cancel)? {
         return inspect_layers(source_path, &layers, prepared_games);
     }
     let listing = list_source_files(source_path)?;
