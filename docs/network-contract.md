@@ -54,6 +54,20 @@ everything protocol 4 adds for the 2005 game is in
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
+**Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
+changes these results:
+- In Enhanced Battlefront (2004), bots choose command posts by walking distance
+  and take the route to a post on another floor.
+- In Battlefront II, bots that are blocked walk out by a way that is checked
+  for drops, and hold less often at a rail they cannot cross.
+- In Battlefront II mods, a soldier uses a specialist animation bank only when
+  his class or weapon asks for it, which can change his stand-up times.
+
+The Battlefront II battle digest no longer covers the number of the font
+reader, so a fresh and an upgraded copy with the same battle data match. A
+server's signed answer may carry one more optional key, `data`, that names what
+it was prepared with. The wire layout is unchanged.
+
 **The Bothan Spy after Preview 503.** Revision `bfe-sim-66` changes how his
 stealth field ends and what it costs, all in Battlefront II:
 - Taking another primary weapon leaves the field on for the time its class
@@ -70,20 +84,6 @@ The player's own correction carries the time left of a start in the salvo wait
 of the stealth field's weapon row, which was always zero before. His prediction
 steps on from that. The wire layout is unchanged, and 2004 battles play as
 before.
-
-**Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
-changes these results:
-- In Enhanced Battlefront (2004), bots choose command posts by walking distance
-  and take the route to a post on another floor.
-- In Battlefront II, bots that are blocked walk out by a way that is checked
-  for drops, and hold less often at a rail they cannot cross.
-- In Battlefront II mods, a soldier uses a specialist animation bank only when
-  his class or weapon asks for it, which can change his stand-up times.
-
-The Battlefront II battle digest no longer covers the number of the font
-reader, so a fresh and an upgraded copy with the same battle data match. A
-server's signed answer may carry one more optional key, `data`, that names what
-it was prepared with. The wire layout is unchanged.
 
 **Gunners and the Bothan Spy after Preview 501.** Revision `bfe-sim-64`
 changes these results, all in Battlefront II:
