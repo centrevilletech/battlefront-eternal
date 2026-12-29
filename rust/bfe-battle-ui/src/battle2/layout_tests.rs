@@ -2425,6 +2425,28 @@ fn the_chart_uses_its_fade_and_hold_times_from_taking_the_seat() {
 }
 
 #[test]
+fn craft_entry_hint_ends_on_boarding_even_during_its_delay() {
+    use super::tips::{slot, wanted, Hints, Tips};
+    for seat in [Seat::Pilot, Seat::Gunner] {
+        let mut view = super::screens_tests::view();
+        view.vehicle = Some(Vehicle { ground: None, flight: Flight::Landed, ..seat_view(&[], seat, 0, 0) });
+        for ticks in [50, 90] {
+            let mut tips = Tips::default();
+            let mut approach = Hints::default();
+            approach.want(slot::ENTER_VEHICLE);
+            tips.advance(true, approach, ticks);
+            assert_eq!(tips.strip().is_some(), ticks == 90);
+            let aboard = wanted(&view, false);
+            tips.advance(true, aboard, 40);
+            assert_ne!(tips.strip().map(|v| v.0), Some(slot::ENTER_VEHICLE));
+            // Staying aboard must not keep restarting the gap and starving takeoff.
+            tips.advance(true, aboard, 300);
+            assert_eq!(tips.strip().map(|v| v.0), (seat == Seat::Pilot).then_some(slot::TAKE_OFF));
+        }
+    }
+}
+
+#[test]
 fn the_seat_change_hint_is_wanted_in_a_hull_with_two_seats_not_a_one_seat_speeder() {
     let wanted = |seats: &[SeatRow<'_>], seat: Seat| {
         let (_, _, mut view) = seated();
