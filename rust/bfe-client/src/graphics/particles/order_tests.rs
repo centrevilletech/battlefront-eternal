@@ -739,3 +739,105 @@ fn full_mission_pool_keeps_material_runs_without_allocating_or_spending_draw_rec
     let (_, allocations) = bfe_test_alloc::measure_thread(draw);
     assert_eq!(allocations, 0);
 }
+
+// Dense fixture shared by the draw budget regression and the optional
+// CPU benchmark. Each of 60 overlapping blasts emits eight instances of
+// each of eight smoke and fire materials. Forty bolts have two strips each.
+fn dense_scene(iterations: usize) {
+    const BLASTS: usize = 60;
+    const MATERIALS: usize = 8;
+    const PER_BATCH: usize = BLASTS * 8;
+    const SHOTS: usize = 40;
+    const SPRITES: usize = MATERIALS * PER_BATCH;
+    const N: usize = SPRITES + 2 * SHOTS;
+    let mut frame = Frame::new(true, &[]);
+    let mut input = [0.; fx::INPUT_LEN];
+    let mut data = vec![[0.; 21]; N];
+    for i in 0..MATERIALS {
+        frame.register(i as u32, recipe(false, i % 3 == 0));
+        batch(&mut input, i, i * PER_BATCH * 21, PER_BATCH, i);
+    }
+    for (i, row) in data[..SPRITES].iter_mut().enumerate() {
+        let origin = i / 8 % BLASTS;
+        row[0] = (origin % 10) as f32 - 4.5 + (i % 7) as f32 * 0.08;
+        row[1] = (origin / 10) as f32 - 2.5 + (i % 5) as f32 * 0.09;
+        row[2] = -32. + (i * 53 % 113) as f32 * 0.16;
+        row[7] = 1.2;
+    }
+    for layer in 0..2 {
+        let start = SPRITES + layer * SHOTS;
+        frame.register((MATERIALS + layer) as u32, recipe(true, true));
+        batch(
+            &mut input,
+            MATERIALS + layer,
+            start * 21,
+            SHOTS,
+            MATERIALS + layer,
+        );
+        for (i, row) in data[start..start + SHOTS].iter_mut().enumerate() {
+            row[0] = (i % 8) as f32 - 3.5;
+            row[1] = (i / 8) as f32 - 2.;
+            row[2] = -34. + i as f32 * 0.6;
+            row[7] = if layer == 0 { 0.12 } else { 0.04 };
+        }
+    }
+    let mut eye = Order::new(&[], N);
+    let mut rotated = orthographic();
+    rotated[0] *= 0.98;
+    rotated[8] = 0.02;
+    rotated[12] = 23. * rotated[8];
+    rotated[2] = -0.002;
+    rotated[10] *= 0.98;
+    let mut render = || {
+        frame.publish(&input, data.as_flattened());
+        frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
+        frame.pack_sorted();
+        eye.copy_frame(&frame.order);
+        eye.sort_view([-0.2, 0., 0.98], 0., &rotated, 0.);
+    };
+    render();
+    let start = std::time::Instant::now();
+    let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+        for _ in 0..iterations {
+            render();
+        }
+    });
+    let elapsed = start.elapsed();
+    assert_eq!(allocations, 0);
+    eprintln!(
+        "{iterations} dense publications, main view packs and secondary view sorts in {elapsed:?}"
+    );
+    for view in [&frame.order, &eye] {
+        let rows = view.split().0;
+        assert_eq!(rows.len(), N);
+        let groups = rows.chunk_by(|a, b| a.draw == b.draw).count();
+        let draws = runs(view).len();
+        eprintln!("60 blasts, 40 paired bolts: {groups} material runs, {draws} wgpu ranges");
+        // At worst each shot splits one original run and adds two strips.
+        assert!(groups <= MATERIALS + 3 * SHOTS);
+        assert!(draws <= MATERIALS + 3 * SHOTS);
+        check_sprite_ranges(&frame, view);
+        let mut sprites = rows.iter().filter(|r| (r.draw as usize) < MATERIALS);
+        for i in 0..SPRITES {
+            let row = sprites.next().unwrap();
+            assert_eq!(
+                (row.draw as usize, row.index as usize),
+                (i / PER_BATCH, i % PER_BATCH)
+            );
+            assert_eq!(row.slot, u32::from(row.index));
+        }
+        assert!(sprites.next().is_none());
+    }
+    assert!(frame.sprites.len() <= N + 2 * SHOTS);
+}
+
+#[test]
+fn dense_crossings_split_only_the_runs_that_receive_bolts() {
+    dense_scene(1);
+}
+
+#[test]
+#[ignore = "CPU particle preparation benchmark, use --release --nocapture"]
+fn benchmark_dense_bolt_order() {
+    dense_scene(500);
+}
