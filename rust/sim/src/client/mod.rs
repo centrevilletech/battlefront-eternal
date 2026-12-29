@@ -747,8 +747,9 @@ impl ClientPrediction {
             self.arsenal.run(WEAPON_RESTORE)?;
             // The authority's waiting presses at that tick, beside its weapons.
             self.arsenal.pending = waiting;
-            // And his stealth field.
-            self.swbf2_stealth_clock = FieldClock::restore(&self.arsenal.weapons, &self.arsenal.defs);
+            if self.swbf2_stealth.is_some() {
+                self.swbf2_stealth_clock = FieldClock::restore(&self.arsenal.weapons, &self.arsenal.defs);
+            }
             self.tick = frame.authority_tick; self.held = frame.held;
             self.sequence = 0.0;
         }
@@ -877,7 +878,6 @@ impl ClientPrediction {
             // run through the exact same movement and combo step as the authority.
             let (tuning, state) = self.swbf2.as_mut().expect("swbf2 prediction state");
             let tuning = &tuning.with_endurance(self.swbf2_endurance);
-            let energy_before = state.energy;
             if let UnitBody::Soldier(s) = &self.actor.unit.soldier {
                 state.end_windows_the_body_left(crate::units::soldier::body_facts(s));
             }
@@ -980,14 +980,12 @@ impl ClientPrediction {
                 if tumbling || choked {
                     *clock = FieldClock::default();
                 } else {
-                    if self.arsenal.stealth_pressed {
-                        let overheated = self.arsenal.stealth_device().is_some_and(|w| w.overheated);
-                        clock.press(&def, overheated, energy_before, state, 1. / 60., tuning);
-                    }
+                    let pressed = self.arsenal.stealth_pressed;
+                    let overheated = pressed && self.arsenal.stealth_device().is_some_and(|w| w.overheated);
                     let away = clock.active && stealth_field_put_away(&self.arsenal.weapons, self.arsenal.selected, &self.arsenal.defs);
-                    clock.put_away(&def, away, 1. / 60.);
-                    clock.advance(&def, energy_before, state, 1. / 60., tuning);
+                    clock.tick(&def, 1. / 60., pressed, overheated, away, state, tuning);
                 }
+                clock.publish(&mut self.arsenal.weapons, &self.arsenal.defs);
             }
             if tick > self.presented {
                 for shot in &self.arsenal.shots {
@@ -1055,6 +1053,9 @@ impl ClientPrediction {
             let mut packed = [0u8; 4]; packed[..bytes.len()].copy_from_slice(bytes);
             self.output.push(u32::from_le_bytes(packed) as f64);
         }
+        // The field runs after the arsenal writes its rows. Include its final
+        // clock in the predicted weapon just as in the next correction.
+        if self.swbf2_stealth.is_some() { self.arsenal.write(); }
         result.weapons_at = self.output.len() as u32;
         self.output.extend_from_slice(&self.arsenal.output);
         result.weapons_words = self.arsenal.output.len() as u32;

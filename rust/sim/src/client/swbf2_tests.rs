@@ -352,12 +352,11 @@ mod thrown {
 
     // The authority: the look of the tick, turned by the row of the state the tick begins in, then the step.
     fn authority(tuning: &Tuning, throw: Option<V3>, script: Script) -> Vec<Tick> {
-        authority_then(tuning, throw, script, |_, _, _| {})
+        authority_then(tuning, throw, script, |_, _| {})
     }
 
-    // `authority`, with `after` run on every tick once its movement step is done: the tick, the energy it began with
-    // and the state it leaves.
-    fn authority_then(tuning: &Tuning, throw: Option<V3>, script: Script, mut after: impl FnMut(usize, f64, &mut State)) -> Vec<Tick> {
+    // `authority`, with `after` run on every tick once its movement step is done: the tick and the state it leaves.
+    fn authority_then(tuning: &Tuning, throw: Option<V3>, script: Script, mut after: impl FnMut(usize, &mut State)) -> Vec<Tick> {
         let (world, mut collision) = floor();
         let mut movement = MovementOwner::new();
         movement.select_family(GameFamily::Swbf2).unwrap();
@@ -375,10 +374,9 @@ mod thrown {
             soldier.look_raw_scaled(LOOK, 0.0, 1.0, false, turn);
             let (held, pressed) = script(tick);
             let (input, actions) = input_of(held, pressed);
-            let energy = state.energy;
             tick_soldier_in(&mut movement, &mut collision, &mut soldier, &input, DT, world as usize, -1,
                 Some(Step { actions, tuning, state: &mut state, override_: None })).unwrap();
-            after(tick, energy, &mut state);
+            after(tick, &mut state);
             out.push(Tick { bytes: own_bytes(&soldier, &state), soldier: soldier.clone(), state });
         }
         out
@@ -527,21 +525,21 @@ mod thrown {
 
     fn spy(energy_capacity: f64, script: Script) -> Spy {
         let record = bfe_content::json::parse(r#"{"weapons":[{"base":"invisibility","channel":0,"InitialSalvoDelay":"0.3",
-            "InitialEnergyDrain":"40","EnergyDrain":"18","InvisibilityIncRate":"0.6","InvisibilityDecRate":"0.9"}]}"#).unwrap();
+            "InitialEnergyDrain":"40","EnergyDrain":"18","InvisibilityPersistTime":"1.0","InvisibilityIncRate":"0.6","InvisibilityDecRate":"0.9"}]}"#).unwrap();
         let def = crate::units::infantry::cloak_def(&record).unwrap();
         let tuning = Tuning { energy_capacity, ..tuning() };
         let (mut field, mut fields, mut held) = (CloakState::new(), Vec::new(), Vec::new());
         let prediction = two_primaries(tuning);
         let defs = &prediction.arsenal.defs;
         let (mut weapons, mut selected) = (loadout(defs), [FIELD as f64, 0.]);
-        let history = authority_then(&tuning, None, script, |tick, energy, state| {
+        let history = authority_then(&tuning, None, script, |tick, state| {
             use crate::gen::ClientAction;
             let did = |a: ClientAction| script(tick).1 & (1 << a as u8) != 0;
             let mut arsenal = crate::combat::weapons::Arsenal { weapons: &mut weapons, selected: &mut selected };
             if did(ClientAction::NextPrimary) { assert!(arsenal.next_for_family(defs, GameFamily::Swbf2, 0, 1.)); }
             field.toggle_requested = did(ClientAction::FirePrimary) && arsenal.current(defs, 0) == Some(FIELD);
             field.put_away = field.active && stealth_field_put_away(&weapons, selected, defs);
-            field.step(&def, DT, 0., true, if tick < HIT { 300. } else { 260. }, false, energy, state, &tuning);
+            field.step(&def, DT, 0., true, if tick < HIT { 300. } else { 260. }, false, state, &tuning);
             fields.push(field);
             held.push(selected[0]);
         });
@@ -571,6 +569,9 @@ mod thrown {
             let state = prediction.swbf2_state().unwrap();
             assert_eq!(prediction.arsenal.selected[0], self.held[to], "the primary in hand at {to} from {from}");
             assert_eq!(prediction.swbf2_stealth_clock, self.fields[to].clock(), "the field at {to} from {from}");
+            let arsenal = &prediction.arsenal;
+            let device = crate::units::infantry::cloak::FieldClock::restore(&arsenal.weapons, &arsenal.defs);
+            assert_eq!(device, self.fields[to].clock(), "the predicted device at {to} from {from}");
             assert_eq!((state.energy, state.exhausted), (self.history[to].state.energy, self.history[to].state.exhausted), "stamina at {to} from {from}");
             state.energy
         }
@@ -586,8 +587,8 @@ mod thrown {
         }
     }
 
-    // On at 10, so up from 28, with presses at 20 and 26 that a start ignores. Off at 90 and on again at 96, still
-    // fading: up again from 114.
+    // On at 10, so up from 27, with presses at 20 and 26 that a start ignores. Off at 90 and on again at 96, still
+    // fading: up again from 113.
     fn stealth_presses(tick: usize) -> (u32, u32) {
         (0, if [10, 20, 26, 90, 96].contains(&tick) { 1 << crate::gen::ClientAction::FirePrimary as u8 } else { 0 })
     }
@@ -601,7 +602,7 @@ mod thrown {
         let start = spy.history[HIT].state.energy;
         for ticks in 1..=12 {
             let energy = spy.replay(&mut spy.prediction(), HIT, HIT + ticks);
-            assert!((start - energy - 0.3 * ticks as f64).abs() < 1e-9, "{ticks} ticks on: {start} to {energy}");
+            assert!((start - energy - 0.175 * ticks as f64).abs() < 1e-9, "{ticks} ticks on: {start} to {energy}");
         }
     }
 
@@ -614,12 +615,12 @@ mod thrown {
             let field = &spy.fields[from];
             assert!(field.active && field.stealthed && field.level > 0. && field.start_left > 0., "tick {from}");
             let start = spy.history[from].state.energy;
-            for to in from + 1..114 {
-                assert_eq!(spy.replay(&mut spy.prediction(), from, to), start, "{from} to {to}");
+            for to in from + 1..113 {
+                assert_eq!(spy.replay(&mut spy.prediction(), from, to), start + 0.125 * (to - from) as f64, "{from} to {to}");
             }
-            for to in 114..120 {
+            for to in 113..120 {
                 let energy = spy.replay(&mut spy.prediction(), from, to);
-                assert!((start - energy - 0.3 * (to - 113) as f64).abs() < 1e-9, "{from} to {to}: {start} to {energy}");
+                assert!((start + 0.125 * (to - from) as f64 - energy - 0.3 * (to - 112) as f64).abs() < 1e-9, "{from} to {to}: {start} to {energy}");
             }
         }
     }
@@ -630,15 +631,29 @@ mod thrown {
     fn the_replay_of_a_stealth_field_reaches_the_authoritys_stamina_from_any_correction() {
         let rich = spy(160., stealth_presses);
         assert!(rich.fields[9..90].iter().skip(1).all(|f| f.active));
-        assert!(rich.history[9].state.energy == 160. && rich.history[10..28].iter().all(|t| t.state.energy == 120.));
+        assert!(rich.history[9].state.energy == 160. && rich.history[10..27].iter().enumerate().all(|(n, t)| t.state.energy == 120. + n as f64 * 0.125));
         assert!(rich.fields[STEALTH_RUN - 1].active);
         rich.replay_all();
-        let poor = spy(102., stealth_presses);
-        assert!(poor.fields[120].active && !poor.fields[135].active && poor.history[135].state.exhausted);
+        let poor = spy(90., stealth_presses);
+        assert!(poor.fields[120].active && !poor.fields[137].active && poor.history[137].state.exhausted);
         poor.replay_all();
     }
 
-    // The roll at 15 overdraws what the press at 10 left: the field ends as its start does, at 28. The press at 70 is
+    #[test]
+    fn moving_under_a_stealth_field_recovers_at_the_running_rate_until_sprinting() {
+        fn run(tick: usize) -> (u32, u32) {
+            let sprint = if tick >= 80 { crate::client::SPRINT } else { 0 };
+            (crate::client::FORWARD | sprint, if tick == 10 { 1 << crate::gen::ClientAction::FirePrimary as u8 } else { 0 })
+        }
+        let spy = spy(160., run);
+        let loss = |at: usize| spy.history[at - 1].state.energy - spy.history[at].state.energy;
+        assert!((loss(20) + 5. * DT).abs() < 1e-9);
+        assert!((loss(45) - (18. - 5.) * DT).abs() < 1e-9);
+        assert!((loss(120) - (18. + 40.) * DT).abs() < 1e-9);
+        spy.replay_all();
+    }
+
+    // The roll at 15 overdraws what the press at 10 left: the field ends as its start does, at 27. The press at 70 is
     // refused.
     #[test]
     fn a_stealth_start_a_roll_leaves_without_stamina_ends_in_the_replay_too() {
@@ -649,14 +664,14 @@ mod thrown {
         }
         let spy = spy(45., roll_in_the_start);
         assert_eq!(spy.history[10].state.energy, 5.);
-        assert!(spy.fields[27].active && !spy.fields[28].active && spy.history[28].state.exhausted);
+        assert!(spy.fields[26].active && !spy.fields[27].active && spy.history[28].state.exhausted);
         assert!(!spy.fields[70].active);
         spy.replay_all();
     }
 
     // The gun taken in hand ends the field a second later, which only the time it has been put away can tell.
     // On at 10 and put away at 15, still starting: off at once. The field back in hand and on in one tick at 80, up from
-    // 98, put away at 120 and off at 180. Back at 182 and on at 183, up from 201, put away at 210, back at 230 and put
+    // 97, put away at 120 and off at 180. Back at 182 and on at 183, up from 200, put away at 210, back at 230 and put
     // away again at 235, which starts the second over: off at 295.
     fn put_away_presses(tick: usize) -> (u32, u32) {
         use crate::gen::ClientAction;
@@ -668,24 +683,24 @@ mod thrown {
     #[test]
     fn a_stealth_field_put_away_for_the_other_primary_ends_in_the_replay_on_the_authoritys_tick() {
         let spy = spy(220., put_away_presses);
-        // Corrected after 59 ticks with the gun, two more replayed: the last tick of the second, then off. It spends the
-        // one tick's 0.3 and no more, and ordinary recovery is back on the tick it ends.
+        // Corrected after 59 ticks with the gun, two more replayed: the last tick of the second, then off. The expiry
+        // tick pays the last debit. Both steps keep ordinary recovery.
         let put_away = &spy.fields[178];
         assert!(put_away.active && put_away.start_left == 0. && (put_away.away_for - 59. / 60.).abs() < 1e-9);
         assert!(spy.fields[179].active && !spy.fields[180].active);
         let start = spy.history[178].state.energy;
         let last = spy.replay(&mut spy.prediction(), 178, 179);
-        assert!((start - last - 0.3).abs() < 1e-9, "{start} to {last}");
+        assert!((start - last - 0.175).abs() < 1e-9, "{start} to {last}");
         let off = spy.replay(&mut spy.prediction(), 178, 180);
-        assert!((off - last - 0.125).abs() < 1e-9, "{last} to {off}");
+        assert!((last - off - 0.175).abs() < 1e-9, "{last} to {off}");
         // The field back in hand and pressed before another correction: a whole new start, not a field switched off.
         for from in [120, 178, 179, 180] {
             let mut prediction = spy.prediction();
             let started = spy.replay(&mut prediction, from, 183);
-            assert!(prediction.swbf2_stealth_clock.active && (prediction.swbf2_stealth_clock.start_left - 0.3).abs() < 1e-9, "from {from}");
-            assert_eq!(spy.replay(&mut spy.prediction(), from, 200), started, "from {from}");
-            let up = spy.replay(&mut spy.prediction(), from, 201);
-            assert!((started - up - 0.3).abs() < 1e-9, "from {from}: {started} to {up}");
+            assert!(prediction.swbf2_stealth_clock.active && (prediction.swbf2_stealth_clock.start_left - (0.3 - DT)).abs() < 1e-9, "from {from}");
+            assert_eq!(spy.replay(&mut spy.prediction(), from, 199), started + 16. * 0.125, "from {from}");
+            let up = spy.replay(&mut spy.prediction(), from, 200);
+            assert!((started + 16. * 0.125 - up - 0.175).abs() < 1e-9, "from {from}: {started} to {up}");
         }
     }
 
@@ -702,13 +717,13 @@ mod thrown {
         assert!((recovered - ended - 0.125).abs() < 1e-9, "{ended} to {recovered}");
         let mut prediction = away.prediction();
         away.replay(&mut prediction, 180, 183);
-        assert!(prediction.swbf2_stealth_clock.active && (prediction.swbf2_stealth_clock.start_left - 0.3).abs() < 1e-9);
-        // The record of 79 has it off, the correction of 98 has it just up, no start left and in hand: it drains on, and
+        assert!(prediction.swbf2_stealth_clock.active && (prediction.swbf2_stealth_clock.start_left - (0.3 - DT)).abs() < 1e-9);
+        // The record of 79 has it off, the correction of 98 has it up, no start left and in hand: it drains on, and
         // the switch at 120 still ends it at 180.
         assert!(!away.fields[79].active && away.fields[98].active && away.fields[98].start_left == 0. && away.fields[98].away_for == 0.);
         let up = away.history[98].state.energy;
         let drained = away.replay(&mut away.prediction(), 98, 104);
-        assert!((up - drained - 1.8).abs() < 1e-9, "{up} to {drained}");
+        assert!((up - drained - 1.05).abs() < 1e-9, "{up} to {drained}");
         away.replay(&mut away.prediction(), 98, 180);
         // The same with a press: the record of 9 has it off, the correction of 85 has it up, and the press at 90 switches
         // it off.

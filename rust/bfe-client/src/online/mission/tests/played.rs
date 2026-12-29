@@ -979,6 +979,70 @@ fn playing_clients_see_the_score_move_and_the_match_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// A real input stream and correction stream, with one state packet in eleven
+// lost, others delayed, and a burst lost both ways during a switch. Compare
+// the first prediction for each tick with what the server later spends.
+#[test]
+fn a_stealth_field_keeps_the_servers_stamina_through_packet_loss() {
+    let dir = std::env::temp_dir().join(format!("bfe-client-stealth-{}", std::process::id()));
+    let root = common::minimal_content_dir(&dir);
+    let content = GameFamily::Swbf2.content_dir(&root);
+    common::invented_mission(&content, &["cw"]);
+    for side in ["rep", "cis"] {
+        let path = content.join(format!("sides/{side}/units.json"));
+        let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let gun = format!("{side}_gun");
+        let field = format!("{side}_field");
+        data["units"][format!("{side}_winder")]["weapons"] = serde_json::json!([
+            {"slot":1,"weapon":gun,"class":gun,"base":"cannon","channel":0,"ammo":4,
+             "RoundsPerClip":"8","ShotDelay":"0.3","properties":[],"ordnance":{"class":"pulse","base":"bolt","properties":[]}},
+            {"slot":2,"weapon":field,"class":field,"base":"invisibility","channel":0,"ammo":0,
+             "InitialEnergyDrain":"10","EnergyDrain":"12","InitialSalvoDelay":"0.3",
+             "InvisibilityPersistTime":"1","TriggerSingle":"1","properties":[]}
+        ]);
+        std::fs::write(path, serde_json::to_vec(&data).unwrap()).unwrap();
+    }
+    let entry = "swbf2/yard:cw:eli";
+    let mut battle = SteppedBattle::start(&root, entry, "off");
+    battle.join(&root, entry, "off", "one", true, false, 50., true);
+    battle.clients[0].up_ms = 50.;
+    let mut first = std::collections::BTreeMap::new();
+    let mut server = std::collections::BTreeMap::new();
+    let mut lived = 0;
+    for _ in 0..2400 {
+        if battle.clients[0].receiver.own.alive { lived += 1; }
+        let mut cmd = ClientCommand::default();
+        if [60, 160, 192, 258, 265].contains(&lived) { cmd.actions |= 1 << ClientAction::NextPrimary as u8; }
+        if [75, 82, 175, 250].contains(&lived) {
+            cmd.actions |= 1 << ClientAction::FirePrimary as u8;
+            cmd.held |= 1 << ClientHeld::Primary as u8;
+            cmd.primary_count = 1;
+        }
+        if (110..145).contains(&lived) { cmd.held |= 1 << ClientHeld::Forward as u8; }
+        if lived == 160 { battle.clients[0].burst = Some((battle.now, battle.now + 20.)); }
+        battle.step(|_, _| (cmd.clone(), ClientLook::default()));
+        let player = &mut battle.clients[0];
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.receiver.publications.clear();
+        if lived < 40 { continue; }
+        let energy = battle.host.context.owned(|w| {
+            w.probe_human_places().into_iter().find_map(|place| w.probe_body(place)?.energy)
+        }).unwrap().unwrap_or_else(|| panic!("no living player at tick {} (alive for {lived})", battle.host.tick)).0;
+        server.insert(battle.host.tick, energy);
+        let tick = player.replay.predicted_tick() as u32;
+        first.entry(tick).or_insert(player.replay.swbf2_state().unwrap().energy);
+        if lived == 330 { break; }
+    }
+    let start = *server.keys().next().unwrap();
+    assert!(server.values().any(|&e| e < 35.), "the field spent stamina");
+    for tick in start + 20..=start + 290 {
+        assert_eq!(first.get(&tick), Some(&server[&tick]), "first prediction at tick {tick}");
+    }
+    drop(battle);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // A 2005 soldier on a connection with a tenth of a second between the server
 // and what it says runs, sprints, jumps, strafes, crouches and rolls in this
 // client's prediction as the server has him do it, to the bit, well ahead of

@@ -527,7 +527,7 @@ impl Session {
         taken
     }
 
-    fn write(&mut self) {
+    pub(crate) fn write(&mut self) {
         let count = ClientWeapons { count: self.weapons.len() as u32 };
         self.output.resize(ClientWeapons::WORDS, 0.0);
         count.put(&mut self.output, &mut Vec::new());
