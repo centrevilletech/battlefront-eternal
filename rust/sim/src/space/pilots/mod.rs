@@ -615,9 +615,8 @@ pub struct PilotBots {
     pressure: Vec<f64>,
     /// Each army's flag errand this tick (none outside a space flag battle).
     errands: [Option<flags::Errand>; 2],
-    /// Ticks each army's pilot has stood aside for the other's at the flag both
-    /// fly for now.
-    flag_waits: [u32; 2],
+    /// Which army gives way at the flag the pilots are contesting.
+    contest: Option<flags::Contest>,
     /// Bots the goal controller keeps on foot: per unit slot, the life held.
     held: Vec<Option<f64>>,
     pub routes: Routes,
@@ -729,7 +728,7 @@ impl PilotBots {
             systems: Vec::with_capacity(MAX_SYSTEMS.min(buildings)),
             pressure: Vec::with_capacity(fighters.len().min(MAX_CRAFT)),
             errands: [None; 2],
-            flag_waits: [0; 2],
+            contest: None,
             held: vec![None; unit_slots],
             routes: Routes::from_paths(bounds, pads, paths),
             tick: 0,

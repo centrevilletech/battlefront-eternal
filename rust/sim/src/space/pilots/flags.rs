@@ -11,7 +11,7 @@ use super::steer::escape_from;
 use super::vec::{cross, dist, dot, len, sub, unit};
 use super::{CraftView, PilotBots, PilotPhase, ProfileView};
 use crate::ai::goals::{GoalArg, GoalKind, GoalTable};
-use crate::battle::ctf::Ctf;
+use crate::battle::ctf::{Ctf, Gameplay};
 use crate::battle::script::state::{MapMarker, MarkerOn};
 use crate::space::flight::SpaceFlightState;
 use crate::world::owner::World;
@@ -54,12 +54,12 @@ impl PilotBots {
         // carried one is its carrier's alone.
         match found {
             [Some((one, one_away)), Some((two, two_away))] if one.flag == two.flag => {
-                let second = right_of_way([one_away, two_away], &mut self.flag_waits);
+                let second = right_of_way(one.flag, [one_away, two_away], &mut self.contest);
                 if let Some(errand) = second.and_then(|army| errands[army].as_mut()) {
                     errand.aside = true;
                 }
             }
-            _ => self.flag_waits = [0; 2],
+            _ => self.contest = None,
         }
         errands
     }
@@ -67,7 +67,7 @@ impl PilotBots {
     /// Each army's errand and how far its pilot is from where it goes.
     fn find_errands(&self, world: &World) -> [Option<(Errand, f64)>; 2] {
         let Some(rules) = world.event_rules() else { return [None; 2] };
-        let Some(ctf) = rules.ctf().filter(|c| c.space) else { return [None; 2] };
+        let Some(ctf) = rules.ctf().filter(|c| c.space && matches!(c.gameplay, Gameplay::OneFlag | Gameplay::TwoFlag)) else { return [None; 2] };
         let markers: &[MapMarker] = rules.mission().map_or(&[], |(script, _)| script.host().map_markers.as_slice());
         ARMIES.map(|army| self.find_errand(world, ctf, rules.ai_goals(), markers, army))
     }
@@ -107,18 +107,30 @@ impl PilotBots {
     }
 }
 
-/// Which of the two pilots flying for one flag, `away` metres from it, lets the
-/// other go first: the farther one (army 2's when they are level), and none
-/// until he is near it. `waits` counts the ticks each has stood aside: after a
-/// full turn of it he goes next, however far, so that an enemy who never takes
-/// the flag does not keep him off it for good.
-pub(super) fn right_of_way(away: [f64; 2], waits: &mut [u32; 2]) -> Option<usize> {
-    let turns = waits.map(|ticks| ticks / PROVISIONAL_CONTEST_TURN_TICKS);
-    let second = usize::from(if turns[0] == turns[1] { away[1] >= away[0] } else { turns[1] < turns[0] });
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Contest {
+    flag: u32,
+    yielding: usize,
+    ticks: u32,
+}
+
+/// The farther pilot gives way first (army 2 on a tie). Count only the ticks
+/// spent giving way. After each full turn exchange priority even if the craft
+/// have traded places. A different flag starts a new contest.
+pub(super) fn right_of_way(flag: u32, away: [f64; 2], contest: &mut Option<Contest>) -> Option<usize> {
+    if contest.is_some_and(|c| c.flag != flag) {
+        *contest = None;
+    }
+    let second = contest.map_or_else(|| usize::from(away[1] >= away[0]), |c| c.yielding);
     if away[second] >= PROVISIONAL_CONTEST_ROOM {
         return None;
     }
-    waits[second] = waits[second].saturating_add(1);
+    let turn = contest.get_or_insert(Contest { flag, yielding: second, ticks: 0 });
+    turn.ticks += 1;
+    if turn.ticks == PROVISIONAL_CONTEST_TURN_TICKS {
+        turn.yielding = 1 - second;
+        turn.ticks = 0;
+    }
     Some(second)
 }
 
@@ -148,7 +160,10 @@ pub(super) fn delivery(goals: Option<&dyn GoalTable>, markers: &[MapMarker], ctf
             MarkerOn::Entity(_) => None,
         })
     };
-    let region = named().find(active).or_else(|| named().next()).or_else(|| only(marked())).or_else(|| only(marked().filter(active)))?;
+    let region = named().find(active)
+        .or_else(|| only(marked().filter(active)))
+        .or_else(|| named().next())
+        .or_else(|| only(marked()))?;
     ctf.regions.get(region as usize).map(|r| r.centre)
 }
 

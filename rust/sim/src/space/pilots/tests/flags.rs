@@ -38,7 +38,9 @@ fn field(flag: &str, home: [f64; 3], names: [&str; 2], areas: [[f64; 3]; 2]) -> 
 }
 
 fn ground(flag: [f64; 3], areas: [[f64; 3]; 2]) -> Ctf {
-    field("pennant", flag, ["west", "east"], areas)
+    let mut ctf = field("pennant", flag, ["west", "east"], areas);
+    ctf.gameplay = Gameplay::OneFlag;
+    ctf
 }
 
 fn offense(goals: &mut GoalSlots, army: u8, area: &str) {
@@ -120,12 +122,12 @@ fn errands(w: &mut World) -> [Option<Errand>; 2] {
     w.space().unwrap().pilots.errands
 }
 
-/// One tick of the battle: the pilots, their craft, then the flags, which see
+/// One tick of the battle advances the craft, their pilots and the flags, which see
 /// each pilot where his craft's bounding sphere is, as the battle's own flag
 /// step sees him.
 fn tick(w: &mut World) -> Vec<Event> {
-    run(w, 1);
     assert!(w.space_step_tick(SPACE_FIXED_DT));
+    run(w, 1);
     let space = w.space().unwrap();
     let walkers: Vec<Walker> = space
         .fighters
@@ -219,7 +221,7 @@ fn of_two_enemies_who_come_at_one_flag_one_stands_aside_until_the_other_has_it()
             let events = tick(&mut w);
             let space = w.space().unwrap();
             gap = v8math::min(gap, dist(space.fighters[0].position, space.fighters[1].position));
-            waited |= space.pilots.flag_waits != [0; 2];
+            waited |= space.pilots.contest.is_some();
             events.iter().any(|e| matches!(e, Event::FlagChanged { change: FlagChange::PickedUp(_), .. }))
         });
         assert!(taken && waited, "army 1 from {one:?}, army 2 from {two:?}, enhanced {enhanced}: taken {taken}, waited {waited}");
@@ -227,27 +229,39 @@ fn of_two_enemies_who_come_at_one_flag_one_stands_aside_until_the_other_has_it()
         assert!(gap > 60.0, "{gap} m apart");
         assert!(w.space().unwrap().fighters.iter().all(|f| f.alive && f.contacts == 0));
         run(&mut w, 1);
-        assert_eq!(w.space().unwrap().pilots.flag_waits, [0; 2], "the next contest starts afresh");
+        assert!(w.space().unwrap().pilots.contest.is_none(), "the next contest starts afresh");
     }
 }
 
 #[test]
 fn the_farther_of_two_enemies_near_a_flag_stands_aside_but_not_for_good() {
-    let mut waits = [0; 2];
-    assert_eq!(right_of_way([300.0, 160.0], &mut waits), None);
-    assert_eq!(right_of_way([20.0, 160.0], &mut waits), None, "he flies on until he is near");
-    assert_eq!(waits, [0; 2]);
-    assert_eq!(right_of_way([100.0, 100.0], &mut waits), Some(1), "level: army 1 first");
-    waits = [0; 2];
+    let mut contest = None;
+    assert_eq!(right_of_way(0, [300.0, 160.0], &mut contest), None);
+    assert_eq!(right_of_way(0, [20.0, 160.0], &mut contest), None, "he flies on until he is near");
+    assert!(contest.is_none());
+    assert_eq!(right_of_way(0, [100.0, 100.0], &mut contest), Some(1), "level: army 1 first");
+    contest = None;
     for tick in 0..PROVISIONAL_CONTEST_TURN_TICKS {
-        assert_eq!(right_of_way([140.0, 20.0], &mut waits), Some(0), "tick {tick}");
+        assert_eq!(right_of_way(0, [140.0, 20.0], &mut contest), Some(0), "tick {tick}");
     }
     // The enemy has not taken it: it is his turn, however near the enemy, who
     // then has one as long.
     for tick in 0..PROVISIONAL_CONTEST_TURN_TICKS {
-        assert_eq!(right_of_way([140.0, 20.0], &mut waits), Some(1), "tick {tick}");
+        assert_eq!(right_of_way(0, [20.0, 140.0], &mut contest), Some(1), "tick {tick}");
     }
-    assert_eq!(right_of_way([140.0, 20.0], &mut waits), Some(0));
+    assert_eq!(right_of_way(0, [20.0, 140.0], &mut contest), Some(0), "the pilots traded places");
+    assert_eq!(right_of_way(1, [20.0, 140.0], &mut contest), Some(1), "new flag");
+}
+
+#[test]
+fn a_placed_flag_does_not_send_space_pilots_off_in_other_modes() {
+    let (mut w, _) = flag_battle(&[(1, [0.0; 3])], None, &[], false, ground(FLAG, AREAS));
+    for mode in [Gameplay::None, Gameplay::Campaign] {
+        flags_mut(&mut w).gameplay = mode;
+        assert_eq!(errands(&mut w), [None; 2]);
+    }
+    flags_mut(&mut w).gameplay = Gameplay::TwoFlag;
+    assert!(errands(&mut w)[0].is_some());
 }
 
 #[test]
@@ -395,7 +409,26 @@ fn of_several_offenses_for_one_flag_the_one_whose_area_is_active_counts() {
 }
 
 #[test]
+fn an_active_gate_replaces_a_stale_offense_when_the_script_moves_the_goal() {
+    let mut ctf = ground(FLAG, AREAS);
+    let mut goals = GoalSlots::new();
+    offense(&mut goals, 1, "west");
+    let marks = [MapMarker { on: MarkerOn::Region(1), icon: "".into(), size: 1.0, team: 1, color: "".into(), switches: [true; 3] }];
+    ctf.set_region_active(0, true);
+    assert_eq!(delivery(Some(&goals), &marks, &ctf, 1, 0), Some(AREAS[0]));
+    ctf.set_region_active(0, false);
+    ctf.set_region_active(1, true);
+    assert_eq!(delivery(Some(&goals), &marks, &ctf, 1, 0), Some(AREAS[1]));
+}
+
+#[test]
 fn a_one_flag_missions_script_scores_the_flag_a_pilot_brings_and_he_takes_it_again() {
+    for enhanced in [false, true] {
+        fly_mission(enhanced);
+    }
+}
+
+fn fly_mission(enhanced: bool) {
     // The banner mission of the script tests (`26_banner.lua`), asked for as a
     // one-flag game: it activates its north gate, marks it for every army, and
     // gives an army a point when a carrier flies in, then sends the flag home.
@@ -410,6 +443,10 @@ fn a_one_flag_missions_script_scores_the_flag_a_pilot_brings_and_he_takes_it_aga
     w.sim.store.unit.get_mut(unit).unwrap().character = Some(who);
     w.sim.store.battle.characters.push(who);
     w.sim.store.spawning.teams = crate::battle::spawning::make_teams(16.0);
+    let capacity = AiCapacity { scopes: 2, characters: w.sim.store.character.slots(), ..Default::default() };
+    let settings = AiColdSettings { enhanced, capacity, ..Default::default() };
+    w.ai.begin_swbf2(crate::ai::nav::Nav::empty(Default::default()), &settings, &mut w.sim.strings, Default::default());
+    w.battle.map_goal_regions = Some(Default::default());
     let chain = ScriptChain::new("banner", vec![ScriptChunk { name: "banner".into(), bytes: code.into() }]);
     let mut rules = ScriptRules::with_goal_handles(chain, ScriptRulesConfig::strict(26), w.goal_handles()).unwrap();
     rules.run_load().unwrap();
@@ -421,11 +458,12 @@ fn a_one_flag_missions_script_scores_the_flag_a_pilot_brings_and_he_takes_it_aga
     let ctf = field("banner", FLAG, ["north_gate", "south_gate"], AREAS);
     crate::battle::f4_tail::select_rules_with_ctf(&mut w, bfe_family::GameFamily::Swbf2, "banner", parameters, vec![banner], Some(Box::new(ctf)))
         .expect("the mission installs");
-    // The mission's own setup, then the battle as it runs: the battle phase
-    // (script, flags and regions), the pilots, their craft.
+    // Start on foot beside the parked craft. Keep the order in world/step.rs:
+    // flight, pilot controls, then the script, flags and regions.
     script::tests::tick_world(&mut w, 0.0);
     assert_eq!(flags(&w).gameplay, Gameplay::OneFlag);
-    aloft(&mut w, &pilots[0], 0, PilotPhase::Fight);
+    assert_eq!(crate::space::pilots::enhanced(&w), enhanced);
+    assert_eq!(seat_of(&w, &pilots[0]), None);
     let points = || {
         let told = telemetry.read();
         assert!(!told.faulted && told.callback_errors == 0, "{told:?}");
@@ -433,17 +471,18 @@ fn a_one_flag_missions_script_scores_the_flag_a_pilot_brings_and_he_takes_it_aga
     };
     assert_eq!(points(), (0, 0));
     for (step, seconds, score, carrier) in [
-        ("taken", 20, (0, 1), Some(who)),
+        ("taken", 60, (0, 1), Some(who)),
         ("brought in and sent home", 40, (1, 101), None),
         ("taken again", 40, (1, 102), Some(who)),
     ] {
         let reached = (0..seconds * 60).any(|_| {
-            script::tests::tick_world(&mut w, SPACE_FIXED_DT);
-            run(&mut w, 1);
             assert!(w.space_step_tick(SPACE_FIXED_DT));
+            run(&mut w, 1);
+            script::tests::tick_world(&mut w, SPACE_FIXED_DT);
             points() == score
         });
-        assert!(reached, "never {step}: {:?}, {:?}", points(), w.mission_state().unwrap().0.host().diagnostics);
+        assert!(reached, "never {step}, enhanced {enhanced}: {:?}, {:?}, {:?}", points(), w.space_pilot_view(unit), w.mission_state().unwrap().0.host().diagnostics);
+        assert_eq!(seat_of(&w, &pilots[0]), Some(0));
         let flag = &flags(&w).flags[0];
         assert_eq!((flag.carrier, flag.at_home()), (carrier, carrier.is_none()), "{step}");
     }
