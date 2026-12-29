@@ -27,6 +27,25 @@ fn sequence(order: &Order) -> Vec<(u16, u16)> {
     order.split().0.iter().map(|r| (r.draw, r.index)).collect()
 }
 
+fn runs(order: &Order) -> Vec<usize> {
+    let (before, after) = order.split();
+    [before, after]
+        .into_iter()
+        .flat_map(|rows| rows.chunk_by(|a, b| a.draw == b.draw))
+        .flat_map(ranges)
+        .map(|r| r.len())
+        .collect()
+}
+
+fn orthographic() -> [f64; 16] {
+    let mut m = [0.; 16];
+    m[0] = 0.1;
+    m[5] = 0.1;
+    m[10] = 0.01;
+    m[15] = 1.;
+    m
+}
+
 #[test]
 fn both_games_interleave_classic_bolts_and_smoke_in_either_first_use_order() {
     for swbf2 in [false, true] {
@@ -49,7 +68,7 @@ fn both_games_interleave_classic_bolts_and_smoke_in_either_first_use_order() {
             batch(&mut input, 2, 84, 2, core);
             frame.publish(&input, data.as_flattened());
             frame.pack([0., 0., 1.]);
-            assert_eq!(frame.sprites[2].position[2], -12.);
+            assert_eq!(frame.sprites[2].position[2], -5.); // original publication
             assert_eq!(
                 sequence(&frame.order),
                 [(1, 1), (2, 1), (0, 1), (1, 0), (2, 0), (0, 0)]
@@ -98,7 +117,7 @@ fn moving_analytic_smoke_splits_enhanced_capsules_before_and_after_distortion() 
     frame.publish(&input, &data);
     frame.pack([1., 0., 0.]);
     assert_eq!(sequence(&frame.order), [(1, 1), (0, 0)]);
-    assert_eq!(frame.sprites[frame.tracers.start as usize].position[0], -6.);
+    assert_eq!(frame.sprites[frame.tracers.start as usize].position[0], -4.);
     assert_eq!(frame.order.split().1[0].index, 0);
     data[0] = -1.; // same births, cloud now at -3
     frame.publish(&input, &data);
@@ -130,28 +149,34 @@ fn scattered_smoke_still_draws_in_two_runs_around_one_bolt() {
     }
     frame.publish(&input, data.as_flattened());
     frame.pack([0., 0., 1.]);
-    let runs = frame
-        .order
-        .split()
-        .0
-        .chunk_by(|a, b| a.draw == b.draw && a.slot + 1 == b.slot);
-    assert_eq!(runs.map(<[_]>::len).collect::<Vec<_>>(), [1, 3, 1, 3]);
+    assert_eq!(runs(&frame.order), [1, 3, 1, 3]);
     let depths: Vec<_> = frame.sprites.iter().map(|s| s.position[2]).collect();
-    assert_eq!(depths, [-7., -9., -6., -1., -4., -2., -5., -8.]);
+    assert_eq!(&depths[..8], &[-1., -7., -4., -9., -2., -6., -5., -8.]);
+    assert_eq!(&depths[8..], &[-7., -9., -6., -1., -4., -2.]);
+    assert_eq!(frame.counts(), [8, 0]);
     assert!(frame.order.includes(2)); // flash retains its place before smoke
 
     // All smoke now clears the bolt. The second view uses contiguous
-    // buffer slots even though the main view permuted every other birth.
+    // original slots even though the main view packed every other birth.
     data[6][0] = 1.;
     frame.publish(&input, data.as_flattened());
     frame.pack([0., 0., 1.]);
     frame.order.sort([1., 0., 0.]);
-    let runs = frame
-        .order
-        .split()
-        .0
-        .chunk_by(|a, b| a.draw == b.draw && a.slot + 1 == b.slot);
-    assert_eq!(runs.map(<[_]>::len).collect::<Vec<_>>(), [1, 6, 1]);
+    assert_eq!(runs(&frame.order), [1, 6, 1]);
+    // A third view has no crossing at all. Its fallback draw must see
+    // the birth order, even after the first view has been packed.
+    frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
+    assert!(!frame.order.includes(0));
+    let original = frame
+        .draws
+        .iter()
+        .find(|d| d.record == 0)
+        .unwrap()
+        .instances
+        .clone();
+    for (i, slot) in original.enumerate() {
+        assert_eq!(frame.sprites[slot as usize].position[2], data[i][2]);
+    }
     for row in &mut data[..6] {
         row[10] = 2.; // flat shadows only
     }
@@ -192,6 +217,21 @@ fn a_bolt_preserves_dust_flash_smoke_order_and_additive_alone_does_not_group() {
         let expected = [(0, 0), (1, 0), (2, 0)];
         let start = usize::from(z < -6.);
         assert_eq!(&sequence(&frame.order)[start..start + 3], &expected);
+    }
+    // The shot is visible, between the flash and smoke in depth, but on
+    // the other side of the screen. A later flat shockwave stays later.
+    data[72] = 6.;
+    for (z, expected) in [(-5.5, [0, 1, 2, 3]), (-9., [1, 2, 3, 0])] {
+        data[74] = z;
+        frame.publish(&input, &data);
+        frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
+        assert!(sequence(&frame.order).is_empty());
+        assert_eq!(
+            frame.draws.iter().map(|d| d.record).collect::<Vec<_>>(),
+            expected
+        );
+        data[12 + 10] = 2.;
+        input[fx::DRAW_AT + fx::DRAW_KEY + 5] = 5.;
     }
     frame.register(0, recipe(false, true));
     frame.register(2, recipe(false, true));
@@ -295,7 +335,6 @@ fn sniper_bolts_and_lines_cross_smoke_without_moving_vapour_or_sparks() {
 
 #[test]
 fn offscreen_bolts_do_not_split_smoke_but_remain_available_to_another_view() {
-    use bfe_render::math::Frustum;
     let mut frame = Frame::new(true, &[]);
     frame.register(0, recipe(false, false));
     frame.register(1, recipe(true, true));
@@ -308,21 +347,202 @@ fn offscreen_bolts_do_not_split_smoke_but_remain_available_to_another_view() {
     }
     data[3][0] = 20.;
     data[4][0] = 20.;
-    let mut frustum = Frustum::default();
-    frustum.planes[0].n[0] = -1.;
-    frustum.planes[0].c = 10.;
+    let clip = orthographic();
     frame.publish(&input, data.as_flattened());
-    frame.order.sort_view([0., 0., 1.], 0., &frustum, 0.);
+    frame.order.sort_view([0., 0., 1.], 0., &clip, 0.);
     assert!(!frame.order.includes(0));
     let mut eye = Order::new(&[], 5);
     eye.copy_frame(&frame.order);
     eye.sort([0., 0., 1.]);
     assert_eq!(sequence(&eye), [(0, 2), (1, 1), (0, 1), (1, 0), (0, 0)]);
     // A head beyond the plane can still have an in-view tail.
-    data[4][9] = 11.;
+    data[4][9] = 20.;
+    data[4][10] = 1.;
+    data[4][11] = 1.;
     frame.publish(&input, data.as_flattened());
-    frame.order.sort_view([0., 0., 1.], 0., &frustum, 0.);
+    frame.order.sort_view([0., 0., 1.], 0., &clip, 0.);
     assert_eq!(sequence(&frame.order), [(0, 2), (1, 1), (0, 0), (0, 1)]);
+}
+
+#[test]
+fn a_crossing_in_one_cloud_keeps_other_puffs_flash_and_decal_in_order() {
+    let mut frame = Frame::new(false, &[]);
+    let mut input = [0.; fx::INPUT_LEN];
+    let mut data = [[0.; 21]; 7];
+    // The flash and differently coloured puffs on the left straddle the
+    // shot's depth. Only the cloud on the right intersects the shot.
+    for (i, (count, start)) in [(1, 0), (4, 1), (1, 5), (1, 6)].into_iter().enumerate() {
+        frame.register(i as u32, recipe(i == 3, i == 0 || i == 3));
+        batch(&mut input, i, start * 21, count, i);
+    }
+    for (i, (x, z)) in [
+        (-5., -5.),
+        (-5., -4.),
+        (-5., -6.),
+        (5., -4.),
+        (5., -6.),
+        (-5., -2.),
+        (5., -5.5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        data[i][0] = x;
+        data[i][2] = z;
+        data[i][7] = 0.5;
+    }
+    data[5][10] = 2.;
+    frame.publish(&input, data.as_flattened());
+    frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
+    assert_eq!(
+        sequence(&frame.order),
+        [(0, 0), (1, 0), (1, 1), (1, 3), (2, 0), (3, 0), (1, 2)]
+    );
+}
+
+#[test]
+fn a_long_glow_crossing_keeps_its_short_core_in_the_same_layer() {
+    let mut frame = Frame::new(false, &[]);
+    let mut input = [0.; fx::INPUT_LEN];
+    let mut data = [[0.; 21]; 3];
+    for i in 0..3 {
+        frame.register(i as u32, recipe(i != 0, i == 1));
+        batch(&mut input, i, i * 21, 1, i);
+    }
+    data[0][2] = -4.;
+    data[0][7] = 0.2;
+    for (row, length) in data[1..].iter_mut().zip([5., 1.]) {
+        row[0] = 5.;
+        row[2] = -8.;
+        row[7] = 0.05;
+        row[9] = length;
+        row[10] = 1.;
+        row[11] = 1.;
+    }
+    let mut clip = [0.; 16];
+    clip[0] = 1.;
+    clip[5] = 1.;
+    clip[11] = -1.; // perspective divide by distance
+    frame.publish(&input, data.as_flattened());
+    frame.order.sort_view([0., 0., 1.], 0., &clip, 0.);
+    assert_eq!(sequence(&frame.order), [(1, 0), (2, 0), (0, 0)]);
+}
+
+#[test]
+fn analytic_size_keys_and_emitter_scale_expand_coverage_as_smoke_grows() {
+    let mut tracks = [0.; 256];
+    tracks[1] = 1.;
+    tracks[80] = 2.;
+    tracks[81] = 2.;
+    tracks[84] = 0.75;
+    let mut frame = Frame::new(true, &tracks);
+    frame.register(
+        0,
+        Recipe {
+            analytic: true,
+            ..recipe(false, false)
+        },
+    );
+    frame.register(1, recipe(true, true));
+    let mut input = [0.; fx::INPUT_LEN];
+    input[fx::IN_OWNERS] = 1.;
+    input[fx::OWNER_AT + 2] = 1.;
+    batch(&mut input, 0, 12, 1, 1);
+    batch(&mut input, 1, 30, 1, 2);
+    let mut data = [0.; 51];
+    data[9] = 2.;
+    data[12] = 2.5;
+    data[14] = -4.;
+    data[22] = 0.2;
+    data[32] = -6.;
+    for age in [0., 2.] {
+        data[8] = age;
+        frame.publish(&input, &data);
+        frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
+        assert_eq!(frame.order.includes(1), age > 0.);
+    }
+}
+
+#[test]
+fn sparse_crossings_keep_runs_local_in_two_views() {
+    const CLOUDS: usize = 1000;
+    const SHOTS: usize = 40;
+    const N: usize = CLOUDS + 2 * SHOTS;
+    let mut frame = Frame::new(true, &[]);
+    let mut input = [0.; fx::INPUT_LEN];
+    for i in 0..10 {
+        frame.register(i as u32, recipe(i >= 8, i >= 8));
+        let (at, count) = if i < 8 {
+            (125 * i, 125)
+        } else {
+            (CLOUDS + (i - 8) * SHOTS, SHOTS)
+        };
+        batch(&mut input, i, 21 * at, count, i);
+    }
+    let mut data = vec![[0.; 21]; N];
+    for (i, row) in data[..CLOUDS].iter_mut().enumerate() {
+        row[0] = -7. + (i * 31 % 97) as f32 * 0.07;
+        row[1] = -4. + (i * 13 % 89) as f32 * 0.09;
+        row[2] = -32. + (i * 53 % 113) as f32 * 0.14;
+        row[7] = 0.24;
+    }
+    let mut eye = Order::new(&[], N);
+    let mut rotated = orthographic();
+    rotated[0] *= 0.998;
+    rotated[8] = 0.0063;
+    rotated[12] = 24. * rotated[8];
+    rotated[2] = -0.00063;
+    rotated[10] *= 0.998;
+    for hits in [0, 4] {
+        for (k, row) in data[CLOUDS..].iter_mut().enumerate() {
+            let i = k % SHOTS;
+            if i < hits {
+                row[0] = -6. + (i % 3) as f32 * 2.2;
+                row[1] = -3.5 + i as f32 * 0.93;
+            } else {
+                row[0] = 5. + (i % 6) as f32 * 0.5;
+                row[1] = -4. + (i * 7 % 17) as f32 * 0.5;
+            }
+            row[2] = -31. + i as f32 * 0.37;
+            row[7] = if k < SHOTS { 0.09 } else { 0.04 };
+        }
+        let mut render = || {
+            frame.publish(&input, data.as_flattened());
+            frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
+            frame.pack_sorted();
+            eye.copy_frame(&frame.order);
+            eye.sort_view([-0.063, 0., 0.998], 0., &rotated, 0.);
+        };
+        render();
+        let (_, allocations) = bfe_test_alloc::measure_thread(render);
+        assert_eq!(allocations, 0);
+        assert_eq!(frame.counts(), [N, 0]);
+        if hits == 0 {
+            assert_eq!(frame.draws.len(), 10);
+            assert!(frame.order.split().0.is_empty() && eye.split().0.is_empty());
+            assert_eq!(frame.sprites.len(), N);
+            continue;
+        }
+        assert_ne!(sequence(&frame.order), sequence(&eye));
+        for (view, limit) in [(&frame.order, 30), (&eye, 180)] {
+            let rows = view.split().0;
+            assert_eq!(rows.len(), N);
+            let groups = rows.chunk_by(|a, b| a.draw == b.draw).count();
+            let draws = runs(view).len();
+            eprintln!("four crossings: {groups} material runs, {draws} wgpu ranges");
+            assert!((11..=30).contains(&groups));
+            assert!(draws <= limit);
+            for run in rows.chunk_by(|a, b| a.draw == b.draw) {
+                let base = frame.draws[run[0].draw as usize].instances.start as usize;
+                let mut slots = ranges(run).flatten();
+                for r in run {
+                    let actual = frame.sprites[base + slots.next().unwrap() as usize].position;
+                    assert_eq!(actual, frame.sprites[base + r.index as usize].position);
+                }
+                assert_eq!(slots.next(), None);
+            }
+        }
+    }
 }
 
 #[test]
@@ -344,12 +564,13 @@ fn full_mission_pool_keeps_material_runs_without_allocating_or_spending_draw_rec
         frame.pack([0., 0., 1.]);
         // In this worst case every row has a separate run. Only the
         // first run of each packed material starts an OpenGL upload.
+        eye.copy_frame(&frame.order);
+        frame.order.pack(|_, _| true);
         let mut uploads = [0; 2];
         for run in frame.order.split().0.chunk_by(|a, b| a.draw == b.draw) {
             uploads[run[0].draw as usize] += usize::from(run[0].slot == 0);
         }
         assert_eq!(uploads, [1, 1]);
-        eye.copy_frame(&frame.order);
         eye.sort([0., 0., -1.]);
         let (rows, front) = eye.split();
         assert_eq!(rows.len(), 2 * N);

@@ -52,13 +52,13 @@ pub(crate) struct Frame {
     sprites: Vec<Sprite>,
     draws: Vec<Draw>,
     order: Order,
-    destinations: Vec<u32>,
+    live: usize,
 }
 
 impl Frame {
     pub(super) fn counts(&self) -> [usize; 2] {
         let tracers = self.tracers.len();
-        [self.sprites.len() - tracers, tracers]
+        [self.live - tracers, tracers]
     }
 
     pub(super) fn omit_sprites(&mut self) {
@@ -72,8 +72,9 @@ impl Frame {
             order: Order::new(tracks, SORT_ROWS),
             draws: Vec::with_capacity(fx::MAX_DRAWS),
             emitters: Vec::with_capacity(MAX_EMITTERS * OWNER_WORDS),
-            sprites: Vec::with_capacity(SORT_ROWS),
-            destinations: Vec::with_capacity(SORT_ROWS),
+            // One original prefix plus at most one extra copy per live
+            // instance when the main view would fragment a draw.
+            sprites: Vec::with_capacity(2 * SORT_ROWS),
             ..Self::default()
         }
     }
@@ -219,6 +220,7 @@ impl Frame {
                 });
             }
         }
+        self.live = self.sprites.len();
         self.draws.sort_unstable_by_key(|d| (d.order, d.batch));
     }
 
@@ -229,19 +231,20 @@ impl Frame {
     }
 
     pub(super) fn pack_view(&mut self, view: &crate::scene::View) {
-        use bfe_render::math::{self, Frustum};
+        use bfe_render::math;
         let projection = std::array::from_fn(|i| view.values[i]);
         let matrix = std::array::from_fn(|i| view.values[16 + i]);
-        let frustum = Frustum::from_matrix(&math::mul(&projection, &matrix));
+        let clip = math::mul(&projection, &matrix);
         self.order.sort_view(
-            [2, 6, 10].map(|i| matrix[i] as f32), matrix[14] as f32, &frustum, 0.,
+            [2, 6, 10].map(|i| matrix[i] as f32), matrix[14] as f32, &clip, 0.,
         );
         self.pack_sorted();
     }
 
     /// Scattered births on either side of one bolt should still take
-    /// only two smoke draws. Permute each material in place before upload.
+    /// only two smoke draws. Preserve the original range for other views.
     fn pack_sorted(&mut self) {
+        self.sprites.truncate(self.live);
         if self.order.split().0.is_empty() {
             return;
         }
@@ -249,26 +252,37 @@ impl Frame {
         for draw in &self.draws {
             starts[draw.record] = draw.instances.start;
         }
-        self.destinations.clear();
-        self.destinations.extend(0..self.sprites.len() as u32);
-        self.order.pack(|row, slot| {
-            if row.kind == Kind::Sniper {
-                return false; // the separate sniper upload stays in owner order
-            }
-            let base = if row.kind == Kind::Capsule {
+        self.order.pack_runs(|run| {
+            let base = if run[0].kind == Kind::Capsule {
                 self.tracers.start
             } else {
-                starts[row.draw as usize]
+                starts[run[0].draw as usize]
             };
-            self.destinations[(base + u32::from(row.slot)) as usize] = base + u32::from(slot);
-            true
-        });
-        for i in 0..self.destinations.len() {
-            while self.destinations[i] as usize != i {
-                let to = self.destinations[i] as usize;
-                self.sprites.swap(i, to);
-                self.destinations.swap(i, to);
+            let slot = self.sprites.len() as u32 - base;
+            for row in run {
+                self.sprites.push(self.sprites[base as usize + row.index as usize]);
             }
-        }
+            slot
+        });
     }
+}
+
+// A mirror can clear all of the smoke that was split in the main view.
+// Use the longest consecutive range available in either representation.
+fn ranges(mut rows: &[fx::particle_order::Row]) -> impl Iterator<Item = Range<u32>> + '_ {
+    std::iter::from_fn(move || {
+        let first = rows.first()?;
+        let (mut original, mut packed) = (true, true);
+        let mut n = 1;
+        for pair in rows.windows(2) {
+            let a = original && pair[0].index + 1 == pair[1].index;
+            let b = packed && pair[0].slot + 1 == pair[1].slot;
+            if !a && !b { break; }
+            (original, packed) = (a, b);
+            n += 1;
+        }
+        let start = if original { u32::from(first.index) } else { first.slot };
+        rows = &rows[n..];
+        Some(start..start + n as u32)
+    })
 }

@@ -94,9 +94,13 @@ guarantee perfectly continuous subpixel motion at every distance or setting.
   targets: on OpenGL ES 3.0 and 3.1 without them, or once a driver refuses one
   of its images, the haze is left out for the battle. A frame
   with no haze particle in view runs none of it.
-- Particle batches draw both faces in one pass. Where visible bolts cross
-  smoke, a material can require several draw ranges. OpenGL uploads that
-  material once per view. WebGPU shares the frame upload across views.
+- Particle batches draw both faces in one pass. A 32 by 32 screen grid
+  limits depth comparisons to bolts and smoke with overlapping projected
+  bounds. Sharing a tile can cause an extra split. This CPU step cannot
+  determine whether a wall hides a bolt. OpenGL packs each material once
+  per view. WebGPU shares the original instance order and extra contiguous
+  ranges for scattered runs in the main view. Other eyes and mirrors can
+  use either range and may need more draws for different crossings.
 - All enabled AA modes finish with one FXAA fullscreen pass; the 2x/4x/8x
   modes also multisample geometry. FXAA-only uses no MSAA buffers. Supported
   sample counts vary by GPU; diagnostics reports both samples and `postAA`.

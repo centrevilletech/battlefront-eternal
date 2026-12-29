@@ -268,7 +268,7 @@ impl Resident {
         pipes: &Pipelines,
         layers: &world::Layers<'_>,
         camera: &[f32; 244],
-        frustum: &bfe_render::math::Frustum,
+        clip: &bfe_render::math::Mat4,
     ) -> usize {
         if self.draws.is_empty() {
             return 0;
@@ -277,7 +277,7 @@ impl Resident {
         pass.set_bind_group(1, layers.depth, &[]);
         let mut order = self.order.borrow_mut();
         let angle = 2. / (camera[5].abs() * camera[67]).max(1.);
-        order.sort_view([camera[18], camera[22], camera[26]], camera[30], frustum, angle);
+        order.sort_view([camera[18], camera[22], camera[26]], camera[30], clip, angle);
         let mut count = 0;
         for (record, add, group, instances) in &self.draws {
             if order.includes(*record) {
@@ -306,11 +306,12 @@ impl Resident {
     ) -> usize {
         let mut count = 0;
         let wide = layers.wide;
-        for run in rows.chunk_by(|a, b| a.draw == b.draw && a.slot + 1 == b.slot) {
+        for run in rows.chunk_by(|a, b| a.draw == b.draw) {
             let first = run[0];
             if first.kind == Kind::Sniper {
-                let start = u32::from(first.slot);
-                count += layers.draw_streaks(pass, Some(start..start + run.len() as u32));
+                for range in super::ranges(run) {
+                    count += layers.draw_streaks(pass, Some(range));
+                }
                 pass.set_vertex_buffer(0, self.instances.slice(..));
                 continue;
             }
@@ -324,9 +325,10 @@ impl Resident {
                 pass.set_bind_group(3, &self.animation, &[]);
                 instances.start
             };
-            let start = base + u32::from(first.slot);
-            pass.draw(0..6, start..start + run.len() as u32);
-            count += 1;
+            for range in super::ranges(run) {
+                pass.draw(0..6, base + range.start..base + range.end);
+                count += 1;
+            }
         }
         count
     }

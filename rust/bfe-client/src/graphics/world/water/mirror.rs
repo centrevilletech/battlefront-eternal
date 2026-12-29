@@ -283,7 +283,8 @@ impl Images {
             }
             let (uniform, camera) = &self.cameras[stage];
             queue.write_buffer(uniform, 0, bytemuck::cast_slice(&values));
-            let frustum = visibility::camera(&values);
+            let clip = visibility::clip_matrix(&values);
+            let frustum = bfe_render::math::Frustum::from_matrix(&clip);
             let attachment = |view, clear| {
                 Some(RenderPassColorAttachment {
                     view,
@@ -425,7 +426,7 @@ impl Images {
                     wide: false,
                 };
                 draws += layers.before_fountains(&mut pass);
-                draws += layers.before_distortion(&mut pass, &values, &frustum);
+                draws += layers.before_distortion(&mut pass, &values, &clip);
                 draws +=
                     world
                         .atmosphere

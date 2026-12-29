@@ -157,7 +157,7 @@ impl Layers<'_> {
         &self,
         pass: &mut RenderPass<'_>,
         camera: &[f32; 244],
-        frustum: &bfe_render::math::Frustum,
+        clip: &bfe_render::math::Mat4,
     ) -> usize {
         let Self {
             world,
@@ -179,7 +179,7 @@ impl Layers<'_> {
             .atmosphere
             .draw_trails(pass, &pipes.atmosphere, wide, depth);
         if let Some(particles) = &world.particles {
-            draws += particles.draw_sprites(pass, &pipes.particles, self, camera, frustum);
+            draws += particles.draw_sprites(pass, &pipes.particles, self, camera, clip);
         }
         if let Some(jets) = &world.jetpacks {
             draws += jets.draw(pass, &pipes.jetpacks, wide, depth, jetpacks::Layer::Flame);

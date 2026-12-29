@@ -866,7 +866,9 @@ fn smoke_covers_only_the_far_bolt_in_either_batch_order() {
         (enhanced, Kind::Capsule, 63., 0), (sniper, Kind::Sniper, 92., 0),
     ] {
         r.effects.particle_order.register(bolt, kind);
-        for (a, b) in [(1., 2.), (2., 1.)] {
+        let mut unobscured = 0;
+        for (a, b, alpha) in [(1., 2., 0.), (1., 2., 0.5), (2., 1., 0.5), (1., 2., 1.), (2., 1., 1.)] {
+            r.effects.data[6] = alpha;
             r.effects.draw_into(&mut r.core, bolt as usize, ctx.target_tex, SIZE, SIZE, 0, 0, 2);
             for (i, handle, count, at, id) in [(0, smoke, 1., 0., a), (1, bolt, 2., offset, b)] {
                 let row = &mut r.effects.input[render::DRAW_AT + i * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
@@ -875,7 +877,7 @@ fn smoke_covers_only_the_far_bolt_in_either_batch_order() {
                 row[render::DRAW_KEY + 1] = if handle == enhanced || handle == sniper { 11. } else { 10. };
                 row[render::DRAW_KEY + 5] = id;
             }
-            let view = View { camera: r.core.camera(), view_projection: [0.; 16] };
+            let view = bfe_render::transparent::view(&r.core);
             let mut list = bfe_render::transparent::List::reserved();
             Source::emit(&mut r.effects, &mut r.core, &view, 0, &mut list.items);
             let (behind, front) = r.effects.particle_order.split();
@@ -885,7 +887,15 @@ fn smoke_covers_only_the_far_bolt_in_either_batch_order() {
             list.order(&[], 0);
             draw_segment(&mut r.core, &view, list.segment(0), &mut [&mut r.effects]);
             let pixels = read_rgba(&r.core.gl);
-            assert_eq!(pixel_at(&pixels, 16, 32), [0, 0, 0, 255]);
+            let far = pixel_at(&pixels, 16, 32);
+            if alpha == 0. {
+                unobscured = far[0];
+                assert!(unobscured > 40, "missing far bolt: {far:?}");
+            } else if alpha == 0.5 {
+                assert_near_u8(far[0], unobscured / 2, 2, "dimmed far bolt");
+            } else {
+                assert_eq!(far, [0, 0, 0, 255]);
+            }
             let near = pixel_at(&pixels, 48, 32)[0];
             if bolt == enhanced || bolt == sniper {
                 assert!(near > 100, "near capsule: {near}");

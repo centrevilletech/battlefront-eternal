@@ -1638,7 +1638,7 @@ impl<C: HasContext, M: MultiDraw> Source<C, M> for EffectsPass<C> {
         self.upload_owners(core);
         self.particle_order.collect(&self.input, &self.data);
         let v = &view.camera.view;
-        self.particle_order.sort_view([v[2] as f32, v[6] as f32, v[10] as f32], v[14] as f32, &view.camera.frustum, 0.);
+        self.particle_order.sort_view([v[2] as f32, v[6] as f32, v[10] as f32], v[14] as f32, &view.view_projection, 0.);
         self.pack_particles();
         // Keep the two scene-copy boundaries and the bounded transparent
         // list. Each placeholder draws its runs from the same publication.
