@@ -294,6 +294,40 @@ fn retiring_a_player_weapon_releases_its_forced_loops_in_both_games() {
 }
 
 #[test]
+fn retiring_another_soldiers_weapon_leaves_shots_and_other_slots_alone() {
+    use bfe_family::GameFamily;
+    for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+        let mut p = phase_for(family);
+        p.frame[frame::OWN] = 0.;
+        p.classes[0][class::OVERHEAT] = 2.;
+        p.classes[0][class::FIRE] = 1.;
+        p.classes[0][class::FIRE_LOOP] = 3.;
+        for id in 0..3 {
+            actor(&mut p, id, emitter_kind::SOLDIER);
+            weapon(&mut p, id, id);
+            p.weapons[id][weapon::ID] = id as f64;
+            p.weapons[id][weapon::OVERHEATED] = 1.;
+            p.update_weapon(id, id == 0);
+        }
+        p.fire_weapon(1, false, false);
+        assert_eq!((live(&p, 1), live(&p, 2)), (1, 3));
+        let mut retired = [0.; weapon::STRIDE];
+        retired[weapon::ID] = 1.;
+        retired[weapon::OWNER] = -1.;
+        p.observe_weapon(&retired);
+        assert_eq!((live(&p, 1), live(&p, 2)), (1, 2));
+        let mut next = retired;
+        next[weapon::OWNER] = 1.;
+        next[weapon::FIRING] = 1.;
+        p.observe_weapon(&next);
+        p.fire_weapon(1, true, false);
+        assert_eq!(live(&p, 3), 1);
+        p.observe_weapon(&retired);
+        assert_eq!((live(&p, 1), live(&p, 2), live(&p, 3)), (1, 2, 0));
+    }
+}
+
+#[test]
 fn swbf1_pistol_overheat_releases_its_render_slot_on_cooling_switch_and_respawn() {
     use audio_control::render::{RELEASE, START, STOP};
 
