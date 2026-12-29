@@ -2385,8 +2385,11 @@ fn a_gunners_sight_covers_his_view() {
     let seats = [SeatRow { position: GUNNER_POSITION, occupant: Occupant::Own, name: Caption::Literal("ref") }];
     view.vehicle = Some(seat_view(&seats, Seat::Gunner, 540, 540));
     view.aim.scope = Some("gun_sight");
-    screens.draw(&mut surface, &view, [1024., 768.], 0.);
-    assert_eq!(quads_of(&surface, 934).len(), 4);
+    for (size, count) in [([800., 600.], 4), ([3440., 1440.], 6)] {
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, size, 0.);
+        assert_eq!(quads_of(&surface, 934).len(), count);
+    }
 }
 
 #[test]
