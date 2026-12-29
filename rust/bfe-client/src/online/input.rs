@@ -99,6 +99,29 @@ struct Pointer {
     invert: bool,
     turn_scale: Option<f64>,
 }
+
+impl Pointer {
+    /// Compare the whole command with the mouse alone, at the same pitch
+    /// stop, lock, zoom and turn scale. Only the difference belongs to the pad.
+    fn stick_turn(self, body: &Soldier, before: [f64; 2]) -> [f64; 2] {
+        let [mut yaw, mut pitch] = before;
+        if self.x != 0. || self.y != 0. {
+            let mut mouse = body.clone();
+            mouse.aim_yaw = yaw;
+            mouse.aim_pitch = pitch;
+            let dx = self.x / self.zoom;
+            let dy = self.y / self.zoom;
+            match self.turn_scale {
+                Some(scale) => mouse.look_raw_scaled(dx, dy, self.scale, self.invert, scale),
+                None => mouse.look_raw(dx, dy, self.scale, self.invert),
+            }
+            yaw = mouse.aim_yaw;
+            pitch = mouse.aim_pitch;
+        }
+        [wrap_delta(body.aim_yaw - yaw), body.aim_pitch - pitch]
+    }
+}
+
 pub struct Sender {
     pub aim_scene: Option<super::shot_aim::Shared>,
     pub fire_aim: Option<[f64;2]>,
@@ -211,6 +234,9 @@ pub struct Sender {
     counted: f64,
     walker: WalkerTurn,
     infantry_turn: InfantryTurn,
+    // The newest command owns this turn through acknowledgements, controller
+    // release, and changes of focus until another command takes its place.
+    latest_stick_turn: [f64; 2],
     infantry_velocity: CorrectedVelocity,
     infantry_pending: [PendingInfantry; 128],
     infantry_at: u32,
@@ -297,6 +323,28 @@ fn held_only(controls: bfe_sim::units::infantry::Controls) -> bfe_sim::units::in
 }
 fn wrap_delta(delta: f64) -> f64 {
     delta.sin().atan2(delta.cos())
+}
+fn local_on_foot(receiver: &Receiver) -> bool {
+    let own = &receiver.own;
+    // Interior ground maps also publish space records. The own seat decides.
+    receiver.infantry_view.is_some() && !receiver.space_mounted()
+        && own.alive && !own.walker && own.mount.is_none() && own.vehicle == 0. && own.remote.is_none()
+}
+
+// Both the target search and the picture get immediate mouse counts. Apply
+// them from each pitch separately since either can reach a stop.
+fn preview_loose(
+    body: &mut Soldier, loose: super::replay::Loose, zoom: f64, scale: Option<f64>, pitch_left: f64,
+) -> f64 {
+    let (yaw, pitch) = (body.aim_yaw, body.aim_pitch);
+    loose.turn_scaled(body, zoom, scale);
+    let target_pitch = body.aim_pitch;
+    if pitch_left != 0. {
+        body.aim_yaw = yaw;
+        body.aim_pitch = pitch - pitch_left;
+        loose.turn_scaled(body, zoom, scale);
+    }
+    target_pitch
 }
 /// The furthest ahead of the server an online command may be stamped (the client's 24 ticks).
 const ONLINE_MAX_LEAD: f64 = 24.;
@@ -399,6 +447,7 @@ impl Sender {
             counted: 0.,
             walker: WalkerTurn::default(),
             infantry_turn: InfantryTurn::default(),
+            latest_stick_turn: [0.; 2],
             infantry_velocity: CorrectedVelocity::default(),
             infantry_pending: [PendingInfantry::default(); 128],
             infantry_at: 0,
@@ -631,6 +680,7 @@ impl Sender {
             self.infantry_acked_mouse_yaw = 0.;
             self.infantry_mouse_yaw = 0.;
             self.infantry_predicted_mouse = false;
+            self.latest_stick_turn = [0.; 2];
             self.last_acked_infantry = HeldInfantry::default();
             self.last_tick = 0.;
             self.ahead = 0.;
@@ -724,10 +774,26 @@ impl Sender {
         now: f64,
     ) {
         match self.inputs.family {
-            bfe_family::GameFamily::Swbf1 => self.released_tick(c, look, flight, infantry, receiver, rtt, now),
+            bfe_family::GameFamily::Swbf1 => self.released_tick(c, look, flight, infantry, None, receiver, rtt, now),
             bfe_family::GameFamily::Swbf2 => self.swbf2_tick(c, look, flight, receiver, rtt, now),
         }
     }
+    /// Instant Action uses the released input format for both games. The
+    /// mouse portion is local presentation data and never enters the command.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tick_local(
+        &mut self,
+        c: &ClientCommand,
+        look: &ClientLook,
+        flight: &ClientFlightCommand,
+        infantry: Option<bfe_sim::units::infantry::Controls>,
+        mouse: Option<[f64; 2]>,
+        receiver: &Receiver,
+        now: f64,
+    ) {
+        self.released_tick(c, look, flight, infantry, mouse, receiver, 0., now);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn released_tick(
         &mut self,
@@ -735,6 +801,7 @@ impl Sender {
         look: &ClientLook,
         flight: &ClientFlightCommand,
         infantry: Option<bfe_sim::units::infantry::Controls>,
+        mouse: Option<[f64; 2]>,
         receiver: &Receiver,
         rtt: f64,
         now: f64,
@@ -750,6 +817,7 @@ impl Sender {
         self.invert = c.invert.unwrap_or(false);
         self.first_person = c.first_person.unwrap_or(false);
         self.sequence = self.sequence.wrapping_add(1).max(1);
+        self.latest_stick_turn = [0.; 2];
         // A pilot's command carries the craft's own keys as the Instant Action
         // command does (local/commands.rs): its boost and roll lock held, its
         // take-off, trick, loop and target lock presses. On foot they stay off
@@ -944,7 +1012,11 @@ impl Sender {
             };
             self.infantry_count += 1;
         }
-        self.preview(receiver);
+        let mouse = mouse.filter(|_| local_on_foot(receiver)).map(|[x, y]| Pointer {
+            sequence: state.sequence, x, y, zoom, scale: self.mouse_scale, invert: self.invert,
+            turn_scale: self.turn_scale(receiver),
+        });
+        self.preview_look(receiver, mouse, 0.);
         self.fire_aim = Some([self.yaw,self.pitch]);
         // The camera ray's aim is read only by what fires: a trigger edge this
         // tick, or a trigger held (each predicted round and the walker's
@@ -1385,9 +1457,25 @@ impl Sender {
             }
         }
     }
+    /// Keep mouse motion immediate. Interpolate pitch before loose counts hit
+    /// the pitch stops, and yaw after correction easing sees the full turn.
+    /// Return the original full aim for target selection and controller assist.
+    pub(crate) fn preview_local(&mut self, receiver: &Receiver, dt: f64) -> [f64; 2] {
+        let left = if local_on_foot(receiver) { 1. - self.history.loose.alpha } else { 0. };
+        let pitch = self.preview_look(receiver, None, self.latest_stick_turn[1] * left);
+        self.ease_walker_turn(receiver, dt);
+        let yaw = self.yaw;
+        self.yaw -= self.latest_stick_turn[0] * left;
+        [yaw, pitch]
+    }
+
     // BodyPreview starts from the most recent applied correction, then
     // follows Soldier.lookRaw for each still-unapplied pointer event.
     pub fn preview(&mut self, receiver: &Receiver) {
+        self.preview_look(receiver, None, 0.);
+    }
+
+    fn preview_look(&mut self, receiver: &Receiver, mouse: Option<Pointer>, pitch_left: f64) -> f64 {
         let own = &receiver.own;
         self.recon_zoom = None;
         // Both games' non-guided recon droids steer from their own correction.
@@ -1399,7 +1487,7 @@ impl Sender {
                     self.pitch = pitch;
                     self.recon_zoom = Some(zoom);
                     self.infantry_predicted_mouse = false;
-                    return;
+                    return pitch;
                 }
             }
         }
@@ -1478,6 +1566,7 @@ impl Sender {
                     for _ in 0..gap {
                         pred.step(model, prev.forward, prev.right, false, false, prev.controls, body.aim_yaw, 1. / 60.);
                     }
+                    let before = [body.aim_yaw, body.aim_pitch];
                     let scale = pred.scale(model);
                     body.lock = pred.lock;
                     let yaw_before = body.aim_yaw;
@@ -1494,6 +1583,10 @@ impl Sender {
                         controls: held_only(p.controls),
                     };
                     cur_tick = p.tick.max(cur_tick + 1.);
+                    if let Some(mut pointer) = mouse.filter(|m| m.sequence == p.sequence) {
+                        pointer.turn_scale = Some(scale);
+                        self.latest_stick_turn = pointer.stick_turn(&body, before);
+                    }
                 }
                 let current_scale = pred.scale(model);
                 body.lock = pred.lock;
@@ -1502,13 +1595,13 @@ impl Sender {
                 self.per_count = one.aim_yaw - body.aim_yaw;
                 let yaw_before = body.aim_yaw;
                 let zoom = self.look_zoom(own);
-                self.history.loose.turn_scaled(&mut body, zoom, Some(current_scale));
+                let target_pitch = preview_loose(&mut body, self.history.loose, zoom, Some(current_scale), pitch_left);
                 let loose_yaw = wrap_delta(body.aim_yaw - yaw_before);
                 self.infantry_mouse_yaw = self.infantry_acked_mouse_yaw + pending_mouse_yaw + loose_yaw;
                 self.infantry_predicted_mouse = true;
                 self.yaw = body.aim_yaw;
                 self.pitch = body.aim_pitch;
-                return;
+                return target_pitch;
             }
         }
         self.infantry_predicted_mouse = false;
@@ -1520,19 +1613,29 @@ impl Sender {
             None => one.look_raw(1., 0., 1., false),
         }
         self.per_count = one.aim_yaw - body.aim_yaw;
+        let mut before = None;
         for i in 0..self.pointer_count {
             let p = self.pointers[(self.pointer_at + i) % 128];
+            if mouse.is_some_and(|m| m.sequence == p.sequence) {
+                before = Some([body.aim_yaw, body.aim_pitch]);
+            }
             match p.turn_scale {
                 Some(scale) => body.look_raw_scaled(p.x / p.zoom, p.y / p.zoom, p.scale, p.invert, scale),
                 None => body.look_raw(p.x / p.zoom, p.y / p.zoom, p.scale, p.invert),
             }
         }
+        if let Some(pointer) = mouse {
+            // Opposing mouse and pad counts can cancel. In that case the
+            // combined command has no pointer row and the body did not turn.
+            self.latest_stick_turn = pointer.stick_turn(&body, before.unwrap_or([body.aim_yaw, body.aim_pitch]));
+        }
         // And the counts no command has taken yet (none while a command is
         // being made: its own look is the newest pointer above).
         let zoom = self.look_zoom(own);
-        self.history.loose.turn_scaled(&mut body, zoom, current_scale);
+        let target_pitch = preview_loose(&mut body, self.history.loose, zoom, current_scale, pitch_left);
         self.yaw = body.aim_yaw;
         self.pitch = body.aim_pitch;
+        target_pitch
     }
     /// Once a frame, after `preview`, for a droideka the player controls: the part of a correction's
     /// turn that the mouse does not account for is shown over the time to the next correction (see
@@ -2587,6 +2690,169 @@ mod tests {
             getup_back_seconds: bfe_sim::movement::soldier::swbf2::DEFAULT_GETUP_BACK_SECONDS,
             recover_from_tumble: true,
         }
+    }
+
+    #[test]
+    fn local_stick_look_draws_every_frame_with_full_unassisted_tick_aim() {
+        use bfe_family::GameFamily::Swbf2;
+        use bfe_interface::hotkeys::ControlContext::Infantry;
+        use bfe_sim::units::infantry::{Sample, TurnModel};
+
+        for dt in [1. / 60., 1. / 120., 1. / 144., 0.0086] {
+            let mut input = crate::input::BattleInput::default();
+            input.controller.occupy(Swbf2, Infantry);
+            let mut r = Receiver::new(serde_json::Value::Null);
+            r.enable_local_infantry_view();
+            r.control_family = Swbf2;
+            r.welcomed = true;
+            r.complete = true;
+            r.corrections = 1;
+            r.own.id = 1.;
+            r.own.generation = 1.;
+            r.own.alive = true;
+            r.own.zoom = 2.;
+            r.infantry = Some(Sample {
+                id: 1, generation: 1., energy: 100., exhausted: false, sprint: false, sprint_time: None,
+                roll: None, roll_seconds: 0., jump_count: 0, land_cooldown: 0., tumble: None, tumble_state: None,
+                combo: None, state_time: 0., anim_time: 0., blades_off: 0, turn_factor: 1., swing_turn: 0.,
+                saber: None, combo_state: None, buttons_armed: 0, saber_locked: false,
+            });
+            let mut sender = Sender::new(&[ClassTurn::classic(3.25, [-0.8, 1.1])]);
+            sender.set_swbf2_models(vec![Some(TurnModel {
+                tuning: test_swbf2_tuning(Default::default()), max_speed: 6., machine: None,
+            })]);
+            sender.local_lateness(0);
+            sender.feedback(&mut r);
+            let mut shown = Soldier::default();
+            let mut per_tick = [0.; 2];
+            // Start a slow diagonal pan, then centre the stick after eight ticks.
+            // Every other tick acknowledges both commands before the draw.
+            for frame in 0..28 {
+                let time = f64::from(frame) * dt * 60.;
+                if time >= sender.command_sequence() {
+                    let tick = sender.command_sequence() as u32 + 1;
+                    input.controller.axes = if tick <= 8 { [0., 0., 0.3, -0.2] } else { [0.; 4] };
+                    let ((cmd, look, flight, _), _) = input.sample_battle(tick, 1, true, 1., 0.5, true);
+                    assert_eq!(input.controller.mouse_before_stick.is_some(), tick <= 8);
+                    if tick == 1 {
+                        let rate = 0.5 * 3.25 / (2048. * r.own.zoom);
+                        per_tick = [-look.x * rate, look.y * rate];
+                        assert!(per_tick[0] < 0. && per_tick[1] > 0.);
+                    }
+                    sender.local_next_tick(r.latest + 1.);
+                    sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+                    let [yaw, pitch] = sender.fire_aim.unwrap();
+                    let turns = f64::from(tick.min(8));
+                    assert!((yaw - turns * per_tick[0]).abs() < 1e-12);
+                    assert!((pitch - turns * per_tick[1]).abs() < 1e-12);
+                    if tick.is_multiple_of(2) {
+                        r.own.yaw = yaw;
+                        r.own.pitch = pitch;
+                        r.latest = sender.command_tick();
+                        r.own.tick = r.latest;
+                        r.corrected_sequence = sender.command_sequence();
+                    }
+                    sender.feedback(&mut r);
+                }
+                sender.set_loose(&input.device.loose_look(), 0.5, true, time.fract());
+                let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+                    sender.preview_local(&r, dt);
+                    crate::online::replay::apply_local_infantry_aim(&mut shown, &r, &sender);
+                });
+                assert_eq!(allocations, 0);
+                assert!((shown.aim_yaw - time.min(8.) * per_tick[0]).abs() < 1e-12, "{dt} frame {frame}");
+                assert!((shown.aim_pitch - time.min(8.) * per_tick[1]).abs() < 1e-12, "{dt} frame {frame}");
+            }
+
+            // The world advanced over a hitch. Two commands now share a
+            // stamp. Only the second command's stick turn can be delayed.
+            sender.feedback(&mut r);
+            sender.local_next_tick(r.latest + 6.);
+            input.controller.axes = [0.; 4];
+            input.device.motion(7., 0.);
+            let ((cmd, look, flight, _), _) = input.sample_battle(30, 1, true, 1., 0.5, true);
+            assert_ne!(look.x, 0.);
+            sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+            let stamp = sender.command_tick();
+            let mouse_yaw = sender.fire_aim.unwrap()[0];
+            input.controller.axes = [0., 0., 0.3, 0.];
+            let ((cmd, look, flight, _), _) = input.sample_battle(31, 1, true, 1., 0.5, true);
+            sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+            assert_eq!(sender.command_tick(), stamp);
+            let end_yaw = sender.fire_aim.unwrap()[0];
+            assert_ne!(end_yaw, mouse_yaw);
+            sender.set_loose(&input.device.loose_look(), 0.5, true, 0.5);
+            sender.preview_local(&r, dt);
+            assert!((sender.yaw - (mouse_yaw + end_yaw) * 0.5).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn local_stick_look_respects_pitch_stops_and_immediate_mouse_handoff() {
+        use bfe_family::GameFamily::Swbf2;
+        use bfe_interface::hotkeys::ControlContext::Infantry;
+
+        let mut input = crate::input::BattleInput::default();
+        input.controller.occupy(Swbf2, Infantry);
+        input.controller.axes = [0., 0., 0.5, -0.5];
+        let mut r = Receiver::new(serde_json::Value::Null);
+        r.enable_local_infantry_view();
+        r.control_family = Swbf2;
+        r.welcomed = true;
+        r.corrections = 1;
+        r.own.alive = true;
+        r.own.generation = 1.;
+        r.own.pitch = 0.499;
+        let mut sender = Sender::new(&[ClassTurn::classic(2., [-0.5, 0.5])]);
+        sender.feedback(&mut r);
+        let ((cmd, look, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
+        sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+        let [yaw, pitch] = sender.fire_aim.unwrap();
+        assert_eq!(pitch, 0.5);
+        input.release_controller();
+        sender.set_loose(&input.device.loose_look(), 1., false, 0.5);
+        assert_eq!(sender.preview_local(&r, 1. / 120.), [yaw, pitch]);
+        assert!((sender.pitch - 0.4995).abs() < 1e-12);
+        assert!((sender.yaw - yaw * 0.5).abs() < 1e-12);
+
+        input.device.motion(4., -4.);
+        sender.set_loose(&input.device.loose_look(), 1., false, 0.75);
+        let target = sender.preview_local(&r, 1. / 240.);
+        assert!((target[0] - (yaw - 4. * 2. / 2048.)).abs() < 1e-12);
+        assert_eq!(target[1], 0.5);
+        assert!((sender.yaw - (yaw * 0.75 - 4. * 2. / 2048.)).abs() < 1e-12);
+        assert_eq!(sender.pitch, 0.5);
+        input.device.motion(-4., 4.);
+        sender.set_loose(&input.device.loose_look(), 1., false, 0.875);
+        sender.preview_local(&r, 1. / 480.);
+        assert!((sender.yaw - yaw * 0.875).abs() < 1e-12);
+        assert!((sender.pitch - 0.499875).abs() < 1e-12);
+
+        // A centred stick can still follow a target. This time the mouse
+        // and follow cancel exactly, so the pointer history has no new row.
+        input.controller.occupy(Swbf2, Infantry);
+        input.controller.assist.follow = [-1., 0.];
+        input.device.motion(1., 0.);
+        let ((cmd, look, flight, _), _) = input.sample_battle(2, 1, true, 1., 1., false);
+        assert_eq!(look.x, 0.);
+        assert_eq!(input.controller.mouse_before_stick, Some([1., 0.]));
+        sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+        for alpha in [0., 0.5, 1.] {
+            sender.set_loose(&input.device.loose_look(), 1., false, alpha);
+            sender.preview_local(&r, 1. / 120.);
+            assert_eq!(sender.pitch, 0.5);
+            assert!((sender.yaw - (yaw - (1. - alpha) * 2. / 2048.)).abs() < 1e-12);
+        }
+        // A mixed command turns immediately by the mouse portion, then by
+        // the fraction of follow that actually fit before the pitch stop.
+        input.controller.assist.follow = [1., -1.5];
+        input.device.motion(3., 1.);
+        let ((cmd, look, flight, _), _) = input.sample_battle(3, 1, true, 1., 1., false);
+        sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+        sender.set_loose(&input.device.loose_look(), 1., false, 0.25);
+        sender.preview_local(&r, 1. / 240.);
+        assert!((sender.yaw - (yaw - 3.25 * 2. / 2048.)).abs() < 1e-12);
+        assert!((sender.pitch - (0.5 - 0.75 * 2. / 2048.)).abs() < 1e-12);
     }
 
     #[test]

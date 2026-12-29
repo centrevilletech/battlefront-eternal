@@ -2817,28 +2817,24 @@ impl Replicas {
         let identity = (receiver.own.id as u32, receiver.own.generation as u32);
         if let Some(slot) = self.slots.iter().find(|slot| slot.active && slot.identity == Some(identity)) {
             let row = &self.units.output[slot.actor * o::STRIDE..];
+            if let Some(aim) = prediction.target_aim {
+                let position = std::array::from_fn(|k| row[o::POSITION + k]);
+                return Some(infantry_target_ray(
+                    (position, row[o::YAW], row[o::PITCH], row[o::POSTURE] as usize, row[o::AIR] != 0.),
+                    Some(aim), false, 1., None,
+                ));
+            }
             return Some((std::array::from_fn(|k| row[o::COMBAT_BASIS + k]), std::array::from_fn(|k| row[o::COMBAT_BASIS + 12 + k])));
         }
         // Soldiers rendered through the Battlefront II character bank carry their displayed pose on prediction.
-        let (pos, yaw, pitch, posture, air) = match &prediction.displayed {
+        let pose = match &prediction.displayed {
             Some(body) => (body.position, body.aim_yaw, body.aim_pitch, body.posture as usize, body.air.is_some()),
             None => (receiver.own.position, receiver.own.yaw, receiver.own.pitch, receiver.own.posture, receiver.own.air != 0),
         };
         let zoom = prediction.display_zoom(&receiver.own);
-        let feet = three::Vector3::new(pos[0], pos[1], pos[2]);
-        let basis = bfe_presentation::aim::Basis::new::<bfe_presentation::cameras::math::V8>(feet, yaw, pitch, posture, air);
-        let eye = basis.eye(feet, feet, posture, air, zoom);
-        if !self.first_person.enabled {
-            let sections = self.shot_aim.borrow().classes.get(receiver.own.class).and_then(|c| c.sections);
-            if let Some(sections) = sections {
-                let p = if air { 0 } else { posture.min(2) };
-                let section = &sections[p + if zoom > 1. { 3 } else { 0 }];
-                let (origin, dir) = bfe_presentation::aim::camera_line::<bfe_presentation::cameras::math::V8>(feet, yaw, pitch, eye, Some(section));
-                return Some(([origin.x, origin.y, origin.z], [dir.x, dir.y, dir.z]));
-            }
-        }
-        let origin = if self.first_person.enabled { eye } else { basis.origin };
-        Some(([origin.x, origin.y, origin.z], [basis.direction.x, basis.direction.y, basis.direction.z]))
+        let first = self.first_person.enabled;
+        let sections = if first { None } else { self.shot_aim.borrow().classes.get(receiver.own.class).and_then(|c| c.sections) };
+        Some(infantry_target_ray(pose, prediction.target_aim, first, zoom, sections.as_ref()))
     }
     pub fn reticle_point(&self, receiver: &Receiver, prediction: &super::replay::Replay) -> Option<[f64; 3]> {
         if !receiver.own.alive || receiver.own.mount.is_some() {
@@ -3382,6 +3378,28 @@ fn human(characters: &std::collections::HashMap<u32, (u32, u16)>, roster: &super
         .filter(|&&(named, _)| named == life)
         .and_then(|&(_, character)| roster.rows().nth(character as usize))
         .is_some_and(|(_, c)| c.human)
+}
+
+// The HUD caches the enemy for the next command. Search from the same full
+// turn as assist, including the yaw-dependent offset of the ray's origin.
+pub(super) fn infantry_target_ray(
+    (pos, yaw, pitch, posture, air): ([f64; 3], f64, f64, usize, bool),
+    target_aim: Option<[f64; 2]>, first: bool, zoom: f64,
+    sections: Option<&[bfe_presentation::cameras::soldier::Section; 6]>,
+) -> ([f64; 3], [f64; 3]) {
+    use bfe_presentation::cameras::math::V8;
+    let [yaw, pitch] = target_aim.unwrap_or([yaw, pitch]);
+    let feet = three::Vector3::new(pos[0], pos[1], pos[2]);
+    let basis = bfe_presentation::aim::Basis::new::<V8>(feet, yaw, pitch, posture, air);
+    let eye = basis.eye(feet, feet, posture, air, zoom);
+    if let Some(sections) = sections {
+        let p = if air { 0 } else { posture.min(2) };
+        let section = &sections[p + if zoom > 1. { 3 } else { 0 }];
+        let (origin, dir) = bfe_presentation::aim::camera_line::<V8>(feet, yaw, pitch, eye, Some(section));
+        return ([origin.x, origin.y, origin.z], [dir.x, dir.y, dir.z]);
+    }
+    let origin = if first { eye } else { basis.origin };
+    ([origin.x, origin.y, origin.z], [basis.direction.x, basis.direction.y, basis.direction.z])
 }
 
 fn fallback_reticle_point(
