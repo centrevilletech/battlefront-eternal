@@ -231,12 +231,23 @@ impl Population {
             }
         }
         let walker=if driver {v8math::to_uint32(mask)}else{1};
-        let far=|a:Vec3,b:Vec3|facts.walk(a,b,walker).unwrap_or_else(||v8math::hypot(a.x-b.x,a.z-b.z));
+        // A post marker can be on a different route from its capture region (Kashyyyk Docks).
+        // Keep the marker for flat distances when the map has no route.
+        let point=|i:usize| {
+            let policy=&self.policies[i];
+            let marker=row(store,policy,facts).position;
+            let center=match policy.post {
+                SpawnPost::Post(r)=>store.post.get(r).and_then(|p|p.capture.as_ref()).map(|c|Vec3::new(c.center[0],c.center[1],c.center[2])),
+                SpawnPost::MobilePost(_)=>None,
+            };
+            (marker,center.unwrap_or(marker))
+        };
+        let far=|(a,from):(Vec3,Vec3),(b,to):(Vec3,Vec3)|facts.walk(from,to,walker).unwrap_or_else(||v8math::hypot(a.x-b.x,a.z-b.z));
         for &i in &self.candidates {
-            let pos=row(store,&self.policies[i],facts).position;
-            let distance=match body {Some(body)=>far(body,pos),None=>{
+            let pos=point(i);
+            let distance=match body {Some(body)=>far((body,body),pos),None=>{
                 let mut best=f64::INFINITY;
-                for &spawn in &self.spawns {if spawn!=i {best=v8math::min(best,far(row(store,&self.policies[spawn],facts).position,pos));}}
+                for &spawn in &self.spawns {if spawn!=i {best=v8math::min(best,far(point(spawn),pos));}}
                 if best.is_finite(){best}else{0.}
             }};
             self.distances.push(v8math::max(distance,20.));

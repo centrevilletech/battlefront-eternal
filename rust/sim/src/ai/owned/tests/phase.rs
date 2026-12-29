@@ -364,7 +364,10 @@ fn enhanced_population_draws_the_post_nearest_on_foot() {
     impl Facts for Decks {
         fn building_alive(&self,_:bfe_sim::store::Ref<Building>)->bool {true}
         fn vehicle_mask(&self,_:bfe_sim::store::Ref<Vehicle>)->f64 {1.}
-        fn walk(&self,_:Vec3,to:Vec3,_:u32)->Option<f64> {self.0.then_some(if to.x==20. {400.}else{to.x})}
+        fn walk(&self,from:Vec3,to:Vec3,_:u32)->Option<f64> {
+            // Only the two capture centres attach to the ramp. Both markers miss it.
+            self.0.then_some(if from.x==1. && to.x==21. {400.}else{to.x})
+        }
     }
     struct Half;
     impl Draws for Half {fn a_uniform(&mut self)->f64 {0.5}fn b_uniform(&mut self)->f64 {panic!("objective selection must not draw B")}}
@@ -372,6 +375,9 @@ fn enhanced_population_draws_the_post_nearest_on_foot() {
     let ai=PostAi {spawn_path:Some(SpawnPath {present:true,points:vec![]}),..PostAi::default()};
     let home=store.post.insert(Post {active:true,team:1.,ai:Some(ai),..Post::default()});
     let [above,level]=[20.,60.].map(|x|store.post.insert(Post {active:true,team:2.,position:[x,0.,0.],..Post::default()}));
+    for (post,x) in [(home,1.),(above,21.)] {
+        store.post.get_mut(post).unwrap().capture=Some(Built {center:[x,0.,0.],..Default::default()});
+    }
     let character=store.character.insert(Character {team:1.,..Character::default()});
     let teams=TeamTable::default();
     for (walks,expected) in [(false,above),(true,level)] {

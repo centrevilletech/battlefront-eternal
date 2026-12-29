@@ -4953,15 +4953,17 @@ impl Core {
         let mut dists=w.weight_buffer();
         let walker = if driver { v8math::to_uint32(mask) } else { 1 };
         for &i in &list {
-            let pos = w.post(i).position;
+            let post = w.post(i);
+            let goal = goals::objective_center(&post);
             let dist = match body_pos {
-                Some(body) => w.nav_walk_distance(body, pos, walker).unwrap_or_else(|| flat(body, pos)),
+                Some(body) => w.nav_walk_distance(body, goal, walker).unwrap_or_else(|| flat(body, post.position)),
                 None => {
                     let mut best = f64::INFINITY;
                     for &s in &spawns {
                         if s != i {
-                            let from = w.post(s).position;
-                            best = v8math::min(best, w.nav_walk_distance(from, pos, walker).unwrap_or_else(|| flat(from, pos)));
+                            let spawn = w.post(s);
+                            let walk = w.nav_walk_distance(goals::objective_center(&spawn), goal, walker);
+                            best = v8math::min(best, walk.unwrap_or_else(|| flat(spawn.position, post.position)));
                         }
                     }
                     if best.is_finite() { best } else { 0.0 }

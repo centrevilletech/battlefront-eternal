@@ -81,6 +81,13 @@ the player sees on the HUD; no hidden enemy count is read.
 
 ### Posts on two floors (2004)
 
+Enhanced measures the walk to a post's capture centre. Before deployment it
+measures from friendly capture centres too. On Kashyyyk Docks a marker at
+the far end of a dock can put the route on the upper walkway, even when
+bots can walk straight from the capture area to the beach. A post without a
+capture area uses its marker. If there is no route, the flat distance still
+uses the markers.
+
 Bespin's Cloud City stacks its posts: decks 17 m above the corridors that
 pass under them. The original walks straight to any place within 50 m on the
 map, whatever its height, and draws its point in a capture region without
