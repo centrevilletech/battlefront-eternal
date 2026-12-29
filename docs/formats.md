@@ -1656,9 +1656,10 @@ asteroid fields and bot goals likewise use the first matching region.
 `AddDeathRegion` and `RemoveRegion` still toggle every region of that name.
 
 A command post can name a spawn path or a capture region its mission does
-not have. The game keeps such a post: nobody spawns there without the path,
-and without the region it stays with its team and cannot be captured. The
-reader does the same. A map with no paths at all is refused.
+not have. The reader keeps the post and its owner. Without the path the
+post supplies no spawn points. Without the region it cannot be captured,
+but its owner can still use a valid spawn path. If a post names a spawn
+path and the map has no spawn paths at all, the reader refuses the map.
 
 | Chunk | Layout |
 | --- | --- |

@@ -1454,7 +1454,9 @@ mod bot_settings {
         let bare = map.replace(r#""spawns": {"#, r#""spawns": {"sp_bare": [], "#).replace(r#""commandPosts": ["#, bare);
         // The same for a post naming a path and a region the mission does not have.
         let absent = bare.replace(r#""sp_bare": [], "#, "").replace(r#""spawnPath":"sp_bare""#, r#""spawnPath":"sp_bare","captureRegion":"cp0_capture""#);
-        for map in [bare, absent] {
+        // Losing only the capture region must leave the owner's spawn available.
+        let fixed = absent.replace(r#""spawnPath":"sp_bare""#, r#""spawnPath":"sp_blue""#);
+        for (map, can_spawn) in [(bare, false), (absent, false), (fixed, true)] {
             files.insert("maps/bay1/map.json", map.into_bytes());
             let ctx = Context::new();
             ctx.world_admit_for_family(&files, GameFamily::Swbf2, &bay_options(), Some("bay1c_ass"), false).unwrap();
@@ -1462,7 +1464,10 @@ mod bot_settings {
                 let posts = &w.sim.store.command_posts.posts;
                 assert_eq!(posts.len(), 2);
                 let post = w.sim.store.post.get(posts[0]).unwrap();
-                assert!(post.capture.is_none() && !post.ai.as_ref().unwrap().spawn_path.as_ref().is_some_and(|p| p.present));
+                assert!(post.active && post.team == 1. && post.capture.is_none());
+                let key = crate::gen::SpawnPost::Post(posts[0]);
+                assert_eq!(crate::battle::spawning::may_spawn_at(&w.sim.store, key, 1.), can_spawn);
+                assert!(!crate::battle::spawning::may_spawn_at(&w.sim.store, key, 2.));
             }).unwrap();
         }
     }
