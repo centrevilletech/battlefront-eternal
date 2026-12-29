@@ -276,8 +276,7 @@ impl Resident {
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.set_bind_group(1, layers.depth, &[]);
         let mut order = self.order.borrow_mut();
-        let angle = 2. / (camera[5].abs() * camera[67]).max(1.);
-        order.sort_view([camera[18], camera[22], camera[26]], camera[30], clip, angle);
+        super::sort_camera(&mut order, camera, clip);
         let mut count = 0;
         for (record, add, group, instances) in &self.draws {
             if order.includes(*record) {

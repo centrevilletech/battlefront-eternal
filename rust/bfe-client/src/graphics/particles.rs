@@ -232,12 +232,15 @@ impl Frame {
 
     pub(super) fn pack_view(&mut self, view: &crate::scene::View) {
         use bfe_render::math;
-        let projection = std::array::from_fn(|i| view.values[i]);
-        let matrix = std::array::from_fn(|i| view.values[16 + i]);
+        // Match the precision and pixel angle used at submission. The
+        // render target and temporal offset are chosen after publication.
+        // A changed resolution, jitter, mirror or other eye can still
+        // require a fresh order against this shared instance upload.
+        let camera = view.values.map(|v| v as f32);
+        let projection = std::array::from_fn(|i| f64::from(camera[i]));
+        let matrix = std::array::from_fn(|i| f64::from(camera[16 + i]));
         let clip = math::mul(&projection, &matrix);
-        self.order.sort_view(
-            [2, 6, 10].map(|i| matrix[i] as f32), matrix[14] as f32, &clip, 0.,
-        );
+        sort_camera(&mut self.order, &camera, &clip);
         self.pack_sorted();
     }
 
@@ -265,6 +268,15 @@ impl Frame {
             slot
         });
     }
+}
+
+fn sort_camera(order: &mut Order, camera: &[f32], clip: &bfe_render::math::Mat4) {
+    let angle = if camera[67] > 0. {
+        2. / (camera[5].abs() * camera[67]).max(1.)
+    } else {
+        0. // No target size yet. Use the streak's published pixel angle.
+    };
+    order.sort_view([camera[18], camera[22], camera[26]], camera[30], clip, angle);
 }
 
 // A mirror can clear all of the smoke that was split in the main view.
