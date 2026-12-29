@@ -213,16 +213,15 @@ pub fn id_limit(world: &World, family: bfe_family::GameFamily) -> u32 {
     reserved.min(crate::wire::bounds::Capacity::for_battle(family).known.saturating_sub(unborn) as u32)
 }
 
-/// The soldiers a 2004 battle's teams ask for, in all, from which it never
-/// started: two armies of 1,600 ran out of memory on every map measured.
-const UNSTARTED_ROSTER: f64 = 3200.0;
+/// Total scaled requests at which a 2004 battle limits spare bodies. Memory
+/// use also depends on the classes available. Every host uses the same cutoff.
+const SPARE_BODY_THRESHOLD: f64 = 3200.0;
 
-/// The places a team's spare bodies are made for: its authored count, except
-/// in a 2004 battle that could not start with that many. There an army over
-/// the roster's size gets twice what it fields, and locals the roster's size.
+/// Above the roster capacity, allow twice the field limit per primary team
+/// and a full roster per local team when planning the spare body pool.
 fn stocked_places(team: &crate::gen::SpawnTeam, asked: f64, family: bfe_family::GameFamily) -> f64 {
     let most = super::super::ai::ROSTER_CAPACITY;
-    if family != bfe_family::GameFamily::Swbf1 || asked < UNSTARTED_ROSTER || team.unit_count <= most {
+    if family != bfe_family::GameFamily::Swbf1 || asked < SPARE_BODY_THRESHOLD || team.unit_count <= most {
         team.unit_count
     } else if matches!(team.index, 1.0 | 2.0) {
         2.0 * f64::from(super::MAX_TEAM_SIZE)
@@ -295,12 +294,13 @@ pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls, stages: &mut Vec<F
 }
 
 #[test]
-fn spare_bodies_are_fewer_only_in_a_2004_battle_that_could_not_start() {
+fn only_large_2004_rosters_use_fewer_spare_bodies() {
     use bfe_family::GameFamily::{Swbf1, Swbf2};
     let team = |index: f64, unit_count: f64| crate::gen::SpawnTeam { index, unit_count, ..Default::default() };
     for count in [28., 40., 200., 400., 800., 1200.] {
-        assert_eq!(stocked_places(&team(1., count), count * 2., Swbf1), count, "a battle that played before keeps its bodies");
+        assert_eq!(stocked_places(&team(1., count), count * 2., Swbf1), count);
     }
+    assert_eq!(stocked_places(&team(1., 1600.), 3199., Swbf1), 1600.);
     assert_eq!(stocked_places(&team(1., 1600.), 3200., Swbf1), 64.);
     assert_eq!(stocked_places(&team(2., 2300.), 4600., Swbf1), 64.);
     assert_eq!(stocked_places(&team(3., 2300.), 6900., Swbf1), 200.);

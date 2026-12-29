@@ -466,13 +466,15 @@ roster has no usable soldiers, the notes name the battle, team and army
 files. Missing vehicles leave other choices on the same spawn pad intact.
 
 A 2004 mod written for a patched game can ask for more than a battle holds.
-These limits only act where a battle could not start without them:
+The server and the client apply the same limits regardless of available memory.
 
 - A mission's unit counts are kept as authored. The roster holds at most 200
   soldiers a team and a battle then fields up to 32 of them, so the AI's
-  tables are sized for 200 a team where a mod asks for more. From 3,200
-  soldiers in all, where a battle ran out of memory before it started, an
-  army's spare bodies are made for 64.
+  tables are sized for 200 a team where a mod asks for more. When all teams
+  together request at least 3,200 soldiers after battle-size scaling, teams
+  over 200 get spare bodies sized for 64 soldiers per primary team or 200
+  per local team. This also reduces memory use on machines that could
+  already load the battle.
 - Mines and pickups share 256 places. When a mission's two pools ask for more
   in all, each keeps at most 128.
 - A class that no army of the battle holds leaves the roster of team 1 or 2,

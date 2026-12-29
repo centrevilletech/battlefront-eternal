@@ -172,9 +172,9 @@ class Mod2004(unittest.TestCase):
         world("qq3", self.public, pools={"mine": 200, "powerupitem": 56})
         with mock.patch.object(zero_mod1, "PUBLIC", self.public):
             self.assertEqual(zero_mod1.battle_notes(self.base, {"qq1", "qq3"}, ["gam"]), [
-                "Mines and pickups at once are limited to 128 each: QUARRY.",
-                "Soldiers the mod's armies leave out are not offered: STOCK.",
-                "Command posts without a spawn point are passed over for a first spawn: QUARRY."])
+                "QUARRY skips empty paths for the first spawn (a).",
+                "QUARRY (qq1c) limits mines from 500 to 128.",
+                "STOCK (qq2c) lacks these soldiers (gam_inf_gone)."])
             self.assertEqual(zero_mod1.battle_notes(self.base, {"qq3"}, []), [])
 
     def test_prepared_mod_and_base_library_contain_no_host_paths(self):

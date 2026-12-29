@@ -398,17 +398,13 @@ def check_battles(base, missions, problems):
 
 
 def battle_notes(base, worlds, sides):
-    """What the battles leave of the mod's own missions to play them (docs/mods-internals.md), one line
-    a kind with its maps: `worlds` the mod's maps, `sides` the armies it replaces."""
+    """Limits by map and mission, including library missions that use a replaced army."""
     try:
         names = {entry["id"]: entry.get("name") for root in (base, PUBLIC)
                  for entry in json.loads(root.joinpath(*SHELL).read_bytes()).get("maps") or []}
     except (OSError, ValueError, KeyError, AttributeError):
         names = {}
-    kinds = {"Mines and pickups at once are limited to 128 each": set(),
-             "Soldiers the mod's armies leave out are not offered": set(),
-             "Command posts without a spawn point are passed over for a first spawn": set()}
-    pools, soldiers, points = kinds
+    notes = []
     units = {}
 
     def army(side):
@@ -422,15 +418,22 @@ def battle_notes(base, worlds, sides):
             world = json.loads(path.read_bytes())
         except (OSError, ValueError):
             continue
-        missions = [battle.get("mission") or {} for battle in (world.get("missions") or {}).values()]
+        title = names.get(map_id) or map_id.upper()
         if map_id in worlds:
-            if any(sum((m.get("pools") or {}).get(key, usual) for key, usual in (("mine", 50), ("powerupitem", 25))) > 256
-                   for m in missions):
-                kinds[pools].add(map_id)
             spawns = world.get("spawns") or {}
-            if any(spawns.get(post.get("spawnPath")) == [] for post in world.get("commandPosts") or []):
-                kinds[points].add(map_id)
-        for mission in missions:
+            empty = sorted({post["spawnPath"] for post in world.get("commandPosts") or []
+                            if spawns.get(post.get("spawnPath")) == []})
+            if empty:
+                notes.append(f"{title} skips empty paths for the first spawn ({', '.join(empty)}).")
+        for script, battle in sorted((world.get("missions") or {}).items()):
+            mission = battle.get("mission") or {}
+            if map_id in worlds:
+                pools = mission.get("pools") or {}
+                mines, pickups = pools.get("mine", 50), pools.get("powerupitem", 25)
+                if mines + pickups > 256:
+                    changes = [f"{kind} from {count} to 128"
+                               for kind, count in (("mines", mines), ("pickups", pickups)) if count > 128]
+                    notes.append(f"{title} ({script}) limits {' and '.join(changes)}.")
             read = mission.get("sides") or []
             if not set(read).intersection(sides):
                 continue
@@ -438,13 +441,7 @@ def battle_notes(base, worlds, sides):
             fielded = {name.lower() for team in ("1", "2")
                        for name, _ in ((mission.get("teams") or {}).get(team) or {}).get("classes") or []}
             if fielded - held:
-                kinds[soldiers].add(map_id)
-    notes = []
-    for text, found in kinds.items():
-        if found:
-            shown = [names.get(map_id) or map_id.upper() for map_id in sorted(found)]
-            more = f" and {len(shown) - 4} more" if len(shown) > 5 else ""
-            notes.append(f"{text}: {', '.join(shown[:4] if more else shown)}{more}.")
+                notes.append(f"{title} ({script}) lacks these soldiers ({', '.join(sorted(fielded - held))}).")
     return notes
 
 
