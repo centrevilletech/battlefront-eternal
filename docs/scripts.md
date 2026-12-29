@@ -427,7 +427,8 @@ With the battle's heroes on, the hero award (`battle::rules::hero_award`) gives 
 page sets: it unlocks when the team's best human's points reach the page's value (a team of bots: its members' points
 together) or after the page's seconds; it goes to a human before any bot, by points, fewest points or at random; a bot
 chosen leaves its body and comes back as the hero, a human is offered it for their next spawn (thirty seconds); a fallen
-hero's team has one again after the page's seconds. With **Never**, the team gets no automatic return,
+hero's team has one again after the page's seconds, as does the team of a hero who leaves the battle or changes
+side. With **Never**, the team gets no automatic return,
 even if it still meets the points or time threshold. The page's settings reach the battle as
 `MissionPreferences::heroes` (default: by points, 10, the best player, back after 90 seconds). A member's points
 count kills by the game's own table (an enemy bot 1, an enemy human 2, a teammate -2, oneself -1) and taking a
