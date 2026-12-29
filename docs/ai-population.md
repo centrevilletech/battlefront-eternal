@@ -247,7 +247,9 @@ the mission sets them; the battle service must use the same default.
   republished; the queue place is released.
   If fixed scenery crosses the body at the chosen point, the spawn manager
   tries the remaining points in path order, wrapping around without another
-  draw. When they are all obstructed the original fallback still applies.
+  draw. Battlefront II checks the same headroom a soldier needs to stand up.
+  This catches thick rocks that surround the torso but intersect the head.
+  When all points are obstructed the original fallback still applies.
 - Death: the timer is set to 4 s; a bot draws a fresh objective and forgets
   its post (a human keeps his); living count and reinforcement as above.
 

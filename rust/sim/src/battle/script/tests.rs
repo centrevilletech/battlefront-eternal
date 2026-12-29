@@ -2107,6 +2107,34 @@ fn a_player_can_redeploy_in_instant_action_xl() {
 
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn geonosis_hunt_bots_have_headroom_on_their_first_frame() {
+    use crate::units::infantry::contact::identity;
+    let mission = FlatMission { map: "geo1", era: "cw", mode: "hunt", entry: "geo1c_hunt", prepared: true };
+    let (mut w, admitted, _) = prepared_world(mission, 1, 16);
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    let world = f3::collision_world_in(&w.units);
+    let [from, length] = crate::movement::soldier::STAND_CLEAR;
+    let mut seen = Vec::new();
+    for tick in 1..=300 {
+        flat_step(&mut w, admitted.units, &mut clock, tick);
+        let arrivals: Vec<_> = w.sim.store.unit.iter().filter_map(|(r, u)| {
+            if !u.alive || u.human || u.character.is_none() || u.team != 2. { return None; }
+            let life = identity(r, u);
+            if seen.contains(&life) { return None; }
+            seen.push(life);
+            Some(u.position())
+        }).collect();
+        for p in arrivals {
+            let ceiling = crate::units::native::fixed_cast_in(&mut w, world, [p.x, p.y + from, p.z],
+                [0., 1., 0.], length, bfe_content::collision::mask::SOLDIER, true);
+            assert!(ceiling.is_none(), "soldier inside scenery at {p:?} on tick {tick}");
+        }
+    }
+    assert_eq!(seen.len(), 16, "the whole opening wave deployed");
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn bot_waves_replenish_losses_outside_conquest() {
     for (map, era, mode, entry) in [
         ("tat2", "gcw", "ctf", "tat2g_ctf"), ("dea1", "cw", "1flag", "dea1c_1flag"),
