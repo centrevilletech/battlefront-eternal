@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bfe_family::GameFamily;
 
@@ -17,6 +17,77 @@ use crate::layout::family_dir;
 pub trait Files {
     /// The file's bytes, or None where a fetch would fail (404).
     fn read(&self, path: &str) -> Option<Rc<[u8]>>;
+
+    /// A map's file as a battle plays it: without its placed plants, which only the renderer
+    /// reads ([`crate::json::without_placements`]).
+    fn read_played(&self, path: &str) -> Option<Rc<[u8]>> {
+        self.read(path).map(played)
+    }
+
+    /// Which contents this reader gave for `path`, once read: what a result worked out from
+    /// them is remembered by. None for a file too small to be worth it, and for a reader
+    /// that cannot tell.
+    fn stamp(&self, _path: &str) -> Option<Stamp> {
+        None
+    }
+}
+
+/// Files below this size are read whole each time: nothing of them is remembered.
+const LARGE: usize = 1024 * 1024;
+
+/// One file's contents by its identity, size and times. Preparation puts a new file in place
+/// of the old one, so changed contents always have another stamp.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Stamp(String);
+
+impl Stamp {
+    fn of(_path: &Path, meta: &std::fs::Metadata) -> Option<Self> {
+        if !meta.is_file() || meta.len() < LARGE as _ {
+            return None;
+        }
+        #[cfg(unix)]
+        let text = {
+            use std::os::unix::fs::MetadataExt;
+            // The change time tells a file whose modified time was put back.
+            format!("{}:{}:{}:{}.{}:{}.{}", meta.dev(), meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec())
+        };
+        #[cfg(not(unix))]
+        let text = format!("{}:{}:{:?}:{:?}", _path.display(), meta.len(), meta.modified().ok()?, meta.created().ok());
+        Some(Self(text))
+    }
+}
+
+/// The large map files without their plants, for the life of the process: a server reads
+/// the same few at every battle change, a dozen times each.
+static PLAYED: Mutex<BTreeMap<Stamp, Arc<[u8]>>> = Mutex::new(BTreeMap::new());
+
+fn played(bytes: Rc<[u8]>) -> Rc<[u8]> {
+    if bytes.len() < LARGE { return bytes; }
+    crate::json::without_placements(&bytes).map_or(bytes, Rc::from)
+}
+
+fn remembered_played(stamp: &Stamp) -> Option<Rc<[u8]>> {
+    PLAYED.lock().unwrap_or_else(PoisonError::into_inner).get(stamp).map(|bytes| Rc::from(&**bytes))
+}
+
+/// `bytes` without its plants, remembered by `stamp` when that leaves little of it.
+fn remember_played(stamp: Option<Stamp>, bytes: Rc<[u8]>) -> Rc<[u8]> {
+    let kept = played(bytes);
+    if let Some(stamp) = stamp.filter(|_| kept.len() < LARGE) {
+        let mut held = PLAYED.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.len() >= 64 { held.clear(); }
+        held.insert(stamp, Arc::from(&*kept));
+    }
+    kept
+}
+
+/// [`Files::read_played`] of one file on disk.
+pub fn read_played_file(path: &Path, limit: u32) -> io::Result<Rc<[u8]>> {
+    if let Some(kept) = Stamp::of(path, &std::fs::metadata(path)?).and_then(|stamp| remembered_played(&stamp)) {
+        return Ok(kept);
+    }
+    let (bytes, stamp) = read_stamped(path, limit)?;
+    Ok(remember_played(stamp, Rc::from(bytes)))
 }
 
 /// Files handed over by the host, by path.
@@ -60,11 +131,21 @@ pub fn open_regular(path: &Path, limit: u32) -> io::Result<(std::fs::File, u32)>
 
 /// Read a regular file up to the caller's byte budget, including if the file grows during the read.
 pub fn read_file(path: &Path, limit: u32) -> io::Result<Vec<u8>> {
-    let (mut file, _) = open_regular(path, limit)?;
-    let mut bytes = Vec::new();
+    read_stamped(path, limit).map(|(bytes, _)| bytes)
+}
+
+/// The bytes, and their stamp when the file did not change while it was read.
+fn read_stamped(path: &Path, limit: u32) -> io::Result<(Vec<u8>, Option<Stamp>)> {
+    let (mut file, length) = open_regular(path, limit)?;
+    let stamp = Stamp::of(path, &file.metadata()?);
+    let mut bytes = Vec::with_capacity(length as usize);
     (&mut file).take(limit.into()).read_to_end(&mut bytes)?;
     if bytes.len() == limit as usize && file.read(&mut [0])? != 0 { return Err(invalid_file()); }
-    Ok(bytes)
+    let stamp = match stamp {
+        Some(stamp) if Stamp::of(path, &file.metadata()?).as_ref() == Some(&stamp) => Some(stamp),
+        _ => None,
+    };
+    Ok((bytes, stamp))
 }
 
 /// A UTF-8 configuration or content record with the same file budget.
@@ -80,6 +161,9 @@ pub struct DirFiles {
     pub root: PathBuf,
     pub family: GameFamily,
     cache: RefCell<BTreeMap<String, Option<Rc<[u8]>>>>,
+    /// The maps read without their plants, and the stamp of every large file read.
+    played: RefCell<BTreeMap<String, Rc<[u8]>>>,
+    stamps: RefCell<BTreeMap<String, Stamp>>,
     pub asked: RefCell<Vec<String>>,
     bytes_left: Cell<u32>,
     refused: Cell<bool>,
@@ -103,6 +187,8 @@ impl DirFiles {
             root: root.into(),
             family,
             cache: RefCell::new(BTreeMap::new()),
+            played: RefCell::new(BTreeMap::new()),
+            stamps: RefCell::new(BTreeMap::new()),
             asked: RefCell::new(Vec::new()),
             bytes_left: Cell::new(1024 * 1024 * 1024),
             refused: Cell::new(false),
@@ -117,22 +203,30 @@ fn file_path(path: &str) -> &str {
     path.split('?').next().unwrap_or(path)
 }
 
+/// Whether a path names a file inside the folder.
+fn inside(path: &str) -> bool {
+    path.len() <= 4096 && Path::new(path).components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+}
+
 impl Files for DirFiles {
     fn read(&self, path: &str) -> Option<Rc<[u8]>> {
         let path = file_path(path);
         if let Some(hit) = self.cache.borrow().get(path) {
             return hit.clone();
         }
-        if self.cache.borrow().len() >= 65_536 || path.len() > 4096
-            || Path::new(path).components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
-        {
+        if self.cache.borrow().len() >= 65_536 || !inside(path) {
             self.refused.set(true);
             return None;
         }
         self.asked.borrow_mut().push(path.to_string());
         let limit = self.bytes_left.get().min(512 * 1024 * 1024);
-        let bytes = match read_file(&self.root.join(path), limit) {
-            Ok(bytes) => {
+        let bytes = match read_stamped(&self.root.join(path), limit) {
+            Ok((bytes, stamp)) => {
+                let mut stamps = self.stamps.borrow_mut();
+                match stamp {
+                    Some(stamp) => stamps.insert(path.to_string(), stamp),
+                    None => stamps.remove(path),
+                };
                 self.bytes_left.set(self.bytes_left.get() - bytes.len() as u32);
                 Some(Rc::from(bytes))
             }
@@ -143,6 +237,33 @@ impl Files for DirFiles {
         };
         self.cache.borrow_mut().insert(path.to_string(), bytes.clone());
         bytes
+    }
+
+    fn read_played(&self, path: &str) -> Option<Rc<[u8]>> {
+        let path = file_path(path);
+        if let Some(kept) = self.played.borrow().get(path) {
+            return Some(kept.clone());
+        }
+        let file = self.root.join(path);
+        let unread = inside(path) && !self.cache.borrow().contains_key(path);
+        let stamp = std::fs::metadata(&file).ok().filter(|_| unread).and_then(|meta| Stamp::of(&file, &meta));
+        let kept = match stamp.and_then(|stamp| remembered_played(&stamp).map(|kept| (stamp, kept))) {
+            Some((stamp, kept)) => {
+                self.asked.borrow_mut().push(path.to_string());
+                self.stamps.borrow_mut().insert(path.to_string(), stamp);
+                kept
+            }
+            None => {
+                let bytes = self.read(path)?;
+                remember_played(self.stamp(path), bytes)
+            }
+        };
+        self.played.borrow_mut().insert(path.to_string(), kept.clone());
+        Some(kept)
+    }
+
+    fn stamp(&self, path: &str) -> Option<Stamp> {
+        self.stamps.borrow().get(file_path(path)).cloned()
     }
 }
 
@@ -189,6 +310,10 @@ impl Files for Recorder<'_> {
         self.seen.borrow_mut().files.insert(path.to_string(), bytes.as_deref().map(Arc::from));
         bytes
     }
+
+    fn stamp(&self, path: &str) -> Option<Stamp> {
+        self.files.stamp(path)
+    }
 }
 
 /// Reads a pinned generation where it has the path, found or not, and
@@ -207,6 +332,13 @@ impl Files for PinnedFiles<'_> {
         match self.pinned.and_then(|pinned| pinned.files.get(file_path(path))) {
             Some(pinned) => pinned.as_deref().map(Rc::from),
             None => self.files.read(path),
+        }
+    }
+
+    fn read_played(&self, path: &str) -> Option<Rc<[u8]>> {
+        match self.pinned.and_then(|pinned| pinned.files.get(file_path(path))) {
+            Some(pinned) => pinned.as_deref().map(Rc::from).map(played),
+            None => self.files.read_played(path),
         }
     }
 }

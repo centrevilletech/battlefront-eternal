@@ -2107,7 +2107,7 @@ impl BattleController {
         }
         let files = DirFiles::new(content_dir, bfe_family::GameFamily::Swbf1);
         let bytes = files
-            .read(&format!("maps/{map_id}/map.json"))
+            .read_played(&format!("maps/{map_id}/map.json"))
             .ok_or("missing map mission metadata")?;
         let source = bfe_content::json::parse_bytes(&bytes).map_err(|e| e.to_string())?;
         let policy = initial_policy(&source, &era);

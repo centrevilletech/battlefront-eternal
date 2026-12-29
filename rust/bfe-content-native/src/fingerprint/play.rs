@@ -26,7 +26,7 @@
 //! vehicles, collision, props, routes, scripts, the bots' settings, the
 //! shared animations. A battle is simulated from exactly the same numbers on
 //! both ends or the join is refused.
-use super::{animation_bytes, digest, manifest_with, parsed, serialize, vehicle_bytes, without_keys};
+use super::{digest, manifest_with, parsed, released_digest, serialize, vehicle_bytes, without_keys};
 use bfe_content::{files::Files, Value};
 use std::rc::Rc;
 
@@ -108,23 +108,23 @@ fn without_drawn_meshes(world: &Value) -> Value {
     )))
 }
 
-/// The bytes the play digest hashes for a file (`vehicles`: the battle's vehicle pack).
-fn play_bytes(path: &str, vehicles: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
-    if path == "/common/anims.json" {
-        return animation_bytes(bytes);
+/// The digest the play digest takes of a file (`vehicles`: the battle's vehicle pack), none when
+/// it is missing. The shared animations and every file that is not JSON count as released.
+fn play_digest(files: &dyn Files, path: &str, vehicles: &str) -> Result<Option<String>, String> {
+    if path == "/common/anims.json" || !path.ends_with(".json") {
+        return released_digest(files, path, vehicles);
     }
-    if !path.ends_with(".json") {
-        return Ok(bytes.to_vec());
-    }
-    let value = view(path, &parsed(bytes)?);
-    let text = serialize(&value)?;
-    if path == vehicles { vehicle_bytes(&text) } else { Ok(text) }
+    // The plants a map places are left out below: they need not be read first.
+    let bytes = if path.ends_with("/map.json") { files.read_played(path) } else { files.read(path) };
+    let Some(bytes) = bytes else { return Ok(None) };
+    let text = serialize(&view(path, &parsed(&bytes)?))?;
+    Ok(Some(digest(&if path == vehicles { vehicle_bytes(&text)? } else { text })))
 }
 
 /// The play manifest of a 2004 battle's query: the released manifest's rows,
-/// each file read as `play_bytes` reads it.
+/// each file read as `play_digest` reads it.
 pub fn manifest(files: &dyn Files, query: &str) -> Result<Vec<(String, Option<String>)>, String> {
-    manifest_with(files, query, &play_bytes)
+    manifest_with(files, query, &play_digest)
 }
 
 /// The play digest of a 2004 battle's query over a prepared folder.

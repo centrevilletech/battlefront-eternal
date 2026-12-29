@@ -1667,7 +1667,9 @@ fn swbf1_side_plays(map_json: &Path, side: &str) -> Result<(), Vec<String>> {
     if !map_json.is_file() {
         return Ok(());
     }
-    let Some(map) = fs::read(map_json).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else {
+    // Every entry of the rotation is judged at each battle change: the plants a map places,
+    // nearly all of a large file, are not read here.
+    let Some(map) = bfe_content::files::read_played_file(map_json, 512 * 1024 * 1024).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else {
         return Ok(());
     };
     let mut sides: Vec<String> = Vec::new();
