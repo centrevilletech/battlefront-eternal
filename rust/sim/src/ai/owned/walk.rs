@@ -74,10 +74,15 @@ fn rays_left(world: &World) -> usize {
 /// How far below a goal its floor is looked for.
 pub(super) const COLUMN_DEPTH: f64 = 1024.;
 
-pub(super) fn leg_floor(world: &mut World, p: Vec3) -> Option<Vec3> {
+/// What a soldier would stand on below `p`, a raised platform or a bridge that moves among it.
+fn cast_below(world: &mut World, p: Vec3, far: f64) -> Option<crate::units::world::CastHit> {
     count_ray(world);
     let id = crate::units::f3::collision_world_in(&world.units);
-    let hit = crate::units::native::scenery_below(world, id, &Vector3::new(p.x, p.y + 0.5, p.z), 8.5)?;
+    crate::units::native::scenery_below(world, id, &Vector3::new(p.x, p.y, p.z), far)
+}
+
+pub(super) fn leg_floor(world: &mut World, p: Vec3) -> Option<Vec3> {
+    let hit = cast_below(world, Vec3::new(p.x, p.y + 0.5, p.z), 8.5)?;
     (hit.normal.y > GROUND_NORMAL).then_some(Vec3::new(p.x, hit.point.y, p.z))
 }
 
@@ -247,7 +252,7 @@ fn drop_between_in(world: &mut World, a: Vec3, b: Vec3, forced: bool) -> DropChe
         let top = floor + 1.5;
         let p = Vec3::new(a.x + (b.x - a.x) * t, top, a.z + (b.z - a.z) * t);
         used += 1;
-        match cast(world, p, [0., -1., 0.], 4.5) {
+        match cast_below(world, p, 4.5) {
             Some(hit) if hit.point.y >= floor - 0.5 || hit.normal.y > GROUND_NORMAL => {
                 floor = hit.point.y;
             }
@@ -294,7 +299,7 @@ pub(super) fn edge_between(world: &mut World, a: Vec3, b: Vec3) -> bool {
         for i in 1..=steps {
             let t = v8math::min(i as f64 * DROP_SPACING, reach) / length;
             let p = Vec3::new(a.x + (b.x - a.x) * t, floor, a.z + (b.z - a.z) * t);
-            match cast(world, Vec3::new(p.x, floor + EDGE_RISE, p.z), [0., -1., 0.], EDGE_RISE + EDGE_DROP) {
+            match cast_below(world, Vec3::new(p.x, floor + EDGE_RISE, p.z), EDGE_RISE + EDGE_DROP) {
                 Some(hit) if hit.point.y >= floor - 0.5 || hit.normal.y > GROUND_NORMAL => floor = hit.point.y,
                 _ => return true,
             }
@@ -2036,10 +2041,22 @@ mod tests {
         let before = test_cast_count();
         assert_eq!(leg_floor(&mut world, sample).map(|p| p.y), Some(10.));
         assert_eq!(test_cast_count() - before, 1);
+        // A straight walk along it, and one off its side, by both of a walk's own checks.
+        world.ai.ground_probe = Some(Box::new(GroundProbe::new(&mut world)));
+        world.ai.edge_walks = true;
+        let (from, along, off) = (Vec3::new(1., 10., 1.), Vec3::new(-2., 10., 2.), Vec3::new(1., 10., 7.));
+        let walks = |world: &mut World, tick: u32| {
+            probe(world).begin_tick(tick);
+            [along, off].map(|to| (edge_between(world, from, to), drop_between(world, from, to)))
+        };
+        let (floor, edge) = ((false, DropCheck::Clear), (true, DropCheck::Drop));
+        assert_eq!(walks(&mut world, 1), [floor, edge]);
         set_height(&mut world, 3., true);
         assert!(leg_floor(&mut world, sample).is_none());
+        assert_eq!(walks(&mut world, 2), [edge, edge]);
         set_height(&mut world, 10., false);
         assert!(leg_floor(&mut world, sample).is_none());
+        assert_eq!(walks(&mut world, 3), [edge, edge]);
     }
 
     #[test]

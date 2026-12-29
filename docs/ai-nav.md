@@ -574,9 +574,10 @@ planning graph. A soldier off the graph does not start for a hub
 straight across a drop. The walk to that hub is planned first and its floor
 checked along the whole way: one that keeps to the floor is walked, one that
 goes over a drop gives way to the other end of the route's first arc, and with
-neither the route is refused. This check counts an animated platform at its
-current height, so a raised bridge on Mustafar is a floor. A vehicle over the
-gap does not count. From a tree house (Endor), the way to the ground
+neither the route is refused. This check, and the ones that keep a straight or
+a recovery walk off a floor's edge, count an animated platform at its current
+height, so a raised bridge on Mustafar is a floor. A vehicle over the gap does
+not count. From a tree house (Endor), the way to the ground
 hubs goes round the rail to the ramp. Combat approaches can end on
 a supported position within sight of their target. Capture approaches can end
 within the capture area's acceptance distance.
