@@ -527,6 +527,8 @@ pub(super) fn observed<R>(
         )
         .collect();
     let zone = flag_goal(observed, receiver, hud, mode);
+    // Only one-flag missions use the new delivery cue and its cockpit chart.
+    let flag_chart = cockpit.filter(|_| mode == Mode::OneFlag);
     // Capture the Flag: each flag where it lies or rides, its class's small-map picture
     // left out while the small map is off.
     let flags: SmallVec<[_; 4]> = observed
@@ -552,7 +554,7 @@ pub(super) fn observed<R>(
             let window = goal.filter(|_| eyes.is_none()).zip(camera);
             Flag {
                 team: g.team,
-                map: radar_point(cockpit, projection, g.position),
+                map: radar_point(flag_chart, projection, g.position),
                 carrier_team: g.carrier.map(|(_, team)| team),
                 carried_by_player,
                 dropped: g.dropped,
@@ -573,7 +575,7 @@ pub(super) fn observed<R>(
         .enumerate()
         .filter(|(_, m)| !hide_map && (m.team == 0 || m.team == i32::from(team)))
         .map(|(i, m)| Marker {
-            map: radar_point(cockpit, projection, m.position),
+            map: radar_point(flag_chart, projection, m.position),
             icon: &m.icon,
             size: m.size as f32,
             color: named_color(&m.color),
