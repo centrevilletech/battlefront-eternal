@@ -677,7 +677,9 @@ pub fn session_root_held(root:&Path,server:&Server,selection:&super::selection::
     }
     let offered:Vec<bfe_content::mods::ServerMod<'_>>=server.mods.iter().map(bfe_online::mods::ServerModInfo::as_server_mod).collect();
     let map=selection.map.rsplit('/').next().unwrap_or(&selection.map);
-    let plain=bfe_content::mods::session_battle_root_held(&mods,root,selection.family,map,&offered,allow_client,None);
+    // The server composes its battle on the world its mission plays: the same one is read here.
+    let mission=bfe_content::mods::query_mission_id(&selection.query);
+    let plain=bfe_content::mods::session_battle_root_held(&mods,root,selection.family,map,mission.as_deref(),&offered,allow_client,None);
     if selection.family!=GameFamily::Swbf2{return plain;}
     let digest=|root:&Path|{
         let query=bfe_family::swbf2::content_query(&selection.query,map)?;
@@ -687,8 +689,7 @@ pub fn session_root_held(root:&Path,server:&Server,selection:&super::selection::
     };
     // The player's own mods that play this battle as the game does keep their looks: the root
     // with them is taken only when its gameplay fingerprint is the one without them.
-    let mission=bfe_content::mods::query_mission_id(&selection.query).filter(|_|allow_client);
-    let looks=mission.map(|mission|bfe_content::mods::session_battle_root_with_looks_held(&mods,root,selection.family,map,Some(&mission),&offered,allow_client,None)).filter(|looks|looks.root!=plain.root);
+    let looks=mission.filter(|_|allow_client).map(|mission|bfe_content::mods::session_battle_root_with_looks_held(&mods,root,selection.family,map,Some(&mission),&offered,allow_client,None)).filter(|looks|looks.root!=plain.root);
     let Some(wanted)=battle_fingerprint(server) else{
         return match looks{
             Some(looks) if digest(&plain.root).is_some_and(|a|digest(&looks.root).is_some_and(|b|a==b))=>looks,

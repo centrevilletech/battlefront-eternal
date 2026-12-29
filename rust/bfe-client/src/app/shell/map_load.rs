@@ -125,11 +125,14 @@ impl ShellHost {
         let map = planned.map;
         let root = self.content_dir.clone().ok_or("missing prepared content directory")?;
         let id = map.to_owned();
+        let (era, mode) = (planned.era.map(str::to_owned), planned.mode.to_owned());
         let reader = Arc::clone(&self.mod_maps.reader);
         let (tx, result) = mpsc::channel();
         thread::Builder::new().name("bfe-loading-root".into()).spawn(move || {
             let start = Instant::now();
-            let played = crate::app::instant::battle_root(&root, family, &id);
+            let played = crate::app::instant::battle_root(&root, bfe_shell::launch::PlannedBattle {
+                family, map: &id, era: era.as_deref(), mode: &mode,
+            });
             eprintln!("battle loading: {family:?} map files ready in {:.0} ms", start.elapsed().as_secs_f64() * 1000.);
             drop(reader);
             let _ = tx.send(played);

@@ -680,7 +680,17 @@ root its own menu catalog listing the mod's maps.
   it is passed over, so the world that plays stays; and
   a bank's sound settings a mod made for its own missions there
   (`audio/<bank>/sound.json` without a `bank.bin`) add what they name to the
-  bank's, whose sound stays the library's or an earlier mod's. A map the
+  bank's, whose sound stays the library's or an earlier mod's.
+  A mod can also remake a map of the game for its own missions alone: their
+  scripts read the add-on's world file (`dc:`), and in the original game
+  every other mission keeps reading the game's. Its `map.json` then lists
+  only missions the mod offers. That world plays in those missions and in no
+  other (`settle_worlds`): the game's missions and other mods' play on the
+  game's map, or on the world of a mod that replaces the game's own world
+  file, whose `map.json` lists the game's missions. Of two mods that offer
+  one mission the later has it, with its world. The host and a joining player
+  both choose by the mission in the battle's query. The map box of Instant
+  Action and Host Server says when a map has two versions. A map the
   library lacks is played whole by the last mod that offers it, and no
   other mod's files of that map are read. That mod alone, with neither
   replacements nor options, plays from its own root, which holds the same.

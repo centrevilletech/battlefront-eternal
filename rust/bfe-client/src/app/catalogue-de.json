@@ -678,6 +678,7 @@
   "This server asks for a password.": "Dieser Server verlangt ein Passwort.",
   "This stopped before it finished and nothing was installed. Try again, and if it stops again, send a bug report from the main menu: these details go with it.": "Der Vorgang wurde vorzeitig abgebrochen und es wurde nichts installiert. Versuche es erneut. Bricht er wieder ab, sende einen Fehlerbericht aus dem Hauptmenü. Diese Details werden mitgeschickt.",
   "This stopped before it finished. The mod stays installed: choose PREPARE again in the Installed tab, or remove it there. If it stops again, send a bug report from the main menu: these details go with it.": "Der Vorgang wurde vorzeitig abgebrochen. Die Mod bleibt installiert: Wähle im Reiter „Installiert“ erneut VORBEREITEN oder entferne sie dort. Bricht er wieder ab, sende einen Fehlerbericht aus dem Hauptmenü. Diese Details werden mitgeschickt.",
+  "Missions from {mod} use a separate version of this map. The original missions use the original map.": "Missionen von {mod} nutzen eine eigene Version dieser Karte. Die Originalmissionen nutzen die Originalkarte.",
   "{name} is listed by {mod} but is missing from the mod's battle files.": "{name} steht in der Liste von {mod}, fehlt aber in den Gefechtsdateien der Mod.",
   "{name}: its setup script could not be read.": "{name}: Das Einrichtungsskript konnte nicht gelesen werden.",
   "{name}: its setup script adds no battles this version can find.": "{name}: Das Einrichtungsskript fügt keine Gefechte hinzu, die diese Version finden kann.",

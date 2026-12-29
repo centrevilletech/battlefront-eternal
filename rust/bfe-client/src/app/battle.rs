@@ -2293,9 +2293,10 @@ impl BattleController {
 
         crate::loading_work::frame().await;
         let replay_camera = playback.as_ref().map(|_| camera.position);
-        // The root the world and scene were read from, held for the battle's life (a replay reads
-        // the library's; it is composed here as it was).
-        let played = played.unwrap_or_else(|| super::instant::battle_root(content_dir, family, &map_id));
+        // The root the world and scene were read from, held for the battle's life.
+        let played = played.unwrap_or_else(|| super::instant::battle_root(content_dir, bfe_shell::launch::PlannedBattle {
+            family, map: &map_id, era: Some(&era), mode: &mode,
+        }));
         let battle_root = played.root.clone();
         let leaving = super::leaving::LeavingFeed::load(&battle_root, &map_id);
         let mut battle = Self::finish_init(
@@ -6683,7 +6684,7 @@ mod startup_policy_tests {
         let mut request = BattleRequest::single("swbf2/tat2", Some("gcw")).unwrap();
         request.mode = "eli".into();
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 512, capabilities: 0 };
-        let played = crate::app::instant::battle_root(folder, GameFamily::Swbf2, "tat2");
+        let played = crate::app::instant::battle_root(folder, request.battle_at(0));
         let error = BattleController::prepare_instant_action(played, request, 0, &BotSettings::default(),
             IaPlayer { audio_language: "", name: "Player", career: None }, textures, |_| panic!("setup draw sent a scene")).err().unwrap();
         let common: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("common/common.json")).unwrap()).unwrap();
@@ -6859,7 +6860,7 @@ mod family_tests {
     fn prepare_from(root: &std::path::Path, request: BattleRequest, index: usize) -> String {
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
         let planned = request.battle_at(index);
-        let played = crate::app::instant::battle_root(root, planned.family, planned.map);
+        let played = crate::app::instant::battle_root(root, planned);
         BattleController::prepare_instant_action(played, request, index, &BotSettings::default(), super::IaPlayer { audio_language: "", name: "Pilot", career: None }, textures, |_| {})
             .err()
             .unwrap_or_default()
