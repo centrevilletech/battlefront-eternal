@@ -21,10 +21,10 @@ pub(crate) fn stealth_field(class: &WeaponClass) -> bool {
 /// Whether the soldier's stealth field is put away: the weapon selected on the
 /// field's own channel is another one. The other channel's selection never
 /// counts, and an arsenal without a field has put nothing away.
-pub(crate) fn stealth_field_put_away(combat: &Combat, defs: &WeaponDefs) -> bool {
+pub(crate) fn stealth_field_put_away(weapons: &[Weapon], selected: [f64; 2], defs: &WeaponDefs) -> bool {
     let mut put_away = false;
-    for (channel, selected) in [0.0, 1.0].into_iter().zip(combat.selected) {
-        let weapons = combat.weapons.iter().filter(|w| w.in_channel(defs, channel));
+    for (channel, selected) in [0.0, 1.0].into_iter().zip(selected) {
+        let weapons = weapons.iter().filter(|w| w.in_channel(defs, channel));
         for (n, weapon) in weapons.enumerate() {
             if stealth_field(defs.class(weapon.def)) {
                 if n as f64 == selected { return false; }
@@ -292,7 +292,7 @@ mod tests {
         // A field on the second trigger answers to that channel's selection.
         for (selected, away) in [([0., 0.], false), ([0., 1.], true)] {
             combat.selected = selected;
-            assert_eq!(stealth_field_put_away(&combat, &defs), away, "{selected:?}");
+            assert_eq!(stealth_field_put_away(&combat.weapons, combat.selected, &defs), away, "{selected:?}");
         }
 
         let mut unit = Unit { human: true, ..Unit::default() };
@@ -353,11 +353,11 @@ mod tests {
         // Only the other primary puts the field away, whatever the other trigger holds.
         for (selected, away) in [([1., 0.], false), ([1., 1.], false), ([0., 0.], true), ([0., 1.], true)] {
             combat.selected = selected;
-            assert_eq!(stealth_field_put_away(&combat, &defs), away, "{selected:?}");
+            assert_eq!(stealth_field_put_away(&combat.weapons, combat.selected, &defs), away, "{selected:?}");
         }
         // A soldier who carries no field has none to put away.
         combat.weapons.remove(1);
         combat.selected = [0., 0.];
-        assert!(!stealth_field_put_away(&combat, &defs));
+        assert!(!stealth_field_put_away(&combat.weapons, combat.selected, &defs));
     }
 }

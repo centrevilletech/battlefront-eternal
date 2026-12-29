@@ -321,7 +321,7 @@ mod thrown {
     use crate::client::{look_scale, ClientPrediction};
     use crate::gen::{ClientCommand, ClientFrame, ClientLook};
     use crate::movement::soldier::swbf2::{Tumble, TumblePhase};
-    use crate::units::infantry::{cloak::CloakState, CloakDef};
+    use crate::units::infantry::{cloak::CloakState, stealth_field_put_away, CloakDef};
 
     const THROW_AT: usize = 20;
     const LOOK: f64 = 6.0;
@@ -505,48 +505,77 @@ mod thrown {
         }
     }
 
-    /// A soldier with a stealth field as the authority steps him: his movement, then the battle's own field step, each
-    /// primary press of `script` toggling it and one hit landing at `HIT`.
-    struct Spy { tuning: Tuning, def: CloakDef, script: Script, history: Vec<Tick>, fields: Vec<CloakState> }
+    /// A soldier with a gun and a stealth field, his two primaries, as the authority steps him: his movement, his switch
+    /// of weapons, then the battle's own field step. A press of `script` with the field in hand toggles it, and one hit
+    /// lands at `HIT`. `held` is the primary in hand after each tick.
+    struct Spy { tuning: Tuning, def: CloakDef, script: Script, history: Vec<Tick>, fields: Vec<CloakState>, held: Vec<f64> }
     const HIT: usize = 60;
     const STEALTH_RUN: usize = 170;
+    const FIELD: usize = 1;
+
+    fn two_primaries(tuning: Tuning) -> ClientPrediction {
+        use crate::combat::defs::{Js, JsObj};
+        use crate::store::DefId;
+        let mut prediction = armed(tuning, &[("base", Js::Str("cannon".into())), ("channel", Js::Num(0.)), ("RoundsPerClip", Js::Num(50.))]);
+        let fields = vec![("base".into(), Js::Str("invisibility".into())), ("channel".into(), Js::Num(0.)), ("TriggerSingle".into(), Js::Num(1.))];
+        prediction.arsenal.defs.set(DefId(FIELD as u32), crate::prediction::weapons::Session::class(std::rc::Rc::new(JsObj { fields, def: None })));
+        prediction
+    }
+    fn loadout(defs: &crate::combat::defs::WeaponDefs) -> [crate::gen::Weapon; 2] {
+        [0, FIELD as u32].map(|id| crate::gen::Weapon::create(crate::store::DefId(id), defs, true))
+    }
 
     fn spy(energy_capacity: f64, script: Script) -> Spy {
         let record = bfe_content::json::parse(r#"{"weapons":[{"base":"invisibility","channel":0,"InitialSalvoDelay":"0.3",
             "InitialEnergyDrain":"40","EnergyDrain":"18","InvisibilityIncRate":"0.6","InvisibilityDecRate":"0.9"}]}"#).unwrap();
         let def = crate::units::infantry::cloak_def(&record).unwrap();
         let tuning = Tuning { energy_capacity, ..tuning() };
-        let (mut field, mut fields) = (CloakState::new(), Vec::new());
+        let (mut field, mut fields, mut held) = (CloakState::new(), Vec::new(), Vec::new());
+        let prediction = two_primaries(tuning);
+        let defs = &prediction.arsenal.defs;
+        let (mut weapons, mut selected) = (loadout(defs), [FIELD as f64, 0.]);
         let history = authority_then(&tuning, None, script, |tick, energy, state| {
-            field.toggle_requested = script(tick).1 & (1 << crate::gen::ClientAction::FirePrimary as u8) != 0;
+            use crate::gen::ClientAction;
+            let did = |a: ClientAction| script(tick).1 & (1 << a as u8) != 0;
+            let mut arsenal = crate::combat::weapons::Arsenal { weapons: &mut weapons, selected: &mut selected };
+            if did(ClientAction::NextPrimary) { assert!(arsenal.next_for_family(defs, GameFamily::Swbf2, 0, 1.)); }
+            field.toggle_requested = did(ClientAction::FirePrimary) && arsenal.current(defs, 0) == Some(FIELD);
+            field.put_away = field.active && stealth_field_put_away(&weapons, selected, defs);
             field.step(&def, DT, 0., true, if tick < HIT { 300. } else { 260. }, false, energy, state, &tuning);
             fields.push(field);
+            held.push(selected[0]);
         });
-        Spy { tuning, def, script, history, fields }
+        Spy { tuning, def, script, history, fields, held }
     }
 
     impl Spy {
-        fn prediction(&self) -> ClientPrediction {
-            use crate::combat::defs::Js;
-            armed(self.tuning, &[("base", Js::Str("invisibility".into())), ("channel", Js::Num(0.)), ("TriggerSingle", Js::Num(1.))])
-        }
-        /// Replays the correction of tick `from` up to `to`: what it carries is the soldier's bytes, the device's row
-        /// and the published switch, and nothing else of the field.
+        fn prediction(&self) -> ClientPrediction { two_primaries(self.tuning) }
+        /// Replays the correction of tick `from` up to `to`: what it carries is the soldier's bytes, his weapons' rows
+        /// through the real codec, the weapon in hand and the published switch, and nothing else of the field.
         fn replay(&self, prediction: &mut ClientPrediction, from: usize, to: usize) -> f64 {
             let (world, mut collision) = floor();
-            let mut device = crate::gen::Weapon::create(crate::store::DefId(0), &prediction.arsenal.defs, true);
-            device.salvo_wait = self.fields[from].start_left;
+            let defs = &prediction.arsenal.defs;
+            let mut weapons = loadout(defs);
+            let mut wire = crate::wire::store_own::Capture::new(defs);
+            self.fields[from].clock().publish(&mut weapons, defs);
+            for weapon in &mut weapons {
+                wire.arsenal(weapon, defs).unwrap();
+                let initial = crate::gen::Weapon::create(weapon.def, defs, true);
+                *weapon = crate::prediction::corrections::restore_arsenal_weapon(&wire.weapon.value, &initial).unwrap();
+            }
             prediction.set_swbf2_stealth(Some((self.def, self.fields[from].active)));
-            replay_with(prediction, &mut collision, world, &self.history, from, to, self.script, &arsenal_words(&device));
-            let (state, clock, field) = (prediction.swbf2_state().unwrap(), prediction.swbf2_stealth_clock, &self.fields[to]);
+            replay_with(prediction, &mut collision, world, &self.history, from, to, self.script, &arsenal_words_of(&weapons, self.held[from]));
+            let state = prediction.swbf2_state().unwrap();
+            assert_eq!(prediction.arsenal.selected[0], self.held[to], "the primary in hand at {to} from {from}");
+            assert_eq!(prediction.swbf2_stealth_clock, self.fields[to].clock(), "the field at {to} from {from}");
             assert_eq!((state.energy, state.exhausted), (self.history[to].state.energy, self.history[to].state.exhausted), "stamina at {to} from {from}");
-            assert_eq!((clock.active, clock.start_left), (field.active, field.start_left), "the field at {to} from {from}");
             state.energy
         }
         /// Corrections of every age up to a third of a second, at every tick of the run.
-        fn replay_all(&self) {
+        fn replay_all(&self) { self.replay_until(STEALTH_RUN); }
+        fn replay_until(&self, end: usize) {
             let mut prediction = self.prediction();
-            for to in 0..STEALTH_RUN {
+            for to in 0..end {
                 for delay in [0, 3, 6, 12, 20] {
                     if to >= delay { self.replay(&mut prediction, to - delay, to); }
                 }
@@ -621,6 +650,55 @@ mod thrown {
         spy.replay_all();
     }
 
+    // The gun taken in hand ends the field a second later, which only the time it has been put away can tell.
+    // On at 10 and put away at 15, still starting: up from 28, off at 75. The field back in hand and on in one tick at
+    // 80, up from 98, put away at 120 and off at 180. Back at 182 and on at 183, up from 201, put away at 210, back in
+    // time at 230 and put away again at 235: off at 295.
+    fn put_away_presses(tick: usize) -> (u32, u32) {
+        use crate::gen::ClientAction;
+        let press = if [10, 80, 183].contains(&tick) { 1 << ClientAction::FirePrimary as u8 } else { 0 };
+        let switch = if [15, 80, 120, 182, 210, 230, 235].contains(&tick) { 1 << ClientAction::NextPrimary as u8 } else { 0 };
+        (0, press | switch)
+    }
+
+    #[test]
+    fn a_stealth_field_put_away_for_the_other_primary_ends_in_the_replay_on_the_authoritys_tick() {
+        let spy = spy(220., put_away_presses);
+        // Corrected after 59 ticks with the gun, two more replayed: the last tick of the second, then off. It spends the
+        // one tick's 0.3 and no more, and ordinary recovery is back on the tick it ends.
+        let put_away = &spy.fields[178];
+        assert!(put_away.active && put_away.start_left == 0. && (put_away.away_for - 59. / 60.).abs() < 1e-9);
+        assert!(spy.fields[179].active && !spy.fields[180].active);
+        let start = spy.history[178].state.energy;
+        let last = spy.replay(&mut spy.prediction(), 178, 179);
+        assert!((start - last - 0.3).abs() < 1e-9, "{start} to {last}");
+        let off = spy.replay(&mut spy.prediction(), 178, 180);
+        assert!((off - last - 0.125).abs() < 1e-9, "{last} to {off}");
+        // The field back in hand and pressed before another correction: a whole new start, not a field switched off.
+        for from in [120, 178, 179, 180] {
+            let mut prediction = spy.prediction();
+            let started = spy.replay(&mut prediction, from, 183);
+            assert!(prediction.swbf2_stealth_clock.active && (prediction.swbf2_stealth_clock.start_left - 0.3).abs() < 1e-9, "from {from}");
+            assert_eq!(spy.replay(&mut spy.prediction(), from, 200), started, "from {from}");
+            let paid = spy.replay(&mut spy.prediction(), from, 201);
+            assert!((started - paid - 40.3).abs() < 1e-9, "from {from}: {started} to {paid}");
+        }
+    }
+
+    // Every switch above, the one in the middle of a start and the one taken back in time included, crossed by
+    // corrections of any age.
+    #[test]
+    fn the_replay_of_a_stealth_field_put_away_and_taken_back_reaches_the_authority_from_any_correction() {
+        let spy = spy(220., put_away_presses);
+        let both = &spy.fields[20];
+        assert!(both.start_left > 0. && both.away_for > 0., "put away in the middle of its start");
+        assert!(spy.fields[74].active && !spy.fields[75].active);
+        assert!(spy.fields[80].active && spy.fields[80].start_left > 0. && spy.fields[80].away_for == 0.);
+        assert!(spy.fields[229].away_for > 0. && spy.fields[230].active && spy.fields[230].away_for == 0.);
+        assert!(spy.fields[294].active && !spy.fields[295].active);
+        spy.replay_until(300);
+    }
+
     // Frames that replay on from the same correction keep the clock they reached: the record's switch, still off at
     // that tick, does not reset it.
     #[test]
@@ -629,6 +707,10 @@ mod thrown {
         assert!(!spy.fields[22].active);
         let mut prediction = spy.prediction();
         for to in [24, 30, 43, 44, 58] { spy.replay(&mut prediction, 22, to); }
+        // Nor do they start the time it has been put away over.
+        let spy = self::spy(220., put_away_presses);
+        let mut prediction = spy.prediction();
+        for to in [130, 179, 180, 182, 183, 202] { spy.replay(&mut prediction, 119, to); }
     }
 
     // A soldier who walks, sprints, rolls, jumps and strafes turns by his class's row for each of those,
@@ -672,15 +754,22 @@ mod thrown {
 
     /// The arsenal words of a correction: the one gun `weapon`, in hand.
     fn arsenal_words(weapon: &crate::gen::Weapon) -> Vec<f64> {
+        arsenal_words_of(std::slice::from_ref(weapon), 0.)
+    }
+
+    /// The arsenal words of a correction carrying `weapons`, the primary at `primary` in hand.
+    fn arsenal_words_of(weapons: &[crate::gen::Weapon], primary: f64) -> Vec<f64> {
         use crate::gen::{ClientArsenalTail, ClientWeapons, Weapon};
         let mut words = vec![0.; ClientWeapons::WORDS];
-        ClientWeapons { count: 1 }.put(&mut words, &mut Vec::new());
-        let at = words.len();
-        words.resize(at + Weapon::WORDS, 0.);
-        weapon.put(&mut words[at..], &mut Vec::new());
+        ClientWeapons { count: weapons.len() as u32 }.put(&mut words, &mut Vec::new());
+        for weapon in weapons {
+            let at = words.len();
+            words.resize(at + Weapon::WORDS, 0.);
+            weapon.put(&mut words[at..], &mut Vec::new());
+        }
         let at = words.len();
         words.resize(at + ClientArsenalTail::WORDS, 0.);
-        ClientArsenalTail { primary: 0., secondary: 0., zoom_step: 0., barrels_count: 0 }.put(&mut words[at..], &mut Vec::new());
+        ClientArsenalTail { primary, secondary: 0., zoom_step: 0., barrels_count: 0 }.put(&mut words[at..], &mut Vec::new());
         words
     }
 

@@ -10,7 +10,7 @@ pub use cloak::{cloak_def, CloakDef};
 pub(super) use cloak::pass as cloak_pass;
 pub(super) use weapon_input::{mask_special_actions, offhand_power};
 pub(super) use hero_powers::{input as power_input, kit_slots, pass as powers_pass};
-pub(crate) use weapon_input::{detonator_trigger_all, press_taker, reload_allowed, stealth_field, takes_press, PressTaker};
+pub(crate) use weapon_input::{detonator_trigger_all, press_taker, reload_allowed, stealth_field, stealth_field_put_away, takes_press, PressTaker};
 pub mod contact;
 pub mod hero_audio;
 mod hero_powers;

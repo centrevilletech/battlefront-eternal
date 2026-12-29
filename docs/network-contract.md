@@ -80,10 +80,12 @@ stealth field ends and what it costs, all in Battlefront II:
   start that is cut short costs nothing, and neither does one that ends with
   too little stamina to pay: the field then stays off.
 
-The player's own correction carries the time left of a start in the salvo wait
-of the stealth field's weapon row, which was always zero before. His prediction
-steps on from that. The wire layout is unchanged, and 2004 battles play as
-before.
+The player's own correction carries two times in the stealth field's own weapon
+row: what is left of its start in the salvo wait, and how long it has been put
+away in the shot pattern. Only a weapon that fires uses those two numbers, so
+both were always zero there before. His prediction steps on from them and ends
+the field on the server's tick. No other weapon's row changes, the wire layout
+is unchanged, and 2004 battles play as before.
 
 **Gunners and the Bothan Spy after Preview 501.** Revision `bfe-sim-64`
 changes these results, all in Battlefront II:

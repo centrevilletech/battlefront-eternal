@@ -13,7 +13,7 @@ use crate::gen::{ClientMode, ClientActorKind, Air, ClientAction as Action, Clien
 use crate::movement::soldier::V3;
 use crate::movement::soldier::swbf2::{body as swbf2_body, Actions as Swbf2Actions, State as Swbf2State, Step as Swbf2Step, Tuning as Swbf2Tuning};
 use crate::prediction::{actors, corrections, weapons};
-use crate::units::infantry::{cloak::FieldClock, CloakDef};
+use crate::units::infantry::{cloak::FieldClock, stealth_field_put_away, CloakDef};
 use three::clamp;
 
 pub mod hulls;
@@ -188,8 +188,8 @@ impl ClientPrediction {
         self.swbf2_endurance = held;
     }
     /// The stealth field of the player's class and whether his published record
-    /// has it on, read at the next correction. How much of its start is left
-    /// comes with the correction itself, on the device's wind-up clock.
+    /// has it on, read at the next correction. What is left of its start and how
+    /// long it has been put away come with the correction itself, on its device.
     pub fn set_swbf2_stealth(&mut self, field: Option<(CloakDef, bool)>) {
         self.swbf2_stealth = field;
     }
@@ -703,11 +703,9 @@ impl ClientPrediction {
             self.arsenal.run(WEAPON_RESTORE)?;
             // The authority's waiting presses at that tick, beside its weapons.
             self.arsenal.pending = waiting;
-            // And his stealth field, on while any of its start is left.
-            self.swbf2_stealth_clock = self.swbf2_stealth.map_or_else(FieldClock::default, |(_, on)| {
-                let start_left = self.arsenal.stealth_device().map_or(0.0, |w| w.salvo_wait);
-                FieldClock { active: on || start_left > 0.0, start_left }
-            });
+            // And his stealth field.
+            self.swbf2_stealth_clock = self.swbf2_stealth.map_or_else(FieldClock::default,
+                |(_, on)| FieldClock::restore(on, &self.arsenal.weapons, &self.arsenal.defs));
             self.tick = frame.authority_tick; self.held = frame.held;
             self.sequence = 0.0;
         }
@@ -930,7 +928,8 @@ impl ClientPrediction {
             self.arsenal.online_tick = self.online_spread.then_some(tick);
             self.swbf2_step_weapons(frame, actions, forward, right, counts, ids, fire_refused, reload_refused)?;
             // His stealth field after his weapons, as the authority's pass runs
-            // after his combat: this tick's press, then the stamina it uses.
+            // after his combat: this tick's press, then whether another primary
+            // has been in hand too long, then the stamina it uses.
             if let Some((def, _)) = self.swbf2_stealth {
                 let (_, state) = self.swbf2.as_mut().expect("swbf2 prediction state");
                 let clock = &mut self.swbf2_stealth_clock;
@@ -941,6 +940,8 @@ impl ClientPrediction {
                         let overheated = self.arsenal.stealth_device().is_some_and(|w| w.overheated);
                         clock.press(&def, overheated, energy_before, state, 1. / 60.);
                     }
+                    let away = clock.active && stealth_field_put_away(&self.arsenal.weapons, self.arsenal.selected, &self.arsenal.defs);
+                    clock.put_away(&def, away, 1. / 60.);
                     clock.advance(&def, energy_before, state, 1. / 60., tuning);
                 }
             }
