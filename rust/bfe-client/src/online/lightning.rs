@@ -458,16 +458,11 @@ impl Guns {
                 .and_then(Value::as_array)
                 .unwrap_or_default()
             {
-                let Some(round) = gun
-                    .get("ordnance")
-                    .and_then(|o| defs.registry.definitions().position(|(_, d)| d.same(o)))
-                    .map(|at| at + 1)
-                else {
+                let Some(round) = super::checkpoint::recon_round(&defs, gun) else {
                     continue;
                 };
-                // A round soldiers fire too still leaves their guns.
                 if let Some(flag) = guns.recon_rounds.get_mut(round) {
-                    *flag = guns.shooters.get(round).is_none_or(Vec::is_empty);
+                    *flag = true;
                 }
                 if let Some(slot) = guns.recon_flashes.get_mut(round) {
                     if slot.is_none() {

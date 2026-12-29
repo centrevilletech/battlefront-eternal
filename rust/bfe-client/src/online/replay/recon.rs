@@ -245,10 +245,7 @@ impl ReconReplay {
                     ok = false;
                     break;
                 };
-                let round = gun
-                    .get("ordnance")
-                    .and_then(|o| defs.registry.definitions().position(|(_, d)| d.same(o)))
-                    .map_or(0, |at| at + 1);
+                let round = crate::online::checkpoint::recon_round(&defs, gun).unwrap_or(0);
                 guns.push(ReconGun { round, initial });
                 let charges = gun.get("charges").and_then(Value::as_array).unwrap_or_default();
                 for level in 0..=charges.len() {
