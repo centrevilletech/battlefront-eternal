@@ -615,6 +615,9 @@ pub struct PilotBots {
     pressure: Vec<f64>,
     /// Each army's flag errand this tick (none outside a space flag battle).
     errands: [Option<flags::Errand>; 2],
+    /// Ticks each army's pilot has stood aside for the other's at the flag both
+    /// fly for now.
+    flag_waits: [u32; 2],
     /// Bots the goal controller keeps on foot: per unit slot, the life held.
     held: Vec<Option<f64>>,
     pub routes: Routes,
@@ -726,6 +729,7 @@ impl PilotBots {
             systems: Vec::with_capacity(MAX_SYSTEMS.min(buildings)),
             pressure: Vec::with_capacity(fighters.len().min(MAX_CRAFT)),
             errands: [None; 2],
+            flag_waits: [0; 2],
             held: vec![None; unit_slots],
             routes: Routes::from_paths(bounds, pads, paths),
             tick: 0,
@@ -1993,8 +1997,12 @@ impl PilotBots {
                     // For the flag, or with it: no fight on the way.
                     bot.target = PilotTarget::None;
                     bot.aiming = false;
-                    through = Some(errand.to);
-                    let (way, pace) = flags::course(&f, &pv, errand.to);
+                    let (way, pace) = if errand.aside {
+                        flags::stand_aside(&f, errand.to)
+                    } else {
+                        through = Some(errand.to);
+                        flags::course(&f, &pv, errand.to)
+                    };
                     want = Some(way);
                     throttle = pace;
                 } else {
@@ -2236,6 +2244,13 @@ impl PilotBots {
                 let fighter = &space.fighters[seat.fighter];
                 let profile = &space.profiles[fighter.profile_index];
                 let ray = steer::look_along(fighter, profile, &space.bounds, &mut world.collision, space.collision_world, probe, along, reach_m);
+                // A hull behind the point a flag errand flies through (an area
+                // beside a ship) is not in the way while the craft can still
+                // turn from it. Left out here, before the rocks are looked at,
+                // so that it hides none that drifts across the way.
+                let ray = ray.filter(|ob| {
+                    through.is_none_or(|to| ob.distance <= v8math::max(dist(to, f.position), 1.5 * turn_room + pv.reach))
+                });
                 steer::watch_drift(fighter, profile, &space.world_anims, &world.collision, ray)
             });
             // A dive's own target ahead is the run's to break off from, while
@@ -2248,11 +2263,6 @@ impl PilotBots {
             };
             let obstacle = obstacle.filter(|ob| {
                 !dive_target.is_some_and(|b| ob.body >= 0 && b.contains(&ob.body) && ob.distance > v8math::max(PROVISIONAL_BREAK_RANGE, 1.5 * turn_room + pv.reach))
-            });
-            // Nor is a hull behind the point a flag errand flies through (an area
-            // beside a ship) in the way, while the craft can still turn from it.
-            let obstacle = obstacle.filter(|ob| {
-                !through.is_some_and(|to| ob.distance > v8math::max(dist(to, f.position), 1.5 * turn_room + pv.reach))
             });
             if let Some(ob) = obstacle {
                 // Threading an opening: from the far line-up point in along the
