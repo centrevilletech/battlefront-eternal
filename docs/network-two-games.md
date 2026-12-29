@@ -690,11 +690,13 @@ wear every 12 ticks.
 life the epoch: `team:u8` (1 or 2), the zone's centre and its mark's size (four
 f32, the size above zero), its picture's name and its colour's name (empty for
 none). Only one-flag Capture the Flag sends it. The zone is the flag region the
-mission script marks for that team, and it is sent only while it is the one
-region the team is shown. The authority judges that on every mark the script has
-set, before it encodes any: a second region marked for the team or for
-everybody, also one the record cannot carry, means no field. A change goes with
-the next publication, and the field goes when the zone is no longer certain.
+mission script marks for that team. In Space a marked building can identify
+the one active region outside the flag’s home that contains it. The zone is
+sent only while it is the one region the team is shown. The authority checks
+all the script's marks before encoding them. A second region marked for the
+team or for everybody suppresses the field even if the record cannot carry it.
+A change goes with the next publication, and the field goes when the zone
+is no longer certain.
 Both teams' zones go to every client. A client shows its player only his own
 team's, and only while he carries the neutral flag. A client that does not read
 the field shows no zone, and a server that does not write it leaves its clients

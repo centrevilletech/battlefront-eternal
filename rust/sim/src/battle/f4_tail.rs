@@ -286,22 +286,32 @@ impl Root {
         }));
     }
 
-    /// The mission script's small-map markers where they are now: on a flag (its
-    /// place or its carrier's) or a flag region (its centre). Markers on other
-    /// objects are not placed yet.
+    /// A flag's position or the centre of a marked region. In one-flag space
+    /// battles a building can identify the region that contains it.
     pub fn marker_sights(&self, out: &mut Vec<super::script::state::MarkerSight>) {
+        use super::rules::events::ObjectHandle;
         use super::script::state::{MarkerOn, MarkerSight};
         out.clear();
         let Some(view) = self.mission_view() else { return };
-        let ctf = view.rules.ctf();
+        let Some(ctf) = view.rules.ctf() else { return };
+        let gate = |name: &str| {
+            if !ctf.space || ctf.gameplay != super::ctf::Gameplay::OneFlag { return None }
+            let ObjectHandle::Prop(h) = view.rules.named_objects().find(name).ok()? else { return None };
+            if h.kind != F4ObjectKind::Building { return None }
+            let live = super::f4::live_if(&self.battle)?;
+            let m = &live.buildings.get(h)?.settings.matrix.elements;
+            ctf.marked_gate([m[12], m[13], m[14]])
+        };
         for m in &view.host.map_markers {
-            let position = match &m.on {
-                MarkerOn::Entity(name) => ctf.and_then(|c| c.flag(name.as_bytes())).and_then(|i| ctf?.flags.get(i as usize)).map(|f| f.position),
-                MarkerOn::Region(r) => ctf.and_then(|c| c.regions.get(*r as usize)).map(|r| r.centre),
+            let (position, region) = match &m.on {
+                MarkerOn::Entity(name) => match ctf.flag(name.as_bytes()) {
+                    Some(i) => (Some(ctf.flags[i as usize].position), false),
+                    None => (gate(name), true),
+                },
+                MarkerOn::Region(r) => (ctf.regions.get(*r as usize).map(|r| r.centre), true),
             };
             if let Some(position) = position {
-                out.push(MarkerSight { position, icon: m.icon.clone(), size: m.size, team: m.team, color: m.color.clone(),
-                    region: matches!(m.on, MarkerOn::Region(_)) });
+                out.push(MarkerSight { position, icon: m.icon.clone(), size: m.size, team: m.team, color: m.color.clone(), region });
             }
         }
     }

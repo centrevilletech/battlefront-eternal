@@ -168,7 +168,7 @@ pub struct MarkerSight {
     /// The team that sees it (0: every team).
     pub team: i32,
     pub color: std::sync::Arc<str>,
-    /// It marks a flag region, not an object.
+    /// It identifies a flag region directly or through a marked building.
     pub region: bool,
 }
 

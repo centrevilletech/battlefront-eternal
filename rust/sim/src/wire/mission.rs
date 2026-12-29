@@ -278,7 +278,7 @@ impl Flag<'_> {
 
 /// Where a team of a one-flag battle scores with the flag (`MAP_MARKER` world
 /// fields, at the team's number): the centre of the one flag region the mission
-/// script marks for it (`MapAddRegionMarker`), and how that mark looks. The field
+/// script marks for it directly or through a building, and how that mark looks. The field
 /// goes when the script takes the mark off, or marks a second region for the team.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Marker<'a> {

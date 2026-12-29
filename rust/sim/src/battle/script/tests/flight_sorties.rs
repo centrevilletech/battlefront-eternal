@@ -1398,7 +1398,7 @@ fn space_classes(era: &str) -> [(&'static str, [&'static str; 2]); 2] {
     }
 }
 
-fn put_soldier(world: &mut World, unit: Ref<Unit>, at: [f64; 3]) {
+pub(super) fn put_soldier(world: &mut World, unit: Ref<Unit>, at: [f64; 3]) {
     if let Some(crate::gen::UnitBody::Soldier(body)) = world.sim.store.unit.get_mut(unit).map(|u| &mut u.soldier) {
         body.previous = at;
         body.position = at;
