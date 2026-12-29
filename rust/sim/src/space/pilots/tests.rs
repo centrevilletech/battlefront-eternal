@@ -3105,6 +3105,31 @@ fn landed_craft_prompt_matches_the_reachable_diagonal_hull() {
 }
 
 #[test]
+fn landed_craft_prompt_survives_a_change_of_nearest_hull_and_facing() {
+    use crate::units::infantry::screen::EnterableMount;
+    let floor = ([-20., -1., -20.], [20., 0., 20.]);
+    let (mut w, keys) = deck(&[[-5., 0., 0.], [5., 0., 0.]], &[[0.; 3]], &[floor]);
+    let key = &keys[0];
+    // From just beyond one wing to just beyond the other, turning at the midpoint.
+    for tenth in -107..=107 {
+        let point = [f64::from(tenth) / 10., 0., 0.];
+        human(&mut w, key, point, [0.; 3]);
+        let u = w.sim.store.unit.get_mut(key.reference()).unwrap();
+        let UnitBody::Soldier(s) = &mut u.soldier else { unreachable!() };
+        s.aim_yaw = if tenth < 0 { -1.5 } else { 1.5 };
+        let target = w.space_nearest_boardable(point, 1).unwrap();
+        assert_eq!(target, usize::from(tenth > 0));
+        let reachable = (-106..=106).contains(&tenth);
+        assert_eq!(w.screen_local_enterable_mount(), reachable.then_some(EnterableMount::Vehicle), "{point:?}");
+        let seat = w.space_board_person(key, target);
+        assert_eq!(seat.is_some(), reachable, "{point:?}");
+        if let Some(seat) = seat {
+            assert!(w.space_leave_seat(seat).is_some());
+        }
+    }
+}
+
+#[test]
 fn landed_craft_prompt_yields_to_a_chair_that_would_take_use() {
     use crate::space::objects::{SpaceTerminalState, SpaceTurretPilotType};
     use crate::space::tests::add_synthetic_building;
