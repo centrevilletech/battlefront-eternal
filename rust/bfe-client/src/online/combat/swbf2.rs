@@ -76,7 +76,12 @@ type SalvoFlash = ((u32, u32), f64, usize, [f64; 3]);
 
 /// A deployed gun flashes where the round starts, independently of the
 /// soldier who placed it. Other guns can follow a posed weapon.
-pub(in crate::online) type BarrelFlash = (Option<((u32, u32), usize)>, rounds::MeshFlash);
+#[derive(Clone, Copy)]
+pub(in crate::online) enum FlashAnchor {
+    Actor((u32, u32), usize),
+    Turret(crate::online::turrets::FlashGun, bool),
+}
+pub(in crate::online) type BarrelFlash = (Option<FlashAnchor>, rounds::MeshFlash);
 
 pub struct MissionEffects {
     groups: Groups,
@@ -847,7 +852,7 @@ fn emit_launch_in(
     let flash = out.flash(launch.source);
     if let Some(mesh) = rounds::MeshFlash::at_point(at, direction, launch.start, flash.muzzle) {
         if out.barrel_flashes.len() < out.barrel_flashes.capacity() {
-            let actor = (!flash.deployed).then_some((launch.owner, launch.weapon));
+            let actor = (!flash.deployed).then_some(FlashAnchor::Actor(launch.owner, launch.weapon));
             out.barrel_flashes.push((actor, mesh));
         } else {
             *out.refused = out.refused.saturating_add(1);

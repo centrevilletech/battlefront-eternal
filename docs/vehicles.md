@@ -737,7 +737,8 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   over a quarter second: in a world on the tick clock (its fire point moves
   with it, so a round fired during the kick leaves from further back), and
   in every client from the shot, on the client's own clock. A client's kick
-  is drawn only: its own rounds and flashes leave from the resting fire point.
+  is drawn only: its own rounds leave from the resting fire point. On a
+  Battlefront II fixed turret, the flash follows the drawn muzzle during recoil.
   A Battlefront II aimer that gives a recoil without naming a barrel (the
   AT-AT's chin guns, the combat speeder's guns) draws no kick, as in the
   original.

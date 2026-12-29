@@ -323,6 +323,10 @@ impl MeshFlash {
     pub(in crate::online) fn tick(&self) -> f64 {
         self.tick
     }
+    pub(in crate::online) fn pose(&mut self, position: [f64; 3], direction: [f64; 3]) {
+        self.position = position;
+        self.direction = direction;
+    }
     pub(in crate::online) fn position(&self) -> [f64; 3] {
         self.position
     }
