@@ -1060,7 +1060,11 @@ impl TurnAssist {
         let top = Self::top(mouse_scale, share);
         let x = if look.x.is_finite() { look.x } else { 0. };
         let scale = if mouse_scale.is_finite() && mouse_scale > 0. { mouse_scale.min(2.) } else { 1. };
-        self.recent[self.at] = x * scale;
+        // A single frame can carry a whole flick. Count at most half
+        // a sweep per tick toward starting the assist, without reducing
+        // the actual displacement sent to the turret.
+        let half = Self::RUN_ON_COUNTS * self.recent.len() as f64 * 0.5;
+        self.recent[self.at] = (x * scale).clamp(-half, half);
         self.at = (self.at + 1) % self.recent.len();
         let sweep = self.recent.iter().sum::<f64>() / self.recent.len() as f64;
         if sweep.abs() >= Self::RUN_ON_COUNTS && x * sweep > 0. {
@@ -1087,6 +1091,19 @@ pub use battle::{BattleCommands, BattleInput, Swbf2Actions};
 mod turn_assist_tests {
     use super::*;
     use bfe_pose::slew::{ask, tick, Limits, Rule, State};
+
+    #[test]
+    fn one_short_flick_cannot_start_a_sustained_turn() {
+        let mut assist = TurnAssist::default();
+        let mut look = ClientLook { x: 240., y: 0. };
+        let gun = Some((true, 0.5));
+        assist.step(&mut look, 1., gun);
+        for _ in 0..60 {
+            look.x = 0.;
+            assist.step(&mut look, 1., gun);
+        }
+        assert_eq!(look.x, 0., "a second after a single movement");
+    }
 
     /// A free turret turning at 85 degrees a second with a mouse gain of 3.8 rad/s (as our
     /// Mygeeto particle cannon measured in a real client), the gunner's counts of each tick shaped
