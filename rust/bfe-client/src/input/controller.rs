@@ -537,10 +537,10 @@ impl Controller {
                         cmd.held |= 1 << Held::Space as u8;
                     }
                     if a == Action::Crouch && tap {
-                        // A light push still crouches. Use the same strength
-                        // check as the soldier for the shared crouch/roll button.
+                        // The game tests the roll first and still takes the crouch
+                        // when a light or backward push cannot roll.
                         let [forward, right] = cmd.foot_axes;
-                        if second && bfe_sim::movement::soldier::swbf2::strong_input(forward, right) {
+                        if second && bfe_sim::movement::soldier::swbf2::stick_allows_roll(forward, right) {
                             extra.roll = true;
                             continue;
                         }
@@ -729,6 +729,32 @@ mod tests {
             let ((next, ..), _) = input.sample_battle(2, 1, true, 1., 1., false);
             assert_eq!(cmd.foot_axes, next.foot_axes);
             assert!(next.foot_axes[1] > 0.9 && next.foot_axes[1] < 1.);
+        }
+    }
+
+    #[test]
+    fn crouch_tap_needs_roll_travel_and_direction_on_foot() {
+        use bfe_sim::combat::combo::ComboButton;
+        for seat in [Infantry, ControlContext::Jedi] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(Swbf2, seat);
+            // The adjacent pad readings bracketing 90% travel after the default
+            // 26.2% movement cutoff. The literal rounds down to the lower f32.
+            for (x, y, roll) in [
+                (0.9262_f32, 0., false),
+                (0.9262_f32.next_up(), 0., true),
+                (0., -1., true),
+                (0., 1., false),
+                (-0.8, 0.6, true),
+            ] {
+                input.controller.axes = [x, y, 0., 0.];
+                input.pad_button(PadKey::East, true);
+                input.pad_button(PadKey::East, false);
+                let ((cmd, ..), extra) = input.sample_battle(1, 1, true, 1., 1., false);
+                assert_eq!(extra.roll, roll, "{seat:?} {x} {y}");
+                assert_eq!(cmd.actions & (1 << Action::Crouch as u8) != 0, !roll);
+                assert_eq!(extra.melee_pressed & ComboButton::Crouch.bit() != 0, !roll);
+            }
         }
     }
 

@@ -94,8 +94,8 @@ As a soldier or hero, push the left stick a little to walk and farther to move f
 Once either axis passes the movement threshold, both axes steer you, so you
 can ease sideways while moving forward. Full travel gives normal running speed.
 In Battlefront II, hold Sprint and push firmly forward to build up speed. The
-crouch button rolls with a strong forward or sideways push and crouches
-with a light push. In Battlefront (2004), push firmly sideways to dive
+crouch button rolls with a strong forward or sideways push. With a light push
+or the stick straight back, it crouches. In Battlefront (2004), push firmly sideways to dive
 when you jump. Holding a movement key gives the keyboard control of
 movement until you release it. A rolling droideka turns only when the sideways
 push crosses the threshold.
