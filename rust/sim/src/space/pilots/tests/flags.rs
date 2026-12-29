@@ -254,6 +254,17 @@ fn the_farther_of_two_enemies_near_a_flag_stands_aside_but_not_for_good() {
 }
 
 #[test]
+fn the_mode_recorded_during_script_init_counts_before_a_live_mode_is_set() {
+    use crate::space::pilots::flags::plays_flags;
+    assert!(plays_flags(Gameplay::None, Some("1flag")));
+    assert!(plays_flags(Gameplay::None, Some("2FLAG")));
+    assert!(!plays_flags(Gameplay::None, Some("none")));
+    assert!(!plays_flags(Gameplay::None, Some("campaign")));
+    assert!(!plays_flags(Gameplay::Campaign, Some("1flag")));
+    assert!(plays_flags(Gameplay::OneFlag, Some("none")));
+}
+
+#[test]
 fn a_placed_flag_does_not_send_space_pilots_off_in_other_modes() {
     let (mut w, _) = flag_battle(&[(1, [0.0; 3])], None, &[], false, ground(FLAG, AREAS));
     for mode in [Gameplay::None, Gameplay::Campaign] {

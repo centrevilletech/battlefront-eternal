@@ -67,8 +67,12 @@ impl PilotBots {
     /// Each army's errand and how far its pilot is from where it goes.
     fn find_errands(&self, world: &World) -> [Option<(Errand, f64)>; 2] {
         let Some(rules) = world.event_rules() else { return [None; 2] };
-        let Some(ctf) = rules.ctf().filter(|c| c.space && matches!(c.gameplay, Gameplay::OneFlag | Gameplay::TwoFlag)) else { return [None; 2] };
-        let markers: &[MapMarker] = rules.mission().map_or(&[], |(script, _)| script.host().map_markers.as_slice());
+        let Some(ctf) = rules.ctf().filter(|c| c.space) else { return [None; 2] };
+        let host = rules.mission().map(|(script, _)| script.host());
+        if !plays_flags(ctf.gameplay, host.map(|h| h.match_flags.flag_gameplay_type.as_str())) {
+            return [None; 2];
+        }
+        let markers: &[MapMarker] = host.map_or(&[], |h| h.map_markers.as_slice());
         ARMIES.map(|army| self.find_errand(world, ctf, rules.ai_goals(), markers, army))
     }
 
@@ -105,6 +109,16 @@ impl PilotBots {
         }
         nearest
     }
+}
+
+/// ScriptInit can set the mode before the battle has its CTF object. In
+/// that case only the script host has the recorded mode.
+pub(super) fn plays_flags(gameplay: Gameplay, recorded: Option<&str>) -> bool {
+    let mode = match (gameplay, recorded) {
+        (Gameplay::None, Some(name)) => Gameplay::parse(name.as_bytes()),
+        _ => gameplay,
+    };
+    matches!(mode, Gameplay::OneFlag | Gameplay::TwoFlag)
 }
 
 #[derive(Clone, Copy, Debug)]
