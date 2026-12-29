@@ -79,6 +79,21 @@ fn append_actor(out: &mut Vec<f64>, body: &UnitBody) -> u32 {
     }
 }
 
+/// One predicted 2005 soldier tick's presentation pose recorded during `swbf2_predict_frame`.
+#[derive(Clone, Copy, Debug)]
+pub struct Swbf2StepPose {
+    pub tick: f64,
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    pub aim_yaw: f64,
+    pub aim_pitch: f64,
+    pub posture: usize,
+    pub air: u8,
+    pub sprint: bool,
+    pub roll: Option<crate::movement::soldier::swbf2::Roll>,
+    pub zoomed: bool,
+}
+
 // A correction can replay a pending press at a later simulation tick. Keep
 // the original command stamp and the interval already shown for this gun.
 #[derive(Clone, Copy, Default)]
@@ -137,6 +152,7 @@ pub struct ClientPrediction {
     /// authority's does, 1.5 times as fast.
     swbf2_endurance: bool,
     swbf2_cloak_drain: Option<f64>,
+    swbf2_steps: Vec<Swbf2StepPose>,
 }
 
 impl ClientPrediction {
@@ -158,6 +174,7 @@ impl ClientPrediction {
         self.swbf2_authority = None;
         self.swbf2_frame_held_controls = Default::default();
         self.swbf2_controls_held = Default::default();
+        self.swbf2_steps.clear();
         self.arsenal.soldier_abilities = false;
         Ok(())
     }
@@ -172,6 +189,7 @@ impl ClientPrediction {
         self.swbf2_authority = None;
         self.swbf2_frame_held_controls = Default::default();
         self.swbf2_controls_held = Default::default();
+        self.swbf2_steps.clear();
         self.arsenal.soldier_abilities = true;
         self.life = None;
         Ok(())
@@ -212,6 +230,12 @@ impl ClientPrediction {
     }
     /// The replay's current 2005 movement state (energy for the HUD).
     pub fn swbf2_state(&self) -> Option<&Swbf2State> { self.swbf2.as_ref().map(|(_, state)| state) }
+    /// Predicted 2005 soldier tick poses from the last `swbf2_predict_frame` call.
+    pub fn swbf2_steps(&self) -> &[Swbf2StepPose] { &self.swbf2_steps }
+    /// Predicted 2005 weapon rows and selected slots from the last replay.
+    pub fn swbf2_weapons(&self) -> (&[crate::gen::Weapon], [f64; 2]) {
+        (&self.arsenal.weapons, self.arsenal.selected)
+    }
     /// The replay's current predicted 2005 hero melee pose, if a melee class is configured.
     pub fn swbf2_melee(&self) -> Option<PredictedMelee> {
         self.swbf2_melee.as_deref().map(melee::Swbf2Melee::predicted)
@@ -252,7 +276,7 @@ impl ClientPrediction {
     }
     // PredictionWindow.reset discards eligibility, not the allocated body or
     // weapon tables. A later frame must restore its authority checkpoint.
-    pub fn reset(&mut self) { self.life = None; self.mounted_life = None; if let Some(h) = &mut self.hull { h.reset(); } }
+    pub fn reset(&mut self) { self.life = None; self.mounted_life = None; self.swbf2_steps.clear(); if let Some(h) = &mut self.hull { h.reset(); } }
 
     /// Body tables finish admission after private class sessions are born.
     /// Refresh their retained query reservations before any pending frame.
@@ -275,6 +299,7 @@ impl ClientPrediction {
         self.flags.reserve(bodies); self.correction.reserve(2200);
         self.notices.reserve(16384); self.barrels.reserve(128); self.crowd.reserve(1024 * ClientCrowd::WORDS);
         self.swbf2_cmd_controls.reserve(128);
+        self.swbf2_steps.reserve(128);
         self.arsenal.reserve_native(weapons);
     }
 
@@ -351,6 +376,7 @@ impl ClientPrediction {
         }
     }
     fn released_predict_frame(&mut self,frame:&ClientFrame,words:&[f64],commands:&[f64],collision:&mut State)->Result<(),&'static str>{
+        self.swbf2_steps.clear();
         if frame.mode == ClientMode::Recon {
             // Recon restores its full checkpoint every frame. Invalidating the
             // other continuations here avoids a separate host reset crossing.
@@ -631,7 +657,27 @@ impl ClientPrediction {
         result.put(&mut self.output, &mut Vec::new());
         Ok(())
     }
+    fn record_swbf2_step(&mut self, tick: f64) {
+        let zoomed = self.zoom() > 1.0;
+        let (UnitBody::Soldier(s), Some((_, state))) = (&self.actor.unit.soldier, &self.swbf2) else {
+            return;
+        };
+        self.swbf2_steps.push(Swbf2StepPose {
+            tick,
+            position: s.position,
+            velocity: s.velocity,
+            aim_yaw: s.aim_yaw,
+            aim_pitch: s.aim_pitch,
+            posture: s.posture as usize,
+            air: s.air.map_or(0, |a| a as u8 + 1),
+            sprint: state.sprint_time.is_some(),
+            roll: state.roll,
+            zoomed,
+        });
+    }
+
     fn swbf2_predict_frame(&mut self,frame:&ClientFrame,words:&[f64],commands:&[f64],collision:&mut State)->Result<(),&'static str>{
+        self.swbf2_steps.clear();
         if frame.mode == ClientMode::Recon {
             self.life=None;if let Some(h)=&mut self.hull{h.reset();}
             return self.recon.as_mut().ok_or(INVALID)?.predict(frame, words, commands, collision, &mut self.output);
@@ -733,6 +779,7 @@ impl ClientPrediction {
             result.check_found = true;
             result.check_position = { let p = self.actor.unit.position(); [p.x, p.y, p.z] };
         }
+        self.record_swbf2_step(from);
         let mut tick = from + 1.0;
         while mine && tick <= last {
             let start = index;
@@ -971,6 +1018,7 @@ impl ClientPrediction {
             }
             if !continued && tick == frame.check_tick { result.check_found = true; result.check_position = { let p = self.actor.unit.position(); [p.x, p.y, p.z] }; }
             if tick == last { result.look_yaw = look_yaw; }
+            self.record_swbf2_step(tick);
             self.tick = tick; result.ticks += 1; tick += 1.0;
         }
         self.output.clear(); self.output.resize(ClientResult::WORDS, 0.0);

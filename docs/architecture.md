@@ -303,8 +303,9 @@ so a bot's or a remote player's swings, guards and casts play the clips a player
 A hit taken during a combo state does not replace it: the hit pose is blended over
 the combo pose at half weight, fading out in 0.125 s, above the hips only while the
 state moves the whole body.
-In Battlefront II Instant Action on the ground, the camera and the player's
-soldier interpolate the last two predicted movement ticks. The prediction
+In Battlefront II on the ground (Instant Action and online), the camera, the
+player's soldier, first-person arms and side-roll camera tilt interpolate the
+last two predicted movement ticks. The prediction
 replays pending commands, including sprint and roll, from the local world's
 latest correction. Mouse motion turns the view between commands. While the
 battle is paused the drawn fraction of a tick is held. After a stall the

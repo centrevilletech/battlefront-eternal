@@ -18,7 +18,11 @@ impl Second {
             .second
             .as_mut()
             .expect("2005 presentation selected at admission");
-        world.poll_infantry(receiver, now, |observed| second.arms.observe(observed))
+        world.poll_infantry(receiver, now, |observed| {
+            if !second.arms.is_predicted() {
+                second.arms.observe(observed);
+            }
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -36,7 +40,9 @@ impl Second {
             .second
             .as_mut()
             .expect("2005 presentation selected at admission");
-        state.arms.observe(receiver);
+        state
+            .arms
+            .observe_predicted(receiver, replay, Some(resources.shot_weapons()));
         resources.cameras.frame_infantry(
             receiver,
             replay,
@@ -70,7 +76,7 @@ impl Second {
         state.arms.look = resources.infantry_view_light(receiver, world);
         state
             .arms
-            .frame_zoomed(receiver, replay.displayed.as_ref(), world, cue, dt, replay.display_zoom(&receiver.own) > 1.0);
+            .frame_predicted(receiver, replay, world, cue, dt, replay.display_zoom(&receiver.own) > 1.0);
     }
 
     fn present_ordnance_and_flash<S>(
