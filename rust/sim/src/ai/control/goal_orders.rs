@@ -132,9 +132,10 @@ impl Core {
     pub(super) fn try_station<W: AiWorld + ?Sized>(&mut self, w: &mut W, ci: usize) -> bool {
         let now = self.now(w);
         let c = &mut self.controllers[ci];
-        let Some(AgentKind::Wait { station_scan: Some(at), .. }) = c.agent.as_mut().map(|a| &mut a.kind) else { return false };
-        if now < *at || c.target.is_some() || c.commands.latch || !c.commands.queue.is_empty() { return false; }
-        *at = now + classes::JOB_INTERVAL;
+        let Some(at) = c.station_scan else { return false };
+        if now < at || !is_goal_base(&c.commands.current) || c.target.is_some()
+            || c.commands.latch || !c.commands.queue.is_empty() { return false; }
+        c.station_scan = Some(now + classes::JOB_INTERVAL);
         let Some(unit) = c.unit else { return false };
         let body = w.unit_scalars(unit);
         // Mission rules use -1 for unlimited reinforcements.
@@ -152,7 +153,8 @@ impl Core {
             if distance >= nearest { continue; }
             let Some(tool) = self.service_weapon(w, ci, key, false) else { continue };
             if !w.classes_repair_weapon(unit, tool) || !w.repairable_station(unit, tool, key)
-                || self.repair_reserved(w, ci, key, false) || self.futile_for(w, ci, key, false) { continue; }
+                || self.repair_reserved(w, ci, key, false) || self.futile_for(w, ci, key, false)
+                || !w.station_reachable(body.position, target.position) { continue; }
             nearest = distance;
             best = Some(EntRef { unit: key, generation: target.generation });
         }
@@ -365,10 +367,8 @@ impl<'a> GoalCore<'a> {
     /// Only an actual roaming wait may start another one.
     pub fn station_duty(&mut self, ci: usize, eligible: bool) -> bool {
         let eligible = eligible && self.core.options.bind.classes;
-        let roam = eligible && matches!(self.running(ci), Running::Wait { .. });
-        if let Some(AgentKind::Wait { station_scan, .. }) = self.core.controllers[ci].agent.as_mut().map(|a| &mut a.kind) {
-            if roam { station_scan.get_or_insert(0.0); } else { *station_scan = None; }
-        }
+        let scan = &mut self.core.controllers[ci].station_scan;
+        if eligible { scan.get_or_insert(0.0); } else { *scan = None; }
         eligible && self.core.repairing_station(ci)
     }
 
@@ -508,6 +508,7 @@ impl<'a> GoalCore<'a> {
     /// afresh, as after a respawn, so no route, look or agent of theirs stays.
     pub fn retire<W: AiWorld + helpers::World + ?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, character: usize, steered: bool) {
         let Some(ci) = self.core.controller_of_character(character) else { return };
+        self.core.controllers[ci].station_scan = None;
         let tagged = retire_orders(&mut self.core.controllers[ci].commands);
         if !(tagged || steered) || self.core.controllers[ci].unit.is_none() {
             return;

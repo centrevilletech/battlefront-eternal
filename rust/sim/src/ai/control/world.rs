@@ -868,6 +868,8 @@ pub trait AiWorld: Characters {
     fn combat_repair_target(&mut self, unit: UKey) -> Option<UKey>;
     /// A soldier supply station the selected tool can actually serve in Space.
     fn repairable_station(&self, _unit: UKey, _weapon: usize, _target: UKey) -> bool { false }
+    /// An on-foot route between the pilot's deck and the station.
+    fn station_reachable(&self, _from: Vec3, _to: Vec3) -> bool { false }
 
     // Native class policies can read the real arsenal; captured worlds keep
     // the same defaults over their recorded weapon facts.

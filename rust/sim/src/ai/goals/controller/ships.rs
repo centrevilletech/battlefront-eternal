@@ -9,6 +9,7 @@
 use super::{horizontal, life_draw, nearest_soldier_hub, object_subject, spread, BotView, Changes, EntRef, GoalCore, Mounted, Plan, Running, Services,
     Subject, Vec3, World, ATTACK_RANGE};
 use crate::ai::control::world::AiWorld;
+use crate::ai::nav::swbf2::Swbf2Graph;
 use crate::ai::owned::entities::Entity;
 use crate::battle::rules::events::ObjectHandle;
 use crate::battle::rules::objects::ObjectServices;
@@ -16,7 +17,7 @@ use crate::battle::script::state::{CriticalSystemRecord, MAX_CRITICAL_SYSTEMS};
 use crate::gen::Store;
 use crate::space::objects::SpaceTurretPilotType;
 
-/// A system counts as walkable when the nearest navigation hub is this near it across the deck, and the
+/// A system or station counts as walkable when the nearest navigation hub is this near it across the deck, and the
 /// soldier's deck this near its height.
 const HUB_REACH: f64 = 25.0;
 const DECK_REACH: f64 = 15.0;
@@ -118,10 +119,7 @@ impl Ships {
         }
         let graph = world.rows.state.navigation.nav.swbf2.as_ref().and_then(|s| s.graph.as_ref());
         for system in &mut self.systems {
-            system.hub = system.subject.zip(graph).and_then(|(subject, graph)| {
-                nearest_soldier_hub(graph, subject.position)
-                    .filter(|&hub| horizontal(graph.hubs[hub].pos(), subject.position) <= HUB_REACH + graph.hubs[hub].radius)
-            });
+            system.hub = system.subject.zip(graph).and_then(|(subject, graph)| deck_hub(graph, subject.position));
         }
     }
 
@@ -143,6 +141,18 @@ impl Ships {
             ok.then_some(index)
         })
     }
+}
+
+fn deck_hub(graph: &Swbf2Graph, at: Vec3) -> Option<usize> {
+    nearest_soldier_hub(graph, at)
+        .filter(|&hub| horizontal(graph.hubs[hub].pos(), at) <= HUB_REACH + graph.hubs[hub].radius)
+}
+
+/// Check the same walking links as a ship system before claiming a droid.
+pub(in crate::ai) fn station_reachable(graph: &Swbf2Graph, from: Vec3, to: Vec3) -> bool {
+    if (from.y - to.y).abs() > DECK_REACH { return false; }
+    let (Some(start), Some(end)) = (nearest_soldier_hub(graph, from), deck_hub(graph, to)) else { return false };
+    graph.hub_route_distance(start, end, super::super::reach::SOLDIER_MASK, false).reachable
 }
 
 /// Only a pilot still roaming on foot may leave that walk for a station.

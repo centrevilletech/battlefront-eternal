@@ -117,9 +117,11 @@ craft. In Enhanced each roster slot has a duty, the same in both teams:
 - **Pilots**, half of the team, deploy as a pilot class on their own ship,
   never at a transport landed in the enemy hangar, and take a starfighter.
   While roaming on foot, a pilot without a seat claim can stop to repair a
-  nearby friendly or neutral ammo or medical droid. He can rebuild a wreck
-  if his cutter supports it. One pilot claims the job, gives way to combat
-  and resumes his usual duties when the droid is back at full health.
+  nearby friendly or neutral ammo or medical droid with a walking route
+  from his deck. He can rebuild a wreck if his cutter supports it. One
+  pilot claims the job, gives way to combat and resumes his usual duties
+  when the droid is back at full health. If the walk fails, he releases
+  the job and skips that droid for 30 seconds.
 - **Guards**, a quarter, deploy as marines on their own ship and take no
   craft. They walk between its critical systems, crew its guns and go for any
   enemy who came aboard.

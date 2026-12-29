@@ -99,8 +99,11 @@ pub(crate) enum ArenaRules {
     Conquest,
     /// Test rules; the table starts with these goals.
     Goals(Vec<Op>),
-    /// An on-foot Space mission with one supply station and no craft.
-    Station { goals: Vec<Op>, enhanced: bool, server: bool, supply: PbSupply },
+    /// An on-foot Space mission with supply stations and no craft.
+    Station {
+        goals: Vec<Op>, enhanced: bool, server: bool, supply: PbSupply,
+        plan: Vec<u8>, second: Option<BuildingSpec>,
+    },
     /// Test rules without a goal table.
     NoTable,
 }
@@ -363,12 +366,12 @@ impl Arena {
         let ops: Rc<RefCell<Vec<Op>>> = Rc::default();
         let handles: Rc<RefCell<Vec<Option<u32>>>> = Rc::new(RefCell::new(Vec::with_capacity(64)));
         let mut w = World::new();
-        let (rules, station, server) = match rules {
-            ArenaRules::Station { goals, enhanced, server, supply } => {
+        let (rules, station, server, plan, second) = match rules {
+            ArenaRules::Station { goals, enhanced, server, supply, plan, second } => {
                 w.movement.select_family(GameFamily::Swbf2).unwrap();
-                (ArenaRules::Goals(goals), Some((enhanced, supply)), server)
+                (ArenaRules::Goals(goals), Some((enhanced, supply)), server, plan, second)
             }
-            other => (other, None, true),
+            other => (other, None, true, Vec::new(), None),
         };
         let space = station.is_some();
         let collision_world = install_flat_floor_opt_wall(&mut w, wall_at_x0);
@@ -699,20 +702,19 @@ impl Arena {
             units.push(u);
         }
 
-        // Optional named destructible building prop for Destroy/Defend tests.
+        // Named destructible buildings for Destroy/Defend and station tests.
         let mut building_handle = None;
-        let mut building_mission_name: Option<&'static str> = None;
+        let mut named = Vec::new();
         let mut prop_rows = Vec::new();
-        if let Some(bspec) = building {
-            building_mission_name = Some(bspec.name);
-            let b_ref = Ref::<Building>::new(0, 1);
+        for (index, bspec) in building.into_iter().chain(second).enumerate() {
+            let b_ref = Ref::<Building>::new(index as u32, 1);
             let member = if bspec.targetable {
                 let id = w.sim.store.units.add(|id| Member::ObjectiveTarget(Ref::new(id, 1)));
                 Some(Member::ObjectiveTarget(Ref::new(id, 1)))
             } else {
                 None
             };
-            let lock_key_id = w.sim.strings.intern_str("l0");
+            let lock_key_id = w.sim.strings.intern_str(&format!("l{index}"));
             let name_id = w.sim.strings.intern_str(bspec.name);
             let box_pos: Vec<f32> = vec![
                 (bspec.pos[0] - 2.0) as f32, bspec.pos[1] as f32, (bspec.pos[2] - 2.0) as f32,
@@ -775,7 +777,7 @@ impl Arena {
                 ..Default::default()
             };
             let setup = F3BuildingSetup {
-                index: 0,
+                index: index as u32,
                 target: RepairTarget::Building(b_ref),
                 member,
                 key: lock_key_id,
@@ -792,7 +794,7 @@ impl Arena {
                 bodies: vec![Some(body_ref), None, None],
                 live: F4BuildingBirth {
                     settings,
-                    supply: station.as_ref().map(|(_, supply)| supply.clone()),
+                    supply: station.as_ref().map(|(_, supply)| PbSupply { position: bspec.pos, ..supply.clone() }),
                     state: PbStation {
                         building: PbState {
                             state: PbStateName::Built,
@@ -812,7 +814,7 @@ impl Arena {
             };
             w.sim.calls.result(F3BuildingSetup::WORDS, |row, heap| setup.put(row, heap));
             f3_props::f3_building_in(&mut w);
-            let handle = f3_props::owner_in(&mut w, 0);
+            let handle = f3_props::owner_in(&w, index);
             prop_rows.push(AiPropDefinition {
                 target: RepairTarget::Building(b_ref),
                 member,
@@ -825,7 +827,12 @@ impl Arena {
                 },
                 ..Default::default()
             });
-            building_handle = Some(handle);
+            named.push(crate::battle::rules::events::NamedObject {
+                object: crate::battle::rules::events::ObjectHandle::Prop(handle.clone()),
+                name: Some(bspec.name.into()),
+                class: Some("building".into()),
+            });
+            building_handle.get_or_insert(handle);
         }
 
         // F4 live + battle core + battle tail (zero command posts).
@@ -865,9 +872,7 @@ impl Arena {
         // Native AI begin + content.
         let ai_setup = AiWorldSetup {
             navigation: AiNavSetup {
-                json: if space {
-                    crate::ai::owned::tests::swbf2_plan_json(&[([0.0; 3], 5.0), ([0.0, 0.0, -20.0], 5.0)], &[(0, 1)])
-                } else { Vec::new() },
+                json: plan,
                 pools: AiNavPools {
                     paths: 32.0,
                     path_nodes: 256.0,
@@ -986,14 +991,6 @@ impl Arena {
                 if let ArenaRules::Goals(initial) = rules {
                     ops.borrow_mut().extend(initial);
                 }
-                let mut named = Vec::new();
-                if let (Some(h), Some(name)) = (&building_handle, building_mission_name) {
-                    named.push(crate::battle::rules::events::NamedObject {
-                        object: crate::battle::rules::events::ObjectHandle::Prop(h.clone()),
-                        name: Some(name.into()),
-                        class: Some("building".into()),
-                    });
-                }
                 let (factory_ops, factory_handles) = (ops.clone(), handles.clone());
                 w.register_goal_rule_factory(move |_, _, parameters, allocator| {
                     Ok(Box::new(TestRules {
@@ -1015,7 +1012,7 @@ impl Arena {
                 vec![], vec![], vec![], vec![], vec![], collision_world as usize, w.collision.state.bodies.len(),
             );
             field.repair_classes.push(rifle_class_name);
-            field.pilots = crate::space::pilots::PilotBots::build(&field.bounds, &[], &[], &[], &w.ai.flyer_paths, bots.len(), 1);
+            field.pilots = crate::space::pilots::PilotBots::build(&field.bounds, &[], &[], &[], &w.ai.flyer_paths, bots.len(), content.props.len());
             w.space = Some(Box::new(field));
             w.sim.store.battle.reinforcements.set(1.0, -1.0);
         }

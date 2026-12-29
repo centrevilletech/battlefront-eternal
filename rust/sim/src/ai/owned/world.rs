@@ -487,6 +487,10 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
         let def = &tool.level(self.rows.definitions.class(tool.def)).repair;
         crate::units::f3_props::repairable_station(w, building, def, soldier.team)
     }
+    fn station_reachable(&self, from: Vec3, to: Vec3) -> bool {
+        self.rows.state.navigation.nav.swbf2.as_ref().and_then(|s| s.graph.as_ref())
+            .is_some_and(|graph| crate::ai::goals::controller::ships::station_reachable(graph, from, to))
+    }
     fn repair_matches(&self,target:UKey,current:UKey)->bool {self.rows.state.entities.repair_matches(target,current)}
     fn classes_needs(&self,unit:UKey,ammo:bool)->bool {
         if ammo {return self.rows.needs_ammo(unit);}

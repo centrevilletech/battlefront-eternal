@@ -411,6 +411,7 @@ impl Core {
             let c = &mut self.controllers[ci];
             c.fsm = Fsm::new();
             c.commands = controller::CommandQueue::new();
+            c.station_scan = None;
             c.phase = 0.0;
             c.clear_requests();
             c.aim_state = 2.0;
@@ -863,7 +864,7 @@ impl Core {
         let enhanced = self.options.bind.enhanced;
         let classes = self.options.bind.classes;
         let made = match state {
-            1.0 => Made::Kind(AgentKind::Wait { since: 0.0, look_point: Vec3::default(), station_scan: None }),
+            1.0 => Made::Kind(AgentKind::Wait { since: 0.0, look_point: Vec3::default() }),
             2.0 => {
                 if self.options.bind.combat_agent {
                     Made::Foreign(ForeignKind::Combat)
@@ -3418,6 +3419,9 @@ impl Core {
 
     fn give_up<W:AiWorld+?Sized>(&mut self, w: &W, ci: usize, target: UKey, ammo: bool) -> Option<(UKey, bool)> {
         if let Some(unit) = self.agent_unit(ci) {
+            if self.repairing_station(ci) {
+                self.repair.reservations.retain(|r| r.owner.unit != unit || r.target.unit != target);
+            }
             self.repair.futile.push(classes::Futile {
                 owner: unit,
                 generation: w.unit_scalars(unit).generation,
@@ -3433,7 +3437,9 @@ impl Core {
         let alive = w.unit_scalars(target).alive;
         let toward = self.objective(ci).and_then(|o| o.service.as_ref().and_then(|s| s.toward));
         let has_follow = matches!(self.helper_kind(ci), Some(HelperKind::Ground) | Some(HelperKind::Vehicle) | Some(HelperKind::Stationary));
-        if has_follow && alive {
+        // A standing station is just as fixed as a wreck. Reissuing follow
+        // every think would reset the 2005 walk's path and stall timers.
+        if has_follow && alive && !self.repairing_station(ci) {
             let generation = w.unit_scalars(target).generation;
             self.helper_follow(w, ci, EntRef { unit: target, generation });
             return;
@@ -3531,6 +3537,9 @@ impl Core {
         let range_weapon = selected.unwrap_or(weapon);
         let range = self.combat_query(w, ci, |w| w.weapons_effective_range(ci, range_weapon));
         let locked = current.is_some_and(|current| w.repair_matches(target,current));
+        if station && !locked && self.walk_failed(ci) {
+            return self.give_up(&*w, ci, target, ammo);
+        }
         let close = distance < range * range && (locked || distance < 25.0);
         // Reservation touch.
         let owner_ref = EntRef { unit, generation: w.unit_scalars(unit).generation };
@@ -4105,7 +4114,7 @@ impl Core {
         Some(SourceGoal::new(goal::WAIT_SECONDARY))
     }
 
-    fn int_recovery<W:AiWorld+?Sized>(&self, w: &W, ci: usize) -> Option<SourceGoal> {
+    fn int_recovery<W:AiWorld+?Sized>(&mut self, w: &W, ci: usize) -> Option<SourceGoal> {
         if !self.accepts_recovery(ci) {
             return None;
         }
@@ -4115,6 +4124,11 @@ impl Core {
         }
         if self.controllers[ci].executor_status() == 0.0 {
             return None;
+        }
+        // A stalled walk goes straight to recovery, before repair_service
+        // can see the failure. Remember it before the goal replaces the job.
+        if let Some(station) = goal_orders::station_target(&self.controllers[ci].commands.current) {
+            let _ = self.give_up(w, ci, station.unit, false);
         }
         Some(SourceGoal::new(goal::RECOVERY))
     }
