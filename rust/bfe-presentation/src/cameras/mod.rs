@@ -18,11 +18,9 @@ use math::*;
 use serde::Deserialize;
 use three::{Matrix4, Quaternion, Vector3};
 
-/// 1/s: how fast the 2004 own soldier's chase camera climbs after him when he
-/// rises (`soldier::Input::rise`). Measured on the original game's standing
-/// jump: he climbs about half a metre up the screen within 0.15 s of take-off and
-/// is back on his place as he lands.
-const SOLDIER_RISE: f64 = 8.0;
+/// 1/s: the 2004 own soldier's tether (`soldier::Input::tension`): the games'
+/// MoveTension for a soldier's unzoomed camera. No stock 2004 class sets its own.
+const SOLDIER_TENSION: f64 = 15.0;
 
 pub trait Cast {
     fn random(&mut self) -> f64 {
@@ -547,7 +545,7 @@ impl Phase {
                     }),
                     crouch: 0.0,
                     follow: 0.0,
-                    rise: 0.0,
+                    tension: 0.0,
                 },
                 def,
                 &motion::Motion::new(),
@@ -843,8 +841,8 @@ impl Phase {
                     crouch: if a[f::EYE_KIND] as u32 == eyes::DROIDEKA { a[f::EYE_ROLLED].clamp(0.0, 1.0) } else { 0.0 },
                     // The 2004 droideka's tracker: its sections' default tension, 30/s, times 0.9.
                     follow: if a[f::EYE_KIND] as u32 == eyes::DROIDEKA { 27.0 } else { 0.0 },
-                    // The 2004 soldier's camera height (2005 soldiers take their own trailing rule before this is read).
-                    rise: SOLDIER_RISE,
+                    // The 2004 soldier's tether (2005 soldiers take their own trailing rule).
+                    tension: SOLDIER_TENSION,
                 },
                 def,
                 &self.motion,
