@@ -59,7 +59,7 @@ fn highlight(pixels: &[Rgb8Pixel], w: usize) -> Bounds {
     for (i, p) in pixels.iter().enumerate() {
         // Include the light end of the gradient (#ffbe55), but not the
         // dim accent stripe on an unselected Eternal button.
-        if p.r > 155 && p.b < 128 && p.r.saturating_sub(p.g) > 40 {
+        if p.r > 180 && p.b < 128 && p.r.saturating_sub(p.g) > 40 {
             b.left = b.left.min(i % w);
             b.right = b.right.max(i % w);
             b.top = b.top.min(i / w);
