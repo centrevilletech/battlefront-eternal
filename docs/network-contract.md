@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-66`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-67`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -76,6 +76,29 @@ The Battlefront II battle digest no longer covers the number of the font
 reader, so a fresh and an upgraded copy with the same battle data match. A
 server's signed answer may carry one more optional key, `data`, that names what
 it was prepared with. The wire layout is unchanged.
+
+**The Bothan Spy after Preview 504.** Revision `bfe-sim-67` changes how his
+stealth field ends and what it costs, all in Battlefront II:
+- Taking another primary weapon leaves the field on for the time its class
+  gives in `InvisibilityPersistTime`, one second for the stock field. Then it
+  switches off and fades, even with the field back in hand. Switching away again
+  gives it the whole time once more.
+- Firing a gun or throwing the time bomb does not by itself end the field.
+- Damage or healing drops his invisibility to nothing, and it starts to come
+  back at once.
+- Switching the field on costs its one-time stamina at the press. The continuous
+  cost begins when the start is over, 0.3 seconds later. The field ignores
+  another press during its start. Switching to another primary then ends the
+  start, and the one-time cost stays paid.
+
+The player's own correction carries the whole state of the field in the field's
+own weapon row. The shot pattern is 0 while it is off, 1 while it starts, 2
+while it is on and in hand and 3 while it is on and put away. The salvo wait is
+what is left of its start, or else the seconds since it was put away. Only a
+weapon that fires uses those two numbers, so both were always zero there
+before. His prediction steps on from them alone, and never from the field's
+public record, which can be of an earlier or a later tick. No other weapon's
+row changes, the wire layout is unchanged, and 2004 battles play as before.
 
 **Gunners and the Bothan Spy after Preview 501.** Revision `bfe-sim-64`
 changes these results, all in Battlefront II:
