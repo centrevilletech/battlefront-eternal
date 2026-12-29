@@ -355,7 +355,7 @@ impl Cameras {
         };
         if let (Some(views), Some((id, generation, seat))) = (views, lease) {
             let key = match receiver.own.mount_kind {
-                k::VEHICLE => hulls.as_deref().and_then(|h| h.cockpit_class(id, generation)).map(|class| (class, seat)),
+                k::VEHICLE => hulls.as_deref().and_then(|h| h.overlaid_seat((id, generation), seat)),
                 k::TURRET => turrets.as_deref().and_then(|t| t.cockpit_class(id, generation)).map(|class| (class, 0)),
                 _ => None,
             };

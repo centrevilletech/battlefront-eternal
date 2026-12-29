@@ -1515,7 +1515,8 @@ impl Fleet {
                         .force_mode
                 };
                 let seat = (craft.class, frame.mount_seat as usize);
-                if let Some(views) = views {
+                // Pilots can look out from the craft's eye with or without a cockpit model.
+                if let Some(views) = views.filter(|_| frame.mount_seat != 0) {
                     camera.forced_view = views.cockpit_mode(seat, camera.forced_view);
                 }
                 let out = self.chase.step(
@@ -1640,6 +1641,62 @@ pub(crate) fn mounted(frame: &Frame) -> Option<&Hull> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn pilot_view_switches_without_a_cockpit_model() {
+        use crate::local::space::Pose;
+        use bfe_content::install::CollisionKernel;
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut collision = Box::new(bfe_sim::collision::CollisionOwner::new());
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&[]), &[]);
+        let positions = collision.positions(&[]);
+        let tree = collision.tree(positions, &[], &bvh);
+        let world = collision.world_new(tree, -1, -1);
+        let views = crate::online::first_person2::Views::without_cockpits();
+        let mut fleet = Fleet::of_one(7, &synthetic_fighter_def(), Rc::new(RefCell::new(collision)), world);
+        let pose = Pose { rotation: [0., 0., 0., 1.], ..Default::default() };
+        let pilot = Hull { id: 1, class: 7, previous: pose, current: pose, ..Default::default() };
+        let other = Pose { position: [20., 0., 0.], ..pose };
+        let wingman = Hull { id: 2, previous: other, current: other, ..pilot };
+        let mut frame = Frame { mount: Some(1), hulls: vec![pilot, wingman], ..Default::default() };
+        let mut history = History::new(Default::default());
+        history.publish(&mut frame);
+        let mut matrix = Matrix4::default();
+        matrix.make_translation(10., 0., 0.);
+        let predicted = OwnSpaceOverride::Pilot {
+            fighter_id: 1, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: None,
+        };
+        for (own, x) in [(None, 0.), (Some(&predicted), 10.)] {
+            let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+            camera.set_flight_mode(true);
+            let mut draw = |camera: &mut MapCamera, count| {
+                fleet.sample(&history, 0., camera, 1. / 60., own, Some(&views));
+                assert_eq!(fleet.drawn.len(), count);
+                assert_eq!(fleet.drawn.last().unwrap().matrix.elements[12], 20.);
+                fleet.pilot_aim(camera).unwrap().point
+            };
+            draw(&mut camera, 2);
+            assert!(camera.toggle_perspective());
+            let aim = draw(&mut camera, 1);
+            assert_eq!(camera.position, [x, 1.2, -1.5]);
+            assert_eq!(aim, [x, 1.2, 1022.5]);
+            assert!(camera.toggle_perspective());
+            draw(&mut camera, 2);
+        }
+        let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+        camera.first_person = true;
+        fleet.craft[0].camera.seats[0].force_mode = 1;
+        for seat in [0, 1, 0] {
+            history.latest_mut().unwrap().mount_seat = seat;
+            fleet.sample(&history, 0., &mut camera, 1. / 60., None, Some(&views));
+            assert_eq!(camera.effective_first_person(), seat == 0);
+            assert_eq!(fleet.cockpit, (seat == 0).then_some((7, 0)));
+        }
+        fleet.craft[0].camera.body.force_mode = 1;
+        fleet.sample(&history, 0., &mut camera, 1. / 60., None, Some(&views));
+        assert!(!camera.effective_first_person() && !camera.toggle_perspective());
+    }
 
     /// The chase camera in open flight for one prepared class, at three frame
     /// steps: level at MidSpeed, a full-rate turn, a roll and BoostSpeed. Reads
