@@ -500,6 +500,10 @@ pub const PROVISIONAL_RETICLE_RANGE: f64 = 1024.0;
 /// Provisional distance outside the hull where a soldier can reach a seat.
 pub const PROVISIONAL_BOARDING_REACH: f64 = 2.0;
 
+fn in_boarding_reach(gaps: [f64; 3]) -> bool {
+    gaps.iter().all(|&gap| gap <= PROVISIONAL_BOARDING_REACH)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpaceSeat { pub fighter: usize, pub generation: u32, pub seat: u8, pub owner: SpaceOwner }
 /// The occupied seat's mount and fire-control state at a fixed tick.
@@ -3863,7 +3867,7 @@ impl World {
             crate::combat::owners::resolve(&self.sim.store, p.owner) == Some(unit.reference()))) { return None; }
         let position = self.space_unit_position(unit.reference())?;
         let model = &sp.profiles[f.profile_index];
-        if !model.boarding_gaps(f, position, u.human).iter().all(|&gap| gap <= PROVISIONAL_BOARDING_REACH) {
+        if !in_boarding_reach(model.boarding_gaps(f, position, u.human)) {
             return None;
         }
         let (team, is_human, generation) = (u.team as i32, u.human, f.generation);
@@ -3902,6 +3906,25 @@ impl World {
         (0..count).find(|&s| f.occupant(s).is_none_or(|p| !p.is_human))
     }
 
+    fn space_offers_seat(&self, f: &SpaceFighter, team: i32) -> bool {
+        f.alive && f.state == SpaceFlightState::Landed && f.team == team && self.space_person_seat(f.id).is_some()
+    }
+
+    /// Instant Action's Use hint for a living player on foot. The seat driver
+    /// ranks reachable hulls first, so the hint can stop at the first match.
+    pub(crate) fn space_craft_in_reach(&self, unit: crate::store::Ref<crate::gen::Unit>) -> bool {
+        let Some(space) = self.space().filter(|s| !s.fighters.is_empty()) else { return false };
+        let Some(u) = self.sim.store.unit.get(unit) else { return false };
+        if space.terminal_feet(unit.slot, u.generation).is_some() { return false; }
+        let team = u.team as i32;
+        let p = u.position();
+        let point = [p.x, p.y, p.z];
+        space.fighters.iter().any(|f| {
+            self.space_offers_seat(f, team)
+                && in_boarding_reach(space.profiles[f.profile_index].boarding_gaps(f, point, true))
+        }) && !local::terminal::takes_use(self, space, team, point)
+    }
+
     /// The live landed craft of `team` a person could board whose hull is
     /// nearest him: measured to the craft's box, so a soldier beside a large
     /// craft takes it, not a small one whose middle is nearer.
@@ -3909,7 +3932,7 @@ impl World {
         let space = self.space()?;
         let mut best: Option<(usize, (bool, f64, f64))> = None;
         for f in &space.fighters {
-            if !f.alive || f.state != SpaceFlightState::Landed || f.team != team || self.space_person_seat(f.id).is_none() {
+            if !self.space_offers_seat(f, team) {
                 continue;
             }
             let model = &space.profiles[f.profile_index];
