@@ -655,6 +655,8 @@ mod tests {
             let seen = look((opening, [-3.5, 0., -behind - opening[2]]), 80.);
             assert_eq!(seen.relations, [relation, NOTHING]);
             assert_eq!(seen.hover.map(|h| (h.key, h.health)), Some(((3, 1), 80.)));
+            let damaged = look((opening, [-3.5, 0., -behind - opening[2]]), 50.);
+            assert_eq!(damaged.hover.map(|h| (h.key, h.health)), Some(((3, 1), 50.)));
             let (lost, allocations) = bfe_test_alloc::measure_thread(|| look(chest, 30.));
             assert!(lost.hover.is_none(), "do not refresh a fading panel behind cover");
             assert_eq!(lost.relations, [NOTHING; 2]);
@@ -707,6 +709,32 @@ mod tests {
         let positions = collision.positions(&vertices);
         let tree = collision.tree(positions, &indices, &bvh);
         (tree, collision.world(tree, -1, -1))
+    }
+
+    #[test]
+    fn space_hover_stops_at_cover_for_parked_and_flying_craft() {
+        use crate::local::space::Hull;
+        use crate::online::space_hulls::{aimed_surface, Surface};
+        use bfe_sim::space::flight::{SpaceFlightProfile, SpaceFlightState};
+        let mut collision = Box::new(CollisionOwner::new());
+        let (tree, world) = low_wall(&mut collision, [2., 2.]);
+        let profile = SpaceFlightProfile {
+            collision_tree: Some(tree), bounds_min: [-2., 0., 0.], bounds_max: [2., 2., 0.], ..Default::default()
+        };
+        for state in [SpaceFlightState::Landed, SpaceFlightState::Flying] {
+            let mut hull = Hull { id: 3, generation: 4, state, ..Default::default() };
+            hull.current.rotation[3] = 1.;
+            hull.current.position[2] = -5.;
+            hull.previous = hull.current;
+            let ships = [Ship::new(&hull, &profile, 1.)];
+            let mut sight = |eye, aim| aimed_surface(&mut collision, world, -1, eye, aim, 60., &ships);
+            let at = [0., 1., -5.];
+            assert_eq!(sight([0., 1., 4.], at), None, "wall");
+            assert_eq!(sight([0., 1., -1.], at), Some(Surface::Craft(3, 4)));
+            let (lost, allocations) = bfe_test_alloc::measure_thread(|| sight([0., 1., -1.], [6., 1., -5.]));
+            assert_eq!(lost, None, "off the hull");
+            assert_eq!(allocations, 0);
+        }
     }
 
     fn aim_over_cover(top: [f32; 2], behind: f64, posture: f64, yaw: f64, ray: ([f64; 3], [f64; 3]), exposed: bool) {

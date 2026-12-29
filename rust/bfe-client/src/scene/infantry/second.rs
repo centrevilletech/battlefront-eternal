@@ -434,8 +434,6 @@ impl Scene {
                 None => resources.aim_ray(receiver, replay),
             };
             resources.hud.target(&mut self.bridge, receiver, replay, ray);
-            resources.hud.aimed_building = ray.filter(|_| receiver.space.is_some() && receiver.own.alive)
-                .and_then(|ray| replay.aimed_building(receiver, ray, camera.far()));
             let reticle = mounted.or_else(|| {
                 resources
                     .reticle_point(receiver, replay)
@@ -447,6 +445,7 @@ impl Scene {
             resources
                 .hud
                 .aim(&mut self.bridge, camera.snapshot(), reticle, &resources.hulls);
+            resources.hud.aimed_space = resources.hud.space_hit(receiver, replay, camera.position, camera.far(), ray);
             if let Some((frame, alpha)) = receiver
                 .space
                 .as_ref()

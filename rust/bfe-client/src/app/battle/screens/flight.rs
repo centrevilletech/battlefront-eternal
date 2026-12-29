@@ -249,7 +249,7 @@ pub(super) fn radar_symbols(
     Ok(symbols)
 }
 
-fn caption<'a>(
+pub(super) fn caption<'a>(
     label: &'a Label,
     catalog: &bfe_render::hud_model2::catalog::Catalog,
 ) -> Caption<'a> {

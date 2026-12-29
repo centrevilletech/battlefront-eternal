@@ -66,6 +66,35 @@ pub(crate) fn shown_craft<'a>(receiver: &'a super::receiver::Receiver, meta: Opt
     ships
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Surface {
+    Craft(u32, u32),
+    Body(u32),
+}
+
+/// The first surface under the displayed sight. The craft meshes live outside
+/// the ordinary ray query, so stop at cover before testing their hulls.
+pub(crate) fn aimed_surface(
+    collision: &mut CollisionOwner, world: u32, ignore: i32, eye: [f64; 3], aim: [f64; 3],
+    far: f64, ships: &[Ship<'_>],
+) -> Option<Surface> {
+    use bfe_content::collision::mask;
+    let delta = std::array::from_fn(|i| aim[i] - eye[i]);
+    let length = collision::dot(delta, delta).sqrt();
+    if !length.is_finite() || length <= f64::EPSILON || !far.is_finite() || far <= 0. {
+        return None;
+    }
+    let [dx, dy, dz] = delta.map(|d| d / length);
+    let ray = collision::Ray { ox: eye[0], oy: eye[1], oz: eye[2], dx, dy, dz };
+    let world_hit = collision.ray_hit_masked(world, ray, far, ignore, mask::ORDNANCE | mask::FLYER);
+    let stop = world_hit.as_ref().map_or(far, |(_, hit)| hit.distance);
+    let to = std::array::from_fn(|i| eye[i] + delta[i] / length * stop);
+    if let Some((slot, generation)) = first_craft(&collision.state, eye, to, ships) {
+        return Some(Surface::Craft(slot, generation));
+    }
+    Some(Surface::Body(u32::try_from(world_hit?.0).ok()?))
+}
+
 /// The first of `ships` a round from `eye` would meet before it reaches `to`.
 pub(crate) fn first_craft(state: &collision::State, eye: [f64; 3], to: [f64; 3], ships: &[Ship<'_>]) -> Option<(u32, u32)> {
     let delta = std::array::from_fn(|i| to[i] - eye[i]);

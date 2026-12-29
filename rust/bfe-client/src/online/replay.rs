@@ -656,7 +656,7 @@ impl Replay {
 
     /// The first visible surface in the 2005 weapon's line of sight. A wall or another
     /// collision body in front of the building prevents its identification.
-    pub(crate) fn aimed_building(&self, receiver: &Receiver, (from, dir): ([f64; 3], [f64; 3]), far: f64) -> Option<usize> {
+    pub(crate) fn aimed_building(&self, receiver: &Receiver, (from, dir): ([f64; 3], [f64; 3]), far: f64, visible: u32) -> Option<usize> {
         let length = dir[0].hypot(dir[1]).hypot(dir[2]);
         if !length.is_finite() || length <= f64::EPSILON {
             return None;
@@ -667,7 +667,11 @@ impl Replay {
             from, dir.map(|v| v / length), far, ignore, &self.space.as_ref()?.meta.data.bounds,
             &mut self.collision.borrow_mut(), self.world as usize,
         )?;
-        self.props.building_for_body(u32::try_from(body).ok()?)
+        // In chase view the weapon and the camera need not see the same surface.
+        if u32::try_from(body).ok()? != visible {
+            return None;
+        }
+        self.props.building_for_body(visible)
     }
 
     /// The mounted subject stays out of its camera and aiming rays.
