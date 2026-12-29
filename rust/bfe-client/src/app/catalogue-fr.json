@@ -441,6 +441,10 @@
   "QUIT": "QUITTER",
   "QUIT BATTLE": "QUITTER LA BATAILLE",
   "QUIT TO MAIN MENU": "RETOUR AU MENU PRINCIPAL",
+  "Other players can keep playing after you close the app.": "Les autres joueurs peuvent continuer à jouer sur le serveur après la fermeture du jeu.",
+  "Keep server running": "Garder le serveur actif",
+  "Stop server and quit": "Arrêter et quitter",
+  "Cancel": "Annuler",
   "R STICK": "STICK DROIT",
   "RAIN": "PLUIE",
   "RAISE TO IGNORE SMALL LEFT STICK MOVEMENTS ON FOOT": "AUGMENTEZ POUR IGNORER LES PETITS MOUVEMENTS DU STICK GAUCHE À PIED",
@@ -699,9 +703,5 @@
   "Compare with the host which mods are on, and their options.": "Comparez avec l'hôte les mods activés et leurs options.",
   "Ask the host to check theirs, and compare your game files and mods. Nothing tells whose copy changed.": "Demandez à l'hôte de vérifier les siennes et comparez vos fichiers de jeu et vos mods. Rien n'indique quelle copie a changé.",
   "SITTING OUT: mods or mod options differ from the host's.": "EN ATTENTE : mods ou options différents de l'hôte.",
-  "SITTING OUT: the host's Battlefront II data is outdated.": "EN ATTENTE : données Battlefront II de l'hôte périmées.",
-  "Other players can keep playing after you close the app.": "Les autres joueurs peuvent continuer à jouer sur le serveur après la fermeture du jeu.",
-  "Keep server running": "Garder le serveur actif",
-  "Stop server and quit": "Arrêter et quitter",
-  "Cancel": "Annuler"
+  "SITTING OUT: the host's Battlefront II data is outdated.": "EN ATTENTE : données Battlefront II de l'hôte périmées."
 }
