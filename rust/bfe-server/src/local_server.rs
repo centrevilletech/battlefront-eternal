@@ -423,7 +423,7 @@ fn should_advance_health_tick(
     failed: bool,
     live_world: bool,
 ) -> bool {
-    !failed && if waits_without_step { live_world } else { tick_advanced }
+    live_world && !failed && (waits_without_step || tick_advanced)
 }
 
 fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
@@ -2000,6 +2000,7 @@ mod bot_hold_tests {
         assert!(adv(true, false, false, true));
         assert!(!adv(false, false, false, true));
         assert!(!adv(true, false, true, true));
+        assert!(!adv(true, false, false, false));
         // Min Players to Start (no bot hold, world stays at tick 0): advances only while admitted and unpoisoned.
         assert!(adv(false, true, false, true));
         assert!(!adv(false, true, false, false));

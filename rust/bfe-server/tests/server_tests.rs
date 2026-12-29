@@ -672,6 +672,14 @@ fn local_dedicated_server_healthz_reports_multiplayer_ready_truth_and_sqlite_com
         "LocalDedicatedServer.ready must reflect whether Context::world_admit admitted the world"
     );
 
+    // The fallback host still counts intervals. Those are not live battle ticks.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.tick.load(Ordering::Relaxed) == 0 {
+        assert!(Instant::now() < deadline, "missing fallback interval");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(server.health_tick.load(Ordering::Relaxed), 0);
+
     // Expose `server.ready` through `OperatorHttpServer` `/healthz` and assert `multiplayerReady` is truthful.
     let ctrl = Arc::new(DummyControl {
         kicked: Mutex::new(Vec::new()),
@@ -4041,6 +4049,41 @@ fn idle_update_waits_for_players_and_spectators_and_rechecks_before_stopping() {
         std::thread::sleep(Duration::from_millis(25));
     }
     assert!(service.child.wait().unwrap().success());
+}
+
+#[test]
+fn a_blocked_waiting_world_cannot_report_progress() {
+    let dir = temp_dir("healthz-blocked");
+    let root = minimal_content_dir(&dir);
+    common::invented_battle(&bfe_family::GameFamily::Swbf2.content_dir(&root));
+    let cfg = ServerConfig {
+        data: root.to_string_lossy().into_owned(),
+        rotation: vec!["swbf2/yard:cw:duel".into()],
+        game_port: Some(0),
+        discovery: false,
+        min_players: 2,
+        ..Default::default()
+    };
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let server = LocalDedicatedServer::start(&cfg, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    let wait_for_progress = |last| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server.health_tick.load(Ordering::Relaxed) == last {
+            assert!(Instant::now() < deadline, "waiting world did not advance");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for_progress(0);
+    // The world loop holds this lock through publication and the health update.
+    let guard = server.udp.lock().unwrap();
+    let stopped = server.health_tick.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(server.health_tick.load(Ordering::Relaxed), stopped);
+    drop(guard);
+    wait_for_progress(stopped);
+    assert_eq!(server.tick.load(Ordering::Relaxed), 0);
+    drop(server);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
