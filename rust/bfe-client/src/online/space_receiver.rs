@@ -210,7 +210,7 @@ pub struct OnlineSpace {
     anim_published: bool,
     prev_prop_matrices: Vec<[f64; 16]>,
     fighters: Vec<Option<FighterWireState>>,
-    prev_fighters: Vec<Option<(u32, Pose)>>,
+    prev_fighters: Vec<Option<(u32, Pose, u32)>>,
     seated: [Option<(u8, u8)>; 512],
     turret_aims: Vec<[f64; 2]>,
     prev_turret_aims: Vec<[f64; 2]>,
@@ -1142,16 +1142,21 @@ impl OnlineSpace {
 
         // 1. Fighters in slot order (`0x0211`).
         frame.hulls.clear();
+        let mut gunners = [false; MAX_FIGHTERS];
+        for &(mount, seat) in self.seated.iter().flatten() {
+            if seat != 0 {
+                gunners[usize::from(mount)] = true;
+            }
+        }
         for (slot, entry) in self.fighters.iter().enumerate() {
             let Some(f) = entry else {
                 self.prev_fighters[slot] = None;
                 continue;
             };
-            let previous = match self.prev_fighters[slot] {
-                Some((gen, prev_pose)) if gen == f.generation => prev_pose,
-                _ => f.pose,
+            let (previous, map_fire_until) = match self.prev_fighters[slot] {
+                Some((gen, prev_pose, until)) if gen == f.generation => (prev_pose, until),
+                _ => (f.pose, 0),
             };
-            self.prev_fighters[slot] = Some((f.generation, f.pose));
             let piloted = self.pilots[slot].is_some() || (mount == Some(slot) && cockpit.is_some_and(|c| c.seat == 0));
             frame.hulls.push(Hull {
                 id: slot,
@@ -1165,6 +1170,8 @@ impl OnlineSpace {
                 max_speed: f.max_speed,
                 thrusting: f.thrusting,
                 piloted,
+                has_gunner: gunners[slot],
+                map_fire_until,
                 pilot_unit: self.pilots[slot],
                 velocity: f.velocity,
                 state: f.state,
@@ -1323,6 +1330,7 @@ impl OnlineSpace {
                     Some((expected, left)) if expected == key => left,
                     _ => {
                         frame.launches.push((weapon, origin));
+                        mark_map_shot(frame, &self.fighters, &self.meta.data.profiles, l.team, weapon, origin, fired_at);
                         self.simultaneous_rounds[usize::from(l.weapon_idx)]
                     }
                 };
@@ -1451,8 +1459,42 @@ impl OnlineSpace {
             self.pending_tick = 0;
         }
 
+        for h in &frame.hulls {
+            self.prev_fighters[h.id] = Some((h.generation, h.current, h.map_fire_until));
+        }
         history.publish(&mut self.scratch);
         self.last_pub_tick = tick;
+    }
+}
+
+/// Launches carry no shooter ID. Use the closest occupied craft of that
+/// team with that weapon, within reach of a muzzle at the time of the shot.
+fn mark_map_shot(
+    frame: &mut Frame, fighters: &[Option<FighterWireState>], profiles: &[SpaceFlightProfile],
+    team: u8, weapon: u32, origin: [f64; 3], fired_at: u32,
+) {
+    use bfe_sim::space::{
+        combat::PROVISIONAL_MIN_MUZZLE_DISTANCE,
+        flight::{PROVISIONAL_DEFAULT_MUZZLE_PAD, PROVISIONAL_MIN_SHOT_INTERVAL},
+        SPACE_FIXED_DT,
+    };
+    let elapsed = f64::from(frame.tick.saturating_sub(fired_at)) * SPACE_FIXED_DT;
+    let source = frame.hulls.iter_mut().filter_map(|h| {
+        if h.team != team || !(h.piloted || h.has_gunner) { return None; }
+        let profile = profiles.get(fighters.get(h.id)?.as_ref()?.profile)?;
+        let gun = profile.weapons.iter().find(|w| zero_hash(&w.name) == weapon)?;
+        let delay = (gun.shot_delay.max(PROVISIONAL_MIN_SHOT_INTERVAL) / SPACE_FIXED_DT).ceil() as u32;
+        let distance_sq = (0..3)
+            .map(|i| (h.current.position[i] - h.velocity[i] * elapsed - origin[i]).powi(2))
+            .sum::<f64>();
+        let radius = gun.muzzles.iter().map(|p| p.iter().map(|x| x * x).sum::<f64>().sqrt())
+            .fold((profile.bounds_max[2] + PROVISIONAL_DEFAULT_MUZZLE_PAD).max(PROVISIONAL_MIN_MUZZLE_DISTANCE), f64::max);
+        // Launch and hull can be sampled a movement tick apart.
+        let reach = radius + profile.boost_speed.max(profile.max_speed) * SPACE_FIXED_DT;
+        (distance_sq <= reach * reach).then_some((distance_sq, h, delay))
+    }).min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((_, h, delay)) = source {
+        h.map_fire_until = h.map_fire_until.max(fired_at.saturating_add(delay));
     }
 }
 
@@ -3677,6 +3719,7 @@ mod tests {
             0, 1, 0, &meta.data.pads[0], 0, &meta.data.profiles[0], 0., None, None,
         );
         craft.state = SpaceFlightState::Flying;
+        craft.position = [120., 15., -30.];
         let mut f_payload = REVISION.to_le_bytes().to_vec();
         write_fighter_chunk(0, std::slice::from_ref(&craft), &bounds, &mut f_payload).unwrap();
         online.receive_field(FIGHTER_SCHEMA, 0, &f_payload).unwrap();
@@ -3742,6 +3785,8 @@ mod tests {
         assert!(tur.held, "turning remote turret must be marked held for whir audio");
 
         assert_eq!(frame.launches.len(), 1);
+        let until = frame.hulls[0].map_fire_until;
+        assert!(until > frame.tick, "the launch reveals this fighter");
         assert_eq!(frame.launches[0].0, weapon_hash);
         assert!((frame.launches[0].1[0] - 120.0).abs() < 1.0);
 
@@ -3758,12 +3803,20 @@ mod tests {
         let frame = history.latest().unwrap();
         assert!(frame.turrets[0].held, "an occupied gun remains held at rest");
         assert!(frame.launches.is_empty() && frame.door_events.is_empty());
+        assert_eq!(frame.hulls[0].map_fire_until, until, "a repeated launch cannot extend detection");
 
         online.receive_field(FIGHTER_SCHEMA, 256, &[]).unwrap();
         online.publish_snapshot_headless(4, 1, &mut history);
         let frame = history.latest().unwrap();
         assert!(!frame.turrets[0].held);
         assert!(!frame.hulls[0].piloted, "flight state alone does not imply occupancy");
+
+        craft.generation += 1;
+        let mut next = REVISION.to_le_bytes().to_vec();
+        write_fighter_chunk(0, &[craft], &bounds, &mut next).unwrap();
+        online.receive_field(FIGHTER_SCHEMA, 0, &next).unwrap();
+        online.publish_snapshot_headless(5, 1, &mut history);
+        assert_eq!(history.latest().unwrap().hulls[0].map_fire_until, 0);
 
         online.reset();
         history.reset();

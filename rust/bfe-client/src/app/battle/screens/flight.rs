@@ -1,5 +1,5 @@
 //! Mounted observations extend the same mission view used for soldier, deployment and result screens.
-use crate::{local::space::{instruments::{ContactName, Label, Mount, Weapon}, History, Pose}, scene::View};
+use crate::{local::space::{instruments::{ContactName, Label, Mount, Radar, Weapon}, History, Hull, Pose}, scene::View};
 use bfe_battle_ui::battle2::{BattleView, Bearing, Caption, Contact, Flight, Gauge, Lock, MapPose, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use three::{Matrix4, Vector3};
@@ -54,6 +54,22 @@ impl Cockpit<'_> {
     }
 }
 
+// The map estimates length a pair of axes at a time, including altitude for
+// range but only the horizontal bearing for the view cone.
+fn map_length(a: f32, b: f32) -> f32 {
+    let (a, b) = (a.abs(), b.abs());
+    a.max(b) * 0.948_059_44 + a.min(b) * std::f32::consts::FRAC_PI_8
+}
+
+fn detected(scan: Radar, forward: [f32; 2], [x, y, z]: [f32; 3], firing: Option<f32>) -> bool {
+    let distance = map_length(map_length(x, y), z);
+    let [fx, fz] = forward;
+    distance < scan.near
+        || firing.is_some_and(|range| distance <= range)
+        || (distance < scan.view
+            && (fx * x + fz * z) / (map_length(fx, fz) * map_length(x, z)) > scan.cosine)
+}
+
 impl FlightMap {
     pub(super) fn sample<'a>(&'a self, history: &'a History, clock: f64, camera: Option<&View>, catalog: &bfe_render::hud_model2::catalog::Catalog) -> Option<Cockpit<'a>> {
         let (frame, alpha) = history.sample(clock)?;
@@ -94,6 +110,27 @@ impl FlightMap {
             let [x, y, z, w] = p.rotation;
             (2. * (x * z + w * y)).atan2(1. - 2. * (x * x + y * y)) as f32
         };
+        let default = Radar::read(None);
+        let radar = |class| names.radar.get(&class).copied().unwrap_or(default);
+        let position = |h: &Hull| std::array::from_fn::<_, 3, _>(|i| {
+            h.previous.position[i] + alpha * (h.current.position[i] - h.previous.position[i])
+        });
+        let observer = match now.mount {
+            Mount::Fighter(_) => frame.hulls.iter()
+                .find(|h| (h.id, h.generation) == (now.slot, now.generation))
+                .map(|h| {
+                    let m = h.previous.matrix(&h.current, alpha).elements;
+                    let aim = frame.gunner_aim.map_or([m[8], m[10]], |[a, b]| {
+                        [0, 2].map(|i| a[i] + alpha * (b[i] - a[i]))
+                    });
+                    (position(h), aim, radar(h.class))
+                }),
+            Mount::Turret(_) => frame.chair.map(|gun| {
+                let m = gun.matrix;
+                let aim = camera.map_or([m[8], m[10]], |c| [-c.values[18], -c.values[26]]);
+                ([m[12], m[13], m[14]], aim, radar(gun.class))
+            }),
+        };
         // The authority bounds the admitted fleet. Borrow symbol names for this draw.
         let mut contacts = arrayvec::ArrayVec::<_, { bfe_sim::space::MAX_PREPARED_FIGHTERS }>::new();
         let mut map_pose = None;
@@ -117,6 +154,22 @@ impl FlightMap {
                     },
                 });
             } else {
+                let target = radar(hull.class);
+                if !target.mapped {
+                    continue;
+                }
+                // An empty command transport keeps its faction. Ordinary
+                // fighters become neutral when the last occupant leaves.
+                let team = if target.command || hull.piloted || hull.has_gunner { hull.team } else { 0 };
+                if team != 0 && team != now.team {
+                    let Some((origin, aim, scan)) = observer else { continue };
+                    let at = position(hull);
+                    let offset = std::array::from_fn(|i| (at[i] - origin[i]) as f32);
+                    let fire = (frame.tick < hull.map_fire_until).then_some(target.fire);
+                    if !detected(scan, aim.map(|v| v as f32), offset, fire) {
+                        continue;
+                    }
+                }
                 contacts.push(Contact {
                     yaw: Some(Sample {
                         previous: heading(hull.previous),
@@ -125,7 +178,7 @@ impl FlightMap {
                     post_number: None,
                     icon_scale: 1.,
                     subject: id,
-                    team: hull.team,
+                    team,
                     map,
                     icon: self.symbols.get(&hull.class).map_or("", String::as_str),
                 });
@@ -493,6 +546,21 @@ mod tests {
     }
 
     #[test]
+    fn space_radar_uses_altitude_and_horizontal_aim_and_a_separate_firing_range() {
+        let scan = Radar::read(None);
+        assert!(!Radar::read(Some(&bfe_content::json::parse(r#"{"MapScale":0}"#).unwrap())).mapped);
+        let sees = |offset, fire| detected(scan, [0., 1.], offset, fire);
+        assert!(sees([0., 0., -15.], None));
+        assert!(!sees([0., 0., -16.], None));
+        assert!(sees([0., 0., 55.], None));
+        assert!(!sees([0., 50., 55.], None));
+        assert!(!sees([40., 0., 10.], None));
+        let edge = map_length(0., 500.);
+        assert!(sees([0., 0., -500.], Some(edge)));
+        assert!(!sees([0., 0., -501.], Some(edge)));
+    }
+
+    #[test]
     fn space_fighter_contacts_turn_with_their_hull_headings() {
         use crate::local::space::{instruments, Counts, Frame, Hull};
         use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
@@ -507,6 +575,10 @@ mod tests {
             tick: 1,
             radar: [0., 0., 1000.],
             labels: Some(std::sync::Arc::new(instruments::Names {
+                radar: [
+                    (10, Radar::read(Some(&bfe_content::json::parse(r#"{"MapViewMin":400}"#).unwrap()))),
+                    (12, Radar { command: true, ..Radar::read(None) }),
+                ].into(),
                 craft: Vec::new(),
                 weapons: Vec::new(),
                 turret_weapons: Vec::new(),
@@ -534,6 +606,7 @@ mod tests {
                 Hull {
                     id: 1,
                     generation: 1,
+                    piloted: true,
                     class: 10,
                     team: 1,
                     previous: pose_at(0., 0., f64::from(PI), 0., 0.),
@@ -543,6 +616,7 @@ mod tests {
                 Hull {
                     id: 2,
                     generation: 1,
+                    piloted: true,
                     class: 10,
                     team: 1,
                     previous: pose_at(200., 0., f64::from(3. * FRAC_PI_4), 0.1, -0.15),
@@ -552,15 +626,27 @@ mod tests {
                 Hull {
                     id: 3,
                     generation: 1,
+                    piloted: true,
                     class: 11,
                     team: 2,
-                    previous: pose_at(-200., 100., 0.0, -0.08, 0.2),
-                    current: pose_at(-210., 120., f64::from(FRAC_PI_2), -0.08, 0.2),
+                    previous: pose_at(0., -200., 0.0, -0.08, 0.2),
+                    current: pose_at(0., -210., f64::from(FRAC_PI_2), -0.08, 0.2),
                     ..Hull::default()
                 },
             ],
             ..Frame::default()
         };
+
+        // A distant friendly still appears. An enemy next to that ally is
+        // outside the viewer's scan, but its empty sister ship is neutral.
+        let far = pose_at(800., 0., 0., 0., 0.);
+        frame.hulls.push(Hull { id: 4, previous: far, current: far, ..frame.hulls[1] });
+        frame.hulls.push(Hull { id: 5, previous: far, current: far, ..frame.hulls[2] });
+        frame.hulls.push(Hull { id: 6, piloted: false, ..frame.hulls[4] });
+        frame.hulls.push(Hull { id: 7, map_fire_until: 2, ..frame.hulls[4] });
+        frame.hulls.push(Hull { id: 8, piloted: false, has_gunner: true, ..frame.hulls[4] });
+        frame.hulls.push(Hull { id: 9, class: 12, piloted: false, ..frame.hulls[4] });
+        frame.hulls.push(Hull { id: 10, map_fire_until: 1, ..frame.hulls[4] });
 
         let mut history = History::new(Counts::default());
         history.publish(&mut frame);
@@ -571,6 +657,13 @@ mod tests {
         let catalog = bfe_render::hud_model2::catalog::Catalog::default();
         let cockpit = map.sample(&history, 1.0, None, &catalog).expect("cockpit sample");
 
+        assert!(!cockpit.contacts.iter().any(|c| c.subject.id == 5), "undetected enemy");
+        assert!(cockpit.contacts.iter().any(|c| c.subject.id == 4 && c.team == 1));
+        assert!(cockpit.contacts.iter().any(|c| c.subject.id == 6 && c.team == 0));
+        assert!(cockpit.contacts.iter().any(|c| c.subject.id == 7 && c.team == 2));
+        assert!(!cockpit.contacts.iter().any(|c| c.subject.id == 8), "the last gunner still holds the ship");
+        assert!(!cockpit.contacts.iter().any(|c| c.subject.id == 9), "enemy command transport");
+        assert!(!cockpit.contacts.iter().any(|c| c.subject.id == 10), "the weapon flash has ended");
         let ally = cockpit.contacts.iter().find(|c| c.subject == Subject { id: 2, generation: 1 }).expect("ally fighter");
         let ally_yaw = ally.yaw.expect("ally fighter contact should carry heading");
         assert!((ally_yaw.previous - 3. * FRAC_PI_4).abs() < 1e-4);
