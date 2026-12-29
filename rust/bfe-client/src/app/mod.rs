@@ -164,6 +164,19 @@ pub enum BattleLoadTarget {
 }
 
 impl BattleLoadTarget {
+    /// Identify the selected round in the report even when loading stopped before the world opened.
+    fn log_label(&self) -> String {
+        match self {
+            Self::InstantAction { request, playlist_index } => {
+                let battle = request.battle_at(*playlist_index);
+                let era = battle.era.or(request.era.as_deref()).unwrap_or("cw");
+                format!("instant action {}/{}:{era}:{}", battle.family.as_str(), battle.map, battle.mode)
+            }
+            Self::Replay(target) => format!("replay {}/{}", target.family.as_str(), target.map),
+            Self::Online { .. } => "online join".into(),
+        }
+    }
+
     /// Returns the map identifier (`"nab2"`, `"tat1"`, `"bes1"`, etc.) for the battle being loaded.
     pub fn map_id(&self) -> &str {
         match self {
@@ -4264,7 +4277,7 @@ impl StandaloneWindowApp {
                             pace,
                             move || context.gl(),
                         )
-                    });
+                    }).map_err(|error| (error, target.log_label()));
                     let mut handover = None;
                     let drawing = Instant::now();
                     let frame = if let Some(shell) = self.shell.as_mut().filter(|_| result.is_ok()) {
@@ -4322,7 +4335,7 @@ impl StandaloneWindowApp {
                             }
                         }
                     }
-                    if let Err(error) = result {
+                    if let Err((error, what)) = result {
                         // A battle whose sound files are damaged says so in plain words, by whether the start-up
                         // sound step is still repairing them or what would let it; the error itself goes to the log.
                         let plain = sound_repair::for_failure(
@@ -4346,10 +4359,6 @@ impl StandaloneWindowApp {
                             if !asked {
                                 // The error itself (a driver's compiler line, a file name) is kept in a
                                 // log beside the preparation's: this program has no console on Windows.
-                                let what = match &planned {
-                                    Some((family, map)) => format!("{} {map}", family.as_str()),
-                                    None => "online join".to_owned(),
-                                };
                                 // A mission whose own script stopped it: the script's reason goes with it.
                                 let reason = bfe_sim::battle::script::take_setup_fault().filter(|_| planned.is_some());
                                 let logged = reason.map_or_else(|| error.clone(), |reason| format!("{error}\nreason: {reason}"));
@@ -4938,6 +4947,24 @@ impl Drop for StandaloneWindowApp {
 #[cfg(test)]
 mod preparing_help_tests {
     use super::*;
+
+    #[test]
+    fn a_report_includes_the_failed_round_and_its_reason() {
+        use bfe_desktop::bug_report::{prepare, Report, Scrubber};
+        use bfe_shell::launch::{parse_rotation, BattleRequest};
+
+        let entries = parse_rotation(Some("swbf2/geo1:cw:con,swbf2/cor1:gcw:ctf"));
+        let request = BattleRequest::from_rotation(None, None, entries, 0, false).unwrap();
+        let target = BattleLoadTarget::InstantAction { request, playlist_index: 1 };
+        let dir = tempfile::tempdir().unwrap();
+        battle_fault::record(&dir.path().join(battle_fault::LOG), "build", &target.log_label(), "gpu", "driver",
+            "Content: prepared mission scripts: missing mission manifest maps/cor1/scripts/gcw-ctf.json");
+        let report = Report { log_places: vec![dir.path().to_owned()], ..Default::default() };
+        let prepared = prepare(&report, &Scrubber::default(), "");
+        let (_, log) = prepared.fields.iter().find(|(name, _)| name == "log battle-errors.log").unwrap();
+        assert!(log.contains("instant action swbf2/cor1:gcw:ctf"), "{log}");
+        assert!(log.contains("error: Content: prepared mission scripts: missing mission manifest maps/cor1/scripts/gcw-ctf.json"), "{log}");
+    }
 
     /// OPEN LOG FOLDER starts the system's own file browser on the logs folder.
     #[test]

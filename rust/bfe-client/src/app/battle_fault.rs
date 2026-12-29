@@ -20,8 +20,8 @@ pub enum Fault {
     /// The graphics driver refused a shader or a program. Every battle drawn with it fails the
     /// same way on this computer, whatever the game files hold.
     Graphics,
-    /// A mesh references vertices outside the prepared buffer that was loaded with it.
-    PreparedGeometry,
+    /// The loader could not read a prepared file, or files that belong together disagree.
+    PreparedFiles,
     /// Anything else: a file that could not be read, memory, a fault of the program.
     Other,
 }
@@ -35,14 +35,34 @@ pub fn fault(error: &str) -> Fault {
         || error.contains(": link: ");
     if graphics {
         Fault::Graphics
-    } else if error.contains("geometry index exceeds vertex storage") {
-        Fault::PreparedGeometry
+    } else if prepared_files(error) {
+        Fault::PreparedFiles
     } else {
         Fault::Other
     }
 }
 
-const PREPARED_GEOMETRY: &str = "Some prepared files do not match. If you use mods, try Classic Only in Mods, then prepare your mods again. If Classic also fails, prepare the game again in Game Content. Details are in battle-errors.log.";
+// The joined scene wraps mission admission errors. Match the loader's detail, since
+// the Content stage can also reject mission rules and player choices.
+fn prepared_files(error: &str) -> bool {
+    let error = error.strip_prefix("mission setup for ")
+        .and_then(|setup| setup.split_once(" failed: ")).map_or(error, |(_, detail)| detail);
+    let detail = error.strip_prefix("Content: ").unwrap_or(error);
+    if detail.contains("geometry index exceeds vertex storage") {
+        return true;
+    }
+    let path = detail.strip_prefix("404 ").or_else(|| detail.strip_prefix("asset ")).unwrap_or(detail);
+    let path = path.trim_start_matches('/');
+    ["maps/", "sides/", "common/", "firstperson/"].iter().any(|root| path.starts_with(root))
+        || [
+            "2005 loading manifest:", "world maps/", "missing animation banks for ",
+            "prepared mission scripts:", "battle interface:", "map interface:",
+        ].iter().any(|prefix| detail.starts_with(prefix))
+        || matches!(detail, "missing mission world" | "missing map content" | "missing map mission metadata"
+            | "mission entry is absent from the selected world" | "executed mission setup differs from prepared chain")
+}
+
+const PREPARED_FILES: &str = "Some prepared files may be missing, damaged or out of date. If you use mods, try Classic Only in Mods. If that works, prepare your mods again. Otherwise, open Game Content. Choose Repair Content if offered, or prepare the game again. Details are in battle-errors.log.";
 
 const GRAPHICS: &str = "the graphics driver of this computer refused part of the game's drawing code. Your game files are fine: this is a fault in Battlefront Eternal. Please report it with the file battle-errors.log from the game's log folder. A newer graphics driver may also help.";
 
@@ -52,9 +72,9 @@ const GRAPHICS: &str = "the graphics driver of this computer refused part of the
 pub fn battle_message(fault: Fault, name: &str) -> String {
     match fault {
         Fault::Graphics => format!("{name} could not start: {GRAPHICS}"),
-        Fault::PreparedGeometry => format!("{name} could not start. {PREPARED_GEOMETRY}"),
+        Fault::PreparedFiles => format!("{name} could not start. {PREPARED_FILES}"),
         Fault::Other => format!(
-            "{name} could not start. The reason is saved in battle-errors.log in the game's log folder. Try again, or choose another battle."
+            "{name} could not start. Try again. If it happens again, please report it with the latest entry in battle-errors.log from {LOGS}."
         ),
     }
 }
@@ -64,7 +84,7 @@ pub fn battle_message(fault: Fault, name: &str) -> String {
 pub fn join_message(fault: Fault, error: &str) -> String {
     match fault {
         Fault::Graphics => format!("The battle could not start: {GRAPHICS}"),
-        Fault::PreparedGeometry => format!("Could not join the battle. {PREPARED_GEOMETRY}"),
+        Fault::PreparedFiles => format!("Could not join the battle. {PREPARED_FILES}"),
         Fault::Other => format!("Could not join the battle: {error}"),
     }
 }
@@ -81,7 +101,7 @@ const LOGS: &str = if cfg!(windows) {
 pub fn stopped_message(fault: Fault) -> String {
     match fault {
         Fault::Graphics => format!("The battle stopped: {GRAPHICS}"),
-        Fault::PreparedGeometry => format!("The battle stopped. {PREPARED_GEOMETRY}"),
+        Fault::PreparedFiles => format!("The battle stopped. {PREPARED_FILES}"),
         Fault::Other => format!("The battle stopped because of a fault in Battlefront Eternal. The reason is saved in {LOGS}. Please report it with the files battle-errors.log and client.log."),
     }
 }
@@ -135,7 +155,7 @@ mod tests {
         assert_eq!(fault("vertex shader: 0(12) : error C0000"), Fault::Graphics);
         assert_eq!(fault("link: error: varying not written"), Fault::Graphics);
         assert_eq!(fault("world: link: program not linked"), Fault::Graphics);
-        assert_eq!(fault("maps/cor1/map.json: No such file or directory"), Fault::Other);
+        assert_eq!(fault("maps/cor1/map.json: No such file or directory"), Fault::PreparedFiles);
         assert_eq!(fault("the server is full"), Fault::Other);
         assert_eq!(fault("hardlink: not permitted"), Fault::Other);
     }
@@ -153,11 +173,45 @@ mod tests {
     fn mismatched_mesh_data_explains_how_to_recover_with_or_without_mods() {
         let error = "world maps/geo1/index.bin mesh 1: geometry index exceeds vertex storage (index 3 at element 0, vertex count 3)";
         let kind = fault(error);
-        assert_eq!(kind, Fault::PreparedGeometry);
+        assert_eq!(kind, Fault::PreparedFiles);
         for message in [battle_message(kind, "GEONOSIS"), join_message(kind, error), stopped_message(kind)] {
             assert!(message.contains("Classic Only") && message.contains("Game Content"));
             assert!(message.contains("battle-errors.log") && !message.contains("index.bin"));
         }
+    }
+
+    #[test]
+    fn unreadable_battle_files_point_to_the_content_check_and_repair() {
+        for error in [
+            "2005 loading manifest: No such file or directory",
+            "2005 loading manifest: loading data: EOF while parsing a value at line 1 column 0",
+            "Content: missing mission world",
+            "Content: maps/cor1/map.json: EOF while parsing a string at line 1 column 15",
+            "mission setup for cor1/cw-con failed: Content: missing mission world",
+            "battle interface: oversized or empty battle catalog",
+            "map interface: missing image",
+            "Content: prepared mission scripts: missing mission manifest maps/cor1/scripts/cw-con.json",
+            "Content: prepared mission scripts: mission script size or digest mismatch",
+            "Content: executed mission setup differs from prepared chain",
+            "Content: 404 /sides/rep/units.json",
+            "Content: /maps/cor1: byte length 15 is not a multiple of 4",
+            "world maps/cor1/index.bin mesh 0: geometry indexOffset exceeds its buffer",
+            "404 maps/cor1/collision.bin",
+            "asset maps/cor1/geom.bin: No such file or directory",
+        ] {
+            let message = battle_message(fault(error), "CORUSCANT");
+            assert!(message.contains("Game Content") && message.contains("Repair Content"), "{error}: {message}");
+            assert!(message.contains("Classic Only") && !message.contains(error), "{message}");
+        }
+        for error in ["Content: invalid mission preferences", "the server is full", "HTTP 404 /join"] {
+            assert_eq!(fault(error), Fault::Other);
+        }
+    }
+
+    #[test]
+    fn an_unexplained_failure_asks_for_a_report_if_it_repeats() {
+        let message = battle_message(Fault::Other, "CORUSCANT");
+        assert!(message.contains("report") && message.contains("battle-errors.log"), "{message}");
     }
 
     #[test]
