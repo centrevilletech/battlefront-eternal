@@ -47,7 +47,10 @@ impl Kept {
             self.trust = (self.trust * 2).clamp(30, 1800);
         } else if self.slow {
             self.calm = if self.frame_ms < 34. { self.calm + 1 } else { 0 };
-            self.slow = self.calm < self.trust;
+            if self.calm >= self.trust {
+                self.slow = false;
+                self.calm = 0;
+            }
         } else {
             // Ten seconds at 60 without trouble: an old hitch counts no more.
             self.calm = self.calm.saturating_add(1);
