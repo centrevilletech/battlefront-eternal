@@ -106,7 +106,7 @@ fn project(v: Geometry, last: vec3f, moving: u32) -> Interpolated {
     }
     if surface.flags.x != 0. {
         // Sky meshes carry the vertical follow fraction, fixed height and
-        // layer scroll in the otherwise unused vertex tint.
+        // layer scroll in the vertex colour, and their colour in weights0.
         var eye = camera.eye_time.xyz;
         var previous_eye = camera.previous_eye.xyz;
         // Reflected skies follow the reflected eye at every height.
@@ -128,6 +128,7 @@ fn project(v: Geometry, last: vec3f, moving: u32) -> Interpolated {
     var out = Interpolated(clip, world.xyz, n, uv, v.color, v.weights0, v.weights1,
         current, previous, moving, mirrored, vec4f(0., 0., 0., -1.), vec4f(0.), vec4f(0.),
         pack4x8unorm(v.weights1), detail_uv);
+    if surface.flags.x != 0. { out.color = v.weights0; }
     if moving != 0u {
         // Live normals were normalized after skinning. Do the same for
         // placed parts before interpolation and before vertex point lights.
@@ -342,7 +343,8 @@ fn sky_fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
     let front = (ccw != (v.mirrored != 0u)) != (surface.raster.y > .5);
     if surface.raster.x < 2. && front != (surface.raster.x == 0.) { discard; }
     if texel.a < surface.flags.z { discard; }
-    return Pixel(vec4f(texel.rgb, select(1., texel.a, surface.flags.x > 1.5)), velocity(v));
+    let sky = texel * v.color;
+    return Pixel(vec4f(sky.rgb, select(1., sky.a, surface.flags.x > 1.5)), velocity(v));
 }
 
 @fragment
@@ -395,8 +397,8 @@ fn fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
         // Additive sky layers share the additive surface pipeline.
         if surface.flags.x != 0. {
             if texel.a < surface.flags.z { discard; }
-            let alpha = select(1., texel.a, surface.flags.x > 1.5);
-            return Pixel(vec4f(texel.rgb, alpha), motion);
+            let alpha = select(1., base.a, surface.flags.x > 1.5);
+            return Pixel(vec4f(base.rgb, alpha), motion);
         }
         // Authored blends test the original texture before applying actor fade or tint.
         let mask_alpha = select(base.a, texel.a, surface.raster.w > .5);

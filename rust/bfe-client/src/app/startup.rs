@@ -386,6 +386,7 @@ impl StartupContentState {
                 super::optional_later::note_swbf2_energy(&snapshot.paths.user_data, dir, generation);
                 super::optional_later::note_swbf2_attached(&snapshot.paths.user_data, dir, generation);
                 super::optional_later::note_swbf2_haze(&snapshot.paths.user_data, dir, generation);
+                super::optional_later::note_swbf2_domes(&snapshot.paths.user_data, dir, generation);
                 super::optional_later::note_swbf2_movies(&snapshot.paths.user_data, dir, generation);
                 super::optional_later::note_swbf2_reticles(&snapshot.paths.user_data, dir, generation);
                 super::optional_later::note_swbf2_music(&snapshot.paths.user_data, dir, generation);

@@ -37,6 +37,46 @@ fn flydigi_in_any_slot_can_answer_before_a_silent_raw_device() {
 }
 
 #[test]
+fn an_idle_second_slot_cannot_interrupt_a_slow_look() {
+    use crate::input::BattleInput;
+    use bfe_family::GameFamily::Swbf2;
+    use bfe_interface::hotkeys::ControlContext::Infantry;
+
+    let now = Instant::now();
+    let mut slots = Slots::default();
+    let mut out = VecDeque::new();
+    let idle = pad((0x045e, 0x028e), 0);
+    slots.update(0, idle, true, now, &mut out);
+    slots.update(1, pad(VADER, 0x1000), true, now, &mut out);
+    slots.claim(true, false, now, &mut out);
+    assert_eq!(out, [Attached, Button(Key::South, true)]);
+    out.clear();
+    let slow = Some(Sample {
+        ids: Some(VADER),
+        state: reading(0, [0; 2], [0, 0, 10000, 0]),
+    });
+    let mut input = BattleInput::default();
+    input.controller.occupy(Swbf2, Infantry);
+    let mut counts = None;
+    for tick in 1..=8 {
+        slots.update(1, slow, true, now, &mut out);
+        slots.update(0, idle, true, now, &mut out);
+        for event in out.drain(..) {
+            match event {
+                Stick(i, value) => input.controller.axes[i] = value,
+                Button(Key::South, false) => (),
+                _ => panic!("unexpected event from idle pad"),
+            }
+        }
+        let ((_, look, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+        assert!(look.x > 0. && look.x < 1.);
+        assert_eq!(look.x, *counts.get_or_insert(look.x));
+        assert_eq!(input.controller.mouse_before_stick, Some([0.; 2]));
+    }
+    assert_eq!(slots.active, Some(1));
+}
+
+#[test]
 fn a_standard_press_cancels_its_xinput_copy_but_a_missed_tap_survives() {
     let now = Instant::now();
     for answered in [true, false] {

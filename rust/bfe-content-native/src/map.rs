@@ -150,6 +150,9 @@ pub(crate) fn build_world_meshes(
             }
         }
     }
+    if admission.family == GameFamily::Swbf2 {
+        crate::domes::apply(textures, &admission.map, &mut world);
+    }
     Ok(world)
 }
 

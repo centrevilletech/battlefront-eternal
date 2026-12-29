@@ -53,7 +53,15 @@ impl<T> Presentation<T> {
     }
 }
 
+/// The kind of battle the HUD is drawn for. The one-flag carrier's instruction, triangle and small-map
+/// changes are ours: Classic keeps the original's own mark on the small map and nothing else.
+fn shown_mode(screens: &Screens, mode: bfe_battle_ui::battle2::Mode) -> bfe_battle_ui::battle2::Mode {
+    use bfe_battle_ui::battle2::Mode;
+    if mode == Mode::OneFlag && !screens.reticle.enhanced { Mode::Other } else { mode }
+}
+
 pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interface::Settings) {
+    screens.flag_goal_hint = crate::app::text_language::caption(screens.flag_goal).into();
     // AIMING RETICLE: Enhanced unless it says "classic", as for the 2004 reticle.
     screens.reticle.enhanced = settings.get_string("reticleEffects") != "classic";
     screens.tooltips = settings.get_bool("gameplayTips");
@@ -193,6 +201,27 @@ mod tests {
             apply_screen_bindings(&mut screens, &settings);
             assert_eq!(screens.tooltips, on);
             assert_eq!(screens.keyboard_hints.len(), bfe_battle_ui::battle2::tips::DEFS.len());
+        }
+        // The instruction of a one-flag battle follows the kind of battle admitted.
+        for goal in [bfe_battle_ui::battle2::FLAG_GOAL_SPACE, bfe_battle_ui::battle2::FLAG_GOAL] {
+            screens.flag_goal = goal;
+            apply_screen_bindings(&mut screens, &settings);
+            assert_eq!(screens.flag_goal_hint, crate::app::text_language::caption(goal));
+        }
+    }
+
+    #[test]
+    fn classic_gives_a_one_flag_carrier_no_cue_the_original_lacks() {
+        use bfe_battle_ui::battle2::Mode;
+        let mut settings = bfe_interface::Settings::new();
+        let mut screens = Screens::new(Default::default());
+        for (look, one_flag) in [("enhanced", Mode::OneFlag), ("classic", Mode::Other), ("enhanced", Mode::OneFlag)] {
+            settings.set("reticleEffects", look);
+            apply_screen_bindings(&mut screens, &settings);
+            assert_eq!(shown_mode(&screens, Mode::OneFlag), one_flag, "{look}");
+            for mode in [Mode::HeroAssault, Mode::SpaceAssault, Mode::Other] {
+                assert_eq!(shown_mode(&screens, mode), mode, "{look}");
+            }
         }
     }
 
@@ -488,7 +517,8 @@ impl Live {
         self.screens.end_darkness
     }
 
-    /// Step the end display's clock, which starts with the earliest tick that shows the result.
+    /// Step the end display's clock, which starts with the earliest tick that shows the result,
+    /// and tell the flag carrier's instruction whether he still has the flag.
     /// Every frame, whether or not the battle's screens are the ones drawn.
     pub(super) fn observe_end(
         &mut self,
@@ -499,6 +529,7 @@ impl Live {
         let Some(state) = receiver.mission_view.as_deref() else {
             return;
         };
+        self.screens.observe_flag_goal(view::flag_goal(state, receiver, hud, shown_mode(&self.screens, self.mode)).is_some());
         self.decided = state.score.outcome.map(|_| self.decided.unwrap_or(state.tick));
         self.screens.end = self.decided.and_then(|at| view::end_show(state, receiver, hud, at, fraction));
     }
@@ -635,7 +666,7 @@ impl Live {
             hud,
             held_by_creature,
             projection,
-            self.mode,
+            shown_mode(&self.screens, self.mode),
             &self.map_name,
             &self.map_image,
             self.screens.map_expanded(),
@@ -657,17 +688,22 @@ impl Live {
                 let fraction = cockpit.as_ref().filter(|_| v.vehicle.is_some()).map_or(fraction, |c| c.fraction);
                 // The control hints step once per battle tick, by what this tick's view asks of them.
                 let hints = bfe_battle_ui::battle2::tips::wanted(v, self.landable);
-                let steps = self.tips_tick.map_or(1, |last| state.tick.saturating_sub(last).min(30));
+                // None of them passes unseen behind a new flag carrier's instruction.
+                let steps = self.screens.hint_steps(v, self.tips_tick.map_or(1, |last| state.tick.saturating_sub(last).min(30)));
                 self.tips.advance(self.screens.tooltips, hints, steps);
                 if steps > 0 {
                     self.landable = v.vehicle.is_some_and(|seat| seat.landing.is_some());
                 }
                 self.tips_tick = Some(state.tick);
                 let tooltip = self.tips.strip();
+                let space = (v.phase == Phase::Playing && v.target.is_none() && hud.aimed_space.is_some())
+                    .then(|| view::space_target(hud, receiver, &state.systems, &self.names, &self.screens.catalog))
+                    .flatten();
+                let held = v.target.or(space);
                 // A target the reticle has just left keeps its panel while that fades.
-                let fading = self.target_memory.observe(v.target.as_ref(), state.tick, fraction);
+                let target = self.target_memory.observe(held.as_ref(), state.tick, fraction).or(held);
                 let aim = self.demo.apply(v.aim, state.tick);
-                let shown = bfe_battle_ui::battle2::BattleView { target: fading.or(v.target), tooltip, aim, ..*v };
+                let shown = bfe_battle_ui::battle2::BattleView { target, tooltip, aim, ..*v };
                 self.art
                     .draw(&mut self.screens, batch, &shown, size.map(f64::from), fraction, Some(&mut self.sharp))
             },

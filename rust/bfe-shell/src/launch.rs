@@ -373,7 +373,8 @@ pub struct PlannedBattle<'a> {
 
 impl BattleRequest {
     /// The battle played at `playlist_index`. A playlist's entry decides it, as
-    /// it always did (its map and era win over the request's), unless the
+    /// it always did (its map and era win over the request's, whose era fills in
+    /// for one the entry leaves out), unless the
     /// request overrides the current round with a map of the other game; then
     /// the request is the battle.
     pub fn battle_at(&self, playlist_index: usize) -> PlannedBattle<'_> {
@@ -382,7 +383,7 @@ impl BattleRequest {
             Some(entry)
                 if !(playlist.is_some_and(|p| p.round == playlist_index) && entry.family != self.family) =>
             {
-                PlannedBattle { family: entry.family, map: &entry.map, era: entry.era.as_deref(), mode: &entry.mode }
+                PlannedBattle { family: entry.family, map: &entry.map, era: entry.era.as_deref().or(self.era.as_deref()), mode: &entry.mode }
             }
             _ => PlannedBattle { family: self.family, map: &self.map, era: self.era.as_deref(), mode: &self.mode },
         }

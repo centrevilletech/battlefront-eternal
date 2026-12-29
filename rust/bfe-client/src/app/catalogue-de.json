@@ -217,6 +217,7 @@
   "Hosting Generously\nDonated By": "Hosting bereitgestellt von",
   "How many AI units fight on each team; none leaves only players.": "Anzahl der KI-Einheiten pro Team. Bei null spielen nur Menschen.",
   "How well the AI units fight, in every mode.": "Kampfstärke der KI in allen Modi.",
+  "Human players only": "Nur menschliche Spieler",
   "IMMELMANN:": "IMMELMANN:",
   "IMPORT CONTENT": "IMPORTIEREN",
   "INCREASE THROTTLE:": "SCHUB ERHÖHEN:",
@@ -336,6 +337,7 @@
   "OTHER COPIES FOUND": "WEITERE KOPIEN GEFUNDEN",
   "On: both games play exactly as released. Your mods stay installed for when you turn it off.": "Aktiviert: Beide Spiele laufen im Originalzustand. Deine Mods bleiben installiert.",
   "One moment.": "Einen Moment bitte.",
+  "Only humans can take the hero. If all decline or time out, Hero Respawn sets the retry delay. Never disables retries.": "Nur Menschen können Helden werden. Lehnen alle ab oder läuft die Zeit aus, gilt die Wartezeit für den Helden-Wiedereinstieg. „Nie“ schaltet Wiederholungen aus.",
   "PASSWORD": "PASSWORT",
   "PASSWORD:": "PASSWORT:",
   "PAUSE MENU:": "PAUSENMENÜ:",
@@ -676,6 +678,7 @@
   "This server asks for a password.": "Dieser Server verlangt ein Passwort.",
   "This stopped before it finished and nothing was installed. Try again, and if it stops again, send a bug report from the main menu: these details go with it.": "Der Vorgang wurde vorzeitig abgebrochen und es wurde nichts installiert. Versuche es erneut. Bricht er wieder ab, sende einen Fehlerbericht aus dem Hauptmenü. Diese Details werden mitgeschickt.",
   "This stopped before it finished. The mod stays installed: choose PREPARE again in the Installed tab, or remove it there. If it stops again, send a bug report from the main menu: these details go with it.": "Der Vorgang wurde vorzeitig abgebrochen. Die Mod bleibt installiert: Wähle im Reiter „Installiert“ erneut VORBEREITEN oder entferne sie dort. Bricht er wieder ab, sende einen Fehlerbericht aus dem Hauptmenü. Diese Details werden mitgeschickt.",
+  "Missions from {mod} use a separate version of this map. The original missions use the original map.": "Missionen von {mod} nutzen eine eigene Version dieser Karte. Die Originalmissionen nutzen die Originalkarte.",
   "{name} is listed by {mod} but is missing from the mod's battle files.": "{name} steht in der Liste von {mod}, fehlt aber in den Gefechtsdateien der Mod.",
   "{name}: its setup script could not be read.": "{name}: Das Einrichtungsskript konnte nicht gelesen werden.",
   "{name}: its setup script adds no battles this version can find.": "{name}: Das Einrichtungsskript fügt keine Gefechte hinzu, die diese Version finden kann.",
@@ -738,5 +741,7 @@
   "Other players can keep playing after you close the app.": "Andere Spieler können auf dem Server weiterspielen, nachdem du das Spiel geschlossen hast.",
   "Keep server running": "Server aktiv lassen",
   "Stop server and quit": "Stoppen und beenden",
-  "Cancel": "Abbrechen"
+  "Cancel": "Abbrechen",
+  "Take the flag to the enemy base": "Bring die Flagge zur gegnerischen Basis",
+  "Take the flag to the marked zone": "Bring die Flagge zur markierten Zone"
 }

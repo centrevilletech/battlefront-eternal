@@ -856,8 +856,7 @@ pub struct SpaceLockState {
     pub progress: f64,
     pub locked: bool,
     pub lost_los_time: f64,
-    /// A shot has been fired on it: it guides the salvos left of that shot and
-    /// is gone after the last.
+    /// Firing has begun. The lock is used up when the launcher stops firing.
     pub spent: bool,
 }
 

@@ -479,6 +479,225 @@ fn host_shoulders_release_both_editors_and_the_game_popup_covers_the_next_column
     assert!(!mp.get_host_games_open());
 }
 
+/// Direct Connection over the server browser, with the shell that owns it. Its edits and
+/// clicks reach the shell as the client's own actions do.
+struct Direct {
+    menu: Menu,
+    app: Rc<RefCell<bfe_shell::screens::ShellApp>>,
+}
+
+impl Direct {
+    fn new() -> Self {
+        use bfe_shell::screens::{ScreenId, ShellApp};
+        let menu = Menu::new();
+        menu.root.show().unwrap();
+        menu.root
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        menu.resize([1280, 720], 1.);
+        menu.root.set_active_screen("mp".into());
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        app.profile.name = "PLAYER TWO".into();
+        app.unlock_gate();
+        app.push_screen(ScreenId::Multiplayer);
+        app.push_screen(ScreenId::DirectConnect);
+        app.direct_connect_draft = "127.0.0.1".into();
+        let app = Rc::new(RefCell::new(app));
+        let mp = menu.root.global::<MpModel>();
+        mp.set_browser_active(true);
+        menu.settle();
+        let shell = app.clone();
+        mp.on_direct_port_edited(move |text| shell.borrow_mut().direct_port_edited(&text));
+        let shell = app.clone();
+        mp.on_direct_field_focused(move |field| shell.borrow_mut().direct_field = field as usize);
+        let shell = app.clone();
+        mp.on_direct_submit(move || shell.borrow_mut().submit_direct(false));
+        let direct = Self { menu, app };
+        direct.next_press();
+        direct
+    }
+
+    /// What a pad does before each press, with no frame drawn since the last one.
+    fn next_press(&self) {
+        super::super::slint_mp::project_direct(&self.menu.root, &self.app.borrow());
+    }
+
+    fn pad_types(&self) -> bool {
+        super::super::slint_mp::pad_types(&self.menu.root, &self.app.borrow())
+    }
+
+    fn key(&self, key: &str, shift: bool) {
+        assert!(self.app.borrow_mut().direct_key(key, shift));
+    }
+
+    fn types(&self, text: impl Into<slint::SharedString>) {
+        let text = text.into();
+        let window = self.menu.root.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    fn joined(&self) -> Option<Option<u16>> {
+        match self.app.borrow_mut().take_action() {
+            Some(bfe_shell::screens::ShellAction::LaunchMultiplayer(launch)) => Some(launch.port),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn direct_connection_tries_the_port_it_shows_or_refuses_it() {
+    let direct = Direct::new();
+    let mp = direct.menu.root.global::<MpModel>();
+    assert!(mp.get_direct_addr_focused() && direct.pad_types());
+
+    // A shoulder and a letter in the same poll: the letter goes to the port.
+    direct.key("Tab", false);
+    direct.next_press();
+    assert!(mp.get_direct_port_focused() && !mp.get_direct_addr_focused());
+    direct.types("7");
+    assert_eq!((mp.get_direct_address().as_str(), mp.get_direct_port().as_str()), ("127.0.0.1", "184517"));
+
+    // Start on a port that is too long: refused, and the box still shows what was typed.
+    direct.next_press();
+    direct.types(slint::platform::Key::Return);
+    assert_eq!(direct.joined(), None);
+    assert!(direct.app.borrow().popup.is_some());
+    direct.app.borrow_mut().popup = None;
+    direct.next_press();
+    direct.menu.settle();
+    assert_eq!(mp.get_direct_port(), "184517");
+    assert!(mp.get_direct_port_focused());
+
+    // Two deletions and a new digit: the port on show is the one that is tried.
+    direct.types(slint::platform::Key::Backspace);
+    direct.types(slint::platform::Key::Backspace);
+    direct.types("9");
+    assert_eq!(mp.get_direct_port(), "18459");
+    direct.types(slint::platform::Key::Return);
+    assert_eq!(direct.joined(), Some(Some(18459)));
+}
+
+#[test]
+fn quick_presses_in_direct_connection_never_act_on_the_last_control() {
+    let direct = Direct::new();
+    let mp = direct.menu.root.global::<MpModel>();
+
+    // The left shoulder from the address goes to CANCEL. Start in the same poll is CANCEL's,
+    // not the address box's Return.
+    direct.key("Tab", true);
+    direct.next_press();
+    assert!(!mp.get_direct_addr_focused() && !direct.pad_types());
+    direct.key("Enter", false);
+    direct.next_press();
+    assert!(!mp.get_direct_active() && !direct.pad_types());
+    assert_eq!(direct.joined(), None);
+    assert_eq!(direct.app.borrow().current_screen(), bfe_shell::screens::ScreenId::Multiplayer);
+
+    // A letter right after opening it again goes to the address.
+    direct.app.borrow_mut().push_screen(bfe_shell::screens::ScreenId::DirectConnect);
+    direct.next_press();
+    assert!(mp.get_direct_addr_focused() && direct.pad_types());
+
+    // On every button neither box holds the keys, whichever box was left.
+    for (steps, button) in [(2, 2), (1, 3), (1, 4)] {
+        for _ in 0..steps {
+            direct.key("Tab", false);
+            direct.next_press();
+        }
+        assert_eq!(mp.get_direct_focus(), button);
+        assert!(!mp.get_direct_addr_focused() && !mp.get_direct_port_focused() && !direct.pad_types());
+    }
+}
+
+#[test]
+fn a_pad_press_can_change_the_next_desktop_event_before_another_frame() {
+    use super::super::slint_mp::{direct_changed, direct_covered};
+    let direct = Direct::new();
+    let root = &direct.menu.root;
+    let mp = root.global::<MpModel>();
+    let changed = || direct_changed(root, &direct.app.borrow());
+    assert!(!changed());
+
+    // Left shoulder to Cancel, then a keyboard Return without a redraw.
+    direct.key("Tab", true);
+    assert!(changed());
+    direct.next_press();
+    assert!(!changed() && !mp.get_direct_addr_focused());
+    assert_eq!(mp.get_direct_focus(), 4);
+    direct.types(slint::platform::Key::Return);
+    assert!(direct.joined().is_none(), "the old address box submitted a connection");
+
+    // A refused Start can also leave an unseen notice in front of a box.
+    direct.key("Tab", false);
+    direct.next_press();
+    direct.app.borrow_mut().direct_port_draft.clear();
+    direct.types(slint::platform::Key::Return);
+    assert!(changed() && direct.app.borrow().popup.is_some());
+    root.set_popup_open(true);
+    assert!(direct_covered(root) && !changed());
+    direct.app.borrow_mut().popup = None;
+    assert!(changed());
+}
+
+#[test]
+fn a_message_over_direct_connection_has_the_keys_and_gives_the_box_back() {
+    use super::super::slint_mp::direct_covered;
+
+    let direct = Direct::new();
+    let (root, mp) = (&direct.menu.root, direct.menu.root.global::<MpModel>());
+    direct.key("Tab", false);
+    direct.next_press();
+    assert!(!direct_covered(root));
+
+    // Start on an empty port, then a press before the page has shown the message.
+    direct.app.borrow_mut().direct_port_draft.clear();
+    direct.types(slint::platform::Key::Return);
+    assert!(direct.app.borrow().popup.is_some());
+    direct.next_press();
+    assert!(!direct.pad_types(), "a button would type behind the message");
+
+    // Once it is up, the keyboard and the input method are the message's as well.
+    root.set_popup_open(true);
+    direct.menu.settle();
+    assert!(direct_covered(root));
+    assert!(mp.get_direct_port_focused(), "the box waits under the message");
+    direct.app.borrow_mut().popup = None;
+    root.set_popup_open(false);
+    direct.next_press();
+    direct.menu.settle();
+    assert!(!direct_covered(root) && mp.get_direct_port_focused() && direct.pad_types());
+
+    // Only Direct Connection gives way here: a message elsewhere is as it was.
+    mp.set_direct_active(false);
+    root.set_popup_open(true);
+    assert!(!direct_covered(root));
+}
+
+#[test]
+fn a_click_in_direct_connection_moves_the_shells_place_with_it() {
+    use super::super::slint_mp::settle_direct;
+
+    let direct = Direct::new();
+    let mp = direct.menu.root.global::<MpModel>();
+    let theme = direct.menu.root.global::<Theme>();
+    let [w, h] = [theme.get_viewport_width(), theme.get_viewport_height()];
+    let (left, top) = ((w - 688.) / 2., (h - 257.) / 2.);
+    direct.menu.click(left + 600., top + 138.);
+    settle_direct(&direct.menu.root);
+    assert!(mp.get_direct_port_focused());
+    assert_eq!(direct.app.borrow().direct_field, 1);
+
+    // The next shoulder steps on from the box that was clicked.
+    direct.key("Tab", false);
+    direct.next_press();
+    assert_eq!(mp.get_direct_focus(), 2);
+    direct.menu.click(left + 200., top + 138.);
+    settle_direct(&direct.menu.root);
+    assert!(mp.get_direct_addr_focused() && !mp.get_direct_port_focused());
+    assert_eq!(direct.app.borrow().direct_field, 0);
+}
+
 #[test]
 fn bug_report_credit_can_be_enabled_edited_and_withdrawn_with_the_pointer() {
     use super::super::{

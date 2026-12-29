@@ -168,12 +168,13 @@ pub struct ModeRules {
     pub hero_points: Option<u32>,
     pub hero_seconds: Option<u32>,
     pub hero_assign: Option<u32>,
+    pub hero_humans_only: Option<u32>,
     pub hero_return: Option<u32>,
 }
 
 impl ModeRules {
     // (key, field, lowest, highest), in the order they are read and written.
-    fn fields(&mut self) -> [(&'static str, &mut Option<u32>, u32, u32); 18] {
+    fn fields(&mut self) -> [(&'static str, &mut Option<u32>, u32, u32); 19] {
         [
             ("conquestAiUnits", &mut self.conquest_ai_units, 0, 64),
             ("conquestTimer", &mut self.conquest_timer, 0, 600),
@@ -192,6 +193,7 @@ impl ModeRules {
             ("heroPoints", &mut self.hero_points, 0, 1000),
             ("heroSeconds", &mut self.hero_seconds, 0, 3600),
             ("heroAssign", &mut self.hero_assign, 0, 2),
+            ("heroHumansOnly", &mut self.hero_humans_only, 0, 1),
             ("heroReturn", &mut self.hero_return, 0, 3600),
         ]
     }
@@ -1221,7 +1223,8 @@ pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
         }
         if rules.heroes == Some(1) {
             for (key, value) in [("heroUnlock", rules.hero_unlock), ("heroPoints", rules.hero_points),
-                ("heroSeconds", rules.hero_seconds), ("heroAssign", rules.hero_assign), ("heroReturn", rules.hero_return)] {
+                ("heroSeconds", rules.hero_seconds), ("heroAssign", rules.hero_assign),
+                ("heroHumansOnly", rules.hero_humans_only), ("heroReturn", rules.hero_return)] {
                 if let Some(value) = value {
                     out.push_str(&format!("&{key}={value}"));
                 }
@@ -1556,10 +1559,10 @@ pub struct CheckedContent {
 
 /// The root a rotation entry's battle is played from: the prepared root of the enabled mod
 /// under `mods` that offers its map, with any enabled prepared replacement mods overlaid
-/// in load order, else `library`.
+/// in load order, else `library`. Of the worlds of a map, the one its mission plays.
 pub fn entry_root(mods: &Path, library: &Path, entry: &str, ai: &str) -> PathBuf {
     entry_map(entry, ai)
-        .map(|(family, map)| bfe_content::mods::battle_content_root(mods, library, family, &map, None))
+        .map(|(family, map)| bfe_content::mods::battle_content_root(mods, library, family, &map, entry_mission(entry, ai).as_deref(), None))
         .unwrap_or_else(|| library.to_path_buf())
 }
 
@@ -1573,6 +1576,12 @@ pub fn entry_map(entry: &str, ai: &str) -> Option<(GameFamily, String)> {
         GameFamily::Swbf1 => map.to_string(),
     };
     Some((family, map))
+}
+
+/// The mission a 2005 rotation entry plays (`bfe_content::mods::mission_id`), as a joining
+/// player reads it from the battle's query.
+fn entry_mission(entry: &str, ai: &str) -> Option<String> {
+    bfe_content::mods::query_mission_id(&query_for_rotation(entry, ai).ok()?)
 }
 
 impl ServerConfig {
@@ -1875,7 +1884,7 @@ pub fn check_content_held(
     let library = root.clone();
     let held = first_entry
         .as_ref()
-        .map(|(family, map)| bfe_content::mods::battle_content_root_held(mods, &library, *family, map, None))
+        .map(|(family, map)| bfe_content::mods::battle_content_root_held(mods, &library, *family, map, entry_mission(&rotation[0], ai).as_deref(), None))
         .unwrap_or_else(|| bfe_content::mods::HeldRoot { root, hold: None });
     let root = held.root;
     if family == GameFamily::Swbf2 {
@@ -1894,7 +1903,8 @@ pub fn check_content_held(
             } else {
                 let (_, map) = entry_map(&rotation[at], ai).ok_or("invalid Battlefront II entry")?;
                 let measure = measure.get_or_insert_with(|| MeasureOverlays::new(mods));
-                let composed = measure_battle_root(measure, mods, &library, GameFamily::Swbf2, &map, &active, &options)?;
+                let mission = entry_mission(&rotation[at], ai);
+                let (composed, _) = measure_battle_root(measure, mods, &library, GameFamily::Swbf2, &map, mission.as_deref(), &active, &options)?;
                 swbf2_content(&composed, &queries[at])?.0
             };
             check_hosted(&dir, &rotation[at])?;
@@ -2067,12 +2077,14 @@ mod tests {
             "heroes": 1, "heroUnlock": 1, "heroPoints": 10, "heroSeconds": 45, "heroAssign": 2, "heroReturn": 0
         }})).unwrap();
         assert_eq!(ServerConfig::from_json_value(&on.to_json_value()).unwrap().mode_rules, on.mode_rules);
+        assert!(on.to_json_value()["modeRules"].get("heroHumansOnly").is_none());
         assert_eq!(with_ai_settings("?map=nab2&side=rep&ai=enhanced&seed=1", &on), "?map=nab2&side=rep&ai=enhanced&seed=1");
         assert_eq!(with_ai_settings("?map=swbf2/kas2&mode=con", &on),
             "?map=swbf2/kas2&mode=con&heroes=1&heroUnlock=1&heroPoints=10&heroSeconds=45&heroAssign=2&heroReturn=0");
-        let off = ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"heroes": 0, "heroPoints": 10}})).unwrap();
+        let off = ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"heroes": 0, "heroPoints": 10, "heroHumansOnly": 1}})).unwrap();
         assert_eq!(with_ai_settings("?map=swbf2/kas2&mode=con", &off), "?map=swbf2/kas2&mode=con&heroes=0");
         assert!(ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"heroAssign": 3}})).is_err());
+        assert!(ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"heroHumansOnly": 2}})).is_err());
     }
 
     #[test]
@@ -2725,6 +2737,42 @@ mod tests {
         fs::write(flat_2004.join("maps/tat2/map.json"), b"{}").unwrap();
         assert!(check_content(&flat_2004.to_string_lossy(), &rotation, "off", OPEN).is_err());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // A mod that remade a map of the game for its own missions leaves the game's missions there on
+    // the game's map: a server plays both in one rotation, whichever comes first.
+    #[test]
+    fn a_rotation_plays_the_games_and_a_mods_missions_of_a_remade_map() {
+        use bfe_content::mods::{ModState, MOD_RECORD_FILE, MOD_STATE_FILE};
+        let dir = std::env::temp_dir().join(format!("bfe-config-remade-map-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let data = dir.join("data");
+        let bf2 = family_dir(&data, GameFamily::Swbf2);
+        fs::create_dir_all(bf2.join("maps/tat2")).unwrap();
+        fixture::write(&bf2, "tat2", "gcw", "eli", "tat2g_eli");
+        fs::write(bf2.join(bfe_content::layout::SWBF2_PREPARE_STATE_FILE), b"{}").unwrap();
+        let mods = dir.join("mods");
+        let prepared = mods.join("remade/prepared/2/swbf2/.content");
+        fs::create_dir_all(prepared.join("maps/tat2")).unwrap();
+        fs::write(prepared.join("maps/tat2/map.json"), br#"{"world":"remade"}"#).unwrap();
+        fixture::write(&prepared, "tat2", "k", "con", "tat2k_con");
+        let record = json!({"id": "remade", "name": "Invented", "game": "swbf2", "preparedHash": "b".repeat(64), "preparedGeneration": 2,
+            "replaces": [{"kind": "side", "target": "side/aaa.lvl"}],
+            "missions": [{"id": "swbf2/tat2:k:con", "map": "tat2", "mapName": "Invented", "era": "k", "mode": "con", "script": "tat2k_con", "online": true}]});
+        fs::write(mods.join("remade").join(MOD_RECORD_FILE), record.to_string()).unwrap();
+        let mut state = ModState::default();
+        state.default.enabled = vec!["remade".into()];
+        fs::write(mods.join(MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
+        let data = data.to_string_lossy().into_owned();
+        let (game, own) = ("swbf2/tat2:gcw:eli".to_string(), "swbf2/tat2:k:con".to_string());
+        for (first, later, world) in [(&game, &own, Value::Null), (&own, &game, json!("remade"))] {
+            let checked = check_content_with(&data, &mods, &[first.clone(), later.clone()], "off", OPEN).unwrap();
+            let map = |root: &Path| -> Value { serde_json::from_slice(&fs::read(family_dir(root, GameFamily::Swbf2).join("maps/tat2/map.json")).unwrap()).unwrap() };
+            assert_eq!(map(&checked.root)["world"], world, "{first}");
+            assert_eq!(entry_root(&mods, &checked.library, first, "off"), checked.root);
+            assert_ne!(map(&entry_root(&mods, &checked.library, later, "off"))["world"], world, "{later}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

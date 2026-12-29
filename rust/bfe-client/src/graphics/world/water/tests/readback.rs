@@ -52,6 +52,7 @@ fn panel(id: usize, depth: f32, right: f32) -> Mesh {
                 position: [base + depth * x, depth * y, base - depth],
                 color: if sky { [1., 0., 0., 0.] } else { [1.; 4] },
                 uv: [0.5; 2],
+                weights0: [255; 4],
                 ..Default::default()
             })
             .to_vec(),
@@ -206,6 +207,28 @@ impl Gpu {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires a graphics adapter, including software Vulkan"]
+fn a_sky_layer_is_multiplied_by_the_color_its_vertices_carry() {
+    let gpu = Gpu::new();
+    let mut dome = panel(1, 4., 2.);
+    for v in &mut dome.vertices {
+        v.weights0 = [255, 255, 128, 255];
+    }
+    let mut clouds = panel(1, 4., 2.);
+    clouds.texture = Some(4);
+    clouds.blend = Blend::Alpha;
+    for v in &mut clouds.vertices {
+        v.weights0 = [128, 0, 0, 128];
+    }
+    let mut world = scene(false, vec![dome, clouds, panel(2, 96., 2.), panel(3, 8., 2.)]);
+    let resident = gpu.prepare(&mut world, &camera_at([2., 2., 2.]), Quality::Low);
+    let mirrors = resident.water.as_ref().unwrap().mirrors.borrow();
+    let image = mirrors[0].sample(&camera_at([2., 2., 2.])).unwrap();
+    // Half red over half blue. Half texture alpha times half vertex alpha covers a quarter.
+    gpu.check(image.view.texture(), 256, 96, [32, 0, 96]);
 }
 
 #[test]

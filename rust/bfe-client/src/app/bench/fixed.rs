@@ -43,7 +43,9 @@ pub(super) fn capture(
         let side = super::value("side").unwrap_or_else(|| entry.side().into());
         let era = entry.era.clone().unwrap_or_else(|| if side == "all" || side == "imp" { "gcw" } else { "cw" }.into());
         // Held while the bench battle reads it.
-        let played = super::super::instant::battle_root(root, family, &entry.map);
+        let played = super::super::instant::battle_root(root, bfe_shell::launch::PlannedBattle {
+            family, map: &entry.map, era: Some(&era), mode: &entry.mode,
+        });
         let root = played.root.clone();
         let selection = MissionSelection { family, map: entry.map.clone(), era, mode: entry.mode.clone(), seed: 7 };
         // heroes=1 turns the battle's heroes on, a team's unlocked for a bot after a second.
@@ -55,7 +57,7 @@ pub(super) fn capture(
         // aiUnits=N fields N bots a team; without it the mission's own count.
         let preferences = MissionPreferences {
             bots_per_team: super::value("aiUnits").and_then(|v| v.parse().ok()),
-            heroes: heroes.then_some(HeroSettings { unlock: HeroUnlock::Seconds(1), assign: HeroAssign::Random, respawn: Some(1) }),
+            heroes: heroes.then_some(HeroSettings { unlock: HeroUnlock::Seconds(1), assign: HeroAssign::Random, respawn: Some(1), ..Default::default() }),
             ..Default::default()
         };
         let (mut setup, journal) = Prepared::developer_mission(&root, &options, &selection, preferences)?;

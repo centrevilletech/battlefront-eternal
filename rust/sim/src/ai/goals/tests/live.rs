@@ -5,6 +5,7 @@ use crate::ai::control::controller::{goal, SquadCommand};
 use crate::ai::control::squads;
 use crate::ai::control::goal_orders::{is_goal_attack, is_goal_base};
 use crate::ai::goals::{census, table::StoredArg, GoalKind};
+use crate::ai::owned::tests::swbf2_plan_json;
 use crate::battle::{f4_tail, rules::ModeParameters};
 use bfe_family::GameFamily;
 
@@ -40,6 +41,289 @@ fn facing_away() -> Vec<BotSpec> {
 }
 
 fn two_deathmatch_teams() -> ArenaRules { ArenaRules::Goals(vec![deathmatch(1, 100.0), deathmatch(2, 100.0)]) }
+
+fn station_arena(pilots: &[BotSpec], enhanced: bool, server: bool, team: f64, health: f64, medical: bool) -> Arena {
+    let pos = [0.0, 0.0, 4.0];
+    let station = BuildingSpec { name: "station", team, pos, health: 100.0, targetable: false };
+    let goals = vec![deathmatch(1, 100.0), Op::Health { name: station.name, value: health }];
+    let supply = crate::gen::PbSupply {
+        position: pos, radius: 8.0, delay: 0.1,
+        health: if medical { 10.0 } else { 0.0 },
+        ammo: if medical { 0.0 } else { 1.0 },
+        ..Default::default()
+    };
+    let plan = swbf2_plan_json(&[([0.0; 3], 5.0), ([0.0, 0.0, -20.0], 5.0)], &[(0, 1)]);
+    let rules = ArenaRules::Station { goals, enhanced, server, supply, plan, second: None };
+    let mut arena = Arena::build(pilots, Some(station), 9999, rules);
+    arena.activate();
+    arena.step_one();
+    let frame = station_frame(&arena);
+    assert_eq!(frame.health, health);
+    assert_eq!(frame.alive(), health > 0.0);
+    arena
+}
+
+fn station_frame(arena: &Arena) -> crate::battle::props::Building {
+    crate::battle::f4::frame_in(&arena.w.battle, arena.building_handle.as_ref().unwrap())
+}
+
+fn repairing(arena: &Arena, character: usize) -> bool {
+    let core = &arena.w.ai.battle().unwrap().runtime.core;
+    core.repairing_station(core.controller_of_character(character).unwrap())
+}
+
+#[test]
+fn space_pilot_selects_the_cutter_restores_service_then_resumes_deathmatch() {
+    for server in [false, true] {
+        for (health, medical, team) in [(50.0, true, 1.0), (0.0, true, 0.0), (0.0, false, 1.0)] {
+            // Approach both a standing medical droid and an ammo wreck from
+            // outside cutter and supply range. Keep one wreck close by.
+            let start = if medical && health == 0.0 { 0.0 } else { -8.0 };
+            let mut arena = station_arena(&[rifle(1.0, 0.0, start, 0.0)], true, server, team, health, medical);
+            let pilot = arena.units[0];
+            let combat = &mut arena.w.sim.store.unit.get_mut(pilot).unwrap().combat;
+            combat.health = 100.0;
+            combat.weapons[0].reserve = 0.0;
+            assert_eq!(combat.selected[0], 0.0);
+            let (mut locked, mut worked, mut resumed, mut served) = (false, false, false, false);
+            for _ in 0..600 {
+                arena.step_one();
+                let frame = station_frame(&arena);
+                let combat = &arena.w.sim.store.unit.get(pilot).unwrap().combat;
+                locked |= repairing(&arena, 0) && combat.selected[0] == 1.0
+                    && matches!(combat.repair_target, Some(crate::gen::RepairTarget::Building(_)));
+                worked |= frame.health == health + if health > 0.0 { 25.0 } else { 20.0 };
+                served |= if medical { combat.health > 100.0 } else { combat.weapons[0].reserve > 0.0 };
+                if !frame.alive() { assert!(!served, "a wreck cannot supply soldiers"); }
+                if frame.health == 100.0 && !repairing(&arena, 0) && arena.controller(0).commands.current.kind == goal::WAIT {
+                    resumed |= arena.bots().unwrap().observe(0) == ("deathmatch", "roam");
+                    if resumed && served { break; }
+                }
+            }
+            assert!(locked && worked, "server={server} medical={medical} health={health} lock={locked} repair={worked}");
+            if start < 0.0 { assert!(arena.unit_pos(0)[2] > start, "the pilot walked to the droid"); }
+            assert!(station_frame(&arena).alive() && served && resumed, "served={served} resumed={resumed}");
+        }
+    }
+}
+
+/// The near station is across the centre line. A second, damaged station is
+/// farther away on the pilot's side. The wall is absent from the authored plan.
+fn station_walk_arena(height: f64, connected: bool, wall: bool, health: f64) -> Arena {
+    let pilot = rifle(1.0, -8.0, 0.0, 0.0);
+    let near = BuildingSpec { name: "near", pos: [8.0, height, 0.0], team: 1.0, health: 100.0, targetable: false };
+    let far = BuildingSpec { name: "far", pos: [-8.0, 0.0, 24.0], team: 1.0, health: 100.0, targetable: false };
+    let hubs = [(pilot.pos, 4.0), (far.pos, 4.0), (near.pos, 4.0), ([8.0, height, 24.0], 4.0)];
+    let mut arcs = vec![(0, 1), (2, 3)];
+    if connected { arcs.push((0, 2)); }
+    let plan = swbf2_plan_json(&hubs, &arcs);
+    let goals = vec![deathmatch(1, 100.0), Op::Health { name: near.name, value: health }, Op::Health { name: far.name, value: 50.0 }];
+    let supply = crate::gen::PbSupply { radius: 8.0, delay: 0.1, health: 10.0, ..Default::default() };
+    let rules = ArenaRules::Station { goals, enhanced: true, server: true, supply, plan, second: Some(far) };
+    let mut arena = Arena::build_with_wall(&[pilot], Some(near), 9999, rules, wall);
+    arena.activate();
+    arena.step_one();
+    assert_eq!(station_frame(&arena).health, health);
+    assert_eq!(far_station_health(&arena), 50.0);
+    arena
+}
+
+fn far_station_health(arena: &Arena) -> f64 {
+    let handle = crate::units::f3_props::owner_in(&arena.w, 1);
+    crate::battle::f4::frame_in(&arena.w.battle, &handle).health
+}
+
+#[test]
+fn a_pilot_can_reach_a_station_inside_a_hub_despite_a_nearer_isolated_centre() {
+    let pilot = rifle(1.0, 0.0, 0.0, 0.0);
+    let station = BuildingSpec { name: "station", team: 1.0, pos: [0.0, 0.0, 14.0], health: 100.0, targetable: false };
+    let goals = vec![deathmatch(1, 100.0), Op::Health { name: station.name, value: 50.0 }];
+    let supply = crate::gen::PbSupply { position: station.pos, radius: 8.0, delay: 0.1, health: 10.0, ..Default::default() };
+    // Each island has a walking link, but only the first disc contains both ends.
+    let hubs = [(pilot.pos, 20.0), ([0.0, 0.0, -30.0], 2.0), ([0.0, 0.0, 20.0], 2.0), ([0.0, 0.0, 30.0], 2.0)];
+    let plan = swbf2_plan_json(&hubs, &[(0, 1), (2, 3)]);
+    let rules = ArenaRules::Station { goals, enhanced: true, server: true, supply, plan, second: None };
+    let mut arena = Arena::build_with_wall(&[pilot], Some(station), 9999, rules, false);
+    arena.activate();
+    for _ in 0..600 {
+        arena.step_one();
+        if station_frame(&arena).health == 100.0 && arena.unit_pos(0)[2] > 5.0 { return; }
+    }
+    panic!("the pilot never reached and repaired the station");
+}
+
+#[test]
+fn a_failed_short_step_does_not_cancel_a_station_already_in_cutter_range() {
+    let mut arena = station_arena(&[rifle(1.0, 0.0, 0.0, std::f64::consts::PI)], true, true, 1.0, 50.0, true);
+    let mut injected = false;
+    for _ in 0..300 {
+        if repairing(&arena, 0) && arena.w.sim.store.unit.get(arena.units[0]).unwrap().combat.repair_target.is_none() {
+            if let Some(agent) = arena.controller_mut(0).agent.as_mut() {
+                agent.helper.obs.failed = true;
+                injected = true;
+            }
+        }
+        arena.step_one();
+        if station_frame(&arena).health == 100.0 { break; }
+    }
+    assert!(injected);
+    assert_eq!(station_frame(&arena).health, 100.0);
+}
+
+#[test]
+fn a_pilot_skips_a_nearer_wreck_on_a_disconnected_route_or_another_deck() {
+    for (height, connected) in [(0.0, false), (16.0, true)] {
+        let mut arena = station_walk_arena(height, connected, false, 0.0);
+        for _ in 0..900 {
+            arena.step_one();
+            if repairing(&arena, 0) {
+                let target = arena.controller(0).commands.current.ref_a.unwrap();
+                let binding = arena.w.ai.battle().unwrap().state.entities.get(target.unit);
+                assert!(matches!(binding, Some(crate::ai::owned::entities::Entity::BuildingService(r)) if r.slot == 1),
+                    "only the farther droid is walkable");
+            }
+            if far_station_health(&arena) == 100.0 { break; }
+        }
+        assert_eq!(station_frame(&arena).health, 0.0);
+        assert_eq!(far_station_health(&arena), 100.0);
+    }
+}
+
+#[test]
+fn a_blocked_station_walk_is_remembered_and_the_pilot_moves_on() {
+    for health in [0.0, 50.0] {
+        let mut arena = station_walk_arena(0.0, true, true, health);
+        let mut claim = None;
+        let mut failed = false;
+        for _ in 0..1500 {
+            arena.step_one();
+            let core = &arena.w.ai.battle().unwrap().runtime.core;
+            if repairing(&arena, 0) {
+                let target = arena.controller(0).commands.current.ref_a.unwrap();
+                if claim.is_none() {
+                    assert!(matches!(arena.w.ai.battle().unwrap().state.entities.get(target.unit),
+                        Some(crate::ai::owned::entities::Entity::BuildingService(r)) if r.slot == 0));
+                    claim = Some(target);
+                }
+                if failed { assert_ne!(Some(target), claim, "the pilot reclaimed a blocked station"); }
+            }
+            if let Some(target) = claim {
+                if core.repair.futile.iter().any(|f| f.target == target.unit) {
+                    assert!(core.repair.reservations.iter().all(|r| r.target != target));
+                    failed = true;
+                }
+            }
+            if far_station_health(&arena) == 100.0 { break; }
+        }
+        assert!(failed, "the blocked walk must release the claim and remember the failure");
+        assert_eq!(station_frame(&arena).health, health);
+        assert_eq!(far_station_health(&arena), 100.0);
+    }
+}
+
+#[test]
+fn station_walk_failure_and_recovery_both_preserve_the_retry_delay() {
+    for recovery in [false, true] {
+        let mut arena = station_walk_arena(0.0, true, false, 50.0);
+        for _ in 0..120 {
+            arena.step_one();
+            if repairing(&arena, 0) && arena.controller(0).has_executor() { break; }
+        }
+        let pilot = arena.controller(0);
+        assert!(repairing(&arena, 0) && pilot.has_executor());
+        let target = pilot.commands.current.ref_a.unwrap();
+        let scan = pilot.station_scan.unwrap();
+        // Feed the two observations separately. A rejected route reports
+        // failure before stranded time accrues. A stall requests recovery
+        // before the agent gets another chance to inspect the walk.
+        for _ in 0..60 {
+            let c = arena.controller_mut(0);
+            if recovery {
+                c.nav_control.as_mut().unwrap().status = 1.0;
+            } else {
+                c.agent.as_mut().unwrap().helper.obs.failed = true;
+            }
+            arena.step_one();
+            if !repairing(&arena, 0) { break; }
+        }
+        assert!(!repairing(&arena, 0));
+        assert_eq!(arena.controller(0).commands.current.kind == goal::RECOVERY, recovery);
+        let book = &arena.w.ai.battle().unwrap().runtime.core.repair;
+        assert!(book.reservations.iter().all(|r| r.target != target));
+        assert!(book.futile.iter().any(|f| f.target == target.unit && f.until > scan));
+        while f64::from(arena.tick + 1) / 60.0 < scan {
+            arena.step_one();
+            assert_eq!(arena.controller(0).station_scan, Some(scan));
+            assert!(!repairing(&arena, 0));
+        }
+    }
+}
+
+#[test]
+fn only_one_free_pilot_claims_the_wreck() {
+    let pilots = [rifle(1.0, -1.0, 0.0, 0.0), rifle(1.0, 1.0, 0.0, 0.0)];
+    let mut arena = station_arena(&pilots, true, true, 1.0, 0.0, false);
+    let mut claimed = [false; 2];
+    for _ in 0..600 {
+        arena.step_one();
+        for (i, ever) in claimed.iter_mut().enumerate() { *ever |= repairing(&arena, i); }
+        assert_ne!(claimed, [true, true], "the second pilot must leave the active job alone");
+        if station_frame(&arena).alive() { break; }
+    }
+    assert!(claimed.contains(&true) && station_frame(&arena).alive());
+}
+
+#[test]
+fn a_nearby_shooter_interrupts_station_work() {
+    use crate::ai::control::world::AlertSource;
+    use crate::ai::nav::math::Vec3;
+    // An enemy already in sight at spawn preempts the repair before it starts.
+    let shooter = BotSpec { human: true, ..rifle(2.0, 0.0, -130.0, 0.0) };
+    let mut arena = station_arena(&[rifle(1.0, 0.0, 0.0, 0.0), shooter], true, true, 1.0, 0.0, false);
+    for _ in 0..300 {
+        arena.step_one();
+        if repairing(&arena, 0) { break; }
+    }
+    assert!(repairing(&arena, 0));
+    let enemy = arena.w.sim.store.unit.get_mut(arena.units[1]).unwrap();
+    let crate::gen::UnitBody::Soldier(body) = &mut enemy.soldier else { unreachable!() };
+    body.position = [0.0, 0.0, -8.0];
+    body.previous = body.position;
+    body.settled = body.position;
+    arena.controller_mut(0).notify_shot(Some(AlertSource::Character(1)), true, Some(Vec3::new(0.0, 0.0, -8.0)));
+    for _ in 0..60 {
+        arena.step_one();
+        if arena.controller(0).commands.current.kind == goal::COMBAT { break; }
+    }
+    assert_eq!(arena.controller(0).commands.current.kind, goal::COMBAT);
+    assert!(!station_frame(&arena).alive());
+}
+
+#[test]
+fn classic_and_ineligible_pilots_leave_the_station_alone() {
+    for (enhanced, team, cutter, tickets) in [(false, 1.0, true, -1.0), (true, 2.0, true, -1.0),
+        (true, 1.0, false, -1.0), (true, 1.0, true, 0.0)] {
+        let mut arena = station_arena(&[rifle(1.0, 0.0, 0.0, 0.0)], enhanced, true, team, 50.0, true);
+        arena.w.sim.store.battle.reinforcements.set(1.0, tickets);
+        if !cutter { arena.w.sim.store.unit.get_mut(arena.units[0]).unwrap().combat.weapons.truncate(1); }
+        for _ in 0..360 {
+            arena.step_one();
+            assert!(!repairing(&arena, 0));
+        }
+        assert_eq!(station_frame(&arena).health, 50.0);
+    }
+}
+
+#[test]
+fn a_mission_can_rule_out_a_wreck_after_admission() {
+    let mut arena = station_arena(&[rifle(1.0, 0.0, 0.0, 0.0)], true, true, 1.0, 0.0, true);
+    crate::units::f3_props::set_unrepairable_in(&mut arena.w.units, 0, true);
+    for _ in 0..360 {
+        arena.step_one();
+        assert!(!repairing(&arena, 0));
+    }
+    assert!(!station_frame(&arena).alive());
+}
 
 fn goal_orders(arena: &Arena, bots: usize) -> usize {
     (0..bots)

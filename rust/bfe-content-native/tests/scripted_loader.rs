@@ -351,3 +351,52 @@ fn bird_flock_only_moves_its_own_parts_and_keeps_even_the_wing_tips_above_the_fl
         assert_eq!(rows, original);
     }
 }
+
+#[test]
+fn sky_colors_reach_both_battle_loaders_without_changing_the_join_fingerprint() {
+    use bfe_content::files::DirFiles;
+    use bfe_content_native::fingerprint;
+    let yard = yard("sky");
+    // The join check reads the soldier's bind positions for navigation clearance.
+    let actor = yard.0.join("sides/alpha/actors/alpha_body");
+    fs::write(actor.with_extension("json"), json!({
+        "bones": [{"name":"root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],
+        "parts": [{"vertexOffset":0,"vertexCount":3,"indexOffset":0,"indexCount":3}]
+    }).to_string()).unwrap();
+    fs::write(actor.with_extension("bin"), [0; 108]).unwrap();
+    fs::write(actor.with_file_name("alpha_body_index.bin"), (0u32..3).flat_map(u32::to_le_bytes).collect::<Vec<_>>()).unwrap();
+    let map = yard.0.join("maps/yard");
+    let path = map.join("map.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record["meshes"] = json!([{"sky":true,"vertexOffset":0,"vertexCount":3,"stride":8,
+        "attributes":["position","normal","uv"],"indexOffset":0,"indexCount":3}]);
+    fs::write(path, record.to_string()).unwrap();
+    fs::write(map.join("geom.bin"), [0; 96]).unwrap();
+    fs::write(map.join("index.bin"), (0u32..3).flat_map(u32::to_le_bytes).collect::<Vec<_>>()).unwrap();
+    let loader = Loader::from_resolved_root(&yard.0, GameFamily::Swbf2);
+    let query = "?map=yard&mission=yard_duel&side=alpha&unit=alpha_soldier";
+    let mission = json!({"sides":["alpha","beta"],"teams":{"1":{"name":"alpha","classes":[["alpha_soldier",1]]}}});
+    let hash = || {
+        let files = DirFiles::from_resolved_root(&yard.0, GameFamily::Swbf2);
+        fingerprint::hash_for_family(&files, GameFamily::Swbf2, query).unwrap()
+    };
+    let original = hash();
+    let load = || loader.load_for_family(GameFamily::Swbf2, "yard", query).unwrap();
+    let plain = || !load().world[0].geometry.attributes.iter().any(|a| a.name == "color");
+    assert!(plain());
+    let pack = yard.0.join("domes/yard/colors.json");
+    fs::create_dir_all(pack.parent().unwrap()).unwrap();
+    let colors = [64u8, 128, 192, 0].repeat(3);
+    let valid = json!({"meshes":[colors]}).to_string();
+    fs::write(&pack, &valid).unwrap();
+    assert_eq!(hash(), original);
+    for content in [load(), loader.load_scripted_mission("yard", query, &mission.to_string()).unwrap()] {
+        let mesh = &content.world[0].geometry;
+        let color = mesh.attributes.iter().find(|a| a.name == "color").expect("battle sky color");
+        assert_eq!(mesh.buffers[color.buffer], colors);
+    }
+    fs::write(&pack, "{").unwrap();
+    assert!(plain());
+    fs::write(&pack, format!("{valid}{}", " ".repeat(4096))).unwrap();
+    assert!(plain(), "a pack larger than the sky's data is ignored");
+}

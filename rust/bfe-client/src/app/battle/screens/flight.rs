@@ -1,6 +1,6 @@
 //! Mounted observations extend the same mission view used for soldier, deployment and result screens.
 use crate::{local::space::{instruments::{ContactName, Label, Mount, Weapon}, History, Pose}, scene::View};
-use bfe_battle_ui::battle2::{BattleView, Bearing, Caption, Contact, Flight, Gauge, Lock, MapPose, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
+use bfe_battle_ui::battle2::{BattleView, Bearing, Caption, Contact, Flight, Gauge, Lock, MapPose, Mode, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use three::{Matrix4, Vector3};
 
@@ -10,8 +10,26 @@ pub(super) struct FlightMap {
     pub(super) symbols: BTreeMap<u32, String>,
 }
 
+/// Where the flight radar shows a point of the world: the middle of its map, and half the map's
+/// reach along X and along Z. A map need not be square.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Chart {
+    center: [f64; 2],
+    half: [f64; 2],
+}
+
+impl Chart {
+    pub(super) fn place(&self, [x, _, z]: [f64; 3]) -> [f32; 2] {
+        let xz = [x, z];
+        std::array::from_fn(|i| (0.5 + (xz[i] - self.center[i]) / (2. * self.half[i])) as f32)
+    }
+}
+
 pub(super) struct Cockpit<'a> {
     pub(super) fraction: f32,
+    /// The radar's map while the player is seated. All the radar shows is placed by it, as his
+    /// own craft is.
+    pub(super) chart: Option<Chart>,
     /// The seat's instruments, or none on foot (the critical systems show either way).
     vehicle: Option<Vehicle<'a>>,
     locked: Option<Target<'a>>,
@@ -31,11 +49,19 @@ impl Cockpit<'_> {
         self.vehicle.is_some()
     }
 
+    /// Where the pilot is on the map. In a one-flag battle the small map turns by his heading as
+    /// it runs on this chart, so the scoring zone lies on its own side of him.
+    fn map_pose(&self, mode: Mode) -> Option<MapPose> {
+        let pose = self.vehicle?.map_pose?;
+        let reach = self.chart.filter(|_| mode == Mode::OneFlag).map(|chart| chart.half.map(|half| half as f32));
+        Some(MapPose { reach, ..pose })
+    }
+
     pub(super) fn view<'a>(&'a self, mission: BattleView<'a>) -> BattleView<'a> {
         match self.vehicle {
             Some(vehicle) => BattleView {
                 body: None,
-                vehicle: Some(vehicle),
+                vehicle: Some(Vehicle { map_pose: self.map_pose(mission.mode), ..vehicle }),
                 locked: self.locked.or(mission.locked),
                 contacts: &self.contacts,
                 systems: if self.systems.is_empty() { mission.systems } else { &self.systems },
@@ -64,6 +90,7 @@ impl FlightMap {
         let Some(now) = frame.cockpit else {
             return Some(Cockpit {
                 fraction: alpha as f32,
+                chart: None,
                 vehicle: None,
                 locked: None,
                 bounds: None,
@@ -86,10 +113,8 @@ impl FlightMap {
         };
         let [x, z, half] = frame.radar;
         let (center, half) = self.chart_extent.unwrap_or(([x, z], [half; 2]));
-        let map = |p: Pose| {
-            let xz = [p.position[0], p.position[2]];
-            std::array::from_fn::<_, 2, _>(|i| (0.5 + (xz[i] - center[i]) / (2. * half[i])) as f32)
-        };
+        let chart = Chart { center, half };
+        let map = |p: Pose| chart.place(p.position);
         let heading = |p: Pose| {
             let [x, y, z, w] = p.rotation;
             (2. * (x * z + w * y)).atan2(1. - 2. * (x * x + y * y)) as f32
@@ -115,6 +140,7 @@ impl FlightMap {
                         previous: heading(hull.previous),
                         current: heading(hull.current),
                     },
+                    reach: None,
                 });
             } else {
                 contacts.push(Contact {
@@ -160,6 +186,23 @@ impl FlightMap {
             bounds = Some([(prev.position, prev.radius), (t.position, t.radius)]);
             let current = camera.and_then(|c| bracket(c, t.position, t.radius));
             let previous = camera.and_then(|c| bracket(c, prev.position, prev.radius));
+            let progress = t.launcher.map_or_else(Gauge::default, |channel| {
+                // A seat can keep its target through a loss of sight. Never blend
+                // a previous lock into a new acquisition between snapshots.
+                let i = usize::from(channel != 0);
+                let continuing = (prev.launcher == t.launcher || prev.fraction == 0.)
+                    && prev.fraction <= t.fraction
+                    && old.weapons[i].map(|w| w.index) == now.weapons[i].map(|w| w.index);
+                let from = if continuing { prev.fraction } else { t.fraction };
+                // The input fraction wraps several times per online snapshot.
+                // Sample the mark and reticle together on the craft's clock.
+                let amount = Sample { previous: from, current: t.fraction }.at(alpha as f32);
+                // Either endpoint can round up to the duration on the wire.
+                // Keep a new confirmation on its tick even when both read 1.
+                let complete = t.locked && (!continuing || prev.locked || alpha >= 1.);
+                let amount = if complete { 1. } else { amount.min(1_f32.next_down()) };
+                Gauge { value: Sample::steady(amount), maximum: 1. }
+            });
             Target {
                 subject: Subject {
                     id: t.id,
@@ -168,13 +211,8 @@ impl FlightMap {
                 team: t.team,
                 name: label,
                 health: Some(gauge(prev.hp, t.hp, t.max_hp)),
-                lock: if t.locked {
-                    Lock::Locked
-                } else {
-                    Lock::Acquiring
-                },
-                // Without a launcher the target is only held.
-                progress: if t.launcher.is_some() { gauge(prev.fraction, t.fraction, 1.) } else { Gauge::default() },
+                lock: if t.locked && progress.value.current == 1. { Lock::Locked } else { Lock::Acquiring },
+                progress,
                 bracket: current.map(|c| {
                     std::array::from_fn(|i| Sample {
                         previous: previous.unwrap_or(c)[i],
@@ -207,7 +245,7 @@ impl FlightMap {
             },
             ground: None,
         };
-        Some(Cockpit { fraction: alpha as f32, vehicle: Some(vehicle), locked, bounds, launcher: now.target.and_then(|t| t.launcher), contacts, systems, leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some() })
+        Some(Cockpit { fraction: alpha as f32, chart: Some(chart), vehicle: Some(vehicle), locked, bounds, launcher: now.target.and_then(|t| t.launcher), contacts, systems, leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some() })
     }
 }
 
@@ -252,7 +290,7 @@ pub(super) fn radar_symbols(
     Ok(symbols)
 }
 
-fn caption<'a>(
+pub(super) fn caption<'a>(
     label: &'a Label,
     catalog: &bfe_render::hud_model2::catalog::Catalog,
 ) -> Caption<'a> {
@@ -345,6 +383,86 @@ mod tests {
     use super::*;
 
     #[test]
+    fn space_lock_marks_follow_the_craft_clock_and_never_replay_a_lost_lock() {
+        use crate::local::space::{
+            instruments::{Cockpit as Instruments, CockpitInput, CockpitLockInput, CockpitTargetFacts, CockpitWeaponInput, Names},
+            Frame,
+        };
+        use bfe_sim::space::flight::{SpaceFlightProfile, SpaceLockTargetKind, SpaceOrdnanceKind, SpaceWeaponSpec};
+        use bfe_sim::space::SPACE_FIXED_DT as DT;
+
+        let profile = SpaceFlightProfile {
+            weapons: vec![SpaceWeaponSpec {
+                channel: 1, launcher: true, ordnance_kind: SpaceOrdnanceKind::Missile, lock_time: 4. * DT,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let names = std::sync::Arc::new(Names::from_parts(std::slice::from_ref(&profile), &[], None));
+        let map = FlightMap::default();
+        let catalog = bfe_render::hud_model2::catalog::Catalog::default();
+        let mut history = History::new(Default::default());
+        let publish = |history: &mut History, tick, prev_tick, id, life, ticks: f64, locked| {
+            let cockpit = Instruments::build(CockpitInput {
+                slot: 0, generation: 1, seat: 0, can_land: false, flight_state: 2, team: 1,
+                profile_index: 0, profile: &profile, hull: 1., hull_max: 1., speed: 0., energy: 1.,
+                weapons: &[CockpitWeaponInput { index: 0, selected: true, ammo_in_clip: 1, heat: 0. }],
+                lock: Some(CockpitLockInput {
+                    kind: SpaceLockTargetKind::Fighter, weapon_index: 0, target_index: id, progress: ticks * DT, locked,
+                }),
+            }, |_, index| Some(CockpitTargetFacts {
+                id: index as u32, life, team: 2, name: ContactName::Craft(0), hp: 1., max_hp: 1.,
+                position: [0., 0., 100.], radius: 1.,
+            }));
+            history.publish(&mut Frame {
+                tick, prev_tick, labels: Some(names.clone()), cockpit: Some(cockpit), ..Default::default()
+            });
+        };
+        let mark = |history: &History, at| {
+            let c = map.sample(history, at, None, &catalog).unwrap();
+            let t = c.locked.unwrap();
+            // Neither end of an input tick should change the sampled mark.
+            assert_eq!(t.progress.fill(0.), t.progress.fill(1.));
+            (c.launcher, t.lock, t.progress.fill(0.))
+        };
+        publish(&mut history, 10, None, 1, 1, 0., false);
+        assert_eq!(mark(&history, 10.), (None, Lock::Acquiring, 0.));
+        publish(&mut history, 11, None, 1, 1, 1., false);
+        assert_eq!(mark(&history, 10.5), (Some(1), Lock::Acquiring, 0.125));
+        publish(&mut history, 12, None, 1, 1, 2., false);
+        assert_eq!(mark(&history, 11.5), (Some(1), Lock::Acquiring, 0.375));
+        publish(&mut history, 15, Some(12), 1, 1, 4., true);
+        assert_eq!(mark(&history, 13.5), (Some(1), Lock::Acquiring, 0.75));
+        assert_eq!(mark(&history, 15.), (Some(1), Lock::Locked, 1.));
+        // The zero after losing sight fell between snapshots.
+        publish(&mut history, 18, Some(15), 1, 1, 1., false);
+        assert_eq!(mark(&history, 15.5), (Some(1), Lock::Acquiring, 0.25));
+        // A different craft and a new life both start with their own sample.
+        publish(&mut history, 21, Some(18), 2, 1, 2., false);
+        assert_eq!(mark(&history, 19.), (Some(1), Lock::Acquiring, 0.5));
+        publish(&mut history, 24, Some(21), 2, 1, 4., true);
+        assert_eq!(mark(&history, 24.), (Some(1), Lock::Locked, 1.));
+        publish(&mut history, 27, Some(24), 2, 2, 0., false);
+        assert_eq!(mark(&history, 25.), (None, Lock::Acquiring, 0.));
+        // A gap can span a whole acquisition. The same target was still at
+        // zero on the last update, so do not show completion ahead of time.
+        publish(&mut history, 33, Some(27), 2, 2, 4., true);
+        assert_eq!(mark(&history, 30.), (Some(1), Lock::Acquiring, 0.5));
+        assert_eq!(mark(&history, 33.), (Some(1), Lock::Locked, 1.));
+        publish(&mut history, 39, Some(33), 2, 2, 4., false);
+        let (_, lock, amount) = mark(&history, 39.);
+        assert!(lock == Lock::Acquiring && amount < 1.);
+        // A rounded observation is still incomplete throughout the interval
+        // leading up to the next snapshot's confirmation.
+        publish(&mut history, 40, Some(39), 2, 2, 4., true);
+        let (_, lock, amount) = mark(&history, 39.75);
+        assert!(lock == Lock::Acquiring && amount < 1.);
+        // A new target first seen with a full lock has no earlier sample.
+        publish(&mut history, 42, Some(40), 3, 1, 4., true);
+        assert_eq!(mark(&history, 41.), (Some(1), Lock::Locked, 1.));
+    }
+
+    #[test]
     fn radar_uses_only_the_selected_maps_symbols_and_shares_class_art() {
         let root = std::env::temp_dir().join(format!("bfe-flight-symbols-{}", std::process::id()));
         let folder = root.join("maps/garden/hud");
@@ -362,6 +480,60 @@ mod tests {
         assert_eq!(found.keys().copied().collect::<Vec<_>>(), [4, 12]);
         assert!(radar_symbols(&root, "meadow", &classes, |_, _| unreachable!()).unwrap().is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // On a map twice as wide as it is deep, a scoring zone 100 m ahead of the pilot is ahead of him
+    // on the radar too. The launcher's square map would put it behind him, at 0.7 to his 0.8.
+    #[test]
+    fn a_scoring_zone_ahead_of_the_pilot_is_ahead_on_the_radar_of_a_map_that_is_not_square() {
+        use crate::local::space::{instruments, Frame, Hull};
+        use bfe_battle_ui::spawn::view::MapProjection;
+        let map = FlightMap { chart_extent: Some(([0., 0.], [1_000., 500.])), ..Default::default() };
+        let square = MapProjection { map_x: 0., map_z: 0., map_half: 1_000., ..Default::default() };
+        let catalog = bfe_render::hud_model2::catalog::Catalog::default();
+        let seated = |mount| {
+            let pilot = Pose { position: [0., 40., 300.], rotation: [0., 0., 0., 1.], ..Default::default() };
+            let mut history = History::new(Default::default());
+            history.publish(&mut Frame {
+                tick: 1,
+                cockpit: Some(instruments::Cockpit {
+                    mount, slot: 4, generation: 2, seat: 0, can_land: false, flight_state: 2, team: 1,
+                    hull: 1., hull_max: 1., speed: 0., speed_max: 1., energy: 0., energy_max: 0.,
+                    weapons: [None; 2], target: None,
+                }),
+                labels: Some(std::sync::Arc::new(instruments::Names::from_parts(&[], &[], None))),
+                hulls: vec![Hull { id: 4, generation: 2, team: 1, previous: pilot, current: pilot, ..Default::default() }],
+                ..Default::default()
+            });
+            history
+        };
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5;
+        let place = |cockpit, at| super::super::view::radar_point(cockpit, square, at).map(|s| s.at(1.));
+
+        let history = seated(Mount::Fighter(0));
+        let cockpit = map.sample(&history, 1., None, &catalog).unwrap();
+        let pose = cockpit.vehicle.and_then(|v| v.map_pose).expect("the pilot's place");
+        let own = pose.map.map(|s| s.at(1.));
+        assert!(near(own, [0.5, 0.8]), "{own:?}");
+        assert_eq!(pose.yaw.at(1.), 0., "he faces +Z");
+        // Only a one-flag battle's small map allows for the chart's shape.
+        let reach = |mode| cockpit.map_pose(mode).expect("the pilot's place").reach;
+        assert_eq!(reach(Mode::OneFlag), Some([1_000., 500.]));
+        for mode in [Mode::HeroAssault, Mode::SpaceAssault, Mode::Other] { assert_eq!(reach(mode), None); }
+        let ahead = place(Some(&cockpit), [0., 0., 400.]);
+        assert!(near(ahead, [0.5, 0.9]), "ahead of him, not behind: {ahead:?}");
+        let aside = place(Some(&cockpit), [100., 0., 300.]);
+        assert!(near(aside, [0.55, 0.8]), "level with him, on its own side: {aside:?}");
+
+        // A ship's gun has no place of its own on the map, whose marks lie by the same chart.
+        let history = seated(Mount::Turret(0));
+        let gun = map.sample(&history, 1., None, &catalog).unwrap();
+        assert!(gun.vehicle.is_some_and(|v| v.map_pose.is_none()));
+        assert!(near(place(Some(&gun), [0., 0., 400.]), [0.5, 0.9]));
+
+        // On foot the player's own place comes from the square map, and so do the marks.
+        assert!(near(place(None, [0., 0., 400.]), [0.5, 0.7]));
+        assert!(near(place(None, [0., 0., 300.]), [0.5, 0.65]));
     }
 
     // A launcher half way through a nine-round clip shows the infinity mark, not 4, and

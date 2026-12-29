@@ -79,6 +79,7 @@ pub struct History {
     // The keys of the newest command the authority has applied, and its life.
     // Replay holds them through ticks that have no pending command of their own.
     held: u32,
+    foot_axes: [f64; 2],
     held_generation: f64,
     // The same for a flyer's controls (throttle, brake, roll, boost).
     flight_held: u32,
@@ -106,6 +107,7 @@ impl Default for History {
             count: 0,
             refused: 0,
             held: 0,
+            foot_axes: [0.; 2],
             held_generation: -1.,
             flight_held: 0,
             held_pilot: bfe_sim::space::local::PilotControls::default(),
@@ -122,6 +124,7 @@ impl History {
         self.at = 0;
         self.count = 0;
         self.held = 0;
+        self.foot_axes = [0.; 2];
         self.held_generation = -1.;
         self.flight_held = 0;
         self.held_pilot = bfe_sim::space::local::PilotControls::default();
@@ -133,6 +136,7 @@ impl History {
     pub fn acknowledge(&mut self, sequence: f64) {
         while self.count != 0 && self.rows[self.at].sequence <= sequence {
             self.held = self.rows[self.at].held;
+            self.foot_axes = self.rows[self.at].foot_axes;
             if self.held_generation != self.rows[self.at].generation {
                 self.held_pilot = bfe_sim::space::local::PilotControls::default();
                 self.held_swbf2_controls = bfe_sim::units::infantry::Controls::default();
@@ -168,6 +172,9 @@ impl History {
     // replaces them. Another life starts with none.
     pub fn held(&self, generation: f64) -> u32 {
         if self.held_generation == generation { self.held } else { 0 }
+    }
+    fn foot_axes(&self, generation: f64) -> [f64; 2] {
+        if self.held_generation == generation { self.foot_axes } else { [0.; 2] }
     }
     pub fn flight_held(&self, generation: f64) -> u32 {
         if self.held_generation == generation { self.flight_held } else { 0 }
@@ -249,6 +256,23 @@ impl History {
         self.space_sent[at] = false;
         self.swbf2_controls[at] = bfe_sim::units::infantry::Controls::default();
         self.count += 1;
+    }
+    /// When the sender reports a new press for a held trigger, predict that press once.
+    pub(super) fn pressed(&mut self, fires: &[bfe_presentation::network::outbound::Fire]) {
+        use bfe_sim::gen::ClientAction;
+        let Some(newest) = self.count.checked_sub(1) else { return };
+        let row = &mut self.rows[(self.at + newest) % COMMANDS];
+        for fire in fires.iter().filter(|fire| fire.pressed && !fire.held) {
+            let (count, id, action) = if fire.button == 0 {
+                (&mut row.primary_count, &mut row.primary_id, ClientAction::FirePrimary)
+            } else {
+                (&mut row.secondary_count, &mut row.secondary_id, ClientAction::FireSecondary)
+            };
+            if *count == 0 {
+                (*count, *id) = (1, 0.);
+                row.actions |= 1 << action as u8;
+            }
+        }
     }
     /// Attach the exact 2005 soldier controls produced for the command with `sequence`.
     pub fn set_swbf2_controls(&mut self, sequence: f64, controls: bfe_sim::units::infantry::Controls) {
@@ -536,8 +560,8 @@ pub struct Replay {
     /// A 2005 battle's class tuning by class id, read from this client's
     /// copy of the matched content by the rule the server's admission uses.
     pub swbf2_classes: Vec<Option<bfe_sim::movement::soldier::swbf2::Tuning>>,
-    /// Stamina per second for each class with a 2005 invisibility field.
-    swbf2_cloak_drain: Vec<Option<f64>>,
+    /// The 2005 stealth field of each class that has one.
+    swbf2_stealth: Vec<Option<bfe_sim::units::infantry::CloakDef>>,
     /// Per-class 2005 melee combo machines for own-hero prediction.
     swbf2_melee_machines: Vec<Option<bfe_sim::combat::combo::ComboMachine>>,
     /// Retained per-frame scratch copying pending 2005 controls without allocating.
@@ -656,18 +680,20 @@ impl Replay {
 
     /// The first visible surface in the 2005 weapon's line of sight. A wall or another
     /// collision body in front of the building prevents its identification.
-    pub(crate) fn aimed_building(&self, receiver: &Receiver, (from, dir): ([f64; 3], [f64; 3]), far: f64) -> Option<usize> {
+    pub(crate) fn aimed_building(&self, (from, dir): ([f64; 3], [f64; 3]), far: f64, ignore: i32, visible: u32) -> Option<usize> {
         let length = dir[0].hypot(dir[1]).hypot(dir[2]);
         if !length.is_finite() || length <= f64::EPSILON {
             return None;
         }
-        let ignore = self.mounted_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
-        // A hangar membrane stops infantry rounds but leaves the ship beyond it visible.
-        let (body, _, _) = bfe_sim::space::flight::cast_flyer_ray(
-            from, dir.map(|v| v / length), far, ignore, &self.space.as_ref()?.meta.data.bounds,
-            &mut self.collision.borrow_mut(), self.world as usize,
+        let (body, _) = super::space_hulls::sight_ray(
+            &mut self.collision.borrow_mut(), self.world, ignore, &self.space.as_ref()?.meta.data.bounds,
+            (from, dir.map(|v| v / length)), far,
         )?;
-        self.props.building_for_body(u32::try_from(body).ok()?)
+        // In chase view the weapon and the camera need not see the same surface.
+        if u32::try_from(body).ok()? != visible {
+            return None;
+        }
+        self.props.building_for_body(visible)
     }
 
     /// The mounted subject stays out of its camera and aiming rays.
@@ -687,6 +713,21 @@ impl Replay {
             }
             _ => None,
         }
+    }
+    /// The ship gun the player works from a chair, by its building.
+    pub(crate) fn chair(&self, receiver: &Receiver) -> Option<usize> {
+        use crate::local::flight_view::OwnSpaceOverride;
+        let space = receiver.space.as_ref()?;
+        match self.space.as_ref().and_then(|s| s.override_pose.as_ref()) {
+            Some(OwnSpaceOverride::Chair { chair, .. }) => Some(chair.building),
+            Some(_) => None,
+            None => Some(space.sample(receiver.clock.shown)?.0.chair?.building),
+        }
+    }
+    /// The body the target panel's sight passes through: the player's mount, or the
+    /// ship gun worked from a chair, which stands in its own gunner's view.
+    pub(crate) fn sight_body(&self, receiver: &Receiver) -> Option<u32> {
+        self.mounted_body(receiver).or_else(|| self.built_body(self.chair(receiver)?))
     }
     /// The body that stands for building `index` now.
     pub(crate) fn built_body(&self, index: usize) -> Option<u32> {
@@ -767,11 +808,11 @@ impl Replay {
         let mounted = Box::new(super::checkpoint::Mounted::new(&defs, &mut owner, None, &buildings)?);
         owner.reserve_native(4096, 32);
         // A 2005 battle's soldier classes, by the rule its admission reads them.
-        let mut swbf2_cloak_drain = Vec::new();
+        let mut swbf2_stealth = Vec::new();
         let (mut swbf2_classes, mut swbf2_melee_machines, mut swbf2_refused) = (Vec::new(), Vec::new(), None);
         if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
             swbf2_classes = vec![None; defs.registry.classes.len() + 1];
-            swbf2_cloak_drain = vec![None; swbf2_classes.len()];
+            swbf2_stealth = vec![None; swbf2_classes.len()];
             swbf2_melee_machines = vec![None; defs.registry.classes.len() + 1];
             for c in super::checkpoint::player_classes(&defs) {
                 match bfe_sim::movement::soldier::swbf2::classes::of_class(&content.content, &defs, c) {
@@ -779,7 +820,7 @@ impl Replay {
                         if let Some(id) = c.registry_id {
                             if let Some(slot) = swbf2_classes.get_mut(id as usize) {
                                 *slot = Some(tuning);
-                                swbf2_cloak_drain[id as usize] = bfe_sim::units::infantry::cloak_drain(&c.record);
+                                swbf2_stealth[id as usize] = bfe_sim::units::infantry::cloak_def(&c.record);
                             }
                             let side = defs.names.text(c.side);
                             if let (Some(slot), Ok(Some(machine))) = (
@@ -825,7 +866,7 @@ impl Replay {
             owner,
             classes,
             swbf2_classes,
-            swbf2_cloak_drain,
+            swbf2_stealth,
             swbf2_melee_machines,
             swbf2_cmd_controls: Vec::with_capacity(COMMANDS),
             swbf2_refused,
@@ -1421,6 +1462,7 @@ impl Replay {
             commands_at,
             commands_count,
             held: sender.history.held(r.own.generation),
+            foot_axes: sender.history.foot_axes(r.own.generation),
             check_tick: self.shown_tick,
             mouse_scale: 1.,
             ..Default::default()
@@ -1522,6 +1564,7 @@ impl Replay {
                 Some(tuning) => {
                     self.owner.configure_actor_for_family(&[0.], bfe_family::GameFamily::Swbf2)?;
                     self.owner.configure_swbf2(tuning)?;
+                    self.owner.set_swbf2_stealth(self.swbf2_stealth.get(r.own.class).copied().flatten());
                     let machine = self
                         .swbf2_melee_machines
                         .get(r.own.class)
@@ -1537,10 +1580,6 @@ impl Replay {
         // as the authority's.
         let bonus = r.mission.as_ref().zip(r.roster.local).map_or(0, |(mission, slot)| mission.bonus_of(slot));
         self.owner.set_swbf2_endurance(bonus & 1 << 6 != 0);
-        let drain = self.swbf2_cloak_drain.get(r.own.class).copied().flatten().filter(|_| {
-            r.swbf2_cloak((r.own.id as u32, r.own.generation as u32)).is_some_and(|(_, _, active)| active)
-        });
-        self.owner.set_swbf2_cloak_drain(drain);
         Ok(true)
     }
 }
@@ -1709,18 +1748,43 @@ mod control_settings_tests {
     }
 
     #[test]
+    fn replay_presses_a_trigger_that_was_down_when_he_came_to_it() {
+        use bfe_presentation::network::outbound::Fire;
+        let row = |c: &ClientCommand, fire: Fire| {
+            let mut history = History::default();
+            history.push(c, &ClientLook::default(), &ClientFlightCommand::default(), 1., 1., 1.);
+            history.pressed(&[fire]);
+            let mut words = Vec::new();
+            let (at, _) = history.write(&mut words);
+            let c = ClientCommand::take(&words[at as usize..], &[]);
+            (c.actions, c.primary_count, c.primary_id, c.secondary_count)
+        };
+        let press = 1 << bfe_sim::gen::ClientAction::FirePrimary as u8;
+        let down = Fire { button: 0, pressed: true, held: false };
+        let holding = ClientCommand { held: 1 << bfe_sim::gen::ClientHeld::Primary as u8, ..Default::default() };
+        assert_eq!(row(&holding, down), (press, 1, 0., 0));
+        assert_eq!(row(&holding, Fire { held: true, ..down }), (0, 0, 0., 0), "he goes on holding");
+        assert_eq!(row(&holding, Fire { pressed: false, ..down }), (0, 0, 0., 0), "he lets go");
+        let own = ClientCommand { actions: press, primary_count: 2, primary_id: 7., ..holding };
+        assert_eq!(row(&own, down), (press, 2, 7., 0), "his own presses stand");
+    }
+
+    #[test]
     fn replay_holds_the_keys_of_the_last_applied_command() {
-        let forward = ClientCommand { held: 1, ..Default::default() };
+        let forward = ClientCommand { held: 1, foot_axes: [0.5, 0.03], ..Default::default() };
         let mut history = History::default();
         history.push(&forward, &ClientLook::default(), &ClientFlightCommand::default(), 10., 4., 1.);
         history.push(&ClientCommand::default(), &ClientLook::default(), &ClientFlightCommand::default(), 13., 4., 2.);
         // The world has applied the first: ticks 11 and 12 replay with its key down.
         history.acknowledge(1.);
         assert_eq!(history.held(4.), 1);
+        assert_eq!(history.foot_axes(4.), forward.foot_axes);
         // Another life starts with nothing held.
         assert_eq!(history.held(5.), 0);
+        assert_eq!(history.foot_axes(5.), [0.; 2]);
         history.acknowledge(2.);
         assert_eq!(history.held(4.), 0);
+        assert_eq!(history.foot_axes(4.), [0.; 2]);
     }
 }
 

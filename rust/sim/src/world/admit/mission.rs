@@ -435,7 +435,7 @@ impl MissionSelection {
 /// Budget the placed objects and equipment before assigning class quotas.
 /// Session admission still checks the constructed world's full census and keyframe.
 fn roster_limit(
-    battle: &Battle, buildings: &[usize], teams: &ContentValue, scale: f64, ceiling: u32,
+    battle: &Battle, mode: &str, buildings: &[usize], teams: &ContentValue, scale: f64, ceiling: u32,
 ) -> Result<u32, AdmitError> {
     let hulls = match &battle.vehicle_def {
         Some(data) => super::rows::fleet::hulls(data, &battle.world)?.len(),
@@ -492,6 +492,7 @@ fn roster_limit(
         specialists: Some(2),
         world_anims: map.is_some_and(|m| !m.world_animations.groups.is_empty()),
         space: map.is_some_and(|m| !m.has_terrain),
+        one_flag: mode == "1flag",
     };
     let bounds = crate::wire::bounds::for_battle(battle.family, &battle.map_data).map_err(error)?;
     let capacity = crate::wire::bounds::Capacity::FULL;
@@ -1112,7 +1113,7 @@ pub(super) fn prepare<T>(
     let (mut teams, mut notes) = team_rows(&rules, &battle, ceiling, bots, reason)?;
     let scale = options.bots.unit_scale();
     if options.bots.fielded {
-        let limit = roster_limit(&battle, &building_sources, &teams, scale, ceiling)?;
+        let limit = roster_limit(&battle, mode, &building_sources, &teams, scale, ceiling)?;
         if limit < ceiling {
             (teams, notes) = team_rows(&rules, &battle, limit, bots, "protocol capacity")?;
         }
@@ -1141,8 +1142,9 @@ pub(super) fn prepare<T>(
     // the body and weapon factories have been sealed. Reserve cold stock
     // only for additional soldiers in this mission's loaded side packages.
     // The declaration itself must still name one of them at deployment.
+    let ai_heroes = battle_rules.ai_heroes && !preferences.heroes.is_some_and(|page| page.humans_only);
     let scripted_classes = (options.heroes && options.bots.fielded && bots > 0 && scale > 0.
-        && battle_rules.ai_heroes && rules.host().selects_classes).then(|| {
+        && ai_heroes && rules.host().selects_classes).then(|| {
         let mut names = Vec::new();
         for class in &roster.classes {
             if class.has_actor && matches!(class.base.as_str(), "soldier" | "walkerdroid")
@@ -1318,7 +1320,7 @@ pub(super) fn prepare<T>(
         crate::battle::rules::awards::MedalCareer::Career(preferences.career.unwrap_or_default())
     });
     fresh.set_award_weapons_disabled(!battle_rules.award_weapons);
-    fresh.battle.ai_heroes = battle_rules.ai_heroes;
+    fresh.battle.ai_heroes = ai_heroes;
     if opt.heroes && !opt.bots.fielded {
         admit_player_heroes(&mut fresh.sim.store.spawning);
     }

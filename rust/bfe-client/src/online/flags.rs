@@ -9,7 +9,7 @@
 //! are colorized in the viewer's friendly blue or enemy red via `vertexTint`.
 use super::{lights::SceneLights, receiver::Receiver, unit_light::UnitLight};
 use crate::{
-    characters::{cloth, Characters},
+    characters::{cloth, CarrierPose, Characters},
     render_bridge::Bridge,
 };
 use bfe_content::Value as Source;
@@ -128,6 +128,14 @@ struct DrawnFlag {
     rows: Vec<[f64; draw::REC_STRIDE]>,
 }
 
+#[derive(Clone, Copy)]
+struct SeatedCarrier {
+    epoch: f64,
+    unit: (u32, u32),
+    tick: u32,
+    leaving: bool,
+}
+
 /// Live 2005 flag presentation state. Empty (no-op) on 2004 battles.
 pub struct Flags {
     active: bool,
@@ -142,6 +150,7 @@ pub struct Flags {
     tint_bytes: Vec<u8>,
     drawn: Vec<DrawnFlag>,
     anchors: Vec<[f32; 3]>,
+    seated: [Option<SeatedCarrier>; MAX_FLAGS],
 }
 
 #[derive(Deserialize)]
@@ -373,9 +382,14 @@ fn piloted_craft(history: &crate::local::space::History, shown: f64, unit: u32) 
     Some(hull.previous.matrix(&hull.current, alpha))
 }
 
+/// The body a carried flag is drawn on, unless it is hidden or is not where its soldier is.
+pub(crate) fn worn(pose: Option<CarrierPose>, left_behind: bool) -> Option<(Matrix4, bool)> {
+    pose.filter(|pose| !pose.hidden && !left_behind).map(|pose| (pose.matrix, pose.attached))
+}
+
 /// Where a carried flag is drawn: on the craft or vehicle its carrier rides, else on
 /// his drawn body, else at the place the world gives it.
-fn carried_world(
+pub(crate) fn carried_world(
     ridden: Option<Matrix4>,
     worn: Option<(Matrix4, bool)>,
     position: [f64; 3],
@@ -697,6 +711,7 @@ impl Flags {
             tint_bytes: Vec::new(),
             drawn: Vec::new(),
             anchors: Vec::new(),
+            seated: [None; MAX_FLAGS],
         }
     }
 
@@ -891,6 +906,7 @@ impl Flags {
             tint_bytes: vec![255u8; max_vertices * 4],
             drawn: Vec::with_capacity(MAX_FLAGS),
             anchors: Vec::with_capacity(MAX_FLAGS),
+            seated: [None; MAX_FLAGS],
         })
     }
 
@@ -966,7 +982,11 @@ impl Flags {
         let own_unit = (receiver.own.id as u32, receiver.own.generation as u32);
 
         for (slot_idx, flag) in flags.iter().take(MAX_FLAGS).enumerate() {
-            let anchor = Self::indicator_world(receiver, characters, character_slots, hud, flag);
+            let carrier = flag.carrier.and_then(|(slot, _)| {
+                Self::find_carrier_unit(receiver, character_slots, hud, slot)
+            });
+            let left_behind = self.left_behind(slot_idx, receiver, characters, carrier, flag);
+            let anchor = Self::indicator_world(receiver, characters, carrier, left_behind, flag);
             self.anchors.push(anchor);
             let carried = flag.carrier.is_some();
             let raw_geom = flag.geometry.as_deref().unwrap_or("");
@@ -985,7 +1005,7 @@ impl Flags {
                     // Own carried flag is hidden in first person (`player1_1stperson_hastheflag`).
                     continue;
                 }
-                let unit = Self::find_carrier_unit(receiver, character_slots, hud, roster_slot);
+                let unit = carrier;
                 let pose = unit.and_then(|id| characters.carrier_pose(id, meta.attach_bone.as_deref()));
                 let hidden = pose.as_ref().is_some_and(|pose| pose.hidden);
                 if hidden && unit == Some(own_unit) && own_first_person && !spectator {
@@ -998,8 +1018,7 @@ impl Flags {
                         .then_some(receiver.own.mount)
                         .flatten()
                         .and_then(|(mid, mgen, _)| hulls.drawn((mid, mgen))));
-                let worn = pose.filter(|pose| !pose.hidden).map(|pose| (pose.matrix, pose.attached));
-                carried_world(ridden, worn, flag.position, meta.carried_offset)
+                carried_world(ridden, worn(pose, left_behind), flag.position, meta.carried_offset)
             } else {
                 translation_matrix(flag.position[0], flag.position[1], flag.position[2])
             };
@@ -1197,28 +1216,61 @@ impl Flags {
         &self.anchors
     }
 
+    /// Whether the carrier's body can still be drawn where he boarded a craft.
+    /// Network snapshots repeat that pose while he is seated, and his body then
+    /// moves from it to where he got out. Local pilots keep a live pose.
+    pub(crate) fn left_behind(
+        &mut self,
+        slot: usize,
+        receiver: &Receiver,
+        characters: &Characters,
+        carrier: Option<(u32, u32)>,
+        flag: &FlagSight,
+    ) -> bool {
+        let seated = &mut self.seated[slot];
+        if flag.carrier.is_none() {
+            *seated = None;
+        }
+        let Some(unit) = carrier else { return false };
+        let tick = receiver.swbf2_summary_tick() as u32;
+        if receiver.is_space_seated(unit.0) {
+            *seated = Some(SeatedCarrier { epoch: receiver.epoch, unit, tick, leaving: false });
+            return true;
+        }
+        let Some(stay) = seated.as_mut().filter(|s| s.epoch == receiver.epoch && s.unit == unit) else {
+            return false;
+        };
+        // Keep the first tick on foot, even while the delayed hull is still
+        // visible. Later packets must not move it.
+        if !stay.leaving {
+            stay.tick = stay.tick.max(tick.saturating_sub(1));
+            stay.leaving = true;
+        }
+        characters.drawn_tick(unit).is_some_and(|drawn| drawn <= stay.tick)
+    }
+
     /// World-space anchor for the 2D HUD on-screen flag indicator above a carrier's head
     /// (or above a dropped flag), using live character head poses when available.
-    fn indicator_world(
+    pub(crate) fn indicator_world(
         receiver: &Receiver,
         characters: &mut Characters,
-        character_slots: &std::collections::HashMap<u32, (u32, u16)>,
-        hud: &super::hud::Hud,
+        carrier: Option<(u32, u32)>,
+        left_behind: bool,
         flag: &FlagSight,
     ) -> [f32; 3] {
-        if let Some((roster_slot, _)) = flag.carrier {
-            if let Some(unit_id) =
-                Self::find_carrier_unit(receiver, character_slots, hud, roster_slot)
-            {
-                let craft = receiver.space.as_ref()
-                    .and_then(|history| piloted_craft(history, receiver.clock.shown, unit_id.0));
-                if let Some(craft) = craft {
-                    // A pilot's own body stays where he boarded.
+        if flag.carrier.is_some() {
+            if let Some(unit) = carrier {
+                // Prefer the pilot's interpolated hull to the newest flag sample.
+                if let Some(craft) = receiver.space.as_ref()
+                    .and_then(|history| piloted_craft(history, receiver.clock.shown, unit.0))
+                {
                     let e = &craft.elements;
                     return [e[12] as f32, (e[13] + 2.35) as f32, e[14] as f32];
                 }
-                if let Some(head) = characters.head_world(unit_id) {
-                    return [head[0] as f32, head[1] as f32, head[2] as f32];
+                if !left_behind {
+                    if let Some(head) = characters.head_world(unit) {
+                        return head.map(|axis| axis as f32);
+                    }
                 }
             }
             return [

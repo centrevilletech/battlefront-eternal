@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-66`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-67`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,49 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Battlefront II space battles after Preview 504.** In `bfe-sim-67`, remote
+guns with a full turn of yaw can track and fire through the rear heading
+in either direction. Narrow arcs keep their stops. When a ship loses its
+pilot in flight, the last eligible bot gunner takes the stick. Other riders
+keep their seats. These changes affect both AI modes. Ground battles,
+Battlefront (2004) and the wire layout are unchanged.
+
+**Space Capture the Flag after Preview 504.** In `bfe-sim-67`, Enhanced
+Battlefront II pilots can fly for a free flag and carry it to their
+team's scoring area. Classic flight orders, the mission's scoring rules
+and the wire format are unchanged.
+
+**The Bothan Spy after Preview 504.** Revision `bfe-sim-67` changes the
+Battlefront II stealth field.
+
+- A press pays the initial cost. The continuous drain begins when the
+  start finishes, after 0.3 seconds for the Spy. During the start the
+  device ignores another press. Putting it away cancels the start without
+  a refund.
+- Ordinary stamina recovery continues. Standing still restores more than
+  running. Sprinting costs stamina on top of the field's drain. The field
+  switches off when stamina cannot pay the next debit.
+- Switching to another primary leaves the field on for its
+  `InvisibilityPersistTime`, one second for the Spy. The field then
+  switches off and fades even if the Spy has switched back. Another
+  switch away restarts the timer.
+- Firing the Incinerator, using the health aura or throwing a time bomb
+  leaves the field running. Damage or healing starts the fade back to
+  invisibility from zero on the same tick.
+
+The player's own correction carries the field's clock in the device's
+weapon row. The shot pattern is 0 while off, 1 during the start, 2 while
+on and in hand, and 3 while on and put away. The salvo wait holds the
+remaining start time or the seconds since the last switch away. Prediction
+uses this clock because the public cloak record can arrive at a different
+tick. The wire layout and Battlefront (2004) gameplay are unchanged.
+
+**Controller movement on foot.** In `bfe-sim-67` both games use the direction
+and amount of left stick travel on foot. The server and client prediction use
+the travel axes in the existing command view. Protocol 5 and the correction
+formats are unchanged. Instant Action recordings include the movement sample
+and require the matching simulation revision.
 
 **Turret shots in space and large mods after Preview 503.** Revision `bfe-sim-66`
 changes these results:
@@ -525,6 +568,11 @@ event has expired. Other buildings keep their usual records and IDs.
 For space props controlled by mission scripts, the mode in schema 7 is
 `hidden` when a script hides the model and `null` when it shows it again.
 A change in visibility leaves the object's health and collision intact.
+
+**Space repairs.** With revision `bfe-sim-67`, Enhanced Battlefront II
+pilots roaming on foot in Space Assault can repair or rebuild ammo and
+medical droids. The local game and the dedicated server use the same
+cutter and station rules. Classic behavior and the wire layout are unchanged.
 
 **Gunners and scripted health.** Both games raise the AT-TE gun barrel
 with the gunner’s elevation before firing. The existing seat angles also

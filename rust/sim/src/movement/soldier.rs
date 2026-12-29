@@ -328,7 +328,7 @@ pub(crate) fn parts_at(posture: Posture, at: [f64; 3], yaw: f64) -> impl Iterato
     let (sin, cos) = (v8math::sin(yaw), v8math::cos(yaw));
     parts_of(posture).iter().map(move |part| ([at[0] + sin * part.z, at[1] + part.y, at[2] + cos * part.z], part.r))
 }
-const STEP_HEIGHT: f64 = 0.45;
+pub(crate) const STEP_HEIGHT: f64 = 0.45;
 /// Headroom above STEP_HEIGHT for the 2005 tread probe to hit an upward-sloped tread.
 const SWBF2_STEP_PROBE_MARGIN: f64 = 0.25;
 const GROUND_SNAP: f64 = 0.25;

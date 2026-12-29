@@ -388,17 +388,13 @@ mod tests {
             is_packaged: true,
             env,
             home: work.clone(),
-            launch_timeout_ms: 5000,
+            launch_timeout_ms: 0,
             fetch_timeout_ms: 5000,
             blob_timeout_ms: 5000,
             concurrency: 2,
             signer: None,
         };
-        let service = UpdateService::start(ctx, true);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while service.status().phase != Phase::Ready && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let service = UpdateService::check_once(ctx);
         let status = service.status();
         assert_eq!(status.phase, Phase::Ready, "{status:?}");
         assert_eq!(status.running, "0.1.0-preview.40");

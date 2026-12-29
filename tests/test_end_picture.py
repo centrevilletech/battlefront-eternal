@@ -112,6 +112,19 @@ class Additions(unittest.TestCase):
         self.assertEqual(self.ran, ["zero_end_picture.py", "zero_cockpits.py", "zero_sun.py"], "nothing runs once all are there")
         self.assertEqual(self.events, ["finished", "finished"])
 
+    def test_older_armies_get_their_drawings_once_only_in_the_first_game(self):
+        write(self.content / "common/anims.json", b'{"bones":["root"]}')
+        with mock.patch("extract.add_actor_drawings") as upgrade:
+            self.assertEqual(self.run_additions(zero_family.SWBF2), 0)
+            upgrade.assert_not_called()
+            self.assertEqual(self.run_additions(), 0)
+            upgrade.assert_called_once_with()
+            write(self.content / "common/riders.bin", b"")
+            write(self.content / "common/riders.json", b"{}")
+            self.assertEqual(self.run_additions(), 0)
+            upgrade.assert_called_once_with()
+        self.assertEqual((self.content / ".prepare.json").read_bytes(), self.record)
+
     def test_the_second_game_gets_its_suns_alone_and_an_unprepared_folder_nothing(self):
         self.assertEqual(self.run_additions(zero_family.SWBF2), 0)
         self.assertEqual(self.ran, ["zero_sun.py"])

@@ -21,6 +21,7 @@ pub(crate) fn empty_world()->Box<crate::world::owner::World> {
 mod mount_lifetime;
 mod goal_bots;
 mod external_walk;
+pub(in crate::ai) use external_walk::swbf2_plan_json;
 
 
 thread_local! { static COUNT_RULES: std::cell::Cell<bool> = const {std::cell::Cell::new(false)}; }

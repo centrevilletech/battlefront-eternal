@@ -72,6 +72,13 @@ class ServerLibrary(unittest.TestCase):
             self.assertEqual(server.current(self.data), kept)
             self.assertFalse(server.current(self.data, fresh=True))
 
+    def test_2004_capes_and_seats_keep_a_previously_prepared_second_game(self):
+        self.receipt(server.SWBF2, self.data)
+        path = self.data / ".prepare-swbf2.json"
+        record = json.loads(path.read_bytes())
+        path.write_text(json.dumps(dict(record, muzzleVersion=3, commonVersion=2)))
+        self.assertTrue(server.current(self.data, [server.SWBF2]))
+
     def test_2004_map_upgrade_keeps_2005_server_and_cached_steps(self):
         import zero_outputs2 as products
         self.receipt(server.SWBF2, self.data)

@@ -410,10 +410,8 @@ impl<C: HasContext> InstancePass<C> {
                 // A geometry whose upload came up short draws nothing (core.rs buffer_upload).
                 if geo.short { i = j; continue; }
                 state.bind_texture(gl, stats, UNIT_MAP, Some(textures.get(key[3] as usize).copied().unwrap_or(self.empty)));
-                for (unit, id) in [(UNIT_BUMP, key[6]), (UNIT_DETAIL, key[7]), (UNIT_LAYER1, key[8])] {
-                    if id != u32::MAX {
-                        state.bind_texture(gl, stats, unit, Some(textures.get(id as usize).copied().unwrap_or(self.empty)));
-                    }
+                for (unit, id) in read_units(key[6], key[7], key[8]) {
+                    state.bind_texture(gl, stats, unit, Some(textures.get(id as usize).copied().unwrap_or(self.empty)));
                 }
                 state.set_state(gl, stats, key[4] & 3, key[4] & 4 != 0, key[4] & 8 != 0);
                 // Mirrored objects' faces wind the other way (three's frontFaceCW).
@@ -472,10 +470,8 @@ impl<C: HasContext> InstancePass<C> {
             let Some(b) = self.blended.get(k) else { return };
             let (Some(blend), Some(geo)) = (self.blends.get(b.blend), geometries.get(b.geometry)) else { return };
             if geo.short { return; }
-            for (unit, id) in [(UNIT_BUMP, b.bump), (UNIT_DETAIL, b.detail), (UNIT_LAYER1, b.environment)] {
-                if id != u32::MAX {
-                    state.bind_texture(gl, stats, unit, Some(textures.get(id as usize).copied().unwrap_or(self.empty)));
-                }
+            for (unit, id) in read_units(b.bump, b.detail, b.environment) {
+                state.bind_texture(gl, stats, unit, Some(textures.get(id as usize).copied().unwrap_or(self.empty)));
             }
             let f = &blend.blend;
             state.blend(gl, stats, f[0] != 0);
@@ -533,6 +529,16 @@ impl<C: HasContext> InstancePass<C> {
         Some((i, self.blended[i].painter_key(z)))
     }
 
+}
+
+/// The units a part's program reads besides its own image, and the image for each (`u32::MAX`: it
+/// has none, and the empty one is bound). Only a bump map has programs of its own; every 2005
+/// program reads the second image's unit, and every shiny one the reflection's, whether or not the
+/// part has such an image. Left alone, those units keep the particles' tables, one of which is
+/// rewritten every frame, and a driver may hold that write until all that could read it is drawn.
+fn read_units(bump: u32, detail: u32, environment: u32) -> impl Iterator<Item = (u32, u32)> {
+    [(UNIT_BUMP, bump), (UNIT_DETAIL, detail), (UNIT_LAYER1, environment)].into_iter()
+        .filter(|&(unit, id)| unit != UNIT_BUMP || id != u32::MAX)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -760,6 +766,13 @@ mod limit_tests {
         assert_eq!(used, 4);
         let mask = |i: usize| rows[i * ROW_TEXELS * 4 + shader::ROW_COUNTS * 4 + 3];
         assert_eq!([mask(0), mask(1), mask(2), mask(3)], [1., 0., 1., 0.]);
+    }
+
+    #[test]
+    fn a_part_without_a_second_image_or_a_reflection_leaves_neither_unit_as_it_was() {
+        let none = u32::MAX;
+        assert_eq!(read_units(none, none, none).collect::<Vec<_>>(), [(UNIT_DETAIL, none), (UNIT_LAYER1, none)]);
+        assert_eq!(read_units(3, 5, 7).collect::<Vec<_>>(), [(UNIT_BUMP, 3), (UNIT_DETAIL, 5), (UNIT_LAYER1, 7)]);
     }
 
     #[test]

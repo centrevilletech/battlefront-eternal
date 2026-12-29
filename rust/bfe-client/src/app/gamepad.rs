@@ -944,7 +944,8 @@ impl StandaloneWindowApp {
             && self
                 .slint_ui
                 .as_ref()
-                .is_some_and(|u| !u.root.get_theme_picker_open() && (u.root.get_profile_editing() || u.mp_text_focused()))
+                .zip(self.shell.as_ref())
+                .is_some_and(|(u, s)| super::slint_mp::pad_types(&u.root, &s.app))
             || matches!(&self.state, AppState::Battle(b) if b.chat.is_open() || b.bug_text_lit())
     }
 
@@ -1016,6 +1017,10 @@ impl StandaloneWindowApp {
     }
 
     fn pad_button(&mut self, key: Key, down: bool, el: &ActiveEventLoop) {
+        // One poll can bring several presses: this one acts on what the last one left.
+        if let (AppState::Shell, Some(ui), Some(shell)) = (&self.state, &self.slint_ui, &self.shell) {
+            super::slint_mp::project_direct(&ui.root, &shell.app);
+        }
         let menu_key = self.pad.menu_key(key);
         if !down && menu_key == Key::South && self.pad.clicking {
             self.pad_click(false, el);
@@ -1071,6 +1076,14 @@ impl StandaloneWindowApp {
                     return;
                 }
                 battle.input.controller.occupy(game, seat);
+                if battle.authority.receiver().in_space_gunner() {
+                    use bfe_interface::hotkeys::ControlContext::Starfighter;
+                    use crate::input::controller::{binding, Binding};
+                    let flight = self.pad.profile.logical(game, Starfighter, key);
+                    if binding(game, Starfighter, flight) == Binding::Boost {
+                        battle.input.controller.gunner_boost = down;
+                    }
+                }
                 let mapped = self.pad.profile.logical(game, seat, key);
                 battle.input.pad_button(mapped, down);
             }
@@ -1556,6 +1569,9 @@ impl StandaloneWindowApp {
         let host = matches!(self.state, AppState::Shell)
             && ui.root.get_active_screen() == "host"
             && !ui.root.get_modal_open();
+        let direct = matches!(self.state, AppState::Shell)
+            && slint::ComponentHandle::global::<super::slint_ui::MpModel>(&ui.root).get_direct_active()
+            && !ui.root.get_popup_open();
         let [a, b, x, y_button] = self.pad.menu_glyphs();
         let mode = if self.pad.browser.is_some() || self.pad_theme_open() {
             6
@@ -1581,6 +1597,8 @@ impl StandaloneWindowApp {
             7
         } else if host {
             if self.pad_text() { 20 } else { 19 }
+        } else if direct {
+            if self.pad_text() { 21 } else { 19 }
         } else if matches!(self.state, AppState::Shell)
             && ui.root.get_active_screen() == "ia"
             && self.shell.as_ref().is_some_and(|s| s.app.popup.is_none())
@@ -1669,6 +1687,9 @@ impl StandaloneWindowApp {
                 let actions = if host {
                     let lb = settings::glyph(Key::Lb, self.pad.face());
                     format!("{lb} {shoulder} Fields    {start} Next")
+                } else if direct {
+                    let lb = settings::glyph(Key::Lb, self.pad.face());
+                    format!("{lb} {shoulder} Fields    {start} Connect")
                 } else {
                     format!("{start} Done")
                 };

@@ -915,6 +915,26 @@ pub fn sky(
     })
 }
 
+/// The program and pass flags of a 2005 sky layer. A `tinted` one multiplies its texture by the
+/// colour and alpha its model gives each vertex.
+fn sky_program(mode: SkyMode, tinted: bool, transformed: bool, scrolls: bool) -> (&'static str, u32) {
+    const LAYER: u32 = F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY;
+    match mode {
+        SkyMode::Stars => ("effects/sky-stars", LAYER | 2),
+        SkyMode::AlphaTest if tinted => ("effects/sky-alpha-test-tint-s2", LAYER | 2),
+        SkyMode::AlphaTest => ("effects/sky-alpha-test-s2", LAYER | 2),
+        SkyMode::Blended if tinted => ("effects/sky-blended-scroll-tint-s2", LAYER | F::F_BLEND | 2),
+        SkyMode::Blended if scrolls || transformed => ("effects/sky-blended-scroll-s2", LAYER | F::F_BLEND | 2),
+        SkyMode::Blended => (
+            "effects/sky-zero-lights-16-sky-no-point-blended-s2-plain-chunks",
+            LAYER | F::F_BLEND | 2,
+        ),
+        SkyMode::Opaque if tinted => ("effects/sky-animated-tint-s2", LAYER),
+        SkyMode::Opaque if transformed => ("effects/sky-animated-s2", LAYER),
+        SkyMode::Opaque => ("effects/sky-zero-lights-16-sky-no-point-s0-plain-chunks", LAYER),
+    }
+}
+
 // 2005 sky layers support alpha-tested domes, scrolling blended domes,
 // a procedural starfield backdrop, and space-scale model scaling.
 pub(crate) fn sky_swbf2(
@@ -936,23 +956,8 @@ pub(crate) fn sky_swbf2(
             let s = [a.first()?.as_f64()?, a.get(1)?.as_f64()?];
             (s[0].is_finite() && s[1].is_finite() && (s[0] != 0. || s[1] != 0.)).then_some(s)
         });
-    let (key, flags) = match mode {
-        SkyMode::Stars => ("effects/sky-stars", F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY | 2),
-        SkyMode::AlphaTest => ("effects/sky-alpha-test-s2", F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY | 2),
-        SkyMode::Blended => (
-            if scroll.is_some() || transformed {
-                "effects/sky-blended-scroll-s2"
-            } else {
-                "effects/sky-zero-lights-16-sky-no-point-blended-s2-plain-chunks"
-            },
-            F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY | F::F_BLEND | 2,
-        ),
-        SkyMode::Opaque if transformed => ("effects/sky-animated-s2", F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY),
-        SkyMode::Opaque => (
-            "effects/sky-zero-lights-16-sky-no-point-s0-plain-chunks",
-            F::F_PLACED | F::F_COLOR_WRITE | F::F_SKY,
-        ),
-    };
+    let tinted = mesh.geometry.attributes.iter().any(|a| a.name == "color");
+    let (key, flags) = sky_program(mode, tinted, transformed, scroll.is_some());
     let spec = programs::spec(key)?;
     let p = bridge.add_owned_program(key)?;
     let g = mesh.geometry.register(&mut bridge.r, key)?;
@@ -1382,6 +1387,22 @@ fn select_rows(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_colored_sky_layer_is_drawn_by_a_program_that_reads_its_color() {
+        use super::{sky_program, SkyMode};
+        for mode in [SkyMode::Opaque, SkyMode::Blended, SkyMode::AlphaTest] {
+            for (transformed, scrolls) in [(false, false), (true, false), (false, true)] {
+                let program = |tinted| {
+                    let (key, flags) = sky_program(mode, tinted, transformed, scrolls);
+                    let spec = bfe_render::programs::spec(key).unwrap();
+                    (spec.attributes.iter().any(|(name, _)| *name == "color"), flags)
+                };
+                assert_eq!(program(false), (false, program(true).1), "the same pass either way");
+                assert!(program(true).0);
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires a headless OpenGL or GLES context"]
     fn model_uv_gl_world_uses_the_selected_image_and_time_for_each_draw() -> Result<(), String> {

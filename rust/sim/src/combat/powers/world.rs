@@ -980,6 +980,11 @@ impl Powers {
         let frame = AimFrame::from_angles(c.yaw, c.pitch);
         let mut near: Nearest<Body, MAX_CANDIDATES> = Nearest::default();
         live_bodies(w, c.reference, |b, _| {
+            // A new hold starts from the caster. The wedge's side planes alone also admit a body some
+            // way behind when the wedge is narrow. A target already held is rechecked by the wedge.
+            if om::dot(om::sub(b.center, c.origin), frame.forward) < -b.radius {
+                return;
+            }
             if let Some(mut key) = geometry::in_ray(area, c.origin, &frame, b.center, b.radius) {
                 // The marked target is preferred over every other target in the area.
                 if prefer == Some(b.key) {

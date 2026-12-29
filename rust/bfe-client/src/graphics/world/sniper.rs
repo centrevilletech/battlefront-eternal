@@ -255,15 +255,17 @@ impl Resident {
         pipes: &Pipelines,
         wide: bool,
         depth: &BindGroup,
+        range: Option<std::ops::Range<u32>>,
     ) -> usize {
-        if !self.has_streaks() {
+        let range = range.unwrap_or(0..self.counts[0]);
+        if range.is_empty() || range.end > self.counts[0] {
             return 0;
         }
         pass.set_pipeline(&pipes.streaks[usize::from(wide)]);
         pass.set_bind_group(1, depth, &[]);
         pass.set_vertex_buffer(0, self.data.slice(HEADER..self.flare_offset()));
         pass.set_vertex_buffer(1, self.data.slice(..HEADER));
-        pass.draw(0..CORNERS as u32, 0..self.counts[0]);
+        pass.draw(0..CORNERS as u32, range);
         1
     }
 

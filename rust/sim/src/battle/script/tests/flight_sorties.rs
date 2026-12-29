@@ -1053,6 +1053,7 @@ fn prepared_pilot_takes_the_space_flag_and_captures_it() {
     let carrier = |b: &Battle| b.world.event_rules().and_then(|r| r.ctf()).and_then(|c| c.flags[0].carrier);
     let (mut phase, mut took_off, mut taken) = (0, 0, None);
     let points_before = b.team_points(1);
+    let (mut markers, mut marked) = (Vec::new(), None);
     while b.tick < 20_000 && b.team_points(1) == points_before {
         let f = &b.world.space().unwrap().fighters[id];
         if b.tick.is_multiple_of(60) || !f.alive {
@@ -1077,6 +1078,8 @@ fn prepared_pilot_takes_the_space_flag_and_captures_it() {
             }
             // Over the top, well clear of the ships, then down into the region.
             4 => {
+                b.world.marker_sights(&mut markers);
+                marked = super::super::state::sole_region(&markers, 1).map(|at| markers[at].position);
                 if distance(f.position, above) < 80. { phase = 5; }
                 aim(f, above, 1., false)
             }
@@ -1086,6 +1089,8 @@ fn prepared_pilot_takes_the_space_flag_and_captures_it() {
         b.advance();
     }
     let taken = taken.expect("the flag was never taken");
+    // The HUD's scoring zone: the one region the script marked for his team was the one that scored.
+    assert_eq!(marked, Some(goal), "the region marked for the Republic while it had the flag");
     println!("SPACE_FLAG taken tick={taken} captured tick={} points={:?}", b.tick, [b.team_points(1), b.team_points(2)]);
     assert_eq!(b.team_points(1), points_before + 1, "the capture scores one point for the Republic");
     assert_eq!(carrier(&b), None, "a captured flag goes home");
@@ -1393,7 +1398,7 @@ fn space_classes(era: &str) -> [(&'static str, [&'static str; 2]); 2] {
     }
 }
 
-fn put_soldier(world: &mut World, unit: Ref<Unit>, at: [f64; 3]) {
+pub(super) fn put_soldier(world: &mut World, unit: Ref<Unit>, at: [f64; 3]) {
     if let Some(crate::gen::UnitBody::Soldier(body)) = world.sim.store.unit.get_mut(unit).map(|u| &mut u.soldier) {
         body.previous = at;
         body.position = at;

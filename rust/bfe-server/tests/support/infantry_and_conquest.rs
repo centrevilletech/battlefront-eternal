@@ -16,8 +16,12 @@ fn listen_as_players(b: &mut Battle) {
 }
 
 fn tap_primary(b: &mut Battle, who: usize, yaw: f64) {
+    tap_trigger(b, who, yaw, 0);
+}
+
+fn tap_trigger(b: &mut Battle, who: usize, yaw: f64, channel: u8) {
     let press = |down: bool| {
-        let mut payload = vec![if down { 2 } else { 0 }];
+        let mut payload = vec![channel | if down { 2 } else { 0 }];
         for value in [f64::from(b.host.tick), yaw, 0.] {
             payload.extend_from_slice(&value.to_le_bytes());
         }
@@ -275,13 +279,14 @@ fn a_bothan_burst_hits_a_nearby_soldier_at_chest_height() {
     assert!(b.soldier(place).unwrap().ammo[0].1 < 0.01, "the burst spent its clip");
 }
 
-/// A stationary Spy fades out on the other player's screen, spends energy,
-/// then becomes visible again when he attacks. Read the actual shared fields.
+/// A stationary Spy fades out on the other player's screen and spends energy.
+/// Taking his other primary ends the field a second later, and firing it does
+/// not end it sooner. Read the actual shared fields.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
-fn a_bothan_cloak_is_published_to_the_enemy_until_the_spy_attacks() {
+fn a_bothan_cloak_is_published_to_the_enemy_until_a_second_after_the_spy_switches() {
     use bfe_transport::layout::SWBF2_INPUT_ACTIONS;
-    let mut b = Battle::on("?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=0", 2);
+    let mut b = Battle::classic("?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=0", 2);
     let (place, class) = b.deploy_beside(|name| name == "all_inf_officer").expect("Rebel officer");
     let who = b.places().iter().position(|&p| p == place).unwrap();
     b.deploy(1 - who);
@@ -318,16 +323,33 @@ fn a_bothan_cloak_is_published_to_the_enemy_until_the_spy_attacks() {
     // The field comes up at 0.6 per second. Give it time to reach full strength.
     let visible = observe(&mut b, 132);
     let left = b.body(place).energy.unwrap().0;
-    // 40 at activation and 18 per second, including the initial delay.
-    assert!((79.0..=81.0).contains(&(initial - left)), "cloak cost: {initial} -> {left}, fields {visible:?}");
+    // The press pays 40. The next 132 steps recover 15 per second, and
+    // the last 116 of them also pay 18 per second.
+    let cost = 40. + (116. * 18. - 132. * 15.) / 60.;
+    assert!((initial - left - cost).abs() < 1e-8, "cloak cost: {initial} -> {left}, fields {visible:?}");
     let rows = visible.expect("the enemy receives a cloak field");
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].1, rows[0].2, rows[0].3), (spy.generation as u32, 255, 3));
-    // Select the other primary and fire. Switching alone should not reveal the Spy.
+    // Neither the health aura nor the time bomb puts the primary away.
+    tap_trigger(&mut b, who, spy.yaw, 1);
+    assert!(observe(&mut b, 35).is_some_and(|rows| rows.len() == 1 && rows[0].3 == 3));
+    let next_secondary = SWBF2_INPUT_ACTIONS.iter().position(|a| *a == "nextSecondary").unwrap() as u8;
+    b.tick(who, vec![(0, vec![next_secondary])]);
+    b.idle(45);
+    let bomb = |battle: &mut Battle| *battle.soldier(place).unwrap().ammo.last().unwrap();
+    let before = bomb(&mut b);
+    tap_trigger(&mut b, who, spy.yaw, 1);
+    assert!(observe(&mut b, 45).is_some_and(|rows| rows.len() == 1 && rows[0].3 == 3));
+    let after = bomb(&mut b);
+    assert!(after.0 < before.0 || after.1 < before.1, "the Spy used a bomb: {before:?} to {after:?}");
+    // Select the other primary and fire. The field outlasts the switch by its
+    // one second, and the shot inside that second leaves it on.
     b.tick(who, vec![(0, vec![next])]);
     assert!(observe(&mut b, 25).is_some_and(|rows| rows.len() == 1 && rows[0].3 == 3));
     tap_primary(&mut b, who, spy.yaw);
-    let clear = observe(&mut b, 40);
+    assert!(observe(&mut b, 20).is_some_and(|rows| rows.len() == 1 && rows[0].3 == 3), "firing alone ends nothing");
+    // The rest of that second, then the fade at 0.9 per second.
+    let clear = observe(&mut b, 100);
     assert_eq!(clear, Some(Vec::new()), "the enemy must see the Spy again");
     assert!(b.soldier(place).unwrap().ammo[0].1 < 1., "the Spy fired the Incinerator");
 }

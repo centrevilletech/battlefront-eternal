@@ -74,7 +74,9 @@ fn play_a_modded_local_battle() {
     for id in required.split(',').map(str::trim) {
         assert!(ids.contains(&id), "{mission} requires {id:?}, selected {ids:?}");
     }
-    let played = mods::battle_content_root_held(&mods_dir, &content, entry.family, &entry.map, None);
+    let played_mission = (entry.family == GameFamily::Swbf2)
+        .then(|| mods::mission_id(&entry.map, entry.era.as_deref().unwrap_or("cw"), &entry.mode));
+    let played = mods::battle_content_root_held(&mods_dir, &content, entry.family, &entry.map, played_mission.as_deref(), None);
     assert_ne!(played.root, content, "fell back to the library for {mission}");
     let prepared = admit(entry.family.content_dir(&played.root), entry);
     assert_eq!(prepared.admission.family, entry.family);

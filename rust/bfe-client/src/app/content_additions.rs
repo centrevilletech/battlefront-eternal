@@ -1,5 +1,5 @@
 //! Files added to prepared content since it was prepared: the picture a 2004 battle ends with, the
-//! cockpits the 2004 vehicles and turrets show in first person, and each game's list of the suns its maps draw in the sky. A new preparation writes them;
+//! cockpits, capes and vehicle rider poses, and each game's list of the suns its maps draw in the sky. A new preparation writes them;
 //! content prepared before gets them here, by one run of the tools a game that takes seconds and
 //! runs no preparation step (`prepare.py --additions`), at a low priority while the player is in
 //! the menus, at most once a start. Without them (no installation to read, or the run failed)
@@ -18,7 +18,9 @@ const LOG: &str = "additions.log";
 
 /// Whether `content` is prepared 2004 content without a file added since.
 pub fn due(content: &Path) -> bool {
-    super::startup::is_usable_content_dir(content) && ![END_PICTURE, SUNS, COCKPITS].iter().all(|file| content.join(file).is_file())
+    // The upgrade publishes the rider pair after the capes.
+    super::startup::is_usable_content_dir(content)
+        && ![END_PICTURE, SUNS, COCKPITS, "common/riders.bin", "common/riders.json"].iter().all(|file| content.join(file).is_file())
 }
 
 /// The 2005 game's content inside the library `content`, when it is prepared and lacks a file
@@ -118,6 +120,10 @@ mod tests {
         assert!(due(&dir), "the cockpits are still to add");
         std::fs::create_dir_all(dir.join("common/cockpits")).unwrap();
         std::fs::write(dir.join(COCKPITS), "{}").unwrap();
+        assert!(due(&dir), "the capes and riders are still to add");
+        std::fs::write(dir.join("common/riders.bin"), []).unwrap();
+        assert!(due(&dir), "an interrupted update is retried");
+        std::fs::write(dir.join("common/riders.json"), "{}").unwrap();
         assert!(!due(&dir));
         assert!(due_swbf2(&dir).is_none(), "no 2005 content in this library");
         let _ = std::fs::remove_dir_all(&dir);

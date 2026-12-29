@@ -390,6 +390,8 @@ pub struct Controller {
     pub generation: f64,
     pub agent: Option<super::agents::Agent>,
     pub commands: CommandQueue,
+    /// An eligible Space pilot keeps the next scan time across agent changes.
+    pub station_scan: Option<f64>,
     pub phase: f64,
     pub published: bool,
     pub request: MoveRequest,
@@ -451,6 +453,7 @@ impl Controller {
             generation: -1.0,
             agent: None,
             commands: CommandQueue::new(),
+            station_scan: None,
             phase: 0.0,
             published: false,
             request: MoveRequest::default(),

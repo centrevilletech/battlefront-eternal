@@ -202,7 +202,8 @@ fn world_reflections_need_a_cube_and_the_environment_flag() {
     assert_eq!(surface(0x181, "chrome", 5, false).1.values["bfeReflection"], [1., 1.]);
     for (_, fallback) in [surface(0x89, "chrome", 5, false), surface(0x189, "chrome", -1, false)] {
         assert_eq!(fallback.values["bfeReflection"], [0., 0.]);
-        assert!(!fallback.samplers.iter().any(|s| s.0 == "environmentMap"));
+        // Its program still reads the unit: the surface's own image, never what was left there.
+        assert!(fallback.samplers.contains(&("environmentMap", 4, 7)));
     }
     let (_, far) = surface(0x189, "chrome", -1, true);
     assert_eq!(far.values["bfeReflection"], [0., 0.]);
@@ -231,7 +232,7 @@ fn model_uv_layers_keep_independent_names_scales_and_frame_rates() {
     assert_eq!(zero.values["bfeModelUv"], [1., 1., 0.]);
     let (_, missing) = surface(serde_json::json!({"missingDetail":"lost","detailScale":[4,6]}));
     assert_eq!(missing.values["bfeModelUv"], [0.; 3]);
-    assert!(!missing.samplers.iter().any(|s| s.0 == "detailMap"));
+    assert!(missing.samplers.contains(&("detailMap", 5, 7)));
     for (frames, fps, values) in [(16, 10, [0., 4., 10.]), (64, 10, [0., 8., 10.]),
                                   (16, 7, [0., 4., 7.]), (15, 10, [0.; 3]), (16, 0, [0.; 3])] {
         let (_, animated) = surface(serde_json::json!({"atlas":[frames,fps]}));

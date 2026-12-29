@@ -1643,7 +1643,7 @@ impl NativeWorldHost {
                     Some(seconds) => Some(seconds.min(3600)),
                     None => page.respawn,
                 };
-                HeroSettings { unlock, assign, respawn }
+                HeroSettings { unlock, assign, humans_only: number("heroHumansOnly") == Some(1), respawn }
             }),
             ..MissionPreferences::default()
         };
