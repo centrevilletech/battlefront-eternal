@@ -106,6 +106,13 @@ impl Screens {
         self.draw_entry(&mut p);
     }
 
+    /// Before each frame, drawn or not: whether the player carries a neutral flag whose scoring zone
+    /// is known. His instruction starts afresh with each flag he takes, also behind a scoreboard,
+    /// and keeps its time while the battle's screen is not drawn.
+    pub fn observe_flag_goal(&mut self, carrying: bool) {
+        self.playing.goal.observe(carrying);
+    }
+
     /// How many of `steps` battle ticks the control hints advance by: none while a new flag carrier's
     /// instruction has the strip, so a hint keeps the time it has left.
     pub fn hint_steps(&self, view: &BattleView<'_>, steps: u32) -> u32 {

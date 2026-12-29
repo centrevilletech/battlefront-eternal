@@ -249,6 +249,8 @@ pub(super) struct GoalNotice {
     /// Seconds it has shown, and the battle time of the last frame.
     shown: f64,
     last: Option<f64>,
+    /// The playing screen was drawn since the player was last observed.
+    drawn: bool,
 }
 
 impl GoalNotice {
@@ -262,6 +264,17 @@ impl GoalNotice {
         v.phase == super::Phase::Playing && v.flags.iter().any(|flag| flag.goal) && self.shown < Self::SHOWN
     }
 
+    /// Before each frame, drawn or not. Without the flag it starts over, and time in which the
+    /// playing screen was not drawn does not count.
+    pub(super) fn observe(&mut self, carrying: bool) {
+        let drawn = std::mem::take(&mut self.drawn);
+        if !carrying {
+            *self = Self::default();
+        } else if !drawn {
+            self.last = None;
+        }
+    }
+
     /// Its opacity this frame, while it has the strip. It waits while a prompt does (`prompted`).
     fn advance(&mut self, v: &BattleView<'_>, f: f32, prompted: bool) -> Option<f32> {
         if !v.flags.iter().any(|flag| flag.goal) {
@@ -269,9 +282,10 @@ impl GoalNotice {
             return None;
         }
         let now = (f64::from(v.tick) + f64::from(if f.is_finite() { f.clamp(0., 1.) } else { 0. })) / 60.;
-        // A pause in drawing (a page over the HUD) was not read either.
+        // Nor does a long gap between two frames count in full.
         let step = self.last.map_or(0., |last| (now - last).clamp(0., 0.5));
         self.last = Some(now);
+        self.drawn = true;
         if prompted || !self.pending(v) {
             return None;
         }

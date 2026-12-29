@@ -483,7 +483,8 @@ impl Live {
         self.screens.end_darkness
     }
 
-    /// Step the end display's clock, which starts with the earliest tick that shows the result.
+    /// Step the end display's clock, which starts with the earliest tick that shows the result,
+    /// and tell the flag carrier's instruction whether he still has the flag.
     /// Every frame, whether or not the battle's screens are the ones drawn.
     pub(super) fn observe_end(
         &mut self,
@@ -494,6 +495,7 @@ impl Live {
         let Some(state) = receiver.mission_view.as_deref() else {
             return;
         };
+        self.screens.observe_flag_goal(view::flag_goal(state, receiver, hud, self.mode).is_some());
         self.decided = state.score.outcome.map(|_| self.decided.unwrap_or(state.tick));
         self.screens.end = self.decided.and_then(|at| view::end_show(state, receiver, hud, at, fraction));
     }

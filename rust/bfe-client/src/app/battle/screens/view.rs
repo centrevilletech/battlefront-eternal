@@ -103,6 +103,17 @@ fn point(projection: MapProjection, previous: [f32; 2], current: [f32; 2]) -> Po
     let [a, b] = [previous, current].map(|[x, z]| projection.map_point(x.into(), z.into(), 1.));
     std::array::from_fn(|i| sample((a[i] + 0.5) as f32, (b[i] + 0.5) as f32))
 }
+/// Where the small map shows a flag or a script's marker: by the cockpit's own chart while the
+/// player is seated in one, as his craft is, else by the square map his body is on.
+pub(super) fn radar_point(cockpit: Option<&super::flight::Cockpit<'_>>, projection: MapProjection, at: [f64; 3]) -> Point {
+    match cockpit.and_then(|c| c.chart) {
+        Some(chart) => chart.place(at).map(Sample::steady),
+        None => {
+            let at = [at[0] as f32, at[2] as f32];
+            point(projection, at, at)
+        }
+    }
+}
 fn subject(row: &mission::Body) -> Subject {
     Subject {
         id: row.life.slot,
@@ -329,6 +340,24 @@ fn friendly_vehicles(receiver: &Receiver, team: u8) -> impl Iterator<Item = &[f6
     })
 }
 
+/// The player's team, and his roster place with it once he has one.
+fn local_player(observed: &Observation, receiver: &Receiver, hud: &Hud) -> (u8, Option<(usize, u8)>) {
+    let team = if receiver.own.team != 0 {
+        receiver.own.team
+    } else {
+        hud.own_summary.team
+    };
+    (team, observed.local_character.or_else(|| receiver.roster.local.map(|slot| (slot, team))))
+}
+
+/// One Flag: the place in the observation's markers of the zone where the player scores with the
+/// flag he carries, once the mission marks it.
+pub(super) fn flag_goal(observed: &Observation, receiver: &Receiver, hud: &Hud, mode: Mode) -> Option<usize> {
+    let (_, local) = local_player(observed, receiver, hud);
+    let (slot, team) = local.filter(|_| mode == Mode::OneFlag)?;
+    observed.scoring_zone(slot, team)
+}
+
 /// All references expire after the draw or input callback. Normal mission rosters fit inline.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn observed<R>(
@@ -358,12 +387,7 @@ pub(super) fn observed<R>(
     consume: impl FnOnce(&BattleView<'_>) -> R,
 ) -> R {
     let own = &hud.own_summary;
-    let team = if receiver.own.team != 0 {
-        receiver.own.team
-    } else {
-        own.team
-    };
-    let local = observed.local_character.or_else(|| receiver.roster.local.map(|slot| (slot, team)));
+    let (team, local) = local_player(observed, receiver, hud);
     let player = local.map_or(u32::MAX, |(slot, _)| slot as u32);
     let phase = phase(observed, receiver, hud, stats_due);
     let teams = std::array::from_fn(|i| {
@@ -502,8 +526,7 @@ pub(super) fn observed<R>(
                 }),
         )
         .collect();
-    // One Flag: where the player scores with the flag he carries, once the mission marks it.
-    let zone = local.filter(|_| mode == Mode::OneFlag).and_then(|(slot, team)| observed.scoring_zone(slot, team));
+    let zone = flag_goal(observed, receiver, hud, mode);
     // Capture the Flag: each flag where it lies or rides, its class's small-map picture
     // left out while the small map is off.
     let flags: SmallVec<[_; 4]> = observed
@@ -511,7 +534,6 @@ pub(super) fn observed<R>(
         .iter()
         .enumerate()
         .map(|(i, g)| {
-            let at = [g.position[0] as f32, g.position[2] as f32];
             let anchor = flag_anchors.get(i).copied().unwrap_or_else(|| {
                 let lift = if g.carrier.is_some() { 2.35 } else { 0.95 };
                 [g.position[0] as f32, (g.position[1] + lift) as f32, g.position[2] as f32]
@@ -530,7 +552,7 @@ pub(super) fn observed<R>(
             let window = goal.filter(|_| eyes.is_none()).zip(camera);
             Flag {
                 team: g.team,
-                map: point(projection, at, at),
+                map: radar_point(cockpit, projection, g.position),
                 carrier_team: g.carrier.map(|(_, team)| team),
                 carried_by_player,
                 dropped: g.dropped,
@@ -550,9 +572,12 @@ pub(super) fn observed<R>(
         .iter()
         .enumerate()
         .filter(|(_, m)| !hide_map && (m.team == 0 || m.team == i32::from(team)))
-        .map(|(i, m)| {
-            let at = [m.position[0] as f32, m.position[2] as f32];
-            Marker { map: point(projection, at, at), icon: &m.icon, size: m.size as f32, color: named_color(&m.color), goal: zone == Some(i) }
+        .map(|(i, m)| Marker {
+            map: radar_point(cockpit, projection, m.position),
+            icon: &m.icon,
+            size: m.size as f32,
+            color: named_color(&m.color),
+            goal: zone == Some(i),
         })
         .collect();
     // The hero offered to the player, while it is open.

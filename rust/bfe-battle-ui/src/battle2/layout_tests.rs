@@ -2915,6 +2915,40 @@ fn a_flag_carriers_instruction_and_a_control_hint_are_each_shown_in_full() {
     }
 }
 
+// The time a scoreboard or a menu hides the battle's screen is not taken from the instruction, and a
+// flag dropped and taken again behind one brings it afresh.
+#[test]
+fn a_flag_carriers_instruction_keeps_its_time_behind_a_scoreboard() {
+    let (catalog, mut surface) = full_seated_catalog();
+    let mut screens = Screens::new(catalog);
+    let mine = [flag_to_deliver(7, [0.; 2], 1.)];
+    // One frame: observed always, drawn unless hidden. Whether the instruction still has time left.
+    let mut frame = |tick: u32, carrying: bool, hidden: bool| {
+        let flags: &[Flag<'static>] = if carrying { &mine } else { &[] };
+        let view = BattleView { tick, mode: Mode::OneFlag, body: Some(on_foot()), flags, ..super::screens_tests::view() };
+        screens.observe_flag_goal(carrying);
+        let quads = if hidden { 0 } else { strip_quads(&mut screens, &mut surface, &view) };
+        (screens.hint_steps(&view, 1) == 0, quads)
+    };
+    // The board is up for half of every two seconds.
+    let hidden = |tick: u32| tick % 120 >= 60;
+    let shown = (1_200..4_800).filter(|&tick| frame(tick, true, hidden(tick)).0 && !hidden(tick)).count();
+    // Eight seconds, and a frame each time the board goes.
+    assert!((478..=492).contains(&shown), "eight seconds in sight: {shown}");
+    assert_eq!(frame(4_800, true, false), (false, 0), "all of it told");
+
+    // Behind the board he keeps the flag: nothing new to tell.
+    for tick in 4_801..5_000 { frame(tick, true, true); }
+    assert_eq!(frame(5_000, true, false), (false, 0));
+    // Behind the board he drops it and takes it up again.
+    for tick in 5_001..5_200 { frame(tick, !(5_050..5_060).contains(&tick), true); }
+    let again = (5_200..6_000).filter(|&tick| frame(tick, true, false).0).count();
+    assert!((478..=483).contains(&again), "told in full: {again}");
+    for tick in 6_000..6_010 { frame(tick, tick != 6_005, true); }
+    for tick in 6_010..6_070 { frame(tick, true, false); }
+    assert_eq!(frame(6_070, true, false), (true, 9), "on the strip a second after the board goes");
+}
+
 // A locked target's own mark at the edge of the screen does not cover the pointer to the scoring
 // zone: where the two would meet, the pointer stands further in on the same line.
 #[test]
