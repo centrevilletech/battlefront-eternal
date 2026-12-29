@@ -54,11 +54,6 @@ everything protocol 4 adds for the 2005 game is in
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
-**Space repairs.** With revision `bfe-sim-66`, Enhanced Battlefront II
-pilots roaming on foot in Space Assault can repair or rebuild ammo and
-medical droids. The local game and the dedicated server use the same
-cutter and station rules. Classic behavior and the wire layout are unchanged.
-
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
 changes these results:
 - In Enhanced Battlefront (2004), bots choose command posts by walking distance
@@ -521,6 +516,11 @@ event has expired. Other buildings keep their usual records and IDs.
 For space props controlled by mission scripts, the mode in schema 7 is
 `hidden` when a script hides the model and `null` when it shows it again.
 A change in visibility leaves the object's health and collision intact.
+
+**Space repairs.** With revision `bfe-sim-66`, Enhanced Battlefront II
+pilots roaming on foot in Space Assault can repair or rebuild ammo and
+medical droids. The local game and the dedicated server use the same
+cutter and station rules. Classic behavior and the wire layout are unchanged.
 
 **Gunners and scripted health.** Both games raise the AT-TE gun barrel
 with the gunner’s elevation before firing. The existing seat angles also
