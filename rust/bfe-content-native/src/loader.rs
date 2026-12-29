@@ -610,12 +610,14 @@ impl Loader {
         let mut units: Vec<(String, bfe_presentation::unit_content::Input)> = Vec::new();
         for (name, actor) in &content.actors {
             let Some((_, clips)) = content.body_clips.iter().find(|(n, _)| n == name) else { continue };
-            let mut drawn = clips.as_ref().clone();
+            let mut drawn = std::rc::Rc::clone(clips);
             if let Some(riders) = &riders {
                 let bones: Vec<String> = actor.bones.iter().map(|bone| bone.name.clone()).collect();
-                let extra = riders.clips(&bones)?;
+                let extra = riders.clips(&bones);
                 rider_clips = extra.iter().map(|clip| (clip.name.clone(), clip.fps)).collect();
-                drawn.list.extend(extra);
+                if !extra.is_empty() {
+                    std::rc::Rc::make_mut(&mut drawn).list.extend(extra);
+                }
             }
             units.push((name.clone(), crate::units::soldier(actor, &drawn, content.battle.anim_meta.get("sets"))));
         }

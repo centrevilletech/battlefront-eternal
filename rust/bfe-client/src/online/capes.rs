@@ -131,8 +131,11 @@ impl Capes {
         program: &str,
         body: impl Fn(usize) -> Option<&'a [String]>,
     ) -> Result<Self, String> {
-        let defs = content.defs()?;
         let mut this = Self { rigs: Vec::new(), classes: Vec::new(), clock: 0. };
+        if content.capes.is_empty() {
+            return Ok(this);
+        }
+        let defs = content.defs()?;
         for class in &defs.classes {
             let Some(id) = class.registry_id.map(usize::from) else { continue };
             let key = format!("{}/{}", defs.names.text(class.side), defs.names.text(class.name));

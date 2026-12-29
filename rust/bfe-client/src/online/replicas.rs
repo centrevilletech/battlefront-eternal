@@ -531,13 +531,10 @@ impl Replicas {
             let preview_content = preview.share(units.content(id));
             preview.actor(preview_content, &inverses);
             names.push(name);
+            let bank = content.content.body_clips.iter().find(|(n, _)| n == body_key);
             models.push(Model {
                 row,
-                runs: content
-                    .content
-                    .body_clips
-                    .iter()
-                    .find(|(n, _)| n == body_key)
+                runs: bank.filter(|_| !content.capes.is_empty())
                     .map_or(vec![], |(_, c)| c.list.iter().map(|c| super::capes::run_length(&c.name, c.duration)).collect()),
                 death_clip: -1.,
                 weapon_clips: Vec::new(),
@@ -549,11 +546,7 @@ impl Replicas {
                 preview_animation,
                 inverses,
                 content: id,
-                clips: content
-                    .content
-                    .body_clips
-                    .iter()
-                    .find(|(n, _)| n == body_key)
+                clips: bank
                     .map_or(vec![], |(_, c)| {
                         let own = c.list.iter().map(|c| (c.name.clone(), c.fps));
                         // A droideka has its own clips and rides in nothing.
@@ -1417,6 +1410,7 @@ impl Replicas {
                 }
             }
             if !dead && self.slots[slot].dead {
+                self.slots[slot].cape = Default::default();
                 // The same body is alive again (a first spawn keeps the
                 // generation it was admitted with): stand it up, or it
                 // keeps its death pose while it walks.
@@ -3094,7 +3088,7 @@ impl Replicas {
                     offset.place(joint, &mut worn);
                 }
                 let layers = self.units.actor_animation(slot.actor).into_iter().flat_map(|a| a.base_layers());
-                let stride = super::capes::stride(layers, &self.models[slot.model].runs);
+                let stride = if mounted || slot.dead { None } else { super::capes::stride(layers, &self.models[slot.model].runs) };
                 (records, bones) = self.capes.append(bridge, slot.class, &slot.cape, stride, &worn, &row, records, bones);
             }
             bridge.actors.shocks.body(body..records, || {

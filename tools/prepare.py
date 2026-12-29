@@ -73,8 +73,8 @@ A run of it that cannot start (the 2005 mission recorder missing) leaves the
 record as it was, and an optional step that fails is tried again by a later run.
 --additions runs none of the steps: it adds to content already prepared the
 files that were added since and that one quick tool makes (the 2004 end of
-battle's picture and cockpits, and either game's list of its maps' suns, which
-the common step writes in a new preparation), and leaves the preparation's record as it is.
+battle's picture, cockpits, capes and rider poses, and either game's list of
+its maps' suns), and leaves the preparation's record as it is.
 
 The first line a run prints describes the computer (system, cores, memory,
 free disk and the drive's kind where cheaply known) for a prepare.log a player
@@ -131,8 +131,6 @@ TOOLS = Path(__file__).resolve().parent
 # spelled on disk on every platform (tools/zero_addon.py child). The 2005
 # armies' craft rigs (sides/<side>/craftrigs.*, presentation only) need no new
 # number: a set prepared without them plays as before, its craft unposed.
-# 4: what a soldier wears on a bone, Dooku's and Vader's capes
-# (sides/<side>/addons); only drawn, outside the content fingerprint.
 CONTENT_VERSION = json.loads((TOOLS / "content-version.json").read_text(encoding="utf-8"))
 SIDE_EXPORT_VERSION = CONTENT_VERSION["sides"]
 MAP_IMPORT_VERSION = CONTENT_VERSION["maps"]  # 1: FOLG grid/scatter and painted mesh collision rules. 2: collision filed under the model a class draws. 3: every battle of a map (both eras), vehicle effects and sounds, posts' map icons. 4: haze, dust, snow, sky models and attached effects on every map. 5: turrets' damage effects and pieces, walkers' dying explosions. 6: geometry attached to placed props' hardpoints (Jabba, the rancor, sarlacc tentacles). 7: animated props and doors live, with their clips (props_anims.bin). 8: their bone-hung collision shapes (the closed trapdoor is solid). 9: soft-skinned props keep their bones' weights (the sarlacc tentacle, Jabba, the rancor), every Animation, AnimationTrigger and AttachTrigger of an animated prop, and the death regions a battle's script names (the sarlacc pit's Sarlac01). Hover suspension springs and walker foot bottoms/rules. 10: destructible command posts live (the shield generator, the Techno Union ships, the forward command center, the bunker control panel), their death clips and kill regions, the objective map icon and Info voice-over. 11: walker aimer and barrel records as the original game groups them, leg pairs (walkers stand on their legs), FireOutsideLimits per aimer. 12: traps live (Endor's Ewok log traps: their swing and build clips, build pad and DeathEffect), no longer baked; the power-ups the world places (props.json items; Yavin 4: Arena's health power-up). 13: the same bits on every platform: spawn paths' and posts' yaws, the sun's direction, foliage and collision shapes turned by tools/portable_math.py, not the platform's sin, cos and atan2 (Windows' differ from glibc's in the last bit), and an add-on map's recorded paths spelled as on disk. 14: flyers' takeoff clips (landing gear, gear doors, the X-wing's S-foils), drawn by flight state and left out of the content fingerprint. 15: the sky's flyers (SkyObject: sky/ beside map.json, for the battles that load their models; presentation only, outside the content fingerprint, so map.json and every fingerprinted file come out as at 14). 16: the Enhanced sky's flyers: every class of a battle's era (sky/flyers.json `enhanced`, with each class's era) and their models from the side archives, Bespin: Platforms' among them; presentation only, so the fingerprinted files come out as at 15.
@@ -145,9 +143,7 @@ MAP_IMPORT_VERSION = CONTENT_VERSION["maps"]  # 1: FOLG grid/scatter and painted
 # Map generation 20 keeps the fish each battle's script puts in the water, and
 # their pictures; only drawn, and outside the play digest.
 # What every side shares (the common step) moves with this: 2: the Hoth dish
-# turret gunner's human_dishcannon_9pose clip. 3: the clips vehicle seats name
-# for their riders (riders.json, riders.bin; only drawn, so the files online
-# play compares come out as at 2). Stored as commonVersion.
+# turret gunner's human_dishcannon_9pose clip. Stored as commonVersion.
 COMMON_VERSION = CONTENT_VERSION["common"]
 STATE_VERSION = CONTENT_VERSION["state"]  # 2: sides and common are steps of their own, a map is one step
 # What the installed add-ons (GameData/AddOn, tools/zero_addon.py) change in
@@ -1688,6 +1684,11 @@ def main():
         lock.close()
 
 
+def actor_drawings_due():
+    common = PUBLIC / "common"
+    return (common / "anims.json").is_file() and not all((common / name).is_file() for name in ("riders.json", "riders.bin"))
+
+
 def add_missing(prof):
     """--additions: what content prepared by an earlier version lacks and one tool adds by itself, in
     seconds, with nothing else run and the preparation's record left as it is: the picture the 2004 game
@@ -1715,12 +1716,16 @@ def add_missing(prof):
             emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
             return 2
         tools.append("zero_sun.py")
-    if tools:
+    actors = prof.id == zero_family.SWBF1 and actor_drawings_due()
+    if tools or actors:
         lock = hold_lock(PUBLIC / ".prepare.lock")
         if lock is None:
             emit("busy", message=f"Another preparation is already running in {plain(PUBLIC)}")
             return 3
         try:
+            if actors:
+                from extract import add_actor_drawings
+                add_actor_drawings()
             for tool in tools:
                 result = run_tool(tool)
                 if not result:
@@ -1777,6 +1782,9 @@ def prepare_all(args, *, stream_session=None):
     # Before the first receipt write, so an interrupted upgrade retries.
     if state.upgrade_fish:
         upgrade_fish(state)
+    if actor_drawings_due():
+        from extract import add_actor_drawings
+        add_actor_drawings()
     from zero_sound_upgrade import refresh_prepared
     damaged = set()
     try:

@@ -2,7 +2,7 @@
 //! Only drawn: the simulation keeps to `common/anims.json`, so play and the content fingerprint
 //! are the same with or without these files.
 use crate::textures::Library;
-use bfe_content::{clips::{load_clips, Clip, Clips}, zero_hash::crc_hex, Value};
+use bfe_content::{clips::{Clip, Clips}, zero_hash::crc_hex, Value};
 use std::rc::Rc;
 
 pub struct Riders {
@@ -33,13 +33,13 @@ impl Riders {
     }
 
     /// Each wanted clip on one skeleton. Every body gets the same names in the same order.
-    pub fn clips(&self, bones: &[String]) -> Result<Vec<Clip>, String> {
-        let bank = load_clips(&self.meta, &self.floats, Some(bones))?;
+    pub fn clips(&self, bones: &[String]) -> Vec<Clip> {
+        let bank = crate::units::drawing_clips(&self.meta, &self.floats, bones);
         self.wanted
             .iter()
-            .map(|(name, crc)| {
-                let clip = bank.get(crc).ok_or_else(|| format!("no rider clip {name}"))?;
-                Ok(Clip { name: name.clone(), ..clip.clone() })
+            .filter_map(|(name, crc)| {
+                let clip = bank.get(crc)?;
+                Some(Clip { name: name.clone(), ..clip.clone() })
             })
             .collect()
     }
@@ -67,6 +67,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn partial_rider_files_leave_the_existing_pose_available() {
+        for desc in [r#"{"frames":1,"offset":0,"tracks":[0],"travel":[0,0,0]}"#, "{}"] {
+            let meta = bfe_content::json::parse(&format!(r#"{{"fps":30,"bones":["root"],"clips":{{"abc":{desc}}}}}"#)).unwrap();
+            let riders = Riders::new(meta, Rc::from([]), vec![("human_drive".into(), "abc".into())]);
+            assert!(riders.clips(&["root".into()]).is_empty());
+        }
+    }
+
+    #[test]
     fn a_seat_gets_its_own_clip_on_every_body() {
         let value = |text: &str| bfe_content::json::parse(text).unwrap();
         let vehicles = value(r#"{"classes":{"skiff":{"seats":[
@@ -80,7 +89,7 @@ mod tests {
         let floats: Rc<[f32]> = [0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 1., 0., 0.5, 0.].into();
         let riders = Riders::new(meta, floats, named);
         for (bones, track) in [(["root", "hip"], 0.), (["hip", "root"], 1.)] {
-            let clips = riders.clips(&bones.map(String::from)).unwrap();
+            let clips = riders.clips(&bones.map(String::from));
             assert_eq!(clips.len(), 1);
             assert_eq!((clips[0].name.as_str(), clips[0].tracks[0], clips[0].data()[5]), ("human_driveskiff", track, 0.5));
         }

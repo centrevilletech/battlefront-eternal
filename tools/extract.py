@@ -24,6 +24,7 @@ import re
 import shutil
 import struct
 import sys
+import tempfile
 from pathlib import Path
 
 import zero_addon
@@ -1857,8 +1858,10 @@ def write_cape(data, models, skeletons, unit_class, out):
     bone weight in <model>.draw and its own two clips in <model>_anims. Only
     drawn, so in files of its own that nothing else reads. Returns the
     textures it uses."""
-    known = {name.lower(): name for name in models}
-    model_name = known.get((unit_class.get("GeometryAddon") or "").strip().lower())
+    wanted = (unit_class.get("GeometryAddon") or "").strip().lower()
+    if not wanted:
+        return set()
+    model_name = next((name for name in models if name.lower() == wanted), None)
     if not model_name:
         return set()
     cape = write_actor(models, skeletons, model_name, out)
@@ -1872,6 +1875,40 @@ def write_cape(data, models, skeletons, unit_class, out):
     clips = write_cape_anims(data, names, [b["parent"] for b in cape["bones"]], out, bank, CAPE_CLIPS, f"{model_name}_anims")
     print(f"  worn {model_name}: clips {sorted(clips)}", flush=True)
     return {p["texture"] for p in cape["parts"]}
+
+
+def add_actor_drawings():
+    """Upgrade an existing 2004 library without replacing its units, clips or receipt.
+    Only read sides that name an accessory. Publish the rider pair last so leaving
+    the menu halfway through tries the upgrade again."""
+    common = PUBLIC / "common"
+    bones = merged_bones(common / "anims.json", [])
+    if not bones:
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        stage = Path(folder)
+        for path in sorted((PUBLIC / "sides").glob("*/units.json")):
+            try:
+                units = json.loads(path.read_bytes())["units"].values()
+                worn = [unit for unit in units if unit.get("GeometryAddon")]
+                if not worn:
+                    continue
+                data = read_archive(side_archive(path.parent.name))
+                models, skeletons = {}, {}
+                collect_models(data, models, skeletons)
+                out = stage / path.parent.name / "addons"
+                for unit in worn:
+                    write_cape(data, models, skeletons, unit, out)
+            except UNREADABLE + (AttributeError,) as error:
+                print(f"  {path.parent.name}: cape unavailable ({error})", flush=True)
+                continue
+            for part in out.glob("*"):
+                target = path.parent / "addons" / part.name
+                target.parent.mkdir(exist_ok=True)
+                atomic_write(target, part.read_bytes(), "cape")
+        write_rider_clips(read_archive(common_archive()), bones, stage)
+        for name in ("riders.bin", "riders.json"):
+            atomic_write(common / name, (stage / name).read_bytes(), "riders")
 
 
 def fire_point(skeleton, name):
@@ -2078,7 +2115,10 @@ def extract_side(side, units, shared):
         elif set(skeletons.get(model_name, {}).get("names", [])) != set(skeleton["names"]):
             print(f"  {unit}: its skeleton has other bones than the side's first unit's; clips match by name", flush=True)
         used |= {p["texture"] for p in actor["parts"]}
-        used |= write_cape(data, models, skeletons, unit_class, out / "addons")
+        try:
+            used |= write_cape(data, models, skeletons, unit_class, out / "addons")
+        except UNREADABLE as error:
+            print(f"  {unit}: cape unavailable ({error})", flush=True)
         used |= {unit_class[k] for k in ("OverrideTexture", "OverrideTexture2", "HealthTexture") if unit_class.get(k)}
 
         # The loadout: each slot's weapon, its ordnance, and their explosions.

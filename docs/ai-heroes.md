@@ -94,7 +94,9 @@ sides. The cape is a skinned model hung on the body's `AddonAttachJoint`
 plays `runforward` in step with the body while the body runs forward and
 `idle` the rest of the time, blending over half a second. Preparation writes
 it to `sides/<side>/addons`. It does not change body collision, AI or the
-content fingerprint.
+content fingerprint. Existing 2004 libraries get the capes and rider poses
+in the menus through `prepare.py --additions`. Until the files arrive the
+heroes appear without capes and the seats keep their previous poses.
 
 ## Remaining presentation limits
 

@@ -11,7 +11,6 @@ use crate::{
 use bfe_content::{
     actor::{build_actor, Actor},
     battle::BodyFiles,
-    clips::load_clips,
     content::Content,
     Value,
 };
@@ -79,13 +78,11 @@ fn read(stem: &str, joint: &str, resolve: &impl Fn(&str) -> Option<String>, libr
     actor_draw::read(&mut mesh.geometry, &body, library, stem)?;
     let names: Vec<String> = actor.bones.iter().map(|bone| bone.name.clone()).collect();
     let floats: Rc<[f32]> = geometry::floats(&library.read(&format!("{stem}_anims.bin"))?)?.into();
-    let clips = load_clips(&json(library.read(&format!("{stem}_anims.json"))?)?, &floats, Some(&names))?;
+    let clips = crate::units::drawing_clips(&json(library.read(&format!("{stem}_anims.json"))?)?, &floats, &names);
     let clip = |name: &str| {
         let clip = clips.get(name)?;
-        let frames = clip.frames_f64() as usize;
-        let whole = frames > 0 && clip.fps > 0. && clip.data().len() == frames * clip.tracks.len() * 7;
-        whole.then(|| bfe_pose::Clip {
-            frames,
+        Some(bfe_pose::Clip {
+            frames: clip.frames_f64() as usize,
             fps: clip.fps,
             root_motion: false,
             tracks: clip.tracks.iter().map(|&bone| bone as i32).collect(),
@@ -93,5 +90,8 @@ fn read(stem: &str, joint: &str, resolve: &impl Fn(&str) -> Option<String>, libr
         })
     };
     let (idle, run) = (clip("idle"), clip("runforward"));
+    if idle.is_none() && run.is_none() {
+        return Ok(None);
+    }
     Ok(Some(Cape { mesh, joint: joint.to_ascii_lowercase(), moves: Rc::new(Moves { actor, idle, run }) }))
 }
