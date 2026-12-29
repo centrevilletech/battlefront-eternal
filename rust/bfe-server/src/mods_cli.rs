@@ -234,6 +234,10 @@ pub fn run(state_dir: &Path, args: ModsArgs, cancel: &CancelToken, out: &mut dyn
     let w = |out: &mut dyn Write, text: String| {
         let _ = writeln!(out, "{text}");
     };
+    // A removal that was stopped, or found a file in use, is finished by the next command.
+    if let Err(error) = ctx.interrupted_removals().and_then(|old| old.map_or(Ok(()), |old| old.finish())) {
+        w(out, error);
+    }
     match args.command {
         ModsCommand::Help => {}
         ModsCommand::List => {
@@ -593,6 +597,11 @@ mod tests {
         assert!(!dir.join("data").exists() && !dir.join("data/mods").exists(), "listing creates nothing");
         let mut out = Vec::new();
         assert!(run(&dir, p(&["enable", "missing-one"]).unwrap(), &CancelToken::new(), &mut out).unwrap_err().contains("No mod missing-one"));
+        // A removal that was stopped is finished by the next command.
+        let old = dir.join("data/mods/.removing-ridge-0123456789abcdef");
+        std::fs::create_dir_all(old.join("source")).unwrap();
+        run(&dir, p(&["list"]).unwrap(), &CancelToken::new(), &mut Vec::new()).unwrap();
+        assert!(!old.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

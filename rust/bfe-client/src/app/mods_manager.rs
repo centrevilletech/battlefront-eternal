@@ -539,13 +539,25 @@ pub(super) enum Outcome {
     Leave,
 }
 
+const CLEANING: &str = "Clearing removed mod files in the background. You can keep using Mods.";
+
+struct CheckedMods {
+    installed: Result<Vec<InstalledMod>, String>,
+    cleaning: bool,
+}
+
 struct Opening {
-    list: Receiver<Result<Vec<InstalledMod>, String>>,
+    removing: bool,
+    list: Receiver<CheckedMods>,
     dropped: Option<PathBuf>,
 }
 
 pub(super) struct ModsManager {
     opening: Option<Opening>,
+    // Closing the screen must not let another check race a worker still
+    // preparing or moving a mod. Deleting a detached folder needs no hold.
+    pub(super) reader: std::sync::Weak<()>,
+    cleanups: Vec<Receiver<Result<(), String>>>,
     pub(super) changed: bool,
     pub(super) ctx: ModContext,
     pub(super) tab: Tab,
@@ -744,6 +756,8 @@ impl ModsManager {
     fn empty(ctx: ModContext, prepared: [bool; 2]) -> Self {
         Self {
             opening: None,
+            reader: std::sync::Weak::new(),
+            cleanups: Vec::new(),
             changed: false,
             ctx,
             tab: Tab::Installed,
@@ -800,17 +814,38 @@ impl ModsManager {
 
     /// Let the player leave while a large installation is being checked.
     pub(super) fn open(ctx: ModContext, prepared: [bool; 2], reader: std::sync::Arc<()>) -> Self {
-        let mut manager = Self::empty(ctx.clone(), prepared);
+        let mut manager = Self::empty(ctx, prepared);
+        manager.reader = std::sync::Arc::downgrade(&reader);
+        manager.check_installed(None);
+        manager
+    }
+
+    fn check_installed(&mut self, remove: Option<String>) {
+        let ctx = self.ctx.clone();
+        let reader = self.reader.upgrade();
+        let removing = remove.is_some();
         let (tx, list) = mpsc::channel();
+        let (done, cleanup) = mpsc::channel();
         if let Err(error) = std::thread::Builder::new().name("bfe-installed-mods".into()).spawn(move || {
+            let pending = match remove {
+                Some(id) => ctx.detach_mod(&id),
+                None => ctx.interrupted_removals(),
+            };
             let result = ctx.list_installed();
             drop(reader);
-            let _ = tx.send(result);
+            let _ = tx.send(CheckedMods { installed: result, cleaning: matches!(pending, Ok(Some(_))) });
+            // No more reads of live mods or writes to profiles from here.
+            let result = pending.and_then(|work| work.map_or(Ok(()), |old| old.finish()));
+            let _ = done.send(result);
         }) {
             eprintln!("Cannot check installed mods: {error}");
         }
-        manager.opening = Some(Opening { list, dropped: None });
-        manager
+        self.cleanups.push(cleanup);
+        self.opening = Some(Opening { list, dropped: None, removing });
+    }
+
+    pub(super) fn removing(&self) -> bool {
+        self.opening.as_ref().is_some_and(|o| o.removing)
     }
 
     pub(super) fn checking(&self) -> bool {
@@ -1498,24 +1533,49 @@ impl ModsManager {
     /// Work that finished, dialog answers, the featured list and pictures. Returns whether anything changed.
     pub(super) fn poll(&mut self) -> bool {
         if let Some(opening) = &self.opening {
-            let list = match opening.list.try_recv() {
+            let CheckedMods { installed, cleaning } = match opening.list.try_recv() {
                 Ok(list) => list,
                 Err(TryRecvError::Empty) => return false,
-                Err(TryRecvError::Disconnected) => Err("Checking installed mods stopped.".into()),
+                Err(TryRecvError::Disconnected) => CheckedMods { installed: Err("Checking installed mods stopped.".into()), cleaning: false },
             };
+            let removing = opening.removing;
             let dropped = self.opening.take().and_then(|o| o.dropped);
-            self.apply_installed(list);
+            self.apply_installed(installed);
             if self.error_text.is_some() {
                 return true;
             }
-            self.select_initial_tab();
-            self.prepare_what_needs_it();
+            if cleaning {
+                self.status = Some((CLEANING.into(), false));
+            } else if removing {
+                self.status = None;
+            }
+            if removing {
+                if self.shown_rows().is_empty() {
+                    self.zone = Zone::Classic;
+                }
+            } else {
+                self.select_initial_tab();
+                self.prepare_what_needs_it();
+            }
             if let Some(path) = dropped {
                 self.inspect_path(path);
             }
             return true;
         }
         let mut changed = false;
+        self.cleanups.retain(|cleanup| {
+            match cleanup.try_recv() {
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => self.status = Some(("Cleanup stopped. Reopen Mods to retry.".into(), true)),
+                Ok(Err(error)) => self.status = Some((error, true)),
+                Ok(Ok(())) => {}
+            }
+            changed = true;
+            false
+        });
+        if self.cleanups.is_empty() && self.status.as_ref().is_some_and(|(text, _)| text == CLEANING) {
+            self.status = Some(("Cleanup complete. Your games were not touched.".into(), false));
+        }
         if matches!(self.sheet, Some(Sheet::Progress(ref p)) if p.outcome.is_none()) {
             self.tick = self.tick.wrapping_add(1);
             changed = true;
@@ -2067,7 +2127,9 @@ impl ModsManager {
         let cancel = CancelToken::new();
         let worker_cancel = cancel.clone();
         let catalogue_id = catalogue_entry.as_ref().map(|e| e.id.clone());
+        let reader = self.reader.upgrade();
         let _ = std::thread::Builder::new().name("bfe-mods-install".into()).spawn(move || {
+            let _reading = reader;
             let progress_tx = tx.clone();
             let result = match catalogue_entry {
                 Some(entry) => ctx.install_catalogue_file(&entry, source.path(), &worker_cancel, |p| {
@@ -2109,7 +2171,9 @@ impl ModsManager {
         let cancel = CancelToken::new();
         let worker_cancel = cancel.clone();
         let id = entry.id.clone();
+        let reader = self.reader.upgrade();
         let _ = std::thread::Builder::new().name("bfe-mods-install".into()).spawn(move || {
+            let _reading = reader;
             let progress_tx = tx.clone();
             let result = ctx.install_from_catalogue(&entry, &worker_cancel, |p| {
                 let _ = progress_tx.send(JobEvent::Progress(p.clone()));
@@ -2143,7 +2207,9 @@ impl ModsManager {
         let cancel = CancelToken::new();
         let worker_cancel = cancel.clone();
         let worker_id = id.clone();
+        let reader = self.reader.upgrade();
         let _ = std::thread::Builder::new().name("bfe-mods-prepare".into()).spawn(move || {
+            let _reading = reader;
             let progress_tx = tx.clone();
             let result = ctx.prepare_mod(&worker_id, &worker_cancel, |p| {
                 let _ = progress_tx.send(JobEvent::Progress(p.clone()));
@@ -2225,7 +2291,9 @@ impl ModsManager {
         let ctx = self.ctx.clone();
         let cancel = CancelToken::new();
         let worker_cancel = cancel.clone();
+        let reader = self.reader.upgrade();
         let _ = std::thread::Builder::new().name("bfe-mods-join".into()).spawn(move || {
+            let _reading = reader;
             let progress_tx = tx.clone();
             let mut last = Err("Nothing to get.".to_string());
             for m in &gate.plan.missing {
@@ -2344,6 +2412,11 @@ impl ModsManager {
     }
 
     pub(super) fn ask_remove(&mut self, index: usize) {
+        // A running preparation owns its progress sheet through cancellation
+        // until the worker has stopped the tools and returned its result.
+        if self.job.is_some() || self.checking() {
+            return;
+        }
         let Some((id, name)) = self.shown_rows().get(index).map(|m| (m.record.id.clone(), m.record.name.clone())) else { return };
         self.row = index;
         let needed_by = self.needed_by_names(&id);
@@ -2550,17 +2623,12 @@ impl ModsManager {
             }
             Sheet::Remove { id, name, .. } => {
                 if button == 0 {
-                    match self.ctx.remove_mod(&id) {
-                        Ok(()) => {
-                            self.changed = true;
-                            self.status = Some((format!("{name} is removed. Your games were not touched."), false));
-                        }
-                        Err(e) => self.status = Some((e, true)),
-                    }
-                    self.reload();
-                    if self.tab == Tab::Installed && self.shown_rows().is_empty() {
-                        self.zone = Zone::Classic;
-                    }
+                    self.changed = true;
+                    self.status = Some((format!("Removing {name}..."), false));
+                    self.repairs.retain(|queued| queued != &id);
+                    self.installed.retain(|m| m.record.id != id);
+                    self.row = self.row.min(self.shown_rows().len().saturating_sub(1));
+                    self.check_installed(Some(id));
                 }
             }
         }
@@ -3200,12 +3268,12 @@ mod tests {
         let ctx = ModContext::new(&dir, &dir.join("content"));
         let mut manager = ModsManager::empty(ctx, [true, true]);
         let (tx, list) = mpsc::channel();
-        manager.opening = Some(Opening { list, dropped: None });
+        manager.opening = Some(Opening { list, dropped: None, removing: false });
         assert!(!manager.poll());
         assert_eq!(manager.key("Escape", false), Outcome::Leave);
         assert_eq!(manager.key("Enter", false), Outcome::Leave);
         assert!(!manager.changed);
-        tx.send(Ok(Vec::new())).unwrap();
+        tx.send(CheckedMods { installed: Ok(Vec::new()), cleaning: false }).unwrap();
         assert!(manager.poll());
         assert!(!manager.checking());
         assert_eq!(manager.tab, Tab::Featured);
@@ -3217,7 +3285,7 @@ mod tests {
         let ctx = ModContext::new(&dir, &dir.join("content"));
         let mut manager = ModsManager::empty(ctx, [true, true]);
         let (tx, list) = mpsc::channel();
-        manager.opening = Some(Opening { list, dropped: None });
+        manager.opening = Some(Opening { list, dropped: None, removing: false });
         drop(tx);
         assert!(manager.poll());
         assert_eq!(manager.tab, Tab::Installed);
@@ -3242,6 +3310,87 @@ mod tests {
         assert_eq!(manager.key("Escape", false), Outcome::Leave);
         assert!(!dir.join("mods").join("state.json").exists(), "no state while no mod is installed");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn finish_cleanup(manager: &mut ModsManager) {
+        let start = std::time::Instant::now();
+        let mut slowest = std::time::Duration::ZERO;
+        let mut polls = 0;
+        while manager.checking() || !manager.cleanups.is_empty() {
+            assert!(start.elapsed().as_secs() < 30, "cleanup did not finish");
+            let tick = std::time::Instant::now();
+            manager.poll();
+            slowest = slowest.max(tick.elapsed());
+            polls += 1;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        eprintln!("cleanup {:?}, {polls} polls, longest {slowest:?}", start.elapsed());
+    }
+
+    #[test]
+    fn reopening_mods_recovers_a_removal_interrupted_before_the_profile_save() {
+        let dir = temp_profile("reopen-removal");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        install_record(&ctx, &record("ridge", "Ridge", GameFamily::Swbf2, &[]));
+        install_record(&ctx, &record("cove", "Cove", GameFamily::Swbf2, &[]));
+        ctx.set_order(&["ridge".into(), "cove".into()]).unwrap();
+        let old = ctx.mods_dir.join(".removing-ridge-0123456789abcdef");
+        std::fs::rename(ctx.mods_dir.join("ridge"), &old).unwrap();
+        let reader = std::sync::Arc::new(());
+        let mut manager = ModsManager::open(ctx.clone(), [true, true], reader.clone());
+        finish_cleanup(&mut manager);
+        assert_eq!(std::sync::Arc::strong_count(&reader), 1);
+        assert_eq!(ctx.load_state().unwrap().default.enabled, ["cove"]);
+        assert_eq!(manager.shown_rows()[0].order, Some(0));
+        assert!(!old.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn removal_after_late_failure_keeps_the_menu_responsive() {
+        let dir = temp_profile("failed-removal");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        let mut patch = record("base-patch", "Base Patch", GameFamily::Swbf2, &[]);
+        patch.version = "1.3".into();
+        install_record(&ctx, &patch);
+        ctx.set_enabled("base-patch", true).unwrap();
+        let mut pack = record("era-pack", "Era Pack", GameFamily::Swbf2, &[]);
+        pack.version = "2.0".into();
+        pack.requires.push(patch.id.clone());
+        let failure = "Prepared files changed or went missing during mod preparation.";
+        pack.problems.push(format!("Preparation: {failure}"));
+        pack.addon_dirs.push("ERA".into());
+        install_record(&ctx, &pack);
+        ctx.set_enabled("era-pack", true).unwrap();
+        let work = ctx.mods_dir.join("era-pack/prepared/25.work");
+        std::fs::create_dir_all(&work).unwrap();
+        for i in 0..4096 {
+            std::fs::write(work.join(i.to_string()), b"unfinished").unwrap();
+        }
+        let mut manager = ModsManager::new(ctx.clone(), [true, true]);
+        manager.sheet = Some(Sheet::Progress(Progress::new("PREPARING".into(), pack.name.clone(), false)));
+        let (tx, rx) = mpsc::channel();
+        manager.job = Some(Job { rx, cancel: CancelToken::new(), catalogue_id: None, prepares: Some(pack.id.clone()) });
+        manager.ask_remove(1);
+        assert!(manager.preparing(), "Remove must wait for the tools to stop");
+        tx.send(JobEvent::Installed(Err(failure.into()))).unwrap();
+        manager.poll();
+        assert!(!manager.preparing());
+        manager.sheet_choose(0);
+        manager.ask_remove(1);
+        let start = std::time::Instant::now();
+        manager.sheet_choose(0);
+        eprintln!("Remove returned in {:?}", start.elapsed());
+        assert!(!manager.is_installed("era-pack"));
+        assert!(manager.checking(), "the menu must return before waiting for the worker");
+        assert_eq!(manager.key("Escape", false), Outcome::Leave);
+        finish_cleanup(&mut manager);
+        assert!(manager.status.as_ref().is_some_and(|(_, warn)| !warn));
+        assert_eq!(ctx.load_state().unwrap().default.enabled, ["base-patch"]);
+        assert!(manager.is_installed("base-patch"));
+        assert!(ctx.mods_dir.join("base-patch/source").is_dir());
+        assert!(ctx.interrupted_removals().unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -3280,6 +3429,7 @@ mod tests {
         manager.key("ArrowLeft", false);
         manager.key("Enter", false);
         assert!(!manager.is_installed("ember-ridge"));
+        finish_cleanup(&mut manager);
         // Classic only turns every mod off without forgetting them.
         manager.toggle_classic();
         assert!(ctx.classic_only());

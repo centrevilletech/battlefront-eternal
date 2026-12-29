@@ -21,7 +21,7 @@ struct Native {
  store:Box<crate::world::owner::World>,commands:Commands,entities:owned::entities::Entities,units:owned::units::Units,
  roster:owned::roster::Roster,population:owned::population::Population,posts:owned::posts::Posts,
  buffers:owned::buffers::Buffers,nav:Navigation,actors:Vec<Actor>,keys:Vec<UKey>,cameras:Vec<CameraView>,
- random:bfe_sim::ai::phase::RandomState,env:Env,vo:usize,crew:Option<CrewSnap>,
+ random:bfe_sim::ai::phase::RandomState,env:Env,vo:usize,asked:Vec<(f64,GotoMode)>,crew:Option<CrewSnap>,
  controllers:owned::controllers::Controllers,combat_units:owned::combat::Units,seat_controls:owned::controls::HullControls,mounts:owned::mounts::Mounts,turrets:owned::turrets::Turrets,
  props:owned::buildings::Buildings,seats:bfe_sim::vehicles::f2_seats::Seats,buildings:bfe_sim::battle::live_phase::Live,
 }
@@ -156,7 +156,7 @@ impl AiWorld for Native {
     fn foreign_agent_tick(&mut self,core:&mut ctl::Core, controller: usize, dt: f64, phase: f64, shared: &ForeignShared) -> ForeignTick {panic!("unbound native service foreign_agent_tick")}
     fn foreign_agent_exit(&mut self,core:&mut ctl::Core, controller: usize, shared: &ForeignShared) -> (Option<ForeignShared>, Vec<CoreEffect>) {panic!("unbound native service foreign_agent_exit")}
     fn helper_create(&mut self, controller: usize) -> (HelperKind, HelperObs, Option<ControlObs>) {let actor=self.actor(controller);let obs=self.nav.renew_helper(&self.store,actor).unwrap();(HelperKind::Ground,obs,self.nav.observation(&self.store,actor))}
-    fn helper_goto(&mut self, controller: usize, point: Vec3, mode: GotoMode) -> HelperObs {let actor=self.actor(controller);let mode=match mode {GotoMode::Route=>nav::goto::GotoMode::Route,GotoMode::Direct=>nav::goto::GotoMode::Direct,GotoMode::Straight=>nav::goto::GotoMode::Straight};self.nav.command(&mut self.store,&mut self.random,&mut self.env,actor,Command::Goto(point,mode)).unwrap()}
+    fn helper_goto(&mut self, controller: usize, point: Vec3, mode: GotoMode) -> HelperObs {self.asked.push((self.env.now,mode));let actor=self.actor(controller);let mode=match mode {GotoMode::Route=>nav::goto::GotoMode::Route,GotoMode::Direct=>nav::goto::GotoMode::Direct,GotoMode::Straight=>nav::goto::GotoMode::Straight,GotoMode::Unclipped=>nav::goto::GotoMode::Unclipped};self.nav.command(&mut self.store,&mut self.random,&mut self.env,actor,Command::Goto(point,mode)).unwrap()}
     fn helper_stop(&mut self, controller: usize) -> HelperObs {let actor=self.actor(controller);self.nav.command(&mut self.store,&mut self.random,&mut self.env,actor,Command::Stop).unwrap()}
     fn helper_terminate(&mut self, controller: usize) -> HelperObs {let actor=self.actor(controller);self.nav.command(&mut self.store,&mut self.random,&mut self.env,actor,Command::Stop).unwrap()}
     fn helper_tick(&mut self, controller: usize, dt: f64) -> HelperObs {let actor=self.actor(controller);self.nav.command(&mut self.store,&mut self.random,&mut self.env,actor,Command::Tick(dt)).unwrap()}
@@ -238,7 +238,7 @@ impl Native {
    let p=store.post.insert(Post {active:true,team:if i==0 {side}else{3.-side},position:[i as f64*20.,0.,0.],radius:Some(4.),ai:Some(bfe_sim::gen::PostAi {spawn_path:Some(SpawnPath {present:true,points:vec![]}),..Default::default()}),..Default::default()});
    posts.register(&store,&mut population,AiPostPolicy {post:SpawnPost::Post(p),attack:[100.;6],defend:[100.;6],bans:0.,spawn:true,ally:true,class_spawn_points:1.},owned::posts::Definition {name:Some(format!("post{i}").into()),spawn_path:true,spawn_points:1.,ally_path:true,..Default::default()}).unwrap();
   }
-  Self {store,commands,entities,units,roster,population,posts,buffers:owned::buffers::Buffers::new(8,2,2,0,8),nav,actors,keys,cameras:vec![],random:bfe_sim::ai::phase::RandomState::new(81),env:Env {now:0.},vo:0,controllers,combat_units,seat_controls:owned::controls::HullControls::with_capacity(8),mounts:owned::mounts::Mounts::new(8,3),turrets:owned::turrets::Turrets::new(8,8),
+  Self {store,commands,entities,units,roster,population,posts,buffers:owned::buffers::Buffers::new(8,2,2,0,8),nav,actors,keys,cameras:vec![],random:bfe_sim::ai::phase::RandomState::new(81),env:Env {now:0.},vo:0,asked:Vec::new(),controllers,combat_units,seat_controls:owned::controls::HullControls::with_capacity(8),mounts:owned::mounts::Mounts::new(8,3),turrets:owned::turrets::Turrets::new(8,8),
    props:owned::buildings::Buildings::new(0),seats:Default::default(),buildings:bfe_sim::battle::live_phase::Live::new(0,0,0),crew:None}
  }
 }
@@ -490,5 +490,33 @@ fn swbf2_classic_controller_skips_2004_dodge_and_recovery_blind_jump_while_2004_
                 "2004 Classic stuck recovery must retain its timed hop/jet retry"
             );
         }
+    }
+}
+
+#[test]
+fn a_2005_recovery_held_in_one_spot_leaves_the_planning_barriers() {
+    for (swbf2, moves) in [(false, false), (true, false), (true, true)] {
+        let mut world = Native::new(false, 1.0);
+        let options = ctl::Options { swbf2, bind: Bind { enhanced: false, combat: false, combat_agent: false, vehicles: false,
+            classes: false, vehicle_adapter: false, mine_ground: false, ..Default::default() }, ..Default::default() };
+        let difficulty = ctl::difficulty::Difficulty::classic(Default::default());
+        let mut core = ctl::Core::new(options, TeamTable::default(), difficulty, 2);
+        core.prepare(2, 8, 16);
+        let mut runtime = owned::runtime::Runtime::new(core, world.random.share());
+        runtime.attach(&mut world, 0).unwrap();
+        runtime.core.controllers[0].commands.overwrite(ctl::controller::SourceGoal::new(ctl::controller::goal::RECOVERY));
+        let owned::entities::Entity::Unit(body) = world.entities.get(world.keys[0]).unwrap() else { unreachable!() };
+        for tick in 1..=720 {
+            world.env.now = f64::from(tick) / 60.0;
+            if moves {
+                let crate::gen::UnitBody::Soldier(soldier) = &mut world.store.unit.get_mut(body).unwrap().soldier else { unreachable!() };
+                soldier.position[0] += 0.4 / 60.0;
+            }
+            runtime.phase(&mut world, 1.0 / 60.0);
+        }
+        let first = world.asked.iter().find(|(_, mode)| *mode == GotoMode::Unclipped).map(|(at, _)| *at);
+        assert!(world.asked.iter().any(|(at, mode)| *at < 6.0 && *mode == GotoMode::Straight), "recovering at once");
+        assert_eq!(first.is_some(), swbf2 && !moves, "2005 only, and only where he stands: {first:?}");
+        assert!(first.is_none_or(|at| at >= 6.0), "{first:?}");
     }
 }

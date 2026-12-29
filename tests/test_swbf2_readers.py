@@ -187,6 +187,35 @@ class Swbf2ReaderTests(unittest.TestCase):
         self.assertEqual(part["positions"], [(0, 2, 3), (1, 2, 3), (2, 2, 3)])
         self.assertEqual(part["indices"], [0, 1, 2])
 
+    def test_nonfinite_normals_take_the_normal_of_their_own_triangles(self):
+        flags = zero_model.POS | zero_model.NORMAL | zero_model.UV
+        bad = (float("nan"),) * 3
+        # Two triangles facing +Z and +X share their first edge. Vertex 4 is in no triangle.
+        rows = [((0, 0, 0), bad), ((1, 0, 0), bad), ((0, 1, 0), (0, 0, -1)), ((0, 0, -1), bad), ((9, 9, 9), bad)]
+        data = (chunk(b"IBUF", struct.pack("<I6H", 6, 0, 1, 2, 0, 3, 2))
+                + chunk(b"VBUF", struct.pack("<III", 5, 32, flags) + b"".join(struct.pack("<8f", *p, *n, 0, 0) for p, n in rows)))
+        normals = zero_model.parse_segment(data, 0, len(data), None, swbf2=True)["normals"]
+        half = 0.5 ** 0.5
+        for got, want in zip(normals, [(half, 0, half), (0, 0, 1), (0, 0, -1), (1, 0, 0), (0, 1, 0)]):
+            self.assertEqual([round(x, 6) for x in got], [round(x, 6) for x in want])
+
+    def test_bad_index_does_not_splice_unrelated_faces_for_normal_repair(self):
+        flags = zero_model.POS | zero_model.NORMAL
+        positions = [(0, 0, 0), (0, 0, 1), (1, 0, 0), (0, 1, 0)]
+        def segment(normal, swbf2):
+            vertices = b"".join(struct.pack("<6f", *p, *normal) for p in positions)
+            data = (chunk(b"IBUF", struct.pack("<I6H", 6, 0, 1, 99, 0, 2, 3))
+                    + chunk(b"VBUF", struct.pack("<III", 4, 24, flags) + vertices))
+            return zero_model.parse_segment(data, 0, len(data), None, swbf2=swbf2)
+
+        bad = (float("inf"), 1, 0)
+        good = (0, -0.5, 0)
+        self.assertEqual(segment(good, True)["normals"], [good] * 4)
+        self.assertEqual(segment(bad, False)["normals"], [bad] * 4)
+        repaired = segment(bad, True)
+        self.assertEqual(repaired["indices"], segment(good, True)["indices"])
+        self.assertEqual(repaired["normals"], [(0, 0, 1), (0, 1, 0), (0, 0, 1), (0, 0, 1)])
+
     def test_long_linear_motion_uses_world_endpoints_and_keeps_offstage_poses_for_rendering(self):
         from extract_swbf2 import _empty_bounds, _update_motion_bounds
 

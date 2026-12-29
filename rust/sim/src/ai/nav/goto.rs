@@ -62,12 +62,18 @@ pub fn resolve_ref(r: UnitRef, unit: Option<&NavUnit>) -> Option<Resolved> {
     Some(Resolved { id: unit.id, position: unit.position, velocity: Some(unit.velocity) })
 }
 
+/// A height difference no single storey has.
+const ANOTHER_FLOOR: f64 = 8.0;
+
 /// Which route a goto asks for (goto.js:88's options.mode).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GotoMode {
     Route,
     Direct,
     Straight,
+    /// [`GotoMode::Straight`] past the planning barriers: a 2005 recovery walk that has not got away. A 2004
+    /// straight walk is never clipped, so there it is the same walk.
+    Unclipped,
 }
 
 /// GroundGotoHelper, with the controller's aim state it
@@ -292,7 +298,7 @@ impl Nav {
                     self.ground_goto_detour(helper, point);
                 }
             }
-            GotoMode::Straight => self.ground_goto_straight(helper, unit, point),
+            GotoMode::Straight | GotoMode::Unclipped => self.ground_goto_straight(helper, unit, point),
             GotoMode::Route => {
                 self.ground_drop_route(helper);
                 self.ground_route(helper, unit, world, false, point);
@@ -540,7 +546,11 @@ impl Nav {
         helper.destination = dest;
         helper.failed = false;
         self.controls[helper.control].segments = 0;
-        let far = h2(unit.position.x, unit.position.z, helper.destination.x, helper.destination.z) >= 2500.0;
+        let far = h2(unit.position.x, unit.position.z, helper.destination.x, helper.destination.z) >= 2500.0
+            // The local path knows no floors: it ended under a post on the deck above.
+            || self.by_floor && (is_soldier_or_droid(unit) || unit.kind == kind::DROIDEKA)
+                && v8math::abs(unit.position.y - helper.destination.y) > ANOTHER_FLOOR
+                && self.walk_distance(unit.position, helper.destination, mask).is_some();
         let graph_ok = self.graph.as_ref().map(|g| g.table(mask) >= 0).unwrap_or(false);
         if !local && far && graph_ok {
             self.ground_graph_route(helper, unit, world, start);

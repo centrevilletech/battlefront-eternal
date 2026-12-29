@@ -144,6 +144,10 @@ pub struct Guns {
     pub mounted_flashes: Vec<Option<MountedFlash>>,
     /// Mounted weapon primary ordnance combat id, by wire weapon id.
     pub mounted_rounds: Vec<usize>,
+    /// Recon droid blaster muzzle flash and light settings, by wire combat round id.
+    pub recon_flashes: Vec<Option<MountedFlash>>,
+    /// Whether a combat round id is fired by a recon droid (keeps its launch point).
+    pub recon_rounds: Vec<bool>,
     pub colors: Vec<Option<[f64; 4]>>,
     pub holds: Vec<f64>,
     pub casters: Vec<Option<(usize, f64)>>,
@@ -296,6 +300,8 @@ impl Guns {
             flash_lights: vec![None; weapons],
             mounted_flashes: vec![None; weapons],
             mounted_rounds: vec![0; weapons],
+            recon_flashes: vec![None; defs.registry.combat.len() + defs.registry.deployed.len() + 1],
+            recon_rounds: vec![false; defs.registry.combat.len() + defs.registry.deployed.len() + 1],
             colors: vec![None; weapons],
             holds: vec![0.; weapons],
             casters: vec![None; defs.registry.classes.len() + 1],
@@ -444,6 +450,27 @@ impl Guns {
                 }
             }
         }
+        for (_, def) in defs.registry.definitions() {
+            if def.get("base").and_then(Value::as_str) != Some("droid") {
+                continue;
+            }
+            for gun in bfe_sim::world::admit::rows::recon::droid_guns(def)
+                .and_then(Value::as_array)
+                .unwrap_or_default()
+            {
+                let Some(round) = super::checkpoint::recon_round(&defs, gun) else {
+                    continue;
+                };
+                if let Some(flag) = guns.recon_rounds.get_mut(round) {
+                    *flag = true;
+                }
+                if let Some(slot) = guns.recon_flashes.get_mut(round) {
+                    if slot.is_none() {
+                        *slot = mounted_flash_of(gun);
+                    }
+                }
+            }
+        }
         Ok(guns)
     }
 
@@ -455,6 +482,9 @@ impl Guns {
     /// fires even though its wire owner is the soldier who placed it. Such a
     /// bolt keeps the point the battle launched it from.
     pub fn drawn_weapon(&self, round: usize, class: usize) -> Option<usize> {
+        if self.recon_rounds.get(round).copied().unwrap_or(false) {
+            return None;
+        }
         let listed = self.shooters.get(round)?;
         Some(listed.iter().find(|(c, _)| *c == class).map_or(0, |(_, w)| *w))
     }

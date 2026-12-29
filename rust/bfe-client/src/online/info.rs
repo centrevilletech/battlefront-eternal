@@ -351,7 +351,7 @@ pub fn identity(path:&Path)->Result<Identity,String>{
         let mut selection=server.selection().unwrap();
         let hello:serde_json::Value=serde_json::from_slice(&join_hello(&dir,&server,&mut selection,"Pilot",bfe_family::Gate::BUILT).unwrap()).unwrap();
         assert!(selection.family==GameFamily::Swbf1&&selection.sits_out());
-        assert_eq!(selection.join,Some(super::super::match2005::Expected{mode:"conquest".into(),map:"kam1".into(),token:token.into(),content:None}));
+        assert_eq!(selection.join,Some(super::super::match2005::Expected{mode:"conquest".into(),map:"kam1".into(),token:token.into(),content:None,data:None}));
         assert_eq!(hello,serde_json::json!({"protocol":contract::PROTOCOL,"profile":contract::PROFILE,"simulation":contract::SIMULATION,
             "content":null,"name":"Pilot","sitOut":true}));
         assert!(!dir.join("maps").exists(),"a battle sat out reads no content");
@@ -742,7 +742,7 @@ fn battle_hello(root: &Path, server: &Server, selection: &mut super::selection::
     let token=bfe_content::mission::Query::parse(&server.query).get("match").to_string();
     if selection.family==GameFamily::Swbf1{
         if scores || !selection.map.is_empty()&&!plays_battle(root,GameFamily::Swbf1,&selection.map,gate){
-            selection.join=Some(super::match2005::Expected{mode:bfe_family::CONQUEST.into(),map:selection.map.clone(),token,content:None});
+            selection.join=Some(super::match2005::Expected{mode:bfe_family::CONQUEST.into(),map:selection.map.clone(),token,content:None,data:None});
             return Ok(Server::sit_out_hello(name));
         }
         // Both digests from one read of each file: the same bytes, read once.
@@ -756,17 +756,19 @@ fn battle_hello(root: &Path, server: &Server, selection: &mut super::selection::
     let folder=GameFamily::Swbf2.content_dir(root);
     // The digest offered is computed once, from files read once: the scene is
     // later loaded from those same bytes (`Selection::pinned`).
+    let mut data=None;
     let content=match !scores && plays_battle(root,GameFamily::Swbf2,&selection.map,gate){
         true=>{
             let disk=bfe_content::files::DirFiles::from_resolved_root(&folder,GameFamily::Swbf2);
             let recorder=bfe_content::files::Recorder::new(&disk);
-            let digest=bfe_content_native::fingerprint::hash_for_family(&recorder,GameFamily::Swbf2,&query)?;
+            let (digest,told)=bfe_content_native::fingerprint::compare::describe(&recorder,&query)?;
+            data=Some(told);
             selection.pinned=Some(std::sync::Arc::new(recorder.pinned()));
             Some(digest)
         }
         false=>None,
     };
-    let expected=super::match2005::Expected{mode:selection.mode.clone(),map:GameFamily::Swbf2.qualify(&selection.map),token,content};
+    let expected=super::match2005::Expected{mode:selection.mode.clone(),map:GameFamily::Swbf2.qualify(&selection.map),token,content,data};
     let hello=super::match2005::hello(&expected,name);
     selection.join=Some(expected);
     Ok(hello)

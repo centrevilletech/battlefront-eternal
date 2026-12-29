@@ -105,6 +105,10 @@ struct Cosmetic {
     // there for a soldier in its way.
     flown: f64,
     fade: f64,
+    // A piloted droid's round: its serial in the replay's account of them
+    // (0: another gun's), and whether the world turned out not to fire it.
+    recon: u32,
+    refused: bool,
 }
 /// A confirmed shot still draws only its prediction. The launch already
 /// accounts for surfaces the world traced, even if the local ray missed them.
@@ -145,11 +149,23 @@ fn reconcile_cosmetic_end(cosmetic: &mut Cosmetic, point: [f64; 3]) {
 /// attribution channel on the wire may differ from the mounted weapon slot.
 fn claim_bolt(cosmetics: &mut [Cosmetic], definition: usize, channel: u32, fired: f64) -> Option<u32> {
     let cosmetic = cosmetics.iter_mut()
-        .filter(|c| !c.claimed && c.channel == channel && c.definition == definition)
+        .filter(|c| !c.claimed && c.recon == 0 && c.channel == channel && c.definition == definition)
         .filter(|c| (c.tick - fired).abs() <= 30.)
         .min_by(|a, b| (a.tick - fired).abs().total_cmp(&(b.tick - fired).abs()))?;
     cosmetic.claimed = true;
     Some(cosmetic.key)
+}
+
+/// The key of a droid's round whose drawing had ended before its answer came.
+const FLOWN: u32 = 0;
+/// The world's answer to the droid round `serial`, of which `shown` was the
+/// newest one drawn. None: it was not drawn, so the world's own round is.
+fn claim_recon(cosmetics: &mut [Cosmetic], serial: u32, shown: u32) -> Option<u32> {
+    if let Some(cosmetic) = cosmetics.iter_mut().find(|c| c.recon == serial) {
+        cosmetic.claimed = true;
+        return Some(cosmetic.key);
+    }
+    (serial <= shown).then_some(FLOWN)
 }
 
 // What a weapon's bolt needs to be drawn ahead of the world: its round's
@@ -464,6 +480,12 @@ pub struct Combat {
     // By weapon (its place in the battle's weapon list), then by charge
     // level: a charge can fire another class of round (the bowcaster's).
     barrels: Vec<Vec<Option<Barrel>>>,
+    // Recon droid blaster barrels indexed by combat registry round id.
+    recon_barrels: Vec<Option<Barrel>>,
+    // The world's answers to the player's own droid rounds, this frame.
+    recon_answers: Vec<super::replay::recon_shots::Answer>,
+    // The newest of those rounds drawn ahead, by its serial.
+    recon_shown: u32,
     // The same for the weapons that fire a rocket or shell, and those drawn now.
     launchers: Vec<Vec<Option<Launcher>>>,
     rockets: Vec<Rocket>,
@@ -1199,6 +1221,43 @@ impl Combat {
                     .collect()
             })
             .collect();
+        let mut recon_barrels = vec![None; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
+        for (_, def) in defs.registry.definitions() {
+            if def.get("base").and_then(bfe_content::Value::as_str) != Some("droid") {
+                continue;
+            }
+            for gun in bfe_sim::world::admit::rows::recon::droid_guns(def)
+                .and_then(bfe_content::Value::as_array)
+                .unwrap_or_default()
+            {
+                let Some((round, elevate)) = predicted_round(gun, None, true) else { continue };
+                if round.get("base").and_then(bfe_content::Value::as_str) != Some("bolt") {
+                    continue;
+                }
+                let Some(definition) = defs
+                    .registry
+                    .definitions()
+                    .position(|(_, d)| d.same(round))
+                    .map(|at| at + 1)
+                else {
+                    continue;
+                };
+                let Some(style) = definitions.get(definition).copied().flatten() else { continue };
+                let (speed, span) = bolt_flight(round);
+                if let Some(slot) = recon_barrels.get_mut(definition) {
+                    *slot = Some(Barrel {
+                        mounted: true,
+                        needs_spread: false,
+                        definition,
+                        style,
+                        speed,
+                        span,
+                        fade: number(round, "FadeOutTime"),
+                        elevate,
+                    });
+                }
+            }
+        }
         // The rockets and shells drawn ahead of the world (`launcher_flight`),
         // those the battle draws with a model or a trail.
         let launchers = weapon_records
@@ -1316,6 +1375,9 @@ impl Combat {
             orphans: Vec::with_capacity(64),
             cosmetics: Vec::with_capacity(COSMETICS),
             barrels,
+            recon_barrels,
+            recon_answers: Vec::with_capacity(64),
+            recon_shown: 0,
             launchers,
             rockets: Vec::with_capacity(ROCKETS),
             grenade_world: GrenadeWorld { collision, world },
@@ -1464,6 +1526,52 @@ impl Combat {
         if direction.iter().any(|n| !n.is_finite()) {
             return;
         }
+        self.show_ahead(barrel, tick, channel, origin, direction, 0, cast);
+    }
+    /// Draw a piloted recon droid's round ahead of the world. Its direction
+    /// already carries the spread the droid's own weapon drew.
+    pub fn predict_recon(
+        &mut self,
+        shot: &super::replay::ReconShot,
+        tick: f64,
+        cast: &mut dyn FnMut([f64; 3], [f64; 3], f64) -> Option<f64>,
+    ) {
+        let Some(barrel) = self.recon_barrels.get(shot.round).copied().flatten() else {
+            return;
+        };
+        // A frame that stalled can hold both the press and the world's round,
+        // which is drawn already.
+        let answered = self.recon_answers.iter().any(|a| a.serial == shot.serial && a.round.is_some());
+        let length = shot.direction.iter().map(|n| n * n).sum::<f64>().sqrt();
+        if answered || self.cosmetics.len() == COSMETICS || !length.is_finite() || length <= 1e-8
+            || !shot.origin.iter().all(|n| n.is_finite()) {
+            return;
+        }
+        self.recon_shown = shot.serial;
+        self.show_ahead(barrel, tick, shot.channel, shot.origin, shot.direction.map(|n| n / length), shot.serial, cast);
+    }
+    /// This frame's account of the droid rounds shown ahead of the world. One
+    /// the world never fired stops being drawn; a late answer brings it back.
+    pub(super) fn note_recon(&mut self, shots: &super::replay::recon_shots::ReconShots) {
+        self.recon_answers.clear();
+        self.recon_answers.extend(shots.iter());
+        for cosmetic in self.cosmetics.iter_mut().filter(|c| c.recon != 0) {
+            if let Some(answer) = self.recon_answers.iter().find(|a| a.serial == cosmetic.recon) {
+                cosmetic.refused = answer.refused;
+            }
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn show_ahead(
+        &mut self,
+        barrel: Barrel,
+        tick: f64,
+        channel: u32,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        recon: u32,
+        cast: &mut dyn FnMut([f64; 3], [f64; 3], f64) -> Option<f64>,
+    ) {
         // Trace the full authored range. A matching launch confirms this
         // visual instead of starting another one on the world clock.
         let reach = cast(origin, direction, barrel.speed * barrel.span).unwrap_or(f64::INFINITY);
@@ -1503,6 +1611,8 @@ impl Combat {
             world_ended: false,
             flown: 0.,
             fade: barrel.fade,
+            recon,
+            refused: false,
         });
         if self.trace {
             eprintln!(
@@ -1810,7 +1920,7 @@ impl Combat {
                 receiver,
                 tick,
                 &self.bolts[..self.top],
-                |key| cosmetics.iter().any(|c| c.key == key && c.flashed),
+                |key| key == FLOWN || cosmetics.iter().any(|c| c.key == key && c.flashed),
                 &mut self.effects,
             );
             if self.trace && self.frame % 60 == 0 {
@@ -1963,8 +2073,11 @@ impl Combat {
                 };
                 let key = (id, generation);
                 let owner = (source.view.owner.value as u32, source.owner_generation as u32);
+                let answered = self.recon_answers.iter().find(|a| a.round == Some(key)).map(|a| a.serial);
                 let claim = |shots: &mut [Cosmetic]| {
-                    if owner == own {
+                    if let Some(serial) = answered {
+                        claim_recon(shots, serial, self.recon_shown)
+                    } else if owner == own {
                         claim_bolt(shots, source.definition as usize, source.channel as u32, source.execution_tick)
                     } else {
                         None
@@ -2664,6 +2777,9 @@ impl Combat {
         let now = self.clock;
         self.cosmetics.retain(|cosmetic| now < cosmetic.until);
         for (at, cosmetic) in self.cosmetics.iter_mut().enumerate() {
+            if cosmetic.refused {
+                continue;
+            }
             let reach = cosmetic.speed * (now - cosmetic.born).min(cosmetic.life);
             if reach > cosmetic.flown && !cosmetic.world_ended && !cosmetic.claimed_end() {
                 let from: [f64; 3] = std::array::from_fn(|i| cosmetic.origin[i] + cosmetic.direction[i] * cosmetic.flown);
@@ -3195,6 +3311,21 @@ mod record_tests {
         assert_eq!(claim_bolt(&mut rounds, 91, 1, 132.), None);
         assert_eq!(claim_bolt(&mut rounds, 91, 1, 101.), Some(2));
         assert_eq!(claim_bolt(&mut rounds, 90, 0, 101.), Some(1));
+    }
+
+    #[test]
+    fn a_droid_round_is_drawn_once_even_when_its_answer_comes_after_its_flight() {
+        use super::{claim_bolt, claim_recon, Cosmetic, FLOWN};
+        let shot = |key, recon| Cosmetic { key, recon, tick: 100., definition: 5, ..Default::default() };
+        let mut shots = [shot(8, 0), shot(9, 3)];
+        // Another gun's round of the same tick never takes the droid's place.
+        assert_eq!(claim_bolt(&mut shots, 5, 0, 100.), Some(8));
+        assert_eq!(claim_bolt(&mut shots, 5, 0, 100.), None);
+        assert_eq!(claim_recon(&mut shots, 3, 3), Some(9));
+        assert!(shots[1].claimed);
+        // Round 2 has flown and gone; round 4 was never drawn here.
+        assert_eq!(claim_recon(&mut shots, 2, 3), Some(FLOWN));
+        assert_eq!(claim_recon(&mut shots, 4, 3), None);
     }
 
     // Combat::draw writes every replicated bolt, every predicted one and the

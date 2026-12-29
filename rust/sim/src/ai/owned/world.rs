@@ -71,7 +71,7 @@ pub trait Services<C:Changes+?Sized,M:Mounted>:super::vehicle_frame::Hooks<C,M>+
         (kind,obs,rows.state.navigation.observation(row_store_mut!(rows),actor))
     }
     fn helper_goto(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,_combat:&mut CombatAi,_facts:&Facts,_settings:&Settings,controller: usize,point: Vec3,mode: GotoMode) -> HelperObs {
-        let actor=body_actor(rows,controller);row_nav!(rows,command,random,self,actor,Command::Goto(point,match mode {GotoMode::Route=>crate::ai::nav::goto::GotoMode::Route,GotoMode::Direct=>crate::ai::nav::goto::GotoMode::Direct,GotoMode::Straight=>crate::ai::nav::goto::GotoMode::Straight})).expect("current native body helper")
+        let actor=body_actor(rows,controller);row_nav!(rows,command,random,self,actor,Command::Goto(point,match mode {GotoMode::Route=>crate::ai::nav::goto::GotoMode::Route,GotoMode::Direct=>crate::ai::nav::goto::GotoMode::Direct,GotoMode::Straight=>crate::ai::nav::goto::GotoMode::Straight,GotoMode::Unclipped=>crate::ai::nav::goto::GotoMode::Unclipped})).expect("current native body helper")
     }
     fn helper_stop(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,_combat:&mut CombatAi,_facts:&Facts,_settings:&Settings,controller: usize) -> HelperObs {
         let actor=body_actor(rows,controller);row_nav!(rows,command,random,self,actor,Command::Stop).expect("current native body helper")
@@ -664,6 +664,9 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     fn nav_route_distance(&mut self, from: Vec3, to: Vec3, radius: f64, mask: u32) -> crate::ai::nav::route::RouteQuery {
         self.rows.state.navigation.route_distance(self.rows.w, self.services, from, to,
             radius, mask, false)
+    }
+    fn nav_walk_distance(&self, from: Vec3, to: Vec3, mask: u32) -> Option<f64> {
+        self.rows.state.navigation.nav.walk_distance(from, to, mask)
     }
     fn nav_clip_segment(&mut self, from: Vec3, to: Vec3, radius: f64, mask: f64) -> (bool, Vec3) { let mut end=to;let hit=self.rows.state.navigation.nav.barriers.obstruct(from,&mut end,radius,v8math::to_uint32(mask),None,None);(hit,end) }
     fn nav_in_danger_region(&mut self, point: Vec3, pad: f64) -> bool { let _=(point,pad);false }

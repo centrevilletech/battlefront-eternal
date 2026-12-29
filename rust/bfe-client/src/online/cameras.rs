@@ -153,9 +153,7 @@ impl Cameras {
                 continue;
             }
             let (cam_def, eye, zoom_min) = remote_definition(def);
-            if content.content.battle.family == bfe_family::GameFamily::Swbf2
-                && !def.get("GuidedMissile").is_some_and(bfe_content::Value::truthy)
-            {
+            if !def.get("GuidedMissile").is_some_and(bfe_content::Value::truthy) {
                 recon_turns.push((i + 1, super::replay::ReconTurn::read(def, zoom_min)));
             }
             let idx = cameras.definitions.len();
@@ -289,7 +287,19 @@ impl Cameras {
     ) -> f64 {
         let lease = receiver.own.mount;
         camera.set_flight_mode(receiver.uses_flight_controls());
-        self.frame_after_flight(receiver, prediction, hulls, turrets, camera, rider_eye, drawn, dt, lease, None)
+        self.frame_after_flight(receiver, prediction, Some(hulls), Some(turrets), camera, rider_eye, drawn, dt, lease, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_unmounted(
+        &mut self,
+        receiver: &Receiver,
+        prediction: &super::replay::Replay,
+        camera: &mut crate::scene::MapCamera,
+        dt: f64,
+    ) -> f64 {
+        camera.set_flight_mode(receiver.uses_flight_controls());
+        self.frame_after_flight(receiver, prediction, None, None, camera, None, DrawnDeath::default(), dt, None, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -297,8 +307,8 @@ impl Cameras {
         &mut self,
         receiver: &Receiver,
         prediction: &super::replay::Replay,
-        hulls: &mut Hulls,
-        turrets: &mut super::turrets::Turrets,
+        mut hulls: Option<&mut Hulls>,
+        mut turrets: Option<&mut super::turrets::Turrets>,
         camera: &mut crate::scene::MapCamera,
         rider_eye: Option<[f64; 3]>,
         drawn: DrawnDeath,
@@ -334,19 +344,19 @@ impl Cameras {
             Some((id, generation, seat))
                 if receiver.own.mount_kind == bfe_presentation::network_layout::net_kind::VEHICLE =>
             {
-                hulls.seat_force_mode(id as f64, generation as f64, seat)
+                hulls.as_deref().map_or(0, |h| h.seat_force_mode(id as f64, generation as f64, seat))
             }
             Some((id, generation, _))
                 if receiver.own.mount_kind == bfe_presentation::network_layout::net_kind::TURRET =>
             {
-                turrets.turret_force_mode(id as f64, generation as f64)
+                turrets.as_deref().map_or(0, |t| t.turret_force_mode(id as f64, generation as f64))
             }
             _ => 0,
         };
         if let (Some(views), Some((id, generation, seat))) = (views, lease) {
             let key = match receiver.own.mount_kind {
-                k::VEHICLE => hulls.cockpit_class(id, generation).map(|class| (class, seat)),
-                k::TURRET => turrets.cockpit_class(id, generation).map(|class| (class, 0)),
+                k::VEHICLE => hulls.as_deref().and_then(|h| h.cockpit_class(id, generation)).map(|class| (class, seat)),
+                k::TURRET => turrets.as_deref().and_then(|t| t.cockpit_class(id, generation)).map(|class| (class, 0)),
                 _ => None,
             };
             if let Some(key) = key {
@@ -355,8 +365,12 @@ impl Cameras {
         }
         let first_person = drawn.held_camera.is_none() && camera.effective_first_person();
         self.eye_view = receiver.own.alive && receiver.own.remote.is_none() && (first_person || scoped_eye) && !rolled;
-        hulls.hidden = None;
-        turrets.hidden = None;
+        if let Some(hulls) = hulls.as_deref_mut() {
+            hulls.hidden = None;
+        }
+        if let Some(turrets) = turrets.as_deref_mut() {
+            turrets.hidden = None;
+        }
         let body = (receiver.own.id, receiver.own.generation, receiver.own.class);
         if self.body != Some(body) {
             self.killer = None;
@@ -560,17 +574,17 @@ impl Cameras {
         // kind selects the camera owner before either resource bank is queried.
         let hull = lease
             .filter(|_| receiver.own.mount_kind == bfe_presentation::network_layout::net_kind::VEHICLE)
-            .and_then(|lease| hulls.camera(lease.0 as f64, lease.1 as f64, lease.2, x));
+            .and_then(|lease| hulls.as_deref().and_then(|h| h.camera(lease.0 as f64, lease.1 as f64, lease.2, x)));
         let turret = lease
             .filter(|_| receiver.own.mount_kind == bfe_presentation::network_layout::net_kind::TURRET)
-            .and_then(|lease| turrets.camera(lease.0 as f64, lease.1 as f64, x));
+            .and_then(|lease| turrets.as_deref().and_then(|t| t.camera(lease.0 as f64, lease.1 as f64, x)));
         if let Some(eye) = rider_eye.filter(|_| hull.is_some()) {
             x[f::VEHICLE_HAS_EYE] = 1.;
             x[f::VEHICLE_EYE..f::VEHICLE_EYE + 3].copy_from_slice(&eye);
         }
         if receiver.control_family == bfe_family::GameFamily::Swbf2 {
             let changed = self.body != Some(body) || self.life != lease || self.mounted[1] != turret;
-            self.select_turret_zoom(turret.and_then(|i| turrets.zoom(i, receiver)), changed);
+            self.select_turret_zoom(turret.and_then(|i| turrets.as_deref().and_then(|t| t.zoom(i, receiver))), changed);
         }
         self.mounted = [hull, turret];
         self.body = Some(body);
@@ -592,10 +606,14 @@ impl Cameras {
         if self.owner.output[o::STATUS] == 0. {
             camera.accept_camera(&self.owner.output);
             if self.in_cockpit() {
-                hulls.hidden = hull;
+                if let Some(hulls) = hulls {
+                    hulls.hidden = hull;
+                }
             }
             if first_person && self.owner.output[o::TURRET_ENCLOSED] != 0. {
-                turrets.hidden = turret;
+                if let Some(turrets) = turrets {
+                    turrets.hidden = turret;
+                }
             }
         }
         if self.owner.output[o::STATUS] == 0. { self.owner.output[o::CUE] } else { 0. }

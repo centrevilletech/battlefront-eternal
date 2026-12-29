@@ -378,7 +378,7 @@ pub fn ai_world_roster_in(w:&mut World)->u32 {
     let accepted=crate::units::f3::with_bare_services_in(w,|w,services| {
         let Some(_services)=services else{return false};
         super::live::with_rows(w,&mut battle.state,|rows| {
-            let facts=rows.state.bindings.facts(row_buildings!(rows));
+            let facts=rows.state.bindings.facts(row_buildings!(rows)).walking(&rows.state.navigation.nav);
             let world_id = crate::units::f3::collision_world_in(&rows.w.units);
             let mut world=super::initial::Native::new(&mut rows.w.sim.store,&input,&facts, &mut rows.w.collision, &mut rows.w.movement, &rows.w.fleet, world_id);
             if own_names {world=world.keeping_own_names();}

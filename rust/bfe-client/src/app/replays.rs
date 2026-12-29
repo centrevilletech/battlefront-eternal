@@ -227,6 +227,11 @@ fn fingerprint(root: &Path, family: GameFamily, query: &str) -> Result<String, S
         query,
     )
 }
+/// Whether the prepared data in `root` is what the recording was made with.
+fn made_with(root: &Path, family: GameFamily, query: &str, recorded: &str) -> Result<bool, String> {
+    let files = DirFiles::from_resolved_root(root, family);
+    bfe_content_native::fingerprint::plays_recorded(&files, family, query, recorded)
+}
 pub fn enabled(settings: &AppSettingsStore) -> bool {
     settings.desktop.record_battles == Some(true)
 }
@@ -294,7 +299,7 @@ pub fn open(
     if admitted.query != tape.header.query {
         return Err("Replay admission differs from the recorded battle.".into());
     }
-    if fingerprint(&root, family, &admitted.query)? != tape.header.fingerprint || !setup.same_craft(admitted.craft_rigs.as_deref()) {
+    if !made_with(&root, family, &admitted.query, &tape.header.fingerprint)? || !setup.same_craft(admitted.craft_rigs.as_deref()) {
         return Err("Prepared game content differs from this recording.".into());
     }
     let graphics = match admitted.mission_json.as_deref() {
@@ -356,7 +361,7 @@ fn open_stream(
         return Err("The recording names a different map.".into());
     }
     let root = super::instant::content_root(root, family);
-    if fingerprint(&root, family, &query)? != tape.header.fingerprint {
+    if !made_with(&root, family, &query, &tape.header.fingerprint)? {
         return Err("Prepared game content differs from this recording.".into());
     }
     let scene = match family {
@@ -520,5 +525,88 @@ mod tests {
         setup.craft_rigs = None;
         assert!(setup.same_craft(Some("one")) && setup.same_craft(None));
         assert!(serde_json::to_value(&setup).unwrap().get("craft_rigs").is_none());
+    }
+
+    fn textures() -> TextureOptions {
+        TextureOptions { compressed: false, max_size: 4096, capabilities: 0 }
+    }
+
+    // A recording a server or a client made with an earlier preview names the digest of that time,
+    // which counted the font reader's number. It opens on the same data, with the number or without,
+    // and a changed class still refuses it.
+    #[test]
+    fn an_earlier_multiplayer_recording_opens_on_the_same_data() {
+        use bfe_content_native::fingerprint::{manifest_for_family, manifest_hash};
+        use sha2::{Digest, Sha256};
+        const QUERY: &str = "?map=swbf2/yard&mission=yard_c&side=blue&mode=con&era=cw";
+        const UNITS: &str = r#"{"units":{"pilot":{"base":"soldier","health":300}}}"#;
+        let shared = |number: &str| format!(r#"{{{number}"family":"swbf2"}}"#);
+        let root = std::env::temp_dir().join(format!("bfe-earlier-recording-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = GameFamily::Swbf2.content_dir(&root);
+        let write = |path: &str, text: &str| {
+            let path = folder.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("maps/yard/map.json", r#"{"family":"swbf2","missions":{"yard_c":{"sides":{"blue":["pilot"]}}}}"#);
+        write("sides/blue/units.json", UNITS);
+        let numbered = shared(r#""fontCatalogVersion":1,"#);
+        write("common/common.json", &numbered);
+        let query = bfe_family::swbf2::content_query(QUERY, "yard").unwrap();
+        let mut rows = manifest_for_family(&DirFiles::from_resolved_root(&folder, GameFamily::Swbf2), GameFamily::Swbf2, &query).unwrap();
+        let now = manifest_hash(&rows).unwrap();
+        // Preview 502 hashed the numbered file's canonical text, keys in order.
+        let canonical = br#"{"family":"swbf2","fontCatalogVersion":1}"#;
+        rows.iter_mut().find(|(path, _)| path == "/common/common.json").unwrap().1 = Some(format!("{:x}", Sha256::digest(canonical)));
+        let before = manifest_hash(&rows).unwrap();
+        assert_ne!(now, before);
+        let opens = |source: Source, digest: &str| {
+            let header = Header {
+                source, family: "swbf2".into(), map: "yard".into(), query: QUERY.into(), simulation: "bfe-sim-62".into(),
+                protocol: network_contract::PROTOCOL as u32, fingerprint: digest.into(), tick_rate: 60,
+                setup: serde_json::json!({"era": "cw", "mode": "con", "registry": {}, "scores_only": false, "show_names": true,
+                    "table": bfe_sim::wire::revisions::Table::of(bfe_sim::wire::revisions::WRITES).text()}),
+            };
+            let mut recorder = Recorder::create(&root, &header).unwrap();
+            let path = recorder.path.clone();
+            recorder.segment(0, true).unwrap();
+            recorder.record(0, 10, &[0]).unwrap();
+            recorder.finish(1).unwrap();
+            let mut scene = false;
+            let refused = open(&root, Target::open(path, 0).unwrap(), textures(), "english", |_| scene = true).err();
+            assert_eq!(scene, refused.as_deref() != Some("Prepared game content differs from this recording."), "{refused:?}");
+            scene
+        };
+        for text in [&numbered, &shared("")] {
+            write("common/common.json", text);
+            for source in [Source::Server, Source::Client] {
+                assert!(opens(source, &before) && opens(source, &now));
+            }
+        }
+        write("sides/blue/units.json", &UNITS.replace("300", "310"));
+        for source in [Source::Server, Source::Client] {
+            assert!(!opens(source, &before) && !opens(source, &now));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Opens each recording in `BFE_RECORDINGS` (a folder) on the prepared data in `BFE_CONTENT_DIR`
+    /// it was made with, scene and all.
+    #[test]
+    #[ignore = "requires BFE_RECORDINGS and BFE_CONTENT_DIR"]
+    fn real_recordings_open_on_the_data_they_were_made_with() {
+        let folder = |name| std::path::PathBuf::from(std::env::var_os(name).unwrap());
+        let root = folder("BFE_CONTENT_DIR");
+        let mut opened = 0;
+        for path in std::fs::read_dir(folder("BFE_RECORDINGS")).unwrap().map(|entry| entry.unwrap().path()) {
+            let target = Target::open(path.clone(), 0).unwrap();
+            let mut scene = None;
+            let result = open(&root, target, textures(), "english", |ready| scene = Some(ready.map(|_| ()))).map(|_| ());
+            println!("{}: {result:?}, scene {scene:?}", path.display());
+            assert!(result.is_ok() && scene == Some(Ok(())), "{}", path.display());
+            opened += 1;
+        }
+        assert!(opened > 0);
     }
 }

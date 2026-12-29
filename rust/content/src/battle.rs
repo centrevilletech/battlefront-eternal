@@ -146,7 +146,9 @@ impl<'a, 'f> Fetch<'a, 'f> {
     /// `fetch(url).then(r => r.json())`: an error for a missing file.
     fn json(&mut self, url: &str) -> Result<Value, String> {
         let path = url.trim_start_matches('/').to_string();
-        let bytes = match self.loader.files.read(&path) {
+        // No battle reads a map's placed plants; the scene reads them from the file itself.
+        let read = if path.ends_with("/map.json") { self.loader.files.read_played(&path) } else { self.loader.files.read(&path) };
+        let bytes = match read {
             Some(bytes) => bytes,
             None => {
                 self.note(&path, Fetched::Missing);

@@ -196,7 +196,7 @@ impl Default for Helper {
 pub enum AgentKind {
     Wait { since: f64, look_point: Vec3 },
     WaitSecondary,
-    Random { start: Vec3, last_retry: f64, retried_at: Vec3 },
+    Random { start: Vec3, last_retry: f64, retried_at: Vec3, spot: Vec3, spot_since: f64 },
     Follow { leader: Option<EntRef>, leader_point: Vec3, countdown: f64 },
     Hold { countdown: f64, look_point: Vec3 },
     Board { vehicle: Option<EntRef> },

@@ -1,7 +1,7 @@
 //! FirstPersonView's cold rig and rigid-part admission. Units owns its pose,
 //! clip selection and held model; the renderer's view phase owns the depth
 //! clear and separate lens. No native animation controller is introduced.
-use super::{models::Model, receiver::Receiver, replay::Replay, seat_cockpit::{Cockpits, Seat}};
+use super::{models::Model, receiver::Receiver, replay::Replay, seat_cockpit::{Body, Cockpits, Seat}};
 use crate::render_bridge::Bridge;
 use bfe_content::Value;
 use bfe_content_native::{loader::authored_json, BattleContent};
@@ -52,6 +52,7 @@ pub struct Views {
     predicted_throw: Option<(f64, f64, f64, usize, f64)>,
     pub active: Option<usize>,
     pub enabled: bool,
+    pub pause_steps: bool,
     pub frames: u64,
     /// FirstPersonView.light: the player's light, its sun seen from the gun.
     pub look: [f64; 4],
@@ -182,6 +183,7 @@ impl Prepared {
             predicted_throw: None,
             active: None,
             enabled: false,
+            pause_steps: false,
             frames: 0,
             look: [1., 0., 0., 1.],
             cockpits,
@@ -189,9 +191,11 @@ impl Prepared {
     }
 }
 impl Views {
-    /// The seat the player looks out of, none on foot or in the chase view, and the camera's place.
-    pub(crate) fn select_cockpit(&mut self, seat: Option<Seat>, camera: &three::Matrix4, wide: f64, dt: f64) {
+    /// The seat the player looks out of, none on foot or in the chase view, the camera's place and the walker's
+    /// body whose steps move its cockpit.
+    pub(crate) fn select_cockpit(&mut self, seat: Option<Seat>, camera: &three::Matrix4, wide: f64, dt: f64, body: Option<Body>) {
         self.cockpits.select(seat, camera, wide, dt);
+        self.cockpits.step(body, self.pause_steps);
     }
 
     pub(crate) fn cockpit_active(&self) -> bool {
@@ -297,7 +301,7 @@ impl Views {
         // played again.
         let ahead = |weapon: usize| guns.ahead.get(weapon) == Some(&true);
         for shot in &prediction.shots {
-            if shot.vehicle.is_some() { continue; }
+            if shot.vehicle.is_some() || shot.recon.is_some() { continue; }
             let at = units.input[f::COMMANDS] as usize * c::STRIDE;
             if !ahead(guns.ids.get(shot.weapon).copied().unwrap_or(0)) || at + c::STRIDE > units.commands.len() {
                 continue;

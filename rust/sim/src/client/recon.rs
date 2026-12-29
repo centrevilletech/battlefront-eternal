@@ -4,7 +4,7 @@
 use super::{append_record, axis, span, BACKWARD, FORWARD, INVALID, LEFT, PRIMARY, RIGHT, TURN_LEFT, TURN_RIGHT};
 use crate::collision::{self, State};
 use crate::combat::{
-    defs::{Js, WeaponClass},
+    defs::{Js, WeaponClass, K},
     weapons::Shot,
 };
 use crate::gen::{
@@ -13,11 +13,49 @@ use crate::gen::{
 };
 use crate::recon::{Authority, Definitions, DroidDef, Hit, Input, StrikeDef, WeaponLevel, World};
 use crate::store::{DefId, Ref};
-use crate::vehicles::native::MapRules;
+use crate::vehicles::native::{MapRules, Water};
 use three::{Triangle, Vector3};
 
 const STEP: f64 = 1.0 / 60.0;
 const WEAPONS: usize = 32;
+const MAX_SHOTS: usize = 16;
+
+/// A shot fired during client-side recon droid prediction: tick, weapon slot,
+/// charge level, trigger channel, muzzle world origin and fired direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReconShot {
+    pub tick: f64,
+    pub weapon: u32,
+    pub level: u32,
+    pub channel: u32,
+    /// The newest command the replay had taken when it fired. Once a
+    /// correction covers that command, the world has decided this shot.
+    pub sequence: f64,
+    pub origin: [f64; 3],
+    pub direction: [f64; 3],
+}
+
+/// The rounds of one weapon already handed to the display. A correction can
+/// replay a pending press at a later tick, so a round is known by its press
+/// and its place in that press's fire, as a mounted gun's is, never by the
+/// tick it fell on in one replay.
+#[derive(Clone, Copy, Default)]
+struct Presented {
+    press: Option<(f64, f64)>,
+    rounds: u32,
+    tick: f64,
+}
+/// The press this replay is firing from. None while the weapon still fires
+/// from a press the checkpoint had already taken.
+#[derive(Clone, Copy, Default)]
+struct Run {
+    press: Option<(f64, f64)>,
+    rounds: u32,
+    /// The least time to the next round of a press the replay cannot see.
+    gap: f64,
+}
+/// One physical droid of one player life in one battle.
+type Life = [f64; 4];
 // F3 reserves these gather bounds before launch as well. Overflow keeps the
 // bounded prefix rather than growing a paused or malformed display frame.
 // Gather caps match the authoritative recon solver's scratch reservation.
@@ -45,11 +83,27 @@ pub(super) struct Session {
     flags: Vec<u8>,
     enabled: Vec<u8>,
     map: MapRules,
+    channels: [u32; WEAPONS],
+    shots: Vec<ReconShot>,
+    life: Option<Life>,
+    presented: [Presented; WEAPONS],
 }
 impl Session {
+    pub(super) fn set_water(&mut self, water: Option<Water>) {
+        self.map.water = water;
+    }
+    pub(super) fn shots(&self) -> &[ReconShot] {
+        &self.shots
+    }
+    pub(super) fn initial_weapon(&self, id: DefId) -> Option<Weapon> {
+        if !self.authority.defs.weapons.has(id) {
+            return None;
+        }
+        Some(Weapon::create(id, &self.authority.defs.weapons, true))
+    }
     // RemotePredictionContext resolves loadout and geometry only when the
     // physical droid or definition changes. No authored object enters replay.
-    pub(super) fn new(words: &[f64]) -> Result<Self, &'static str> {
+    pub(super) fn new(words: &[f64], family: bfe_family::GameFamily) -> Result<Self, &'static str> {
         // The generated configuration separates authored definition words
         // from the bridge's weapon ids. Both spans are checked before any
         // store is created, so a partial class cannot become a live session.
@@ -67,6 +121,7 @@ impl Session {
         // No frame traverses or serializes the authored property tree.
         let mut defs = Definitions::default();
         let mut loadout = Vec::with_capacity(ids.len());
+        let mut channels = [0u32; WEAPONS];
         for (i, &id) in ids.iter().enumerate() {
             let id = DefId(id as u32);
             if id.0 > 65535 {
@@ -75,7 +130,8 @@ impl Session {
             let Js::Obj(value) = authored.get("weapons").at(i) else {
                 return Err(INVALID);
             };
-            let class = WeaponClass::new(value.clone());
+            let class = WeaponClass::new_for_family(family, value.clone());
+            channels[i] = if authored.get("weapons").at(i).get("channel").num() == 1.0 { 1 } else { 0 };
             let count = class.levels.len();
             let index = id.0 as usize;
             if defs.levels.len() <= index {
@@ -130,10 +186,9 @@ impl Session {
         store.recon_context.get_mut(context).unwrap().droids.push(droid);
         let mut gathered = collision::spheres::Gathered::new();
         gathered.reserve(256, 16);
-        // ClientHullContent has already admitted the battlefield's immutable
-        // water cells to this simulation module, even on maps with no hulls.
-        // Only its oscillating level changes during play; import that scalar
-        // with the checkpoint rather than rebuilding a water object per tick.
+        // `set_water` admits the battlefield's immutable water cells once.
+        // Only the oscillating level changes during play; it comes with each
+        // checkpoint rather than rebuilding a water object per tick.
         let map = MapRules {
             water: None,
             level: f64::NAN,
@@ -156,6 +211,10 @@ impl Session {
             candidates: vec![0; collision::MAX_BODIES],
             flags: Vec::with_capacity(collision::MAX_BODIES),
             enabled: vec![0; collision::MAX_BODIES],
+            channels,
+            shots: Vec::with_capacity(MAX_SHOTS),
+            life: None,
+            presented: [Presented::default(); WEAPONS],
         })
     }
 
@@ -276,6 +335,17 @@ impl Session {
         let mut at = 0;
         let mut tick = from;
         let mut ticks = 0;
+        self.shots.clear();
+        let mut check_found = frame.check_tick > 0. && from == frame.check_tick;
+        let mut check_position = row.position;
+        let mut before: Option<ClientReconState> = None;
+        let channels = self.channels;
+        // A new droid, or another life, starts its own history of rounds.
+        let life = [frame.epoch, frame.identity, frame.generation, frame.source];
+        if self.life != Some(life) {
+            self.life = Some(life);
+            self.presented = [Presented::default(); WEAPONS];
+        }
         let mut world = Environment {
             collision,
             world: frame.world as usize,
@@ -285,6 +355,14 @@ impl Session {
             enabled: &mut self.enabled,
             map: &self.map,
             weapon_faults: 0,
+            tick,
+            channels,
+            last_fire: None,
+            shots: &mut self.shots,
+            presented: &mut self.presented,
+            shown: [0.; WEAPONS],
+            runs: [Run::default(); WEAPONS],
+            sequence: 0.,
         };
         // The own wire envelope carries position and angles, not eye/target
         // vectors. Restore their derived authority pose before replay, then
@@ -297,9 +375,25 @@ impl Session {
         }
         let source=row.clone();
         while mine && tick < last && ticks < 120 {
+            if tick + 1. >= last || ticks + 1 >= 120 {
+                let d = self.store.recon_droid.get(self.droid).unwrap();
+                let c = self.store.recon_context.get(self.context).unwrap();
+                let mut snap = row.clone();
+                snap.position = d.position;
+                snap.velocity = d.velocity;
+                snap.yaw = d.yaw;
+                snap.pitch = d.pitch;
+                snap.zoom = c.zoom;
+                snap.piloted = c.piloted == Some(self.droid);
+                snap.dead = d.dead;
+                before = Some(snap);
+            }
             tick += 1.;
             ticks += 1;
+            world.tick = tick;
+            world.last_fire = None;
             let mut actions = 0;
+            let (mut press, mut edge) = (None, None);
             while at < commands.len() {
                 let c = ClientCommand::take(&commands[at..], &[]);
                 if c.tick > from + 120. {
@@ -312,6 +406,16 @@ impl Session {
                 at += ClientCommand::WORDS;
                 if c.generation != frame.generation {
                     continue;
+                }
+                world.sequence = c.sequence;
+                // The first press of a tick names its fire: commands that a
+                // slow uplink folds into one tick fire once, for that press.
+                let changed = c.sent && (held ^ c.held) & PRIMARY != 0;
+                if bit(c.actions, ClientAction::FirePrimary) || changed && c.held & PRIMARY != 0 {
+                    press = press.or(Some((c.tick, c.sequence)));
+                    edge = Some((c.tick, c.sequence));
+                } else if changed {
+                    edge = Some((c.tick, c.sequence));
                 }
                 // Reliable actions survive a failed movement publication.
                 // Held state, view settings and look only change when the
@@ -375,10 +479,32 @@ impl Session {
             // in its established order. Quiet World methods suppress side
             // effects while the core still advances clocks and random state.
             self.authority.clear_changes();
+            for (slot, w) in self.store.recon_droid.get(self.droid).unwrap().weapons.iter().enumerate().take(WEAPONS) {
+                world.shown[slot] = world.presented[slot].tick;
+                let class = self.authority.defs.weapons.class(w.def);
+                let level = class.levels.get(w.level as usize).unwrap_or_else(|| class.base());
+                let run = &mut world.runs[slot];
+                let salvo = w.salvos_left > 0.;
+                // A charging gun fires on its release. Any other gun fires for
+                // the press, and keeps that press until its salvo is out.
+                let named = if class.base().get(K::MaxPressedTime).or(0.) > 0. { edge } else { press.filter(|_| !salvo) };
+                if named.is_some() {
+                    *run = Run { press: named, ..Run::default() };
+                }
+                run.gap = 60. * if salvo && level.get(K::SalvoCount).or(1.) > 1. {
+                    level.get(K::SalvoDelay).or(0.)
+                } else {
+                    level.get(K::ShotDelay).or(0.) + level.get(K::InitialSalvoDelay).or(0.)
+                };
+            }
             self.authority.step(&mut self.store, &mut world, 0, tick, STEP, input).map_err(|_| INVALID)?;
             // A droid weapon input the core refused makes the whole replay invalid, never a quiet zero.
             if world.weapon_faults > 0 {
                 return Err(INVALID);
+            }
+            if frame.check_tick > 0. && tick == frame.check_tick {
+                check_found = true;
+                check_position = self.store.recon_droid.get(self.droid).unwrap().position;
             }
         }
         let d = self.store.recon_droid.get(self.droid).unwrap();
@@ -408,10 +534,13 @@ impl Session {
         row.has_camera = row.piloted;
         output.clear();
         output.resize(ClientResult::WORDS, 0.);
-        let mut result = ClientResult { tick, ticks, ..Default::default() };
+        let mut result = ClientResult { tick, ticks, check_found, check_position, ..Default::default() };
         result.recon_source_at=append_record(output,ClientReconState::WORDS,&source,ClientReconState::put);
         result.recon_at = append_record(output, ClientReconState::WORDS, &row, ClientReconState::put);
         result.recon_words = ClientReconState::WORDS as u32;
+        if let Some(before) = &before {
+            result.before_at = append_record(output, ClientReconState::WORDS, before, ClientReconState::put);
+        }
         result.weapons_at =
             append_record(output, ClientWeapons::WORDS, &ClientWeapons { count: d.weapons.len() as u32 }, ClientWeapons::put);
         for weapon in &d.weapons {
@@ -447,6 +576,38 @@ struct Environment<'a> {
     candidates: &'a mut [u32],
     map: &'a MapRules,
     weapon_faults: u32,
+    tick: f64,
+    channels: [u32; WEAPONS],
+    last_fire: Option<Vector3>,
+    shots: &'a mut Vec<ReconShot>,
+    presented: &'a mut [Presented; WEAPONS],
+    // When each gun's last displayed round fell, as this tick began: the
+    // rounds of one tick are judged alike.
+    shown: [f64; WEAPONS],
+    runs: [Run; WEAPONS],
+    sequence: f64,
+}
+impl Environment<'_> {
+    /// Whether a round fired now was never displayed, noting it if so.
+    fn present(&mut self, slot: usize) -> bool {
+        let (Some(run), Some(presented)) = (self.runs.get_mut(slot), self.presented.get_mut(slot)) else {
+            return false;
+        };
+        if run.press.is_some() {
+            run.rounds += 1;
+            if (run.press, run.rounds) <= (presented.press, presented.rounds) {
+                return false;
+            }
+            (presented.press, presented.rounds) = (run.press, run.rounds);
+        } else if self.shown[slot] > 0. && self.tick <= self.shown[slot] + jsrt::js_max(run.gap - 1., 0.) {
+            // The checkpoint took the press at a later tick than the display
+            // did, so rounds already displayed come round again within one
+            // interval of the last of them.
+            return false;
+        }
+        presented.tick = self.tick;
+        true
+    }
 }
 impl World for Environment<'_> {
     fn cast(&mut self, origin: Vector3, direction: Vector3, far: f64) -> Option<Hit> {
@@ -521,10 +682,391 @@ impl World for Environment<'_> {
     fn capture_owner(&mut self, _: &mut Store, _: &F3UnitKey) -> Ref<OwnerSnapshot> {
         Ref::default()
     }
-    fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
-    fn fired(&mut self, _: &Store, _: Ref<ReconDroid>, _: Shot, _: Vector3) {}
+    fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, direction: Vector3, _: Ref<OwnerSnapshot>) {
+        self.last_fire = Some(direction);
+    }
+    fn fired(&mut self, store: &Store, droid: Ref<ReconDroid>, shot: Shot, at: Vector3) {
+        let Some(direction) = self.last_fire.take() else {
+            return;
+        };
+        if self.shots.len() >= MAX_SHOTS {
+            return;
+        }
+        let slot = shot.weapon as usize;
+        if !self.present(slot) {
+            return;
+        }
+        let d = store.recon_droid.get(droid).unwrap();
+        let level = d.weapons.get(slot).map_or(0, |w| w.level as u32);
+        let channel = self.channels.get(slot).copied().unwrap_or(0);
+        self.shots.push(ReconShot {
+            tick: self.tick,
+            weapon: shot.weapon,
+            level,
+            channel,
+            sequence: self.sequence,
+            origin: [at.x, at.y, at.z],
+            direction: [direction.x, direction.y, direction.z],
+        });
+    }
     fn explode(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Ref<OwnerSnapshot>) {}
     fn weapon_fault(&mut self, _: &'static str) {
         self.weapon_faults = self.weapon_faults.saturating_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gen::ClientValueKind as Tag;
+
+    fn str_words(s: &str, out: &mut Vec<f64>) {
+        out.push(s.encode_utf16().count() as f64);
+        out.extend(s.encode_utf16().map(|c| c as f64));
+    }
+    fn json_words(v: &serde_json::Value, out: &mut Vec<f64>) {
+        match v {
+            serde_json::Value::Null => out.push(Tag::Null as u8 as f64),
+            serde_json::Value::Bool(b) => out.push(if *b { Tag::True } else { Tag::False } as u8 as f64),
+            serde_json::Value::Number(n) => out.extend([Tag::Number as u8 as f64, n.as_f64().unwrap()]),
+            serde_json::Value::String(s) => { out.push(Tag::String as u8 as f64); str_words(s, out); }
+            serde_json::Value::Array(a) => {
+                out.extend([Tag::Array as u8 as f64, a.len() as f64]);
+                for item in a { json_words(item, out); }
+            }
+            serde_json::Value::Object(m) => {
+                out.extend([Tag::Object as u8 as f64, m.len() as f64]);
+                for (k, val) in m { str_words(k, out); json_words(val, out); }
+            }
+        }
+    }
+
+    fn session(gun: serde_json::Value) -> Session {
+        let mut weapon = serde_json::json!({
+            "channel": 0.0,
+            "ShotDelay": 0.2,
+            "TriggerSingle": 1.0,
+            "RoundsPerClip": 0.0,
+            "ordnance": { "base": "bolt", "Velocity": 150.0, "LifeSpan": 0.8 }
+        });
+        weapon.as_object_mut().unwrap().extend(gun.as_object().unwrap().clone());
+        let def = serde_json::json!({
+            "droid": {
+                "Acceleraton": 70.0,
+                "MaxSpeed": 9.0,
+                "MaxStrafeSpeed": 7.0,
+                "MaxTurnSpeed": 2.0,
+                "SetAltitude": 1.75,
+                "LiftSpring": 10.0,
+                "LiftDamp": 3.0,
+                "weapons": [weapon]
+            }
+        });
+        let mut cfg = vec![0.; ClientReconClass::WORDS];
+        let ids_at = cfg.len() as u32;
+        cfg.push(1.0);
+        let definition_at = cfg.len() as u32;
+        json_words(&def, &mut cfg);
+        ClientReconClass { count: 1, ids_at, definition_at, muzzle: [0., 0.2, 0.3] }
+            .put(&mut cfg[..ClientReconClass::WORDS], &mut Vec::new());
+        Session::new(&cfg, bfe_family::GameFamily::Swbf1).expect("configure recon")
+    }
+
+    /// Flat ground at y = 0, and its collision world.
+    fn ground() -> (collision::CollisionOwner, u32) {
+        use bfe_content::install::CollisionKernel;
+        let mut collision = collision::CollisionOwner::new();
+        let verts = [-100.0f32, 0., -100., 100., 0., -100., 100., 0., 100., -100., 0., 100.];
+        let idx = [0u32, 2, 1, 0, 3, 2];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&verts), &idx);
+        let pos_id = collision.positions(&verts);
+        let tree = collision.tree(pos_id, &idx, &bvh);
+        let world = collision.world(tree, -1, -1);
+        let statics = collision.set_new(tree, 2, 0.0);
+        collision.world_statics(world, statics);
+        (collision, world)
+    }
+
+    /// The droid as the world has it after `tick`, with the last command it took.
+    #[derive(Clone)]
+    struct Checkpoint {
+        tick: f64,
+        ack: f64,
+        held: u32,
+        state: ClientReconState,
+        weapon: Weapon,
+    }
+    impl Checkpoint {
+        fn new(session: &Session, tick: f64) -> Self {
+            let state = ClientReconState {
+                position: [0., 1.75, 0.],
+                health: 40.,
+                countdown: -1.,
+                team: 1.,
+                piloted: true,
+                seed: 42,
+                aspect: 16. / 9.,
+                needs_aim: true,
+                ..Default::default()
+            };
+            Self { tick, ack: 0., held: 0, state, weapon: session.initial_weapon(DefId(1)).unwrap() }
+        }
+    }
+
+    fn command(tick: f64, sequence: f64, held: u32, press: bool) -> ClientCommand {
+        let actions = u32::from(press) << ClientAction::FirePrimary as u8;
+        ClientCommand { tick, generation: 1., sequence, sent: true, held, actions, ..Default::default() }
+    }
+
+    /// One replay of `commands` from a checkpoint: its result words.
+    fn replay(
+        session: &mut Session,
+        (collision, world): &mut (collision::CollisionOwner, u32),
+        from: &Checkpoint,
+        source: f64,
+        commands: &[ClientCommand],
+        check_tick: f64,
+    ) -> Vec<f64> {
+        let mut words = vec![0.; ClientFrame::WORDS];
+        let recon_at = append_record(&mut words, ClientReconState::WORDS, &from.state, ClientReconState::put);
+        let weapons_at = append_record(&mut words, ClientWeapons::WORDS, &ClientWeapons { count: 1 }, ClientWeapons::put);
+        append_record(&mut words, Weapon::WORDS, &from.weapon, Weapon::put);
+        let tail = ClientArsenalTail { primary: 0., secondary: 0., zoom_step: 0., barrels_count: 0 };
+        append_record(&mut words, ClientArsenalTail::WORDS, &tail, ClientArsenalTail::put);
+        let weapons_words = words.len() as u32 - weapons_at;
+        let flags_at = words.len() as u32;
+        let flags_count = collision.state.worlds[*world as usize].order.len() as u32;
+        words.resize(words.len() + flags_count as usize, 1.0);
+        let mut rows = Vec::new();
+        for c in commands {
+            append_record(&mut rows, ClientCommand::WORDS, c, ClientCommand::put);
+        }
+        let frame = ClientFrame {
+            mode: crate::gen::ClientMode::Recon,
+            generation: 1.,
+            source,
+            authority_tick: from.tick,
+            world: *world,
+            recon_at,
+            weapons_at,
+            weapons_words,
+            flags_at,
+            flags_count,
+            check_tick,
+            held: from.held,
+            mouse_scale: 1.,
+            ..Default::default()
+        };
+        frame.put(&mut words[..ClientFrame::WORDS], &mut Vec::new());
+        let mut output = Vec::new();
+        session.predict(&frame, &words, &rows, &mut collision.state, &mut output).unwrap();
+        output
+    }
+
+    #[test]
+    fn recon_replay_records_before_state_check_position_and_fired_shots() {
+        let mut session = session(serde_json::json!({}));
+        let from = Checkpoint::new(&session, 10.);
+        // Tick 11 presses forward and fire, tick 12 keeps forward held.
+        let commands = [command(11., 11., FORWARD, true), command(12., 12., FORWARD, false)];
+        let output = replay(&mut session, &mut ground(), &from, 1., &commands, 11.);
+        let res = ClientResult::take(&output, &[]);
+        assert_eq!(res.tick, 12.);
+        assert_eq!(res.ticks, 2);
+        assert!(res.check_found);
+        assert_ne!(res.before_at, 0);
+        let before = ClientReconState::take(&output[res.before_at as usize..], &[]);
+        let current = ClientReconState::take(&output[res.recon_at as usize..], &[]);
+        assert_eq!(before.position, res.check_position);
+        assert!(before.position[2] > 0.01, "moved on tick 11: {:?}", before.position);
+        assert!(current.position[2] > before.position[2] + 0.02, "accelerated on tick 12: {:?}", current.position);
+        assert_eq!(session.shots().len(), 1);
+        assert_eq!((session.shots()[0].tick, session.shots()[0].channel, session.shots()[0].sequence), (11., 0, 11.));
+    }
+
+    /// How far ahead of the world (ticks) the pilot stamps his commands.
+    const LEAD: u32 = 6;
+
+    /// Fly one droid through a network: the pilot's commands reach the world
+    /// `up(tick)` ticks late, and its checkpoint of each tick reaches him
+    /// `down(tick)` ticks later, or never. He draws two frames a tick. Returns
+    /// the ticks of the rounds he saw at his trigger and of those the world fired.
+    fn flight(
+        gun: serde_json::Value,
+        trigger: impl Fn(u32) -> bool,
+        up: impl Fn(u32) -> u32,
+        down: impl Fn(u32) -> Option<u32>,
+    ) -> (Vec<f64>, Vec<f64>) {
+        let mut client = session(gun.clone());
+        let mut server = session(gun);
+        let mut ground = ground();
+        let mut world = Checkpoint::new(&client, 0.);
+        let mut correction = world.clone();
+        let mut pending: Vec<ClientCommand> = Vec::new();
+        let mut uplink: Vec<(u32, ClientCommand)> = Vec::new();
+        let mut downlink: Vec<(u32, Checkpoint)> = Vec::new();
+        let (mut seen, mut fired) = (Vec::new(), Vec::new());
+        let mut arrives = 0;
+        for tick in 1..=260 {
+            let held = if trigger(tick) { PRIMARY } else { 0 };
+            let press = trigger(tick) && !trigger(tick - 1);
+            let c = command(f64::from(tick + LEAD), f64::from(tick), held | FORWARD, press);
+            pending.push(c.clone());
+            // Commands keep their order, however late one of them is.
+            arrives = arrives.max(tick + up(tick));
+            uplink.push((arrives, c));
+
+            let now = f64::from(tick);
+            let mut due = Vec::new();
+            uplink.retain(|(at, c)| {
+                let ready = *at <= tick && c.tick <= now;
+                if ready {
+                    due.push(ClientCommand { tick: now, ..c.clone() });
+                }
+                !ready
+            });
+            let ack = due.last().map_or(world.ack, |c| c.sequence);
+            if due.is_empty() {
+                due.push(ClientCommand { sequence: world.ack, ..command(now, 0., world.held, false) });
+            }
+            let output = replay(&mut server, &mut ground, &world, 1., &due, 0.);
+            let result = ClientResult::take(&output, &[]);
+            assert_eq!(result.ticks, 1);
+            fired.extend(server.shots().iter().map(|shot| shot.tick));
+            world = Checkpoint {
+                tick: now,
+                ack,
+                held: due.last().unwrap().held,
+                state: ClientReconState::take(&output[result.recon_at as usize..], &[]),
+                weapon: Weapon::take(&output[result.weapons_at as usize + ClientWeapons::WORDS..], &[]),
+            };
+            if tick % 3 == 0 {
+                if let Some(delay) = down(tick) {
+                    downlink.push((tick + delay, world.clone()));
+                }
+            }
+            for (at, checkpoint) in &downlink {
+                if *at <= tick && checkpoint.tick > correction.tick {
+                    correction = checkpoint.clone();
+                }
+            }
+            pending.retain(|c| c.sequence > correction.ack);
+            for _ in 0..2 {
+                replay(&mut client, &mut ground, &correction, 1., &pending, 0.);
+                seen.extend(client.shots().iter().map(|shot| shot.tick));
+            }
+        }
+        (seen, fired)
+    }
+
+    #[test]
+    fn a_press_shows_one_round_however_its_command_and_the_corrections_travel() {
+        // Presses of four ticks, far enough apart for the slowest uplink.
+        let presses = |tick: u32| tick > 20 && tick < 220 && tick % 40 < 4;
+        type Uplink = fn(u32) -> u32;
+        type Downlink = fn(u32) -> Option<u32>;
+        let up: [(&str, Uplink); 4] = [
+            ("on time", |_| 2),
+            ("late", |_| 14),
+            ("late from the press on", |tick| if tick >= 40 { 17 } else { 2 }),
+            ("jitter", |tick| 2 + tick * 7 % 13),
+        ];
+        let down: [(&str, Downlink); 4] = [
+            ("prompt", |_| Some(0)),
+            ("delayed", |_| Some(9)),
+            ("two of three lost", |tick| (tick % 9 == 0).then_some(4)),
+            ("a long gap", |tick| (!(75..135).contains(&tick)).then_some(4)),
+        ];
+        for (sent, up) in up {
+            for (got, down) in down {
+                let (seen, fired) = flight(serde_json::json!({}), presses, up, down);
+                assert_eq!(fired.len(), 5, "the world, commands {sent}, corrections {got}");
+                assert_eq!(seen.len(), 5, "commands {sent}, corrections {got}: shown {seen:?}, fired {fired:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_taps_with_missing_corrections_respect_the_fire_interval() {
+        for (gap, count) in [(4, 1), (12, 2), (13, 2)] {
+            let tapped = |tick| tick == 40 || tick == 40 + gap;
+            for delay in [2, 14] {
+                let (shown, fired) = flight(serde_json::json!({}), tapped, |_| delay, |tick| {
+                    (!(42..54).contains(&tick)).then_some(3)
+                });
+                assert_eq!(fired.len(), count, "gap {gap}, delay {delay}, fired {fired:?}");
+                assert_eq!(shown.len(), count, "gap {gap}, delay {delay}, shown {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_droid_guns_show_each_round_once_when_the_world_fires_late() {
+        let presses = |tick: u32| tick > 20 && tick < 220 && tick % 50 < 4;
+        let held = |tick: u32| (40..110).contains(&tick) || (150..200).contains(&tick);
+        for (name, gun, trigger) in [
+            ("delayed", serde_json::json!({ "InitialSalvoDelay": 0.1 }), &presses as &dyn Fn(u32) -> bool),
+            ("salvo", serde_json::json!({ "SalvoCount": 3.0, "SalvoDelay": 0.1 }), &presses),
+            ("pellets", serde_json::json!({ "ShotsPerSalvo": 3.0 }), &presses),
+            ("charged", serde_json::json!({ "MaxPressedTime": 0.5 }), &presses),
+            ("automatic", serde_json::json!({ "TriggerSingle": 0.0 }), &held),
+        ] {
+            for up in [2, 11] {
+                let (seen, fired) = flight(gun.clone(), trigger, |_| up, |tick| (tick % 9 != 0).then_some(4));
+                assert!(fired.len() >= 4, "{name}: the world fired {fired:?}");
+                // An automatic gun fires on until its release arrives: a late
+                // release costs a round the pilot had already let go of.
+                let let_go = |at: f64| name == "automatic" && !trigger(at as u32 - LEAD);
+                let expected = fired.iter().filter(|&&at| !let_go(at)).count();
+                assert_eq!(seen.len(), expected, "{name}, commands {up} late: shown {seen:?}, fired {fired:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_press_belongs_to_one_droid_and_leaving_it_fires_nothing() {
+        let mut client = session(serde_json::json!({}));
+        let mut ground = ground();
+        let from = Checkpoint::new(&client, 10.);
+        let press = [command(11., 1., PRIMARY, true)];
+        for (source, rounds) in [(1., 1), (1., 0), (2., 1), (2., 0)] {
+            replay(&mut client, &mut ground, &from, source, &press, 0.);
+            assert_eq!(client.shots().len(), rounds, "droid {source}");
+        }
+        // Leaving on the following tick preserves the press through a repeat.
+        let mut last = [command(11., 1., PRIMARY, true), command(12., 2., 0, false)];
+        last[1].actions |= 1 << ClientAction::Use as u8;
+        for count in [1, 0] {
+            replay(&mut client, &mut ground, &from, 4., &last, 0.);
+            assert_eq!(client.shots().len(), count);
+        }
+        // The same tick's return takes the controls before the gun does.
+        let mut leave = [command(11., 1., PRIMARY, true)];
+        leave[0].actions |= 1 << ClientAction::Use as u8;
+        let output = replay(&mut client, &mut ground, &from, 3., &leave, 0.);
+        let result = ClientResult::take(&output, &[]);
+        assert!(!ClientReconState::take(&output[result.recon_at as usize..], &[]).piloted);
+        assert!(client.shots().is_empty());
+    }
+
+    #[test]
+    fn a_droid_rides_over_the_water_its_checkpoint_gives() {
+        // Water covers the half of the ground with x above 0.
+        let map = r#"{"water":{"cell":100,"offset":[100,100],"grid":2,"cells":[1,3]}}"#;
+        let water = MapRules::from_json(&bfe_content::json::parse(map).unwrap(), -500.).water;
+        let height = |x: f64, level: f64| {
+            let mut client = session(serde_json::json!({}));
+            client.set_water(water.clone());
+            let mut from = Checkpoint::new(&client, 10.);
+            from.state.position = [x, 7., 50.];
+            from.state.water_level = level;
+            from.state.has_water_level = true;
+            let output = replay(&mut client, &mut ground(), &from, 1., &[command(100., 1., 0, false)], 0.);
+            let result = ClientResult::take(&output, &[]);
+            ClientReconState::take(&output[result.recon_at as usize..], &[]).position[1]
+        };
+        let dry = height(-50., 5.);
+        assert!(height(50., 5.) > dry + 1., "the surface carries it: {} over {dry}", height(50., 5.));
+        assert!(height(50., 6.) > height(50., 5.) + 0.5, "and moves with the level");
     }
 }
