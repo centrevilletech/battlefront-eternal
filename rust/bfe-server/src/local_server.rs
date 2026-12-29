@@ -141,7 +141,7 @@ impl StartHold {
         if let (BotHold::Countdown(seconds), Some(from)) = (self.hold.mode, self.countdown_from) {
             let left = Duration::from_secs(u64::from(seconds)).saturating_sub(now.saturating_duration_since(from));
             if !left.is_zero() {
-                let whole = ((left.as_millis() + 999) / 1000).max(1);
+                let whole = left.as_millis().div_ceil(1000).max(1);
                 return format!("Battle starts in {whole} {} ...", if whole == 1 { "second" } else { "seconds" });
             }
         }
@@ -1840,7 +1840,7 @@ mod bot_hold_tests {
     // hold existed; its longest wait never releases a battle Min Players still waits for.
     #[test]
     fn off_holds_nothing_and_min_players_still_waits() {
-        let (mut off, born) = hold(0, BotHold::Off, 10);
+        let (off, born) = hold(0, BotHold::Off, 10);
         assert!(off.started, "a battle with neither wait starts at once");
         let (mut min, _) = hold(2, BotHold::Off, 10);
         assert!(!min.ready(1, born));
