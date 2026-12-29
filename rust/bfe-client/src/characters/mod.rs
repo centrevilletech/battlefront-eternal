@@ -3255,6 +3255,15 @@ mod thrown_tests {
         assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.35, 50.]);
         seats(&mut receiver, 21., &[]);
         flag.position = [96., 0., 50.];
+        // The display can still show the pilot while the seat list has
+        // already cleared. Remember this exit even if another packet arrives.
+        let mut frame = Frame { tick: 18, prev_tick: Some(15), ..Default::default() };
+        frame.hulls.push(Hull { pilot_unit: Some(unit.0), previous: pose(10.), current: pose(20.), ..Default::default() });
+        receiver.space.as_mut().unwrap().publish(&mut frame);
+        receiver.clock.shown = 16.5;
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [15., 2.35, 0.]);
+        receiver.space.as_mut().unwrap().reset();
+        seats(&mut receiver, 22., &[]);
         chars.publish(unit, 0, State { position: flag.position, tick: 21, ..State::default() });
         chars.shown = 18.;
         assert_eq!(chars.feet_world(unit), Some([95., 0., 50.]));

@@ -1235,6 +1235,19 @@ impl Flags {
                         leaving: false,
                     });
                 }
+                let after = seated
+                    .as_mut()
+                    .filter(|s| s.epoch == receiver.epoch && s.unit == unit)
+                    .map(|s| {
+                        // Record the first unseated tick even while the delayed
+                        // hull is still visible. Later packets must not move it.
+                        if !in_seat && !s.leaving {
+                            let exit = receiver.swbf2_summary_tick() as u32;
+                            s.tick = s.tick.max(exit.saturating_sub(1));
+                            s.leaving = true;
+                        }
+                        s.tick
+                    });
                 // Prefer the pilot's interpolated hull to the newest flag sample.
                 if let Some(craft) = receiver.space.as_ref()
                     .and_then(|history| piloted_craft(history, receiver.clock.shown, unit.0))
@@ -1243,20 +1256,6 @@ impl Flags {
                     return [e[12] as f32, (e[13] + 2.35) as f32, e[14] as f32];
                 }
                 if !in_seat {
-                    let after = seated
-                        .as_mut()
-                        .filter(|s| s.epoch == receiver.epoch && s.unit == unit)
-                        .map(|s| {
-                            // A complete snapshot between draws can restamp
-                            // the boarding pose. Wait for the first unseated
-                            // snapshot's tick, without moving the limit again.
-                            if !s.leaving {
-                                let exit = receiver.swbf2_summary_tick() as u32;
-                                s.tick = s.tick.max(exit.saturating_sub(1));
-                                s.leaving = true;
-                            }
-                            s.tick
-                        });
                     if let Some(head) = characters.flag_carrier_head(unit, after) {
                         *seated = None;
                         return head.map(|axis| axis as f32);
