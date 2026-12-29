@@ -436,8 +436,8 @@ set at release through any salvo delay and flight. The Hoth dish deals
 blast on impact. Update clients and servers together.
 
 **Space crews after Preview 503.** In `bfe-sim-66`, a Battlefront II bot
-gunner can fly a ship that loses its pilot in flight once all human crew
-have left. This changes space battles in both AI modes. The wire format
+gunner can fly a ship that loses its pilot in flight. Other riders keep
+their seats. This changes space battles in both AI modes. The wire format
 and 2004 battles are unchanged.
 
 **Parked ships in Battlefront II.** Revision `bfe-sim-60` lets shots pass

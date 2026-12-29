@@ -2634,6 +2634,9 @@ impl SpaceBattlefield {
                 });
             }
             if let Some(pilot) = notice.dismounted_pilot {
+                if !notice.destroyed {
+                    self.pilots.relieve_pilot(world, &mut self.fighters[idx], &self.bounds, &self.profiles[profile_idx]);
+                }
                 if let Some(r) = crate::combat::owners::resolve(&world.sim.store, pilot.owner) {
                     let landed = self.fighters[idx].state == SpaceFlightState::Landed;
                     let exit = self.exit_point(&mut world.collision, idx, landed).unwrap_or_else(|| self.hull_top(idx));
@@ -3731,8 +3734,13 @@ pub(crate) fn step_world_in(world: &mut World, dt: f64) {
     space.prune_hidden_dead_crew(world);
     if f3::active_in(&world.units) {
         for fighter in &mut space.fighters {
+            let had_pilot = fighter.pilot.is_some();
             for seat in std::iter::once(&mut fighter.pilot).chain(fighter.gunners.iter_mut()) {
                 if seat.is_some_and(|p| !crate::combat::owners::alive(&world.sim.store, p.owner)) { *seat = None; }
+            }
+            if had_pilot && fighter.pilot.is_none() {
+                let profile = &space.profiles[fighter.profile_index];
+                space.pilots.relieve_pilot(world, fighter, &space.bounds, profile);
             }
         }
     }
@@ -3974,18 +3982,11 @@ impl World {
     /// seat left behind loses its controls (a pilot lets go of the stick).
     pub fn space_switch_seat(&mut self, seat: SpaceSeat, step: i8) -> Option<SpaceSeat> {
         let f = self.space_seat_fighter(seat)?;
+        let me = f.occupant(seat.seat)?;
         let count = i16::from(self.space()?.profiles[f.profile_index].seat_count);
         let target = (1..count)
             .map(|k| (i16::from(seat.seat) + i16::from(step.signum()) * k).rem_euclid(count) as u8)
             .find(|&s| f.occupant(s).is_none_or(|p| !p.is_human))?;
-        self.space_trade_seat(seat, target)
-    }
-
-    /// Moves a rider to seat `target` of his craft, which no other person
-    /// holds; a bot there takes the seat he leaves. Both seats let go of
-    /// their controls.
-    fn space_trade_seat(&mut self, seat: SpaceSeat, target: u8) -> Option<SpaceSeat> {
-        let me = self.space_seat_fighter(seat)?.occupant(seat.seat)?;
         let (bot, state) = {
             let space = self.space.as_mut()?;
             let f = &mut space.fighters[seat.fighter];

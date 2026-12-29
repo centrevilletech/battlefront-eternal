@@ -819,6 +819,42 @@ impl PilotBots {
         }
     }
 
+    /// On an actual departure in flight the last bot in seat order moves
+    /// up. A person in another seat stays there and can trade with the bot.
+    /// A seat change alone never triggers a handover.
+    pub(super) fn relieve_pilot(
+        &mut self, world: &World, f: &mut SpaceFighter, bounds: &SpaceBounds, profile: &super::flight::SpaceFlightProfile,
+    ) {
+        if self.disabled || !f.alive || f.state != SpaceFlightState::Flying || f.pilot.is_some() {
+            return;
+        }
+        for (i, gunner) in f.gunners.iter_mut().enumerate().rev() {
+            let Some(crew) = gunner.filter(|g| !g.is_human) else { continue };
+            let Some(unit) = super::living_occupant(world, crew.owner) else { continue };
+            let Some(rider) = soldier(world, unit.slot) else { continue };
+            let slot = unit.slot as usize;
+            let seat = SpaceSeat { fighter: f.id, generation: f.generation, seat: i as u8 + 1, owner: crew.owner };
+            if !self.bots.get(slot).is_some_and(|b| {
+                b.active && b.life.to_bits() == rider.life.to_bits() && b.phase == PilotPhase::Gunner && b.receipt == Some(seat)
+            }) {
+                continue;
+            }
+            f.pilot = gunner.take();
+            f.gunner_inputs[i] = SpacePilotInput::default();
+            f.pending_input = SpacePilotInput::default();
+            self.reseat(slot, Some(SpaceSeat { seat: 0, ..seat }), f.state);
+            let home = bounds.landing_zones.iter().find(|z| z.contains(f.position))
+                .is_some_and(|z| zone_team(&self.routes, z) == f.team);
+            if home {
+                self.bots[slot].phase = PilotPhase::Parked;
+            } else if ProfileView::of(profile).transport {
+                self.bots[slot].phase = PilotPhase::Raid;
+            }
+            bump(&mut self.census.gunner_takeovers, 1);
+            return;
+        }
+    }
+
     fn release(&mut self, slot: usize) {
         let mark = slot as u32 + 1;
         for row in &mut self.claims {
@@ -2825,36 +2861,6 @@ impl PilotBots {
             bot.since = self.tick;
             bot.cooldown_until = self.tick.saturating_add(20 * THINK_TICKS);
             return;
-        }
-        // Its pilot died, left the match or got out in flight, and no person is
-        // aboard: the gunner takes the stick. A craft with anyone aboard never
-        // expires, so it would drift on and keep its pad from making the next.
-        if think {
-            let takeover = world.space().and_then(|space| {
-                let f = space.fighters.get(seat.fighter)?;
-                if f.state != SpaceFlightState::Flying || f.pilot.is_some() || f.gunners.iter().flatten().any(|g| g.is_human) {
-                    return None;
-                }
-                let home = space.bounds.landing_zones.iter().find(|z| z.contains(f.position))
-                    .is_some_and(|z| zone_team(&self.routes, z) == f.team);
-                Some(if home {
-                    // Fly through the opening as after repairs on this deck.
-                    PilotPhase::Parked
-                } else if ProfileView::of(&space.profiles[f.profile_index]).transport {
-                    PilotPhase::Raid
-                } else {
-                    PilotPhase::Fight
-                })
-            });
-            if let Some(phase) = takeover {
-                if let Some(stick) = world.space_trade_seat(seat, 0) {
-                    self.reseat(slot, Some(stick), SpaceFlightState::Flying);
-                    *bot = self.bots[slot];
-                    bot.phase = phase;
-                    bump(&mut self.census.gunner_takeovers, 1);
-                    return;
-                }
-            }
         }
         let curves = skill_curves(world, bot_team(world, seat));
         let pick = {
