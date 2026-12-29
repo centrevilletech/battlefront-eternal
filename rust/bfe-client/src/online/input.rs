@@ -1566,16 +1566,12 @@ impl Sender {
                     for _ in 0..gap {
                         pred.step(model, prev.forward, prev.right, false, false, prev.controls, body.aim_yaw, 1. / 60.);
                     }
+                    let before = [body.aim_yaw, body.aim_pitch];
                     let scale = pred.scale(model);
                     body.lock = pred.lock;
                     let yaw_before = body.aim_yaw;
-                    let pitch_before = body.aim_pitch;
                     if p.x != 0. || p.y != 0. {
                         body.look_raw_scaled(p.x / p.zoom, p.y / p.zoom, p.scale, p.invert, scale);
-                    }
-                    if let Some(mut pointer) = mouse.filter(|m| m.sequence == p.sequence) {
-                        pointer.turn_scale = Some(scale);
-                        self.latest_stick_turn = pointer.stick_turn(&body, [yaw_before, pitch_before]);
                     }
                     let dy = wrap_delta(body.aim_yaw - yaw_before);
                     self.infantry_pending[idx].mouse_yaw = dy;
@@ -1587,6 +1583,10 @@ impl Sender {
                         controls: held_only(p.controls),
                     };
                     cur_tick = p.tick.max(cur_tick + 1.);
+                    if let Some(mut pointer) = mouse.filter(|m| m.sequence == p.sequence) {
+                        pointer.turn_scale = Some(scale);
+                        self.latest_stick_turn = pointer.stick_turn(&body, before);
+                    }
                 }
                 let current_scale = pred.scale(model);
                 body.lock = pred.lock;
@@ -2745,7 +2745,7 @@ mod tests {
                     let turns = f64::from(tick.min(8));
                     assert!((yaw - turns * per_tick[0]).abs() < 1e-12);
                     assert!((pitch - turns * per_tick[1]).abs() < 1e-12);
-                    if tick % 2 == 0 {
+                    if tick.is_multiple_of(2) {
                         r.own.yaw = yaw;
                         r.own.pitch = pitch;
                         r.latest = sender.command_tick();
