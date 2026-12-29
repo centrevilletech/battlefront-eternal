@@ -53,6 +53,13 @@ impl<T> Presentation<T> {
     }
 }
 
+/// The kind of battle the HUD is drawn for. The one-flag carrier's instruction, triangle and small-map
+/// changes are ours: Classic keeps the original's own mark on the small map and nothing else.
+fn shown_mode(screens: &Screens, mode: bfe_battle_ui::battle2::Mode) -> bfe_battle_ui::battle2::Mode {
+    use bfe_battle_ui::battle2::Mode;
+    if mode == Mode::OneFlag && !screens.reticle.enhanced { Mode::Other } else { mode }
+}
+
 pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interface::Settings) {
     screens.flag_goal_hint = crate::app::text_language::caption(screens.flag_goal).into();
     // AIMING RETICLE: Enhanced unless it says "classic", as for the 2004 reticle.
@@ -199,6 +206,21 @@ mod tests {
             screens.flag_goal = goal;
             apply_screen_bindings(&mut screens, &settings);
             assert_eq!(screens.flag_goal_hint, crate::app::text_language::caption(goal));
+        }
+    }
+
+    #[test]
+    fn classic_gives_a_one_flag_carrier_no_cue_the_original_lacks() {
+        use bfe_battle_ui::battle2::Mode;
+        let mut settings = bfe_interface::Settings::new();
+        let mut screens = Screens::new(Default::default());
+        for (look, one_flag) in [("enhanced", Mode::OneFlag), ("classic", Mode::Other), ("enhanced", Mode::OneFlag)] {
+            settings.set("reticleEffects", look);
+            apply_screen_bindings(&mut screens, &settings);
+            assert_eq!(shown_mode(&screens, Mode::OneFlag), one_flag, "{look}");
+            for mode in [Mode::HeroAssault, Mode::SpaceAssault, Mode::Other] {
+                assert_eq!(shown_mode(&screens, mode), mode, "{look}");
+            }
         }
     }
 
@@ -495,7 +517,7 @@ impl Live {
         let Some(state) = receiver.mission_view.as_deref() else {
             return;
         };
-        self.screens.observe_flag_goal(view::flag_goal(state, receiver, hud, self.mode).is_some());
+        self.screens.observe_flag_goal(view::flag_goal(state, receiver, hud, shown_mode(&self.screens, self.mode)).is_some());
         self.decided = state.score.outcome.map(|_| self.decided.unwrap_or(state.tick));
         self.screens.end = self.decided.and_then(|at| view::end_show(state, receiver, hud, at, fraction));
     }
@@ -632,7 +654,7 @@ impl Live {
             hud,
             held_by_creature,
             projection,
-            self.mode,
+            shown_mode(&self.screens, self.mode),
             &self.map_name,
             &self.map_image,
             self.screens.map_expanded(),
