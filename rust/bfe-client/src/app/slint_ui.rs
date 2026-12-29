@@ -1323,11 +1323,31 @@ impl SlintHost {
     }
 
     pub fn event(&mut self, event: &WindowEvent, locked: bool) -> bool {
-        self.standard_event(event, locked)
+        // Direct Connection: a key goes to the control the last one moved to, and a click's
+        // new focus reaches the shell with the click, even with no frame drawn between them.
+        let settles = matches!(
+            event,
+            WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_) | WindowEvent::MouseInput { .. }
+        );
+        if settles {
+            super::slint_mp::settle_direct(&self.root);
+        }
+        let consumed = self.standard_event(event, locked);
+        if settles {
+            super::slint_mp::settle_direct(&self.root);
+        }
+        consumed
     }
 
     fn standard_event(&mut self, event: &WindowEvent, locked: bool) -> bool {
+        let covered = super::slint_mp::direct_covered(&self.root);
         match event {
+            // A held key opened the message. Its repeats must not close it unread.
+            WindowEvent::KeyboardInput { event, .. }
+                if covered && event.repeat && event.state == ElementState::Pressed =>
+            {
+                return true;
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.resize(),
             WindowEvent::Focused(f) => {
                 if !f {
@@ -1416,7 +1436,9 @@ impl SlintHost {
                 return true;
             }
             WindowEvent::Ime(ime)
-                if (self.root.get_text_focused() || self.mp_text_focused() || self.bug_text_focused()) && !locked =>
+                if (self.root.get_text_focused() || self.mp_text_focused() || self.bug_text_focused()) && !locked
+                    // An empty preedit only clears a composition the message interrupted.
+                    && (!covered || matches!(ime, Ime::Preedit(text, _) if text.is_empty())) =>
             {
                 match ime {
                     Ime::Preedit(text, range) => {
@@ -1469,22 +1491,24 @@ impl SlintHost {
             } if !locked
                 && !((self.root.get_profile_editing() || self.mp_text_focused())
                     && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape)))
-                // The host form's two text boxes: Tab is the form's own step.
-                && !(self.host_text_focused() && matches!(event.logical_key, WinitKey::Named(NamedKey::Tab)))
+                // The host form's and Direct Connection's text boxes: Tab is the form's own step.
+                && !(self.form_text_focused() && matches!(event.logical_key, WinitKey::Named(NamedKey::Tab)))
                 // Escape leaves the report and Tab advances through its controls.
                 // All other typing belongs to the active field.
                 && !(self.bug_text_focused()
                     && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape | NamedKey::Tab)))
-                && (self.root.get_text_focused()
-                    || self.root.get_profile_editing()
-                    || self.mp_text_focused()
-                    || self.bug_text_focused()
+                && (!covered
+                    && (self.root.get_text_focused()
+                        || self.root.get_profile_editing()
+                        || self.mp_text_focused()
+                        || self.bug_text_focused())
                     || is_modifier(&event.logical_key)) =>
             {
-                let focused = self.root.get_text_focused()
-                    || self.root.get_profile_editing()
-                    || self.mp_text_focused()
-                    || self.bug_text_focused();
+                let focused = !covered
+                    && (self.root.get_text_focused()
+                        || self.root.get_profile_editing()
+                        || self.mp_text_focused()
+                        || self.bug_text_focused());
                 // Focus acquisition replays held keys. Only modifiers belong in
                 // the UI state; replayed character keys must not insert text.
                 if *is_synthetic && !is_modifier(&event.logical_key) {

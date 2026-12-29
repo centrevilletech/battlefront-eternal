@@ -852,6 +852,14 @@ pub(super) fn ignore_join_repeat(app: &ShellApp, repeat: bool) -> bool {
     repeat && pending_join(app)
 }
 
+/// Direct Connection takes one press of Enter (or Space, on a button) as one answer. Held on,
+/// the press that opened the dialog or closed its message must not connect as well.
+pub(super) fn ignore_direct_repeat(app: &ShellApp, key: &str, repeat: bool) -> bool {
+    repeat
+        && app.stack.last() == Some(&ScreenId::DirectConnect)
+        && (key == "Enter" || key == " " && app.direct_field > 1)
+}
+
 impl ModMaps {
     /// What is being read no longer counts: it stops at its next file, and the list is read anew.
     fn invalidate(&mut self) {
@@ -3360,8 +3368,17 @@ impl ShellHost {
                 .active_rows()
                 .get(self.app.selected_row_index(prev_screen))
                 .is_some_and(|row| row.id == "refresh");
-        self.app
-            .handle_key(key, false, false, false, &mut self.browser);
+        // Shift+Tab, and a pad's left shoulder, step the Direct Connection dialog backwards.
+        let stepped = shift
+            && key == "Tab"
+            && prev_screen == ScreenId::DirectConnect
+            && self.app.popup.is_none()
+            && !self.app.profile.editing
+            && self.app.direct_key(key, true);
+        if !stepped {
+            self.app
+                .handle_key(key, false, false, false, &mut self.browser);
+        }
         self.sync_mods(settings);
         // The key that lifts the title gate is consumed: the main menu opens with SINGLEPLAYER
         // highlighted and acts on the next key only.
@@ -4243,6 +4260,37 @@ mod multiplayer_form_tests {
         maps.invalidate();
         assert!(maps.blocks_launch(&host));
         assert!(maps.blocks_launch(&solo));
+    }
+
+    #[test]
+    fn a_held_enter_answers_direct_connection_once() {
+        let mut browser = bfe_online::browser::ServerBrowser::default();
+        let mut app = ShellApp::new(ShellData::default(), None);
+        app.unlock_gate();
+        app.push_screen(ScreenId::Multiplayer);
+        assert!(!ignore_direct_repeat(&app, "Enter", true));
+        app.push_screen(ScreenId::DirectConnect);
+        app.direct_connect_draft = "127.0.0.1".into();
+        app.direct_port_draft = "0".into();
+        // As the window sends them: the first press, then its repeats.
+        let mut hold = |app: &mut ShellApp, key: &str| {
+            for repeat in [false, true, true] {
+                if !ignore_direct_repeat(app, key, repeat) {
+                    app.handle_key(key, false, false, false, &mut browser);
+                }
+            }
+        };
+        for (field, key) in [(0, "Enter"), (1, "Enter"), (2, "Enter"), (2, " "), (3, " ")] {
+            app.direct_field = field;
+            hold(&mut app, key);
+            assert!(app.popup.is_some(), "{field}: the refused port has its message");
+            hold(&mut app, key);
+            assert!(app.popup.is_none(), "{field}: the key that closed the message connected again");
+            assert_eq!(app.current_screen(), ScreenId::DirectConnect);
+        }
+        // Other held keys still repeat: deleting, and a space in a box.
+        app.direct_field = 1;
+        assert!(!ignore_direct_repeat(&app, "Backspace", true) && !ignore_direct_repeat(&app, " ", true));
     }
 
     #[test]

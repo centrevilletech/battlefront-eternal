@@ -106,6 +106,10 @@ to browse. Confirm to replace your playlist or go back to keep it. In
 In a text box, Start moves to the next field. Open a list with the
 confirm button, then use the D-pad to choose a row. To launch the
 session, select **Start Server** and confirm.
+In **Direct Connection**, the shoulder buttons move between the address, the
+port and the **Connect**, **Watch** and **Cancel** buttons. Start connects from
+either text box. On the buttons, the D-pad moves and the confirm button selects.
+
 You can also hold the confirm button and drag with the right stick to
 scroll a panel.
 
