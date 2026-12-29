@@ -117,8 +117,8 @@ pub const MISSILE_WARNING: Kind = 40;
 /// Active stealth field visibility level and hidden state on soldier lives
 /// (`store_world::cloak`). Optional display state.
 pub const CLOAK: Kind = 41;
-/// A flag region the mission script marks on the small map, such as the zone where a team
-/// scores with a flag (`wire::mission::Marker`). Optional: a client without it shows none.
+/// Where a team of a one-flag battle scores with the flag (`wire::mission::Marker`), sent while
+/// the mission script marks exactly one region for it. Optional: a client without it shows none.
 pub const MAP_MARKER: Kind = 42;
 
 /// Which side writes records of a kind this build knows.
@@ -810,7 +810,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
             }
             (MAP_MARKER, super::mission::REVISION) => {
                 let marker = super::mission::read_marker(body)?;
-                if u32::from(marker.index) != id { return Err(RECORD); }
+                if u32::from(marker.team) != id { return Err(RECORD); }
                 Ok(())
             }
             (SPECIALISTS, super::mission::REVISION) if id < 2 => super::mission::read_specialists(body).map(drop),
@@ -1106,14 +1106,14 @@ mod tests {
         }
     }
 
-    // The marked flag regions are optional both ways: a client built before them skips the field
+    // The marked scoring zones are optional both ways: a client built before them skips the field
     // and joins as before, and this build joins a server whose table does not name the kind.
     #[test]
     fn the_map_marker_field_is_optional_for_older_clients_and_older_servers() {
         use bfe_presentation::network::RecordChecks;
         use super::super::mission::{write_marker, Marker, MARKER_SCHEMA, REVISION};
         let mut payload = REVISION.to_le_bytes().to_vec();
-        write_marker(&Marker { index: 1, team: 2, position: [4., 0.5, -9.], size: 0.9, icon: "ring", color: "YELLOW" }, &mut payload);
+        write_marker(&Marker { team: 2, position: [4., 0.5, -9.], size: 0.9, icon: "ring", color: "YELLOW" }, &mut payload);
         for writes in [WRITES, WRITES_SPACE] {
             assert!(writes.contains(&Entry { kind: MAP_MARKER, revision: REVISION, required: false }));
             let older: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != MAP_MARKER).collect();
@@ -1121,9 +1121,9 @@ mod tests {
             assert_eq!(checks.reads(MARKER_SCHEMA), Ok(false));
             assert_eq!(checks.skipped(MARKER_SCHEMA, &payload), Ok(()));
             let checks = Checks::new(plan(&Table::of(writes), &supports()).unwrap(), Vec::new());
-            assert_eq!(checks.field(MARKER_SCHEMA, 1, &payload), Ok(()));
-            assert!(checks.field(MARKER_SCHEMA, 0, &payload).is_err(), "another marker's id");
-            assert!(checks.field(MARKER_SCHEMA, 1, &payload[..payload.len() - 1]).is_err(), "short");
+            assert_eq!(checks.field(MARKER_SCHEMA, 2, &payload), Ok(()));
+            assert!(checks.field(MARKER_SCHEMA, 1, &payload).is_err(), "the other team's id");
+            assert!(checks.field(MARKER_SCHEMA, 2, &payload[..payload.len() - 1]).is_err(), "short");
             let old: Vec<Entry> = writes.iter().copied().filter(|e| e.kind != MAP_MARKER).collect();
             assert_eq!(plan(&Table::of(&old), &supports()).unwrap().of(MAP_MARKER), Use::Unnamed);
         }

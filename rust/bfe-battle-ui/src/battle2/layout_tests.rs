@@ -2835,40 +2835,111 @@ fn a_neutral_flags_carrier_is_shown_his_scoring_zone_in_view_and_at_the_edge() {
     }
 }
 
+// The strip quads of one frame with the instruction, the hints and the prompts of a player on foot.
+fn strip_quads(screens: &mut Screens, surface: &mut OwnedUiSurface, view: &BattleView<'_>) -> usize {
+    surface.batch.begin();
+    screens.draw(surface, view, [1024., 768.], 0.);
+    surface.batch.draws.iter().filter(|d| d.texture == 25).map(|d| d.count / 6).sum()
+}
+
 // The instruction comes with the flag, goes after a while, and comes again with the next flag. It
-// shows with the control hints switched off, and it holds the strip against them.
+// shows with the control hints switched off.
 #[test]
 fn a_neutral_flags_carrier_is_told_once_where_to_take_it() {
     let (catalog, mut surface) = full_seated_catalog();
     let mut screens = Screens::new(catalog);
     screens.tooltips = false;
-    let mut told = |screens: &mut Screens, tick: u32, flags: &[Flag<'static>], tooltip: Option<(usize, f32)>| {
-        let view = BattleView { tick, mode: Mode::OneFlag, body: Some(on_foot()), flags, tooltip, ..super::screens_tests::view() };
-        surface.batch.begin();
-        screens.draw(&mut surface, &view, [1024., 768.], 0.);
-        surface.batch.draws.iter().filter(|d| d.texture == 25).map(|d| d.count / 6).sum::<usize>()
+    // Every sixth tick of a stretch is drawn; the strip as its last frame has it.
+    let mut told = |ticks: std::ops::RangeInclusive<u32>, flags: &[Flag<'static>]| {
+        ticks.step_by(6).fold(0, |_, tick| {
+            let view = BattleView { tick, mode: Mode::OneFlag, body: Some(on_foot()), flags, ..super::screens_tests::view() };
+            strip_quads(&mut screens, &mut surface, &view)
+        })
     };
     let mine = [flag_to_deliver(7, [0.; 2], 1.)];
     let mate = [Flag { carrier_team: Some(7), ..Flag::default() }];
     let fallen = [Flag { dropped: true, ..Flag::default() }];
     let theirs = [Flag { team: 12, goal: false, bearing: None, ..mine[0] }];
-    assert_eq!(told(&mut screens, 600, &theirs, None), 0, "a two-flag carrier is told nothing");
-    told(&mut screens, 1_000, &mine, None);
-    assert_eq!(told(&mut screens, 1_060, &mine, None), 9, "the strip a second after he took it");
-    assert_eq!(told(&mut screens, 1_000 + 9 * 60, &mine, None), 0, "gone after a while");
+    assert_eq!(told(600..=660, &theirs), 0, "a two-flag carrier is told nothing");
+    assert_eq!(told(1_002..=1_062, &mine), 9, "the strip a second after he took it");
+    assert_eq!(told(1_068..=1_440, &mine), 9, "still there seven seconds after");
+    assert_eq!(told(1_446..=1_500, &mine), 0, "gone after eight");
     // A team mate has it, then it lies on the ground: he is not told.
-    assert_eq!(told(&mut screens, 1_600, &mate, None), 0);
-    assert_eq!(told(&mut screens, 1_660, &fallen, None), 0);
-    told(&mut screens, 1_700, &mine, None);
-    assert_eq!(told(&mut screens, 1_760, &mine, None), 9, "told again when he takes it up again");
+    assert_eq!(told(1_506..=1_560, &mate), 0);
+    assert_eq!(told(1_566..=1_620, &fallen), 0);
+    assert_eq!(told(1_626..=1_686, &mine), 9, "told again when he takes it up again");
     // Scored: the flag is home and nobody has it.
-    assert_eq!(told(&mut screens, 1_800, &[Flag::default()], None), 0, "gone at once with the flag");
-    // One strip, whatever hint waits for it; the full map keeps it.
-    screens.tooltips = true;
-    told(&mut screens, 2_000, &mine, Some((super::tips::slot::SWITCH_SEATS, 1.)));
-    assert_eq!(told(&mut screens, 2_060, &mine, Some((super::tips::slot::SWITCH_SEATS, 1.))), 9);
-    screens.toggle_map();
-    assert_eq!(told(&mut screens, 2_120, &mine, None), 9);
+    assert_eq!(told(1_692..=1_692, &[Flag::default()]), 0, "gone at once with the flag");
+}
+
+// The instruction and a control hint never pass each other by: the hint keeps its time while the
+// instruction shows, and the instruction keeps its own while a prompt has the strip.
+#[test]
+fn a_flag_carriers_instruction_and_a_control_hint_are_each_shown_in_full() {
+    use super::tips::{slot::TAKE_OFF, Hints, Tips};
+    let (catalog, mut surface) = full_seated_catalog();
+    let mut screens = Screens::new(catalog);
+    let mut tips = Tips::default();
+    let mut wanted = Hints::default();
+    wanted.want(TAKE_OFF);
+    let mine = [flag_to_deliver(7, [0.; 2], 1.)];
+    // Ticks of a hint shown in full with the flag taken two seconds after it came.
+    let mut hint = 0;
+    let mut told = 0;
+    for tick in 1_000..3_000 {
+        let flags: &[Flag<'static>] = if tick < 1_120 { &[] } else { &mine };
+        let bare = BattleView { tick, mode: Mode::OneFlag, body: Some(on_foot()), flags, ..super::screens_tests::view() };
+        let waits = screens.hint_steps(&bare, 1) == 0;
+        tips.advance(true, wanted, screens.hint_steps(&bare, 1));
+        let view = BattleView { tooltip: tips.strip(), ..bare };
+        let quads = strip_quads(&mut screens, &mut surface, &view);
+        assert!(quads <= 9, "one text on the strip on tick {tick}");
+        if waits { told += 1; } else if view.tooltip.is_some_and(|(_, opacity)| opacity >= 1.) { hint += 1; }
+    }
+    assert!((478..=483).contains(&told), "eight seconds of the instruction: {told}");
+    // Eight seconds of the hint less its quarter second fade.
+    assert!((460..=482).contains(&hint), "the hint's own time: {hint}");
+
+    // A prompt he must answer holds the strip first; so does boarding with the full map open.
+    for (prompt, map) in [(super::CHANGE_UNIT, false), (super::ENTER_VEHICLE, true)] {
+        let mut screens = Screens::new(full_seated_catalog().0);
+        if map { screens.toggle_map(); }
+        let view = |tick, enter_prompt| BattleView { tick, mode: Mode::OneFlag, body: Some(on_foot()), flags: &mine, enter_prompt, ..super::screens_tests::view() };
+        for tick in 100..1_000 { strip_quads(&mut screens, &mut surface, &view(tick, Some(Caption::Key(prompt)))); }
+        assert_eq!(screens.hint_steps(&view(1_000, None), 1), 0, "not a tick of it has passed behind {prompt}");
+        let shown = (1_000..2_000).filter(|&tick| {
+            strip_quads(&mut screens, &mut surface, &view(tick, None));
+            screens.hint_steps(&view(tick, None), 1) == 0
+        }).count();
+        assert!((478..=483).contains(&shown), "all of it after {prompt}: {shown}");
+    }
+}
+
+// A locked target's own mark at the edge of the screen does not cover the pointer to the scoring
+// zone: where the two would meet, the pointer stands further in on the same line.
+#[test]
+fn a_lock_at_the_edge_leaves_the_pointer_to_the_scoring_zone_in_sight() {
+    let (catalog, mut surface) = flag_hud();
+    surface.textures.insert("hud_target_flag_onscreen".into(), 950);
+    let mut screens = Screens::new(catalog);
+    let mut pointer = |zone: [f32; 2], lock: Option<Target<'static>>| {
+        let flags = [flag_to_deliver(7, zone, 0.3)];
+        let view = BattleView { mode: Mode::OneFlag, body: Some(on_foot()), flags: &flags, locked: lock, ..super::screens_tests::view() };
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        let q = quad(&surface, 950);
+        let corners: [[f32; 2]; 4] = std::array::from_fn(|corner| plane_corner(&surface, q, corner));
+        [0, 1].map(|axis| corners.iter().map(|c| c[axis]).sum::<f32>() / 4.)
+    };
+    let lock = |at: [f32; 2]| Some(Target { bearing: Some(Bearing { at, facing: 0.3, rise: 0., covered: false }), ..Target::default() });
+    let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1. && (a[1] - b[1]).abs() < 1.;
+    assert!(close(pointer([4., 0.], None), [972.8, 384.]), "alone");
+    assert!(close(pointer([4., 0.], lock([4., 0.])), [870.4, 384.]), "the same way");
+    assert!(close(pointer([0., -4.], lock([0., -4.])), [512., 115.2]), "both above");
+    assert!(close(pointer([4., 0.], lock([-4., 0.])), [972.8, 384.]), "the other side");
+    assert!(close(pointer([4., 0.], lock([0.2, 0.1])), [972.8, 384.]), "a lock in view");
+    let far = lock([4., 0.]).map(|t| Target { person: true, range: 600., ..t });
+    assert!(close(pointer([4., 0.], far), [972.8, 384.]), "a lock too far to be marked");
 }
 
 // Out of the small map's range the script's markers are not shown, but the zone the player takes a

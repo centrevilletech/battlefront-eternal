@@ -124,7 +124,7 @@ pub struct Mission {
     ships: crate::local::mission_view::ShipArt,
     /// Capture the Flag: each flag's place and its look, as their fields last said.
     flags: [(Option<FlagPlace>, Option<FlagLook>); wire::FLAG_FIELDS],
-    /// The flag regions the script marks, as their fields last said (a server that sends them).
+    /// Where each team of a one-flag battle scores, as its field last said (a server that sends them).
     markers: [Option<MarkerSight>; wire::MARKER_FIELDS],
     /// Each open hero offer as its field said: the offered human's roster
     /// slot, the tick it ends, the hero's name.
@@ -313,8 +313,8 @@ impl Mission {
         }
         if schema == wire::MARKER_SCHEMA {
             let marker = wire::read_marker(body)?;
-            if u32::from(marker.index) != id { return Err(INVALID); }
-            self.markers[usize::from(marker.index)] = Some(MarkerSight {
+            if u32::from(marker.team) != id { return Err(INVALID); }
+            self.markers[usize::from(marker.team) - 1] = Some(MarkerSight {
                 position: marker.position.map(f64::from), icon: marker.icon.into(), size: marker.size.into(),
                 team: marker.team.into(), color: marker.color.into(), region: true,
             });
@@ -401,11 +401,19 @@ impl Mission {
         }));
     }
 
-    /// The flag regions the script marks, in its order, as Instant Action shows them
-    /// (`World::marker_sights`).
-    pub fn marker_sights(&self, out: &mut Vec<MarkerSight>) {
-        out.clear();
-        out.extend(self.markers.iter().flatten().cloned());
+    /// The flags, and the player's own scoring zone while he carries the neutral one. Everyone's
+    /// zones reach every client, but nobody else is shown a mark for them.
+    fn flags_and_destination(&self, out: &mut Observation) {
+        self.flag_sights(&mut out.flags);
+        out.markers.clear();
+        out.markers.extend(self.markers.iter().flatten().cloned());
+        match out.local_character.and_then(|(slot, team)| out.scoring_zone(slot, team)) {
+            Some(own) => {
+                out.markers.swap(0, own);
+                out.markers.truncate(1);
+            }
+            None => out.markers.clear(),
+        }
     }
 
     /// The open hero offers as the HUD shows them at authority tick `tick`: at
@@ -429,7 +437,7 @@ impl Mission {
             return Ok(());
         }
         if schema == wire::MARKER_SCHEMA {
-            let at = usize::try_from(id).map_err(|_| INVALID)?;
+            let at = usize::try_from(id).ok().and_then(|team| team.checked_sub(1)).ok_or(INVALID)?;
             *self.markers.get_mut(at).ok_or(INVALID)? = None;
             return Ok(());
         }
@@ -619,8 +627,7 @@ impl Mission {
         out.systems.clear();
         out.systems.extend(self.systems.iter().flatten());
         out.ships = self.ships;
-        self.flag_sights(&mut out.flags);
-        self.marker_sights(&mut out.markers);
+        self.flags_and_destination(out);
         self.hero_offer_sights(tick, &mut out.hero_offers);
         self.deploy_refused_notices(receiver, tick);
         out.notices.clear();

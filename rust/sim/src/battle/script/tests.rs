@@ -4650,15 +4650,15 @@ fn a_shown_timer_reports_the_ticks_it_has_left_running_or_stopped() {
     }
 }
 
-// The regions the script marks, as the battle publishes them.
-fn markers_on_the_wire(w: &Root) -> Vec<(u32, u8, [f32; 3], String, String)> {
+// The scoring zones the battle publishes: each one's team and centre.
+fn zones_on_the_wire(w: &Root) -> Vec<(u8, [f32; 3])> {
     use crate::wire::mission::{read_marker, Bank, MARKER_SCHEMA};
     let mut bank = Bank::default();
     bank.sample(w, 1);
     bank.offers().iter().filter(|o| o.schema == MARKER_SCHEMA).map(|o| {
         let marker = read_marker(&o.payload[2..]).unwrap();
-        assert_eq!(o.id, u32::from(marker.index));
-        (o.id, marker.team, marker.position, marker.icon.to_string(), marker.color.to_string())
+        assert_eq!(o.id, u32::from(marker.team));
+        (marker.team, marker.position)
     }).collect()
 }
 
@@ -4717,17 +4717,29 @@ fn a_banner_script_takes_delivers_drops_and_sends_home_its_banner_through_the_fl
         ("gate_icon".into(), [30.0, 0.0, 0.0], 12.0, 0, "RED".into()),
     ], "the banner's marker where it lies and the gate's at its centre, scale times 0.3");
     assert_eq!(markers.iter().map(|m| m.region).collect::<Vec<_>>(), [false, true]);
-    // Only a one-flag battle sends its marked regions, and never a mark on an object.
-    assert!(markers_on_the_wire(&w).is_empty(), "a two-flag battle's fields are as they were");
-    let sent = |w: &mut Root| {
-        let play = |w: &mut Root, gameplay| w.event_rules_mut().unwrap().ctf_mut().unwrap().gameplay = gameplay;
-        play(w, crate::battle::ctf::Gameplay::OneFlag);
-        let sent = markers_on_the_wire(w);
-        play(w, crate::battle::ctf::Gameplay::TwoFlag);
+    // Only a one-flag battle sends where a team scores, and only when the script marks one region for it.
+    let zones = |w: &mut Root, gameplay, marks: &[(u32, i32)]| {
+        use super::state::{MapMarker, MarkerOn};
+        let rules = w.event_rules_mut().unwrap();
+        let played = std::mem::replace(&mut rules.ctf_mut().unwrap().gameplay, gameplay);
+        let host = rules.mission_mut().unwrap().host_mut();
+        let own = host.map_markers.clone();
+        let gate = own.last().unwrap().clone();
+        host.map_markers.extend(marks.iter().map(|&(region, team)| MapMarker { on: MarkerOn::Region(region), team, ..gate.clone() }));
+        // The script's own mark of the gate is everybody's: it stands aside for this list.
+        host.map_markers.retain(|m| marks.is_empty() || m.team != 0);
+        let sent = zones_on_the_wire(w);
+        let rules = w.event_rules_mut().unwrap();
+        rules.ctf_mut().unwrap().gameplay = played;
+        rules.mission_mut().unwrap().host_mut().map_markers = own;
         sent
     };
-    let gate_sent = vec![(0, 0, [30.0, 0.0, 0.0], "gate_icon".to_string(), "RED".to_string())];
-    assert_eq!(sent(&mut w), gate_sent, "the gate alone, whatever the banner's marker does");
+    use crate::battle::ctf::Gameplay::{OneFlag, TwoFlag};
+    let (north, south) = ([30.0f32, 0.0, 0.0], [-30.0f32, 0.0, 0.0]);
+    assert!(zones(&mut w, OneFlag, &[]).is_empty(), "the gate marked for everybody is no team's zone, nor is the banner");
+    assert_eq!(zones(&mut w, OneFlag, &[(1, 2), (0, 1)]), [(1, north), (2, south)]);
+    assert_eq!(zones(&mut w, OneFlag, &[(0, 1), (1, 2), (1, 1)]), [(2, south)], "two regions for team 1");
+    assert!(zones(&mut w, TwoFlag, &[(0, 1), (1, 2)]).is_empty(), "a two-flag battle's fields are as they were");
     run(&mut w, 2);
     assert_eq!(tally(&w), (0, 0), "its own team may not take the banner");
     // The script hears what the flags did on the tick after.
@@ -4743,7 +4755,6 @@ fn a_banner_script_takes_delivers_drops_and_sends_home_its_banner_through_the_fl
     assert_eq!(sights[0].geometry.as_deref(), Some("pole_aloft"), "carried: the model the script set");
     w.marker_sights(&mut markers);
     assert_eq!(markers.len(), 1, "taken: the script removed the banner's marker");
-    assert_eq!(sent(&mut w), gate_sent);
     stand(&mut w, runner, [30.0, 0.0, 1.0]);
     run(&mut w, 3);
     assert_eq!(tally(&w), (1, 101), "delivered at the north gate, then sent home");

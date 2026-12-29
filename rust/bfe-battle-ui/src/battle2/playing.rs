@@ -20,7 +20,11 @@ pub(super) fn draw(
     memory: &mut Memory,
     style: &mut ReticleStyle,
 ) {
-    let goal = memory.goal.opacity(v.flags.iter().any(|flag| flag.goal), v.tick, f);
+    // A new flag carrier's instruction waits for a prompt on the strip, and a control hint waits
+    // for it. With the full map open a boarding prompt holds the strip too.
+    let hinted = matches!(v.enter_prompt, Some(Caption::Key(super::ENTER_VEHICLE | super::ENTER_TURRET)));
+    let prompted = v.enter_prompt.is_some() && (memory.large_map || (v.vehicle.is_none() && v.body.is_some() && !hinted));
+    let goal = memory.goal.advance(v, f, prompted);
     // Bound labels attached to instruments before admitting optional lists into the frame.
     p.glyph_limit = 32;
     if memory.large_map {
@@ -30,7 +34,7 @@ pub(super) fn draw(
         p.instrument(Instrument::TacticalMap, |p| tactical_map(p, v, f));
         if let Some(prompt) = v.enter_prompt {
             p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt, hints, change_unit));
-        } else if goal > 0. {
+        } else if let Some(goal) = goal {
             p.instrument(Instrument::Prompt, |p| super::space::instruction(p, flag_goal, goal));
         } else if let Some((slot, opacity)) = v.tooltip {
             p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, hints));
@@ -144,7 +148,6 @@ pub(super) fn draw(
         p.instrument(Instrument::Jetpack, |p| jetpack(p, v, f, &mut memory.jet));
         equipment(p, &body.slots, v.tick, f);
         // Boarding a vehicle or turret is a control hint; another boarding text stands alone.
-        let hinted = matches!(v.enter_prompt, Some(Caption::Key(super::ENTER_VEHICLE | super::ENTER_TURRET)));
         if let Some(prompt) = v.enter_prompt.filter(|_| !hinted) {
             p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt, hints, change_unit));
         }
@@ -160,12 +163,9 @@ pub(super) fn draw(
     p.instrument(Instrument::Capture, |p| capture(p, v, f));
     // The change of unit at a post holds the strip while he may (a control hint waits).
     let changing = matches!(v.enter_prompt, Some(Caption::Key(super::CHANGE_UNIT)));
-    // A new flag carrier's instruction waits for any prompt on the strip, and a hint waits for it.
-    let prompted = v.vehicle.is_none() && body.is_some()
-        && v.enter_prompt.is_some_and(|prompt| !matches!(prompt, Caption::Key(super::ENTER_VEHICLE | super::ENTER_TURRET)));
-    if goal > 0. && !prompted {
+    if let Some(goal) = goal {
         p.instrument(Instrument::Prompt, |p| super::space::instruction(p, flag_goal, goal));
-    } else if let Some((slot, opacity)) = v.tooltip.filter(|_| !changing) {
+    } else if let Some((slot, opacity)) = v.tooltip.filter(|_| !changing && !memory.goal.pending(v)) {
         p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, hints));
     }
     p.instrument(Instrument::Stats, |p| stats(p, v, f, &mut memory.stats));
@@ -242,30 +242,59 @@ pub const FLAG_GOAL_SPACE: &str = "Take the flag to the marked zone";
 /// The colour of a neutral flag's marks: where it lies, and its carrier's scoring zone.
 const GOAL: Color = [1.0, 0.85, 0.25, 0.95];
 
-/// The carrier's instruction: it shows for a while from the moment he has the flag and a zone to
-/// take it to, once each time.
+/// The carrier's instruction: it shows for a while once he has the flag and a zone to take it to,
+/// once each time. Only the time it is on the strip counts.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct GoalNotice {
-    since: Option<u32>,
+    /// Seconds it has shown, and the battle time of the last frame.
+    shown: f64,
+    last: Option<f64>,
 }
 
 impl GoalNotice {
     /// Seconds it shows, its fade in and its fade out.
-    const SHOWN: f32 = 8.;
-    const RISE: f32 = 0.25;
-    const FALL: f32 = 0.5;
+    const SHOWN: f64 = 8.;
+    const RISE: f64 = 0.25;
+    const FALL: f64 = 0.5;
 
-    fn opacity(&mut self, carrying: bool, tick: u32, f: f32) -> f32 {
-        if !carrying {
-            self.since = None;
-            return 0.;
-        }
-        // A tick before the one he took it at belongs to another battle.
-        let since = self.since.filter(|since| *since <= tick).unwrap_or(tick);
-        self.since = Some(since);
-        let age = age_ticks(since, tick, f) / 60.;
-        (age / Self::RISE).min((Self::SHOWN - age) / Self::FALL).clamp(0., 1.)
+    /// Whether the player still has some of it to read.
+    pub(super) fn pending(&self, v: &BattleView<'_>) -> bool {
+        v.phase == super::Phase::Playing && v.flags.iter().any(|flag| flag.goal) && self.shown < Self::SHOWN
     }
+
+    /// Its opacity this frame, while it has the strip. It waits while a prompt does (`prompted`).
+    fn advance(&mut self, v: &BattleView<'_>, f: f32, prompted: bool) -> Option<f32> {
+        if !v.flags.iter().any(|flag| flag.goal) {
+            *self = Self::default();
+            return None;
+        }
+        let now = (f64::from(v.tick) + f64::from(if f.is_finite() { f.clamp(0., 1.) } else { 0. })) / 60.;
+        // A pause in drawing (a page over the HUD) was not read either.
+        let step = self.last.map_or(0., |last| (now - last).clamp(0., 0.5));
+        self.last = Some(now);
+        if prompted || !self.pending(v) {
+            return None;
+        }
+        self.shown += step;
+        self.pending(v).then(|| (self.shown / Self::RISE).min((Self::SHOWN - self.shown) / Self::FALL).clamp(0., 1.) as f32)
+    }
+}
+
+/// Room between the middles of two marks at the edge of the screen, on the plane.
+const EDGE_ROOM: f64 = 72.;
+
+/// Where the pointer to the scoring zone stands: at the edge (`at`), or further in on the same line
+/// where a locked target's own mark is in its way.
+fn pointer_place(p: &Painter<'_>, v: &BattleView<'_>, at: [f64; 2], flying: bool) -> [f64; 2] {
+    let lock = v.locked.as_ref().filter(|t| !(t.person && t.range >= PERSON_MARKS)).and_then(|t| t.bearing);
+    let Some(lock) = lock.map(|b| b.arrow(flying).unwrap_or(b.at.map(f64::from))) else { return at };
+    let place = |at: [f64; 2]| p.viewport_point(at.map(|v| (v + 1.) / 2.));
+    let gap = |at: [f64; 2]| {
+        let (a, b) = (place(at), place(lock));
+        (a[0] - b[0]).hypot(a[1] - b[1])
+    };
+    let inner = at.map(|v| v * 7. / 9.);
+    if gap(at) < EDGE_ROOM && gap(inner) > gap(at) { inner } else { at }
 }
 
 /// On-screen world flag indicators: the downward triangle (`hud_target_flag_onscreen`) above
@@ -292,7 +321,7 @@ fn flag_world_marks(p: &mut Painter<'_>, v: &BattleView<'_>, flying: bool) {
         let w = 34.0 * scale;
         let h = 40.0 * scale;
         if let Some(bearing) = flag.bearing.filter(|_| flag.goal) {
-            let edge = bearing.arrow(flying);
+            let edge = bearing.arrow(flying).map(|at| pointer_place(p, v, at, flying));
             let [x, y] = edge.unwrap_or(bearing.at.map(f64::from));
             let [px, py] = p.viewport_point([(x + 1.) / 2., (y + 1.) / 2.]);
             if edge.is_some() {
@@ -649,7 +678,7 @@ pub(super) struct Memory {
     pub(super) flashes: super::space::Flashes,
     pub(super) leaving: Leaving,
     pub(super) flag_marks: FlagMarks,
-    goal: GoalNotice,
+    pub(super) goal: GoalNotice,
     panel: TargetPanel,
     /// The pulse of the lock panel's up or down arrow.
     heading: Pulse,

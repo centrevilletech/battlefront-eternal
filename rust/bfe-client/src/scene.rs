@@ -766,7 +766,9 @@ pub struct Scene {
     vehicle_speed: f64,
     depth_texture: u32,
     is_swbf2: bool,
-    pub(crate) is_space: bool,
+    is_space: bool,
+    /// A 2005 Space battle as the simulation admits one (`is_space` is about drawing it).
+    pub(crate) space_battle: bool,
     light2_data: Option<[f64; shader::LIGHT2_FLOATS]>,
     light_regions: Vec<LightRegionMeta>,
     region_slots: Vec<usize>,
@@ -1850,6 +1852,7 @@ impl Scene {
         let is_space = is_swbf2
             && content.map["distance"]["lowRes"].is_null()
             && near_scene_end.is_some_and(|v| v >= 1000.);
+        let space_battle = bfe_sim::space::SpaceBattlefield::should_attach(&content.content);
         let flight_chart = is_swbf2.then(|| FlightChart::read(&content)).flatten();
         let far_near = if is_space { 25. } else { 2. };
         let sky_scale = if is_space { 100. } else { 1. };
@@ -2720,6 +2723,7 @@ impl Scene {
                 depth_texture,
                 is_swbf2,
                 is_space,
+                space_battle,
                 light2_data,
                 region_slots: (0..light_regions.len().min(shader::MAX_LIGHT_REGIONS)).collect(),
                 light_regions,

@@ -1053,7 +1053,7 @@ fn prepared_pilot_takes_the_space_flag_and_captures_it() {
     let carrier = |b: &Battle| b.world.event_rules().and_then(|r| r.ctf()).and_then(|c| c.flags[0].carrier);
     let (mut phase, mut took_off, mut taken) = (0, 0, None);
     let points_before = b.team_points(1);
-    let (mut markers, mut marked) = (Vec::new(), Vec::new());
+    let (mut markers, mut marked) = (Vec::new(), None);
     while b.tick < 20_000 && b.team_points(1) == points_before {
         let f = &b.world.space().unwrap().fighters[id];
         if b.tick.is_multiple_of(60) || !f.alive {
@@ -1079,7 +1079,7 @@ fn prepared_pilot_takes_the_space_flag_and_captures_it() {
             // Over the top, well clear of the ships, then down into the region.
             4 => {
                 b.world.marker_sights(&mut markers);
-                marked = markers.iter().filter(|m| m.region && m.team == 1).map(|m| m.position).collect();
+                marked = super::super::state::sole_region(&markers, 1).map(|at| markers[at].position);
                 if distance(f.position, above) < 80. { phase = 5; }
                 aim(f, above, 1., false)
             }
@@ -1090,7 +1090,7 @@ fn prepared_pilot_takes_the_space_flag_and_captures_it() {
     }
     let taken = taken.expect("the flag was never taken");
     // The HUD's scoring zone: the one region the script marked for his team was the one that scored.
-    assert_eq!(marked, [goal], "the region marked for the Republic while it had the flag");
+    assert_eq!(marked, Some(goal), "the region marked for the Republic while it had the flag");
     println!("SPACE_FLAG taken tick={taken} captured tick={} points={:?}", b.tick, [b.team_points(1), b.team_points(2)]);
     assert_eq!(b.team_points(1), points_before + 1, "the capture scores one point for the Republic");
     assert_eq!(carrier(&b), None, "a captured flag goes home");

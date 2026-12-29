@@ -385,7 +385,8 @@ pub struct Observation {
     pub(crate) notices: Vec<NoticeAt>,
     /// Capture the Flag: each flag, where it is and who carries it.
     pub(crate) flags: Vec<bfe_sim::battle::ctf::FlagSight>,
-    /// The mission script's small-map markers where they are now.
+    /// The mission script's small-map markers where they are now. Online, only the player's own
+    /// scoring zone, while he carries a one-flag battle's flag.
     pub(crate) markers: Vec<bfe_sim::battle::script::state::MarkerSight>,
     /// The battle's open hero offers (heroes on): to whom, which hero, the seconds left.
     pub(crate) hero_offers: Vec<bfe_sim::battle::rules::hero_award::HeroOfferSight>,
@@ -415,8 +416,7 @@ impl Observation {
     /// to be the zone.
     pub(crate) fn scoring_zone(&self, slot: usize, team: u8) -> Option<usize> {
         self.flags.iter().find(|f| f.team == 0 && f.carrier.is_some_and(|(carrier, _)| carrier == slot))?;
-        let mut zones = self.markers.iter().enumerate().filter(|(_, m)| m.region && m.team == i32::from(team)).map(|(at, _)| at);
-        zones.next().filter(|_| zones.next().is_none())
+        bfe_sim::battle::script::state::sole_region(&self.markers, team.into())
     }
 
     /// Whether the admitted class of team 1 or 2 has room for a player now;
@@ -969,7 +969,8 @@ mod tests {
             assert_eq!(seen.scoring_zone(3, team), None, "the other team's flag");
             // No region, one for everybody, or two: none is known to be the zone.
             seen.flags = vec![flag(0, Some((3, team)))];
-            for markers in [vec![], vec![mark(team.into(), false)], vec![mark(0, true)], vec![mark(team.into(), true), mark(team.into(), true)]] {
+            for markers in [vec![], vec![mark(team.into(), false)], vec![mark(0, true)], vec![mark(team.into(), true), mark(team.into(), true)],
+                vec![mark(team.into(), true), mark(0, true)]] {
                 seen.markers = markers;
                 assert_eq!(seen.scoring_zone(3, team), None, "{:?}", seen.markers);
             }

@@ -106,6 +106,12 @@ impl Screens {
         self.draw_entry(&mut p);
     }
 
+    /// How many of `steps` battle ticks the control hints advance by: none while a new flag carrier's
+    /// instruction has the strip, so a hint keeps the time it has left.
+    pub fn hint_steps(&self, view: &BattleView<'_>, steps: u32) -> u32 {
+        if self.playing.goal.pending(view) { 0 } else { steps }
+    }
+
     fn draw_entry(&self, p: &mut Painter<'_>) {
         if let Some((team, cursor)) = self.entry {
             p.instrument(bfe_render::interface::Instrument::Chat, |p| {

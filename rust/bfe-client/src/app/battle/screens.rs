@@ -194,6 +194,12 @@ mod tests {
             assert_eq!(screens.tooltips, on);
             assert_eq!(screens.keyboard_hints.len(), bfe_battle_ui::battle2::tips::DEFS.len());
         }
+        // The instruction of a one-flag battle follows the kind of battle admitted.
+        for goal in [bfe_battle_ui::battle2::FLAG_GOAL_SPACE, bfe_battle_ui::battle2::FLAG_GOAL] {
+            screens.flag_goal = goal;
+            apply_screen_bindings(&mut screens, &settings);
+            assert_eq!(screens.flag_goal_hint, crate::app::text_language::caption(goal));
+        }
     }
 
     // Every settings change refreshes the captions after the pad has set its own for the frame.
@@ -646,7 +652,8 @@ impl Live {
                 let fraction = cockpit.as_ref().filter(|_| v.vehicle.is_some()).map_or(fraction, |c| c.fraction);
                 // The control hints step once per battle tick, by what this tick's view asks of them.
                 let hints = bfe_battle_ui::battle2::tips::wanted(v, self.landable);
-                let steps = self.tips_tick.map_or(1, |last| state.tick.saturating_sub(last).min(30));
+                // None of them passes unseen behind a new flag carrier's instruction.
+                let steps = self.screens.hint_steps(v, self.tips_tick.map_or(1, |last| state.tick.saturating_sub(last).min(30)));
                 self.tips.advance(self.screens.tooltips, hints, steps);
                 if steps > 0 {
                     self.landable = v.vehicle.is_some_and(|seat| seat.landing.is_some());

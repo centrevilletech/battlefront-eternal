@@ -51,15 +51,18 @@ fn prepared_one_flag_missions_mark_the_region_where_the_carrier_scores() {
             for _ in 0..3 { step(&mut w); }
             let mut markers = Vec::new();
             w.marker_sights(&mut markers);
-            let zones: Vec<_> = markers.iter().filter(|m| m.region && m.team == team as i32).map(|m| m.position).collect();
-            assert_eq!(zones.len(), 1, "{on}: {markers:?}");
+            let zone = super::super::state::sole_region(&markers, team as i32).unwrap_or_else(|| panic!("{on}: {markers:?}"));
+            let zone = markers[zone].position;
+            // What a joined client is sent is the same place, within the wire's precision.
+            let sent = zones_on_the_wire(&w).into_iter().find(|(to, _)| usize::from(*to) == team);
+            assert_eq!(sent, Some((team as u8, zone.map(|axis| axis as f32))), "{on}");
             let nearest = |side: f64| first.iter().filter(|(t, _)| *t == side)
-                .map(|(_, p)| v8math::hypot3(p[0] - zones[0][0], p[1] - zones[0][1], p[2] - zones[0][2])).fold(f64::INFINITY, f64::min);
-            println!("ONE_FLAG_ZONE {on} at={:?} from_own_start={:.0} from_enemy_start={:.0}", zones[0], nearest(team as f64), nearest(3. - team as f64));
+                .map(|(_, p)| v8math::hypot3(p[0] - zone[0], p[1] - zone[1], p[2] - zone[2])).fold(f64::INFINITY, f64::min);
+            println!("ONE_FLAG_ZONE {on} at={:?} from_own_start={:.0} from_enemy_start={:.0}", zone, nearest(team as f64), nearest(3. - team as f64));
             let before = w.event_rules().unwrap().team_points()[team];
             let limit = step(&mut w) + 600;
             while w.event_rules().unwrap().team_points()[team] == before {
-                hold(&mut w, team as f64, zones[0]);
+                hold(&mut w, team as f64, zone);
                 assert!(step(&mut w) < limit, "{on}: no point at the marked zone");
             }
             assert_eq!(w.event_rules().unwrap().team_points()[team], before + 1, "{on}");
