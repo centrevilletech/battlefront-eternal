@@ -2511,6 +2511,11 @@ impl ApplicationHandler for StandaloneWindowApp {
                         observer.motion(dx, dy);
                     } else {
                         battle.input.motion(dx, dy);
+                        let sender = match &battle.authority {
+                            BattleAuthority::InstantAction { sender, .. } => &**sender,
+                            BattleAuthority::Online { client, .. } => &*client.sender,
+                        };
+                        sender.limit_pitch(battle.authority.receiver(), &mut battle.input.device);
                     }
                 }
             }

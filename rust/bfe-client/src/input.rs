@@ -809,6 +809,10 @@ impl Input {
         }
     }
 
+    pub(crate) fn limit_pitch(&mut self, [a, b]: [f64; 2]) {
+        self.look[1] = self.look[1].clamp(a.min(b), a.max(b));
+    }
+
     // uses a separate scheme over the same physical keys.
     // Publish its generated record beside the infantry command, so the World
     // chooses its current seat mode without asking the window for key names.
