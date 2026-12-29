@@ -52,7 +52,7 @@ pub(super) fn mutate_in(world_ctx: &mut crate::world::owner::World, index: usize
     };
     let entry = &mut f3::props_in(&mut world_ctx.units).entries[index];
     let mut frame = entry.frame(&mut world_ctx.battle);
-    let trap = entry.trap(&mut world_ctx.battle);
+    let exploding = entry.exploding;
     let mut settings = entry.settings;
     settings.has_crew = occupied;
     // Building.damage rejects a dead target before replacing lastAttacker.
@@ -60,11 +60,12 @@ pub(super) fn mutate_in(world_ctx: &mut crate::world::owner::World, index: usize
     if let Some(attacker) = attacker {
         if !frame.alive() || !(amount > 0.0) { return; }
         // A mod's building with no wreck still looks built while it explodes:
-        // its own blast must not destroy it again.
-        if settings.has_explosion && trap.is_none() && frame.health <= 0.0 { return; }
+        // its own blast must not destroy it again. Later hits still do.
+        if exploding { return; }
         entry.put_attacker(&mut world_ctx.battle, attacker);
         frame.last_attacker = identity(attacker, index);
     }
+    let trap = entry.trap(&mut world_ctx.battle);
     entry.put_frame(&mut world_ctx.battle, &frame);
     let mut world = BuildingWorld { w: world_ctx, index, services, hit };
     if let Some(mut trap) = trap {

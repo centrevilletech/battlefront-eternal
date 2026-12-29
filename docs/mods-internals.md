@@ -439,10 +439,20 @@ roster has no usable soldiers, the notes name the battle, team and army
 files. Missing vehicles leave other choices on the same spawn pad intact.
 
 A 2004 mod written for a patched game can ask for more than a battle holds.
-Each side fields at most 32 soldiers whatever its mission's unit counts say,
-and mines and pickups share 256 places: when a mission's two pools ask for
-more, each keeps at most 128. A class that no army of the battle holds leaves
-its team's roster, and the next one takes its place. Preparation runs fewer maps at once when a mod
+These limits only act where a battle could not start without them:
+
+- A mission's unit counts are kept as authored. The roster holds at most 200
+  soldiers a team and a battle then fields up to 32 of them, so the AI's
+  tables are sized for 200 a team where a mod asks for more. From 3,200
+  soldiers in all, where a battle ran out of memory before it started, an
+  army's spare bodies are made for 64.
+- Mines and pickups share 256 places. When a mission's two pools ask for more
+  in all, each keeps at most 128.
+- A class that no army of the battle holds leaves the roster of team 1 or 2,
+  and the next one takes its place. Locals keep theirs as authored.
+
+The preparation notes list the missions with larger pools, left out classes or
+spawn paths without points. Preparation runs fewer maps at once when a mod
 replaces large armies, since every map's step reads them.
 
 Replacement mods (sides, sounds, interface, loading screens, loose worlds,

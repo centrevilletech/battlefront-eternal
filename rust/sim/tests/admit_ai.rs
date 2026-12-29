@@ -728,21 +728,32 @@ fn a_2005_post_takes_its_sides_conquest_weights_and_vehicle_bans_from_its_placed
 }
 
 #[test]
-fn an_army_past_what_a_2004_side_fields_is_counted_at_what_it_fields() {
-    let mut battle = synthetic_battle();
-    battle.world = value(r#"{"mission":{"name":"m1","teams":{"1":{"units":2300},"2":{"units":28}}}}"#);
-    battle.ai_mission = Some(value(r#"{"scripts":{"m1":{"calls":[
-        {"name":"SetUnitCount","args":[1,2300]}, {"name":"SetUnitCount","args":[2,28]},
-        {"name":"SetUnitCount","args":[3,90]}, {"name":"SetReinforcementCount","args":[1,2300]}
-    ]}}}"#));
-    let args = |battle: &bfe_content::battle::Battle| -> Vec<[f64; 2]> {
-        mission_calls(battle).1.iter().map(|call| {
-            let args = call.get("args").and_then(Value::as_array).unwrap();
-            [0, 1].map(|i| bfe_content::js::to_number(args.get(i)))
-        }).collect()
+fn an_army_of_any_size_plays_as_asked_and_only_the_ai_tables_stop_at_the_roster() {
+    let army = |family, first: f64, second: f64, size: &str| {
+        let mut battle = synthetic_battle();
+        battle.family = family;
+        battle.world = value(&format!(r#"{{"mission":{{"name":"m1","teams":{{"1":{{"units":{first}}},"2":{{"units":{second}}}}}}}}}"#));
+        battle.ai_mission = None;
+        let calls = mission_calls(&battle).1;
+        let bots = bfe_sim::world::admit::Bots::read(if size == "off" { "off" } else { "classic" }, "medium", size);
+        let unit_scale = bots.unit_scale();
+        let mut strings = Strings::new();
+        let input = roster_rows(&mut strings, &options(), 1.0, unit_scale, &calls, None, &[], vec![]).unwrap();
+        let teams = bfe_sim::ai::owned::initial::Program::read(&input, &mut strings).spawning.teams;
+        let most_a_team = if family == bfe_family::GameFamily::Swbf1 { ROSTER_CAPACITY } else { f64::INFINITY };
+        let facts = SetupFacts { unit_scale, most_a_team, ..Default::default() };
+        let setup = setup_rows(&mut strings, &options(), 1.0, &calls, &facts, &AiAssets::default()).unwrap();
+        ([teams[1].unit_count, teams[2].unit_count], setup.settings.capacity.characters)
     };
-    let authored = vec![[1., 2300.], [2., 28.], [3., 90.], [1., 2300.]];
-    assert_eq!(args(&battle), [[1., 32.], [2., 28.], [3., 90.], [1., 2300.]]);
-    battle.family = bfe_family::GameFamily::Swbf2;
-    assert_eq!(args(&battle), authored);
+    use bfe_family::GameFamily::{Swbf1, Swbf2};
+    // Forty a side is past the 32 a battle fields, and each size still takes its share of the forty.
+    assert_eq!(army(Swbf1, 40., 28., "small"), ([20., 14.], 66));
+    assert_eq!(army(Swbf1, 40., 28., "large"), ([30., 21.], 83));
+    assert_eq!(army(Swbf1, 40., 28., "full"), ([40., 28.], 100));
+    assert_eq!(army(Swbf1, 40., 28., "off"), ([0., 0.], 65));
+    // Thousands a side: the tables hold what the roster can.
+    assert_eq!(army(Swbf1, 2300., 28., "full"), ([2300., 28.], 260));
+    assert_eq!(army(Swbf1, 2300., 2300., "small"), ([1150., 1150.], 432));
+    // A 2005 script may raise its roster, so its tables follow the mission.
+    assert_eq!(army(Swbf2, 2300., 28., "full"), ([2300., 28.], 2360));
 }

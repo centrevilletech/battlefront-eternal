@@ -183,8 +183,9 @@ fn trim_pools(mission: Value) -> Value {
 }
 
 /// A mod may replace an army and leave out classes a map it does not touch still lists. Those
-/// classes leave the roster, so nobody is offered or given one; a team with none left is kept as
-/// authored, to be refused by name.
+/// classes leave the two armies' rosters, so nobody is offered or given one, where the battle was
+/// refused for them; a team with none left is kept as authored, to be refused by name. Locals
+/// without their class have always played, so they stay as authored.
 pub fn fielded_classes(world: Value, has: impl Fn(&str) -> bool) -> Value {
     let Some(teams) = world.get("mission").and_then(|m| m.get("teams")).and_then(Value::as_object) else { return world };
     let mut kept_teams = teams.clone();
@@ -193,7 +194,7 @@ pub fn fielded_classes(world: Value, has: impl Fn(&str) -> bool) -> Value {
         let classes = team.get("classes").and_then(Value::as_array).unwrap_or(&[]);
         let held = |entry: &&Value| class_name_of(entry).and_then(Value::as_str).is_none_or(&has);
         let kept: Vec<Value> = classes.iter().filter(held).cloned().collect();
-        if kept.is_empty() || kept.len() == classes.len() {
+        if !matches!(key, "1" | "2") || kept.is_empty() || kept.len() == classes.len() {
             continue;
         }
         let mut team = team.as_object().cloned().unwrap_or_default();
@@ -395,4 +396,20 @@ fn item_pools_past_what_a_battle_can_carry_are_trimmed() {
     assert_eq!(pools(r#"{"mine":500,"powerupitem":300,"bullet":900}"#), [Some(128.), Some(128.), Some(900.)]);
     assert_eq!(pools(r#"{"mine":250}"#), [Some(128.), None, None]);
     assert_eq!(pools(r#"{"mine":200,"powerupitem":56}"#), [Some(200.), Some(56.), None], "a full table plays as authored");
+}
+
+#[test]
+fn a_class_nobody_has_leaves_the_armies_and_never_the_locals() {
+    let listed = |classes: &str| {
+        let world = crate::json::parse(&format!(r#"{{"mission":{{"teams":{{"1":{{"classes":[{classes}]}},"3":{{"classes":[{classes}]}}}}}}}}"#)).unwrap();
+        let out = fielded_classes(world, |name| name != "gone");
+        ["1", "3"].map(|team| {
+            let team = out.get("mission").and_then(|m| m.get("teams")).and_then(|t| t.get(team));
+            team.and_then(|t| t.get("classes")).and_then(Value::as_array).unwrap()
+                .iter().map(|c| class_name_of(c).and_then(Value::as_str).unwrap().to_string()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(listed(r#"["gone",10],["b",4]"#), [vec!["b"], vec!["gone", "b"]]);
+    assert_eq!(listed(r#"["b",10],["gone",4]"#), [vec!["b"], vec!["b", "gone"]]);
+    assert_eq!(listed(r#"["gone",10]"#), [vec!["gone"], vec!["gone"]], "an army with none left is refused by name");
 }

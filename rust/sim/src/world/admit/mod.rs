@@ -1277,7 +1277,7 @@ mod bot_settings {
         assert_eq!(crate::host::unmapped_explosions(&ctx, admitted.handles.store_source, &exp_ids).unwrap(), Vec::<usize>::new());
 
         // This station has no wreck model. Its explosion reaches its own
-        // still-visible model, but each life can explode only once.
+        // still-visible model, which must not set it off again.
         ctx.owned(|w| {
             use crate::gen::{Attacker, F3BlastNotice, F3BlastStage, EVENT_F3_BLAST};
             use crate::units::{f3, f3_props};
@@ -1289,25 +1289,29 @@ mod bot_settings {
                 }
                 let (alive, _, health, maximum, ..) = f3_props::building_core_in(w, 0).unwrap();
                 assert!(alive && health > 0.);
-                let first = w.sim.events.words().len();
-                f3::with_services_in(w, |w, services| {
-                    f3_props::command_hit_in(w, 0, maximum, Some(Attacker::Null), None, services.unwrap());
-                });
-                assert!(!f3_props::building_core_in(w, 0).unwrap().0);
-                let mut records = &w.sim.events.words()[first..];
-                let mut finished = 0;
-                while !records.is_empty() {
-                    let (event, rest) = records.split_at(2 + records[1] as usize);
-                    if event[0] as u32 == EVENT_F3_BLAST {
-                        let (row, heap) = event[2..].split_at(F3BlastNotice::WORDS);
-                        let notice = F3BlastNotice::take(row, heap);
-                        if notice.stage == F3BlastStage::Finished && notice.explosion == blast.explosion {
-                            finished += 1;
+                // A 2004 building without a wreck still stands after its blast, and a later hit
+                // sets it off again, as it always has.
+                for blasts in [1, usize::from(!swbf2)] {
+                    let first = w.sim.events.words().len();
+                    f3::with_services_in(w, |w, services| {
+                        f3_props::command_hit_in(w, 0, maximum, Some(Attacker::Null), None, services.unwrap());
+                    });
+                    assert!(!f3_props::building_core_in(w, 0).unwrap().0);
+                    let mut records = &w.sim.events.words()[first..];
+                    let mut finished = 0;
+                    while !records.is_empty() {
+                        let (event, rest) = records.split_at(2 + records[1] as usize);
+                        if event[0] as u32 == EVENT_F3_BLAST {
+                            let (row, heap) = event[2..].split_at(F3BlastNotice::WORDS);
+                            let notice = F3BlastNotice::take(row, heap);
+                            if notice.stage == F3BlastStage::Finished && notice.explosion == blast.explosion {
+                                finished += 1;
+                            }
                         }
+                        records = rest;
                     }
-                    records = rest;
+                    assert_eq!(finished, blasts);
                 }
-                assert_eq!(finished, 1);
                 f3::with_services_in(w, |w, services| {
                     f3_props::command_hit_in(w, 0, maximum, None, None, services.unwrap());
                 });

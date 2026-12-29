@@ -213,6 +213,24 @@ pub fn id_limit(world: &World, family: bfe_family::GameFamily) -> u32 {
     reserved.min(crate::wire::bounds::Capacity::for_battle(family).known.saturating_sub(unborn) as u32)
 }
 
+/// The soldiers a 2004 battle's teams ask for, in all, from which it never
+/// started: two armies of 1,600 ran out of memory on every map measured.
+const UNSTARTED_ROSTER: f64 = 3200.0;
+
+/// The places a team's spare bodies are made for: its authored count, except
+/// in a 2004 battle that could not start with that many. There an army over
+/// the roster's size gets twice what it fields, and locals the roster's size.
+fn stocked_places(team: &crate::gen::SpawnTeam, asked: f64, family: bfe_family::GameFamily) -> f64 {
+    let most = super::super::ai::ROSTER_CAPACITY;
+    if family != bfe_family::GameFamily::Swbf1 || asked < UNSTARTED_ROSTER || team.unit_count <= most {
+        team.unit_count
+    } else if matches!(team.index, 1.0 | 2.0) {
+        2.0 * f64::from(super::MAX_TEAM_SIZE)
+    } else {
+        most
+    }
+}
+
 /// `calls` receives every call as it is made and `stages` the typed stages of
 /// the prepared stock (Rows::cold_stages), even when a later body refuses.
 pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls, stages: &mut Vec<F3ColdStage>) -> Result<(), AdmitError> {
@@ -242,6 +260,7 @@ pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls, stages: &mut Vec<F
     // Every prepared class of every side gets stock for its possible
     // population: max(2, 2 * the roster's count for it - its warm bodies).
     let prepared = prepared_classes(cx);
+    let asked: f64 = world.sim.store.spawning.teams.iter().map(|team| team.unit_count).sum();
     let mut plan = Vec::new();
     for side in &cx.battle.sides {
         let Some(units) = side.units.as_object() else { continue };
@@ -250,7 +269,7 @@ pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls, stages: &mut Vec<F
             let mut population = 0.0;
             for team in &world.sim.store.spawning.teams {
                 if team.classes.iter().any(|class| String::from_utf16_lossy(world.sim.strings.units(class.name)) == name) {
-                    population += team.unit_count;
+                    population += stocked_places(team, asked, cx.options.family);
                 }
             }
             let warm = world.sim.store.units.list.iter().filter(|m| match m {
@@ -273,4 +292,18 @@ pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls, stages: &mut Vec<F
     }
     cx.ids.battle = Some(facts(world, cx)?);
     Ok(())
+}
+
+#[test]
+fn spare_bodies_are_fewer_only_in_a_2004_battle_that_could_not_start() {
+    use bfe_family::GameFamily::{Swbf1, Swbf2};
+    let team = |index: f64, unit_count: f64| crate::gen::SpawnTeam { index, unit_count, ..Default::default() };
+    for count in [28., 40., 200., 400., 800., 1200.] {
+        assert_eq!(stocked_places(&team(1., count), count * 2., Swbf1), count, "a battle that played before keeps its bodies");
+    }
+    assert_eq!(stocked_places(&team(1., 1600.), 3200., Swbf1), 64.);
+    assert_eq!(stocked_places(&team(2., 2300.), 4600., Swbf1), 64.);
+    assert_eq!(stocked_places(&team(3., 2300.), 6900., Swbf1), 200.);
+    assert_eq!(stocked_places(&team(3., 7.), 4607., Swbf1), 7.);
+    assert_eq!(stocked_places(&team(2., 2300.), 4600., Swbf2), 2300.);
 }

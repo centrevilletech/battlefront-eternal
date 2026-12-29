@@ -7,9 +7,9 @@ use crate::gen::*;
 use crate::world::admit::{AdmitError, Options};
 use bfe_content::battle::Battle;
 use bfe_content::files::Files;
-use bfe_content::js::{js_max, to_number};
+use bfe_content::js::{js_max, js_min, to_number};
 use bfe_content::mission::select_ai_mission;
-use bfe_content::value::{Object, Value};
+use bfe_content::value::Value;
 use std::rc::Rc;
 
 /// The original JSON bytes, not JSON.stringify(parsed). Native navigation
@@ -211,6 +211,8 @@ pub struct SetupFacts {
     /// contains mobile command posts.
     pub navigation_posts: Vec<AiNavPost>,
     pub unit_scale: f64,
+    /// The most soldiers the roster holds a team, whatever the mission asks for.
+    pub most_a_team: f64,
     pub tier: f64,
 }
 
@@ -228,6 +230,7 @@ impl Default for SetupFacts {
             posts: 0,
             navigation_posts: Vec::new(),
             unit_scale: 1.0,
+            most_a_team: f64::INFINITY,
             tier: 2.0,
         }
     }
@@ -254,31 +257,11 @@ pub fn mission_calls(battle: &Battle) -> (Option<Value>, Vec<Value>) {
         })
         .and_then(|s| s.get("calls"))
         .filter(|v| !v.is_null());
-    let mut calls = authored
+    let calls = authored
         .and_then(Value::as_array)
         .map(<[Value]>::to_vec)
         .unwrap_or_else(|| calls_from_map_mission(battle.world.get("mission")));
-    if battle.family == bfe_family::GameFamily::Swbf1 {
-        trim_armies(&mut calls);
-    }
     (mission, calls)
-}
-
-/// The 2004 roster fields at most `MAX_TEAM_SIZE` a side, and a mod may ask for thousands
-/// (EGM's Hoth 2,300). Everything sized by the armies is sized by what they field.
-fn trim_armies(calls: &mut [Value]) {
-    for call in calls {
-        let Some([team, count]) = call.get("args").and_then(Value::as_array).filter(|_| {
-            call.get("name").and_then(Value::as_str) == Some("SetUnitCount")
-        }) else { continue };
-        let most = f64::from(crate::world::admit::rows::battle::MAX_TEAM_SIZE);
-        if matches!(to_number(Some(team)), 1.0 | 2.0) && to_number(Some(count)) > most {
-            *call = Value::Object(Rc::new(Object::from_written(vec![
-                (Rc::from("name"), Value::str("SetUnitCount")),
-                (Rc::from("args"), Value::Array(Rc::new(vec![team.clone(), Value::Number(most)]))),
-            ])));
-        }
-    }
 }
 
 fn count(value: f64, name: &str) -> Result<u32, AdmitError> {
@@ -288,6 +271,11 @@ fn count(value: f64, name: &str) -> Result<u32, AdmitError> {
         Err(error(format!("AI {name} capacity is out of range")))
     }
 }
+
+/// The soldiers a team's roster takes. The 2005 game's scripts may raise it; the 2004
+/// game's never do, so a mod asking for thousands (2,300 a side) gets no more than this
+/// before the battle settles on `MAX_TEAM_SIZE`.
+pub const ROSTER_CAPACITY: f64 = 200.0;
 
 pub fn setup_rows(
     strings: &mut dyn AiInterner,
@@ -304,9 +292,9 @@ pub fn setup_rows(
         .filter(|c| c.get("name").and_then(Value::as_str) == Some("SetUnitCount"))
     {
         let args = call.get("args");
-        let scaled = js_max(
-            0.0,
-            (to_number(args.and_then(|a| a.at(1))) * facts.unit_scale).ceil(),
+        let scaled = js_min(
+            facts.most_a_team,
+            js_max(0.0, (to_number(args.and_then(|a| a.at(1))) * facts.unit_scale).ceil()),
         );
         total += scaled;
         if to_number(args.and_then(|a| a.at(0))) > 2.0 {
@@ -517,7 +505,7 @@ pub fn roster_rows_with_pads(
         unit_scale,
         heroes: options.heroes,
         demo: false,
-        capacity: 200.0,
+        capacity: ROSTER_CAPACITY,
         prepared: prepared_names,
         pads,
         hero_names,
