@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-64`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-65`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,20 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
+changes these results:
+- In Enhanced Battlefront (2004), bots choose command posts by walking distance
+  and take the route to a post on another floor.
+- In Battlefront II, bots that are blocked walk out by a way that is checked
+  for drops, and hold less often at a rail they cannot cross.
+- In Battlefront II mods, a soldier uses a specialist animation bank only when
+  his class or weapon asks for it, which can change his stand-up times.
+
+The Battlefront II battle digest no longer covers the number of the font
+reader, so a fresh and an upgraded copy with the same battle data match. A
+server's signed answer may carry one more optional key, `data`, that names what
+it was prepared with. The wire layout is unchanged.
 
 **Gunners and the Bothan Spy after Preview 501.** Revision `bfe-sim-64`
 changes these results, all in Battlefront II:
