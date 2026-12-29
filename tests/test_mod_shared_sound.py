@@ -1,6 +1,7 @@
-"""A sound bank that several of a mod's maps write (#382): it holds the sounds of all their units,
-byte for byte the same whichever map finishes first, in one run or a resumed one. Nothing retail:
-every name, sample and mission is made up here."""
+"""Sound banks that several of a mod's maps name alike (#382): each mission plays the sounds of the
+archives it opens, the prepared files are the same whichever map finishes first, in one run or a
+resumed one, and what the mod did not change stays the library's. Nothing retail: every archive,
+name, sample and mission is made up here."""
 import contextlib
 import hashlib
 import itertools
@@ -10,6 +11,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -23,10 +25,13 @@ import zero_mod_options  # noqa: E402
 import zero_mod_resume  # noqa: E402
 import zero_mod_sound  # noqa: E402
 import zero_sound  # noqa: E402
+import zero_sound2  # noqa: E402
 from prepare import Ran  # noqa: E402
+from test_zero_sound import chunk, info  # noqa: E402
+from zero_hash import fnv1a  # noqa: E402
 
-BANK = "isle1cw"
-SCRIPTS = {"qq1": "qq1c_con", "qq2": "qq2c_con", "qq3": "qq3c_con"}
+STOCK = "sound\\nab.lvl;isle1cw"
+EMPTY = chunk(b"ucfb", b"")
 
 
 def touch(path, data=b"x"):
@@ -35,49 +40,119 @@ def touch(path, data=b"x"):
     return path
 
 
-def tone(value, frames=3):
-    return struct.pack(f"<{frames}h", *[value] * frames)
+def tone(value):
+    return struct.pack("<4h", *[value] * 4)
 
 
-def recording(map_id, sounds, streams=(), bank=BANK, shared_gain=1.0, parent_last=False):
-    """A mission's sound record and bank: the bank every map opens, and `sounds` {name: sample} of its own."""
-    pcm, samples = bytearray(), {}
-    for ident, value in {"0xcommon": 1, **sounds}.items():
-        samples[ident] = [len(pcm), 3, 22050]
-        pcm += tone(value) + bytes(2)
-    objects = [{"type": "Bus", "Name": "effects"},
-               {"type": "SoundProperties", "Name": "template", "Gain": shared_gain}]
-    objects += [{"type": "SoundProperties", "Name": f"fire_{ident}", "Inherit": "template",
-                 "SampleList": [[ident, 1.0]]} for ident in samples]
-    if parent_last:
-        objects.append(objects.pop(1))
-    return {"sublevel": bank, "map": map_id, "sides": [f"{map_id}side"], "objects": objects, "samples": samples,
-            "streams": sorted(["era_music", *streams]), "mission": {"streams": [["a.lvl", s] for s in streams]},
-            "classes": {"trooper": {"FireSound": "fire_0xcommon"},
-                        **{f"{map_id}_unit": {"FireSound": f"fire_{ident}"} for ident in sounds}},
-            "world": {"emitters": [map_id]}, "names": {f"0x{map_id}": map_id}}, bytes(pcm)
+def bank(samples):
+    """A sample bank {id: value}. A value of None is a sample common.bnk holds."""
+    own = all(value is not None for value in samples.values())
+    items = [[("Id", ident), ("Frequency", 22050), ("Size", 8), (0x1D48FEEF, 4)] for ident in samples]
+    data = chunk("Data", b"".join(tone(v) for v in samples.values())) if own else b""
+    return chunk("SoundBankList", chunk("SampleBank", info([("Name", fnv1a("bank"))], items) + data))
 
 
-RECORDINGS = {
-    "qq1": recording("qq1", {"0xa": 10}, ["qq1_vo"]),
-    "qq2": recording("qq2", {}),
-    # Two maps give one name different content, and bring the same new sound.
-    "qq3": recording("qq3", {"0xc": 30, "0xa": 11}, ["qq3_vo"], shared_gain=0.5),
+def config(name, ident):
+    def data(key, *words):
+        return chunk(b"DATA", struct.pack("<IB", fnv1a(key), len(words)) + b"".join(words))
+    sample = data("Sample", struct.pack("<I", ident), struct.pack("<f", 1.0))
+    return data("SoundProperties") + chunk(b"SCOP", data("Name", struct.pack("<I", fnv1a(name)))
+                                           + data("SampleList") + chunk(b"SCOP", sample))
+
+
+def archive(sub, sounds, samples):
+    """A sound archive with one sub-level: sounds {name: sample id}, samples {id: value}."""
+    body = chunk(b"snd_", b"".join(config(*sound) for sound in sounds.items())) + bank(samples)
+    return chunk(b"ucfb", chunk(b"lvl_", struct.pack("<II", fnv1a(sub), len(body)) + body))
+
+
+def stream_archive(name, data):
+    segment = [[("Id", 1), ("Frequency", 22050), ("Size", len(data)), (0x1D48FEEF, 64)]]
+    head = [("Name", fnv1a(name)), ("Format", 5), ("NumChannels", 1)]
+    return chunk(b"ucfb", chunk("StreamList", chunk("Stream", info(head, segment, "SegmentInfo") + chunk("Data", data))))
+
+
+# Each mission: its map, the add-on whose files it opens, its bank requests, and what its unit's gun plays.
+MISSIONS = {
+    "qq1c_con": ("qq1", "alpha", [STOCK], 7),
+    # Two add-ons bring another sound under the game's own name and sample number.
+    "qq2c_con": ("qq2", "alpha", [STOCK, "dc:sound\\own.lvl;extra"], 22),
+    "qq3c_con": ("qq3", "beta", [STOCK, "dc:sound\\own.lvl;extra"], 33),
+    # The same archives as qq2's.
+    "qq4c_con": ("qq4", "alpha", [STOCK, "dc:sound\\own.lvl;extra"], 22),
+    # A copy of the game's sub-level, and another sub-level of the same name.
+    "qq5c_con": ("qq5", "alpha", ["dc:sound\\nab.lvl;isle1cw"], 7),
+    "qq6c_con": ("qq6", "beta", ["dc:sound\\nab.lvl;isle1cw"], 66),
+    # Two missions of one map.
+    "qq2c_ctf": ("qq2", "alpha", [STOCK], 7),
 }
+MAPS = sorted({row[0] for row in MISSIONS.values()})
 
 
-def write_products(work, map_id, bank=BANK):
-    """What a map's step writes for its sound."""
-    record, pcm = RECORDINGS[map_id]
-    record, script = {**record, "sublevel": bank}, SCRIPTS[map_id]
-    touch(work / f"audio/{bank}/bank.bin", pcm)
-    touch(work / f"audio/{bank}/sound.json", json.dumps(record).encode())
-    touch(work / f"audio/{bank}/{script}.json", json.dumps({k: record[k] for k in zero_sound.OWN_PARTS}).encode())
-    touch(work / "audio/streams/era_music.bin", map_id.encode())
-    touch(work / "audio/streams/era_music.json", json.dumps({"name": "era_music", "from": map_id}).encode())
-    touch(work / f"audio/{map_id}cw/sound.json", json.dumps({**record, "sublevel": f"{map_id}cw"}).encode())
-    touch(work / f"audio/{map_id}cw/bank.bin", pcm)
-    touch(work / "audio/index.json", json.dumps({"maps": {map_id: bank}, "missions": {script: bank}}).encode())
+class World:
+    """A game folder, two add-ons and the library made from the game."""
+
+    def __init__(self, root):
+        self.root, self.game, self.library = root, root / "game", root / "library"
+        sounds = {"boom": 1, "step": 2}
+        stock = archive("isle1cw", sounds, {1: None, 2: None})
+        touch(self.game / "core.lvl", EMPTY)
+        touch(self.game / "sound/common.bnk", chunk(b"ucfb", bank({1: 7, 2: 8})))
+        touch(self.game / "sound/nab.lvl", stock)
+        for addon, value in (("alpha", 22), ("beta", 33)):
+            touch(root / addon / "sound/own.lvl", archive("extra", {"boom": 1, "tune": 9}, {1: value, 9: 90 + value}))
+            touch(root / addon / "sound/tunes.lvl", stream_archive("era", bytes([value]) * 36))
+        touch(root / "alpha/sound/nab.lvl", stock)
+        touch(root / "beta/sound/nab.lvl", archive("isle1cw", sounds, {1: 66, 2: 67}))
+        self.write("nab1c_con", self.library, mission=("nab1", "alpha", [STOCK], 7), library=None)
+
+    @contextlib.contextmanager
+    def tools(self, game=None):
+        with open(os.devnull, "w") as quiet, mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2"}), \
+                mock.patch.object(zero_sound, "GAME", game or self.game), \
+                mock.patch.object(zero_sound, "read_archive", Path.read_bytes), \
+                mock.patch("zero_paths.read_archive", Path.read_bytes), \
+                mock.patch.object(zero_sound, "class_geometry", return_value={}), \
+                mock.patch.object(zero_sound, "material_classes", return_value={}), \
+                mock.patch.object(zero_sound, "map_sound_world", side_effect=lambda *_: {
+                    "emitters": [], "posts": {}, "regions": [], "materials": []}), \
+                mock.patch.object(zero_sound, "shared_lock", side_effect=lambda _: contextlib.nullcontext()), \
+                contextlib.redirect_stdout(quiet):
+            yield
+
+    def write_one(self, script, out, mission=None, library=True):
+        """What one mission's sound step writes (the tools patched by `tools`)."""
+        map_id, addon, banks, _ = mission or MISSIONS[script]
+        calls = [("ReadDataFile", [request]) for request in banks]
+        calls.append(("OpenAudioStream", ["dc:sound\\tunes.lvl", "era"]))
+        zero_sound.write_audio(
+            map_id, script, calls, [], EMPTY, [], EMPTY, out_root=out / "audio", root=self.root / addon,
+            mission_reader=zero_sound2.mission_audio, config_reader=zero_sound2.config_objects,
+            class_reader=lambda *_: {f"{map_id}_unit": {"FireSound": "boom"}}, own_record=True,
+            library=self.library / "audio" if library else None)
+
+    def write(self, script, out, mission=None, library=True, game=None):
+        with self.tools(game):
+            self.write_one(script, out, mission, library)
+
+
+def fire(layers, script, unit):
+    """The sample a unit's gun plays in a mission: the composed folder read as the client does,
+    `layers` from the one on top to the library."""
+    def read(rel):
+        path = next(layer / rel for layer in layers if (layer / rel).is_file())
+        return path.read_bytes()
+    index = {}
+    for layer in reversed([layer for layer in layers if (layer / "audio/index.json").is_file()]):
+        index.update(json.loads((layer / "audio/index.json").read_bytes())["missions"])
+    level = index[script]
+    record = {**json.loads(read(f"audio/{level}/sound.json")), **json.loads(read(f"audio/{level}/{script}.json"))}
+    sound = zero_sound.hexname(fnv1a(record["classes"][unit]["FireSound"]))
+    item = next(o for o in record["objects"] if o["type"] == "SoundProperties" and o["Name"] == sound)
+    offset, frames, _ = record["samples"][item["SampleList"][0][0]]
+    values = struct.unpack(f"<{frames}h", read(f"audio/{level}/bank.bin")[offset:offset + frames * 2])
+    assert len(set(values)) == 1 and frames
+    return values[0]
 
 
 def contents(root):
@@ -86,163 +161,180 @@ def contents(root):
 
 
 class SharedSoundCase(unittest.TestCase):
-    def assert_complete(self, root, maps=RECORDINGS, bank=BANK):
-        """Every sound any of the maps' units play is there with its samples."""
-        record = json.loads((root / f"audio/{bank}/sound.json").read_bytes())
-        pcm = (root / f"audio/{bank}/bank.bin").read_bytes()
-        objects = {item["Name"]: item for item in record["objects"]}
-        for map_id in maps:
-            theirs, _ = RECORDINGS[map_id]
-            self.assertLessEqual(set(theirs["streams"]), set(record["streams"]))
-            for unit, sounds in theirs["classes"].items():
-                self.assertEqual(record["classes"][unit], sounds)
-            for item in theirs["objects"]:
-                self.assertIn(item["Name"], objects)
-                for ident, _ in item.get("SampleList", ()):
-                    offset, frames, _ = record["samples"][ident]
-                    data = pcm[offset:offset + frames * 2]
-                    held = [p[r["samples"][ident][0]:][:6] for r, p in RECORDINGS.values() if ident in r["samples"]]
-                    self.assertIn(data, held)
-        return record
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
+        zero_mod_sound._library_requests.cache_clear()
+        self.world = World(self.tmp)
 
+    def work(self, map_id, work):
+        for script in sorted(s for s, row in MISSIONS.items() if row[0] == map_id):
+            self.world.write_one(script, work)
 
-class CombineTests(SharedSoundCase):
-    def test_any_order_of_any_maps_gives_the_same_bytes(self):
-        extra = {**RECORDINGS, "qq4": recording("qq4", {"0xa": 11, "0xc": 30}, shared_gain=2.0, parent_last=True)}
-        for count in range(1, len(extra) + 1):
-            for chosen in itertools.combinations(extra, count):
-                results = set()
-                for order in itertools.permutations(chosen):
-                    record, pcm = extra[order[0]]
-                    for map_id in order[1:]:
-                        record, pcm = zero_mod_sound.combine(record, pcm, *extra[map_id])
-                    results.add((json.dumps(record), pcm))
-                    # A step whose products are there already adds nothing.
-                    again = zero_mod_sound.combine(record, pcm, *extra[order[0]])
-                    self.assertEqual((json.dumps(again[0]), again[1]), (json.dumps(record), pcm))
-                self.assertEqual(len(results), 1, chosen)
-
-    def test_two_records_that_differ_only_in_the_order_of_their_fields(self):
-        one, pcm = recording("qq1", {})
-        other = json.loads(json.dumps(one))
-        other["objects"][1] = dict(reversed(other["objects"][1].items()))
-        other["classes"] = {"b": {}, "trooper": one["classes"]["trooper"]}
-        one["classes"] = {"trooper": one["classes"]["trooper"], "b": {}}
-        first, second = zero_mod_sound.combine(one, pcm, other, pcm), zero_mod_sound.combine(other, pcm, one, pcm)
-        self.assertEqual((json.dumps(first[0]), first[1]), (json.dumps(second[0]), second[1]))
-
-    def test_what_a_sound_inherits_comes_before_it(self):
-        record, _ = zero_mod_sound.combine(*recording("qq1", {"0xa": 1}, parent_last=True), *recording("qq2", {"0xb": 2}))
-        names = [item["Name"] for item in record["objects"]]
-        for item in record["objects"]:
-            if "Inherit" in item:
-                self.assertLess(names.index(item["Inherit"]), names.index(item["Name"]))
-
-    def test_a_ring_of_inherited_sounds_ends(self):
-        one, pcm = recording("qq1", {})
-        one["objects"] += [{"type": "SoundProperties", "Name": "x", "Inherit": "y"},
-                           {"type": "SoundProperties", "Name": "y", "Inherit": "x"}]
-        record, _ = zero_mod_sound.combine(one, pcm, *RECORDINGS["qq1"])
-        self.assertLessEqual({"x", "y"}, {item["Name"] for item in record["objects"]})
-
-    def test_maps_that_open_the_same_bank_leave_its_samples_and_objects_as_the_library_has_them(self):
-        one, pcm = recording("qq1", {}, ["qq1_vo"])
-        other, _ = recording("qq2", {}, ["qq2_vo"])
-        record, bank = zero_mod_sound.combine(one, pcm, other, pcm)
-        self.assertEqual((bank, record["samples"], record["objects"]), (pcm, one["samples"], one["objects"]))
-        self.assertEqual(record["streams"], ["era_music", "qq1_vo", "qq2_vo"])
-        # What describes one battle is one map's, never a mix.
-        self.assertEqual((record["map"], record["world"], record["mission"]), ("qq2", other["world"], other["mission"]))
+    def assert_heard(self, *layers, stock=7):
+        for script, (map_id, _, _, value) in MISSIONS.items():
+            self.assertEqual(fire(layers, script, f"{map_id}_unit"), stock if value == 7 else value, script)
 
 
 class InstallTests(SharedSoundCase):
-    def install(self, order, root, spelling=None):
-        products = []
-        for map_id in order:
-            work = root.parent / f"work-{map_id}"
-            write_products(work, map_id, (spelling or {}).get(map_id, BANK))
-            products.append([f"map:{map_id}", zero_mod2.install(work, root, f"map:{map_id}", products)])
-            shutil.rmtree(work)
-            self.assertEqual(zero_mod_resume.mismatch(root, products), "")
-            # The receipt a resumed run reads.
-            products = json.loads(json.dumps(products))
-        return products
+    def install(self, order, root):
+        root.mkdir(parents=True)
+        written = []
+        with self.world.tools():
+            for map_id in order:
+                work = self.tmp / "step"
+                self.work(map_id, work)
+                written.append([f"map:{map_id}", zero_mod2.install(work, root, f"map:{map_id}", written)])
+                shutil.rmtree(work)
+                self.assertEqual(zero_mod_resume.mismatch(root, written), "")
+                written = json.loads(json.dumps(written))  # as the receipt of a resumed run has them
+        return root
 
-    def test_every_order_the_maps_can_finish_in_installs_the_same_files(self):
+    def orders(self):
+        return [MAPS, MAPS[::-1], *itertools.islice(itertools.permutations(MAPS), 100, 720, 120)]
+
+    def test_every_mission_plays_its_own_sounds_whichever_map_finishes_first(self):
         found = []
-        with tempfile.TemporaryDirectory() as tmp:
-            for number, order in enumerate(itertools.permutations(RECORDINGS)):
-                root = Path(tmp) / str(number) / "out"
-                root.mkdir(parents=True)
-                self.install(order, root)
-                self.assert_complete(root)
-                self.assertEqual((root / "audio/streams/era_music.bin").read_bytes(), b"qq3")
-                self.assertEqual(json.loads((root / "audio/streams/era_music.json").read_bytes())["from"], "qq3")
-                for map_id, script in SCRIPTS.items():
-                    own = json.loads((root / f"audio/{BANK}/{script}.json").read_bytes())
-                    self.assertEqual((own["map"], own["world"]), (map_id, {"emitters": [map_id]}))
-                    # A bank only one map writes is that map's as it was written.
-                    record, pcm = RECORDINGS[map_id]
-                    self.assertEqual((root / f"audio/{map_id}cw/bank.bin").read_bytes(), pcm)
-                    self.assertEqual((root / f"audio/{map_id}cw/sound.json").read_bytes(),
-                                     json.dumps({**record, "sublevel": f"{map_id}cw"}).encode())
-                found.append(contents(root))
+        for number, order in enumerate(self.orders()):
+            root = self.install(order, self.tmp / f"out{number}")
+            self.assert_heard(root, self.world.library)
+            found.append(contents(root))
         self.assertTrue(all(files == found[0] for files in found))
 
-    def test_one_bank_in_two_letter_cases_has_every_sound_and_one_name(self):
-        spelling = {"qq1": "Isle1CW", "qq2": "isle1cw", "qq3": "ISLE1cw"}
-        found = []
-        with tempfile.TemporaryDirectory() as tmp:
-            touch(Path(tmp) / "probe")
-            if not (Path(tmp) / "PROBE").exists():
-                self.skipTest("this disk keeps a folder for each spelling")
-            for number, order in enumerate(itertools.permutations(RECORDINGS)):
-                root = Path(tmp) / str(number) / "out"
-                root.mkdir(parents=True)
-                self.install(order, root, spelling)
-                self.assert_complete(root)
-                found.append(contents(root))
-        self.assertTrue(all(files == found[0] for files in found))
-        self.assertIn("audio/isle1cw/sound.json", found[0])
+    def test_maps_that_open_the_same_archives_share_one_bank(self):
+        root = self.install(MAPS, self.tmp / "out")
+        banks = json.loads((root / "audio/index.json").read_bytes())["missions"]
+        self.assertEqual(banks["qq2c_con"], banks["qq4c_con"])
+        for script in ("qq1c_con", "qq2c_ctf", "qq5c_con"):
+            self.assertEqual(banks[script], "isle1cw")
+        self.assertEqual(len(set(banks.values())), 4)
 
-    def test_spellings_a_disk_keeps_apart_are_not_taken_for_one_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "out"
-            root.mkdir()
-            products = self.install(["qq3"], root, {"qq3": "ISLE1cw"})
-            if (root / "audio/isle1cw").exists():
-                self.skipTest("this disk keeps one of them")
-            work = Path(tmp) / "work"
-            write_products(work, "qq1")
-            zero_mod2.install(work, root, "map:qq1", products)
-            self.assertEqual((root / f"audio/{BANK}/bank.bin").read_bytes(), RECORDINGS["qq1"][1])
+    def test_an_unchanged_bank_is_left_to_the_library_and_to_an_earlier_sound_mod(self):
+        root = self.install(MAPS, self.tmp / "out")
+        self.assertTrue((root / "audio/isle1cw/bank.bin").is_file())
+        zero_mod2.drop_library_copies(root, self.world.library)
+        self.assertEqual(sorted(p.name for p in (root / "audio/isle1cw").iterdir()),
+                         ["qq1c_con.json", "qq2c_ctf.json", "qq5c_con.json"])
+        self.assertNotIn("isle1cw", zero_mod2.overlay_inventory(root)[1])
+        self.assert_heard(root, self.world.library)
+
+        # A mod below this one whose common.bnk replaces the game's samples.
+        game, sound = self.tmp / "replaced", self.tmp / "sound-mod"
+        shutil.copytree(self.world.game, game)
+        touch(game / "sound/common.bnk", chunk(b"ucfb", bank({1: 70, 2: 80})))
+        self.world.write("nab1c_con", sound, mission=("nab1", "alpha", [STOCK], 70), game=game)
+        zero_mod2.drop_library_copies(sound, self.world.library)
+        self.assertEqual(zero_mod2.overlay_inventory(sound)[1], ["isle1cw"])
+        self.assertEqual(fire((root, sound, self.world.library), "nab1c_con", "nab1_unit"), 70)
+        self.assert_heard(root, sound, self.world.library, stock=70)
+
+    def test_a_replaced_common_bank_keeps_every_bank_s_name(self):
+        """A sound choice's banks (tools/zero_mod_options.py) are found under the default's index."""
+        game = self.tmp / "choice"
+        shutil.copytree(self.world.game, game)
+        touch(game / "sound/common.bnk", chunk(b"ucfb", bank({1: 70, 2: 80})))
+        for script in ("qq1c_con", "qq2c_con"):
+            for name, folder in (("default", None), ("other", game)):
+                self.world.write(script, self.tmp / name, game=folder)
+        default, other = (json.loads((self.tmp / name / "audio/index.json").read_bytes()) for name in ("default", "other"))
+        self.assertEqual(default, other)
+
+    def test_the_library_s_own_records_are_written_as_before(self):
+        record = json.loads((self.world.library / "audio/isle1cw/sound.json").read_bytes())
+        self.assertEqual((record["map"], list(record["classes"]), record["streams"]), ("nab1", ["nab1_unit"], ["era"]))
+
+    def test_an_archive_that_only_shares_a_name_never_takes_the_library_s_bank(self):
+        touch(self.world.game / "sound/other.lvl", archive("isle1cw", {"boom": 1}, {1: 5}))
+        self.world.write("qq9c_con", self.tmp / "out", mission=("qq9", "alpha", ["sound\\other.lvl;isle1cw"], 5))
+        self.assertEqual(fire((self.tmp / "out", self.world.library), "qq9c_con", "qq9_unit"), 5)
+        self.assertFalse((self.tmp / "out/audio/isle1cw").exists())
+
+
+class StreamTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root, self.work = Path(folder.name) / "out", Path(folder.name) / "work"
+        self.root.mkdir()
+
+    def write(self, name, step, written):
+        for suffix in ("bin", "json"):
+            touch(self.work / f"audio/streams/{name}.{suffix}", step.encode())
+        written.append([step, zero_mod2.install(self.work, self.root, step, written)])
+        self.assertEqual(zero_mod_resume.mismatch(self.root, written), "")
+
+    def test_the_same_step_s_stream_stays_in_every_order(self):
+        steps = ["audio:qq1", "map:qq2", "map:qq3", "sound-streams"]
+        for number, order in enumerate(itertools.permutations(steps)):
+            self.root = self.root.with_name(f"out{number}")
+            self.root.mkdir()
+            written = []
+            for step in order:
+                self.write("era", step, written)
+            self.assertEqual({p.read_bytes() for p in self.root.rglob("era.*")}, {b"sound-streams"})
+
+    def test_a_spelling_that_is_another_file_s_on_this_disk_is_that_file(self):
+        written = []
+        self.write("Era", "map:qq2", written)
+        self.write("era", "map:qq1", written)
+        found = {p.read_bytes() for p in (self.root / "audio/streams").iterdir()}
+        apart = len(list((self.root / "audio/streams").iterdir())) == 4
+        self.assertEqual(found, {b"map:qq1", b"map:qq2"} if apart else {b"map:qq2"})
+
+    def test_composed_and_decomposed_letters_follow_the_disk(self):
+        composed, decomposed = "\u00e9ra", "e\u0301ra"
+        self.assertNotEqual(composed.casefold(), decomposed.casefold())
+        # A disk that has one file for both, as macOS's: asked for one, it answers with the other.
+        def one_entry(root, rel):
+            return rel.replace(decomposed, composed)
+        written = []
+        self.write(composed, "map:qq2", written)
+        for suffix in ("bin", "json"):
+            touch(self.work / f"audio/streams/{decomposed}.{suffix}", b"map:qq1")
+        with mock.patch.object(zero_mod_resume, "_disk_name", side_effect=one_entry):
+            zero_mod_sound.keep_streams(self.work, self.root, "map:qq1", written)
+        self.assertEqual(list((self.work / "audio/streams").iterdir()), [])
 
 
 class PreparationTests(SharedSoundCase):
     """The whole of `prepare.py --mod`, its sound steps ending in the order a test names."""
 
-    def prepare(self, root, order, *, stop_at=None, jobs=3):
-        base, game, out = root / "base", root / "game/GameData/data/_lvl_pc", root / "work"
+    def prepare(self, name, order, *, stop_at=None, tear=None):
+        root, library = self.tmp / name, self.world.library
+        game, out = root / "game/GameData/data/_lvl_pc", root / "work"
         touch(game / "mission.lvl")
-        touch(base / "audio/index.json", json.dumps({"maps": {m: BANK for m in SCRIPTS}, "missions": {}}).encode())
+        touch(library / "audio/index.json", json.dumps({"maps": {m: "isle1cw" for m in ["nab1", *MAPS]},
+                                                        "missions": {"nab1c_con": "isle1cw"}}).encode())
         replaces = {"sound/common.bnk": touch(root / "common.bnk", b"mod")}
-        listed = [{"map": m, "script": s, "era": "c", "mode": "con"} for m, s in SCRIPTS.items()]
-        ran = []
+        listed = [{"map": row[0], "script": script, "era": "c", "mode": script[-3:]} for script, row in MISSIONS.items()]
+        ran, works, torn, move = [], {}, threading.Event(), zero_mod2.replace
+
+        def installed(map_id):
+            return any((out / "audio").glob(f"*/{map_id}c_con.json"))
 
         def produce(tool, map_id, *args, env):
             self.assertEqual((tool, args[:2]), ("extract.py", ("--only", "audio")))
-            ran.append(map_id)
             before = order[:order.index(map_id)]
             until = time.monotonic() + 20
-            while not all((out / f"audio/{BANK}/{SCRIPTS[m]}.json").is_file() for m in before):
+            while not all(installed(m) for m in before) and not torn.is_set():
                 self.assertLess(time.monotonic(), until, f"{map_id} waited for {before}")
                 time.sleep(0.002)
+            ran.append(map_id)
+            works[Path(env["BFE_CONTENT_DIR"])] = map_id
             if map_id == stop_at:
                 return Ran(False, ["stopped"])
-            write_products(Path(env["BFE_CONTENT_DIR"]), map_id)
+            self.work(map_id, Path(env["BFE_CONTENT_DIR"]))
             return Ran(True)
 
-        env = {"BFE_FAMILY": "swbf2", "BFE_BASE_CONTENT": str(base), zero_addon.MOD_ADDONS: ""}
+        def moved(source, target):
+            step = next((works[folder] for folder in Path(source).parents if folder in works), None)
+            if tear and step == tear[0] and Path(target).match(tear[1]):
+                torn.set()
+                raise OSError(28, "No space left on device")
+            return move(source, target)
+
+        env = {"BFE_FAMILY": "swbf2", "BFE_BASE_CONTENT": str(library), zero_addon.MOD_ADDONS: ""}
         with mock.patch.dict(os.environ, env), mock.patch.object(zero_mod2, "GAME", game), \
                 mock.patch.object(zero_mod2, "PUBLIC", out), mock.patch("prepare.emit"), mock.patch("prepare.say"), \
                 mock.patch("zero_mod2.load_replaces", return_value=replaces), \
@@ -251,133 +343,105 @@ class PreparationTests(SharedSoundCase):
                 mock.patch("zero_mod2.listed_missions", return_value=listed), \
                 mock.patch("zero_mod2.read_mission_manifest",
                            side_effect=lambda archive, script, **_: {"script": script, "calls": []}), \
-                mock.patch("prepare.run_tool", side_effect=produce), \
-                mock.patch("prepare.extraction_workers", return_value=3):
-            code = zero_mod2.prepare_mod(SimpleNamespace(jobs=jobs, no_enhanced_sound=True))
-        return code, ran, out
+                mock.patch("prepare.run_tool", side_effect=produce), mock.patch("zero_mod2.replace", side_effect=moved), \
+                mock.patch("prepare.extraction_workers", return_value=6), self.world.tools():
+            code = zero_mod2.prepare_mod(SimpleNamespace(jobs=6, no_enhanced_sound=True))
+        return code, ran, out, json.loads((out / zero_mod2.RECEIPT).read_bytes())
 
     def test_parallel_maps_that_finish_in_opposite_orders_prepare_the_same_mod(self):
         found = []
-        with tempfile.TemporaryDirectory() as tmp:
-            for order in (["qq1", "qq2", "qq3"], ["qq3", "qq2", "qq1"], ["qq2", "qq3", "qq1"]):
-                code, _, out = self.prepare(Path(tmp) / "-".join(order), order)
-                self.assertEqual(code, 0)
-                self.assert_complete(out)
-                receipt = json.loads((out / zero_mod2.RECEIPT).read_bytes())
-                self.assertTrue(receipt["complete"])
-                found.append((contents(out), receipt["overlayFiles"], receipt["replacedBanks"]))
-        self.assertTrue(all(files == found[0] for files in found))
-
-    def test_a_resumed_preparation_keeps_what_the_finished_maps_wrote(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            _, _, whole = self.prepare(Path(tmp) / "whole", ["qq1", "qq2", "qq3"])
-            for last in SCRIPTS:
-                with self.subTest(last=last):
-                    root = Path(tmp) / last
-                    order = [m for m in reversed(SCRIPTS) if m != last] + [last]
-                    code, _, _ = self.prepare(root, order, stop_at=last)
-                    self.assertEqual(code, 1)
-                    code, ran, out = self.prepare(root, order)
-                    self.assertEqual((code, ran), (0, [last]))
-                    self.assertEqual(contents(out), contents(whole))
-
-
-class OptionSoundTests(SharedSoundCase):
-    def test_the_banks_of_a_sound_choice_hold_every_map_s_sounds_in_any_order(self):
-        found = []
-        listed = {m: [{"script": s}] for m, s in SCRIPTS.items()}
-        with tempfile.TemporaryDirectory() as tmp:
-            for order in (["qq1", "qq2", "qq3"], ["qq3", "qq2", "qq1"]):
-                public = Path(tmp) / order[0]
-                dest = public / ".options/sound-effects/original"
-
-                def extract(tool, map_id, *args, env):
-                    before = order[:order.index(map_id)]
-                    until = time.monotonic() + 20
-                    while not all((dest / f"audio/{BANK}/{SCRIPTS[m]}.json").is_file() for m in before):
-                        self.assertLess(time.monotonic(), until)
-                        time.sleep(0.002)
-                    write_products(Path(env["BFE_CONTENT_DIR"]), map_id)
-                    return True
-
-                with mock.patch("prepare.run_tool", extract), \
-                        mock.patch("zero_family.read_mission_manifest", side_effect=lambda _, script: {"script": script}), \
-                        mock.patch.object(zero_mod_options, "build_virtual_game", return_value=(Path(tmp) / "game", None)):
-                    self.assertTrue(zero_mod_options._prepare_audio_subset(
-                        set(SCRIPTS), {}, dest, public, Path(tmp) / "game", Path(tmp) / "base", None, listed, None, {}, 3))
-                self.assert_complete(dest)
-                found.append(contents(dest))
+        for name, order in (("up", MAPS), ("down", MAPS[::-1])):
+            code, _, out, receipt = self.prepare(name, order)
+            self.assertEqual((code, receipt["complete"]), (0, True))
+            self.assert_heard(out, self.world.library)
+            found.append((contents(out), receipt["overlayFiles"], receipt["replacedBanks"]))
         self.assertEqual(found[0], found[1])
 
+    def test_a_resumed_preparation_runs_only_what_is_left_and_ends_the_same(self):
+        whole = contents(self.prepare("whole", MAPS)[2])
+        for last in ("qq2", "qq5"):
+            order = [m for m in reversed(MAPS) if m != last] + [last]
+            self.assertEqual(self.prepare(last, order, stop_at=last)[0], 1)
+            code, ran, out, _ = self.prepare(last, order)
+            self.assertEqual((code, ran), (0, [last]))
+            self.assertEqual(contents(out), whole)
 
-class MissionTests(unittest.TestCase):
-    """Two missions of one map that name one bank and add different banks to it."""
+    def test_a_step_whose_files_were_put_in_place_in_part_starts_the_folder_again(self):
+        whole = contents(self.prepare("whole", MAPS)[2])
+        for number, target in enumerate(("audio/*/sound.json", "audio/streams/era.json", "audio/isle1cw/*c_con.json")):
+            with self.subTest(target=target):
+                name = f"torn{number}"
+                code, _, out, receipt = self.prepare(name, MAPS, tear=("qq2" if number < 2 else "qq5", target))
+                self.assertEqual(code, 1)
+                self.assertIsNone(receipt["products"])
+                self.assertIn("No space left", receipt["failures"][0]["error"])
+                # Nothing was added to the folder after it.
+                self.assertFalse(any((out / "audio").glob("*/qq6c_con.json")))
+                code, ran, out, _ = self.prepare(name, MAPS)
+                self.assertEqual((code, sorted(ran)), (0, MAPS))
+                self.assertEqual(contents(out), whole)
 
-    def write(self, out, combine):
-        sample = lambda value: {"id": value, "rate": 22050, "offset": 0, "size": 6}
-        bank = lambda value: {"head": {}, "items": [sample(value)], "data": (0, 6)}
-        archives = {"core": b"", "common.bnk": b"", "main": tone(1), "first": tone(2), "second": tone(3)}
-        levels = {tone(1): 1, tone(2): 2, tone(3): 3}
 
-        def level(data, *_):
-            return {"banks": [bank(levels[data])], "configs": [], "streams": [], "sublevels": {}} if data in levels else \
-                {"banks": [], "configs": [], "streams": [], "sublevels": {}}
+class EnhancedTests(SharedSoundCase):
+    def test_the_enhanced_sound_covers_every_mission_s_streams_and_leaves_the_mod_s_files(self):
+        public = self.tmp / "mod"
+        with self.world.tools():
+            for map_id in MAPS:
+                self.work(map_id, public)
+        own = public / "audio/isle1cw/qq1c_con.json"
+        record = json.loads(own.read_bytes())
+        record["mission"]["streamRequests"] += [["a.lvl", "march"], ["a.lvl", "absent"]]
+        own.write_text(json.dumps(record))
+        for suffix in ("bin", "json"):
+            touch(public / f"audio/streams/march.{suffix}", b"{}")
+        before = contents(public)
+        work = self.tmp / "enhanced"
+        zero_mod_sound.seed(public, self.world.library, work, zero_mod_sound.banks_to_make(public, self.world.library))
+        seeded = json.loads((work / "audio/isle1cw/sound.json").read_bytes())
+        self.assertEqual(seeded["streams"], ["era", "march"])
+        self.assertTrue((work / "audio/streams/march.bin").is_file())
+        self.assertEqual(sorted(name.split("/")[1] for name in seeded["classes"]),
+                         ["nab1_unit", "qq1_unit", "qq2_unit", "qq5_unit"])
+        self.assertEqual(contents(public), before)
 
-        def write(mission, extra):
-            zero_sound.write_audio(
-                "qq1", mission, [], [], b"", [], b"", out_root=out,
-                mission_reader=lambda _: {"banks": ["sound\\main", f"dc:sound\\{extra}"], "streams": []},
-                config_reader=lambda data, _: [{"type": "SoundProperties", "Name": f"0x{levels[data]:08x}"}]
-                if data in levels else [],
-                class_reader=lambda *_: {}, own_record=True, combine=combine)
-        with mock.patch.object(zero_sound, "sound_file", side_effect=lambda path, root: Path(path.split("\\")[-1])), \
-                mock.patch.object(zero_sound, "readable_archive", return_value=True), \
-                mock.patch.object(zero_sound, "sound_archive", side_effect=Path), \
-                mock.patch.object(zero_sound, "resolve", return_value=Path("core")), \
-                mock.patch.object(zero_sound, "read_archive", side_effect=lambda path: archives[path.name]), \
-                mock.patch.object(zero_sound, "archive_contents", side_effect=level), \
-                mock.patch.object(zero_sound, "archive_contents_flat", return_value=[]), \
-                mock.patch.object(zero_sound, "iter_archives", return_value=[]), \
-                mock.patch.object(zero_sound, "class_geometry", return_value={}), \
-                mock.patch.object(zero_sound, "material_classes", return_value={}), \
-                mock.patch.object(zero_sound, "map_sound_world",
-                                  return_value={"emitters": [], "posts": {}, "regions": []}), \
-                mock.patch.object(zero_sound, "shared_lock", return_value=contextlib.nullcontext()):
-            write("qq1c_con", "first")
-            write("qq1c_ctf", "second")
-        folder = next(p.parent for p in out.glob("*/sound.json"))
-        return json.loads((folder / "sound.json").read_bytes()), (folder / "bank.bin").read_bytes()
 
-    def test_a_mod_s_map_keeps_the_sounds_each_of_its_missions_adds(self):
+class OptionTests(unittest.TestCase):
+    def test_going_back_to_the_game_s_sounds_keeps_a_bank_only_the_mod_has(self):
         with tempfile.TemporaryDirectory() as tmp:
-            record, pcm = self.write(Path(tmp), zero_mod_sound.combine_with)
-            self.assertEqual([item["Name"] for item in record["objects"]], [f"0x{n:08x}" for n in (1, 2, 3)])
-            self.assertEqual({ident: pcm[at:at + 2 * frames] for ident, (at, frames, _) in record["samples"].items()},
-                             {f"0x{n:08x}": tone(n) for n in (1, 2, 3)})
+            base, game, mod = Path(tmp) / "base", Path(tmp) / "game", Path(tmp) / "mod"
+            common = "sound/common.bnk"
+            touch(game / common, b"game")
+            for folder, names in ((base, ["isle1cw"]), (mod, ["isle1cw", "isle1cw_0123456789abcdef"])):
+                for name in names:
+                    touch(folder / f"audio/{name}/sound.json", b"{}")
+                    touch(folder / f"audio/{name}/bank.bin", folder.name.encode())
+            group = {"id": "sound-effects", "default": "mod", "choices": [
+                {"id": "mod"}, {"id": "original", "files": [{"target": common, "action": {"kind": "use-stock"}}]}]}
+            receipt = {}
+            zero_mod_options._prepare_audio_groups([group], tmp, {common: touch(Path(tmp) / common, b"mod")}, base, game,
+                                                   mod, None, {}, None, 1, receipt, print)
+            self.assertEqual(receipt["sound-effects"]["original"],
+                             {"omitPrepared": ["audio/isle1cw/"], "restoreStockBanks": ["isle1cw"]})
 
-    def test_the_library_s_own_missions_are_written_as_before(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            record, _ = self.write(Path(tmp), None)
-            self.assertEqual(sorted(record["samples"]), ["0x00000001", "0x00000003"])
 
-    def test_only_a_mod_s_missions_are_combined(self):
+class ExtractionTests(unittest.TestCase):
+    def test_only_a_mod_s_missions_name_their_banks_against_the_library(self):
         import extract_swbf2
         world = {"base": {"worlds": [], "range": (0, 0)}, "layers": {}}
-        for base, wanted in (("", None), ("library", zero_mod_sound.combine_with)):
+        for base, library in (("", None), ("library", Path("library/audio"))):
             with self.subTest(base=base), mock.patch.dict(os.environ, {"BFE_BASE_CONTENT": base}), \
                     mock.patch("zero_sound.write_audio") as write, \
                     mock.patch.object(extract_swbf2, "read_archive", return_value=b""), \
                     mock.patch.object(extract_swbf2, "resolve", return_value=Path("ingame.lvl")), \
                     mock.patch.object(extract_swbf2, "iter_all_archives", return_value=[]), \
-                    mock.patch.object(extract_swbf2, "mission_assets",
-                                      return_value={"layers": [], "sides": {}, "sound": []}), \
+                    mock.patch.object(extract_swbf2, "mission_assets", return_value={"layers": [], "sides": {}, "sound": []}), \
                     mock.patch.object(extract_swbf2.zero_swbf2, "world_sections", return_value=world), \
                     mock.patch.object(extract_swbf2.zero_swbf2, "requested_layers", return_value=[]), \
                     mock.patch.object(extract_swbf2.zero_addon, "mod_world", return_value=None), \
                     mock.patch.object(extract_swbf2.zero_addon, "mod_add_ons", return_value=[]), \
                     mock.patch("extract.map_archive", return_value=Path("qq1.lvl")):
                 extract_swbf2.write_mission_audio("qq1", {"script": "qq1c_con", "calls": []}, [])
-            self.assertIs(write.call_args.kwargs["combine"], wanted)
+            self.assertEqual(write.call_args.kwargs["library"], library)
 
 
 if __name__ == "__main__":

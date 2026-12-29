@@ -18,10 +18,12 @@ the files the library holds byte for byte at the same place are dropped with the
 of library files, and the overlay takes them from the library again (rust/content/src/mods_overlay.rs).
 """
 
+import hashlib
 import json
 import math
 import os
 import shutil
+from functools import lru_cache
 from pathlib import Path
 
 from zero_retry import replace, rmtree
@@ -57,149 +59,134 @@ def banks_in(audio):
     return sorted(p.parent.name for p in audio.glob("*/sound.json") if p.parent.name not in SKIP_BANKS)
 
 
+def _requests(banks, root):
+    """What a mission's bank requests name, in order: [(request, its sub-level's bytes, None for a
+    file of the game)]. Requests that find nothing are left out."""
+    from zero_addon import normalize_addon_path, readable_archive
+    from zero_hash import fnv1a
+    from zero_paths import read_archive
+    from zero_sound import archive_contents, sound_file
+
+    def level(request):
+        path = sound_file(request, root)
+        if not readable_archive(path):
+            return None
+        data, name = read_archive(path), request.partition(";")[2]
+        if not name:
+            return memoryview(data)
+        span = archive_contents(data)["sublevels"].get(fnv1a(name))
+        return memoryview(data)[span[0]:span[1]] if span else None
+
+    found = []
+    for bank in banks:
+        request = normalize_addon_path(bank)[0]
+        own = level(bank)
+        if own is None:
+            continue
+        if request.lower().startswith("dc:"):
+            # An add-on's copy of a sub-level of the game's is the game's.
+            if level(request[3:]) != own:
+                found.append((request.lower(), own))
+                continue
+            request = request[3:]
+        found.append((request.lower(), None))
+    return found
+
+
+@lru_cache(maxsize=64)
+def _library_requests(manifest):
+    """What the library made a bank from, by its record. None when it has no such bank."""
+    record = _read_json(manifest)
+    banks = ((record or {}).get("mission") or {}).get("banks")
+    return _requests(banks, None) if banks else None
+
+
+def bank_name(library, name, primary, banks, root):
+    """The folder of the sound bank a mod's mission plays, from what its bank requests name.
+
+    A bank takes the library's name only when the library made its own from the same requests, so a
+    mod that changed nothing in it shares the library's and one that replaced its archives replaces
+    it. Any other set of archives has a folder of its own, named by them: maps that open the same
+    ones share it, and two that differ (one adds a bank, or has its own of the same name) never
+    write one folder. The name does not follow the samples in common.bnk, so a mod's sound choices
+    (tools/zero_mod_options.py) find the bank under it too."""
+    requests = _requests(banks, root)
+    if name.isascii():
+        for folder in sorted(library.iterdir()) if library.is_dir() else ():
+            if folder.name.lower() == name.lower() and _library_requests(folder / "sound.json") == requests:
+                return folder.name
+    digest = hashlib.sha256()
+    for request, own in requests:
+        text = request if own is None else request.rpartition("/")[2]
+        digest.update(json.dumps([text, None if own is None else len(own)]).encode())
+        digest.update(own or b"")
+    plain = primary.lower() if primary.isascii() and primary.replace("_", "").isalnum() else "bank"
+    return f"{plain}_{digest.hexdigest()[:16]}"
+
+
+def shared_record(record):
+    """A mod's sub-level without what belongs to one mission, which its own record (`<mission>.json`)
+    has: what two maps that open the same archives write alike."""
+    return {"sublevel": record["sublevel"], "map": None, "sides": [], "objects": record["objects"],
+            "samples": record["samples"], "streams": [], "mission": {}, "classes": {},
+            "world": {"regions": [], "emitters": [], "posts": {}, "materials": []}, "names": {}}
+
+
+def _same_sounds(one, other):
+    """Whether two records of a bank, the first a mod's (shared_record), name the same sounds."""
+    one, other = _read_json(one), _read_json(other)
+    return (one is not None and other is not None and one.get("map") is None and not one.get("classes")
+            and all(one.get(key) == other.get(key) for key in ("objects", "samples")))
+
+
+def _played_record(public, base, bank):
+    """A mod's bank with what its missions play, for the Enhanced sound: every stream they open that
+    is prepared, and who plays each sound (tools/enhance_audio.py's kinds). What the library's record
+    of the bank says comes first, so what the mod left alone is treated as the library's was."""
+    folder = public / "audio" / bank
+    record = _read_json(folder / "sound.json")
+    if record is None or record.get("map") is not None:
+        return record
+    missions = {path.stem: _read_json(path) or {} for path in sorted(folder.glob("*.json")) if path.name != "sound.json"}
+    streams, names, classes, effects, emitters = set(), {}, {}, {}, []
+    for script, own in [("", _read_json(base / "audio" / bank / "sound.json") or {}), *missions.items()]:
+        mission = own.get("mission") or {}
+        if script:
+            streams.update(call[1] for call in mission.get("streamRequests") or mission.get("streams") or ())
+        for key, name in (own.get("names") or {}).items():
+            names.setdefault(key, name)
+        classes.update({f"{script}/{name}": sounds for name, sounds in (own.get("classes") or {}).items()})
+        effects.update({f"{script}/{key}": name for key, name in (mission.get("effects") or {}).items()})
+        emitters.extend((own.get("world") or {}).get("emitters") or ())
+    return {**record, "names": names, "classes": classes, "mission": {"effects": effects},
+            "world": {**record["world"], "emitters": emitters},
+            "streams": sorted(name for name in streams
+                              if any((root / "audio/streams" / f"{name}.json").is_file() for root in (public, base)))}
+
+
+def keep_streams(work, root, key, written):
+    """Leave out of what step `key` wrote under `work` each stream that a step with a greater key has
+    installed in `root`: steps end in any order, and one stream is always the same step's. `written`
+    has the files of each step before this one. Call it under the lock the files are moved under."""
+    from zero_mod_resume import _disk_name
+    folder = "audio/streams/"
+    mine = [path for path in (work / folder).glob("*") if path.is_file()]
+    if not mine or not (root / folder).is_dir():
+        return
+    listed = {folder + path.name for path in (root / folder).iterdir()}
+
+    def on_disk(rel):
+        # Two spellings are one file where the disk says so, whatever its rules for letters.
+        return rel if rel in listed else _disk_name(root, rel)
+    owned = {on_disk(rel) for other, files in written if other > key for rel in files if rel.startswith(folder)}
+    for path in mine:
+        if (name := on_disk(folder + path.name)) and name in owned:
+            path.unlink()
+
+
 def bank_streams(audio, bank):
     manifest = _read_json(audio / bank / "sound.json") or {}
     return [name for name in manifest.get("streams", []) if isinstance(name, str) and name]
-
-
-def _plain(value, sort=False):
-    return json.dumps(value, sort_keys=sort)
-
-
-def _later(one, other):
-    """The same one of two different values, whichever comes first."""
-    return max(one, other, key=lambda value: (_plain(value, True), _plain(value)))
-
-
-def _union(one, other, choose=_later):
-    """Both records' entries. A pair written alike stays as written."""
-    if _plain(one) == _plain(other):
-        return one
-    return {key: choose(one[key], other[key]) if key in one and key in other else (one if key in one else other)[key]
-            for key in sorted(one.keys() | other.keys())}
-
-
-def _all_objects(one, other):
-    """Both banks' sound objects by type and name. The battle finds what an object inherits only
-    among those before it, and keeps the first of a name a bank repeats."""
-    if _plain(one) == _plain(other):
-        return one
-    found = {}
-    for objects in (one, other):
-        own = {}
-        for item in objects:
-            name = item.get("Name")
-            own.setdefault((str(item.get("type")), _plain(name), _plain(item, True) if name is None else ""), item)
-        found = {**found, **{key: _later(found[key], item) if key in found else item for key, item in own.items()}}
-    parents = {}
-    for (kind, _, _), item in sorted(found.items(), key=lambda row: row[0]):
-        for name in item["Name"] if isinstance(item.get("Name"), list) else [item.get("Name")]:
-            parents.setdefault((kind, _plain(name)), item)
-
-    def depth(key):
-        seen, item = set(), found[key]
-        while item is not None and id(item) not in seen:
-            seen.add(id(item))
-            item = parents.get((key[0], _plain(item["Inherit"]))) if item.get("Inherit") else None
-        return len(seen)
-    return [found[key] for key in sorted(found, key=lambda key: (depth(key), key))]
-
-
-def _all_samples(one, one_pcm, other, other_pcm):
-    """Both banks' samples and the bank that holds them. Two equal banks stay as they are, so one
-    the library has is still found to be the library's."""
-    if _plain(one) == _plain(other) and one_pcm == other_pcm:
-        return one, one_pcm
-    found = {}
-    for samples, pcm in ((one, one_pcm), (other, other_pcm)):
-        for ident, (offset, frames, rate) in samples.items():
-            row = (frames, rate, bytes(pcm[offset:offset + frames * 2]))
-            found[ident] = max(found.get(ident, row), row, key=lambda r: (r[0], r[2], _plain(r[1])))
-    pcm, spans, samples = bytearray(), {}, {}
-    for ident, (frames, rate, data) in sorted(found.items()):
-        if data not in spans:
-            spans[data] = len(pcm)
-            pcm += data
-            pcm += bytes(-len(pcm) % 4)
-        samples[ident] = [spans[data], frames, rate]
-    return samples, bytes(pcm)
-
-
-def combine(one, one_pcm, other, other_pcm):
-    """One sound record and bank with all that two missions' records of one sub-level hold.
-
-    The result depends on neither the order of the two nor, for more of them, the order they are
-    combined in: maps finish in any order, and a resumed preparation adds to what is there. Where
-    two give one name different content, one is chosen by the content alone. The parts that describe
-    a single battle (its map, armies, mission and world) are the greatest map ID's together."""
-    one, other = (json.loads(_plain(record)) for record in (one, other))
-    battle = lambda record: {key: record.get(key) for key in ("sublevel", "map", "sides", "mission", "world")}
-    own = max(one, other, key=lambda record: (str(record.get("map")), _plain(battle(record), True), _plain(battle(record))))
-    samples, pcm = _all_samples(one["samples"], one_pcm, other["samples"], other_pcm)
-    return {**own,
-            "objects": _all_objects(one["objects"], other["objects"]),
-            "samples": samples,
-            "streams": sorted(set(one["streams"]) | set(other["streams"])),
-            "classes": _union(one["classes"], other["classes"], _union),
-            "names": _union(one["names"], other["names"])}, pcm
-
-
-def combine_with(folder, record, pcm):
-    """`record` and `pcm` with the sound already in `folder`, if it holds any."""
-    there = _read_json(folder / "sound.json")
-    if there is None or not (folder / "bank.bin").is_file():
-        return record, pcm
-    return combine(there, (folder / "bank.bin").read_bytes(), record, pcm)
-
-
-def _same_entry(one, other):
-    try:
-        return one.samefile(other)
-    except OSError:
-        return False
-
-
-def settle(work, root, key, written):
-    """Make what step `key` wrote under `work` independent of the order the steps end in, before it
-    is moved into `root`. Call it under the lock the move is made under.
-
-    A sound bank several maps play gets all their sounds. Of any other sound file (a stream, its
-    index) the step with the greatest key keeps its own. `written` has each earlier step's files."""
-    from zero_sound import write_bank, write_manifest
-    audio = work / "audio"
-    if not audio.is_dir():
-        return
-    for folder in sorted(p for p in audio.iterdir() if p.is_dir() and p.name not in SKIP_BANKS):
-        target = root / "audio" / folder.name
-        if not target.is_dir():
-            continue
-        # Maps can spell one bank in different letter case. Where the disk has one folder for them,
-        # its name must not be that of the map that ended first.
-        for path in target.parent.iterdir():
-            if path.name.casefold() == folder.name.casefold() and path.name < folder.name and _same_entry(path, target):
-                replace(path, target)
-        if not all((folder / name).is_file() for name in ("sound.json", "bank.bin")) or all(
-                _same_file(folder / name, target / name) for name in ("sound.json", "bank.bin")):
-            continue
-        record, pcm = combine_with(target, _read_json(folder / "sound.json"), (folder / "bank.bin").read_bytes())
-        write_bank(folder / "bank.bin", pcm)
-        write_manifest(folder / "sound.json", record)
-    mine = {}
-    for path in audio.rglob("*"):
-        parts = path.relative_to(audio).parts
-        if (path.is_file() and len(parts) > 1 and parts[0] != "enhanced"
-                and (parts[0] == "streams" or parts[-1] not in ("sound.json", "bank.bin"))):
-            mine[path.relative_to(work).as_posix()] = path
-    folded = {}
-    for rel in mine:
-        folded.setdefault(rel.casefold(), []).append(rel)
-    for other, files in written:
-        if other <= key:
-            continue
-        for theirs in files:
-            for rel in folded.get(theirs.casefold(), ()):
-                if rel in mine and (rel == theirs or _same_entry(root / rel, root / theirs)):
-                    mine.pop(rel).unlink()
 
 
 def _segment_length(index, key):
@@ -254,6 +241,10 @@ def keep_audio_pairs(root, base, same):
         return
     for index in audio.glob("*/sound.json"):
         data = index.with_name("bank.bin")
+        # A mod's missions keep their settings of a bank in records of their own beside it. A bank
+        # that is otherwise the library's must not play over one an earlier mod replaced.
+        if data in same and index not in same and _same_sounds(index, base / index.relative_to(root)):
+            same.add(index)
         if data.is_file() and (index not in same or data not in same):
             same.difference_update((index, data))
     enhanced = (audio / "enhanced").is_dir()
@@ -329,8 +320,12 @@ def seed(public, base, work, banks):
     mine = public / "audio"
     for bank in sorted(set(banks_in(lib)) | set(banks)):
         folder = mine / bank if (mine / bank / "sound.json").is_file() else lib / bank
-        for name in ("sound.json", "bank.bin"):
-            _link(folder / name, audio / bank / name)
+        _link(folder / "bank.bin", audio / bank / "bank.bin")
+        if folder.parent == mine and (record := _played_record(public, base, bank)) is not None:
+            (audio / bank).mkdir(parents=True, exist_ok=True)
+            (audio / bank / "sound.json").write_text(json.dumps(record), encoding="utf-8")
+        else:
+            _link(folder / "sound.json", audio / bank / "sound.json")
     for name in ("index.json",):
         _link(mine / name if (mine / name).is_file() else lib / name, audio / name)
     shell = Path("common") / "shell" / "shell.json"

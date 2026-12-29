@@ -376,8 +376,8 @@ has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away; a failed preparation
 keeps the install and its reason, and a cancelled first install leaves nothing.
 
-Battlefront II generation 26 combines the sounds of mod maps that share a
-bank. It keeps every stock step from generation 25. Existing compatible mods
+Battlefront II generation 26 keeps the sounds of mod maps that open different
+sound archives under one name apart. It keeps every stock step from generation 25. Existing compatible mods
 keep playing. To recover missing unit sounds in an already prepared mod,
 choose **Prepare Again** for that mod.
 
@@ -438,12 +438,21 @@ Before it finishes, every prepared file must still be as its last writer left
 it, and the error names the first that is not. Maps that share a sound can
 spell its name in different letter case. Preparation counts those spellings
 as one file only if they refer to the same directory entry on disk.
-Maps are prepared side by side and several can write one sound bank. The bank's
-`sound.json` and `bank.bin` then hold the sound objects, samples, streams and
-class sounds of all of them, the same whichever map finishes first and after a
-resumed run (`settle` in `tools/zero_mod_sound.py`). Two maps that give one name
-different content share one of the two, chosen by the content alone. A stream
-that several steps write is the one of the step with the greatest key.
+A step whose files could only be put in place in part ends the run, and the
+next one starts the folder again.
+
+Maps are prepared side by side, so a sound bank's folder name stands for the
+sound archives it was made from (`bank_name` in `tools/zero_mod_sound.py`). A
+mission that opens what the library's bank of that name was made from uses that
+name. Any other set of archives gets a folder of its own, `<sub-level>_<digest>`,
+which `audio/index.json` gives for each mission. Maps that open the same archives
+share it and write the same bytes, and maps that bring different sounds under one
+name each keep theirs. The bank's `sound.json` holds its sound objects and samples
+only. What one mission adds (its class sounds, streams, music, map sounds) is in
+`<mission>.json` beside it, so a bank the mod did not change is left to the
+library, or to an earlier mod that replaced it. Streams are found by the name the
+mission's script gives: when several steps write one, it is the one of the step
+with the greatest key.
 For a 2004 battle, preparation checks both primary teams against the
 soldiers in the finished armies. Missing choices are omitted. If a declared
 roster has no usable soldiers, the notes name the battle, team and army
