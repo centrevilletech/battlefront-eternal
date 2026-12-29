@@ -344,6 +344,30 @@ impl Props {
         }
     }
 
+    /// Turret `index`'s barrel fired at `at` (s, on the clock of `PropFrame.TICK`).
+    pub fn kick_turret(&mut self, index: usize, barrel: usize, at: f64) {
+        self.turrets[index].kick(barrel, at);
+    }
+    /// Every barrel of turret `index` at rest: another life, or another battle.
+    pub fn settle_turret(&mut self, index: usize) {
+        self.turrets[index].settle();
+    }
+    /// Draw turret `index`'s barrels again, for a shot predicted after `frame`.
+    pub fn recoil_turret(&mut self, index: usize, now: f64) {
+        let turret = &mut self.turrets[index];
+        turret.recoil(now);
+        turret.scene.publish(&mut self.nodes);
+    }
+    /// Pose turret `index` alone by `input` at `now` (s), to ask where its parts were. The next
+    /// `frame` poses it by its own input again.
+    pub fn pose_turret(&mut self, index: usize, input: &[f64], now: f64) {
+        self.turrets[index].present(input, now, &mut self.nodes);
+    }
+    /// `Turret::rest_offset` of a turret's node.
+    pub fn turret_rest_offset(&self, index: usize, node: usize) -> Option<[f64; 3]> {
+        self.turrets.get(index)?.rest_offset(node)
+    }
+
     /// The first PropBone of a prop's (`trap` false) or a trap's bones.
     pub fn bone_start(&self, trap: bool, index: usize) -> usize {
         let props: usize = self.props.iter().map(|p| p.bones).sum();
@@ -364,7 +388,7 @@ impl Props {
         self.header[ph::STATUS] = status::OK as f64;
         for (i, turret) in self.turrets.iter_mut().enumerate() {
             let start = i * crate::layout::turret_presentation_input::STRIDE;
-            turret.present(&self.turret_input[start..], &mut self.nodes);
+            turret.present(&self.turret_input[start..], self.input[fr::TICK] / 60.0, &mut self.nodes);
             self.sources.borrow_mut().turrets[i]=turret.rider_source(&self.turret_input[start..]);
         }
         let dt = self.input[fr::DT];

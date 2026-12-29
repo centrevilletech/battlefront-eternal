@@ -11,11 +11,12 @@ use bfe_presentation::{
     network_layout::{net_kind as k, net_record as r},
     props::Props,
     scene::{Input, Node},
-    turrets::Descriptor,
+    turrets::{BarrelInput, Descriptor},
 };
 use bfe_render::instances as draw;
 use three::{Matrix4, Quaternion, Vector3};
 use std::sync::Arc;
+use bfe_content::vehicle_swbf2::KickingBarrel;
 use bfe_sim::{seats::turrets::TurretSide, units::shapes::{arr, v3}};
 
 /// The sight on a fixed gun. The client takes a fresh copy when the gunner
@@ -234,6 +235,94 @@ fn scope_picture(building: &bfe_content::Value) -> Arc<str> {
     name.filter(|name| !name.is_empty()).unwrap_or("weapon_scope").to_ascii_lowercase().into()
 }
 
+// The simulation fires the placed weapon, which can come from the side roster.
+// Its class takes precedence over a different weapon that supplied the muzzles.
+fn recoil_weapon<'a>(building: &'a bfe_content::Value, muzzle_weapon: &'a str) -> &'a str {
+    building
+        .get("weapon")
+        .and_then(|weapon| weapon.get("class"))
+        .and_then(bfe_content::Value::as_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(muzzle_weapon)
+}
+
+/// The barrels a gun's class kicks, as the pose owner takes them, and the one
+/// each of its muzzles kicks: the barrel the class ties to that fire point,
+/// else, of the barrels it ties to none, the one that carries it, else a lone
+/// barrel under a lone muzzle. A barrel tied to another fire point, or to one
+/// the model lacks, never kicks for this one.
+fn link_barrels(
+    authored: &[KickingBarrel],
+    muzzles: &[usize],
+    nodes: &[Node],
+    find: impl Fn(&str) -> Option<usize>,
+) -> (Vec<BarrelInput>, Vec<Option<usize>>) {
+    // The outer option: whether the class names a fire point for the barrel.
+    let found: Vec<(usize, Option<Option<usize>>, f64)> = authored
+        .iter()
+        .filter_map(|b| {
+            let named = b.fire_point.as_deref().map(&find);
+            Some((find(&b.node)?, named, b.recoil))
+        })
+        .collect();
+    let carries = |barrel: usize, mut node: usize| -> bool {
+        while node != barrel {
+            let Ok(parent) = usize::try_from(nodes[node].parent) else {
+                return false;
+            };
+            node = parent;
+        }
+        true
+    };
+    let lone = (muzzles.len() == 1 && found.len() == 1 && found[0].1.is_none()).then_some(0);
+    let kicks = muzzles
+        .iter()
+        .map(|&muzzle| {
+            found
+                .iter()
+                .position(|b| b.1 == Some(Some(muzzle)))
+                .or_else(|| {
+                    found
+                        .iter()
+                        .position(|b| b.1.is_none() && carries(b.0, muzzle))
+                })
+                .or(lone)
+        })
+        .collect();
+    (
+        found
+            .iter()
+            .map(|b| BarrelInput {
+                node: b.0 as i32,
+                recoil: b.2,
+            })
+            .collect(),
+        kicks,
+    )
+}
+
+/// A replicated shot waiting for the playout clock to reach its tick.
+#[derive(Clone, Copy)]
+struct PendingKick {
+    position: Option<[f64; 3]>,
+    tick: f64,
+}
+const PENDING_KICKS: usize = 32;
+
+/// The skin matrices of a gun as its nodes were last published.
+fn update_skin(owner: &Props, turret: &mut Turret) {
+    for (i, node) in turret.bones.iter().enumerate() {
+        let at = turret.start + node * n::STRIDE + n::WORLD;
+        let mut world = Matrix4::default();
+        world.elements.copy_from_slice(&owner.nodes[at..at + 16]);
+        let mut skin = Matrix4::default();
+        skin.multiply_matrices(&world, &turret.inverses[i]);
+        for (k, v) in skin.elements.iter().enumerate() {
+            turret.skin[i * 16 + k] = *v as f32;
+        }
+    }
+}
+
 struct Turret {
     class_hash: u32,
     // Its place among the live buildings, which records name it by.
@@ -264,6 +353,16 @@ struct Turret {
     scope: Arc<str>,
     aim: super::seat_view::View,
     heard: AimHistory,
+    // The barrel each muzzle kicks, the shots ahead of the playout clock, and
+    // the muzzle to take next when a shot says no position.
+    kicks: Vec<Option<usize>>,
+    pending_kicks: Vec<PendingKick>,
+    next_muzzle: usize,
+}
+impl Turret {
+    fn has_kicks(&self) -> bool {
+        self.kicks.iter().any(Option::is_some)
+    }
 }
 pub struct Turrets {
     pub owner: Box<Props>,
@@ -279,6 +378,8 @@ pub struct Turrets {
     /// The turret the player mans, when the battle turns it by its class speeds: its top speed over
     /// its mouse gain (`seat_view::View::mouse_speed_share`), for the Mouse Turn Assist.
     pub gunner_share: Option<f64>,
+    epoch: f64,
+    mounted_feedback: super::mounted_feedback::MountedFeedback,
 }
 
 /// Whether the battle turns 2005 turrets by their class speeds: online when the match's record
@@ -457,6 +558,7 @@ impl Turrets {
             let class_name = desc.get("class").and_then(bfe_content::Value::as_str).unwrap_or("");
             let weapon_name = text("WeaponName");
             let mut muzzles = Vec::new();
+            let mut muzzle_weapon = weapon_name;
             if let Some(vp) = content
                 .content
                 .battle
@@ -484,6 +586,9 @@ impl Turrets {
                                     muzzles.push(ids[b as usize]);
                                 }
                             }
+                        }
+                        if !muzzles.is_empty() {
+                            muzzle_weapon = &w.class;
                         }
                     }
                 }
@@ -513,6 +618,26 @@ impl Turrets {
             let solver = if gun.is_some() || (muzzles.is_empty() && drum.is_some()) {
                 mounted_solver(desc, rig, content.family == bfe_family::GameFamily::Swbf2, &bones, &mut muzzles)
             } else { None };
+            let (barrels, kicks) = if content.family == bfe_family::GameFamily::Swbf2 {
+                let class = content
+                    .content
+                    .battle
+                    .map_data
+                    .get("classes")
+                    .and_then(|c| {
+                        c.get(class_name)
+                            .or_else(|| c.get(&class_name.to_ascii_lowercase()))
+                    });
+                let properties =
+                    bfe_content::map::read_property_pairs(class.and_then(|c| c.get("properties")));
+                let fired = recoil_weapon(desc, muzzle_weapon);
+                let authored = bfe_content::vehicle_swbf2::kicking_barrels(&properties, fired);
+                link_barrels(&authored, &muzzles, &nodes, |name| {
+                    bone(name).map(|id| ids[id as usize])
+                })
+            } else {
+                Default::default()
+            };
             let aim_node = ids[gun.or(drum).unwrap_or(root) as usize];
             let root_node = ids[root as usize];
             let anim = settings
@@ -535,6 +660,7 @@ impl Turrets {
                 up: [up.x, up.y, up.z],
                 yaw_factor: number("YawTurnFactor", 1.),
                 pitch_factor: number("PitchTurnFactor", 1.),
+                barrels,
             });
             let parts = placed
                 .parts
@@ -658,9 +784,24 @@ impl Turrets {
                     aim
                 },
                 heard: AimHistory::default(),
+                kicks,
+                pending_kicks: Vec::with_capacity(PENDING_KICKS),
+                next_muzzle: 0,
             });
         }
-        Ok(Self { owner, rows, visible: 0, hidden: None, sighted: false, preview: Box::default(), gunner_yaw: None, gunner_target: None, gunner_share: None })
+        Ok(Self {
+            owner,
+            rows,
+            visible: 0,
+            hidden: None,
+            sighted: false,
+            preview: Box::default(),
+            gunner_yaw: None,
+            gunner_target: None,
+            gunner_share: None,
+            epoch: 0.,
+            mounted_feedback: Default::default(),
+        })
     }
     pub(crate) fn cockpit_class(&self, id: u32, generation: u32) -> Option<u32> {
         self.source(id as f64, generation as f64).map(|i| self.rows[i].class_hash)
@@ -674,8 +815,11 @@ impl Turrets {
         Some((t.clip.as_deref().unwrap_or("human_minigun_9pose"), t.nine))
     }
     pub fn muzzle_pose(&self, building: usize, barrel: Option<usize>) -> Option<TurretMuzzle> {
-        let turret = self.rows.iter().find(|t| t.building == Some(building) && t.shown)?;
-        self.muzzle(turret, barrel)
+        let index = self
+            .rows
+            .iter()
+            .position(|t| t.building == Some(building) && t.shown)?;
+        self.muzzle(index, barrel)
     }
     pub fn gun_pose(&mut self, gun: super::replay::MountedGun) -> Option<([f64; 3], [f64; 3])> {
         if gun.kind != k::TURRET || gun.seat != 0 || gun.slot != 0 {
@@ -683,7 +827,7 @@ impl Turrets {
         }
         let index = self.source(gun.identity.0.into(), gun.identity.1.into())?;
         let turret = &self.rows[index];
-        let muzzle = self.muzzle(turret, Some(gun.barrel))?;
+        let muzzle = self.muzzle(index, Some(gun.barrel))?;
         if turret.aim_node == turret.root_node {
             let (eye, direction) = gunner_eye(&turret.camera, &self.owner.turret_input[index * t::STRIDE..]);
             return Some((if turret.muzzles.is_empty() { eye } else { muzzle.origin }, direction));
@@ -697,7 +841,10 @@ impl Turrets {
         }
         (direction.length_sq() > 1e-8).then_some((muzzle.origin, arr(&direction)))
     }
-    fn muzzle(&self, turret: &Turret, barrel: Option<usize>) -> Option<TurretMuzzle> {
+    /// Where a round leaves the gun: its fire point with every barrel at rest,
+    /// since a kick is drawn only.
+    fn muzzle(&self, index: usize, barrel: Option<usize>) -> Option<TurretMuzzle> {
+        let turret = self.rows.get(index)?;
         let node = if !turret.muzzles.is_empty() {
             turret.muzzles[barrel.unwrap_or(0) % turret.muzzles.len()]
         } else {
@@ -707,14 +854,159 @@ impl Turrets {
         let m = &self.owner.nodes[at..at + 16];
         let root_at = turret.start + turret.root_node * n::STRIDE + n::WORLD;
         let r = &self.owner.nodes[root_at..root_at + 16];
+        let mut origin = [m[12], m[13], m[14]];
+        if let Some(offset) = self.owner.turret_rest_offset(index, node) {
+            for (at, by) in origin.iter_mut().zip(offset) {
+                *at += by;
+            }
+        }
         Some(TurretMuzzle {
-            origin: [m[12], m[13], m[14]],
+            origin,
             basis: basis_columns(m),
             root_basis: basis_columns(r),
         })
     }
+    fn receive_shots(&mut self, receiver: &Receiver) {
+        if !self.rows.iter().any(Turret::has_kicks) {
+            return;
+        }
+        for field in receiver.publications.iter() {
+            let Some(shot) = super::mounted_feedback::MountedShot::read(field) else {
+                continue;
+            };
+            let (id, generation) = (f64::from(shot.mount_id), f64::from(shot.mount_generation));
+            // Hulls draw their own guns' kicks.
+            if receiver.record(k::VEHICLE, id, generation).is_some() {
+                continue;
+            }
+            let tick = field.row[r::TICK];
+            let own = f64::from(shot.owner_id) == receiver.own.id
+                && f64::from(shot.owner_generation) == receiver.own.generation;
+            let seat = (shot.mount_id, shot.mount_generation, shot.seat);
+            if own
+                && self.mounted_feedback.claim(
+                    shot.owner_generation,
+                    seat,
+                    shot.weapon_id,
+                    shot.channel,
+                    tick,
+                )
+            {
+                continue;
+            }
+            let Some(index) = self
+                .source(id, generation)
+                .filter(|&i| self.rows[i].has_kicks())
+            else {
+                continue;
+            };
+            let pending = &mut self.rows[index].pending_kicks;
+            if pending.len() == PENDING_KICKS {
+                pending.remove(0);
+            }
+            pending.push(PendingKick {
+                position: shot.position,
+                tick,
+            });
+        }
+    }
+
+    /// Kick the barrel of every shot the playout clock has reached.
+    fn apply_kicks(&mut self, tick: f64) {
+        for index in 0..self.rows.len() {
+            while let Some(due) = self.rows[index]
+                .pending_kicks
+                .iter()
+                .position(|shot| shot.tick <= tick)
+            {
+                let shot = self.rows[index].pending_kicks.remove(due);
+                if self.rows[index].kicks.len() > 1 && shot.position.is_some() {
+                    self.pose_at(index, shot.tick);
+                }
+                let muzzle = self.fired_muzzle(index, shot.position);
+                let turret = &mut self.rows[index];
+                turret.next_muzzle = muzzle + 1;
+                if let Some(barrel) = turret.kicks[muzzle] {
+                    self.owner.kick_turret(index, barrel, shot.tick / 60.);
+                }
+            }
+        }
+    }
+
+    /// Pose a gun as it aimed at `tick`, for the muzzle a shot then left: the
+    /// nodes still hold the frame before, or nothing yet. The frame poses it
+    /// for drawing afterwards.
+    fn pose_at(&mut self, index: usize, tick: f64) {
+        let turret = &self.rows[index];
+        let mut input = [0.; t::STRIDE];
+        input.copy_from_slice(&self.owner.turret_input[index * t::STRIDE..][..t::STRIDE]);
+        // A capital ship's gun is aimed by its own snapshots, not by these.
+        if let Some(aim) = turret.heard.sample(tick).filter(|_| !turret.space_live) {
+            input[t::YAW] = aim[0];
+            input[t::PITCH] = aim[1];
+            input[t::GUN_YAW] = aim[2];
+            input[t::GUN_PITCH] = aim[3];
+        }
+        self.owner.pose_turret(index, &input, tick / 60.);
+    }
+
+    /// The muzzle a shot left: the nearest to where it did, else the next in turn.
+    fn fired_muzzle(&self, index: usize, position: Option<[f64; 3]>) -> usize {
+        let turret = &self.rows[index];
+        let count = turret.kicks.len();
+        let Some(from) = position.filter(|_| count > 1) else {
+            return turret.next_muzzle % count;
+        };
+        let away = |muzzle: usize| {
+            self.muzzle(index, Some(muzzle)).map_or(f64::INFINITY, |m| {
+                m.origin
+                    .iter()
+                    .zip(from)
+                    .map(|(a, b)| (a - b) * (a - b))
+                    .sum::<f64>()
+            })
+        };
+        (0..count)
+            .min_by(|&a, &b| away(a).total_cmp(&away(b)))
+            .unwrap_or(0)
+    }
+
+    /// Record a locally predicted shot so the player's own gun recoils at once,
+    /// and remember it to suppress the returning server copy.
+    pub(super) fn kick_predicted(
+        &mut self,
+        gun: super::replay::MountedGun,
+        own_generation: u32,
+        weapon_id: usize,
+        channel: usize,
+        shot_tick: f64,
+        shown_tick: f64,
+    ) -> Option<usize> {
+        if gun.kind != k::TURRET || gun.seat != 0 || gun.slot != 0 {
+            return None;
+        }
+        let index = self.source(gun.identity.0.into(), gun.identity.1.into())?;
+        let turret = &mut self.rows[index];
+        let muzzle = gun.barrel.checked_rem(turret.kicks.len())?;
+        let barrel = turret.kicks[muzzle]?;
+        turret.next_muzzle = muzzle + 1;
+        let seat = (gun.identity.0, gun.identity.1, gun.seat);
+        self.mounted_feedback
+            .remember(own_generation, seat, weapon_id, channel, shot_tick);
+        self.owner.kick_turret(index, barrel, shown_tick / 60.);
+        Some(index)
+    }
+
+    /// Draw a gun kicked by local prediction again, after the frame posed it.
+    pub(super) fn refresh_recoil(&mut self, index: usize, shown_tick: f64) {
+        self.owner.recoil_turret(index, shown_tick / 60.);
+        if let Some(turret) = self.rows.get_mut(index).filter(|t| t.shown) {
+            update_skin(&self.owner, turret);
+        }
+    }
+
     pub(super) fn frame(
-        &mut self, receiver: &Receiver, own: Option<&OwnSpaceOverride>, dt: f64,
+        &mut self, receiver: &Receiver, own: Option<&OwnSpaceOverride>, tick: f64, dt: f64,
         effects: &mut HullEffects, sight: &super::replicas::MountedSight<'_>,
     ) {
         let history = sight.input;
@@ -722,8 +1014,21 @@ impl Turrets {
         self.gunner_target = None;
         self.gunner_share = None;
         let slew_on = rule_on(receiver);
+        if self.epoch != receiver.epoch {
+            self.epoch = receiver.epoch;
+            self.mounted_feedback = Default::default();
+            for (index, turret) in self.rows.iter_mut().enumerate() {
+                turret.pending_kicks.clear();
+                self.owner.settle_turret(index);
+            }
+        }
         for row in receiver.active().filter(|r| r[r::KIND] == k::TURRET as f64) {
             if let Some((index, turret)) = self.rows.iter_mut().enumerate().find(|(_, t)| t.building == Some(row[r::BUILDING] as usize)) {
+                if (turret.id, turret.generation) != (row[r::ID], row[r::GENERATION]) {
+                    turret.pending_kicks.clear();
+                    turret.next_muzzle = 0;
+                    self.owner.settle_turret(index);
+                }
                 turret.id = row[r::ID];
                 turret.generation = row[r::GENERATION];
                 turret.shown = row[r::STATE] == 1.;
@@ -804,8 +1109,11 @@ impl Turrets {
                 }
             }
         }
+        self.receive_shots(receiver);
+        self.apply_kicks(tick);
         self.owner.input[f::VERSION] = VERSION as f64;
         self.owner.input[f::DT] = dt;
+        self.owner.input[f::TICK] = tick;
         self.owner.frame();
         self.visible = 0;
         for turret in &mut self.rows {
@@ -824,16 +1132,7 @@ impl Turrets {
                 continue;
             }
             self.visible += 1;
-            for (i, node) in turret.bones.iter().enumerate() {
-                let at = turret.start + node * n::STRIDE + n::WORLD;
-                let mut world = Matrix4::default();
-                world.elements.copy_from_slice(&self.owner.nodes[at..at + 16]);
-                let mut skin = Matrix4::default();
-                skin.multiply_matrices(&world, &turret.inverses[i]);
-                for (k, v) in skin.elements.iter().enumerate() {
-                    turret.skin[i * 16 + k] = *v as f32;
-                }
-            }
+            update_skin(&self.owner, turret);
         }
     }
     pub fn camera(&self, id: f64, generation: f64, x: &mut [f64]) -> Option<usize> {
@@ -1567,5 +1866,389 @@ mod aim_history_tests {
         // Nor does a clock that went back (a new battle on the same server).
         heard.push((7., 2.), 5., [2., 0., 0., 0.]);
         assert_eq!(heard.sample(4.), Some([2., 0., 0., 0.]));
+    }
+}
+
+#[cfg(test)]
+mod recoil_tests {
+    use super::*;
+    use crate::online::hulls::recoil_tests::{push_shot, test_collision};
+    use crate::online::replay::{History, MountedGun};
+    use crate::online::replicas::MountedSight;
+
+    const KEY: (u32, u32) = (5, 1);
+
+    fn node(parent: i32, at: [f64; 3]) -> Node {
+        let pose = [at[0], at[1], at[2], 0., 0., 0., 1., 1., 1., 1.];
+        Node {
+            parent,
+            pose,
+            matrix: Matrix4::default().elements,
+            auto: true,
+            skinned: false,
+        }
+    }
+    // Root, drum, gun, then a barrel to each side of it carrying its fire point.
+    fn rig() -> Vec<Node> {
+        vec![
+            node(-1, [0.; 3]),
+            node(0, [0., 1., 0.]),
+            node(1, [0., 0.5, 0.]),
+            node(2, [-1.5, 0., 0.5]),
+            node(2, [1.5, 0., 0.5]),
+            node(3, [0., 0., 2.]),
+            node(4, [0., 0., 2.]),
+        ]
+    }
+    fn authored(node: &str, fire_point: Option<&str>, recoil: f64) -> KickingBarrel {
+        KickingBarrel {
+            node: node.into(),
+            fire_point: fire_point.map(str::to_string),
+            recoil,
+        }
+    }
+    fn find(name: &str) -> Option<usize> {
+        [
+            "root", "drum", "gun", "barrel_l", "barrel_r", "hp_l", "hp_r",
+        ]
+        .iter()
+        .position(|n| *n == name)
+    }
+
+    /// One twin-barrelled gun: the left barrel kicks 0.25 m, the right 0.5 m.
+    fn turrets() -> Turrets {
+        let barrels = [
+            authored("barrel_l", Some("hp_l"), 0.25),
+            authored("barrel_r", None, 0.5),
+        ];
+        let muzzles = vec![5, 6];
+        let (barrels, kicks) = link_barrels(&barrels, &muzzles, &rig(), find);
+        let mut owner = Box::new(Props::new());
+        let start = owner.add_turret(Descriptor {
+            scene: Input {
+                nodes: rig(),
+                bones: vec![3, 4],
+                parent: None,
+            },
+            seat: 0,
+            source_shown: false,
+            turn_rate: 2.,
+            drum: 1,
+            gun: 2,
+            parent_turn: Some([0., 0., 0., 1.]),
+            gun_bind: Some([0., 0., 0., 1.]),
+            up: [0., 1., 0.],
+            yaw_factor: 1.,
+            pitch_factor: 0.,
+            barrels,
+        });
+        let row = Turret {
+            class_hash: 1,
+            building: Some(0),
+            instance: 0,
+            start,
+            bones: vec![3, 4],
+            muzzles,
+            aim_node: 2,
+            solver: None,
+            root_node: 0,
+            inverses: vec![Matrix4::default(); 2],
+            skin: vec![0.; 2 * 16],
+            parts: Vec::new(),
+            id: -1.,
+            generation: 0.,
+            shown: true,
+            space_live: false,
+            health: 100.,
+            node_count: 7,
+            effects: None,
+            body: Body::default(),
+            clip: None,
+            nine: false,
+            camera: vec![0.; bfe_presentation::layout::camera_frame::STRIDE],
+            zoom: None,
+            scope: "weapon_scope".into(),
+            aim: super::super::seat_view::View::new(&serde_json::json!({})),
+            heard: AimHistory::default(),
+            kicks,
+            pending_kicks: Vec::with_capacity(PENDING_KICKS),
+            next_muzzle: 0,
+        };
+        Turrets {
+            owner,
+            rows: vec![row],
+            visible: 0,
+            hidden: None,
+            sighted: false,
+            preview: Box::default(),
+            gunner_yaw: None,
+            gunner_target: None,
+            gunner_share: None,
+            epoch: 0.,
+            mounted_feedback: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_muzzle_kicks_the_barrel_its_class_or_its_model_ties_it_to() {
+        let kicks = |barrels: &[KickingBarrel], muzzles: &[usize]| {
+            link_barrels(barrels, muzzles, &rig(), find).1
+        };
+        // By the model alone, whatever order the class lists them in.
+        assert_eq!(
+            kicks(
+                &[
+                    authored("barrel_r", None, 0.5),
+                    authored("barrel_l", None, 0.5)
+                ],
+                &[5, 6]
+            ),
+            [Some(1), Some(0)]
+        );
+        // The class's own word comes first, and holds against the model's.
+        assert_eq!(
+            kicks(&[authored("barrel_l", Some("hp_r"), 0.5)], &[5, 6]),
+            [None, Some(0)]
+        );
+        // Even for the only barrel and the only muzzle, or a fire point the model lacks.
+        for named in ["hp_r", "missing"] {
+            assert_eq!(
+                kicks(&[authored("barrel_l", Some(named), 0.5)], &[5]),
+                [None],
+                "{named}"
+            );
+        }
+        // A muzzle beside a barrel kicks nothing, unless the gun has only the two.
+        assert_eq!(
+            kicks(&[authored("barrel_l", None, 0.5)], &[5, 6]),
+            [Some(0), None]
+        );
+        assert_eq!(kicks(&[authored("barrel_l", None, 0.5)], &[2]), [Some(0)]);
+        // A barrel the model lacks, or none at all.
+        assert_eq!(kicks(&[authored("missing", None, 0.5)], &[5]), [None]);
+        assert_eq!(kicks(&[], &[5, 6]), [None, None]);
+    }
+
+    #[test]
+    fn a_gun_without_recoil_does_not_kick_its_other_weapons_barrel() {
+        let class: Vec<(String, String)> = [
+            ("WeaponSection", "1"),
+            ("WeaponName", "zed_main"),
+            ("AimerNodeName", "gun"),
+            ("BarrelNodeName", "barrel_l"),
+            ("FirePointName", "hp_l"),
+            ("WeaponSection", "2"),
+            ("WeaponName", "zed_second"),
+            ("AimerNodeName", "gun"),
+            ("BarrelNodeName", "barrel_r"),
+            ("BarrelRecoil", "0.5"),
+            ("FirePointName", "hp_r"),
+        ]
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .to_vec();
+        let kicks = |weapon: &str, muzzle: usize| {
+            let barrels = bfe_content::vehicle_swbf2::kicking_barrels(&class, weapon);
+            link_barrels(&barrels, &[muzzle], &rig(), find).1
+        };
+        assert_eq!(kicks("zed_main", 5), [None]);
+        assert_eq!(kicks("zed_second", 6), [Some(0)]);
+        // The second weapon's barrel is tied to its own fire point alone.
+        assert_eq!(kicks("zed_second", 5), [None]);
+        // A side roster can supply the primary gun while the flattened
+        // settings and the vehicle pack both point at the secondary.
+        let placed = bfe_content::json::parse(r#"{"weapon":{"class":"zed_main"}}"#).unwrap();
+        assert_eq!(kicks(recoil_weapon(&placed, "zed_second"), 6), [None]);
+        assert_eq!(kicks(recoil_weapon(&bfe_content::Value::Null, "zed_second"), 6), [Some(0)]);
+    }
+
+    /// The gun's record while it aims at `yaw`.
+    fn aimed(generation: u32, yaw: f64) -> [f64; r::STRIDE] {
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::TURRET as f64;
+        row[r::ID] = f64::from(KEY.0);
+        row[r::GENERATION] = f64::from(generation);
+        row[r::STATE] = 1.;
+        row[r::HEALTH] = 100.;
+        row[r::YAW] = yaw;
+        row[r::GUN_PITCH] = 0.3;
+        row
+    }
+    fn shot(owner: u32, tick: f64, from: [f64; 3], receiver: &mut Receiver, serial: u32) {
+        push_shot(
+            receiver,
+            serial,
+            tick,
+            serde_json::json!({
+                "kind": "shot", "ownerId": owner, "ownerGeneration": 1,
+                "mountId": KEY.0, "mountGeneration": KEY.1,
+                "seat": 0, "channel": 0, "weaponId": 7, "position": from
+            }),
+        );
+    }
+    /// Where a round leaves the barrel of a gun drawn at `yaw`.
+    fn left_from(yaw: f64, barrel: usize) -> [f64; 3] {
+        let mut drawn = turrets();
+        drawn.owner.turret_input[t::YAW] = yaw;
+        drawn.owner.turret_input[t::GUN_PITCH] = 0.3;
+        drawn.owner.input[f::VERSION] = VERSION as f64;
+        drawn.owner.frame();
+        drawn.muzzle(0, Some(barrel)).unwrap().origin
+    }
+    /// How far each barrel is drawn back.
+    fn drawn_back(turrets: &Turrets) -> [f64; 2] {
+        [5, 6].map(|muzzle| {
+            turrets
+                .owner
+                .turret_rest_offset(0, muzzle)
+                .map_or(0., |by| by.iter().map(|x| x * x).sum::<f64>().sqrt())
+        })
+    }
+    fn assert_back(turrets: &Turrets, want: [f64; 2], when: &str) {
+        let back = drawn_back(turrets);
+        assert!(
+            back.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9),
+            "{when}: {back:?}, not {want:?}"
+        );
+    }
+
+    #[test]
+    fn a_shot_in_a_guns_first_frame_kicks_the_barrel_it_left() {
+        let (collision, world) = test_collision();
+        let history = History::default();
+        let sight = MountedSight::for_test(&history, &collision, world, 10, &[]);
+        for (barrel, want) in [(0, [0.25, 0.]), (1, [0., 0.5])] {
+            let mut turrets = turrets();
+            let mut fx = HullEffects::default();
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            receiver.set_test_row(0, aimed(1, 0.7));
+            shot(99, 60., left_from(0.7, barrel), &mut receiver, 1);
+            turrets.frame(&receiver, None, 60., 1. / 60., &mut fx, &sight);
+            assert_back(&turrets, want, &format!("barrel {barrel}"));
+        }
+    }
+
+    #[test]
+    fn a_shot_from_a_turning_gun_kicks_the_barrel_it_left() {
+        // Far enough round that the right muzzle ends up nearer to where the left one was.
+        const TURNED: f64 = 2.8;
+        let apart = |a: [f64; 3], b: [f64; 3]| -> f64 {
+            a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum()
+        };
+        let from = left_from(TURNED, 1);
+        assert!(apart(from, left_from(0., 0)) < apart(from, left_from(0., 1)));
+
+        let (collision, world) = test_collision();
+        let history = History::default();
+        let sight = MountedSight::for_test(&history, &collision, world, 10, &[]);
+        let mut turrets = turrets();
+        let mut fx = HullEffects::default();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let mut step = |turrets: &mut Turrets, receiver: &mut Receiver, yaw: f64, tick: f64| {
+            receiver.clock.arrive(tick, tick / 60., 3.).unwrap();
+            receiver.clock.shown = tick;
+            receiver.set_test_row(0, aimed(1, yaw));
+            turrets.frame(receiver, None, tick, 1. / 60., &mut fx, &sight);
+            receiver.publications.clear();
+        };
+        step(&mut turrets, &mut receiver, 0., 60.);
+        assert_back(&turrets, [0., 0.], "before it fires");
+        // It turns and fires between two frames.
+        shot(99, 66., from, &mut receiver, 1);
+        step(&mut turrets, &mut receiver, TURNED, 66.);
+        assert_back(&turrets, [0., 0.5], "turned");
+        // Once more, but it has turned back by the frame that draws the shot.
+        step(&mut turrets, &mut receiver, 0., 120.);
+        step(&mut turrets, &mut receiver, TURNED, 126.);
+        assert_back(&turrets, [0., 0.], "between shots");
+        shot(99, 126., from, &mut receiver, 2);
+        step(&mut turrets, &mut receiver, 0., 132.);
+        assert_back(&turrets, [0., 0.3], "turned back");
+        // The gun itself is drawn, and fires, at its present aim.
+        let muzzle = turrets.muzzle(0, Some(1)).unwrap().origin;
+        assert!(apart(muzzle, left_from(0., 1)) < 1e-18);
+    }
+
+    #[test]
+    fn a_fixed_guns_barrels_recoil_for_every_client_without_moving_its_shots() {
+        let mut turrets = turrets();
+        let (collision, world) = test_collision();
+        let history = History::default();
+        let sight = MountedSight::for_test(&history, &collision, world, 10, &[]);
+        let mut fx = HullEffects::default();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.own.id = 10.;
+        receiver.own.generation = 1.;
+        let mut step =
+            |turrets: &mut Turrets, receiver: &mut Receiver, generation: u32, tick: f64| {
+                receiver.set_test_row(0, aimed(generation, 0.7));
+                turrets.frame(receiver, None, tick, 1. / 60., &mut fx, &sight);
+                receiver.publications.clear();
+            };
+        let gun = |barrel| MountedGun {
+            kind: k::TURRET,
+            identity: KEY,
+            seat: 0,
+            slot: 0,
+            barrel,
+        };
+        let place = |turrets: &Turrets, barrel: usize| -> [f64; 3] {
+            std::array::from_fn(|axis| f64::from(turrets.rows[0].skin[barrel * 16 + 12 + axis]))
+        };
+
+        step(&mut turrets, &mut receiver, 1, 60.);
+        let rest = [place(&turrets, 0), place(&turrets, 1)];
+        let aims = [
+            turrets.gun_pose(gun(0)).unwrap(),
+            turrets.gun_pose(gun(1)).unwrap(),
+        ];
+        let along = aims[0].1;
+        // How far a barrel is drawn back along the gun, with its shots unmoved.
+        let check = |turrets: &mut Turrets, want: [f64; 2], when: &str| {
+            for barrel in 0..2 {
+                let at = place(turrets, barrel);
+                for axis in 0..3 {
+                    let drawn = rest[barrel][axis] - want[barrel] * along[axis];
+                    assert!(
+                        (at[axis] - drawn).abs() < 1e-5,
+                        "{when}: barrel {barrel} at {at:?}"
+                    );
+                }
+                let (origin, direction) = turrets.gun_pose(gun(barrel)).unwrap();
+                assert!(
+                    origin
+                        .iter()
+                        .zip(aims[barrel].0)
+                        .all(|(a, b)| (a - b).abs() < 1e-9),
+                    "{when}: shot {barrel} moved"
+                );
+                assert_eq!(direction, aims[barrel].1, "{when}: aim {barrel} moved");
+            }
+        };
+
+        // Another player's round, heard ahead of the clock that draws it, from the right barrel.
+        shot(99, 66., aims[1].0, &mut receiver, 1);
+        step(&mut turrets, &mut receiver, 1, 63.);
+        check(&mut turrets, [0., 0.], "before the shot is shown");
+        for (tick, back) in [(66., 0.5), (72., 0.3), (78., 0.1), (81., 0.), (90., 0.)] {
+            step(&mut turrets, &mut receiver, 1, tick);
+            check(&mut turrets, [0., back], &format!("tick {tick}"));
+        }
+
+        // The player's own round kicks in the frame it is predicted.
+        step(&mut turrets, &mut receiver, 1, 120.);
+        assert_eq!(turrets.kick_predicted(gun(0), 1, 7, 0, 122., 120.), Some(0));
+        turrets.refresh_recoil(0, 120.);
+        check(&mut turrets, [0.25, 0.], "predicted");
+        // The server's copy of it would still be 0.1 m back at tick 135: it kicks nothing.
+        shot(10, 126., aims[0].0, &mut receiver, 2);
+        step(&mut turrets, &mut receiver, 1, 135.);
+        check(&mut turrets, [0., 0.], "returned");
+
+        // A rebuilt gun does not finish the old one's kick.
+        shot(99, 150., aims[1].0, &mut receiver, 3);
+        step(&mut turrets, &mut receiver, 1, 150.);
+        check(&mut turrets, [0., 0.5], "last shot");
+        step(&mut turrets, &mut receiver, 2, 151.);
+        assert_eq!(place(&turrets, 1), rest[1]);
     }
 }

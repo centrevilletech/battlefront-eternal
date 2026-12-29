@@ -1115,11 +1115,12 @@ impl Replicas {
                 first_person: self.mounted_first_person,
             };
             self.hulls.frame(receiver, tick, dt, &prediction.fleet, &mut self.combat.hull_fx, &sight);
-            self.turrets.frame(receiver, prediction.space.as_ref().and_then(|s| s.override_pose.as_ref()), dt, &mut self.combat.hull_fx, &sight);
+            self.turrets.frame(receiver, prediction.space.as_ref().and_then(|s| s.override_pose.as_ref()), tick, dt, &mut self.combat.hull_fx, &sight);
         }
         // Mounted rounds need the *current* pose, including seat previews.
         // A missing rig leaves the authoritative launch in charge.
         let mut recoiled_slot = None;
+        let mut recoiled_turret = None;
         for shot in &prediction.shots {
             if let Some(recon) = shot.recon {
                 let (collision, world) = (&self.collision, self.world);
@@ -1151,6 +1152,15 @@ impl Replicas {
                 let weapon_id = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
                 if let Some(slot) = self.hulls.kick_predicted(gun, self.own.1, weapon_id, shot.button as usize, shot.tick, tick) {
                     recoiled_slot = Some(slot);
+                } else if let Some(turret) = self.turrets.kick_predicted(
+                    gun,
+                    self.own.1,
+                    weapon_id,
+                    shot.button as usize,
+                    shot.tick,
+                    tick,
+                ) {
+                    recoiled_turret = Some(turret);
                 }
                 ray
             } else {
@@ -1198,6 +1208,9 @@ impl Replicas {
         }
         if let Some(slot) = recoiled_slot {
             self.hulls.refresh_recoil(slot, tick);
+        }
+        if let Some(turret) = recoiled_turret {
+            self.turrets.refresh_recoil(turret, tick);
         }
         if let (Some(effects), Some(space_history)) = (&mut self.space_effects, &receiver.space) {
             effects.repose_beams(space_history, receiver.clock.shown, Some(&self.turrets), &mut *self.combat);

@@ -1449,39 +1449,10 @@ impl Hulls {
     }
 
     fn receive_shots(&mut self, receiver: &Receiver) {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct ShotEvent<'a> {
-            kind: &'a str,
-            #[serde(default)]
-            owner_id: u32,
-            #[serde(default)]
-            owner_generation: u32,
-            #[serde(default)]
-            mount_id: u32,
-            #[serde(default)]
-            mount_generation: u32,
-            #[serde(default)]
-            seat: usize,
-            #[serde(default)]
-            channel: usize,
-            #[serde(default)]
-            weapon_id: usize,
-            #[serde(default)]
-            position: Option<[f64; 3]>,
-            #[serde(default)]
-            repair: bool,
-        }
         for field in receiver.publications.iter() {
-            if field.row[r::KIND] != k::COMBAT as f64 || field.row[r::SCHEMA] != 8. {
-                continue;
-            }
-            let Ok(event) = serde_json::from_slice::<ShotEvent>(&field.bytes[..field.length]) else {
+            let Some(event) = super::mounted_feedback::MountedShot::read(field) else {
                 continue;
             };
-            if event.kind != "shot" || event.mount_id == 0 || event.repair {
-                continue;
-            }
             let own = event.owner_id as f64 == receiver.own.id
                 && event.owner_generation as f64 == receiver.own.generation;
             if own && self.mounted_feedback.claim(
@@ -2469,7 +2440,7 @@ mod cockpit_tests {
 }
 
 #[cfg(test)]
-mod recoil_tests {
+pub(super) mod recoil_tests {
     use super::*;
     use crate::online::hull_effects::HullEffects;
     use crate::online::hull_replay::Fleet;
@@ -2480,7 +2451,7 @@ mod recoil_tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    fn test_collision() -> (Rc<RefCell<Box<CollisionOwner>>>, u32) {
+    pub(in crate::online) fn test_collision() -> (Rc<RefCell<Box<CollisionOwner>>>, u32) {
         let mut owner = Box::new(CollisionOwner::new());
         let verts = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
         let idx = [0u32, 1, 2];
@@ -2643,7 +2614,12 @@ mod recoil_tests {
         row
     }
 
-    fn push_shot(receiver: &mut Receiver, serial: u32, tick: f64, payload: Value) {
+    pub(in crate::online) fn push_shot(
+        receiver: &mut Receiver,
+        serial: u32,
+        tick: f64,
+        payload: Value,
+    ) {
         let mut row = [0.; r::STRIDE];
         row[r::KIND] = k::COMBAT as f64;
         row[r::ID] = serial as f64;
