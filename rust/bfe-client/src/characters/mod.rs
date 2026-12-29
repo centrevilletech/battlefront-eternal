@@ -3177,7 +3177,7 @@ mod thrown_tests {
         receiver
     }
 
-    /// The whole snapshot of `tick`, with these seats taken.
+    /// The shared seat data of `tick`, without the own correction that completes the frame.
     fn hear_seats(receiver: &mut Receiver, tick: u32, entries: &[space::SeatEntry]) {
         use bfe_sim::gen::{WireField, WireSnapshot};
         let mut payload = space::REVISION.to_le_bytes().to_vec();
@@ -3260,6 +3260,12 @@ mod thrown_tests {
         // boarded: the one snapshot that marks the move as a cut can be lost.
         hear_seats(&mut receiver, 15, &[]);
         flag.position = [97., 0., 50.];
+        // The shared seats arrive before the complete snapshot. The display still holds the
+        // last piloted frame until the next hull publication shows the empty cockpit.
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 13.5, &flag), [96., 2.35, 50.]);
+        (frame.tick, frame.prev_tick) = (15, Some(12));
+        frame.hulls.push(Hull { pilot_unit: None, previous: pose(96.), current: pose(100.), ..Default::default() });
+        receiver.space.as_mut().unwrap().publish(&mut frame);
         assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 12., &flag), [96., 2.35, 50.]);
         assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 13.5, &flag), [97., 2.35, 50.]);
         hear_body(&mut chars, unit, 15, flag.position);
