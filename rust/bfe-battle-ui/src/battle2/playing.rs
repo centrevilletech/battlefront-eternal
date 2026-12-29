@@ -48,8 +48,9 @@ pub(super) fn draw(
     hurt(p, v, f, &mut memory.hurt);
     flag_world_marks(p, v);
     let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
-    // A sight hides the rings.
-    let mut flight_rings = (!scoped).then_some(([0., 0.], CENTRE));
+    // A scope hides the rings, as does a pilot's aim outside the view.
+    let hidden_pilot = flying && !v.aim.visible && v.vehicle.is_some_and(|seat| seat.seat == super::Seat::Pilot);
+    let mut flight_rings = (!scoped && !hidden_pilot).then_some(([0., 0.], CENTRE));
     if show_reticle && v.aim.visible {
         // The reticle follows the projected aim, which is a point of the whole window.
         p.place(CENTRE);
