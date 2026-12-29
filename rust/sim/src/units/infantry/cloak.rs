@@ -1131,7 +1131,7 @@ mod tests {
     }
 
     /// A world holding one living player's Spy with this field and stamina.
-    fn live_spy(def: CloakDef, tuning: Tuning) -> (World, Ref<Unit>, crate::store::StrId) {
+    fn live_spy(def: CloakDef, tuning: Tuning) -> (Box<World>, Ref<Unit>, crate::store::StrId) {
         let mut world = World::new();
         crate::units::f3::f3_init_in(&mut world, 0, 0.0, 0);
         let class_name = world.sim.strings.intern_str("all_inf_officer");
