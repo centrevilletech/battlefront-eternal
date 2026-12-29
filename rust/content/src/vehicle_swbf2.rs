@@ -554,10 +554,11 @@ pub struct KickingBarrel {
     pub recoil: f64,
 }
 
-/// The barrels a class both names and gives a `BarrelRecoil`, in order. As for the hulls, a recoil
-/// without a barrel of its own (our record then names the aimer's node) kicks nothing, and neither
-/// does an aimer that only carries others.
-pub fn kicking_barrels(properties: &[(String, String)]) -> Vec<KickingBarrel> {
+/// The barrels a class both names and gives a `BarrelRecoil` under its weapon `weapon`, in order. As
+/// for the hulls, a recoil without a barrel of its own (our record then names the aimer's node) kicks
+/// nothing, and neither does an aimer that only carries others. An aimer the class puts under no named
+/// weapon is `weapon`'s only when the class names no other.
+pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<KickingBarrel> {
     let value = |barrel: &[(String, String)], key: &str| -> Option<String> {
         barrel
             .iter()
@@ -565,13 +566,21 @@ pub fn kicking_barrels(properties: &[(String, String)]) -> Vec<KickingBarrel> {
             .map(|(_, v)| v.trim().to_string())
             .filter(|v| !v.is_empty())
     };
+    let seats = seats(properties);
+    let wanted = |class: &str| class.trim().eq_ignore_ascii_case(weapon.trim());
+    let only = seats
+        .iter()
+        .flat_map(|s| &s.weapons)
+        .filter_map(|w| w.class.as_deref())
+        .all(wanted);
     let mut out = Vec::new();
-    for seat in seats(properties) {
-        for aimer in seat
-            .aimers
+    for seat in &seats {
+        let unnamed = seat.aimers.iter().filter(|_| only);
+        let weapons = seat
+            .weapons
             .iter()
-            .chain(seat.weapons.iter().flat_map(|w| &w.aimers))
-        {
+            .filter(|w| w.class.as_deref().map_or(only, wanted));
+        for aimer in unnamed.chain(weapons.flat_map(|w| &w.aimers)) {
             if value(&aimer.keys, "HierarchyLevel")
                 .and_then(|v| leading_number(&v))
                 .is_some_and(|n| n != 0.0)
@@ -1781,7 +1790,7 @@ mod tests {
 
     #[test]
     fn a_placed_gun_kicks_only_the_barrels_its_class_names_with_a_recoil() {
-        let kicking = |props: &[(&str, &str)]| kicking_barrels(&pairs(props));
+        let kicking = |props: &[(&str, &str)]| kicking_barrels(&pairs(props), "zed_gun");
         let barrel = |node: &str, fire_point: Option<&str>, recoil: f64| KickingBarrel {
             node: node.into(),
             fire_point: fire_point.map(str::to_string),
@@ -1832,6 +1841,48 @@ mod tests {
         ] {
             assert!(kicking(still).is_empty(), "{still:?}");
         }
+    }
+
+    #[test]
+    fn a_placed_gun_kicks_no_barrel_of_a_weapon_it_does_not_fire() {
+        // The main gun gives no recoil; the second weapon's barrel has one.
+        let mut class = pairs(&[
+            ("WeaponSection", "1"),
+            ("WeaponName", "zed_main"),
+            ("AimerNodeName", "aimer"),
+            ("BarrelNodeName", "barrel_main"),
+            ("FirePointName", "hp_main"),
+            ("WeaponSection", "2"),
+            ("WeaponName", "zed_second"),
+            ("AimerNodeName", "aimer"),
+            ("BarrelNodeName", "barrel_second"),
+            ("BarrelRecoil", "0.4"),
+            ("FirePointName", "hp_second"),
+        ]);
+        let second = KickingBarrel {
+            node: "barrel_second".into(),
+            fire_point: Some("hp_second".into()),
+            recoil: 0.4,
+        };
+        assert!(kicking_barrels(&class, "zed_main").is_empty());
+        assert_eq!(kicking_barrels(&class, "ZED_Second"), [second.clone()]);
+        assert!(kicking_barrels(&class, "").is_empty());
+        // An aimer above both weapons could be either's, so it is neither's.
+        class.splice(
+            0..0,
+            pairs(&[
+                ("AimerNodeName", "aimer"),
+                ("BarrelNodeName", "barrel_loose"),
+                ("BarrelRecoil", "0.2"),
+            ]),
+        );
+        assert!(kicking_barrels(&class, "zed_main").is_empty());
+        assert_eq!(kicking_barrels(&class, "zed_second"), [second]);
+        // Above the only weapon, it is that weapon's.
+        class.truncate(5);
+        let loose = kicking_barrels(&class, "zed_main");
+        assert_eq!(loose.len(), 1);
+        assert_eq!(loose[0].node, "barrel_loose");
     }
 
     #[test]

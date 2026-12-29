@@ -358,6 +358,11 @@ impl Props {
         turret.recoil(now);
         turret.scene.publish(&mut self.nodes);
     }
+    /// Pose turret `index` alone by `input` at `now` (s), to ask where its parts were. The next
+    /// `frame` poses it by its own input again.
+    pub fn pose_turret(&mut self, index: usize, input: &[f64], now: f64) {
+        self.turrets[index].present(input, now, &mut self.nodes);
+    }
     /// `Turret::rest_offset` of a turret's node.
     pub fn turret_rest_offset(&self, index: usize, node: usize) -> Option<[f64; 3]> {
         self.turrets.get(index)?.rest_offset(node)
