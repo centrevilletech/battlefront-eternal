@@ -219,12 +219,16 @@ pub struct Angles {
 
 /// linearAim(unit, point, dt, yawRate, pitchRate, fast, out).
 pub fn linear_aim<W: World + ?Sized>(w: &mut W, unit: &UnitView, point: &Vector3, dt: f64, yaw_rate: f64, pitch_rate: f64, fast: bool) -> Angles {
-    let mut out = Angles::default();
     let origin = w.origin(unit.obj);
-    let mut q = Vector3::default();
-    q.sub_vectors(point, &origin);
-    let flat = hypot(q.x, q.z);
     let fwd = w.forward(unit.obj);
+    linear_angles(&origin, &fwd, point, dt, yaw_rate, pitch_rate, fast)
+}
+
+fn linear_angles(origin: &Vector3, fwd: &Vector3, point: &Vector3, dt: f64, yaw_rate: f64, pitch_rate: f64, fast: bool) -> Angles {
+    let mut out = Angles::default();
+    let mut q = Vector3::default();
+    q.sub_vectors(point, origin);
+    let flat = hypot(q.x, q.z);
     let (fx, fz) = (fwd.x, fwd.z);
     let fl = or(Some(hypot(fx, fz)), 1.0);
     if flat > 1e-6 {
@@ -453,10 +457,22 @@ pub fn walker_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
     let m = translate(unit, req, or(c.max_speed, 1.0), 0.0, env.has_path);
     out.forward = m.forward;
     out.right = 0.0;
+    let swbf2 = w.uses_swbf2();
     let max_pitch = c.max_pitch_speed.unwrap_or(0.5);
     if req.is_some_and(|r| r.valid) && !arrived(&m, env) {
         let point = facing_point(unit, req, None, false, 0.0);
-        let angles = linear_aim(w, unit, &point, dt, c.max_turn_speed.unwrap_or(2.0), max_pitch, false);
+        let rate = c.max_turn_speed.unwrap_or(2.0);
+        // An eye outside the arrival radius can pass the waypoint before
+        // the hull arrives. When the route reports a stationary walker,
+        // turn from the hull, like translate's five-degree walk test.
+        let eye = w.origin(unit.obj);
+        let angles = if !swbf2 && env.has_path && env.status == 2.0 && !m.near
+            && hypot(eye.x - unit.position.x, eye.z - unit.position.z) > arrival_radius(unit)
+        {
+            linear_angles(&unit.position, &body_forward(unit), &point, dt, rate, max_pitch, false)
+        } else {
+            linear_angles(&eye, &w.forward(unit.obj), &point, dt, rate, max_pitch, false)
+        };
         out.turn = angles.turn;
     } else if let Some(a) = aim {
         let angles = linear_aim(w, unit, a, dt, c.max_yaw_speed.unwrap_or(1.0), max_pitch, false);
@@ -472,7 +488,6 @@ pub fn walker_input<W: World + ?Sized>(w: &mut W, unit: &UnitView, request: Opti
     }
     let yaw = unit.body_yaw;
     let turning = req.is_some_and(|r| r.valid) && !m.near && m.forward == 0.0;
-    let swbf2 = w.uses_swbf2();
     let (holding, pressing, recovering, wedged, blocked) = steer_state(w, unit.obj, |st| {
     if !turning || !(abs(yaw - num(st.turn_yaw)) < 0.01) {
         st.turn_yaw = Some(yaw);
@@ -749,20 +764,21 @@ mod hover_recovery_tests {
     /// read; every other service is unused.
     struct Deck {
         steer: Option<Steer>,
+        swbf2: bool,
         enhanced: bool,
         behind: Option<f64>,
         ahead: Option<f64>,
     }
     impl Deck {
         fn new(enhanced: bool) -> Deck {
-            Deck { steer: None, enhanced, behind: None, ahead: Some(0.0) }
+            Deck { steer: None, swbf2: true, enhanced, behind: None, ahead: Some(0.0) }
         }
     }
     impl crate::ai::vehicles::random::Draws for Deck {
         fn next_a(&mut self) -> u32 { 0 }
     }
     impl World for Deck {
-        fn uses_swbf2(&self) -> bool { true }
+        fn uses_swbf2(&self) -> bool { self.swbf2 }
         fn uses_enhanced(&self) -> bool { self.enhanced }
         fn now(&self) -> f64 { unimplemented!() }
         fn settings(&self) -> &Settings { unimplemented!() }
@@ -874,6 +890,41 @@ mod hover_recovery_tests {
         let out = input(&mut classic, &request, 10.0, 1.0, 1.0 / 60.0);
         assert_eq!((out.forward, out.turn), (-1.0, 0.5), "{out:?}");
         assert!(out.right != 0.0, "Classic keeps its sideways stick: {out:?}");
+    }
+
+    #[test]
+    fn a_2004_walker_turns_its_body_to_walk_even_when_the_eye_is_on_the_waypoint() {
+        let mut unit = UnitView { kind: kind::WALKER, position: Vector3::new(-1.0, 1.0, -9.0), ..tank() };
+        // The eye at (0, 1, 0) faces the point. The hull is six degrees off.
+        let point = Vector3::new(0.0, 1.0, 0.25);
+        let request = Request { valid: true, steering_target: point, ..Request::default() };
+        let mut env = Env { now: 10.0, has_path: true, status: 2.0, min_fly_height: 0.0,
+            max_fly_height: 0.0, controller: None, objective: true };
+        let mut w = Deck::new(false);
+        let mut out = Stick::default();
+        walker_input(&mut w, &unit, Some(&request), None, 1.0 / 60.0, &env, &mut out);
+        assert_eq!((out.forward, out.turn), (0.0, 0.0), "2005 keeps its steering");
+        w.swbf2 = false;
+        env.status = 0.0;
+        walker_input(&mut w, &unit, Some(&request), None, 1.0 / 60.0, &env, &mut out);
+        assert_eq!((out.forward, out.turn), (0.0, 0.0), "leave a normal turn alone");
+        env.status = 2.0;
+        let mut small = unit.clone();
+        small.position.z = 0.0;
+        let ahead = Request { steering_target: Vector3::new(0.0, 1.0, 9.0), ..request };
+        walker_input(&mut w, &small, Some(&ahead), None, 1.0 / 60.0, &env, &mut out);
+        assert_eq!(out.turn, 0.0, "leave a short mount alone");
+        let passed = Request { steering_target: Vector3::new(0.0, 1.0, -4.5), ..request };
+        walker_input(&mut w, &unit, Some(&passed), None, 1.0 / 60.0, &env, &mut out);
+        assert_eq!(out.turn, -1.0, "the eye has already passed the point");
+        walker_input(&mut w, &unit, Some(&request), None, 1.0 / 60.0, &env, &mut out);
+        assert_eq!((out.forward, out.turn), (0.0, -1.0));
+        unit.body_yaw = atan2(1.0, 9.25);
+        walker_input(&mut w, &unit, Some(&request), None, 1.0 / 60.0, &env, &mut out);
+        assert!(out.forward > 0.99 && abs(out.turn) < 1e-9);
+        unit.body_yaw = 0.0;
+        walker_input(&mut w, &unit, None, Some(&point), 1.0 / 60.0, &env, &mut out);
+        assert_eq!((out.forward, out.turn), (0.0, 0.0), "a stopped gun still aims from the eye");
     }
 
     /// A tauntaun held by walls, unable to move or turn: it backs off at a walk, not its 20 m/s, and not for good:
