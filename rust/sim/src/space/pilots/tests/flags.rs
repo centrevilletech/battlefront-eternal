@@ -340,7 +340,8 @@ fn a_carrier_reaches_an_area_in_front_of_a_ships_hull() {
 fn a_hull_behind_the_flag_hides_no_rock_that_drifts_across_the_way_to_it() {
     // At 47 m/s the craft needs 67 m to turn from a hull. The rock is 30 m to
     // the side and meets the craft in a second, 47 m ahead of it.
-    for (flag, hull, rock) in [(60.0, 100.0, true), (60.0, 100.0, false), (60.0, 64.0, false), (120.0, 100.0, false)] {
+    let mut unobstructed = None;
+    for (flag, hull, rock) in [(60.0, 1000.0, true), (60.0, 100.0, true), (60.0, 100.0, false), (60.0, 64.0, false), (120.0, 100.0, false)] {
         let wall = ([-300.0, 0.0, hull], [300.0, 600.0, hull + 20.0]);
         let mut kernel = None;
         let objects = |w: &mut World, cw: usize| {
@@ -364,8 +365,18 @@ fn a_hull_behind_the_flag_hides_no_rock_that_drifts_across_the_way_to_it() {
         // so near behind it that he could not turn from it any more.
         let hull_ahead = hull < flag || hull < 70.0;
         assert_eq!((bot.avoid_hull, pilots.census.hull_avoidances), (rock || hull_ahead, u32::from(rock || hull_ahead)), "flag {flag}, hull {hull}, rock {rock}");
-        // Up along the hull's face, but level round the rock.
-        assert_eq!(bot.avoid_dir[1] > 0.5, hull_ahead, "{:?}", bot.avoid_dir);
+        // A wall beyond the flag must leave the same escape as a rock alone.
+        // A direct collision need not produce a horizontal escape.
+        if rock {
+            let space = w.space().unwrap();
+            let drift = steer::watch_drift(&space.fighters[0], &space.profiles[0], &space.world_anims, &w.collision, None).unwrap();
+            assert_eq!(drift.body, kernel.unwrap() as i32);
+            assert!(drift.distance < flag);
+            assert_eq!(*unobstructed.get_or_insert(bot.avoid_dir), bot.avoid_dir);
+        } else if hull_ahead {
+            assert!(bot.avoid_dir[1] > 0.5, "turn up along the wall: {:?}", bot.avoid_dir);
+            assert_ne!(unobstructed, Some(bot.avoid_dir));
+        }
     }
 }
 
