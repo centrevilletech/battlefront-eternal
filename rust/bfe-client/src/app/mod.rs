@@ -103,7 +103,7 @@ use crate::{
 };
 use bfe_desktop::host::{
     resolve_server_executable, ClosePrompt, HostController, HostControllerConfig, HostJoinInfo,
-    HostOptions,
+    HostOptions, HostStartError,
 };
 use bfe_shell::{
     audio::ShellAudioMixer,
@@ -253,8 +253,8 @@ pub enum AppState {
         options: HostOptions,
         /// Online launch descriptor that will be updated with `HostJoinInfo` once `/info` responds.
         launch: MultiplayerLaunch,
-        /// One-shot receiver delivering `Result<HostJoinInfo, String>` from the `"bfe-host-start"` thread.
-        rx: mpsc::Receiver<Result<HostJoinInfo, String>>,
+        /// A failed start can name the mission to select on the Host Server screen.
+        rx: mpsc::Receiver<Result<HostJoinInfo, HostStartError>>,
         /// Number of loading frames rendered while waiting for `/info`.
         frames_drawn: u32,
     },
@@ -3429,8 +3429,8 @@ impl StandaloneWindowApp {
                     .spawn(move || {
                         let res = hc_arc
                             .lock()
-                            .map_err(|e| format!("host controller lock poisoned: {e}"))
-                            .and_then(|hc| hc.start(&opts_for_thread).map_err(|e| e.to_string()));
+                            .map_err(|e| HostStartError::from(format!("host controller lock poisoned: {e}")))
+                            .and_then(|hc| hc.start_from_menu(&opts_for_thread));
                         let _ = tx.send(res);
                     });
                 self.state = AppState::HostStarting {
@@ -4204,9 +4204,14 @@ impl StandaloneWindowApp {
                         Ok(Err(err)) => {
                             // Surface any startup/readiness error on `ScreenId::HostDialog`.
                             if let Some(shell) = &mut self.shell {
-                                shell.app.push_screen(ScreenId::HostDialog);
+                                if shell.app.current_screen() != ScreenId::HostDialog {
+                                    shell.app.push_screen(ScreenId::HostDialog);
+                                }
+                                if let Some(mission) = err.mission {
+                                    shell.app.select_host_mission(&mission);
+                                }
                                 shell.app.popup = Some(PopupState::Notice {
-                                    message: format!("The server could not start: {err}"),
+                                    message: format!("The server could not start: {}", err.message),
                                 });
                             }
                             self.state = AppState::Shell;

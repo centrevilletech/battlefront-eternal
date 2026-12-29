@@ -10,6 +10,7 @@ import time
 # and what /admin "status" answers meanwhile ("stopping" from bfeserver; "running" from earlier releases).
 STOP_LINGER = 0.0
 STOPPING_STATUS = "running"
+LOADING_POLLS = 0
 
 state_dir = os.environ["BFE_STATE_DIR"]
 admin_port = int(os.environ["PORT"])
@@ -45,8 +46,9 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
         commands.append(body)
         print(f"admin_action:{action}", flush=True)
         if action == "status":
+            status = "loading" if len(commands) <= LOADING_POLLS else "running"
             resp = {
-                "status": STOPPING_STATUS if stop_event.is_set() else "running",
+                "status": STOPPING_STATUS if stop_event.is_set() else status,
                 "tick": 120,
                 "pid": os.getpid(),
                 "startedAt": started_at,

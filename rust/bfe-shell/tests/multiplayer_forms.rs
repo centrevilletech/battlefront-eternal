@@ -151,6 +151,24 @@ fn the_host_settings_and_playlist_stay_for_the_next_visit() {
     app.back();
     app.request_host();
     assert_eq!(app.host_config.playlist.len(), 2);
+    assert!(app.host_form.error.as_deref().unwrap().contains("swbf1/gone:rep:conquest"));
+}
+#[test]
+fn removing_the_failed_mission_keeps_the_other_battles_in_saved_order() {
+    let mut app = app();
+    let mut saved = app.host_config.playlist.clone();
+    saved.insert(1, PlaylistEntry::with_family_and_mode(GameFamily::Swbf2, "hill", Some("k"), "con"));
+    app.host_config.playlist = saved.clone();
+    app.data.later_online = Some(Default::default());
+    app.host_control(HostControl::Start);
+    assert!(app.take_action().is_none());
+    assert!(app.host_form.error.as_deref().unwrap().contains("swbf2/hill:k:con"));
+    assert_eq!(app.host_form.picker.entry, 1);
+    app.host_control(HostControl::Remove);
+    saved.remove(1);
+    assert_eq!(app.host_config.playlist, saved);
+    app.host_control(HostControl::Start);
+    assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))));
 }
 #[test]
 fn a_first_host_gets_eight_players_and_a_chosen_count_is_kept() {
