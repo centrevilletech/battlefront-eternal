@@ -108,23 +108,19 @@ fn without_drawn_meshes(world: &Value) -> Value {
     )))
 }
 
-/// The digest the play digest takes of a file (`vehicles`: the battle's vehicle pack), none when
-/// it is missing. The shared animations and every file that is not JSON count as released.
-fn play_digest(files: &dyn Files, path: &str, vehicles: &str) -> Result<Option<String>, String> {
+/// Play fingerprints skip drawing data. Shared animations and binary files count as released.
+pub(super) fn play_digest(path: &str, vehicles: &str, bytes: &[u8]) -> Result<String, String> {
     if path == "/common/anims.json" || !path.ends_with(".json") {
-        return released_digest(files, path, vehicles);
+        return released_digest(path, vehicles, bytes);
     }
-    // The plants a map places are left out below: they need not be read first.
-    let bytes = if path.ends_with("/map.json") { files.read_played(path) } else { files.read(path) };
-    let Some(bytes) = bytes else { return Ok(None) };
-    let text = serialize(&view(path, &parsed(&bytes)?))?;
-    Ok(Some(digest(&if path == vehicles { vehicle_bytes(&text)? } else { text })))
+    let text = serialize(&view(path, &parsed(bytes)?))?;
+    Ok(digest(&if path == vehicles { vehicle_bytes(&text)? } else { text }))
 }
 
 /// The play manifest of a 2004 battle's query: the released manifest's rows,
 /// each file read as `play_digest` reads it.
 pub fn manifest(files: &dyn Files, query: &str) -> Result<Vec<(String, Option<String>)>, String> {
-    manifest_with(files, query, &play_digest)
+    manifest_with(files, query, true)
 }
 
 /// The play digest of a 2004 battle's query over a prepared folder.

@@ -1786,10 +1786,6 @@ impl Files for CheckedFiles<'_> {
         self.library.path(path).ok()?;
         self.files.read(path)
     }
-    fn read_played(&self, path: &str) -> Option<std::rc::Rc<[u8]>> {
-        self.library.path(path).ok()?;
-        self.files.read_played(path)
-    }
 }
 
 fn part_texture(part: &Authored) -> &str {

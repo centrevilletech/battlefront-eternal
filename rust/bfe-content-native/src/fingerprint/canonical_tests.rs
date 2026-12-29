@@ -57,3 +57,47 @@ fn text_and_value_fingerprints_agree_on_generated_and_damaged_files() {
         }
     }
 }
+
+#[test]
+fn same_size_repairs_and_replacements_refresh_both_map_views() {
+    use bfe_content::files::{DirFiles, Files};
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("bfe-map-update-{}", std::process::id()));
+    fs::create_dir_all(root.join("maps/mod")).unwrap();
+    let path = "maps/mod/map.json";
+    let map = root.join(path);
+    let files = || DirFiles::from_resolved_root(&root, super::GameFamily::Swbf1);
+    let read = |disk: &DirFiles| {
+        let query = "?map=mod&side=blue";
+        (super::hash(disk, query).unwrap(), super::play::hash(disk, query).unwrap())
+    };
+    let write = |file: &std::path::Path, at, plant| {
+        let padding = " ".repeat(1024 * 1024);
+        fs::write(file, format!(r#"{{"x":{at},"foliage":{{"instances":[{plant}{padding}]}}}}"#)).unwrap();
+    };
+    write(&map, 1, 2);
+    let modified = fs::metadata(&map).unwrap().modified().unwrap();
+    let restore = |file: &std::path::Path| fs::File::options().write(true).open(file).unwrap().set_modified(modified).unwrap();
+    let original = read(&files());
+    let snapshot = files();
+    snapshot.read_played(path).unwrap();
+    write(&map, 1, 3);
+    restore(&map);
+    let moved = read(&files());
+    assert_ne!(original.0, moved.0);
+    assert_eq!(original.1, moved.1);
+    assert_eq!(read(&snapshot), original);
+
+    let staged = root.join("new.json");
+    write(&staged, 4, 3);
+    restore(&staged);
+    fs::rename(staged, &map).unwrap();
+    let replaced = read(&files());
+    assert_ne!(moved.0, replaced.0);
+    assert_ne!(moved.1, replaced.1);
+    write(&map, 1, 2);
+    restore(&map);
+    assert_eq!(read(&files()), original);
+    fs::remove_dir_all(root).unwrap();
+}

@@ -139,8 +139,8 @@ the untouched 2004 entry points:
   `fingerprint::manifest_for_family` and `fingerprint::hash_for_family`
   call the released `fingerprint::manifest` and `hash` for `Swbf1`.
   A 2004 file's canonical text is hashed as it is read (`content::json::canonical`),
-  with no values built, and the digest of a file of 1 MiB or more is remembered
-  by the file's identity, size and times while the process runs. A battle reads
+  with no values built, and canonical digests for files of 1 MiB or more are cached
+  by the SHA-256 of the bytes read and the canonicalization rule. A battle reads
   its map through `Files::read_played`, without the placed plants
   (`foliage.instances`): only the renderer reads those, from the file itself.
   The 2005 manifest identifies the family and mission. It covers `map.json`,

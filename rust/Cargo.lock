@@ -1232,6 +1232,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "sha2",
  "v8math",
 ]
 

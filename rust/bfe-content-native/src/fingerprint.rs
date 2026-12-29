@@ -2,7 +2,7 @@
 //! hash their own prepared files; a server's advertised digest never substitutes
 //! for missing local content. Text formatting and incidental bone order do not
 //! change the agreement that gates spawning.
-use bfe_content::{files::{Files,Stamp},json,map::pick_swbf2_mission_strict,mission::{Query,select_mission,utf16_cmp},GameFamily,Value};
+use bfe_content::{files::{played,Files},json,map::pick_swbf2_mission_strict,mission::{Query,select_mission,utf16_cmp},GameFamily,Value};
 use sha2::{Sha256,Digest};
 use std::{collections::{BTreeMap,BTreeSet},rc::Rc,sync::{atomic::Ordering,Mutex,PoisonError}};
 mod scripts;
@@ -55,41 +55,35 @@ fn vehicle_bytes(bytes:&[u8])->Result<Vec<u8>,String>{
     let mut object=value.as_object().unwrap().clone();object.set(Rc::from("animations"),Value::Object(Rc::new(bfe_content::value::Object::from_written(keep))));serialize(&Value::Object(Rc::new(object)))
 }
 fn valid_name(name:&str)->bool{!name.is_empty()&&name.len()<=64&&name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')}
-pub fn manifest(files:&dyn Files,query:&str)->Result<Vec<(String,Option<String>)>,String>{manifest_with(files,query,&released_digest)}
-/// The digest the released 2004 fingerprint takes of a file at `path` (`vehicles`: the
-/// battle's vehicle pack): of the shared animations with their bones by name, the vehicle pack
-/// without aircraft takeoff clips, any other JSON as canonical text, the rest as it is.
-/// None when the file is missing.
-fn released_digest(files:&dyn Files,path:&str,vehicles:&str)->Result<Option<String>,String>{
-    let(rule,read):(_,Read)=if path=="/common/anims.json"{("bones",|b|Ok(digest(&animation_bytes(b)?)))}
+pub fn manifest(files:&dyn Files,query:&str)->Result<Vec<(String,Option<String>)>,String>{manifest_with(files,query,false)}
+/// Cache canonical digests of large files. Always hash the actual input,
+/// even after an in-place repair that preserves the length and modification time.
+fn released_digest(path:&str, vehicles:&str, bytes:&[u8])->Result<String,String>{
+    type Read=fn(&[u8])->Result<String,String>;
+    let (rule,read):(_,Read)=if path=="/common/anims.json"{("bones",|b|Ok(digest(&animation_bytes(b)?)))}
         else if path==vehicles{("vehicles",|b|Ok(digest(&vehicle_bytes(b)?)))}
-        else if path.ends_with(".json"){("json",json_digest)}else{("bytes",|b|Ok(digest(b)))};
-    remembered(files,path,rule,read)
-}
-/// How one kind of file is digested.
-type Read=fn(&[u8])->Result<String,String>;
-/// The digests of large files by their stamp and the rule they were read by, for the life of the
-/// process: one battle's start takes the same ones several times over, and the next battle on its
-/// map again.
-static DIGESTS:Mutex<BTreeMap<(Stamp,&str),String>>=Mutex::new(BTreeMap::new());
-/// The digest `read` takes of the file at `path`, or the one remembered for the same contents.
-fn remembered(files:&dyn Files,path:&str,rule:&'static str,read:Read)->Result<Option<String>,String>{
+        else if path.ends_with(".json"){("json",json_digest)}else{return Ok(digest(bytes))};
+    if bytes.len()<1024*1024{return read(bytes);}
+    type Key=([u8;32],&'static str);
+    static DIGESTS:Mutex<BTreeMap<Key,String>>=Mutex::new(BTreeMap::new());
     let held=||DIGESTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let known=|files:&dyn Files|files.stamp(path).and_then(|stamp|held().get(&(stamp,rule)).cloned());
-    // The map was read without its plants already, and has its stamp; another file gets it here.
-    if let Some(known)=known(files){return Ok(Some(known));}
-    let Some(bytes)=files.read(path)else{return Ok(None);};
-    if let Some(known)=known(files){return Ok(Some(known));}
-    let digest=read(&bytes)?;FILE_DIGESTS.fetch_add(usize::from(bytes.len()>=1024*1024),Ordering::Relaxed);
-    if let Some(stamp)=files.stamp(path){let mut held=held();if held.len()>=1024{held.clear();}held.insert((stamp,rule),digest.clone());}
-    Ok(Some(digest))
+    let key=(Sha256::digest(bytes).into(),rule);
+    if let Some(known)=held().get(&key){return Ok(known.clone());}
+    let digest=read(bytes)?;
+    FILE_DIGESTS.fetch_add(1,Ordering::Relaxed);
+    let mut cache=held();
+    if cache.len()>=1024{cache.clear();}
+    cache.insert(key,digest.clone());
+    Ok(digest)
 }
-/// The 2004 manifest: each file a battle's query selects, hashed as `digest_of` reads it.
-type FileDigest=dyn Fn(&dyn Files,&str,&str)->Result<Option<String>,String>;
-fn manifest_with(files:&dyn Files,query:&str,digest_of:&FileDigest)->Result<Vec<(String,Option<String>)>,String>{
+/// Select the mission and hash its map from a single reading, even across a file replacement.
+fn manifest_with(files:&dyn Files,query:&str,play_only:bool)->Result<Vec<(String,Option<String>)>,String>{
+    let digest_of=if play_only{play::play_digest}else{released_digest};
     let query=Query::parse(query);let map=if query.get("map").is_empty(){"nab2"}else{query.get("map")};let side=if query.get("side").is_empty(){"rep"}else{query.get("side")};
     if !valid_name(map)||!valid_name(side){return Err("invalid content selection".into());}
-    let world_path=format!("/maps/{map}/map.json");let raw=files.read_played(&world_path).ok_or("missing map content")?;let world=select_mission(&parsed(&raw)?,&query);
+    let world_path=format!("/maps/{map}/map.json");let raw=files.read(&world_path).ok_or("missing map content")?;
+    let map_view=played(raw.clone());
+    let world=select_mission(&parsed(&map_view)?,&query);
     let mission=world.get("mission");let mut sides=BTreeSet::new();sides.insert(side.to_string());
     if let Some(names)=mission.and_then(|m|m.get("sides")).and_then(Value::as_array){for name in names{let name=name.as_str().ok_or("invalid mission side")?;if !valid_name(name){return Err("invalid mission side".into());}sides.insert(name.to_string());}}
     let vehicles=world.get("vehicles").and_then(Value::as_str).unwrap_or("vehicles/vehicles.json");let parts=vehicles.split('/').collect::<Vec<_>>();
@@ -102,8 +96,8 @@ fn manifest_with(files:&dyn Files,query:&str,digest_of:&FileDigest)->Result<Vec<
     for side in sides{for name in ["units.json","weapons.json","ai.json"]{paths.push(format!("/sides/{side}/{name}"));}}paths.sort();
     let mission_name=mission.and_then(|m|m.get("name")).and_then(Value::as_str).map(str::to_owned);
     let vehicle_path=format!("/maps/{map}/{vehicles}");
-    let mut result=vec![(world_path.clone(),digest_of(files,&world_path,&vehicle_path)?),("mission".into(),mission_name)];
-    for path in paths{let hash=digest_of(files,&path,&vehicle_path)?.unwrap_or_else(||"missing".into());result.push((path,Some(hash)));}
+    let mut result=vec![(world_path.clone(),Some(digest_of(&world_path,&vehicle_path,if play_only{&map_view}else{&raw})?)),("mission".into(),mission_name)];
+    for path in paths{let hash=if let Some(bytes)=files.read(&path){digest_of(&path,&vehicle_path,&bytes)?}else{"missing".into()};result.push((path,Some(hash)));}
     result.sort_by(|a,b|utf16_cmp(&a.0,&b.0));Ok(result)
 }
 pub fn hash(files:&dyn Files,query:&str)->Result<String,String>{let manifest=manifest(files,query)?;let bytes=serde_json::to_vec(&manifest).map_err(|e|e.to_string())?;Ok(format!("bfe-content-sha256-{}",digest(&bytes)))}
@@ -572,10 +566,10 @@ pub fn manifest_hash(manifest: &[(String, Option<String>)]) -> Result<String, St
 /// server computes one per battle start, which its tests count.
 static FAMILY_DIGESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// How many digests of files of a mebibyte or more this process has taken for 2004 battles.
+/// How many canonical digests of files of a mebibyte or more this process has taken for 2004 battles.
 static FILE_DIGESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// The count of large files digested for 2004 battles in this process, which the server's tests count.
+/// The count of large files canonicalized for 2004 battles in this process, which the server's tests count.
 pub fn file_digests() -> usize {
     FILE_DIGESTS.load(Ordering::Relaxed)
 }
