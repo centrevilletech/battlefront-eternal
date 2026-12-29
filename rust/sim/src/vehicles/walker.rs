@@ -106,9 +106,7 @@ pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &In
     let q = v.quaternion;
     v.push_walls(w, old_yaw, &q, false);
     if let Some(legs) = legs {
-        if legs.swbf2 && legs.pairs.len() == 1 {
-            feel_terrain_ahead(v, w, &legs);
-        }
+        feel_terrain_ahead(v, w, &legs);
         stand_on_legs(v, w, dt, &legs);
         v.legs = Some(legs);
         w.enable_body(v.body, v.alive);
@@ -163,18 +161,28 @@ pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &In
     w.enable_body(v.body, v.alive);
 }
 
-/// The 2005 game's terrain feelers of a walker with one leg pair: two
-/// lines from 0.85 x LegRayHitLength over its origin, 0.68 of that length
-/// along its heading (against it when it backs) and 0.6 to either side. The
-/// walker is moved back by each line's blocked part, so it never walks into
-/// terrain that rises higher than the feelers ahead of it: its legs' rays
-/// would otherwise find the top and lift it there in one step. On maps
-/// without terrain there is nothing to feel.
+/// Both games' terrain feelers: two level lines from 0.85 x LegRayHitLength
+/// over the walker's origin, 0.68 of that length along its heading (against
+/// it when it backs) and 0.6 to either side. A walker with more than one leg
+/// pair feels from over its leading pair, the second one when it backs, and
+/// 1.3 times as far. The walker is moved back by each line's blocked part, so
+/// it never walks, either way, into terrain that rises higher than the
+/// feelers: its legs' rays would otherwise find the top and lift it there. On
+/// maps without terrain there is nothing to feel.
 fn feel_terrain_ahead<W: VehicleWorld>(v: &mut Hull, w: &mut W, legs: &super::hull::Legs) {
-    let reach = FEELER_HEIGHT * legs.ray_length;
-    let start = Vector3::new(v.position.x, v.position.y + reach, v.position.z);
-    let back = if v.forward_input < 0.0 { -1.0 } else { 1.0 };
-    let (dx, dz) = (back * math::sin(v.yaw), back * math::cos(v.yaw));
+    let mut reach = FEELER_HEIGHT * legs.ray_length;
+    let mut start = Vector3::new(v.position.x, v.position.y + reach, v.position.z);
+    let backing = v.forward_input < 0.0;
+    let (sin, cos) = (math::sin(v.yaw), math::cos(v.yaw));
+    if legs.pairs.len() > 1 {
+        let [left, right] = legs.pairs[usize::from(backing)];
+        let along = (left[2] + right[2]) / 2.0;
+        start.x += sin * along;
+        start.z += cos * along;
+        reach *= FEELER_PAIRS;
+    }
+    let back = if backing { -1.0 } else { 1.0 };
+    let (dx, dz) = (back * sin, back * cos);
     let (ahead, side) = (FEELER_AHEAD * reach, FEELER_SIDE * reach);
     for s in [1.0, -1.0] {
         let (sx, sz) = (dx * ahead - dz * side * s, dz * ahead + dx * side * s);
@@ -215,11 +223,13 @@ const FRONT_FACE: f64 = 1e-5;
 const PAST_BACK_FACE: f64 = 1e-3;
 const LEG_RAY_PASSES: u32 = 8;
 
-/// FEELER_HEIGHT, FEELER_AHEAD, FEELER_SIDE: the 2005 walker's feelers, as
-/// shares of its LegRayHitLength and of the feelers' height.
+/// FEELER_HEIGHT, FEELER_AHEAD, FEELER_SIDE: a walker's feelers, as shares of
+/// its LegRayHitLength and of the feelers' height. FEELER_PAIRS: how much
+/// farther a walker with more than one leg pair feels.
 const FEELER_HEIGHT: f64 = 0.85;
 const FEELER_AHEAD: f64 = 0.8;
 const FEELER_SIDE: f64 = 0.7;
+const FEELER_PAIRS: f64 = 1.3;
 
 /// How much of the level line from `start` along (sx, sz) is clear of the
 /// terrain (1: all of it); None: the map has no terrain. A line that starts
@@ -571,5 +581,45 @@ mod steering_tests {
         }
         assert_eq!(v.seats[0].aim_yaw, 1.0);
         assert!((v.yaw - 1.0).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod feeler_tests {
+    use super::super::hull::{boost_tests::tick_world::RegionWorld, Legs, Seat};
+    use super::*;
+
+    /// How high a walker gets in a minute, forward or backward, from the floor of a valley whose sides rise at
+    /// `degrees` from 20 m out, both ways along its heading.
+    fn climbs(pairs: &[f64], ray_length: f64, swbf2: bool, degrees: f64, yaw: f64, forward: f64) -> f64 {
+        let slope = math::sin(degrees.to_radians()) / math::cos(degrees.to_radians());
+        let (sin, cos) = (math::sin(yaw), math::cos(yaw));
+        let mut w = RegionWorld { terrain: Some(Box::new(move |x, z| max(0.0, abs(x * sin + z * cos) - 20.0) * slope)), ..Default::default() };
+        let pairs = pairs.iter().map(|&z| [[2.0, 0.0, z], [-2.0, 0.0, z]]).collect();
+        let mut v = Hull {
+            alive: true, walking: true, driver: true, yaw, speed: 2.5, reverse_speed: 2.5, acceleration: 8.0, deceleration: 10.0,
+            legs: Some(Legs { ray_length, orient_roll: false, width: 1.0, pairs, swbf2 }),
+            seats: vec![Seat { aim_yaw: yaw, look_yaw: Some(yaw), look_pitch: Some(0.0), ..Default::default() }], ..Default::default()
+        };
+        for _ in 0..60 * 120 {
+            v.tick(&mut w, 1.0 / 120.0, &Input { forward, ..Default::default() });
+        }
+        assert!(v.alive);
+        v.position.y
+    }
+
+    #[test]
+    fn a_walker_climbs_no_steep_terrain_forward_or_backward() {
+        // Leg pairs and ray lengths as an AT-TE, an AT-AT, a spider walker and an AT-ST have them: a side each climbs and one it does not.
+        for (pairs, ray_length, gentle, steep) in
+            [(&[6.2, -6.2][..], 5.0, 15.0, 35.0), (&[4.8, -5.0], 16.0, 25.0, 45.0), (&[0.6, -0.6], 10.0, 30.0, 50.0), (&[-0.5], 5.0, 35.0, 60.0)] {
+            for (swbf2, yaw, forward) in [(false, 0.0, 1.0), (false, 0.0, -1.0), (false, 0.7, -1.0), (true, 0.0, 1.0), (true, 0.7, -1.0)] {
+                let what = format!("{pairs:?} {forward} at {yaw}, 2005 {swbf2}");
+                let up = climbs(pairs, ray_length, swbf2, gentle, yaw, forward);
+                assert!(up > 25.0, "{what}: {up} m up a side of {gentle} degrees");
+                let up = climbs(pairs, ray_length, swbf2, steep, yaw, forward);
+                assert!(up < 5.0, "{what}: {up} m up a side of {steep} degrees");
+            }
+        }
     }
 }
