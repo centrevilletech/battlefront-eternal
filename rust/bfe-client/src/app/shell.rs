@@ -876,6 +876,7 @@ pub struct ShellHost {
     told_mods_off: std::collections::BTreeSet<String>,
     /// The front end's movies for 2004 (`swbf1`), in the player's own game archives.
     pub(super) movie_library: bfe_shell::movies::MovieLibrary,
+    pub(super) pictures_changed: bool,
     /// The 2005 game's menu movies (`swbf2`), once its preparation has listed them: the backdrop's
     /// sides follow which of the two games have movies (`page_backdrop::plan`).
     movie_library_2005: bfe_shell::movies::MovieLibrary,
@@ -1160,6 +1161,7 @@ impl ShellHost {
             sit_out: None,
             told_mods_off: std::collections::BTreeSet::new(),
             movie_library: Default::default(),
+            pictures_changed: false,
             movie_library_2005: Default::default(),
             movies: Default::default(),
             right_movies: Default::default(),
@@ -1530,7 +1532,8 @@ impl ShellHost {
             Some(game) => eprintln!("Movies: {} archives in {}", self.movie_library.archive_count(), game.display()),
             None => eprintln!("Movies: no game folder with Movies/shell.mvs found; the menus play without movies"),
         }
-        bfe_shell::data::prefer_clear_pictures(&mut app.data, &family_dir, &self.movie_library);
+        bfe_shell::data::prefer_clear_pictures(&mut app.data, &self.movie_library);
+        self.pictures_changed = true;
         self.movie_library_2005 = open_movies_2005(content_dir, settings);
         self.backdrop.start(
             [&self.movie_library, &self.movie_library_2005],
@@ -1992,6 +1995,7 @@ impl ShellHost {
     }
 
     fn clear_planet_pictures(&mut self) {
+        self.level_view = None;
         if let Some((_, made)) = self.stage_map.take() {
             self.retire_pictures(made);
         }
@@ -2853,10 +2857,9 @@ impl ShellHost {
             self.app.data.later_library = fresh.later_library;
             self.app.data.swbf2_pictures = fresh.swbf2_pictures;
             self.app.data.map_pictures = fresh.map_pictures;
-            if let Some(content) = &self.content_dir {
-                let dir = bfe_content::layout::family_dir(content, GameFamily::Swbf1);
-                bfe_shell::data::prefer_clear_pictures(&mut self.app.data, &dir, &self.movie_library);
-            }
+            self.app.data.picture_movies.clear();
+            bfe_shell::data::prefer_clear_pictures(&mut self.app.data, &self.movie_library);
+            self.pictures_changed = true;
             self.app.settle_mod_maps();
             self.apply_mod_status(status);
         }

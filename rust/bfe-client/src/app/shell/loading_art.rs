@@ -49,8 +49,11 @@ impl LoadingArt {
 /// Whether the map's level picture under `root` is the one of the game's own content.
 fn same_level_picture(map: &ShellMap, root: &Path, game: &Path) -> bool {
     let Some(level) = map.load.as_ref().and_then(|load| load.stages.last()) else { return true };
-    let read = |dir: &Path| std::fs::read(dir.join(level.url.trim_start_matches('/'))).ok();
-    root == game || read(root) == read(game)
+    let read = |dir: &Path| {
+        let path = Library::new(dir, false, 4096, 0).ok()?.path(&level.url).ok()?;
+        bfe_content::files::read_file(&path, 16 << 20).ok()
+    };
+    root == game || read(root).is_some_and(|picture| read(game).as_ref() == Some(&picture))
 }
 
 #[test]
@@ -66,6 +69,9 @@ fn only_a_mods_own_level_picture_keeps_its_place() {
     let [game, copy, changed] = dirs.each_ref().map(|dir| dir.path());
     assert!(same_level_picture(&shown, game, game) && same_level_picture(&shown, copy, game));
     assert!(!same_level_picture(&shown, changed, game));
+    std::fs::remove_file(copy.join("level.png")).unwrap();
+    std::fs::remove_file(game.join("level.png")).unwrap();
+    assert!(!same_level_picture(&shown, copy, game));
     assert!(same_level_picture(&map(serde_json::Value::Null), changed, game));
 }
 
@@ -105,17 +111,20 @@ impl ShellHost {
         if LookId::from_theme(Some(&self.app.settings.menu_theme)) == LookId::Bf1 {
             return;
         }
-        let Some(map) = map.filter(|map| map.family == GameFamily::Swbf1) else { return };
-        let Some(source) = map.fly.as_ref().and_then(|clip| self.movie_library.resolve(&clip.url)) else { return };
-        if let (Some(root), Some(content)) = (root, &self.content_dir) {
-            if !same_level_picture(map, root, &bfe_content::layout::family_dir(content, GameFamily::Swbf1)) {
-                return;
-            }
-        }
+        let Some(map) = map.filter(|map| map.family == GameFamily::Swbf1 && map.mod_id.is_none()) else { return };
+        // Online stage metadata may come from an overlay without the menu's mod id.
+        let Some(url) = self.app.data.map_pictures.get(&map.prefixed_id()) else { return };
+        let Some((source, _)) = self.app.data.picture_movies.get(url) else { return };
+        let source = source.clone();
+        let compare = root.zip(self.content_dir.as_deref()).filter(|(dir, game)| dir != game)
+            .map(|(dir, game)| (map.clone(), dir.to_owned(), game.to_owned()));
         let (send, receive) = std::sync::mpsc::channel();
         self.level_view = Some(receive);
         let shape = self.layout_size.map(|side| u32::try_from(side).unwrap_or(1));
         let _ = std::thread::Builder::new().name("bfe-level-view".into()).spawn(move || {
+            if compare.is_some_and(|(map, dir, game)| !same_level_picture(&map, &dir, &game)) {
+                return;
+            }
             if let Some(view) = bfe_shell::movies::still(&source) {
                 let _ = send.send(view.cropped(shape[0], shape[1]));
             }

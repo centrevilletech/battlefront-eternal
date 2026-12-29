@@ -371,7 +371,7 @@ fn still_source(
                 .maps
                 .iter()
                 .find(|m| m.family == family && m.has_browser_id(map))?;
-            match data.textures.get(&shown.preview_still()) {
+            match data.textures.get(&shown.preview_still()).filter(|_| shown.mod_id.is_none()) {
                 Some(url) => (
                     Some(bfe_content::layout::family_dir(content, family)),
                     url.trim_start_matches('/').to_string(),
@@ -1357,7 +1357,7 @@ impl SlintHost {
                     if !already_ready {
                         let still = match &root {
                             Some(root) => self.pictures.get_still(&key, root, &rel_path),
-                            None => self.pictures.get_file(&shell.movie_library, &rel_path),
+                            None => self.pictures.get_file(&shell.app.data, &rel_path),
                         };
                         match still {
                             PictureLookup::Ready(Some(still)) => {
@@ -1518,7 +1518,7 @@ impl SlintHost {
                     .as_ref()
                     .is_some_and(|(cur, ready)| *ready && *cur == path);
                 if !already_ready {
-                    match self.pictures.get_file(&shell.movie_library, &path) {
+                    match self.pictures.get_file(&shell.app.data, &path) {
                         PictureLookup::Ready(image) => {
                             mp.set_host_has_picture(image.is_some());
                             mp.set_host_picture(image.unwrap_or_default());
@@ -1529,7 +1529,7 @@ impl SlintHost {
                                 != Some(path.as_str())
                             {
                                 // An empty frame until it comes, so the text beside it stays put.
-                                mp.set_host_has_picture(true);
+                                mp.set_host_has_picture(picker.family == bfe_family::GameFamily::Swbf1);
                                 mp.set_host_picture(Default::default());
                                 *host_shown = Some((path, false));
                             }

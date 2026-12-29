@@ -178,6 +178,11 @@ pub(super) fn sync_ia(
     shell_visible: bool,
 ) {
     let models = &queue.models;
+    if shell.pictures_changed {
+        models.picture.take();
+        root.global::<IaModel>().set_setup_has_picture(false);
+        root.global::<IaModel>().set_setup_picture(Default::default());
+    }
     let menu_theme = match shell.app.settings.menu_theme.as_str() {
         "bf1" => "bf1",
         "bf2" => "bf2",
@@ -277,7 +282,7 @@ pub(super) fn sync_ia(
                 ia.set_sp_selected(sp_sel);
             }
         }
-        ScreenId::InstantAction => sync_setup(&ia, models, &shell.app, &shell.movie_library, pictures),
+        ScreenId::InstantAction => sync_setup(&ia, models, &shell.app, pictures),
         _ => {}
     }
 }
@@ -341,7 +346,7 @@ pub(super) fn drain_ia(
 /// The Instant Action screen as the shared picker shows it: the games the player
 /// has prepared, every map of the chosen one with every mode and era it offers,
 /// the playlist of both games, and the settings page chosen (no Host page).
-fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, movies: &bfe_shell::movies::MovieLibrary, pictures: &mut AsyncPictureCache) {
+fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut AsyncPictureCache) {
     let setup = &app.ia_setup;
     let picker = &setup.picker;
     let games = app.ia_game_picker_options();
@@ -400,7 +405,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, movies: &bfe_shel
                 .as_ref()
                 .is_some_and(|(cur, ready)| *ready && *cur == path);
             if !already_ready {
-                match pictures.get_file(movies, &path) {
+                match pictures.get_file(&app.data, &path) {
                     PictureLookup::Ready(image) => {
                         ia.set_setup_has_picture(image.is_some());
                         ia.set_setup_picture(image.unwrap_or_default());
@@ -409,7 +414,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, movies: &bfe_shel
                     PictureLookup::Pending => {
                         if shown.as_ref().map(|(cur, _)| cur.as_str()) != Some(path.as_str()) {
                             // An empty frame until it comes, so the text beside it stays put.
-                            ia.set_setup_has_picture(true);
+                            ia.set_setup_has_picture(picker.family == bfe_family::GameFamily::Swbf1);
                             ia.set_setup_picture(Default::default());
                             *shown = Some((path, false));
                         }

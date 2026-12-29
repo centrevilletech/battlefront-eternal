@@ -460,6 +460,9 @@ pub struct ShellData {
     /// `<family>/<map>` ([`map_pictures`]).
     #[serde(default)]
     pub map_pictures: BTreeMap<String, String>,
+    /// When the movie is damaged or disappears after indexing, use its prepared still.
+    #[serde(skip)]
+    pub picture_movies: BTreeMap<String, (crate::movies::Source, Option<String>)>,
 }
 
 /// The 2005 game's own descriptions of its maps and modes.
@@ -1229,6 +1232,7 @@ pub fn read_shell_data(
         later_online: None,
         later_library: None,
         map_pictures: BTreeMap::new(),
+        picture_movies: BTreeMap::new(),
         swbf2_pictures: BTreeMap::new(),
     }
 }
@@ -1445,9 +1449,12 @@ pub fn map_pictures_from(
             out.insert(format!("{}/{id}", family.as_str()), path.to_string_lossy().into_owned());
         }
     };
+    let library = bfe_content_native::textures::Library::new(swbf1_dir, false, 4096, 0).ok();
     for map in maps.iter().filter(|m| m.family == GameFamily::Swbf1) {
         if let Some(stage) = map.load.as_ref().and_then(|load| load.stages.last()) {
-            keep(GameFamily::Swbf1, &map.id, swbf1_dir.join(stage.url.trim_start_matches('/')));
+            if let Some(path) = library.as_ref().and_then(|lib| lib.path(&stage.url).ok()) {
+                keep(GameFamily::Swbf1, &map.id, path);
+            }
         }
     }
     let game = swbf2_dir(swbf2_root);
@@ -1459,19 +1466,25 @@ pub fn map_pictures_from(
     out
 }
 
-/// Shows each 2004 map by the best picture there is. The level pictures of the loading screens
-/// ([`map_pictures`]) lie under the game's own dark blue grid, and an add-on's map may have none,
-/// so they are the last choice: first a frame of the map's flyover, which the game itself shows
-/// in its map list (its url, decoded by the menus), then the game's own plan of the map.
-pub fn prefer_clear_pictures(data: &mut ShellData, swbf1_dir: &Path, movies: &crate::movies::MovieLibrary) {
-    for map in data.maps.iter().filter(|m| m.family == GameFamily::Swbf1) {
-        let flyover = map.fly.as_ref().map(|clip| &clip.url).filter(|url| movies.resolve(url).is_some());
-        let plan = || {
-            let path = swbf1_dir.join(data.textures.get(&map.preview_still())?.trim_start_matches('/'));
-            path.is_file().then(|| path.to_string_lossy().into_owned())
-        };
-        if let Some(picture) = flyover.cloned().or_else(plan) {
-            data.map_pictures.insert(map.prefixed_id(), picture);
+/// Look up plans alongside the other prepared pictures, including on the mod refresh worker.
+fn prefer_plans(data: &mut ShellData, dir: &Path) {
+    let Ok(library) = bfe_content_native::textures::Library::new(dir, false, 4096, 0) else { return };
+    for map in data.maps.iter().filter(|m| m.family == GameFamily::Swbf1 && m.mod_id.is_none()) {
+        let Some(url) = data.textures.get(&map.preview_still()) else { continue };
+        if let Some(path) = library.path(&url).ok().filter(|path| path.is_file()) {
+            data.map_pictures.insert(map.prefixed_id(), path.to_string_lossy().into_owned());
+        }
+    }
+}
+
+/// The game shows a flyover in its map list. Keep the file as a fallback until a frame decodes.
+/// Mod maps bring their own pictures. Movie names in the game's archives belong to the game.
+pub fn prefer_clear_pictures(data: &mut ShellData, movies: &crate::movies::MovieLibrary) {
+    for map in data.maps.iter().filter(|m| m.family == GameFamily::Swbf1 && m.mod_id.is_none()) {
+        let Some(clip) = &map.fly else { continue };
+        if let Some(source) = movies.resolve(&clip.url) {
+            let fallback = data.map_pictures.insert(map.prefixed_id(), clip.url.clone());
+            data.picture_movies.insert(clip.url.clone(), (source, fallback));
         }
     }
 }
@@ -1927,6 +1940,7 @@ pub fn load_shell_data_from_roots(
     }
     data.swbf2_pictures = swbf2_pictures(swbf2_root);
     data.map_pictures = map_pictures_from(swbf1_dir, swbf2_root, &data.maps, &data.swbf2_pictures);
+    prefer_plans(&mut data, swbf1_dir);
     data
 }
 
@@ -2346,20 +2360,35 @@ mod tests {
             {"id": "load1", "load": load},
             {"id": "none1", "fly": "movies/gone.bik"},
         ]});
-        let common = json!({"textures": {"map_plan1": "textures/map_plan1.png", "map_film1": "textures/map_film1.png", "map_none1": "textures/gone.png"}});
+        let common = json!({"textures": {"map_plan1": "textures/MAP_PLAN1.PNG", "map_film1": "textures/map_film1.png", "map_none1": "textures/gone.png"}});
         let mut data = read_shell_data(Some(&shell), Some(&common), None);
         data.map_pictures = map_pictures(&root, &data.maps, &BTreeMap::new());
         let mut movies = crate::movies::MovieLibrary::default();
         for name in ["film1fly", "film2fly"] {
             movies.insert(name, bfe_video::Source { path: root.join("films"), offset: 0, length: 1 });
         }
-        prefer_clear_pictures(&mut data, &root, &movies);
+        prefer_plans(&mut data, &root);
+        prefer_clear_pictures(&mut data, &movies);
+        assert!(data.picture_movies["/common/shell/movies/film1fly.bik"].1.as_deref()
+            .is_some_and(|path| Path::new(path).ends_with("common/textures/map_film1.png")));
         let _ = std::fs::remove_dir_all(&root);
-        let ends = |id: &str, end: &str| data.map_pictures.get(&format!("swbf1/{id}")).is_some_and(|p| p.ends_with(end));
+        let ends = |id: &str, end: &str| data.map_pictures.get(&format!("swbf1/{id}")).is_some_and(|p| Path::new(p).ends_with(end));
         assert!(ends("film1", "movies/film1fly.bik") && ends("film2", "movies/film2fly.bik"));
-        assert!(ends("plan1", "common/textures/map_plan1.png"));
+        assert!(data.map_pictures["swbf1/plan1"].to_ascii_lowercase().ends_with("map_plan1.png"));
         assert!(ends("load1", "load/level.png"));
         assert_eq!(data.map_pictures.len(), 4, "a map with no picture at all keeps its game's name");
+    }
+
+    #[test]
+    fn a_mod_does_not_borrow_a_different_maps_flyover() {
+        let shell = json!({"maps": [{"id": "far1", "fly": "movies/otherfly.bik"}]});
+        let mut data = read_shell_data(Some(&shell), None, None);
+        data.maps[0].mod_id = Some("one".into());
+        data.map_pictures.insert("swbf1/far1".into(), "own.png".into());
+        let mut movies = crate::movies::MovieLibrary::default();
+        movies.insert("otherfly", bfe_video::Source { path: "film".into(), offset: 0, length: 1 });
+        prefer_clear_pictures(&mut data, &movies);
+        assert_eq!(data.map_pictures["swbf1/far1"], "own.png");
     }
 
     // An installed 2004 mod's map shows the mod's loading picture; the last mod's when two bring the map.
@@ -2384,11 +2413,17 @@ mod tests {
             let mut data = ShellData::default();
             add_mod_maps(&mut data, &mods, None);
             assert_eq!(data.maps.len(), 1);
-            data.map_pictures.get("swbf1/far1").and_then(|p| p.rsplit('/').next()).map(str::to_string)
+            data.map_pictures.get("swbf1/far1").and_then(|p| Path::new(p).file_name()?.to_str()).map(str::to_string)
         };
         assert_eq!(shown(&["one"]).as_deref(), Some("one.png"));
         assert_eq!(shown(&["one", "two"]).as_deref(), Some("two.png"));
         assert_eq!(shown(&["one", "bare"]), None);
+        std::fs::remove_dir_all(mods.join("two")).unwrap();
+        assert_eq!(shown(&["one", "two"]).as_deref(), Some("one.png"));
+        std::fs::write(mods.join("state.json"), br#"{"enabled":[]}"#).unwrap();
+        let mut disabled = ShellData::default();
+        add_mod_maps(&mut disabled, &mods, None);
+        assert!(disabled.maps.is_empty() && disabled.map_pictures.is_empty());
         let _ = std::fs::remove_dir_all(&mods);
     }
 

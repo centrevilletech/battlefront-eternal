@@ -1,6 +1,6 @@
 //! One frame of a movie as a picture: the 2004 game shows a map by its flyover, so the map lists
 //! show a frame of the same film.
-use crate::{open_decoder, Source};
+use crate::Source;
 
 /// A decoded frame, top row first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,17 +18,27 @@ const STRIDE: usize = 4;
 /// The luma of black in the movies' limited range.
 const BLACK: f32 = 16.;
 
+// Limit decoder allocations before opening a flyover. The game uses at most 720x480.
+// The file size bounds a single packet even when the declared largest packet is wrong.
+pub(super) fn fits_preview(header: &[u8; 44]) -> bool {
+    let field = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
+    field(4) <= (64 << 20) - 8 && field(8) <= 36_000
+        && field(20) <= 1280 && field(24) <= 720 && field(40) <= 8
+}
+
 /// The frame of the movie's first seconds that shows the most: the contrast of its brightness times
 /// the detail in it. Flyovers open black, fade between shots and pass over bare ground, so no fixed
 /// time suits them all. `None` when the movie cannot be read or shows nothing.
 pub fn still(source: &Source) -> Option<Still> {
-    let mut movie = open_decoder(source).ok()?;
+    let mut movie = crate::decoder(source, true).ok()?;
     let mut best: Option<(f32, u32, u32, [Vec<u8>; 3])> = None;
     let mut planes: [Vec<u8>; 3] = Default::default();
     let mut next = 0.;
     // A damaged end leaves what was read before it.
-    while let Ok(Some(frame)) = movie.next_frame() {
-        if frame.time > SEARCH {
+    // Bound work independently of the file's clock (12 seconds at up to 60 fps).
+    for _ in 0..=720 {
+        let Ok(Some(frame)) = movie.next_frame() else { break };
+        if frame.damaged || frame.time > SEARCH {
             break;
         }
         if frame.time + 1e-6 < next {
@@ -45,6 +55,13 @@ pub fn still(source: &Source) -> Option<Still> {
     }
     let (_, width, height, planes) = best?;
     let rgba = to_rgba(&planes, width as usize, height as usize)?;
+    // Letterbox edges and compression noise alone can score contrast during a fade.
+    // Require visible colour in at least a tenth of the sampled pixels.
+    let pixels = rgba.as_chunks::<4>().0.iter().step_by(STRIDE);
+    let required = pixels.len().div_ceil(10);
+    if pixels.filter(|p| p[0].max(p[1]).max(p[2]) >= 40).take(required).count() < required {
+        return None;
+    }
     Some(Still { width, height, rgba })
 }
 
@@ -64,6 +81,9 @@ fn interest(luma: &[u8], width: usize, height: usize) -> f32 {
         return 0.;
     }
     let mean = sum / count;
+    if mean < BLACK + 4. {
+        return 0.;
+    }
     let contrast = (squares / count - mean * mean).max(0.).sqrt();
     // A flat picture that is not black still counts for a little.
     contrast * detail / count + (mean - BLACK).max(0.) * 1e-3
@@ -121,7 +141,14 @@ mod tests {
         // The film's first frame is one colour throughout.
         let colour = to_rgba(&[vec![20], vec![60], vec![200]], 1, 1).unwrap();
         assert!(picture.rgba.as_chunks::<4>().0.iter().all(|p| colour == p), "{:?}", &picture.rgba[..4]);
+        assert_eq!(still(&source), Some(picture));
         assert_eq!(still(&Source { offset: 3, ..source.clone() }), None);
+        assert_eq!(still(&Source { length: source.length - 1, ..source.clone() }), None);
+        for (at, over) in [(4, 64_u32 << 20), (8, 36_001), (20, 1281), (24, 721), (40, 9)] {
+            let mut head: [u8; 44] = film[..44].try_into().unwrap();
+            head[at..at + 4].copy_from_slice(&over.to_le_bytes());
+            assert!(!fits_preview(&head));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(still(&source), None);
     }
@@ -138,6 +165,7 @@ mod tests {
             let mean = picture.rgba.as_chunks::<4>().0.iter().map(|p| f32::from(p[1])).sum::<f32>() / (picture.rgba.len() / 4) as f32;
             eprintln!("{map}: {}x{}, green {mean:.0}, {:.0} ms", picture.width, picture.height, start.elapsed().as_secs_f64() * 1000.);
             assert!(mean > 12., "{map} is too dark: {mean}");
+            assert!(still(&source).as_ref() == Some(&picture), "{map} changed between reads");
         }
     }
 
@@ -146,9 +174,16 @@ mod tests {
         let picture = |low: u8, high: u8| (0..64 * 64).map(|i| if (i / 8 + i / 512) % 2 == 0 { low } else { high }).collect::<Vec<u8>>();
         let shows = |luma: &[u8]| interest(luma, 64, 64);
         assert_eq!(shows(&picture(16, 16)), 0.);
+        assert_eq!(shows(&picture(16, 20)), 0.);
         assert!(shows(&picture(200, 200)) > 0. && shows(&picture(200, 200)) < shows(&picture(20, 40)));
         assert!(shows(&picture(20, 40)) < shows(&picture(20, 180)));
         assert_eq!(interest(&[], 0, 0), 0.);
+    }
+
+    #[test]
+    fn below_black_is_not_a_picture() {
+        let noise = (0..4096).map(|i| 15 + ((i / 4) % 2) as u8).collect::<Vec<_>>();
+        assert_eq!(interest(&noise, 64, 64), 0.);
     }
 
     #[test]
