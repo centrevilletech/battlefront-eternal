@@ -335,6 +335,15 @@ pub struct HostOptions {
     /// II battles. Unset: the game's 15.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_wave: Option<u8>,
+    /// The host page's Hold Bots at Start (`botHold` in `config.json`): `"firstPlayer"` waits
+    /// for the first player to spawn, `"countdown"` gives `bot_hold_seconds` from the first
+    /// player in to choose a class. Unset: off, the battle starts at once as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_hold: Option<String>,
+    /// The host page's start countdown in seconds (`botHoldSeconds` in `config.json`, 1 to
+    /// 60), with a `bot_hold` of `"countdown"`. Unset: the server's ten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_hold_seconds: Option<u32>,
 }
 
 /// The Conquest, Capture the Flag, Space Assault and Hunt pages' values a host passes to its
@@ -438,6 +447,8 @@ impl Serialize for HostOptions {
             self.show_names.is_some(),
             self.spawn_protection.is_some_and(|n| (1..=10).contains(&n)),
             self.spawn_wave.is_some_and(|n| n <= 30 && n != 15),
+            self.bot_hold.as_deref().is_some_and(|mode| matches!(mode, "firstPlayer" | "countdown")),
+            self.bot_hold.as_deref() == Some("countdown") && self.bot_hold_seconds.is_some_and(|n| (1..=60).contains(&n) && n != 10),
         ];
         let mut out = serializer.serialize_struct("HostOptions", 6 + optional.iter().filter(|written| **written).count())?;
         out.serialize_field("name", &self.name)?;
@@ -474,6 +485,8 @@ impl Serialize for HostOptions {
         optional!(optional[16], "showNames", &self.show_names);
         optional!(optional[17], "spawnProtection", &self.spawn_protection);
         optional!(optional[18], "spawnWave", &self.spawn_wave);
+        optional!(optional[19], "botHold", &self.bot_hold);
+        optional!(optional[20], "botHoldSeconds", &self.bot_hold_seconds);
         out.end()
     }
 }
@@ -509,6 +522,8 @@ impl Default for HostOptions {
             show_names: None,
             spawn_protection: None,
             spawn_wave: None,
+            bot_hold: None,
+            bot_hold_seconds: None,
         }
     }
 }
@@ -533,6 +548,10 @@ impl HostOptions {
         }
         // The host rules' ranges, as the Host page offers them.
         if self.spawn_protection.is_some_and(|n| n > 10) || self.spawn_wave.is_some_and(|n| n > 30) {
+            return Err("Invalid host settings".to_string());
+        }
+        if self.bot_hold.as_deref().is_some_and(|mode| !matches!(mode, "off" | "firstPlayer" | "countdown"))
+            || self.bot_hold_seconds.is_some_and(|n| !(1..=60).contains(&n)) {
             return Err("Invalid host settings".to_string());
         }
         // A 2005 map follows the shared 2005 field rules (its side names its era).
@@ -680,6 +699,14 @@ impl HostOptions {
         }
         if let Some(seconds) = self.spawn_wave.filter(|n| *n <= 30 && *n != 15) {
             obj.insert("spawnWave".to_string(), json!(seconds));
+        }
+        if let Some(mode) = self.bot_hold.as_deref().filter(|mode| matches!(*mode, "firstPlayer" | "countdown")) {
+            obj.insert("botHold".to_string(), Value::String(mode.to_string()));
+            if mode == "countdown" {
+                if let Some(seconds) = self.bot_hold_seconds.filter(|n| (1..=60).contains(n) && *n != 10) {
+                    obj.insert("botHoldSeconds".to_string(), json!(seconds));
+                }
+            }
         }
 
         Value::Object(obj)
@@ -2210,6 +2237,40 @@ mod tests {
             let serialized = serde_json::to_string(&odd).unwrap();
             assert!(!serialized.contains("spawnProtection"), "{serialized}");
             assert!(!serialized.contains("spawnWave"), "{serialized}");
+        }
+    }
+
+    // The bot hold reaches the server's config only when the host sets it: the countdown's own
+    // ten seconds write nothing, other seconds reach botHoldSeconds next to the mode, and a
+    // mode or seconds outside the Host page's ranges are refused and never written.
+    #[test]
+    fn bot_hold_reaches_the_servers_config_only_when_set() {
+        let mut opts = HostOptions { max_players: 8, ..HostOptions::default() };
+        let start = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert!(start.get("botHold").is_none() && start.get("botHoldSeconds").is_none());
+        assert!(!serde_json::to_string(&opts).unwrap().contains("botHold"));
+        opts.bot_hold = Some("firstPlayer".into());
+        let set = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!(set["botHold"], json!("firstPlayer"));
+        assert!(set.get("botHoldSeconds").is_none(), "seconds belong to the countdown only");
+        (opts.bot_hold, opts.bot_hold_seconds) = (Some("countdown".into()), Some(10));
+        let set = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!(set["botHold"], json!("countdown"));
+        assert!(set.get("botHoldSeconds").is_none(), "the ten seconds the server starts from write nothing");
+        opts.bot_hold_seconds = Some(25);
+        let set = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!(set["botHoldSeconds"], json!(25));
+        let back: HostOptions = serde_json::from_str(&serde_json::to_string(&opts).unwrap()).unwrap();
+        assert_eq!((back.bot_hold.as_deref(), back.bot_hold_seconds), (Some("countdown"), Some(25)));
+        for (mode, seconds) in [(Some("later".to_string()), None), (Some("countdown".into()), Some(0)), (Some("countdown".into()), Some(61))] {
+            let odd = HostOptions { bot_hold: mode.clone(), bot_hold_seconds: seconds, ..opts.clone() };
+            assert_eq!(odd.validate(), Err("Invalid host settings".to_string()), "{mode:?} {seconds:?}");
+            let serialized = serde_json::to_string(&odd).unwrap();
+            assert!(!serialized.contains("botHoldSeconds"), "{serialized}");
+            if mode.as_deref() == Some("later") {
+                assert!(!serialized.contains("botHold"), "{serialized}");
+                assert!(odd.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL).get("botHold").is_none());
+            }
         }
     }
 

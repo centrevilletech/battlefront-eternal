@@ -201,6 +201,13 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
         spawn_protection: Some(value(s, "spawnProtection").clamp(0, 10) as u8).filter(|n| *n > 0),
         // The game's 15 s writes nothing; other seconds reach the server's spawnWave.
         spawn_wave: Some(value(s, "spawnWave").clamp(0, 30) as u8).filter(|n| *n != 15),
+        // Off (our start) writes nothing; the other choices reach the server's botHold.
+        bot_hold: match value(s, "botHold") {
+            1 => Some("firstPlayer".to_string()),
+            2 => Some("countdown".to_string()),
+            _ => None,
+        },
+        bot_hold_seconds: (value(s, "botHold") == 2).then_some(value(s, "botHoldSeconds").clamp(1, 60) as u32),
         // In the server's environment only (`bfe_desktop::host::PASSWORD_ENV`).
         password: bfe_desktop::host::HostPassword::new(cfg.password.reveal()),
         ..HostOptions::default()
@@ -4464,6 +4471,18 @@ mod multiplayer_form_tests {
         set(&mut cfg.settings, "spawnWave", 15);
         assert_eq!(host_options_from_shell(&cfg).spawn_protection, Some(5));
         set(&mut cfg.settings, "spawnProtection", 0);
+        // Hold Bots at Start: Off writes nothing; the two holds and the countdown's seconds
+        // reach the server, the seconds with the countdown only.
+        assert_eq!((options.bot_hold.as_deref(), options.bot_hold_seconds), (None, None));
+        set(&mut cfg.settings, "botHold", 1);
+        let first = host_options_from_shell(&cfg);
+        assert_eq!((first.bot_hold.as_deref(), first.bot_hold_seconds), (Some("firstPlayer"), None));
+        set(&mut cfg.settings, "botHold", 2);
+        let countdown = host_options_from_shell(&cfg);
+        assert_eq!((countdown.bot_hold.as_deref(), countdown.bot_hold_seconds), (Some("countdown"), Some(10)));
+        set(&mut cfg.settings, "botHoldSeconds", 25);
+        assert_eq!(host_options_from_shell(&cfg).bot_hold_seconds, Some(25));
+        set(&mut cfg.settings, "botHold", 0);
         // The mode pages: limits as shown; a mode's AI units only once changed on its page.
         assert_eq!((options.mode_rules.conquest_timer, options.mode_rules.conquest_reinforcements, options.mode_rules.hunt_timer), (Some(0), Some(100), Some(5)));
         assert_eq!((options.mode_rules.conquest_ai_units, options.mode_rules.assault_ai_units), (None, None));
