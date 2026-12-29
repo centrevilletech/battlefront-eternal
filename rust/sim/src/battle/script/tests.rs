@@ -2107,6 +2107,36 @@ fn a_player_can_redeploy_in_instant_action_xl() {
 
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn a_space_pilot_delivers_the_flag_to_the_prop_marked_by_the_mission() {
+    use crate::battle::ctf::Seat;
+    let mission = FlatMission { map: "spa1", era: "gcw", mode: "1flag", entry: "spa1g_1flag", prepared: true };
+    let (mut w, admitted, telemetry) = prepared_world(mission, 31, 8);
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    let mut carrying_team = None;
+    for tick in 1..=180 * 60 {
+        flat_step(&mut w, admitted.units, &mut clock, tick);
+        let ctf = w.event_rules().unwrap().ctf().unwrap();
+        let flag = &ctf.flags[0];
+        let told = telemetry.read();
+        if told.scores[1] + told.scores[2] > 0 {
+            let team = carrying_team.expect("a bot carried the flag before the score");
+            assert_eq!(told.scores[team], 1);
+            assert!(flag.at_home());
+            assert!(!told.faulted && told.callback_errors == 0, "{told:?}");
+            return;
+        }
+        carrying_team = flag.carrier.map(|who| {
+            let carrier = w.sim.store.character.get(who).unwrap();
+            assert!(!carrier.human);
+            assert_eq!(ctf.walker(who).unwrap().seat, Seat::Craft);
+            carrier.team as usize
+        });
+    }
+    panic!("no pilot scored in three minutes");
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
 fn bot_waves_replenish_losses_outside_conquest() {
     for (map, era, mode, entry) in [
         ("tat2", "gcw", "ctf", "tat2g_ctf"), ("dea1", "cw", "1flag", "dea1c_1flag"),

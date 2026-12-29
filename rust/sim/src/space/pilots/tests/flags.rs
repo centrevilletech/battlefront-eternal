@@ -385,16 +385,44 @@ fn a_flag_goes_where_the_armys_offense_says_or_else_to_the_one_region_marked_for
     let ctf = ground(FLAG, AREAS);
     let mark = |on: MarkerOn, team: i32| MapMarker { on, icon: "".into(), size: 1.0, team, color: "".into(), switches: [true; 3] };
     let (west, east) = (|team| mark(MarkerOn::Region(0), team), |team| mark(MarkerOn::Region(1), team));
-    assert_eq!(delivery(None, &[], &ctf, 1, 0), None);
+    assert_eq!(delivery(None, &[], &ctf, 1, 0, None), None);
     let mut goals = GoalSlots::new();
     let entity = mark(MarkerOn::Entity("pennant".into()), 1);
-    assert_eq!(delivery(Some(&goals), &[entity, east(1), west(2)], &ctf, 1, 0), Some(AREAS[1]));
-    assert_eq!(delivery(Some(&goals), &[west(2)], &ctf, 1, 0), None, "marked for the other army");
-    assert_eq!(delivery(Some(&goals), &[west(1), east(1)], &ctf, 1, 0), None, "two marks name no one place");
+    assert_eq!(delivery(Some(&goals), &[entity, east(1), west(2)], &ctf, 1, 0, None), Some(AREAS[1]));
+    assert_eq!(delivery(Some(&goals), &[west(2)], &ctf, 1, 0, None), None, "marked for the other army");
+    assert_eq!(delivery(Some(&goals), &[west(1), east(1)], &ctf, 1, 0, None), None, "two marks name no one place");
     offense(&mut goals, 1, "west");
-    assert_eq!(delivery(Some(&goals), &[east(1)], &ctf, 1, 0), Some(AREAS[0]));
-    assert_eq!(delivery(Some(&goals), &[], &ctf, 1, 1), None, "another flag's offense");
-    assert_eq!(delivery(Some(&goals), &[], &ctf, 2, 0), None, "another army's offense");
+    assert_eq!(delivery(Some(&goals), &[east(1)], &ctf, 1, 0, None), Some(AREAS[0]));
+    assert_eq!(delivery(Some(&goals), &[], &ctf, 1, 1, None), None, "another flag's offense");
+    assert_eq!(delivery(Some(&goals), &[], &ctf, 2, 0, None), None, "another army's offense");
+}
+
+#[test]
+fn a_marked_prop_identifies_the_one_active_area_around_it() {
+    let (world, _) = scene(vec![fighter_profile()], &[], &[], &[], |_, _| {
+        // The prop sits off centre. Its placement, not the model's bounds,
+        // identifies the area. Its building index need not be its slot.
+        let mut prop = lockable(3, [-495.0, 300.0, 0.0], 1.0, None, 0.0);
+        prop.name = "Beacon".into();
+        prop.center = AREAS[1];
+        vec![prop]
+    });
+    let mark = |name: &str, team| MapMarker {
+        on: MarkerOn::Entity(name.into()), icon: "".into(), size: 1.0, team, color: "".into(), switches: [true; 3],
+    };
+    let to = |ctf: &Ctf, marks: &[MapMarker]| delivery(None, marks, ctf, 1, 0, world.space());
+    let mut ctf = ground(FLAG, AREAS);
+    let beacon = [mark("beacon", 1)];
+    assert_eq!(to(&ctf, &beacon), None, "no active area");
+    ctf.set_region_active(0, true);
+    ctf.set_region_active(1, true);
+    assert_eq!(to(&ctf, &beacon), Some(AREAS[0]));
+    assert_eq!(to(&ctf, &[mark("beacon", 0)]), Some(AREAS[0]));
+    assert_eq!(to(&ctf, &[mark("beacon", 2), mark("missing", 1)]), None);
+    let mut overlap = ground(FLAG, [AREAS[0]; 2]);
+    overlap.set_region_active(0, true);
+    overlap.set_region_active(1, true);
+    assert_eq!(to(&overlap, &beacon), None, "two active areas surround the same prop");
 }
 
 #[test]
@@ -402,18 +430,18 @@ fn a_region_marked_for_every_army_is_one_of_the_regions_marked_for_each() {
     let mut ctf = ground(FLAG, AREAS);
     let mark = |region: u32, team: i32| MapMarker { on: MarkerOn::Region(region), icon: "".into(), size: 1.0, team, color: "".into(), switches: [true; 3] };
     for army in [1, 2] {
-        assert_eq!(delivery(None, &[mark(0, 0)], &ctf, army, 0), Some(AREAS[0]), "army {army}");
+        assert_eq!(delivery(None, &[mark(0, 0)], &ctf, army, 0, None), Some(AREAS[0]), "army {army}");
     }
     // Another region marked for army 2 leaves army 1 one place and army 2 two:
     // the one the script has active, if only one is.
     let marks = [mark(0, 0), mark(1, 2)];
-    assert_eq!(delivery(None, &marks, &ctf, 1, 0), Some(AREAS[0]));
-    assert_eq!(delivery(None, &marks, &ctf, 2, 0), None);
+    assert_eq!(delivery(None, &marks, &ctf, 1, 0, None), Some(AREAS[0]));
+    assert_eq!(delivery(None, &marks, &ctf, 2, 0, None), None);
     ctf.set_region_active(1, true);
-    assert_eq!(delivery(None, &marks, &ctf, 2, 0), Some(AREAS[1]));
+    assert_eq!(delivery(None, &marks, &ctf, 2, 0, None), Some(AREAS[1]));
     ctf.set_region_active(0, true);
-    assert_eq!(delivery(None, &marks, &ctf, 2, 0), None);
-    assert_eq!(delivery(None, &[mark(1, 0), mark(1, 2)], &ctf, 2, 0), Some(AREAS[1]), "one place marked twice");
+    assert_eq!(delivery(None, &marks, &ctf, 2, 0, None), None);
+    assert_eq!(delivery(None, &[mark(1, 0), mark(1, 2)], &ctf, 2, 0, None), Some(AREAS[1]), "one place marked twice");
 }
 
 #[test]
@@ -423,11 +451,11 @@ fn of_several_offenses_for_one_flag_the_one_whose_area_is_active_counts() {
     for area in ["west", "east", "east"] {
         offense(&mut goals, 1, area);
     }
-    assert_eq!(delivery(Some(&goals), &[], &ctf, 1, 0), Some(AREAS[0]), "none is: the first");
+    assert_eq!(delivery(Some(&goals), &[], &ctf, 1, 0, None), Some(AREAS[0]), "none is: the first");
     ctf.set_region_active(1, true);
-    assert_eq!(delivery(Some(&goals), &[], &ctf, 1, 0), Some(AREAS[1]));
+    assert_eq!(delivery(Some(&goals), &[], &ctf, 1, 0, None), Some(AREAS[1]));
     ctf.set_region_active(0, true);
-    assert_eq!(delivery(Some(&goals), &[], &ctf, 1, 0), Some(AREAS[0]), "both are: the first");
+    assert_eq!(delivery(Some(&goals), &[], &ctf, 1, 0, None), Some(AREAS[0]), "both are: the first");
 }
 
 #[test]
@@ -437,10 +465,10 @@ fn an_active_gate_replaces_a_stale_offense_when_the_script_moves_the_goal() {
     offense(&mut goals, 1, "west");
     let marks = [MapMarker { on: MarkerOn::Region(1), icon: "".into(), size: 1.0, team: 1, color: "".into(), switches: [true; 3] }];
     ctf.set_region_active(0, true);
-    assert_eq!(delivery(Some(&goals), &marks, &ctf, 1, 0), Some(AREAS[0]));
+    assert_eq!(delivery(Some(&goals), &marks, &ctf, 1, 0, None), Some(AREAS[0]));
     ctf.set_region_active(0, false);
     ctf.set_region_active(1, true);
-    assert_eq!(delivery(Some(&goals), &marks, &ctf, 1, 0), Some(AREAS[1]));
+    assert_eq!(delivery(Some(&goals), &marks, &ctf, 1, 0, None), Some(AREAS[1]));
 }
 
 #[test]

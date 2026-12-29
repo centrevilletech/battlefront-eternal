@@ -1790,7 +1790,10 @@ tick's flight step consumes them. Nothing else of a craft is written.
 
   The carrier aims for the first active region named by the team's
   `CTFOffense` goals. A single active region marked for the team or for
-  everyone takes priority over inactive goals. With neither, the pilot
+  everyone takes priority over inactive goals. Stock space missions mark
+  a prop after pickup. The pilot aims for the centre of the active region
+  containing that prop, provided exactly one does. A marker on the flag
+  itself gives no delivery order. With no active destination, the pilot
   uses the first named goal or a single marked region. Without a destination
   the pilot keeps fighting. On a delivery run the pilot skips repairs and
   landing. A hull beyond the objective only diverts the craft when it needs

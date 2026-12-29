@@ -89,7 +89,7 @@ impl PilotBots {
             let Some(carrier) = flag.carrier else { continue };
             let carries = |unit| world.sim.store.unit.get(unit).and_then(|u| u.character) == Some(carrier);
             if let Some((slot, _, at)) = pilots().find(|(_, bot, _)| carries(bot.unit)) {
-                let to = delivery(goals, markers, ctf, army, index)?;
+                let to = delivery(goals, markers, ctf, army, index, world.space())?;
                 return Some((Errand { slot, flag: index, to, carrying: true, aside: false }, dist(at, to)));
             }
         }
@@ -155,7 +155,14 @@ pub(super) fn right_of_way(flag: u32, away: [f64; 2], contest: &mut Option<Conte
 /// brought in, so among several an active one comes first: the first the
 /// goals name, or the only one marked. None when the mission says neither, or
 /// marks several alike.
-pub(super) fn delivery(goals: Option<&dyn GoalTable>, markers: &[MapMarker], ctf: &Ctf, army: i32, flag: u32) -> Option<[f64; 3]> {
+pub(super) fn delivery(
+    goals: Option<&dyn GoalTable>,
+    markers: &[MapMarker],
+    ctf: &Ctf,
+    army: i32,
+    flag: u32,
+    space: Option<&crate::space::SpaceBattlefield>,
+) -> Option<[f64; 3]> {
     let active = |region: &u32| ctf.region_active(*region);
     let named = || {
         let rows = goals.into_iter().flat_map(|goals| (0..goals.len()).map(move |index| goals.row(index)));
@@ -171,7 +178,18 @@ pub(super) fn delivery(goals: Option<&dyn GoalTable>, markers: &[MapMarker], ctf
     let marked = || {
         markers.iter().filter(move |m| m.team == army || m.team == 0).filter_map(|m| match &m.on {
             MarkerOn::Region(region) => Some(*region),
-            MarkerOn::Entity(_) => None,
+            MarkerOn::Entity(name) => {
+                // Stock space missions mark a prop inside the scoring area
+                // after pickup. A marker on the flag itself is for the chase.
+                if ctf.flag(name.as_bytes()).is_some() {
+                    return None;
+                }
+                let space = space?;
+                let index = space.building_by_name(name)?;
+                let slot = space.building_slot_by_index.get(index).copied().flatten()?;
+                let at = space.buildings.get(slot)?.position;
+                only((0..ctf.regions.len() as u32).filter(|&r| ctf.region_active(r) && ctf.contains(r, at)))
+            }
         })
     };
     let region = named().find(active)
