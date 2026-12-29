@@ -1165,6 +1165,7 @@ impl super::super::route::MapNavigation {
             wp_slot.anchor_x = pos.x;
             wp_slot.anchor_z = pos.z;
             wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
+            wp_slot.leapt = false;
         }
         let Some(c) = contact else {
             wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
@@ -1194,17 +1195,20 @@ impl super::super::route::MapNavigation {
         }
         // A sidestep rejoins the same line when the floor itself is just too high to step onto.
         // Require a raised landing all the way across the jump, so a railing over a drop fails.
+        // Something above the floor can still stop the jump, so it takes turns with the sidestep.
         const LANDING: [f64; 6] = [1.5, 2.0, 3.0, 4.0, 5.0, 6.0];
-        if unit.kind == kind::SOLDIER && world.can_jump_ledge(unit) && world.corner_room(LANDING.len() as u32)
+        if !wp_slot.leapt && unit.kind == kind::SOLDIER && world.can_jump_ledge(unit) && world.corner_room(LANDING.len() as u32)
             && LANDING.into_iter().all(|d| {
                 let p = Vec3::new(pos.x + ux * d, pos.y, pos.z + uz * d);
                 world.corner_floor(p).is_some_and(|f| f.y - pos.y > crate::movement::soldier::STEP_HEIGHT)
             })
         {
             wp_slot.pressed = 0.0;
+            wp_slot.leapt = true;
             self.swbf2.as_mut().unwrap().set_jump_pending_directed(control, Vec3::new(ux, 0.0, uz));
             return;
         }
+        wp_slot.leapt = false;
         let (tx, tz) = (nz, -nx);
         let mut chosen = if wp_slot.side != 0.0 {
             wp_slot.side

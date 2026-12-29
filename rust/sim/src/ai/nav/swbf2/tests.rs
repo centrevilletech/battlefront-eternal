@@ -4087,6 +4087,30 @@ fn a_pressed_flag_carrier_jumps_onto_a_raised_floor_but_never_over_a_pit() {
 }
 
 #[test]
+fn a_flag_carrier_whose_jump_gets_nowhere_steps_aside_before_the_next_one() {
+    let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(71);
+    world.carrier = true;
+    world.ledge = Some(0.6);
+    let mut unit = make_soldier(1, Vec3::default(), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Route);
+    let mut moves = String::new();
+    let mut aside = false;
+    // Something over the raised floor stops every jump, so the soldier never leaves the spot.
+    for _ in 0..180 {
+        unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1., 0., 0.));
+        world.time += 1. / 60.;
+        if nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world).jump { moves.push('j'); }
+        let step = nav.swbf2.as_ref().unwrap().wall_press[h.control].detour_left > 0.0;
+        if step && !aside { moves.push('s'); }
+        aside = step;
+    }
+    assert!(moves.starts_with("jsj"), "a jump, a sidestep, then a jump again: {moves}");
+}
+
+#[test]
 fn a_soldier_pressed_against_a_parapet_steps_back_and_around_and_reports_wall_normal() {
     let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
     let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
