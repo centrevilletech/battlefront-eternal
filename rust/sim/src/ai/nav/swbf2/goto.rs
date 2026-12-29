@@ -326,6 +326,10 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
         self.foot(p)
     }
+    /// Like [`Self::corner_floor_below`], including a moving platform in its current position.
+    fn leg_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        self.corner_floor_below(p)
+    }
     /// [`Self::wall_between`] toward `to` standing on its floor already (`to.y`): one ray, counted in the tick's ray
     /// room.
     fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
@@ -2428,7 +2432,7 @@ impl super::super::route::MapNavigation {
             steps <= LEG_STEPS && world.corner_room(steps as u32) && (1..=steps as u32).all(|i| {
                 let t = f64::from(i) / steps;
                 let above = Vec3::new(from.x + (node.x - from.x) * t, at.y + LEG_SAMPLE, from.z + (node.z - from.z) * t);
-                match world.corner_floor_below(above) {
+                match world.leg_floor_below(above) {
                     Some(floor) if floor.y >= at.y - LEG_DROP => { at = floor; true }
                     _ => false,
                 }
