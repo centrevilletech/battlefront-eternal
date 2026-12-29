@@ -96,7 +96,7 @@ pub(crate) fn aimed_surface(
     let world_hit = bfe_sim::space::flight::cast_flyer_ray(eye, dir, far, ignore, bounds, collision, world as usize);
     let stop = world_hit.as_ref().map_or(far, |(_, _, distance)| *distance);
     // The chase camera can sit behind or inside a parked hull. Check solid
-    // cover from the eye, but only identify craft ahead of the soldier.
+    // cover from the eye, but only identify craft ahead of the soldier or seat.
     let depth = collision::dot(std::array::from_fn(|i| weapon_origin[i] - eye[i]), dir);
     if !depth.is_finite() || depth >= stop {
         return None;

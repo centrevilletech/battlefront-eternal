@@ -445,7 +445,14 @@ impl Scene {
             resources
                 .hud
                 .aim(&mut self.bridge, camera.snapshot(), reticle, &resources.hulls);
-            resources.hud.aimed_space = resources.hud.space_hit(receiver, replay, camera.position, camera.far(), ray);
+            let chase_origin = if piloting {
+                resources.space_fleet.as_ref().and_then(|fleet| fleet.chase_origin)
+            } else if receiver.space.is_some() && mounted.is_some() {
+                resources.cameras.mounted_chase_origin()
+            } else {
+                None
+            };
+            resources.hud.aimed_space = resources.hud.space_hit(receiver, replay, camera.position, camera.far(), ray, chase_origin);
             if let Some((frame, alpha)) = receiver
                 .space
                 .as_ref()
