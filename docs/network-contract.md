@@ -61,6 +61,31 @@ pilot in flight, the last eligible bot gunner takes the stick. Other riders
 keep their seats. These changes affect both AI modes. Ground battles,
 Battlefront (2004) and the wire layout are unchanged.
 
+**The Bothan Spy after Preview 504.** Revision `bfe-sim-67` changes the
+Battlefront II stealth field.
+
+- A press pays the initial cost. The continuous drain begins when the
+  start finishes, after 0.3 seconds for the Spy. During the start the
+  device ignores another press. Putting it away cancels the start without
+  a refund.
+- Ordinary stamina recovery continues. Standing still restores more than
+  running. Sprinting costs stamina on top of the field's drain. The field
+  switches off when stamina cannot pay the next debit.
+- Switching to another primary leaves the field on for its
+  `InvisibilityPersistTime`, one second for the Spy. The field then
+  switches off and fades even if the Spy has switched back. Another
+  switch away restarts the timer.
+- Firing the Incinerator, using the health aura or throwing a time bomb
+  leaves the field running. Damage or healing starts the fade back to
+  invisibility from zero on the same tick.
+
+The player's own correction carries the field's clock in the device's
+weapon row. The shot pattern is 0 while off, 1 during the start, 2 while
+on and in hand, and 3 while on and put away. The salvo wait holds the
+remaining start time or the seconds since the last switch away. Prediction
+uses this clock because the public cloak record can arrive at a different
+tick. The wire layout and Battlefront (2004) gameplay are unchanged.
+
 **Turret shots in space and large mods after Preview 503.** Revision `bfe-sim-66`
 changes these results:
 - In Battlefront II space battles, a ship's gun shot that is faster than its

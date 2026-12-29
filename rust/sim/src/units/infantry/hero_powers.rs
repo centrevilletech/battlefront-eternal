@@ -248,7 +248,9 @@ pub(crate) fn pass(w: &mut World) {
             match request {
                 powers::Request::Fire(power) => {
                     charge_power_heat(w, r, kit, power);
-                    broke_cloak = true;
+                    // Firing an offhand aura leaves the primary field in hand.
+                    let def = powers::powers_in(w).and_then(|p| p.kit(kit)).and_then(|k| k.get(power));
+                    broke_cloak |= !matches!(def.map(|d| d.effect), Some(powers::Effect::Aura(_)));
                 }
                 powers::Request::Acquire(_) => {
                     broke_cloak = true;

@@ -9,7 +9,7 @@ use crate::combat::weapons::{
 use crate::gen::{Posture, Weapon, ClientValueKind, ClientWeapons, ClientArsenalTail, ClientBarrelResult};
 use crate::combat::shared_rules;
 use crate::store::DefId;
-use crate::units::infantry::detonator_trigger_all;
+use crate::units::infantry::{detonator_trigger_all, stealth_field};
 use jsrt::conv::{js_max, js_mod};
 use bfe_family::GameFamily;
 use std::rc::Rc;
@@ -165,12 +165,18 @@ pub struct Session {
     /// A 2005 soldier's press of each trigger that nothing spent yet, his
     /// button still down: it is the next tick's press again.
     pub(crate) pending: [bool; 2],
+    /// The last tick's press went to the 2005 stealth field in hand.
+    pub(crate) stealth_pressed: bool,
     barrels: Vec<f64>,
     barrel_writes: Vec<bool>,
     pub(crate) shots: Vec<Shot>,
 }
 
 impl Session {
+    /// His 2005 stealth field's device, if he carries one.
+    pub(crate) fn stealth_device(&self) -> Option<&Weapon> {
+        self.weapons.iter().find(|w| stealth_field(self.defs.class(w.def)))
+    }
     /// A weapon class as the battle reads it, 2005 base kinds included (a
     /// detpack's `detonator`); no 2004 weapon has a base that reads otherwise.
     pub(crate) fn class(def: Rc<JsObj>) -> WeaponClass {
@@ -336,6 +342,10 @@ impl Session {
                 } else {
                     Self::released_filter_triggers(&self.defs, &arsenal, &mut input);
                 }
+                self.stealth_pressed = [0, 1].into_iter().any(|channel| {
+                    taken[channel]
+                        && arsenal.current(&self.defs, channel).is_some_and(|i| stealth_field(self.defs.class(arsenal.weapons[i].def)))
+                });
                 let mut draws = ReplayDraws::default();
                 if let Some(tick) = self.online_tick.filter(|_| self.soldier_abilities) {
                     for (channel, slot) in draws.scatter.iter_mut().enumerate() {
@@ -517,7 +527,7 @@ impl Session {
         taken
     }
 
-    fn write(&mut self) {
+    pub(crate) fn write(&mut self) {
         let count = ClientWeapons { count: self.weapons.len() as u32 };
         self.output.resize(ClientWeapons::WORDS, 0.0);
         count.put(&mut self.output, &mut Vec::new());
@@ -757,6 +767,7 @@ mod waiting_press_tests {
             if step(&mut session, tick == 0, tick < 10, false) { shots += 1; }
             assert_eq!(session.weapons[1].heat, 0., "tick {tick}: the stealth field heated");
             assert!(!session.weapons[1].overheated, "tick {tick}: the stealth field overheated");
+            assert_eq!(session.stealth_pressed, tick == 0, "tick {tick}: one press toggles the field once");
         }
         assert_eq!(shots, 0, "the toggle press was predicted as shots");
     }
