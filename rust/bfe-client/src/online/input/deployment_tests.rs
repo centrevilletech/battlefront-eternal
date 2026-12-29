@@ -65,13 +65,15 @@ fn a_slow_first_frame_keeps_the_team_and_post_in_order() {
 }
 
 #[test]
-fn cancel_follows_the_pick_and_final_replies_stop_retries() {
+fn cancel_replaces_the_pick_and_final_replies_stop_retries() {
     for family in [Swbf1, Swbf2] {
         let (mut sender, mut receiver) = player(family);
         sender.request_spawn(&receiver, 1, 5, 4);
+        let pick = send(&mut sender, &mut receiver, 240);
+        assert_eq!(pick.iter().map(|e| (e.id, e.kind)).collect::<Vec<_>>(), [(1, 3)]);
         sender.request_cancel(&receiver);
         let edges = send(&mut sender, &mut receiver, 245);
-        assert_eq!(edges.iter().map(|e| (e.id, e.kind)).collect::<Vec<_>>(), [(1, 3), (2, 5)]);
+        assert_eq!(edges.iter().map(|e| (e.id, e.kind)).collect::<Vec<_>>(), [(2, 5)]);
         receiver.message(true, br#"{"type":"entity-edge-results","epoch":1,"generation":2,"results":[{"id":1,"status":"rejected","tick":246},{"id":2,"status":"consumed","tick":246}]}"#, 4100.);
         assert!(send(&mut sender, &mut receiver, 250).is_empty());
         sender.request_spawn(&receiver, 1, 5, 4);

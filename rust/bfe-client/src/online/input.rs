@@ -561,7 +561,21 @@ impl Sender {
 
     fn deployment_edge(&mut self, kind: f64, receiver: &Receiver) -> &mut [f64; e::STRIDE] {
         let tick = self.last_tick.max(receiver.latest + 1.);
-        self.queue_edge(kind, tick, !self.local && !receiver.own.alive)
+        let deployment = !self.local && !receiver.own.alive;
+        if deployment {
+            // Keep one pending team choice and one spawn or cancellation.
+            // Retire the old request before a full queue can evict another
+            // press. The replacement gets its own ID in the usual order.
+            const TEAM: f64 = 2.;
+            if let Some(at) = (0..self.edge_count).find(|&i| {
+                self.deployment[i] && (self.edges[i][e::KIND] == TEAM) == (kind == TEAM)
+            }) {
+                self.edges.copy_within(at + 1..self.edge_count, at);
+                self.deployment.copy_within(at + 1..self.edge_count, at);
+                self.edge_count -= 1;
+            }
+        }
+        self.queue_edge(kind, tick, deployment)
     }
 
     fn record_fire_aim(&mut self, tick: f64, button: u32, aim: [f64; 2]) {
@@ -1665,6 +1679,12 @@ impl Sender {
             self.pick = Some((team, class_id, post_id));
             return;
         }
+        // Returning to the current team normally needs no team request,
+        // but a previous switch may still be on its way to the server.
+        if team != 0 && (0..self.edge_count).any(|i| self.deployment[i]
+            && self.edges[i][e::TEAM_RANGE_VALID] != 0. && self.edges[i][e::TEAM] != f64::from(team)) {
+            self.request_team(receiver, team);
+        }
         self.send_spawn(receiver, class_id, post_id);
     }
     /// Ask to change unit to `class_id` at the command post he stands in, while he lives: a spawn request
@@ -2201,7 +2221,10 @@ mod tests {
         // Once sent, the pick is not sent again.
         sender.spawned = false;
         sender.spawn(&receiver);
-        assert_eq!(sender.edges[1][e::CLASS_ID], 1., "a later automatic spawn takes the server's class");
+        assert_eq!(sender.edge_count, 1, "only the new spawn should be retried");
+        let automatic = sender.edges[0];
+        assert!(automatic[e::ID] > edge[e::ID]);
+        assert_eq!(automatic[e::CLASS_ID], 1., "a later automatic spawn takes the server's class");
         // A pick made once the correction is in goes at once, as before.
         let mut sender = Sender::default();
         sender.request_spawn(&receiver, 0, 4, 2);
@@ -2284,6 +2307,37 @@ mod tests {
         sender.spawned = false;
         sender.spawn(&receiver);
         assert_eq!(sender.edge_count, 1, "no automatic spawn follows the pick");
+    }
+
+    #[test]
+    fn unreceipted_deployment_choices_are_replaced_before_retry() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.complete = true;
+        receiver.corrections = 1;
+        let mut sender = Sender::default();
+        let pending = |sender: &mut Sender| {
+            sender.prepare_edges(&receiver, receiver.latest + 1.);
+            sender.edges[..sender.edge_count].iter().map(|row| row[e::ID] as u32).collect::<Vec<_>>()
+        };
+        sender.request_team(&receiver, 1);
+        sender.request_spawn(&receiver, 1, 1, 1);
+        assert_eq!(pending(&mut sender), [1, 2]);
+        sender.request_spawn(&receiver, 1, 2, 1);
+        assert_eq!(pending(&mut sender), [1, 3]);
+        sender.request_team(&receiver, 2);
+        sender.request_spawn(&receiver, 2, 1, 2);
+        assert_eq!(pending(&mut sender), [4, 5]);
+        sender.request_cancel(&receiver);
+        assert_eq!(pending(&mut sender), [4, 6]);
+        sender.request_spawn(&receiver, 2, 1, 2);
+        assert_eq!(pending(&mut sender), [4, 7]);
+        // The menu skips request_team when a player picks the current team again.
+        receiver.own.team = 1;
+        sender.request_spawn(&receiver, 1, 1, 1);
+        sender.prepare_edges(&receiver, receiver.latest + 1.);
+        assert_eq!(sender.edge_count, 2);
+        assert_eq!((sender.edges[0][e::ID], sender.edges[0][e::TEAM]), (8., 1.));
+        assert_eq!(sender.edges[1][e::ID], 9.);
     }
 
     // Back on the page that waits for the wave takes the pick back with a cancel edge; never while
