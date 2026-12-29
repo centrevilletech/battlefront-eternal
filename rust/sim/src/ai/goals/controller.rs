@@ -888,7 +888,7 @@ impl GoalController {
 
     /// The game's flag offense: take a lying flag, carry it to the goal's
     /// area, attack an enemy carrier, escort a friendly one within
-    /// [`ESCORT_RANGE`], and otherwise make for the flag's home region.
+    /// [`ESCORT_RANGE`], and otherwise patrol the flag's home region.
     /// True while it keeps its course: carrying, escorting, or making for a
     /// lying flag (at home or dropped). The game's flag offense leaves a fight
     /// at once while its flag lies or is its own, so on the way to a lying flag
@@ -924,12 +924,21 @@ impl GoalController {
                     return false;
                 };
                 let carrier = unit_subject(world, unit);
+                let on_foot = !view.mounted && !matches!(world.rows.state.entities.get(view.unit),
+                    Some(Entity::Unit(body)) if world.rows.w.in_space_craft(body));
                 if snap.team != world.character(character).team {
                     self.destroy(core, world, character, view, carrier, position, ATTACK_RANGE, now);
                     false
                 } else if horizontal(position, carrier.position) < ESCORT_RANGE {
                     self.follow(core, world, character, view, Some(carrier), position, now);
                     true
+                } else if let Some(home) = home_region.filter(|&home| {
+                    // A failed approach starts a patrol where the soldier stands. In Enhanced,
+                    // keep heading home until the soldier is actually within its patrol area.
+                    on_foot && (!core.swbf2_enhanced() || horizontal(position, home) <= DEFEND_REACH)
+                }) {
+                    self.defend_flag(core, world, character, view, home, position);
+                    false
                 } else {
                     walk(self, core, world, Some(home_region.unwrap_or(at)));
                     false
