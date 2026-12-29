@@ -420,6 +420,9 @@ impl Loader {
                 }
             }
         }
+        if self.family == GameFamily::Swbf2 {
+            crate::domes::apply(&textures, map_path.trim_start_matches("maps/"), &mut world);
+        }
         // Visible-only packs are absent from the headless world's requirements:
         // common/side effects, prop extras, and ships in the far sky. They use
         // modelPack's same byte layout and remain native content, not DOM assets.

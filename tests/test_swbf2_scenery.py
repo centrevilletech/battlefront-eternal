@@ -76,7 +76,7 @@ class SceneryTests(unittest.TestCase):
         selected = exporter._collect_section_resources([*sources, (parent, list(iter_all_archives(parent)))])
         self.assertEqual(len(selected[5]["transport"]), 1)
 
-    def prepare(self, data, shared=()):
+    def prepare(self, data, shared=(), only="map"):
         path = self.game / "bay.lvl"
         path.write_bytes(data)
         with (mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2", "BFE_MOD_PARENTS": ""}),
@@ -86,7 +86,7 @@ class SceneryTests(unittest.TestCase):
               mock.patch.object(exporter, "GAME", self.game),
               mock.patch.object(exporter, "PUBLIC", self.out),
               mock.patch("ktx2.encode_optional"),
-              mock.patch.object(sys, "argv", ["extract.py", "bay", "--only", "map", "--with-scenery"])):
+              mock.patch.object(sys, "argv", ["extract.py", "bay", "--only", only, *(["--with-scenery"] if only == "map" else [])])):
             self.assertEqual(extract.main(), 0)
         return self.read("maps/bay/map.json")
 
@@ -139,11 +139,42 @@ class SceneryTests(unittest.TestCase):
                      "attached/bay/props.json", "attached/bay/props.bin", "attached/bay/props_index.bin"):
             self.assertIn(path, products)
 
+    def test_the_sky_models_colors_stay_out_of_the_map_record(self):
+        rig = chunk(b"skel", chunk(b"INFO", b"CLOUDS\0" + struct.pack("<H", 1)) + chunk(b"NAME", b"root\0")
+                    + chunk(b"PRNT", b"\0") + chunk(b"XFRM", transform(0)))
+        sky = chunk(b"sky_", cfg_data("DomeInfo") + cfg_scop(b"".join(
+            cfg_data("DomeModel") + cfg_scop(cfg_data("Geometry", name)) for name in ("dome", "Clouds"))))
+        data = ucfb(world("bay"), sky, rig, _make_modl_swbf2("dome", "skin"),
+                    _make_modl_swbf2("clouds", "skin", attachment="root"), _make_tex("skin"))
+        record = self.prepare(data)
+        # Clients compare the map record before a join: it stays as older copies hold it.
+        self.assertEqual([m["attributes"] for m in record["meshes"] if m.get("sky")], [["position", "normal", "uv"]] * 2)
+        colors = self.read("domes/bay/colors.json")
+        # This model has a red vertex tint and green baked lighting.
+        self.assertEqual(colors, {"meshes": [None, [255, 0, 0, 255] * 3]})
+
+        # A copy prepared before gains them from its own step, without its map prepared again.
+        before = (self.out / "maps/bay/map.json").read_bytes()
+        (self.out / "domes/bay/colors.json").unlink()
+        self.prepare(data, only="domes")
+        self.assertEqual(self.read("domes/bay/colors.json"), colors)
+        self.assertEqual((self.out / "maps/bay/map.json").read_bytes(), before)
+
+    def test_sky_tint_keeps_each_channel_and_the_full_alpha_range(self):
+        dome = [("DomeModel", [], [("Geometry", ["clouds"], [])])]
+        rgba = [(7, 29, 255, a) for a in (0, 128, 255)]
+        colors = [[c / 255 for c in vertex] for vertex in rgba]
+        part = {"indices": [0, 1, 2], "colorKind": "tint", "colors": colors}
+        with mock.patch.object(exporter, "PUBLIC", self.out):
+            exporter._write_domes("bay", dome, {"clouds": [part, dict(part, colorKind="lit")]})
+        self.assertEqual(self.read("domes/bay/colors.json"), {"meshes": [[c for v in rgba for c in v], None]})
+
     def test_empty_replacement_suppresses_stock_packs(self):
         self.prepare(ucfb(world("bay")))
         self.assertIsNone(self.read("water/bay/water.json")["water"])
         self.assertIsNone(self.read("haze/bay/haze.json")["atmosphere"])
         self.assertEqual(self.read("attached/bay/props.json")["instances"], [])
+        self.assertEqual(self.read("domes/bay/colors.json"), {"meshes": []})
         self.assertEqual(self.read("energy/bay.json")["materials"], [])
         self.assertEqual(self.read("maps/bay/sky/flyers.json")["flyers"], [])
 

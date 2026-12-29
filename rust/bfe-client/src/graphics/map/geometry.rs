@@ -51,6 +51,7 @@ pub(crate) fn vertices(geometry: &Geometry) -> Result<Vec<Vertex>, String> {
                 ("normal", Scalar::Float, 3) => v.normal = floats(row),
                 ("uv", Scalar::Float, 2) => v.uv = floats(row),
                 ("color", Scalar::Float, 4) => v.color = floats(row),
+                ("color", Scalar::U8, 4) if attr.normalized => v.color = std::array::from_fn(|i| f32::from(row[i]) / 255.),
                 ("weights0", Scalar::U8, 4) => v.weights0.copy_from_slice(row),
                 ("weights1", Scalar::U8, 4) => v.weights1.copy_from_slice(row),
                 ("vertexTint" | "bakedLight", Scalar::Float, 4) => {

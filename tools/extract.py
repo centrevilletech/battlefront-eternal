@@ -2664,18 +2664,18 @@ def main():
                                                          "for placed classes the map's lacks. Every battle of the map is extracted either way")
     parser.add_argument("--whole-side", action="store_true", help="also extract the whole 2005 army for missions that read it without package names")
     parser.add_argument("--unit", action="append", help="a unit to extract (repeatable; default: every unit the side's battles use)")
-    parser.add_argument("--only", choices=("side", "common", "map", "audio", "water", "pieces", "energy", "attached", "haze"),
+    parser.add_argument("--only", choices=("side", "common", "map", "audio", "water", "pieces", "energy", "attached", "haze", "domes"),
                         help="one part alone: the sides' units (--side), what every side shares (from the sides extracted so far "
                              "and the catalog's maps), the map with its audio and AI, the audio alone, the water of a "
                              "2005 world that has no terrain grid, the pieces units break into (--side), "
                              "the pulse values of the map's energy materials, the 2005 props attached to placed objects, "
-                             "or a 2005 map's haze")
+                             "a 2005 map's haze, or the colours of its sky's models")
     parser.add_argument("--skip-shared", action="store_true", help="the map alone, its sides and common/ being extracted already (tools/prepare.py); --only map")
     parser.add_argument("--manifest", type=Path, action="append",
                         help="optional JSON manifest from bfe-script-tool (swbf2; repeatable: one per mission of the map)")
     parser.add_argument("--sky-sub", help="optional sky sub-archive name in spa_sky.lvl (swbf2)")
     parser.add_argument("--with-scenery", action="store_true",
-                        help="write water, attachments, haze and energy with the 2005 map in one pass")
+                        help="write water, attachments, haze, sky colors and energy with the 2005 map in one pass")
     args = parser.parse_args()
     if zero_family.is_swbf2():
         from extract_swbf2 import run_extraction

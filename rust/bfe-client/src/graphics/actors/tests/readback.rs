@@ -997,6 +997,7 @@ fn sky_layer(image: usize, blend: Blend, scroll: f32) -> Mesh {
             .map(|position| Vertex {
                 position,
                 color: [1., 0., scroll, 0.],
+                weights0: [255; 4],
                 uv: [0.25, 0.5],
                 ..Default::default()
             })

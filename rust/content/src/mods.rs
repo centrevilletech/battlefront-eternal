@@ -3613,6 +3613,7 @@ mod tests {
         let stock = map("stock", &["qq1c_con", "qq1g_con"]);
         put(&lib2, &[
             ("maps/qq1/map.json", &stock),
+            ("domes/qq1/colors.json", "stock"),
             ("maps/qq1/geom.bin", "STOCK"),
             ("maps/qq1/scripts/cw-con.json", "STOCK"),
             ("sides/aaa/weapons.json", "STOCK"),
@@ -3630,6 +3631,10 @@ mod tests {
             missions.extend(record.missions.iter().map(|m| m.script.as_str()));
             let map = map(world, &missions);
             let mut own = vec![("maps/qq1/map.json", map.as_str()), ("maps/qq1/geom.bin", world)];
+            // A remake prepared before sky colours existed has no pack of its own.
+            if world != "remake" {
+                own.push(("domes/qq1/colors.json", world));
+            }
             own.extend(more);
             add_root_mod(&mods_dir, &record, &lib2, &own);
             record
@@ -3680,6 +3685,11 @@ mod tests {
                 assert_eq!(listed[script]["sun"], brought, "{mission}, {order:?}");
                 let joined = super::session_battle_root(&mods_dir, &library, GameFamily::Swbf2, "qq1", Some(&mission), &server, true, None);
                 assert_eq!(read(&joined), (sun, geom, listed), "the client plays the host's map, {mission}, {order:?}");
+                for battle in [host, joined] {
+                    let colors = family(battle).join("domes/qq1/colors.json");
+                    assert_eq!(fs::read_to_string(colors).ok().as_deref(), (*world != "remake").then_some(*world),
+                        "the sky belongs to the selected world, {mission}, {order:?}");
+                }
             }
         }
         // An add-on that changes nothing else leaves the game's battle on the library itself. One
