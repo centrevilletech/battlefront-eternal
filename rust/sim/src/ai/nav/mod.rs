@@ -91,6 +91,9 @@ pub struct Nav {
     /// Publications for an external control facade during the ownership
     /// transition. Native controls use their answer slots directly.
     pub publications: Option<Vec<(usize, Option<usize>, bool)>>,
+    /// Enhanced AI in a 2004 battle: a place on another floor is reached by the route, and
+    /// [`Nav::walk_distance`] answers. Classic keeps the game's flat distances.
+    pub by_floor: bool,
 }
 
 impl Nav {
@@ -130,6 +133,7 @@ impl Nav {
             capacity: pools.requests,
             controls: Vec::new(),
             publications: None,
+            by_floor: false,
         }
     }
 
@@ -154,7 +158,18 @@ impl Nav {
             capacity: pools.requests,
             controls: Vec::new(),
             publications: None,
+            by_floor: false,
         }
+    }
+
+    /// How far a walk along the planning graph is from one point to another, never less than the flat distance:
+    /// posts on two decks can stand close together and be far apart on foot. None in a battle that measures flat
+    /// distances ([`Nav::by_floor`]), or without a route.
+    pub fn walk_distance(&self, from: Vec3, to: Vec3, mask: u32) -> Option<f64> {
+        if !self.by_floor {
+            return None;
+        }
+        self.graph.as_ref()?.walk_distance(from, to, mask)
     }
 
     // ----- the planner -----

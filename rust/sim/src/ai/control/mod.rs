@@ -67,6 +67,9 @@ const SWBF2_WALK_RETRY: f64 = 2.0;
 /// Failed walks in a row after which a 2005 bot asks for another post.
 const SWBF2_WALKS_PER_POST: u8 = 3;
 
+/// A point of a capture region this far on foot from its centre is routed to another floor.
+const ELSEWHERE: f64 = 150.0;
+
 /// What a 2005 bot does after a failed objective walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WalkAgain {
@@ -1507,16 +1510,23 @@ impl Core {
     /// cpOffset: a point drawn within the post's capture region. The 2005 bots draw again, up to three more times,
     /// while the point has no floor under it (a rule of ours: the capture region of a post on a ledge, such as
     /// Utapau's cp2 over the sinkhole, reaches over the drop, and a bot walked straight off the edge to it); after
-    /// four floorless draws they take the region's centre. The 2004 bots draw once.
+    /// four floorless draws they take the region's centre. The 2004 bots draw once, but for an Enhanced one whose
+    /// route to the drawn point would end on another floor than the post's: he draws again by the same rule (Cloud
+    /// City's corridors pass under and over its posts).
     fn post_offset<W:AiWorld+?Sized>(&self, w: &mut W, post: &world::PostSnap, center: Vec3, d: &mut dyn Draws) -> Vec3 {
         let population = self.options.bind.population;
         let offset = patrol::cp_offset(post, population, d);
-        if !self.options.swbf2 || w.objective_floor(v::add(center, offset)) {
+        let swbf2 = self.options.swbf2;
+        let stands = |w: &mut W, offset: Vec3| {
+            let point = v::add(center, offset);
+            if swbf2 { w.objective_floor(point) } else { w.nav_walk_distance(center, point, 1).is_none_or(|walk| walk < ELSEWHERE) }
+        };
+        if stands(w, offset) {
             return offset;
         }
         for _ in 0..3 {
             let again = patrol::cp_offset(post, population, d);
-            if w.objective_floor(v::add(center, again)) {
+            if stands(w, again) {
                 return again;
             }
         }
@@ -4941,15 +4951,19 @@ impl Core {
         }
         let flat = |a: Vec3, b: Vec3| v8math::hypot(a.x - b.x, a.z - b.z);
         let mut dists=w.weight_buffer();
+        let walker = if driver { v8math::to_uint32(mask) } else { 1 };
         for &i in &list {
-            let pos = w.post(i).position;
+            let post = w.post(i);
+            let goal = goals::objective_center(&post);
             let dist = match body_pos {
-                Some(body) => flat(body, pos),
+                Some(body) => w.nav_walk_distance(body, goal, walker).unwrap_or_else(|| flat(body, post.position)),
                 None => {
                     let mut best = f64::INFINITY;
                     for &s in &spawns {
                         if s != i {
-                            best = v8math::min(best, flat(w.post(s).position, pos));
+                            let spawn = w.post(s);
+                            let walk = w.nav_walk_distance(goals::objective_center(&spawn), goal, walker);
+                            best = v8math::min(best, walk.unwrap_or_else(|| flat(spawn.position, post.position)));
                         }
                     }
                     if best.is_finite() { best } else { 0.0 }

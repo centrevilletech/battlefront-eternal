@@ -665,6 +665,9 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
         self.rows.state.navigation.route_distance(self.rows.w, self.services, from, to,
             radius, mask, false)
     }
+    fn nav_walk_distance(&self, from: Vec3, to: Vec3, mask: u32) -> Option<f64> {
+        self.rows.state.navigation.nav.walk_distance(from, to, mask)
+    }
     fn nav_clip_segment(&mut self, from: Vec3, to: Vec3, radius: f64, mask: f64) -> (bool, Vec3) { let mut end=to;let hit=self.rows.state.navigation.nav.barriers.obstruct(from,&mut end,radius,v8math::to_uint32(mask),None,None);(hit,end) }
     fn nav_in_danger_region(&mut self, point: Vec3, pad: f64) -> bool { let _=(point,pad);false }
     fn nav_query_hints(&mut self, mask: f64, center: Vec3, half_extent: f64, cap: f64, requester: Option<UKey>) -> List<usize> { self.rows.state.hints.as_ref().expect("prepared native hints").query(&self.rows.state.navigation.nav,v8math::to_uint32(mask),center,half_extent,cap,requester,self.facts.time) }

@@ -167,3 +167,85 @@ fn a_droideka_walking_its_route_looks_level_at_its_steering_point_only_with_the_
     let floor_target = analogs_with_turn(&unit, Some(&request), Some(Vec3::new(-8.0, 12.0, 20.0)), dt, false, None, 1.0, false);
     assert_eq!(floor_target, analogs_with_turn(&unit, Some(&request), None, dt, false, None, 1.0, false));
 }
+
+/// Two decks 17 m apart with one ramp at the far end; every hub is authored at the lower deck's height, as on
+/// Cloud City. Hub 0 is the upper deck, 1 the ramp, 2 the lower deck; the decks are 12 m apart on the map.
+fn two_decks() -> super::Nav {
+    decks(31 << 3)
+}
+
+/// The two decks with `out` as the lower deck's route word.
+fn decks(out: u32) -> super::Nav {
+    let hub = |position: [f64; 3], arcs: [f64; 2]| HubRecord {
+        name: None, position, radius: 3.0, arcs: arcs.into_iter().chain([255.0; 6]).collect(),
+    };
+    let hubs = vec![hub([0.0, 0.0, 0.0], [0.0, 255.0]), hub([100.0, 0.0, 6.0], [0.0, 1.0]), hub([0.0, 0.0, 12.0], [1.0, 255.0])];
+    let arcs = vec![
+        ArcRecord { name: None, hubs: [0.0, 1.0], mask: 63.0 },
+        ArcRecord { name: None, hubs: [1.0, 2.0], mask: 63.0 },
+    ];
+    let mut words = vec![0u32; 5 * 3 * 3];
+    for (from, to, slot) in [(0, 1, 0), (0, 2, 0), (1, 0, 0), (1, 2, 1), (2, 1, 0), (2, 0, 0)] {
+        for table in 0..5 {
+            words[(from * 5 + table) * 3 + to] = if from == 2 { out } else { 31 << 3 | slot };
+        }
+    }
+    let mut nav = super::Nav::empty(super::PlannerOptions::default());
+    nav.graph = Some(NavGraph::new(&GraphRecord { info: [3.0, 2.0], hubs, arcs, tables: Some(5.0) }, words).expect("graph"));
+    nav
+}
+
+#[test]
+fn an_enhanced_walk_to_the_deck_above_takes_the_ramp_and_a_classic_one_ends_under_it() {
+    let (below, above) = (Vec3::new(0.0, 0.0, 12.0), Vec3::new(0.0, 17.0, 0.0));
+    let mut nav = two_decks();
+    assert_eq!(nav.walk_distance(below, above, 1), None, "Classic measures flat distances");
+    nav.by_floor = true;
+    let walk = nav.walk_distance(below, above, 1).unwrap();
+    assert!((200.0..201.0).contains(&walk), "over the ramp: {walk}");
+    assert_eq!(nav.walk_distance(below, Vec3::new(1.0, 0.0, 12.0), 1), Some(1.0));
+    // One hub, or a hub and its own link: straight, not by the hub's centre.
+    let edge = Vec3::new(0.0, 0.0, 14.5);
+    assert_eq!(nav.walk_distance(edge, edge, 1), Some(0.0));
+    assert_eq!(nav.walk_distance(edge, Vec3::new(20.0, 0.0, 14.5), 1), Some(20.0));
+    assert_eq!(nav.walk_distance(Vec3::new(20.0, 0.0, 14.5), edge, 1), Some(20.0));
+    // Flyers have no routing table.
+    assert_eq!(nav.walk_distance(below, above, 32), None);
+    for (by_floor, goal, routed) in [(false, above, false), (true, above, true), (true, Vec3::new(0.0, 5.0, 0.0), false)] {
+        let mut nav = two_decks();
+        nav.by_floor = by_floor;
+        let mut helper = super::goto::GroundGoto::new(nav.new_control());
+        let mut unit = super::units::NavUnit::new(1, super::units::kind::SOLDIER, below);
+        nav.ground_goto(&mut helper, &mut unit, &mut super::swbf2::tests::TestWorld::new(7), goal, super::goto::GotoMode::Route);
+        assert_eq!(helper.cursor.is_some(), routed, "by floor {by_floor}, to {goal:?}");
+    }
+}
+
+#[test]
+fn damaged_routes_fall_back_to_the_flat_distance_and_the_local_walk() {
+    let (below, above) = (Vec3::new(0.0, 0.0, 12.0), Vec3::new(0.0, 17.0, 0.0));
+    // No route from the lower deck, an unused slot; and a first choice without weight before a good one.
+    for (word, walks) in [(0, false), (255, false), ((31 << 3) << 8 | 1, true)] {
+        let mut nav = decks(word);
+        nav.by_floor = true;
+        assert_eq!(nav.walk_distance(below, above, 1).is_some(), walks, "{word:#x}");
+        let mut helper = super::goto::GroundGoto::new(nav.new_control());
+        let mut unit = super::units::NavUnit::new(1, super::units::kind::SOLDIER, below);
+        nav.ground_goto(&mut helper, &mut unit, &mut super::swbf2::tests::TestWorld::new(7), above, super::goto::GotoMode::Route);
+        assert_eq!(helper.cursor.is_some(), walks, "{word:#x}");
+    }
+}
+
+#[test]
+fn a_damaged_alternative_cannot_send_the_cursor_to_an_unused_arc() {
+    // The main route names slot 0. The alternate points at an unused slot.
+    let mut nav = decks((30 << 3 | 7) << 8 | (1 << 3));
+    nav.by_floor = true;
+    let below = Vec3::new(0.0, 0.0, 12.0);
+    let above = Vec3::new(0.0, 17.0, 0.0);
+    assert!(nav.walk_distance(below, above, 1).is_some());
+    let mut helper = super::goto::GroundGoto::new(nav.new_control());
+    let mut unit = super::units::NavUnit::new(1, super::units::kind::SOLDIER, below);
+    nav.ground_goto(&mut helper, &mut unit, &mut super::swbf2::tests::TestWorld::new(7), above, super::goto::GotoMode::Route);
+    assert_eq!(nav.graph.as_mut().unwrap().select(None, 2, 0, 1, &mut ClassicRandom::new(7.0)), None);
+}
