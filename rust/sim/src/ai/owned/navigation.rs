@@ -1829,6 +1829,13 @@ impl Swbf2GotoWorld for World<'_> {
     fn attaches_floorless_goals(&self) -> bool {
         self.w.space.is_none()
     }
+    fn enemy_has_flag(&self, unit: &NavUnit) -> bool {
+        let Some(ctf) = self.w.event_rules().and_then(|rules| rules.ctf()) else { return false };
+        let store = &self.w.sim.store;
+        let Some(bot) = self.actors.get(Actor(unit.id).reference()).and_then(|a| a.target.unit(store)) else { return false };
+        ctf.flags.iter().filter_map(|flag| flag.carrier.and_then(|c| store.character.get(c)))
+            .any(|carrier| carrier.team != bot.team)
+    }
     fn can_jump_ledge(&self, unit: &NavUnit) -> bool {
         let battle = &self.w.battle;
         if !crate::battle::f4_tail::enhanced(battle) { return false; }

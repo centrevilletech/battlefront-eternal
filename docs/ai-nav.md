@@ -629,6 +629,11 @@ as the game's straight walk does: two metres toward its point, its own
 collision deciding, over a floor that lies below the end within those eight
 metres and through no solid barrier. A soldier that can jet out under open sky
 does that instead.
+When pursuing an enemy flag carrier along a one-way jump, soldiers treat
+a rail too high to step onto as a takeoff point. They check for a consistent
+floor at jumping range and at the landing, up to two ordinary drops below.
+They aim at the clear centre of a lower landing and use its floor height
+to steer in the air.
 An authored jump must reach its landing floor. Under an overhang the survey
 can place an exposed touchdown beyond the landing hub and certify a walk back
 to it. Every distinct admitted soldier jump profile must complete the airborne

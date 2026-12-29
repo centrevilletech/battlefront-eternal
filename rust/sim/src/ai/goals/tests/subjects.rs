@@ -245,3 +245,34 @@ fn flag_offense_patrols_the_empty_stand_and_returns_when_the_flag_drops() {
     arena.run(10);
     assert_eq!(arena.bots().unwrap().observe(0), ("ctfOffense", "attack"));
 }
+
+#[test]
+fn flag_pursuit_keeps_a_detour_until_the_next_check_but_reacts_to_a_drop() {
+    use crate::ai::nav::barriers::{barrier_from_record, BarrierRecord, BarrierSet};
+    let mut arena = flag_arena(3);
+    let wall = BarrierRecord {
+        name: None, flags: 1., size: [1., 5., 10.],
+        xfrm: [1., 0., 0., 0., 1., 0., 0., 0., 1., 20., 0., 0.],
+    };
+    arena.w.ai.battle_mut().unwrap().state.navigation.nav.barriers = BarrierSet::new(vec![barrier_from_record(&wall, 0).unwrap()]);
+    arena.run(60);
+    let dest = |arena: &mut Arena| arena.bots().unwrap().test_walk_dest(0).unwrap();
+    let first = dest(&mut arena);
+    assert_eq!(first.x, 80.);
+    let u = arena.w.sim.store.unit.get_mut(arena.units[3]).unwrap();
+    let crate::gen::UnitBody::Soldier(s) = &mut u.soldier else { unreachable!() };
+    s.position[2] = 12.;
+    s.previous = s.position;
+    s.settled = s.position;
+    arena.run(30);
+    assert_eq!(dest(&mut arena), first, "the carrier moved while the bot was taking the detour");
+    arena.run(180);
+    assert_eq!(dest(&mut arena).z, 12., "the pursuit updates even while the route is active");
+    let flag = &mut arena.w.event_rules_mut().unwrap().ctf_mut().unwrap().flags[0];
+    flag.carrier = None;
+    flag.position = [0., 0., -10.];
+    flag.dropped = true;
+    flag.dropped_left = 60.;
+    arena.run(10);
+    assert_eq!(dest(&mut arena).z, -10.);
+}

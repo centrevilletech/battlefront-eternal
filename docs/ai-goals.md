@@ -149,7 +149,9 @@ What each kind does:
   cannot start a patrol far from the stand.
   They go for the flag again as soon as it drops or returns. In Enhanced, a ground
   flag carrier blocked by a low ledge tries to jump onto it if the floor
-  stays raised across the landing. A flag defense defends, as the
+  stays raised across the landing. When a planning barrier blocks the
+  route to a distant enemy carrier, pursuers keep their detour for up to
+  four seconds. A flag defense defends, as the
   game's defend order does, either the flag itself wherever it is (at home,
   lying, or carried) or the flag's home region (its stand): the game draws a
   number at each new soldier and an odd one defends the flag, so about half

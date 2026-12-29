@@ -90,6 +90,8 @@ const ATTACK_RANGE: f64 = 30.0;
 /// A flag offense bot escorts a friendly carrier within this distance, as
 /// the game's flag offense does.
 const ESCORT_RANGE: f64 = 50.0;
+/// Seconds to follow a route around a barrier before aiming it at the carrier again.
+const CARRIER_REPLAN: f64 = 4.0;
 /// Seconds before a goal attack that ended is started again.
 const ATTACK_RETRY: f64 = 2.0;
 /// Patrol legs when no enemy can be hunted.
@@ -159,6 +161,7 @@ enum Plan {
     /// [`GoalController::defend_flag`]).
     Defend { spot: Vec3, patrol: bool },
     Follow,
+    Pursue { target: EntRef, until: f64 },
     Attack,
     Objective,
 }
@@ -472,7 +475,7 @@ impl GoalController {
             Plan::Guard { settled: true, .. } => "guard",
             Plan::Defend { .. } => "defend",
             Plan::Follow => "follow",
-            Plan::Attack => "attack",
+            Plan::Attack | Plan::Pursue { .. } => "attack",
             Plan::Objective => "objective",
         };
         (goal, plan)
@@ -927,7 +930,27 @@ impl GoalController {
                 let on_foot = !view.mounted && !matches!(world.rows.state.entities.get(view.unit),
                     Some(Entity::Unit(body)) if world.rows.w.in_space_craft(body));
                 if snap.team != world.character(character).team {
+                    // A moving carrier can cross the reroute threshold before the pursuer
+                    // clears even the first turn. Keep a working detour for the same enemy.
+                    let bot = &mut self.bots[character];
+                    let distant = on_foot && horizontal(position, carrier.position) > ATTACK_RANGE;
+                    if distant && matches!(bot.plan, Plan::Pursue { target, until } if Some(target) == carrier.entity && now < until) {
+                        let walk = core.steer(world, view.ci, &mut bot.steering, Some(carrier.position), None, f64::INFINITY);
+                        if matches!(walk, Steer::Moving { arrived: false, failed: false }) {
+                            return false;
+                        }
+                    }
+                    let before = bot.steering.dest;
                     self.destroy(core, world, character, view, carrier, position, ATTACK_RANGE, now);
+                    if distant && before != self.bots[character].steering.dest {
+                        let soldier = world.unit(view.unit);
+                        let radius = soldier.nav_radius.unwrap_or_else(|| crate::ai::nav::units::traversal_radius(&soldier.nav_unit()));
+                        if world.rows.state.navigation.nav.barriers.segment_blocked(
+                            position, carrier.position, radius, super::reach::SOLDIER_MASK, None,
+                        ) {
+                            self.bots[character].plan = Plan::Pursue { target: carrier.entity.unwrap(), until: now + CARRIER_REPLAN };
+                        }
+                    }
                     false
                 } else if horizontal(position, carrier.position) < ESCORT_RANGE {
                     self.follow(core, world, character, view, Some(carrier), position, now);
@@ -1826,6 +1849,9 @@ impl GoalController {
     pub(crate) fn test_new_life(&mut self, character: usize) { self.lives[character] = self.lives[character].wrapping_add(1) }
     pub(crate) fn test_end_life(&mut self, character: usize) { self.end_life(character) }
     pub(crate) fn test_capacity(&self) -> usize { self.capacity }
+    pub(crate) fn test_walk_dest(&self, character: usize) -> Option<Vec3> {
+        self.bots.get(character)?.steering.dest
+    }
     pub(crate) fn test_roam_dest(&self, character: usize) -> Option<Vec3> {
         match self.bots.get(character)?.plan {
             Plan::Roam { dest } => Some(dest),
