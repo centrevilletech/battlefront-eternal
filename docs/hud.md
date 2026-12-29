@@ -68,6 +68,8 @@ Received messages keep the Battlefront II HUD font on the spawn screen, pause me
 
 On the Battlefront II spawn screen, messages wrap in the preview column below the turn hint, clear of the class cards. If the wave clock would overlap them, it fits below the messages and above the class name. A narrow window can use the space to the left of the team emblem instead. The scrolling draft uses the page font so the caret stays in view.
 
+While a server waits to start, both games keep chat clear of the waiting line on Select Soldier. After Spawn closes the page, the newest messages and draft sit at the top left above the wave clock. If the last start notice is still visible when the clock appears, it sits below the clock.
+
 Each draw borrows a battle observation from the recording. Health, stamina, map contacts, target bounds and equipment energy interpolate between adjacent 60 Hz samples. Deadlines and message expiry use simulation ticks. The observation supplies team scores, victory conditions, hero health and message audiences. A roster hero uses the ordinary health bar. A hero awarded during play uses the hero meter. Developers can drive the interface with a recorded sequence while the 2005 family is unavailable in the player menu.
 
 The Battlefront (2004) scoreboard moves the shared chat box to the strip above its board ([scoreboard.md](scoreboard.md)).
