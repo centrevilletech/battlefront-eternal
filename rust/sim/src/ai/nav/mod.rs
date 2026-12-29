@@ -20,7 +20,7 @@ pub mod search;
 pub mod swbf2;
 pub mod route;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 pub mod units;
 
 use barriers::{BarrierSet, Work};
@@ -94,12 +94,7 @@ pub struct Nav {
     /// Enhanced AI in a 2004 battle: a place on another floor is reached by the route, and
     /// [`Nav::walk_distance`] answers. Classic keeps the game's flat distances.
     pub by_floor: bool,
-    /// Answers of [`Nav::spawn_walk`], each with its two ends.
-    walks: Vec<(Vec3, Vec3, Option<f64>)>,
 }
-
-/// Places for [`Nav::spawn_walk`]'s answers, a power of two.
-const WALKS: usize = 256;
 
 impl Nav {
     /// PathPlanner/BarrierSearch retain their full logical limits from load.
@@ -139,7 +134,6 @@ impl Nav {
             controls: Vec::new(),
             publications: None,
             by_floor: false,
-            walks: Vec::new(),
         }
     }
 
@@ -165,7 +159,6 @@ impl Nav {
             controls: Vec::new(),
             publications: None,
             by_floor: false,
-            walks: Vec::new(),
         }
     }
 
@@ -177,29 +170,6 @@ impl Nav {
             return None;
         }
         self.graph.as_ref()?.walk_distance(from, to, mask)
-    }
-
-    /// Measures distances on foot from now on ([`Nav::by_floor`]).
-    pub fn measure_walks(&mut self) {
-        let nowhere = Vec3::new(f64::NAN, 0.0, 0.0);
-        self.by_floor = true;
-        self.walks = vec![(nowhere, nowhere, None); WALKS];
-    }
-
-    /// [`Nav::walk_distance`] for a soldier, kept for the next call: every waiting bot measures the same posts each
-    /// tick. The graph of a 2004 battle never changes.
-    pub fn spawn_walk(&mut self, from: Vec3, to: Vec3) -> Option<f64> {
-        let place = [from.x, from.z, to.x, to.z].into_iter()
-            .fold(0u32, |hash, x| (hash.rotate_left(5) ^ (x as f32).to_bits()).wrapping_mul(0x9e37_79b1));
-        let place = (place >> 16) as usize % WALKS;
-        match self.walks.get(place) {
-            Some(&(a, b, walk)) if a == from && b == to => return walk,
-            Some(_) => {}
-            None => return None,
-        }
-        let walk = self.walk_distance(from, to, 1);
-        self.walks[place] = (from, to, walk);
-        walk
     }
 
     // ----- the planner -----

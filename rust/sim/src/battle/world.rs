@@ -88,8 +88,6 @@ pub trait SpawningWorld: PostsWorld {
     }
     /// Enhanced spawning's objective, when its nearest-post rule applies.
     fn spawn_goal(&mut self, _: &Store, _: Ref<Character>) -> Option<[f64; 3]> { None }
-    /// Metres on foot between two points, where the battle measures walks ([`crate::ai::nav::Nav::walk_distance`]).
-    fn walk(&mut self, _from: [f64; 3], _to: [f64; 3]) -> Option<f64> { None }
     fn health(&mut self, s: &Store, unit: Ref<Unit>) -> f64;
     fn force_kill(&mut self, s: &mut Store, character: Ref<Character>, unit: Ref<Unit>);
     fn request_objective(&mut self, s: &mut Store, character: Ref<Character>);

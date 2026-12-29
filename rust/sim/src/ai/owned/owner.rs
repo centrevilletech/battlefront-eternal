@@ -242,7 +242,7 @@ impl Owner {
         let combat=CombatAi {shared,enhanced:input.enhanced.then(||EnhancedCombat::new(input.tier)),..Default::default()};
         let mut state=State::new(nav,input.enhanced,c);
         state.population.swbf2=swbf2;
-        if input.enhanced&&!swbf2 {state.navigation.nav.measure_walks();}
+        state.navigation.nav.by_floor=input.enhanced&&!swbf2;
         state.dangers.reserve(capacity.grenades as usize);
         let item_owners=super::publication::ItemOwners::new(state.identity_capacity());
         let voices=super::publication::Voices::new(strings);

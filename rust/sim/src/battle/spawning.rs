@@ -663,7 +663,7 @@ pub fn choose_post_with_scratch<W: SpawningWorld + ?Sized>(s: &mut Store, r: Ref
         let mut best_distance = f64::INFINITY;
         for (i, p) in list.views.iter().enumerate() {
             if !friendly_spawn(&s.spawning, p, c.team) { continue; }
-            let d = world.walk(p.position, goal).unwrap_or_else(|| v8math::hypot(p.position[0] - goal[0], p.position[2] - goal[2]));
+            let d = v8math::hypot(p.position[0] - goal[0], p.position[2] - goal[2]);
             if d < best_distance { best_distance = d; best = Some(list.ids[i]); }
         }
         if best.is_some() { return best; }
