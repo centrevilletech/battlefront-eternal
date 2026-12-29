@@ -1899,12 +1899,21 @@ impl Characters {
             })
         }
     }
-    pub(crate) fn head_world(&mut self, id: (u32, u32)) -> Option<[f64; 3]> {
+    pub(crate) fn flag_carrier_head(&mut self, id: (u32, u32), last_seated: Option<u32>) -> Option<[f64; 3]> {
         let &i = self.leases.get(&id)?;
-        if self.slots[i].id != Some(id) {
+        let slot = &self.slots[i];
+        if slot.id != Some(id) {
             return None;
         }
-        let m_idx = self.slots[i].model;
+        // The seat map can clear before the displayed pose has left the
+        // frozen network sample. Wait for an on-foot sample of this life.
+        if last_seated.is_some_and(|tick| {
+            let shown = clock_of(self.ahead, self.shown, slot.id);
+            slot.actor.state_at(shown).tick <= tick
+        }) {
+            return None;
+        }
+        let m_idx = slot.model;
         let head = self.models[m_idx]
             .class
             .animation
@@ -3055,8 +3064,7 @@ mod thrown_tests {
         assert!(chars.weapon_fire_point_world(unit, 11, None).is_none());
     }
 
-    #[test]
-    fn carrier_pose_attaches_to_ribcage_or_named_bone_and_hides_in_first_person() {
+    fn flag_carrier() -> (Characters, (u32, u32)) {
         use bfe_content::{actor::build_actor, json, zero_hash};
         use bfe_content_native::animation2::{state::Tables, Archive, Character, Class};
         use bfe_content_native::geometry::Geometry;
@@ -3136,6 +3144,146 @@ mod thrown_tests {
         };
         chars.publish(unit, 0, state);
         chars.shown = 4.0;
+        (chars, unit)
+    }
+
+    #[test]
+    fn space_flag_indicator_uses_network_seats_until_the_exit_pose_is_shown() {
+        use crate::local::space::{Counts, History};
+        use crate::online::flags::Flags;
+        use crate::online::space_receiver::{OnlineSpace, SpaceClientMeta};
+        use bfe_sim::battle::ctf::FlagSight;
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::space::{bounds::SpaceBounds, SpaceClientData};
+        use bfe_sim::wire::{buffered::Encoder, space, PositionBounds};
+
+        let (mut chars, unit) = flag_carrier();
+        let mut flags = Flags::empty();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.registry, receiver.welcomed) = (true, true);
+        receiver.space = Some(History::new(Counts { fighters: 1, ..Default::default() }));
+        let mut flag = FlagSight {
+            team: 0,
+            position: [8., 1., -2.],
+            carrier: Some((3, 1)),
+            dropped: false,
+            home_in: None,
+            map_icon: None,
+            map_scale: None,
+            geometry: None,
+        };
+        let marker = |flags: &mut Flags, receiver: &Receiver, chars: &mut Characters, flag: &FlagSight| {
+            flags.indicator_world(0, receiver, chars, flag.carrier.map(|_| unit), flag)
+        };
+        // Instant Action hides enclosed pilots but still samples their live bodies.
+        chars.hidden_crew.push(unit);
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [5., 2.25, -2.]);
+        chars.hidden_crew.clear();
+
+        let data = SpaceClientData {
+            bounds: SpaceBounds::from_world_json(&bfe_content::Value::Null),
+            world_anims: Default::default(),
+            profiles: vec![Default::default()],
+            pads: vec![],
+            fighter_pad_indices: vec![0],
+            fighter_slots: 1,
+            buildings: vec![],
+            turret_buildings: vec![],
+            doors: vec![],
+            weapon_hashes: vec![],
+        };
+        receiver.space_online = Some(Box::new(OnlineSpace::new(
+            SpaceClientMeta::from_client_data(data, None), PositionBounds::LEGACY,
+        )));
+        let seats = |receiver: &mut Receiver, tick, entries: &[space::SeatEntry]| {
+            let mut payload = space::REVISION.to_le_bytes().to_vec();
+            space::write_seats(entries, &mut payload).unwrap();
+            let field = WireField {
+                id: f64::from(space::SEATS_FIELD_ID),
+                schema: f64::from(space::FIGHTER_SCHEMA),
+                generation: 1.,
+                payload,
+            };
+            let snapshot = WireSnapshot { tick, epoch: 1., slots: vec![], world: vec![field] };
+            let mut encoder = Encoder::new(8);
+            for part in encoder.encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+                receiver.message(false, part, tick * 1000. / 60.);
+            }
+            assert_eq!(receiver.error(), None);
+            assert_eq!(receiver.swbf2_summary_tick(), tick);
+        };
+        let pilot = space::SeatEntry { unit_slot: unit.0 as u16, is_chair: false, seat: 0, mount_index: 0 };
+        seats(&mut receiver, 6., &[space::SeatEntry { is_chair: true, ..pilot }]);
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [5., 2.25, -2.]);
+        seats(&mut receiver, 9., &[pilot]);
+        assert!(receiver.is_space_seated(unit.0));
+        flag.position = [80., 20., 40.];
+        // An available pilot hull wins even while the latest flag sample is ahead.
+        use crate::local::space::{Frame, Hull, Pose};
+        let history = receiver.space.as_mut().unwrap();
+        let pose = |x| Pose { position: [x, 0., 0.], rotation: [0., 0., 0., 1.], ..Default::default() };
+        let mut frame = Frame { tick: 12, prev_tick: Some(9), ..Default::default() };
+        frame.hulls.push(Hull { pilot_unit: Some(unit.0), previous: pose(10.), current: pose(20.), ..Default::default() });
+        history.publish(&mut frame);
+        receiver.clock.shown = 10.5;
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [15., 2.35, 0.]);
+        receiver.space.as_mut().unwrap().reset();
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [80., 22.35, 40.]);
+        seats(&mut receiver, 12., &[space::SeatEntry { seat: 1, ..pilot }]);
+        flag.position = [90., 0., 50.];
+        let (landed, calls) = bfe_test_alloc::measure_thread(|| marker(&mut flags, &receiver, &mut chars, &flag));
+        assert_eq!(calls, 0);
+        assert_eq!(landed, [90., 2.35, 50.]);
+
+        // The seat field can arrive first. A long move cuts the animation
+        // history as soon as the soldier's position record arrives.
+        seats(&mut receiver, 15., &[]);
+        assert!(!receiver.is_space_seated(unit.0));
+        flag.position = [94., 0., 50.];
+        // A completed snapshot between draws can confirm the frozen
+        // boarding position with a newer tick before the exit row arrives.
+        chars.publish(unit, 0, State { position: [5., 0., -2.], tick: 14, ..State::default() });
+        chars.shown = 14.;
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.35, 50.]);
+        chars.publish(unit, 0, State { position: flag.position, tick: 15, discontinuity: true, ..State::default() });
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.25, 50.]);
+
+        // A short exit interpolates. Keep the marker off the old sample
+        // until the display clock reaches the exit, but only for this life.
+        seats(&mut receiver, 18., &[pilot]);
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.35, 50.]);
+        seats(&mut receiver, 21., &[]);
+        flag.position = [96., 0., 50.];
+        // The display can still show the pilot while the seat list has
+        // already cleared. Remember this exit even if another packet arrives.
+        let mut frame = Frame { tick: 18, prev_tick: Some(15), ..Default::default() };
+        frame.hulls.push(Hull { pilot_unit: Some(unit.0), previous: pose(10.), current: pose(20.), ..Default::default() });
+        receiver.space.as_mut().unwrap().publish(&mut frame);
+        receiver.clock.shown = 16.5;
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [15., 2.35, 0.]);
+        receiver.space.as_mut().unwrap().reset();
+        seats(&mut receiver, 22., &[]);
+        chars.publish(unit, 0, State { position: flag.position, tick: 21, ..State::default() });
+        chars.shown = 18.;
+        assert_eq!(chars.feet_world(unit), Some([95., 0., 50.]));
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 2.35, 50.]);
+        chars.shown = 21.;
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 2.25, 50.]);
+        seats(&mut receiver, 24., &[pilot]);
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 2.35, 50.]);
+        seats(&mut receiver, 27., &[]);
+        let next = (unit.0, unit.1 + 1);
+        chars.publish(next, 0, State { position: [97., 0., 50.], tick: 24, ..State::default() });
+        assert_eq!(flags.indicator_world(0, &receiver, &mut chars, Some(next), &flag), [97., 2.25, 50.]);
+        flag.carrier = None;
+        flag.dropped = true;
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 0.95, 50.]);
+    }
+
+    #[test]
+    fn carrier_pose_attaches_to_ribcage_or_named_bone_and_hides_in_first_person() {
+        let (mut chars, unit) = flag_carrier();
 
         // Default attaches to bone_ribcage (y = 1.48, z = -2.02).
         let rib = chars.carrier_pose(unit, None).expect("ribcage pose");

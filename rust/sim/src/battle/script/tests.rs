@@ -4740,6 +4740,20 @@ fn a_banner_script_takes_delivers_drops_and_sends_home_its_banner_through_the_fl
     assert_eq!(tally(&w), (1, 212));
     let personal = w.mission_state().unwrap().1.iter().find(|p| p.character == runner_c).map(|p| p.points);
     assert_eq!(personal, Some(12), "1 per pick-up and 10 for the delivery");
+
+    // After the timed return the old drop is empty and the banner can score again.
+    revive_soldier(&mut w, runner, runner_c);
+    run(&mut w, 2);
+    w.flag_sights(&mut sights);
+    assert_flags_on_the_wire(&w, &sights);
+    assert_eq!(sights[0].position, [-30.0, 0.0, 0.0]);
+    assert_eq!((sights[0].carrier, sights[0].dropped, sights[0].home_in), (None, false, None));
+    stand(&mut w, runner, [-30.0, 0.0, 0.0]);
+    run(&mut w, 2);
+    assert_eq!(tally(&w), (1, 213));
+    stand(&mut w, runner, [30.0, 0.0, 1.0]);
+    run(&mut w, 3);
+    assert_eq!(tally(&w), (2, 313));
 }
 
 #[test]

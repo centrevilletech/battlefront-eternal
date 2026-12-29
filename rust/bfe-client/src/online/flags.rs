@@ -128,6 +128,14 @@ struct DrawnFlag {
     rows: Vec<[f64; draw::REC_STRIDE]>,
 }
 
+#[derive(Clone, Copy)]
+struct SeatedCarrier {
+    epoch: f64,
+    unit: (u32, u32),
+    tick: u32,
+    leaving: bool,
+}
+
 /// Live 2005 flag presentation state. Empty (no-op) on 2004 battles.
 pub struct Flags {
     active: bool,
@@ -142,6 +150,7 @@ pub struct Flags {
     tint_bytes: Vec<u8>,
     drawn: Vec<DrawnFlag>,
     anchors: Vec<[f32; 3]>,
+    seated: [Option<SeatedCarrier>; MAX_FLAGS],
 }
 
 #[derive(Deserialize)]
@@ -697,6 +706,7 @@ impl Flags {
             tint_bytes: Vec::new(),
             drawn: Vec::new(),
             anchors: Vec::new(),
+            seated: [None; MAX_FLAGS],
         }
     }
 
@@ -891,6 +901,7 @@ impl Flags {
             tint_bytes: vec![255u8; max_vertices * 4],
             drawn: Vec::with_capacity(MAX_FLAGS),
             anchors: Vec::with_capacity(MAX_FLAGS),
+            seated: [None; MAX_FLAGS],
         })
     }
 
@@ -966,7 +977,10 @@ impl Flags {
         let own_unit = (receiver.own.id as u32, receiver.own.generation as u32);
 
         for (slot_idx, flag) in flags.iter().take(MAX_FLAGS).enumerate() {
-            let anchor = Self::indicator_world(receiver, characters, character_slots, hud, flag);
+            let carrier = flag.carrier.and_then(|(slot, _)| {
+                Self::find_carrier_unit(receiver, character_slots, hud, slot)
+            });
+            let anchor = self.indicator_world(slot_idx, receiver, characters, carrier, flag);
             self.anchors.push(anchor);
             let carried = flag.carrier.is_some();
             let raw_geom = flag.geometry.as_deref().unwrap_or("");
@@ -985,7 +999,7 @@ impl Flags {
                     // Own carried flag is hidden in first person (`player1_1stperson_hastheflag`).
                     continue;
                 }
-                let unit = Self::find_carrier_unit(receiver, character_slots, hud, roster_slot);
+                let unit = carrier;
                 let pose = unit.and_then(|id| characters.carrier_pose(id, meta.attach_bone.as_deref()));
                 let hidden = pose.as_ref().is_some_and(|pose| pose.hidden);
                 if hidden && unit == Some(own_unit) && own_first_person && !spectator {
@@ -1199,26 +1213,53 @@ impl Flags {
 
     /// World-space anchor for the 2D HUD on-screen flag indicator above a carrier's head
     /// (or above a dropped flag), using live character head poses when available.
-    fn indicator_world(
+    pub(crate) fn indicator_world(
+        &mut self,
+        slot: usize,
         receiver: &Receiver,
         characters: &mut Characters,
-        character_slots: &std::collections::HashMap<u32, (u32, u16)>,
-        hud: &super::hud::Hud,
+        carrier: Option<(u32, u32)>,
         flag: &FlagSight,
     ) -> [f32; 3] {
-        if let Some((roster_slot, _)) = flag.carrier {
-            if let Some(unit_id) =
-                Self::find_carrier_unit(receiver, character_slots, hud, roster_slot)
-            {
-                let craft = receiver.space.as_ref()
-                    .and_then(|history| piloted_craft(history, receiver.clock.shown, unit_id.0));
-                if let Some(craft) = craft {
-                    // A pilot's own body stays where he boarded.
+        let seated = &mut self.seated[slot];
+        if flag.carrier.is_some() {
+            if let Some(unit) = carrier {
+                // Network snapshots freeze a seated soldier at boarding. Local
+                // pilots keep a live pose, even when their cockpit hides them.
+                let in_seat = receiver.is_space_seated(unit.0);
+                if in_seat {
+                    *seated = Some(SeatedCarrier {
+                        epoch: receiver.epoch,
+                        unit,
+                        tick: receiver.swbf2_summary_tick() as u32,
+                        leaving: false,
+                    });
+                }
+                let after = seated
+                    .as_mut()
+                    .filter(|s| s.epoch == receiver.epoch && s.unit == unit)
+                    .map(|s| {
+                        // Record the first unseated tick even while the delayed
+                        // hull is still visible. Later packets must not move it.
+                        if !in_seat && !s.leaving {
+                            let exit = receiver.swbf2_summary_tick() as u32;
+                            s.tick = s.tick.max(exit.saturating_sub(1));
+                            s.leaving = true;
+                        }
+                        s.tick
+                    });
+                // Prefer the pilot's interpolated hull to the newest flag sample.
+                if let Some(craft) = receiver.space.as_ref()
+                    .and_then(|history| piloted_craft(history, receiver.clock.shown, unit.0))
+                {
                     let e = &craft.elements;
                     return [e[12] as f32, (e[13] + 2.35) as f32, e[14] as f32];
                 }
-                if let Some(head) = characters.head_world(unit_id) {
-                    return [head[0] as f32, head[1] as f32, head[2] as f32];
+                if !in_seat {
+                    if let Some(head) = characters.flag_carrier_head(unit, after) {
+                        *seated = None;
+                        return head.map(|axis| axis as f32);
+                    }
                 }
             }
             return [
@@ -1227,6 +1268,7 @@ impl Flags {
                 flag.position[2] as f32,
             ];
         }
+        *seated = None;
         [
             flag.position[0] as f32,
             (flag.position[1] + 0.95) as f32,
