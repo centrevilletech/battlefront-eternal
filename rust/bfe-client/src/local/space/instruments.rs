@@ -65,14 +65,16 @@ pub(crate) struct Radar {
 
 impl Radar {
     pub fn read(class: Option<&bfe_content::Value>) -> Self {
-        let number = |key, fallback| bfe_content::odf::num(class.and_then(|c| c.swbf2_field(key)), fallback) as f32;
-        // The prepared class keeps unnamed properties under their package keys.
-        let view = number("3ac4d4c8", 60.).max(number("MapViewMin", 0.));
+        let number = |key, fallback| bfe_content::odf::num(class.and_then(|c| c.swbf2_field(key)), fallback);
+        // The prepared class keeps these four under their package keys: MapRangeViewCone,
+        // MapRangeOverall, MapViewConeAngle (radians) and MapRangeShooting.
+        let (cone, extended) = (number("3ac4d4c8", 60.), number("MapViewMin", 0.));
+        let view = if extended > cone { extended } else { cone };
         Self {
-            near: number("2382f4bf", 15.),
-            view,
-            cosine: bfe_sim::ai::combat::math::lookup_cos(f64::from(number("bdd7449e", 48_f64.to_radians())) * 0.5) as f32,
-            fire: number("3f6ae0b3", 1000.),
+            near: number("2382f4bf", 15.) as f32,
+            view: view as f32,
+            cosine: bfe_sim::ai::combat::math::lookup_cos(number("bdd7449e", 48_f64.to_radians()) * 0.5) as f32,
+            fire: number("3f6ae0b3", 1000.) as f32,
             mapped: number("MapScale", 1.) != 0.,
             command: false,
         }
