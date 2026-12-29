@@ -4,7 +4,7 @@ use crate::{
     local::{tape::Track, thread::WorldThread},
     scene::{Prepared, Scene, TextureOptions},
 };
-use bfe_content::{files::DirFiles, GameFamily};
+use bfe_content::{files::DirFiles, mods::HeldRoot, GameFamily};
 use bfe_shell::launch::BattleRequest;
 use bfe_sim::world::admit::{
     mission::{MissionPreferences, MissionSelection},
@@ -232,11 +232,30 @@ fn made_with(root: &Path, family: GameFamily, query: &str, recorded: &str) -> Re
     let files = DirFiles::from_resolved_root(root, family);
     bfe_content_native::fingerprint::plays_recorded(&files, family, query, recorded)
 }
+/// The root a recorded battle is played from: the game's prepared data, else that data with the
+/// mods that are on, whichever it was made with. Held while the replay reads it.
+fn recorded_root(root: &Path, planned: bfe_shell::launch::PlannedBattle<'_>, query: &str, recorded: &str) -> Result<HeldRoot, String> {
+    recorded_root_of(root, planned.family, query, recorded, || super::instant::battle_root(root, planned))
+}
+fn recorded_root_of(root: &Path, family: GameFamily, query: &str, recorded: &str, with_mods: impl FnOnce() -> HeldRoot) -> Result<HeldRoot, String> {
+    let library = super::instant::content_root(root, family).into_owned();
+    let read = made_with(&library, family, query, recorded);
+    if read == Ok(true) {
+        return Ok(HeldRoot { root: library, hold: None });
+    }
+    let modded = with_mods();
+    if modded.root != library && made_with(&modded.root, family, query, recorded) == Ok(true) {
+        return Ok(modded);
+    }
+    read?;
+    Err("Prepared game content differs from this recording.".into())
+}
 pub fn enabled(settings: &AppSettingsStore) -> bool {
     settings.desktop.record_battles == Some(true)
 }
 pub fn record(admission: &InstantAdmission, root: &Path, dir: &Path) -> Result<(), String> {
-    let root = super::instant::content_root(root, admission.family);
+    // The root it plays from, with the mods that are on.
+    let root = admission.played.as_ref().map_or_else(|| super::instant::content_root(root, admission.family), |played| played.root.as_path().into());
     let mut setup = serde_json::to_value(&admission.setup).map_err(|e| e.to_string())?;
     if let (Some(setup), Some(rigs)) = (setup.as_object_mut(), &admission.admitted.craft_rigs) {
         setup.insert("craft_rigs".into(), rigs.as_str().into());
@@ -294,12 +313,16 @@ pub fn open(
     {
         return Err("Replay admission does not name this battle.".into());
     }
-    let root = super::instant::content_root(root, family);
+    let planned = bfe_shell::launch::PlannedBattle {
+        family, map: &map_id, era: Some(&setup.era), mode: &setup.options.mode,
+    };
+    let played = recorded_root(root, planned, &tape.header.query, &tape.header.fingerprint)?;
+    let root = played.root.clone();
     let (world, admitted) = super::replay_seek::admit(&root, &setup)?;
     if admitted.query != tape.header.query {
         return Err("Replay admission differs from the recorded battle.".into());
     }
-    if !made_with(&root, family, &admitted.query, &tape.header.fingerprint)? || !setup.same_craft(admitted.craft_rigs.as_deref()) {
+    if !setup.same_craft(admitted.craft_rigs.as_deref()) {
         return Err("Prepared game content differs from this recording.".into());
     }
     let graphics = match admitted.mission_json.as_deref() {
@@ -310,7 +333,7 @@ pub fn open(
     };
     scene_ready(graphics);
     let mut playback = Playback::new(&tape, &target);
-    playback.local = Some((root.to_path_buf(), admitted.clone()));
+    playback.local = Some((root, admitted.clone()));
     world.playback_speed(if target.paused { 0 } else { target.quarters });
     world.fast_forward_to(target.tick);
     world.install_tape(Track::Play(Records::new(tape)));
@@ -326,7 +349,7 @@ pub fn open(
         ai: super::battle::ai_words_of(&setup.options),
         setup: Some(setup),
         playback: Some(playback),
-        played: None,
+        played: Some(played),
     })
 }
 
@@ -360,10 +383,9 @@ fn open_stream(
     if bfe_content::mission::Query::parse(&query).get("map") != map {
         return Err("The recording names a different map.".into());
     }
-    let root = super::instant::content_root(root, family);
-    if !made_with(&root, family, &query, &tape.header.fingerprint)? {
-        return Err("Prepared game content differs from this recording.".into());
-    }
+    let planned = bfe_shell::launch::PlannedBattle { family, map: &map, era: Some(&setup.era), mode: &setup.mode };
+    let played = recorded_root(root, planned, &query, &tape.header.fingerprint)?;
+    let root = played.root.clone();
     let scene = match family {
         GameFamily::Swbf1 => Scene::prepare_online(&root, &query, textures, audio_language),
         GameFamily::Swbf2 => Scene::online_content_swbf2(&root, &map, &query, textures, None)
@@ -416,7 +438,7 @@ fn open_stream(
         mode,
         admitted,
         ai: "AI of the recorded battle".to_string(),
-        played: None,
+        played: Some(played),
     })
 }
 
@@ -589,6 +611,42 @@ mod tests {
             assert!(!opens(source, &before) && !opens(source, &now));
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // A recording opens on the data it was made with: the game's own with mods turned on since, or
+    // the mods' that are still on. With them off, or changed, it is refused.
+    #[test]
+    fn a_recording_finds_the_data_it_was_made_with() {
+        use bfe_content_native::fingerprint::hash_for_family;
+        const QUERY: &str = "?map=swbf2/yard&mission=yard_c&side=blue&mode=con&era=cw";
+        let dir = std::env::temp_dir().join(format!("bfe-recorded-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let query = bfe_family::swbf2::content_query(QUERY, "yard").unwrap();
+        let data = |name: &str, health: u32| {
+            let root = dir.join(name);
+            let folder = GameFamily::Swbf2.content_dir(&root);
+            for (path, text) in [
+                ("maps/yard/map.json", r#"{"family":"swbf2","missions":{"yard_c":{"sides":{"blue":["pilot"]}}}}"#.to_string()),
+                ("sides/blue/units.json", format!(r#"{{"units":{{"pilot":{{"base":"soldier","health":{health}}}}}}}"#)),
+                ("common/common.json", r#"{"family":"swbf2"}"#.to_string()),
+            ] {
+                std::fs::create_dir_all(folder.join(path).parent().unwrap()).unwrap();
+                std::fs::write(folder.join(path), text).unwrap();
+            }
+            let digest = hash_for_family(&DirFiles::from_resolved_root(&folder, GameFamily::Swbf2), GameFamily::Swbf2, &query).unwrap();
+            (root, folder, digest)
+        };
+        let (library, game, plain) = data("library", 300);
+        let (_, mods, modded) = data("mods", 310);
+        let found = |recorded: &str, on: &Path| {
+            recorded_root_of(&library, GameFamily::Swbf2, &query, recorded, || HeldRoot { root: on.to_path_buf(), hold: None }).map(|held| held.root)
+        };
+        assert_eq!(found(&plain, &mods), Ok(game.clone()));
+        assert_eq!(found(&modded, &mods), Ok(mods.clone()));
+        for (recorded, on) in [(&modded, &game), (&"other".to_string(), &mods)] {
+            assert_eq!(found(recorded, on), Err("Prepared game content differs from this recording.".into()));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Opens each recording in `BFE_RECORDINGS` (a folder) on the prepared data in `BFE_CONTENT_DIR`

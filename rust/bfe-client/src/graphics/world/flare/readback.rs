@@ -50,6 +50,7 @@ fn panel(image: usize, [left, right]: [f32; 2], sky: bool, far: bool) -> Mesh {
             .map(|(x, y)| Vertex {
                 position: [x, y, -1.],
                 color: if sky { [1., 0., 0., 0.] } else { [1.; 4] },
+                weights0: if sky { [255; 4] } else { [0; 4] },
                 uv: [0.5; 2],
                 ..Default::default()
             })

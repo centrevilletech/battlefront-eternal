@@ -1352,6 +1352,7 @@ impl StandaloneWindowApp {
                     optional_later::pieces_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::attached_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::haze_tried(&self.settings.paths.user_data, &folder, generation);
+                    optional_later::domes_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::movies_tried(&self.settings.paths.user_data, &folder, generation);
                     optional_later::reticles_tried(&self.settings.paths.user_data, &folder, generation);
                     let music_ready = optional_later::music_tried(&self.settings.paths.user_data, &folder, generation);
@@ -2104,7 +2105,7 @@ impl StandaloneWindowApp {
         self.state = AppState::Shell;
         self.restore_shell_audio(&content_dir);
         if let Some(shell) = &mut self.shell {
-            shell.app.push_screen(ScreenId::Multiplayer);
+            shell.app.return_to_battle_menu(ScreenId::Multiplayer);
             if let Some(message) = reason {
                 shell.app.popup = Some(PopupState::Notice { message: format!("DISCONNECTED: {message}") });
             }
@@ -2133,7 +2134,7 @@ impl StandaloneWindowApp {
         self.state = AppState::Shell;
         self.restore_shell_audio(&content_dir);
         if let Some(shell) = &mut self.shell {
-            shell.app.push_screen(ScreenId::Multiplayer);
+            shell.app.return_to_battle_menu(ScreenId::Multiplayer);
         }
         release_freed_memory();
     }
@@ -2511,6 +2512,11 @@ impl ApplicationHandler for StandaloneWindowApp {
                         observer.motion(dx, dy);
                     } else {
                         battle.input.motion(dx, dy);
+                        let sender = match &battle.authority {
+                            BattleAuthority::InstantAction { sender, .. } => &**sender,
+                            BattleAuthority::Online { client, .. } => &*client.sender,
+                        };
+                        sender.limit_pitch(battle.authority.receiver(), &mut battle.input.device);
                     }
                 }
             }
@@ -2558,7 +2564,11 @@ impl ApplicationHandler for StandaloneWindowApp {
         }
         if let WindowEvent::KeyboardInput { event: key, is_synthetic, .. } = &event {
             if matches!(self.state, AppState::Shell)
-                && self.shell.as_ref().is_some_and(|s| shell::ignore_join_repeat(&s.app, key.repeat))
+                && self.shell.as_ref().is_some_and(|s| {
+                    shell::ignore_join_repeat(&s.app, key.repeat)
+                        || map_shell_key(&key.logical_key)
+                            .is_some_and(|name| shell::ignore_direct_repeat(&s.app, &name, key.repeat))
+                })
             {
                 return;
             }
@@ -2601,6 +2611,15 @@ impl ApplicationHandler for StandaloneWindowApp {
             return;
         }
         self.sync_slint_setup();
+        if matches!(self.state, AppState::Shell)
+            && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_) | WindowEvent::MouseInput { .. })
+        {
+            if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
+                if slint_mp::direct_changed(&ui.root, &shell.app) {
+                    ui.sync_shell(shell, true);
+                }
+            }
+        }
         let consumed = self.slint_ui.as_mut()
             .is_some_and(|ui| ui.event(&event, self.pointer_locked));
         let transition = if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
@@ -4373,7 +4392,7 @@ impl StandaloneWindowApp {
                         eprintln!("battle admission failed: {error}");
                         self.restore_shell_audio(&root);
                         if let Some(shell) = &mut self.shell {
-                            shell.app.push_screen(error_screen);
+                            shell.app.return_to_battle_menu(error_screen);
                             // A server that refused the password: its prompt again, saying why.
                             let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &error));
                             if !asked {
@@ -4419,6 +4438,10 @@ impl StandaloneWindowApp {
                         eprintln!(
                             "battle loading: timeline and admission complete; entering battle"
                         );
+                        // A restart or map change can skip the shell entirely.
+                        if let Some(ui) = &mut self.slint_ui {
+                            ui.start_battle();
+                        }
                         self.state = AppState::Battle(battle);
                         // What loading decoded and built on the CPU side and then dropped.
                         release_freed_memory();
@@ -4812,7 +4835,7 @@ impl StandaloneWindowApp {
                                     _ => None,
                                 };
                                 if let Some(shell) = &mut self.shell {
-                                    shell.app.push_screen(ScreenId::Multiplayer);
+                                    shell.app.return_to_battle_menu(ScreenId::Multiplayer);
                                     if let Some(msg) = reason {
                                         // A server that refused the password (its answer comes once the
                                         // battle opens the connection): its prompt again, saying why.

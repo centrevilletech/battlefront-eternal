@@ -197,3 +197,82 @@ fn recorded_map_centres_survive_rule_replacement_without_a_navigation_graph() {
     a.run(60);
     assert!(a.bots().unwrap().goals().any(|g| g.active && g.assigned == 3));
 }
+
+fn flag_arena(carrier: usize) -> Arena {
+    use crate::battle::ctf::{Ctf, FlagHome, Gameplay};
+    let mut units = guards();
+    units[2].pos = [-90., 0., 0.];
+    units[carrier].pos = [80.0, 0.0, 0.0];
+    units[carrier].human = true;
+    let offense = Op::Add { team: 1, kind: "CTFOffense", weight: 1.0, target: name("yard"), extra: name("banner") };
+    let mut arena = Arena::build_full(&units, None, 99, ArenaRules::Goals(vec![offense]), false, Some(REGIONS));
+    arena.activate();
+    let home = [-20.0, 0.0, 0.0];
+    let region = crate::gen::RegionDesc {
+        r#type: crate::gen::RegionType::Sphere, matrix: None, center: Some(home.to_vec()), size: vec![3.0; 3],
+    };
+    let mut ctf = Ctf::new(vec![("stand".into(), region)], vec![FlagHome { name: "banner".into(), home, ..Default::default() }]);
+    ctf.gameplay = Gameplay::OneFlag;
+    ctf.flags[0].home_region = Some(0);
+    ctf.flags[0].carrier = Some(arena.w.sim.store.battle.characters[carrier]);
+    ctf.flags[0].position = units[carrier].pos;
+    ctf.flags[0].hold_left = 180.0;
+    arena.w.event_rules_mut().unwrap().admit_ctf(Some(Box::new(ctf)));
+    arena
+}
+
+#[test]
+fn enhanced_flag_offense_reaches_the_stand_before_patrolling() {
+    let mut arena = flag_arena(1);
+    let options = &mut arena.w.ai.battle_mut().unwrap().runtime.core.options;
+    options.swbf2 = true;
+    options.bind.enhanced = true;
+    arena.run(60);
+    assert_eq!(arena.bots().unwrap().observe(0), ("ctfOffense", "defend"));
+    assert_eq!(arena.bots().unwrap().observe(2), ("ctfOffense", "attack"));
+}
+
+#[test]
+fn flag_offense_patrols_the_empty_stand_and_returns_when_the_flag_drops() {
+    let mut arena = flag_arena(1);
+    arena.run(60);
+    assert_eq!(arena.bots().unwrap().observe(0), ("ctfOffense", "defend"));
+    let flag = &mut arena.w.event_rules_mut().unwrap().ctf_mut().unwrap().flags[0];
+    flag.carrier = None;
+    flag.position = [0.0, 0.0, 15.0];
+    flag.dropped = true;
+    flag.dropped_left = 60.0;
+    arena.run(10);
+    assert_eq!(arena.bots().unwrap().observe(0), ("ctfOffense", "attack"));
+}
+
+#[test]
+fn flag_pursuit_keeps_a_detour_until_the_next_check_but_reacts_to_a_drop() {
+    use crate::ai::nav::barriers::{barrier_from_record, BarrierRecord, BarrierSet};
+    let mut arena = flag_arena(3);
+    let wall = BarrierRecord {
+        name: None, flags: 1., size: [1., 5., 10.],
+        xfrm: [1., 0., 0., 0., 1., 0., 0., 0., 1., 20., 0., 0.],
+    };
+    arena.w.ai.battle_mut().unwrap().state.navigation.nav.barriers = BarrierSet::new(vec![barrier_from_record(&wall, 0).unwrap()]);
+    arena.run(60);
+    let dest = |arena: &mut Arena| arena.bots().unwrap().test_walk_dest(0).unwrap();
+    let first = dest(&mut arena);
+    assert_eq!(first.x, 80.);
+    let u = arena.w.sim.store.unit.get_mut(arena.units[3]).unwrap();
+    let crate::gen::UnitBody::Soldier(s) = &mut u.soldier else { unreachable!() };
+    s.position[2] = 12.;
+    s.previous = s.position;
+    s.settled = s.position;
+    arena.run(30);
+    assert_eq!(dest(&mut arena), first, "the carrier moved while the bot was taking the detour");
+    arena.run(180);
+    assert_eq!(dest(&mut arena).z, 12., "the pursuit updates even while the route is active");
+    let flag = &mut arena.w.event_rules_mut().unwrap().ctf_mut().unwrap().flags[0];
+    flag.carrier = None;
+    flag.position = [0., 0., -10.];
+    flag.dropped = true;
+    flag.dropped_left = 60.;
+    arena.run(10);
+    assert_eq!(dest(&mut arena).z, -10.);
+}

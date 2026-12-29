@@ -66,6 +66,78 @@ pub(crate) fn shown_craft<'a>(receiver: &'a super::receiver::Receiver, meta: Opt
     ships
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Surface {
+    Craft(u32, u32),
+    Body(u32),
+}
+
+pub(crate) struct Sight {
+    pub eye: [f64; 3],
+    pub aim: [f64; 3],
+    pub weapon_origin: [f64; 3],
+    pub far: f64,
+}
+
+/// How far past a hangar membrane the sight goes on.
+const PAST_MEMBRANE: f64 = 0.01;
+
+/// The first body a player's sight meets in Space, and how far off it is. What stops a shot stops
+/// the sight, as rooms, ship systems and guns can be solid to shots and not to craft. Only a hangar
+/// membrane is looked through: craft pass it, but it is otherwise solid, not just to soldiers and shots.
+pub(crate) fn sight_ray(
+    collision: &mut CollisionOwner, world: u32, ignore: i32, bounds: &bfe_sim::space::bounds::SpaceBounds,
+    (from, dir): ([f64; 3], [f64; 3]), far: f64,
+) -> Option<(i32, f64)> {
+    use bfe_content::collision::mask;
+    let mut past = 0.;
+    // A line through both hangars of both ships crosses four.
+    for _ in 0..4 {
+        let at: [f64; 3] = std::array::from_fn(|i| from[i] + dir[i] * past);
+        let ray = collision::Ray { ox: at[0], oy: at[1], oz: at[2], dx: dir[0], dy: dir[1], dz: dir[2] };
+        let (body, hit) = collision.ray_hit_masked(world, ray, far - past, ignore, mask::ORDNANCE)?;
+        let here = hit.distance + PAST_MEMBRANE;
+        let mut solid = |category| collision.ray_hit_masked(world, ray, here, ignore, category).is_some();
+        let membrane = (bounds.is_forcefield_hit(body, [hit.px, hit.py, hit.pz], [hit.nx, hit.ny, hit.nz])
+            || !solid(mask::FLYER)) && solid(mask::BUILDING);
+        if !membrane {
+            return Some((body, past + hit.distance));
+        }
+        past += here;
+        if past >= far {
+            return None;
+        }
+    }
+    None
+}
+
+/// The first surface under the displayed sight. The craft meshes live outside
+/// the ordinary ray query, so stop at cover before testing their hulls.
+pub(crate) fn aimed_surface(
+    collision: &mut CollisionOwner, world: u32, ignore: i32, bounds: &bfe_sim::space::bounds::SpaceBounds,
+    Sight { eye, aim, weapon_origin, far }: Sight, ships: &[Ship<'_>],
+) -> Option<Surface> {
+    let delta = std::array::from_fn(|i| aim[i] - eye[i]);
+    let length = collision::dot(delta, delta).sqrt();
+    if !length.is_finite() || length <= f64::EPSILON || !far.is_finite() || far <= 0. {
+        return None;
+    }
+    let dir = delta.map(|d| d / length);
+    let world_hit = sight_ray(collision, world, ignore, bounds, (eye, dir), far);
+    let stop = world_hit.map_or(far, |(_, distance)| distance);
+    // The chase camera can sit behind or inside a parked hull. Check solid
+    // cover from the eye, but only identify craft ahead of the soldier or seat.
+    let depth = collision::dot(std::array::from_fn(|i| weapon_origin[i] - eye[i]), dir);
+    if !depth.is_finite() || depth >= stop {
+        return None;
+    }
+    let point = |distance: f64| std::array::from_fn(|i| eye[i] + dir[i] * distance);
+    if let Some((slot, generation)) = first_craft(&collision.state, point(depth.max(0.)), point(stop), ships) {
+        return Some(Surface::Craft(slot, generation));
+    }
+    Some(Surface::Body(u32::try_from(world_hit?.0).ok()?))
+}
+
 /// The first of `ships` a round from `eye` would meet before it reaches `to`.
 pub(crate) fn first_craft(state: &collision::State, eye: [f64; 3], to: [f64; 3], ships: &[Ship<'_>]) -> Option<(u32, u32)> {
     let delta = std::array::from_fn(|i| to[i] - eye[i]);

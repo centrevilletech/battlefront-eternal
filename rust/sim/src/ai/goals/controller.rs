@@ -90,6 +90,8 @@ const ATTACK_RANGE: f64 = 30.0;
 /// A flag offense bot escorts a friendly carrier within this distance, as
 /// the game's flag offense does.
 const ESCORT_RANGE: f64 = 50.0;
+/// Seconds to follow a route around a barrier before aiming it at the carrier again.
+const CARRIER_REPLAN: f64 = 4.0;
 /// Seconds before a goal attack that ended is started again.
 const ATTACK_RETRY: f64 = 2.0;
 /// Patrol legs when no enemy can be hunted.
@@ -159,6 +161,7 @@ enum Plan {
     /// [`GoalController::defend_flag`]).
     Defend { spot: Vec3, patrol: bool },
     Follow,
+    Pursue { target: EntRef, until: f64 },
     Attack,
     Objective,
 }
@@ -472,7 +475,7 @@ impl GoalController {
             Plan::Guard { settled: true, .. } => "guard",
             Plan::Defend { .. } => "defend",
             Plan::Follow => "follow",
-            Plan::Attack => "attack",
+            Plan::Attack | Plan::Pursue { .. } => "attack",
             Plan::Objective => "objective",
         };
         (goal, plan)
@@ -770,6 +773,16 @@ impl GoalController {
     ) {
         let goal = *self.assignments.goal(link.slot).expect("assigned goal");
         self.change_goal(core, world, character, view, Some(link), now);
+        if core.swbf2_enhanced() && world.rows.w.space().is_some() {
+            let eligible = goal.kind == GoalKind::Deathmatch && !view.mounted
+                && world.rows.state.navigation.nav.swbf2.is_some()
+                && ships::free_pilot(world, view, team);
+            if core.station_duty(view.ci, eligible) {
+                self.bots[character].plan = Plan::Idle;
+                self.bots[character].next_pick = now;
+                return;
+            }
+        }
         if goal.kind == GoalKind::Conquest && !view.mounted {
             if let Some(to) = self.bots[character].approach {
                 core.set_base(view.ci, Base::Wait);
@@ -888,7 +901,7 @@ impl GoalController {
 
     /// The game's flag offense: take a lying flag, carry it to the goal's
     /// area, attack an enemy carrier, escort a friendly one within
-    /// [`ESCORT_RANGE`], and otherwise make for the flag's home region.
+    /// [`ESCORT_RANGE`], and otherwise patrol the flag's home region.
     /// True while it keeps its course: carrying, escorting, or making for a
     /// lying flag (at home or dropped). The game's flag offense leaves a fight
     /// at once while its flag lies or is its own, so on the way to a lying flag
@@ -924,12 +937,41 @@ impl GoalController {
                     return false;
                 };
                 let carrier = unit_subject(world, unit);
+                let on_foot = !view.mounted && !matches!(world.rows.state.entities.get(view.unit),
+                    Some(Entity::Unit(body)) if world.rows.w.in_space_craft(body));
                 if snap.team != world.character(character).team {
+                    // A moving carrier can cross the reroute threshold before the pursuer
+                    // clears even the first turn. Keep a working detour for the same enemy.
+                    let bot = &mut self.bots[character];
+                    let distant = on_foot && horizontal(position, carrier.position) > ATTACK_RANGE;
+                    if distant && matches!(bot.plan, Plan::Pursue { target, until } if Some(target) == carrier.entity && now < until) {
+                        let walk = core.steer(world, view.ci, &mut bot.steering, Some(carrier.position), None, f64::INFINITY);
+                        if matches!(walk, Steer::Moving { arrived: false, failed: false }) {
+                            return false;
+                        }
+                    }
+                    let before = bot.steering.dest;
                     self.destroy(core, world, character, view, carrier, position, ATTACK_RANGE, now);
+                    if distant && before != self.bots[character].steering.dest {
+                        let soldier = world.unit(view.unit);
+                        let radius = soldier.nav_radius.unwrap_or_else(|| crate::ai::nav::units::traversal_radius(&soldier.nav_unit()));
+                        if world.rows.state.navigation.nav.barriers.segment_blocked(
+                            position, carrier.position, radius, super::reach::SOLDIER_MASK, None,
+                        ) {
+                            self.bots[character].plan = Plan::Pursue { target: carrier.entity.unwrap(), until: now + CARRIER_REPLAN };
+                        }
+                    }
                     false
                 } else if horizontal(position, carrier.position) < ESCORT_RANGE {
                     self.follow(core, world, character, view, Some(carrier), position, now);
                     true
+                } else if let Some(home) = home_region.filter(|&home| {
+                    // A failed approach starts a patrol where the soldier stands. In Enhanced,
+                    // keep heading home until the soldier is actually within its patrol area.
+                    on_foot && (!core.swbf2_enhanced() || horizontal(position, home) <= DEFEND_REACH)
+                }) {
+                    self.defend_flag(core, world, character, view, home, position);
+                    false
                 } else {
                     walk(self, core, world, Some(home_region.unwrap_or(at)));
                     false
@@ -944,6 +986,7 @@ impl GoalController {
     ) {
         self.change_goal(core, world, character, view, None, f64::NEG_INFINITY);
         self.bots[character].plan = Plan::Idle;
+        if core.swbf2_enhanced() && world.rows.w.space().is_some() { core.station_duty(view.ci, false); }
         core.set_base(view.ci, Base::Wait);
         self.steer(core, world, character, view, None, None);
     }
@@ -1817,6 +1860,9 @@ impl GoalController {
     pub(crate) fn test_new_life(&mut self, character: usize) { self.lives[character] = self.lives[character].wrapping_add(1) }
     pub(crate) fn test_end_life(&mut self, character: usize) { self.end_life(character) }
     pub(crate) fn test_capacity(&self) -> usize { self.capacity }
+    pub(crate) fn test_walk_dest(&self, character: usize) -> Option<Vec3> {
+        self.bots.get(character)?.steering.dest
+    }
     pub(crate) fn test_roam_dest(&self, character: usize) -> Option<Vec3> {
         match self.bots.get(character)?.plan {
             Plan::Roam { dest } => Some(dest),

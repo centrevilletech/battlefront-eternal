@@ -7,7 +7,7 @@ use bfe_sim::{
     space::{
         combat::{SpaceOrdnancePool, SpaceRng},
         local::{terminal::{advance_chair_aim, chair_aim_direction}, PilotControls},
-        objects::{aim_turret_toward, step_turret_fire, SpaceTurretState, PROVISIONAL_TURRET_MUZZLE_PAD},
+        objects::{aim_turret_toward, chair_yaw_wraps, step_turret_fire, SpaceTurretState, PROVISIONAL_TURRET_MUZZLE_PAD},
     },
     wire::space::OwnChairState,
 };
@@ -151,9 +151,9 @@ impl ShipGun {
         let Some((building, _)) = self.active else { return };
         let Some(gun) = self.guns.get_mut(&building) else { return };
         let t = &mut gun.state;
-        advance_chair_aim(wish, held.turret_look, held.turret_turn,
+        let target = advance_chair_aim(wish, t.yaw, held,
             [t.yaw_min, t.yaw_max], [t.pitch_min, t.pitch_max], [t.turn_rate, t.pitch_rate], dt);
-        let (_, along) = aim_turret_toward(t, &GUN_SPACE, chair_aim_direction(*wish, &GUN_SPACE), dt);
+        let (_, along) = aim_turret_toward(t, &GUN_SPACE, chair_aim_direction(target, &GUN_SPACE), dt);
         if tick <= gun.tick {
             return;
         }
@@ -186,7 +186,15 @@ impl ShipGun {
 
     /// The gun's yaw and pitch before and after its last tick.
     pub fn turn(&self) -> Option<[[f64; 2]; 2]> {
-        self.guns.get(&self.active?.0).map(|g| [[g.state.prev_yaw, g.state.prev_pitch], [g.state.yaw, g.state.pitch]])
+        let t = &self.guns.get(&self.active?.0)?.state;
+        // Interpolate through the rear as the local view does. Only move the
+        // start of the displayed turn, keeping the barrel's angle canonical.
+        let mut previous = t.prev_yaw;
+        let delta = t.yaw - previous;
+        if chair_yaw_wraps([t.yaw_min, t.yaw_max]) && delta.abs() > std::f64::consts::PI {
+            previous += std::f64::consts::TAU.copysign(delta);
+        }
+        Some([[previous, t.prev_pitch], [t.yaw, t.pitch]])
     }
 
     /// The gun where `frame` places it, while `own` is its player's view.

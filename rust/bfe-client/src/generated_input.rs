@@ -181,10 +181,11 @@ pub struct ClientCommand {
     pub primary_id: f64,
     pub secondary_count: u32,
     pub secondary_id: f64,
+    pub foot_axes: [f64; 2],
 }
 
 impl ClientCommand {
-    pub const WORDS: usize = 23;
+    pub const WORDS: usize = 25;
     pub const TICK: usize = 0;
     pub const GENERATION: usize = 1;
     pub const SEQUENCE: usize = 2;
@@ -206,9 +207,10 @@ impl ClientCommand {
     pub const PRIMARY_ID: usize = 20;
     pub const SECONDARY_COUNT: usize = 21;
     pub const SECONDARY_ID: usize = 22;
+    pub const FOOT_AXES: usize = 23;
 
     pub fn put(&self, row: &mut [f64], heap: &mut Vec<f64>) {
-        let row: &mut [f64; 23] = (&mut row[..23]).try_into().unwrap();
+        let row: &mut [f64; 25] = (&mut row[..25]).try_into().unwrap();
         row[0] = self.tick;
         row[1] = self.generation;
         row[2] = self.sequence;
@@ -230,10 +232,11 @@ impl ClientCommand {
         row[20] = self.primary_id;
         row[21] = self.secondary_count as f64;
         row[22] = self.secondary_id;
+        row[23..23 + 2].copy_from_slice(&self.foot_axes);
     }
 
     pub fn take(row: &[f64], heap: &[f64]) -> Self {
-        let row: &[f64; 23] = (&row[..23]).try_into().unwrap();
+        let row: &[f64; 25] = (&row[..25]).try_into().unwrap();
         Self {
             tick: row[0],
             generation: row[1],
@@ -256,6 +259,7 @@ impl ClientCommand {
             primary_id: row[20],
             secondary_count: word_u32(row[21]),
             secondary_id: row[22],
+            foot_axes: { let mut a = [0.0; 2]; a.copy_from_slice(&row[23..23 + 2]); a },
         }
     }
 

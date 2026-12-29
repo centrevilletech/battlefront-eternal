@@ -452,6 +452,7 @@
       "crowdCount": "u32",
       "held": "u32",
       "flightHeld": "u32",
+      "footAxes": "f64x2",
       "presentedThrough": "f64",
       "cosmeticSlots": "u32",
       "mouseScale": "f64",
@@ -481,7 +482,8 @@
       "primaryCount": "u32",
       "primaryId": "f64",
       "secondaryCount": "u32",
-      "secondaryId": "f64"
+      "secondaryId": "f64",
+      "footAxes": "f64x2"
     },
     "ClientFlightCommand": {
       "$layout": true,

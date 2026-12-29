@@ -73,8 +73,8 @@ A run of it that cannot start (the 2005 mission recorder missing) leaves the
 record as it was, and an optional step that fails is tried again by a later run.
 --additions runs none of the steps: it adds to content already prepared the
 files that were added since and that one quick tool makes (the 2004 end of
-battle's picture and cockpits, and either game's list of its maps' suns, which
-the common step writes in a new preparation), and leaves the preparation's record as it is.
+battle's picture, cockpits, capes and rider poses, and either game's list of
+its maps' suns), and leaves the preparation's record as it is.
 
 The first line a run prints describes the computer (system, cores, memory,
 free disk and the drive's kind where cheaply known) for a prepare.log a player
@@ -1684,6 +1684,11 @@ def main():
         lock.close()
 
 
+def actor_drawings_due():
+    common = PUBLIC / "common"
+    return (common / "anims.json").is_file() and not all((common / name).is_file() for name in ("riders.json", "riders.bin"))
+
+
 def add_missing(prof):
     """--additions: what content prepared by an earlier version lacks and one tool adds by itself, in
     seconds, with nothing else run and the preparation's record left as it is: the picture the 2004 game
@@ -1711,12 +1716,16 @@ def add_missing(prof):
             emit("error", message=f"No {prof.title} installation at {install_dir(GAME)}")
             return 2
         tools.append("zero_sun.py")
-    if tools:
+    actors = prof.id == zero_family.SWBF1 and actor_drawings_due()
+    if tools or actors:
         lock = hold_lock(PUBLIC / ".prepare.lock")
         if lock is None:
             emit("busy", message=f"Another preparation is already running in {plain(PUBLIC)}")
             return 3
         try:
+            if actors:
+                from extract import add_actor_drawings
+                add_actor_drawings()
             for tool in tools:
                 result = run_tool(tool)
                 if not result:
@@ -1773,6 +1782,9 @@ def prepare_all(args, *, stream_session=None):
     # Before the first receipt write, so an interrupted upgrade retries.
     if state.upgrade_fish:
         upgrade_fish(state)
+    if actor_drawings_due():
+        from extract import add_actor_drawings
+        add_actor_drawings()
     from zero_sound_upgrade import refresh_prepared
     damaged = set()
     try:

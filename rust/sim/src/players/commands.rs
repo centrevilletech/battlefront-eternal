@@ -29,6 +29,35 @@ pub struct Command {
     pub gamepad: Option<([f64; 4], u32)>,
 }
 
+/// A stick refines the held movement command. Never add it to the keys or
+/// revive movement after the mailbox clears its holds on a new life.
+pub(crate) fn foot_movement(keys: [f64; 2], stick: [f64; 2]) -> [f64; 2] {
+    if keys == [0.; 2] || stick == [0.; 2] || stick.iter().any(|v| !v.is_finite() || v.abs() > 1.) {
+        return keys;
+    }
+    // Only overlong inputs need normalization. js_hypot2 scales by the
+    // largest component first. Even subnormal pushes keep their magnitude.
+    let length = jsrt::js_hypot2(stick[0], stick[1]);
+    if length > 1. {
+        stick.map(|axis| axis / length)
+    } else {
+        stick
+    }
+}
+
+/// As in flight, the last pair is travel (right, down). The first pair
+/// and button mask grant no look, fire or aim assistance on foot.
+fn apply_foot_stick(w: &World, unit: Ref<Unit>, command: &Command, remote: bool, intent: &mut Intent) {
+    let Some(([_, _, right, down], _)) = command.gamepad else { return };
+    let Some(body) = w.sim.store.unit.get(unit) else { return };
+    // A droideka steers on the strafe keys. A small sideways deviation
+    // while rolling forward must not turn it.
+    if command.flight || remote || !matches!(body.soldier, UnitBody::Soldier(_)) || seat_of(w, unit).is_some() {
+        return;
+    }
+    [intent.forward, intent.right] = foot_movement([intent.forward, intent.right], [-down, right]);
+}
+
 /// `(game.ai?.playerCommand)`: squad orders need an AI battle at all.
 fn ai_present(w: &World) -> bool { w.ai.battle().is_some() }
 
@@ -240,6 +269,7 @@ fn released_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Un
     // whole, a body divides them by its zoom (lookRaw).
     let scale = v8math::min(command.mouse_scale.unwrap_or(mouse_scale), 2.0);
     let remotes_active = crate::recon::module::active_in(w, unit) == Some(true);
+    apply_foot_stick(w, unit, command, remotes_active, &mut intent);
     let context = crate::recon::module::context_in(w, unit);
     for look in looks {
         let x = v8math::max(-10000.0, v8math::min(10000.0, look[0]));
@@ -254,7 +284,18 @@ fn released_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Un
         policy.resolve(&mut facts, tick, body);
     }
     shadow.network = Some(facts);
-    if let Some((lease, hull, _, _)) = seat_of(w, unit) {
+    let seat = seat_of(w, unit);
+    // The 2004 client uses flight bindings in passenger seats too.
+    // Discard pilot presses before a seat change can deliver them to
+    // the pilot, including multiple presses drained in this tick.
+    if !p.controls.queued.is_empty() && !seat.is_some_and(|(_, hull, _, index)| {
+        hull.and_then(|h| w.sim.store.vehicle.get(h)).and_then(|v| seat_control(v, index)) == Some(SeatControl::Flight)
+    }) {
+        for action in ["takeoff", "trick", "immelmann", "targetLock"] {
+            while p.controls.take(names.flight_codes(action).0) {}
+        }
+    }
+    if let Some((lease, hull, _, _)) = seat {
         if let Some(hull) = hull {
             if intent.next_primary { seat_command(w, unit, F2SeatOp::Cycle, Some(hull), Some(lease), 0.0, hull_life(w, hull), 1.0); }
             if intent.previous_primary { seat_command(w, unit, F2SeatOp::Cycle, Some(hull), Some(lease), 0.0, hull_life(w, hull), -1.0); }
@@ -438,6 +479,7 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
     intent.down = Some(f64::from(p.controls.has(names.control_left)));
     let scale = v8math::min(command.mouse_scale.unwrap_or(mouse_scale), 2.0);
     let remotes_active = crate::recon::module::active_in(w, unit) == Some(true);
+    apply_foot_stick(w, unit, command, remotes_active, &mut intent);
     let context = crate::recon::module::context_in(w, unit);
     for look in looks {
         let x = v8math::max(-10000.0, v8math::min(10000.0, look[0]));
@@ -564,6 +606,43 @@ fn released_stop(w: &mut World, players: &mut Players, key: usize) {
 mod squad_tests;
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flight_presses_from_a_2004_passenger_never_reach_the_pilot() {
+        use super::{apply, Command, Flight, Player, Players};
+        use crate::gen::{SeatLease, Unit, Vehicle, VehicleSeat};
+        let mut world = crate::world::owner::World::new();
+        crate::units::f3::f3_init_in(&mut world, 0, 0., 0);
+        let unit = world.sim.store.unit.insert(Unit { alive: true, generation: 1., network_human: Some(true), ..Default::default() });
+        crate::units::f3::adopt_for_test_in(&mut world, unit);
+        let hull = world.sim.store.vehicle.insert(Vehicle {
+            alive: true, flying: true, seats: vec![VehicleSeat::default(), VehicleSeat::default()], ..Default::default()
+        });
+        let lease = world.sim.store.seat_lease.insert(SeatLease {
+            unit: Some(unit), vehicle: Some(hull), index: 1., ..Default::default()
+        });
+        world.sim.store.unit.get_mut(unit).unwrap().seat = Some(lease);
+        let mut players = Players::new();
+        players.activate(&mut world.sim.strings, 1);
+        let key = players.admit(Player::new(0, 0., 4)).unwrap();
+        let presses = ["takeoff", "trick", "immelmann", "targetLock"].map(|name| s2(&mut world, name));
+        for tick in 1..=3 {
+            if tick == 2 { world.sim.store.seat_lease.get_mut(lease).unwrap().index = 0.; }
+            let controls = &mut players.pool.get_mut(key).unwrap().controls;
+            if tick == 1 {
+                // A mailbox drain may include two identical presses in the same tick.
+                assert!(controls.accept(1., 1., 1., &[], &presses));
+            }
+            assert!(controls.accept(1., f64::from(tick + 1), 1., &[], if tick == 2 { &[] } else { &presses }));
+            apply(&mut world, &mut players, key, unit, &Command::default(), &[], f64::from(tick), 1., 0.);
+            let Flight::Keys(keys) = players.shadows[unit.slot as usize].flight else { panic!("missing seat input") };
+            if tick > 1 {
+                let expected = if tick == 3 { 1. } else { 0. };
+                assert_eq!([keys.takeoff, keys.trick, keys.immelmann, keys.target_lock], [expected; 4]);
+            }
+            assert!(players.pool.get_mut(key).unwrap().controls.queued.is_empty());
+        }
+    }
+
     #[test]
     fn player_view_commands_reach_the_combat_state_used_by_mounted_guns() {
         use crate::players::{commands::{apply, Command}, owner::{Player, Players}};

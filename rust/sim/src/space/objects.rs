@@ -1402,6 +1402,23 @@ pub fn has_turret_los(
     }
 }
 
+/// A full turn has no yaw stop. Keep narrower and reversed pairs as authored.
+pub fn chair_yaw_wraps([lo, hi]: [f64; 2]) -> bool {
+    // Keep both authored endpoints for inspection. Converting them separately
+    // to radians can round a full turn such as -10..350 just below TAU.
+    const TURN: f64 = std::f64::consts::TAU;
+    hi - lo >= TURN - 2.0 * f64::EPSILON * TURN
+}
+
+/// Keep full-turn chair and barrel angles in the same range as atan2.
+pub(super) fn wrap_yaw(yaw: f64) -> f64 {
+    if yaw.abs() > PI {
+        (yaw + PI).rem_euclid(std::f64::consts::TAU) - PI
+    } else {
+        yaw
+    }
+}
+
 /// Slews a turret's `(yaw, pitch)` toward world direction `world_dir` relative
 /// to the turret's base matrix `matrix`, respecting yaw/pitch limits and turn
 /// rates. Saves `prev_yaw`/`prev_pitch` for interpolation. Returns
@@ -1420,10 +1437,16 @@ pub fn aim_turret_toward(
     let ry = matrix[4] * world_dir[0] + matrix[5] * world_dir[1] + matrix[6] * world_dir[2];
     let rz = matrix[8] * world_dir[0] + matrix[9] * world_dir[1] + matrix[10] * world_dir[2];
     let horiz = v8math::hypot(rx, rz);
-    let desired_yaw = v8math::min(
-        turret.yaw_max,
-        v8math::max(turret.yaw_min, v8math::atan2(rx, rz)),
-    );
+    let wraps = turret.pilot_type == SpaceTurretPilotType::Remote
+        && chair_yaw_wraps([turret.yaw_min, turret.yaw_max]);
+    let limit_yaw = |yaw| {
+        if wraps {
+            wrap_yaw(yaw)
+        } else {
+            v8math::min(turret.yaw_max, v8math::max(turret.yaw_min, yaw))
+        }
+    };
+    let desired_yaw = limit_yaw(v8math::atan2(rx, rz));
     let desired_pitch = v8math::min(
         turret.pitch_max,
         v8math::max(turret.pitch_min, v8math::atan2(ry, v8math::max(1e-6, horiz))),
@@ -1438,10 +1461,7 @@ pub fn aim_turret_toward(
     }
     let max_yaw = turret.turn_rate * dt;
     let step_yaw = v8math::min(max_yaw, v8math::max(-max_yaw, dyaw));
-    turret.yaw = v8math::min(
-        turret.yaw_max,
-        v8math::max(turret.yaw_min, turret.yaw + step_yaw),
-    );
+    turret.yaw = limit_yaw(turret.yaw + step_yaw);
 
     let dpitch = desired_pitch - turret.pitch;
     let max_pitch = turret.pitch_rate * dt;

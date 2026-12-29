@@ -45,6 +45,10 @@ mod automatically:
   the map and its units in a battle. Flight supports six occupied positions
   per craft. On eight-seat transports such as those in Battlefront III
   Legacy, the last two passenger positions are unavailable.
+- **Remade maps (2005).** An add-on can bring its own version of one of the
+  game's maps. Its missions play on that version. The original missions stay
+  in the list and play on the original map, as in the original game. The map
+  description says when a map has two versions.
 - **Classic is never touched:** mods prepare beside your prepared library,
   never inside it and never inside your Steam or GOG folder. Flipping
   **CLASSIC ONLY** at the top of Installed or in the Instant Action footer

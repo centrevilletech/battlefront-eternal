@@ -741,10 +741,13 @@ fn chained_rolls_debit_once_per_accepted_edge_and_gate_on_exhaustion() {
 #[test]
 fn roll_direction_gate_rejects_backwards_and_short_stick() {
     for (forward, right, expected) in [
-        (-1., 0., None), (-1., 0.839, None), (0.89, 0., None), (0., 0., None),
+        (-1., 0., None), (-1., 0.839, None), (0., 0., None),
+        (0.9_f64.next_down(), 0., None), (0.9, 0., Some(RollDirection::Forward)),
+        (0.9_f64.next_up(), 0., Some(RollDirection::Forward)),
         (-1., -0.84, Some(RollDirection::Left)), (0., 1., Some(RollDirection::Right)),
         (1., 0., Some(RollDirection::Forward)),
     ] {
+        assert_eq!(stick_allows_roll(forward, right), expected.is_some());
         let mut rig = Rig::new(false);
         rig.tick(Input { forward, right, ..Input::default() }, ROLL);
         assert_eq!(rig.state.roll.map(|r| r.direction), expected);

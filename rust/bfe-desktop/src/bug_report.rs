@@ -257,6 +257,19 @@ const SECRET_WORDS: [&str; 16] = [
     "cookie", "signature", "sessionid", "session_id", "private_key", "privatekey",
 ];
 
+// A quoted field can contain whitespace, commas and escaped quotes. An
+// unterminated one is private through the end of this diagnostic line.
+fn quoted_len(value: &str, quote: char) -> usize {
+    let mut escaped = false;
+    for (at, c) in value.char_indices() {
+        if c == '\n' || c == '\r' || (!escaped && c == quote) {
+            return at;
+        }
+        escaped = !escaped && c == '\\';
+    }
+    value.len()
+}
+
 /// The value after a secret's name (`token=...`, `"password": "..."`, `Bearer ...`) is taken
 /// out; the name stays, so the line still says what was there.
 fn mask_secrets(text: &str) -> String {
@@ -275,23 +288,29 @@ fn mask_secrets(text: &str) -> String {
         // The rest of the name ("tokens", "token_id"), then a quote that closes it.
         let name_end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(rest.len());
         let tail = rest[name_end..].trim_start_matches(['"', '\'']);
-        let spaced = tail.trim_start_matches(' ');
+        let spaced = tail.trim_start_matches([' ', '\t']);
         let named = spaced.strip_prefix(['=', ':']);
-        // `Bearer VALUE` needs no sign between.
-        let bare = (name_end == 0 && tail.starts_with(' ') && *word == "bearer").then_some(spaced);
-        let Some(value_part) = named.or(bare) else {
+        let bare = (name_end == 0 && tail.len() != spaced.len() && *word == "bearer").then_some(spaced);
+        let Some(part) = named.or(bare) else {
             at = after;
             continue;
         };
-        let value_part = value_part.trim_start_matches([' ', '"', '\'']);
+        let part = part.trim_start_matches([' ', '\t']);
+        let part = part.strip_prefix("Some(").unwrap_or(part).trim_start_matches([' ', '\t']);
+        let quote = part.chars().next().filter(|c| matches!(c, '"' | '\''));
+        let value_part = if quote.is_some() { &part[1..] } else { part };
         // `Authorization: Bearer VALUE`: the scheme's name is not the secret.
         let value_part = match value_part.get(..7) {
-            Some(scheme) if scheme.eq_ignore_ascii_case("bearer ") => &value_part[7..],
+            Some(scheme) if scheme.eq_ignore_ascii_case("bearer ") => value_part[7..].trim_start_matches([' ', '\t']),
             _ => value_part,
         };
-        let value_len = value_part
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '&' | ';' | ')' | ']' | '}' | '<' | '>'))
-            .unwrap_or(value_part.len());
+        let value_len = if let Some(quote) = quote {
+            quoted_len(value_part, quote)
+        } else {
+            value_part
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '&' | ';' | ')' | ']' | '}' | '<' | '>'))
+                .unwrap_or(value_part.len())
+        };
         if value_len == 0 {
             at = after;
             continue;
@@ -868,6 +887,14 @@ mod tests {
         assert_eq!(s.clean_paths("no folder here: /usr/home.txt /homework/"), "no folder here: /usr/home.txt /homework/");
         // A home of the root alone names nobody and replaces nothing.
         assert_eq!(Scrubber::new(&["/".to_string()]).clean_paths("/usr/bin"), "/usr/bin");
+    }
+
+    #[test]
+    fn quoted_values_are_removed_through_the_closing_quote() {
+        assert_eq!(mask_secrets(r#"{"password":"one \"quoted\" word","next":true}"#),
+            r#"{"password":"[removed]","next":true}"#);
+        assert_eq!(mask_secrets("token:\tSome('two, words') next"), "token:\tSome('[removed]') next");
+        assert_eq!(mask_secrets("token='unfinished value\nnext line"), "token='[removed]\nnext line");
     }
 
     #[test]

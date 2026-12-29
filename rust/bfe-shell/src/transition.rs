@@ -337,6 +337,8 @@ impl ScreenMotion {
     /// comes up as it is.
     pub fn reset(&mut self) {
         self.reserved = false;
+        self.popup_opened = None;
+        self.popup_closed = None;
         self.current = None;
         self.leaving = None;
         self.panel = None;

@@ -259,6 +259,12 @@ impl MotionModels {
         }
     }
 
+    pub(super) fn start_battle(&mut self) {
+        self.battle.reset();
+        self.battle_depth = -1;
+        self.battle_modal_blur = 0.;
+    }
+
     /// The menus over a battle this frame: the pause menu closed (the battle alone, nothing that
     /// moves), its main page, its option list, its player list or an option page over it.
     pub(super) fn sync_battle(&mut self, root: &GameUi) {
@@ -316,7 +322,6 @@ impl MotionModels {
     /// Observe the screen up this frame and publish screen-move numbers & curves BEFORE screens instantiate.
     pub(super) fn sync(&mut self, root: &GameUi, shell: &mut ShellHost, rendered_frame: bool) {
         self.in_battle = false;
-        self.battle_depth = -1;
         shell.motion.set_instant(self.instant);
         let now = shell.motion_epoch.elapsed().as_secs_f64();
         let (id, mut screen) = transition::shown(&shell.app);
@@ -510,6 +515,21 @@ impl MotionModels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_battle_does_not_inherit_a_quit_question() {
+        let mut motion = ScreenMotion::new();
+        let play = || MotionScreen { key: "play", instance: "", home: false };
+        let pause = || MotionScreen { key: "pause:main", instance: "pause", home: false };
+        motion.observe(1., play(), true);
+        motion.observe(2., pause(), true);
+        motion.observe_popup(3., true);
+        motion.observe_popup(4., true);
+        motion.reset();
+        motion.observe(5., play(), true);
+        motion.observe_popup(5., false);
+        assert!(!motion.popup_closing(), "the previous battle has already closed");
+    }
 
     #[test]
     fn slow_first_draw_still_publishes_the_open_dialog_over_its_blur() {

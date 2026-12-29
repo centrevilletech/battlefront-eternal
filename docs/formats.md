@@ -52,10 +52,12 @@ Placed classes the engine draws without a model of their own, which the extracto
 | `maps/<map>/terrain_collision.bin`, `terrain_collision_index.bin` | The terrain under the city, kept apart because soldiers test it as a height field |
 | `sides/<side>/units.json` | Each playable unit's ODF properties (speeds, camera sections, FOVs, jetpack), its body and arms model names, and the side's textures |
 | `sides/<side>/actors/<model>.json`, `.bin`, `_index.bin` | Each unit's skinned body (bind pose, one bone weight; rigid parts such as a jetpack bound whole to their node) |
+| `sides/<side>/addons/<model>.json`, `.bin`, `_index.bin`, `.draw`, `_anims.json`, `_anims.bin` | What a unit wears on a bone (Dooku's and Vader's capes): its model, all its bone weights and its own clips. Optional and only drawn |
 | `sides/<side>/units.json` `weapons` | Each unit's loadout: each slot's weapon class, its ordnance (and charge levels), and their explosions; a dispenser's item, a remote weapon's droid with its own weapons |
 | `sides/<side>/units.json` `items` | The mines and power-ups the side's dispensers throw and its soldiers drop |
 | `sides/<side>/weapons.json`, `weapons.bin`, `weapons_index.bin` | Held weapon and flying ordnance models, droid chunks, items, and recon droids, and each weapon's fire point |
 | `common/anims.json`, `common/anims.bin` | Decoded soldier clips, per bone `[qx qy qz qw tx ty tz]` per frame |
+| `common/riders.json`, `common/riders.bin` | The soldier banks' other clips in the same layout, named by CRC. The client binds the ones its battle's vehicle seats name (`PilotAnimation`, `Pilot9Pose`). Only drawn: the simulation and the content fingerprint read neither |
 | `common/effects.json`, `fxmodels.bin`, `fxmodels_index.bin` | The particle effects the weapons use, decoded, and the meshes they and the muzzle flash draw |
 | `maps/<map>/props.json`, `props.bin`, `props_index.bin` | Recharge droids and turrets: each class's rig (bones, parts in their bone's space, and the model's bounds), its build pad, wreck and hologram, and each placed one's class settings, explosion and weapon |
 | `maps/<map>/props_collision.bin`, `_index.bin`, `_poly.bin` | Each live object's collision as built and as a wreck, as triangle ranges, so it can come and go |
@@ -135,6 +137,10 @@ m gives it); `JumpForwardSpeedFactor` 1.3, `JumpStrafeSpeedFactor` 1,
 `RollSpeedFactor` 1.7. Rows are read in order: a `ControlSpeed` row replaces
 the numbers it gives for its mode, so a row with one or two numbers keeps
 the rest, and a word that is not a number ends the row there.
+Each `EnergyBar` row lowers the sprint threshold if it exceeds the new
+capacity. Each `EnergyMinSprint` row raises the capacity if necessary.
+This also applies when a derived class sets its energy bar to zero. A
+negative number counts as zero.
 
 The `jump` row's first two numbers steer a soldier in the air (jumping or
 falling). The stick accelerates him along his facing by `Acceleration` x
@@ -294,13 +300,19 @@ These are trees of named values. A `DATA` chunk is the FNV hash of the name (u32
 
 - **SkyInfo:** `NearSceneRange` (fade start and end at the shortest and longest view distance), `FarSceneRange`, `AmbientColor`, `TopDirectionalAmbientColor`, `BottomDirectionalAmbientColor`, and `CharacterAmbientColor`. `FogColor` and `FogRange` are there but the PC game doesn't read them: it takes only those six, `VehicleAmbientColor`, `Enable`, and one colour whose name isn't known (hash 0x91e9c28b), the water reflection's fog (see "Fog" under Rendering).
 - **SunInfo:** `Angle` (a0, a1 in degrees) and `Color`. The light travels along (−sin a0 cos a1, cos a0, −sin a0 sin a1).
-- **DomeInfo:** each `DomeModel` names a sky model (`Geometry`). The engine draws them in order around the eye, without depth, before the far scene: the dome itself, then whatever stands on its horizon (Geonosis's arena, spire and rim; Hoth's mountains and ion cannon; Endor's satellite, tree line and Death Star; Kamino's city; Kashyyyk's mountains; Naboo Plains' waterfall and mountains; Rhen Var Citadel's two cloud layers; Tatooine's rocks; Yavin's gas giant; Bespin Platforms' Cloud City). A model with `Offset` or `MovementScale` s stands at height s × eye + (1 − s) × Offset instead of at the eye, so it sinks slightly as the eye climbs. The initial model is opaque; the others keep their textures' alpha. `LowResTerrain` has the far scene's terrain texture and its scale, and its fog: `FogColor` (r, g, b, a), `FogNear`, `FogFar`. The fog's far end stretches by 255 / a, except at an a of 0 or 255, and the fog is only on when 0 ≤ `FogNear` < `FogFar` (see "Fog" under Rendering).
+- **DomeInfo:** each `DomeModel` names a sky model (`Geometry`). The engine draws them in order around the eye, without depth, before the far scene: the dome itself, then whatever stands on its horizon (Geonosis's arena, spire and rim; Hoth's mountains and ion cannon; Endor's satellite, tree line and Death Star; Kamino's city; Kashyyyk's mountains; Naboo Plains' waterfall and mountains; Rhen Var Citadel's two cloud layers; Tatooine's rocks; Yavin's gas giant; Bespin Platforms' Cloud City). A model with `Offset` or `MovementScale` s stands at height s × eye + (1 − s) × Offset instead of at the eye, so it sinks slightly as the eye climbs. The initial model is opaque; the others keep their textures' alpha. A 2005 model can give each vertex a colour and alpha that multiply its texture: they fade a space map's clouds, land and haze out over its planet, and the cloud layers of Felucia, Kashyyyk and Yavin 4 out at their rims ("Sky colors" below). `LowResTerrain` has the far scene's terrain texture and its scale, and its fog: `FogColor` (r, g, b, a), `FogNear`, `FogFar`. The fog's far end stretches by 255 / a, except at an a of 0 or 255, and the fog is only on when 0 ≤ `FogNear` < `FogFar` (see "Fog" under Rendering).
 - **fx__** for the world holds `Blur` (soft focus: `ConstantBlend`, `DownSizeFactor`) and `SunFlare`, among others. The weather and haze sections:
   - `Effect("FogCloud")` (Enable 0 by default): `Texture` (fluffy), `Range` near and far (40, 90), `Color` (192, 192, 192, 160; three values leave the alpha at 255), `Velocity` x and z (0, 0), `Rotation` (0.1), `Height` (16), `ParticleSize` (28), `ParticleDensity` (30). The engine lays `ParticleDensity` points over every 256 m world cell (one draw of its random numbers from seed 1, so every cell holds the same pattern), scrolls the pattern by Velocity × time, and stands each point `Height` over the terrain height there. It keeps the points inside the bounding box of the view's slab between `Range` near and far (grown by ParticleSize × 0.707), drawing each as a camera-facing square `ParticleSize` across, turning at ±Rotation × π radians a second. Its alpha is the colour's × (1 − t²), t running −1..1 as the squared distance runs from near² to far². Geonosis (brownmist, 90 to 120 m), Endor, Rhen Var Citadel and both Yavins have it on; Bespin, Theed and Hoth carry it disabled.
   - `Effect("Precipitation")`: `Type` `Streaks` (rain) or `Quads` (Hoth's snow), `Texture`, `Range`, `Color`, `Velocity`, `VelocityRange`, `ParticleDensity`, `ParticleDensityRange`, `ParticleSize`, `StreakLength`, `AlphaMinMax`, `Rotation`, `RotationRange` (turns a second, default 2), `CameraCrossVelocityScale`, `CameraAxialVelocityScale`, and `GroundEffect`, `GroundEffectsPerSec`, `GroundEffectSpread`. ParticleDensity + ParticleDensityRange particles fill a 5 m box, and the box is repeated over the world's 5 m grid through the view out to Range, its alpha fading over the last third. Every half second each particle's wander (±VelocityRange per axis), alpha (one end of AlphaMinMax) and spin (Rotation ± RotationRange / 2) ease a fifth of the way to new random values. A quad is a camera-facing square reaching ParticleSize from its centre to each side. A streak runs back from its drop along its motion relative to the eye, StreakLength / 30 seconds of it. Regions named `rainshadow*` (Hoth, Kamino, Yavin Arena) keep it out of shelters.
   - `Effect("Wind")`: `Velocity` x and z, `VelocityRange`, `VelocityChangeRate`: the wind eases to a new target, the velocity give or take VelocityRange, every 1 / VelocityChangeRate seconds.
   - Also present, not yet drawn by the port: `Godray` (sun shafts: `Texture` fx_godray, `TextureScale` and ten unnamed values), `HeatShimmer` (Tatooine: a `shimmer_waves` distortion), `Lightning` and `LightningBolt` (Kamino, Yavin Arena: flashes, bolts and thunder sounds), `WorldShadowMap` (Endor: the `end_canopy` texture projected over the world), `ColorControl` (gamma, brightness, contrast).
 - **sky_** also lists `SkyObject`s, the ships crossing the sky ("Sky flyers" below), and Rhen Var Citadel's DomeInfo has `Stars`, which the port doesn't draw yet.
+
+### Sky colors (2005)
+
+`domes/<map>/colors.json` holds the vertex colours of a 2005 map's sky models. Its `meshes` array follows the order of the `sky` meshes in `map.json`. Each entry contains RGBA bytes for each vertex or `null` for a plain white mesh. Both renderers multiply the texture's colour and alpha by the vertex values. Cutouts still test the texture's alpha alone.
+
+The menu adds the optional file to older stock preparations in the background. A mod writes its own file when it prepares its world. Without a matching file, the sky uses its textures alone. The server can skip this step. The map record and content fingerprint stay the same, so copies with and without the file can join each other.
 
 ### Sky flyers (`SkyObject`)
 
@@ -1635,13 +1647,19 @@ Path rotations `[a,b,c,d]` become `[c,d,a,-b]` in the same wxyz order
 as the binary spawn paths. Light and portal rotations become
 `[c,-d,a,-b]`. The format conventions come from swbf-unmunge.
 
+When a second path of the same name leaves a command post's `spawns`
+entry empty, the reader gets the first definition's points from that
+layer's ordered `paths` list, or from the base world's when the layer has
+no path of that name. Names match in any letter case. Spawn yaw is twice
+`atan2(y, w)`.
+
 | Chunk | Layout |
 | --- | --- |
 | `wrld` | Named world with `inst`, `regn` and optional `anim`, `anmg`, `anmh` children. The latter name curves, groups and object hierarchies. |
 | `path`, `lght`, `port`, `comb`, `sanm` | Named `DATA` records and nested `SCOP` trees for paths, lights, portal sectors, melee state machines and animation sets. A config name is a 32-bit FNV id. The `bnd_` config stores its path reference as an FNV word. |
 | `entc`, `wpnc`, `ordc`, `expc` | `TYPE` and `BASE` strings followed by repeated `PROP` hash/string pairs. A parent may come from another package or a shared archive. |
 | `modl`, `segm` | The 72-byte model INFO places bounds after four words. MTRL has six u32 fields (flags, ARGB diffuse, ARGB specular, exponent and two parameters) followed by an optional attached-light string. Raw flags are preserved. |
-| `tex_`, `tern` | The 2D texture reader also supports L8 and A8L8. Terrain retains its patch/grid format. A name-only terrain chunk represents an empty map surface. |
+| `tex_`, `tern` | The 2D texture reader also supports L8 and A8L8. Terrain retains its patch/grid format. A name-only terrain chunk represents an empty map surface. If the map has no texture matching the detail name, the ground keeps its neutral detail sampler. |
 | `coll`, `prim` | A mesh or primitive can carry a one-byte `MASK` after its name. Primitive transforms may be relative to a skeleton node. |
 | `zaa_`, `zaf_` | Version 8 compressed banks use `SMNA/MINA/TNJA/TADA`, with signed deltas, absolute samples and runs. In a skeleton's `BIN_`, `FFAZ` contains `SREV` and `LEKS`. Each 44-byte `TNOJ` gives bone CRC, rotation xyzw, translation xyz, parent CRC and two more words. |
 | `CLTH` | Mesh name, parent and 4×3 transform, then packed texture string, vertex count, positions, UVs, fixed vertex count, counted weight strings, indexed triangles and three sets of index pairs. Each collision primitive holds a parent string, type, size, 3×3 rotation and position. |

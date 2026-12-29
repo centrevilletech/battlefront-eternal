@@ -178,8 +178,10 @@ craft, and each chair that works a ship's gun, holds one target
   first weapon states, 20 km for the fighters.
 - A launcher locks on that target by itself, while it is loaded, sees the target
   and has it within 26 degrees of the aim. Outside that the lock starts over.
-  Stinger missiles take .1 s, torpedoes 3 s. A shot uses the lock up. Missiles
-  lock on craft only, not on the ships' systems, which a seat can still hold.
+  Stinger missiles take .1 s, torpedoes 3 s. Holding the trigger keeps the
+  lock for successive shots at the same craft. Once firing ends or the launcher
+  reloads, it needs a fresh lock. A seat can also mark a ship's systems, but
+  missiles lock on craft only.
 - A missile speeds up from its own launch speed, reaches its full turn rate after
   a second and follows its target until one of them is gone. It steers at the
   middle of the craft. While the craft flips (a loop or an Immelmann) it steers
@@ -1710,6 +1712,12 @@ tick's flight step consumes them. Nothing else of a craft is written.
   second bot may take a free gunner seat of a craft whose pilot seat is taken,
   and on a transport any free seat; marines prefer riding a transport to
   flying a fighter.
+- **A lost pilot.** When a pilot dies, leaves the match or ejects in
+  flight, the last bot gunner in seat order takes the stick. It flies
+  out of the home hangar, continues a transport's boarding run or joins
+  the fight. Human passengers keep their seats and can trade with the bot.
+  Switching seats without leaving the craft does not call for a relief
+  pilot. A crewed craft still counts against its pad's limit.
 - **Whose craft.** A hangar's vehicle spawn serves a team read in its
   properties' order: `Team` sets it and `ControlZone` sets it to the team of
   the command post it names (some maps' hangar spawns say team 0 and take
@@ -1777,6 +1785,29 @@ tick's flight step consumes them. Nothing else of a craft is written.
   A pilot that has had no shot at a craft for 20 s (two craft circling each
   other) gives it up and leaves it alone for 15 s; an object no side reaches
   is left alone for as long. A sharp hull loss starts a barrel roll.
+- **Flags (Enhanced only).** In one-flag and two-flag space battles, one
+  bot per army flies for the flag. A carrier takes priority.
+  Otherwise the nearest pilot in the fight goes for a free flag the team
+  can take. Pilots repairing or evading fire stay on their current course.
+  The other pilots continue fighting. To avoid circling a nearby flag, the
+  pilot flies straight until the turn can pass through it, allowing 25%
+  extra turning room. If both armies approach the same flag, the farther
+  pilot gives way within 150 m. They trade priority after every ten seconds
+  spent giving way. This is an Eternal steering rule. The mission still
+  controls pickup, drops, returns and scoring.
+
+  The carrier aims for the first active region named by the team's
+  `CTFOffense` goals. A single active region marked for the team or for
+  everyone takes priority over inactive goals. If no active region is
+  marked directly, the pilot checks for a marked prop, as used in stock
+  space missions after pickup. The pilot aims for the centre of the one
+  active region containing the prop. A marker on the flag itself gives no
+  delivery order. With no active destination, the pilot uses the first
+  named goal or a single marked region. Without a destination the pilot
+  keeps fighting. On a delivery run the pilot skips repairs and
+  landing. A hull beyond the objective only diverts the craft when it needs
+  room to turn. The pilot still avoids moving asteroids. Classic pilots
+  keep their normal flight orders even if they happen to pick up a flag.
 - **Avoidance.** One flyer ray a tick alternates between the flight path (from
   the centre or a hull edge in turn: its widest point either side, and its own
   top and bottom, which every craft's hull has further over its middle than

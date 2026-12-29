@@ -9,6 +9,8 @@ use crate::space::bounds::{HangarForcefield, SpaceBounds};
 use crate::space::flight::{SpaceFlightProfile, SpaceVehiclePad, SpaceWeaponSpec};
 use bfe_content::json::parse;
 
+mod flags;
+
 fn pad(team: i32, position: [f64; 3]) -> SpaceVehiclePad {
     SpaceVehiclePad {
         name: format!("pad{team}"),
@@ -3211,4 +3213,235 @@ fn a_bot_flies_and_fires_a_six_weapon_fighter_without_panicking() {
         w.space().unwrap().fighters[0].weapons[5].shots_fired > 0,
         "sixth weapon slot fires cleanly without panicking"
     );
+}
+
+/// A person's craft aloft at `at` with a bot in a gunner's seat, and with the
+/// other person aboard too when `both`. Left empty off its pad it is gone in
+/// two seconds.
+fn crewed_by_a_person(at: [f64; 3], both: bool) -> (Box<World>, Vec<F3UnitKey>) {
+    let (mut w, keys) = three_seats();
+    assert_eq!(w.space_board_person(&keys[1], 0).map(|s| s.seat), Some(0));
+    let seat = w.space_board_seat(&keys[0], 0, 1).expect("the bot takes a gunner's seat");
+    let slot = keys[0].reference().slot as usize;
+    let life = w.sim.store.unit.get(keys[0].reference()).unwrap().generation;
+    w.space_mut().unwrap().pilots.bots[slot] = Bot { phase: PilotPhase::Gunner, receipt: Some(seat), craft: 0, seat: 1, ..Bot::fresh(life, 0) };
+    if both {
+        assert_eq!(w.space_board_person(&keys[2], 0).map(|s| s.seat), Some(1));
+        assert_eq!(seat_of(&w, &keys[0]), Some(2), "the bot makes room");
+    }
+    let pad = &mut w.space_mut().unwrap().pads[0];
+    (pad.expire_time_enemy, pad.expire_time_field, pad.decay_time) = (1.0, 1.0, 1.0);
+    fly(&mut w, 0, at);
+    (w, keys)
+}
+
+/// Ends a life as a respawn or a departure from the match does: the craft flies on.
+fn die(w: &mut World, key: &F3UnitKey) {
+    let u = w.sim.store.unit.get_mut(key.reference()).unwrap();
+    u.alive = false;
+    u.combat.dead = true;
+}
+
+fn fly_on(w: &mut World, ticks: u32) {
+    for _ in 0..ticks {
+        run(w, 1);
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+    }
+}
+
+#[test]
+fn a_gunner_left_alone_in_flight_takes_the_stick() {
+    let (mut w, keys) = crewed_by_a_person([0.0, 300.0, 0.0], false);
+    let bot = &keys[0];
+    fly_on(&mut w, 2 * THINK_TICKS);
+    assert_eq!(seat_of(&w, bot), Some(1), "the pilot's seat is a living person's");
+    die(&mut w, &keys[1]);
+    fly_on(&mut w, THINK_TICKS + 2);
+    assert_eq!(seat_of(&w, bot), Some(0));
+    let space = w.space().unwrap();
+    let b = space.pilots.bots[bot.reference().slot as usize];
+    assert_eq!((b.phase, b.receipt.map(|r| r.seat)), (PilotPhase::Fight, Some(0)));
+    assert!(space.fighters[0].gunners.iter().all(Option::is_none), "he holds one seat");
+    assert_eq!(space.pilots.census.gunner_takeovers, 1);
+}
+
+#[test]
+fn a_replacement_transport_pilot_continues_the_boarding_run() {
+    let (mut w, keys) = crewed_by_a_person([0.0, 300.0, 0.0], false);
+    let profile = &mut w.space_mut().unwrap().profiles[0];
+    profile.is_command_flyer = true;
+    profile.spawn_point_count = 3;
+    die(&mut w, &keys[1]);
+    for _ in 0..THINK_TICKS + 2 {
+        fly_on(&mut w, 1);
+        if seat_of(&w, &keys[0]) == Some(0) {
+            let bot = w.space().unwrap().pilots.bots[keys[0].reference().slot as usize];
+            assert_eq!(bot.phase, PilotPhase::Raid);
+            return;
+        }
+    }
+    panic!("no pilot took the transport");
+}
+
+#[test]
+fn a_gunner_left_alone_in_its_own_hangar_flies_the_craft_out() {
+    let (mut w, keys) = crewed_by_a_person([0.0, 6.0, 0.0], false);
+    let m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 6.0, 0.0, 1.0];
+    let region = crate::space::bounds::OrientedRegion::from_matrix(String::from("deck"), 1, m, [80.0, 10.0, 80.0], Some(0.0));
+    let space = w.space_mut().unwrap();
+    space.bounds.landing_zones.push(region);
+    space.pilots.routes = Routes { exits: vec![north_opening(12.0)], nodes: Vec::new() };
+    die(&mut w, &keys[1]);
+    fly_on(&mut w, THINK_TICKS + 8);
+    let b = w.space().unwrap().pilots.bots[keys[0].reference().slot as usize];
+    assert_eq!((b.phase, b.exit, b.receipt.map(|r| r.seat)), (PilotPhase::Hangar, 0, Some(0)));
+}
+
+#[test]
+fn a_person_stays_in_their_seat_and_can_trade_with_the_relief_pilot() {
+    let (mut w, keys) = crewed_by_a_person([0., 300., 0.], true);
+    die(&mut w, &keys[1]);
+    fly_on(&mut w, 1);
+    assert_eq!((seat_of(&w, &keys[0]), seat_of(&w, &keys[2])), (Some(0), Some(1)));
+    let passenger = w.space_seat_for_unit(&keys[2]).unwrap();
+    assert_eq!(w.space_switch_seat(passenger, -1).unwrap().seat, 0);
+    fly_on(&mut w, 2 * THINK_TICKS);
+    assert_eq!((seat_of(&w, &keys[0]), seat_of(&w, &keys[2])), (Some(1), Some(0)));
+    assert_eq!(w.space_pilot_census().unwrap().gunner_takeovers, 1);
+}
+
+#[test]
+fn the_last_bot_in_seat_order_relieves_a_lost_pilot() {
+    let (mut w, keys) = three_seats();
+    w.space_board_person(&keys[1], 0).unwrap();
+    let u = w.sim.store.unit.get_mut(keys[2].reference()).unwrap();
+    u.human = false;
+    u.controller = Some(Ref::new(0, 1));
+    for (i, seat) in [(0, 1), (2, 2)] {
+        let receipt = w.space_board_seat(&keys[i], 0, seat).unwrap();
+        let slot = keys[i].reference().slot as usize;
+        let life = w.sim.store.unit.get(keys[i].reference()).unwrap().generation;
+        w.space_mut().unwrap().pilots.bots[slot] = Bot {
+            phase: PilotPhase::Gunner, receipt: Some(receipt), craft: 0, seat, ..Bot::fresh(life, 0)
+        };
+    }
+    fly(&mut w, 0, [0., 300., 0.]);
+    die(&mut w, &keys[1]);
+    fly_on(&mut w, 1);
+    assert_eq!((seat_of(&w, &keys[0]), seat_of(&w, &keys[2])), (Some(1), Some(0)));
+    assert_eq!(w.space_pilot_census().unwrap().gunner_takeovers, 1);
+}
+
+#[test]
+fn a_pilot_can_leave_the_stick_empty_and_switch_back() {
+    let (mut w, keys) = crewed_by_a_person([0., 300., 0.], false);
+    let pilot = w.space_seat_for_unit(&keys[1]).unwrap();
+    assert!(w.space_leave_seat(pilot).is_none());
+    let human = w.space_switch_seat(pilot, -1).unwrap();
+    assert_eq!(human.seat, 2);
+    fly_on(&mut w, 120);
+    assert_eq!(seat_of(&w, &keys[0]), Some(1));
+    assert_eq!(w.space_switch_seat(human, 1).unwrap().seat, 0);
+    fly_on(&mut w, 60);
+    assert_eq!(seat_of(&w, &keys[1]), Some(0));
+    assert_eq!(w.space_pilot_census().unwrap().gunner_takeovers, 0);
+}
+
+#[test]
+fn a_gunner_stays_put_on_deck_and_during_landing_or_takeoff() {
+    for state in [SpaceFlightState::Landed, SpaceFlightState::Landing, SpaceFlightState::TakingOff, SpaceFlightState::Flying] {
+        let (mut w, keys) = crewed_by_a_person([0., 0., 0.], false);
+        let f = &mut w.space_mut().unwrap().fighters[0];
+        f.state = state;
+        if state == SpaceFlightState::Landed {
+            let space = w.space_mut().unwrap();
+            space.fighters[0].position[1] = space.profiles[0].rest_height();
+            let coll = space.collision_world;
+            add_synthetic_box(&mut w, coll, [-20., -1., -20.], [20., 0., 20.], true);
+            let pilot = w.space_seat_for_unit(&keys[1]).unwrap();
+            w.space_leave_seat(pilot).unwrap();
+        } else {
+            f.pilot = None;
+            if state == SpaceFlightState::Flying { f.alive = false; }
+        }
+        run(&mut w, 2 * THINK_TICKS);
+        assert_eq!(w.space_pilot_census().unwrap().gunner_takeovers, 0);
+        if state == SpaceFlightState::Landed {
+            assert_eq!(w.space_board_person(&keys[1], 0).unwrap().seat, 0);
+        }
+    }
+}
+
+#[test]
+fn a_relief_pilot_keeps_the_ship_in_the_pad_count() {
+    let (mut w, keys) = crewed_by_a_person([0., 300., 0.], false);
+    die(&mut w, &keys[1]);
+    fly_on(&mut w, 240);
+    assert_eq!(w.space_pilot_census().unwrap().gunner_takeovers, 1);
+    let s = w.space().unwrap();
+    assert_eq!(s.pads[0].spawn_count, 1);
+    assert_eq!(s.fighters.iter().filter(|f| f.alive && f.pad_index == 0).count(), 1);
+    assert!(s.fighters[0].pilot.is_some());
+    assert_eq!(s.pads[0].respawn_timer, s.pads[0].spawn_time);
+}
+
+#[test]
+fn a_gunner_takes_the_stick_on_ejection_inside_a_landing_zone() {
+    let (mut w, keys) = crewed_by_a_person([0., 6., 0.], false);
+    let m = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 6., 0., 1.];
+    let zone = crate::space::bounds::OrientedRegion::from_matrix(String::from("deck"), 1, m, [80., 10., 80.], Some(0.));
+    let space = w.space_mut().unwrap();
+    space.bounds.landing_zones.push(zone);
+    space.profiles[0].time_required_to_eject = SPACE_FIXED_DT;
+    space.fighters[0].pending_input.eject_held = true;
+    fly_on(&mut w, 1);
+    assert_eq!((seat_of(&w, &keys[1]), seat_of(&w, &keys[0])), (None, Some(0)));
+    assert!(!w.space().unwrap().fighters[0].pending_input.eject_held);
+}
+
+#[test]
+fn a_ship_destroyed_with_its_crew_gets_no_relief_pilot() {
+    let (mut w, keys) = crewed_by_a_person([0., 300., 0.], false);
+    crate::units::f3::reserve_native_slots_in(&mut w, 8);
+    let mut space = w.space.take().unwrap();
+    let hit = crate::space::SpaceDamagePacket {
+        raw_damage: space.fighters[0].max_health * 2., scales: [1.; 5], shield_scale: 1.,
+        attacker_unit: None, attacker_team: 2, attacker_is_ai: false,
+    };
+    assert!(space.damage_fighter_inner(0, &hit, true, &mut w).destroyed);
+    w.space = Some(space);
+    fly_on(&mut w, THINK_TICKS + 2);
+    assert!(keys[..2].iter().all(|k| seat_of(&w, k).is_none()));
+    assert_eq!(w.space_pilot_census().unwrap().gunner_takeovers, 0);
+}
+
+#[test]
+fn a_chair_bot_tracks_and_fires_across_the_rear() {
+    let (mut w, slot) = chair_scene(SpaceWeaponSpec { shot_delay: 0.23, velocity: 640.0, life_span: 0.95, max_damage: 1.0, max_range: 470.0, ..Default::default() });
+    let turret = w.space_mut().unwrap().buildings[0].turret.as_mut().unwrap();
+    turret.yaw = std::f64::consts::PI - 0.05;
+    let mut fired = false;
+    for _ in 0..120 {
+        fly(&mut w, 0, [-40., 0., -120.]);
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        after_ai_in(&mut w, SPACE_FIXED_DT);
+        let s = w.space().unwrap();
+        assert_eq!(s.pilots.bots[slot].phase, PilotPhase::Chair);
+        let t = s.buildings[0].turret.as_ref().unwrap();
+        fired |= t.yaw < -2.5 && t.pending_remote_fire;
+    }
+    assert!(fired);
+}
+
+#[test]
+fn a_bot_checks_pitch_and_limited_yaw_before_taking_a_chair() {
+    let (mut w, _) = chair_scene(SpaceWeaponSpec::default());
+    let s = w.space_mut().unwrap();
+    for (min, max, reaches) in [(0., 360., true), (-10., 350., true), (-60., 60., false), (90., -90., false)] {
+        let t = s.buildings[0].turret.as_mut().unwrap();
+        t.yaw_min = f64::to_radians(min);
+        t.yaw_max = f64::to_radians(max);
+        assert_eq!(gun_turns_to(s, 0, [-1., 0., -1.]), reaches);
+        assert!(!gun_turns_to(s, 0, [0., 10., 1.]));
+    }
 }

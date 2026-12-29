@@ -99,9 +99,9 @@ pub(super) fn append(
                 SkyMode::Blended => Blend::Alpha,
                 SkyMode::Opaque => Blend::Opaque,
             };
-            // Sky shaders sample the picture directly. Their unused tint
-            // carries the layer's height rule and texture scroll so layers
-            // sharing a picture can move independently in each eye.
+            // The layer's height rule and texture scroll travel in the vertex
+            // colour, so layers sharing a picture can move independently in
+            // each eye. The colour itself moves to the unused paint weights.
             let pair = |v: &serde_json::Value| {
                 let pair: [f32; 2] = [v[0].as_f64()? as f32, v[1].as_f64()? as f32];
                 pair.iter().all(|x| x.is_finite()).then_some(pair)
@@ -116,6 +116,7 @@ pub(super) fn append(
                 [0., 0.]
             };
             for vertex in &mut mesh.vertices {
+                vertex.weights0 = if second { vertex.color.map(|c| (c * 255.).round() as u8) } else { [255; 4] };
                 vertex.color = [follow, height, u, v];
             }
             sky.push((layer, mesh));

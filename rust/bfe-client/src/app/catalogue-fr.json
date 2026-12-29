@@ -250,6 +250,7 @@
   "Hosting Generously\nDonated By": "HÉBERGEMENT OFFERT PAR",
   "How many AI units fight on each team; none leaves only players.": "Nombre d’unités contrôlées par l’IA dans chaque équipe. À zéro, seuls les joueurs participent.",
   "How well the AI units fight, in every mode.": "Détermine la difficulté des adversaires contrôlés par l’IA dans tous les modes.",
+  "Human players only": "Joueurs humains uniquement",
   "IMMELMANN:": "IMMELMANN :",
   "IMPORT CONTENT": "IMPORTER",
   "INCREASE THROTTLE:": "AUGMENTER LES GAZ :",
@@ -386,6 +387,7 @@
   "On": "Activé",
   "On: both games play exactly as released. Your mods stay installed for when you turn it off.": "Mode classique activé. Les deux jeux utilisent leur contenu d’origine. Vos mods restent installés.",
   "One moment.": "Veuillez patienter.",
+  "Only humans can take the hero. If all decline or time out, Hero Respawn sets the retry delay. Never disables retries.": "Héros réservés aux humains. Si tous refusent ou laissent l’offre expirer, le délai de réapparition du héros s’applique. « Jamais » désactive les relances.",
   "PASSWORD": "MOT DE PASSE",
   "PASSWORD:": "MOT DE PASSE :",
   "PAUSE MENU:": "MENU DE PAUSE :",
@@ -666,6 +668,7 @@
   "This server asks for a password.": "Ce serveur demande un mot de passe.",
   "This stopped before it finished and nothing was installed. Try again, and if it stops again, send a bug report from the main menu: these details go with it.": "Cela s'est arrêté avant la fin et rien n'a été installé. Réessayez, et si cela s'arrête à nouveau, envoyez un rapport de bug depuis le menu principal : ces détails l'accompagnent.",
   "This stopped before it finished. The mod stays installed: choose PREPARE again in the Installed tab, or remove it there. If it stops again, send a bug report from the main menu: these details go with it.": "Cela s'est arrêté avant la fin. Le mod reste installé : choisissez PRÉPARER à nouveau dans l'onglet Installés, ou retirez-le là. Si cela s'arrête à nouveau, envoyez un rapport de bug depuis le menu principal : ces détails l'accompagnent.",
+  "Missions from {mod} use a separate version of this map. The original missions use the original map.": "Les missions de {mod} utilisent leur propre version de cette carte. Les missions d'origine gardent la carte d'origine.",
   "{name} is listed by {mod} but is missing from the mod's battle files.": "{name} figure dans la liste de {mod}, mais manque dans les fichiers de combat du mod.",
   "{name}: its setup script could not be read.": "{name} : son script d’installation est illisible.",
   "{name}: its setup script adds no battles this version can find.": "{name} : son script d’installation n’ajoute aucun combat que cette version puisse trouver.",
@@ -712,5 +715,7 @@
   "Other players can keep playing after you close the app.": "Les autres joueurs peuvent continuer à jouer sur le serveur après la fermeture du jeu.",
   "Keep server running": "Garder le serveur actif",
   "Stop server and quit": "Arrêter et quitter",
-  "Cancel": "Annuler"
+  "Cancel": "Annuler",
+  "Take the flag to the enemy base": "Apportez le drapeau à la base ennemie",
+  "Take the flag to the marked zone": "Apportez le drapeau à la zone marquée"
 }

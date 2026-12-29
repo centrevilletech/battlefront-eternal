@@ -1907,9 +1907,14 @@ fn prepared_world_from(files: &dyn bfe_content::files::Files, mission: FlatMissi
 
 fn prepared_world_with_heroes(files: &dyn bfe_content::files::Files, mission: FlatMission, seed: u32, bots: u32, heroes: bool)
     -> (Box<Root>, crate::world::admit::Admitted, ScriptTelemetryHandle) {
+    prepared_world_with_options(files, mission, seed, bots, heroes, false)
+}
+
+fn prepared_world_with_options(files: &dyn bfe_content::files::Files, mission: FlatMission, seed: u32, bots: u32, heroes: bool, enhanced: bool)
+    -> (Box<Root>, crate::world::admit::Admitted, ScriptTelemetryHandle) {
     use crate::world::admit::{mission::*, Bots, Options};
     let options = Options { family: GameFamily::Swbf2, mode: mission.mode.into(), practice_target: None, map:mission.map.into(), side:if mission.era=="gcw" { "all" } else {"rep"}.into(),
-        enhanced:false,seed,heroes,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0} };
+        enhanced,seed,heroes,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0} };
     let selection = MissionSelection {family:GameFamily::Swbf2,map:options.map.clone(),era:mission.era.into(),mode:mission.mode.into(),seed};
     let mut world = Root::new();
     let (admitted,journal,tel) = admit_developer_mission(&mut world,files,&options,&selection,MissionPreferences {bots_per_team:Some(bots),direct_spawn:true,..Default::default()}).unwrap();
@@ -2103,6 +2108,65 @@ fn a_player_can_redeploy_in_instant_action_xl() {
             assert!(!w.local_mission_spawn_clock().unwrap().0);
         }
     }
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn geonosis_hunt_bots_have_headroom_on_their_first_frame() {
+    use crate::units::infantry::contact::identity;
+    let mission = FlatMission { map: "geo1", era: "cw", mode: "hunt", entry: "geo1c_hunt", prepared: true };
+    let (mut w, admitted, _) = prepared_world(mission, 1, 16);
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    let world = f3::collision_world_in(&w.units);
+    let [from, length] = crate::movement::soldier::STAND_CLEAR;
+    let mut seen = Vec::new();
+    for tick in 1..=300 {
+        flat_step(&mut w, admitted.units, &mut clock, tick);
+        let arrivals: Vec<_> = w.sim.store.unit.iter().filter_map(|(r, u)| {
+            if !u.alive || u.human || u.character.is_none() || u.team != 2. { return None; }
+            let life = identity(r, u);
+            if seen.contains(&life) { return None; }
+            seen.push(life);
+            Some(u.position())
+        }).collect();
+        for p in arrivals {
+            let ceiling = crate::units::native::fixed_cast_in(&mut w, world, [p.x, p.y + from, p.z],
+                [0., 1., 0.], length, bfe_content::collision::mask::SOLDIER, true);
+            assert!(ceiling.is_none(), "soldier inside scenery at {p:?} on tick {tick}");
+        }
+    }
+    assert_eq!(seen.len(), 16, "the whole opening wave deployed");
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
+fn a_space_pilot_delivers_the_flag_to_the_prop_marked_by_the_mission() {
+    use crate::battle::ctf::Seat;
+    let mission = FlatMission { map: "spa1", era: "gcw", mode: "1flag", entry: "spa1g_1flag", prepared: true };
+    let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), GameFamily::Swbf2);
+    let (mut w, admitted, telemetry) = prepared_world_with_options(&files, mission, 31, 8, false, true);
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    let mut carrying_team = None;
+    for tick in 1..=180 * 60 {
+        flat_step(&mut w, admitted.units, &mut clock, tick);
+        let ctf = w.event_rules().unwrap().ctf().unwrap();
+        let flag = &ctf.flags[0];
+        let told = telemetry.read();
+        if told.scores[1] + told.scores[2] > 0 {
+            let team = carrying_team.expect("a bot carried the flag before the score");
+            assert_eq!(told.scores[team], 1);
+            assert!(flag.at_home());
+            assert!(!told.faulted && told.callback_errors == 0, "{told:?}");
+            return;
+        }
+        carrying_team = flag.carrier.map(|who| {
+            let carrier = w.sim.store.character.get(who).unwrap();
+            assert!(!carrier.human);
+            assert_eq!(ctf.walker(who).unwrap().seat, Seat::Craft);
+            carrier.team as usize
+        });
+    }
+    panic!("no pilot scored in three minutes");
 }
 
 #[test]
@@ -4630,6 +4694,7 @@ fn producer_overflow_counts_every_missed_event_and_expires_the_native_timer_once
 pub(super) mod acceptance;
 mod medals;
 mod memory;
+mod one_flag;
 mod soldier_fault;
 
 // A timer the script shows keeps the ticks it has left when it is stopped, which is
@@ -4647,6 +4712,18 @@ fn a_shown_timer_reports_the_ticks_it_has_left_running_or_stopped() {
     for remaining in [0., -3., f64::NAN] {
         assert_eq!(ShownTimer::of(&timer(remaining, false), None).left, 0, "{remaining}");
     }
+}
+
+// The scoring zones the battle publishes: each one's team and centre.
+fn zones_on_the_wire(w: &Root) -> Vec<(u8, [f32; 3])> {
+    use crate::wire::mission::{read_marker, Bank, MARKER_SCHEMA};
+    let mut bank = Bank::default();
+    bank.sample(w, 1);
+    bank.offers().iter().filter(|o| o.schema == MARKER_SCHEMA).map(|o| {
+        let marker = read_marker(&o.payload[2..]).unwrap();
+        assert_eq!(o.id, u32::from(marker.team));
+        (marker.team, marker.position)
+    }).collect()
 }
 
 // The flag fields the battle publishes, read back as a client reads them, say
@@ -4703,6 +4780,30 @@ fn a_banner_script_takes_delivers_drops_and_sends_home_its_banner_through_the_fl
         ("pennant_icon".into(), [-30.0, 0.0, 0.0], 6.0, 1, "YELLOW".into()),
         ("gate_icon".into(), [30.0, 0.0, 0.0], 12.0, 0, "RED".into()),
     ], "the banner's marker where it lies and the gate's at its centre, scale times 0.3");
+    assert_eq!(markers.iter().map(|m| m.region).collect::<Vec<_>>(), [false, true]);
+    // Only a one-flag battle sends where a team scores, and only when the script marks one region for it.
+    let zones = |w: &mut Root, gameplay, marks: &[(u32, i32)]| {
+        use super::state::{MapMarker, MarkerOn};
+        let rules = w.event_rules_mut().unwrap();
+        let played = std::mem::replace(&mut rules.ctf_mut().unwrap().gameplay, gameplay);
+        let host = rules.mission_mut().unwrap().host_mut();
+        let own = host.map_markers.clone();
+        let gate = own.last().unwrap().clone();
+        host.map_markers.extend(marks.iter().map(|&(region, team)| MapMarker { on: MarkerOn::Region(region), team, ..gate.clone() }));
+        // The script's own mark of the gate is everybody's: it stands aside for this list.
+        host.map_markers.retain(|m| marks.is_empty() || m.team != 0);
+        let sent = zones_on_the_wire(w);
+        let rules = w.event_rules_mut().unwrap();
+        rules.ctf_mut().unwrap().gameplay = played;
+        rules.mission_mut().unwrap().host_mut().map_markers = own;
+        sent
+    };
+    use crate::battle::ctf::Gameplay::{OneFlag, TwoFlag};
+    let (north, south) = ([30.0f32, 0.0, 0.0], [-30.0f32, 0.0, 0.0]);
+    assert!(zones(&mut w, OneFlag, &[]).is_empty(), "the gate marked for everybody is no team's zone, nor is the banner");
+    assert_eq!(zones(&mut w, OneFlag, &[(1, 2), (0, 1)]), [(1, north), (2, south)]);
+    assert_eq!(zones(&mut w, OneFlag, &[(0, 1), (1, 2), (1, 1)]), [(2, south)], "two regions for team 1");
+    assert!(zones(&mut w, TwoFlag, &[(0, 1), (1, 2)]).is_empty(), "a two-flag battle's fields are as they were");
     run(&mut w, 2);
     assert_eq!(tally(&w), (0, 0), "its own team may not take the banner");
     // The script hears what the flags did on the tick after.
@@ -4740,6 +4841,20 @@ fn a_banner_script_takes_delivers_drops_and_sends_home_its_banner_through_the_fl
     assert_eq!(tally(&w), (1, 212));
     let personal = w.mission_state().unwrap().1.iter().find(|p| p.character == runner_c).map(|p| p.points);
     assert_eq!(personal, Some(12), "1 per pick-up and 10 for the delivery");
+
+    // After the timed return the old drop is empty and the banner can score again.
+    revive_soldier(&mut w, runner, runner_c);
+    run(&mut w, 2);
+    w.flag_sights(&mut sights);
+    assert_flags_on_the_wire(&w, &sights);
+    assert_eq!(sights[0].position, [-30.0, 0.0, 0.0]);
+    assert_eq!((sights[0].carrier, sights[0].dropped, sights[0].home_in), (None, false, None));
+    stand(&mut w, runner, [-30.0, 0.0, 0.0]);
+    run(&mut w, 2);
+    assert_eq!(tally(&w), (1, 213));
+    stand(&mut w, runner, [30.0, 0.0, 1.0]);
+    run(&mut w, 3);
+    assert_eq!(tally(&w), (2, 313));
 }
 
 #[test]

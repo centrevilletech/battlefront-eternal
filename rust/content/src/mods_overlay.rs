@@ -84,6 +84,9 @@ pub(crate) struct OverlayLayer<'a> {
     /// missions and its map's loading entries come along, and on a map the library lacks no other
     /// layer's files of that map.
     pub plays_map: bool,
+    /// Whether the battle's mission is played on another world of the map than this mod's: none of
+    /// its files of the map are read ([`settle_worlds`]).
+    pub other_world: bool,
     /// The id the server declares the mod by (a player's copy may be installed under another):
     /// what its server-chosen options are recorded under for the gameplay fingerprint.
     pub server_id: &'a str,
@@ -877,7 +880,9 @@ fn build_overlay(
             base_files.retain(|rel| menus_read(family, rel));
         }
         let offers_map = !map.is_empty() && layer.record.missions.iter().any(|m| m.map.eq_ignore_ascii_case(map));
-        if layer.plays_map || (stock_map && offers_map) {
+        if layer.other_world {
+            base_files.retain(|rel| !is_map_file(rel, map));
+        } else if layer.plays_map || (stock_map && offers_map) {
             // A mod with missions on the battle's map brings them and its maps' loading entries
             // (written into a root of its own after its files were listed).
             for rel in ["missions.json", "common/shell/load2.json"] {
@@ -920,6 +925,9 @@ fn build_overlay(
             if menus {
                 extra_files.retain(|rel| menus_read(family, rel));
             }
+            if layer.other_world {
+                extra_files.retain(|rel| !is_map_file(rel, map));
+            }
             if !extra_files.is_empty() {
                 add_banks_from_files(&extra_files, &mut layer_banks);
                 extra_overlays.push((sub_dir, extra_files));
@@ -930,7 +938,7 @@ fn build_overlay(
         // The bank's sound stays the library's, or an earlier mod's, and the index adds
         // what it names. A mod that replaces sound keeps its index whole.
         let mut indexed_banks = BTreeSet::new();
-        if stock_map && offers_map && !layer.record.replaces.iter().any(|replaced| replaced.kind == ModKind::Sound) {
+        if stock_map && offers_map && (layer.other_world || !layer.record.replaces.iter().any(|replaced| replaced.kind == ModKind::Sound)) {
             for bank in &layer_banks {
                 let own = |file: &str| base_files.iter().any(|rel| rel.eq_ignore_ascii_case(&format!("audio/{bank}/{file}")));
                 let in_extra = extra_overlays.iter().any(|(_, files)| {
@@ -946,6 +954,11 @@ fn build_overlay(
                 }
             }
             layer_banks.retain(|bank| !indexed_banks.contains(bank));
+            if layer.other_world {
+                // Made for the missions of a world that does not play here.
+                base_files.retain(|rel| bank_index_of(&rel.to_ascii_lowercase()).is_none_or(|bank| !indexed_banks.contains(bank)));
+                indexed_banks.clear();
+            }
         }
         let rules_file = format!("{}/{}/rules.json", crate::mod_rules::SKINS_DIR, layer.record.id);
         let has_rules = base_files.contains(&rules_file);
@@ -1070,6 +1083,15 @@ fn build_overlay(
                     || plan.extra_overlays.iter().any(|(root, files)| makes_map_over(root, files, base_family, map)))
         })
         .collect();
+    let world_layer = world.iter().rposition(|over| *over);
+    if family == GameFamily::Swbf2 && world_layer.is_some() {
+        // A replacement world prepared before sky colours existed must not inherit
+        // the library's colours, even if its sky has the same vertex count.
+        let pack = work_family.join("domes").join(map).join("colors.json");
+        if pack.is_file() {
+            fs::remove_file(pack).map_err(|e| format!("Failed clearing the replaced sky colours: {e}"))?;
+        }
+    }
     let mut applied: BTreeSet<String> = BTreeSet::new();
     let mut apply = ApplyFiles {
         work_family: &work_family,
@@ -1077,7 +1099,7 @@ fn build_overlay(
         map,
         stock_map,
         world: &world,
-        world_layer: world.iter().rposition(|over| *over),
+        world_layer,
         map_manifests: BTreeMap::new(),
         twin_lists: BTreeMap::new(),
         applied: &mut applied,
@@ -1214,6 +1236,9 @@ impl ApplyFiles<'_> {
                 return Err(format!("Missing prepared file {}.", src.display()));
             }
             let dest = self.work_family.join(rel);
+            if lower.starts_with("domes/") && self.world_layer.is_some_and(|owner| owner != index) {
+                continue;
+            }
             if self.stock_map && is_map_file(rel, self.map) {
                 // The world of a layer making the map over that a later one makes over again.
                 if self.world[index] && self.world_layer != Some(index) {
@@ -2100,6 +2125,7 @@ fn asset_directories(root: &Path, map: &str) -> String {
     ].map(|name| root.join(name)).to_vec();
     if !map.is_empty() {
         pending.push(root.join("maps").join(map));
+        pending.push(root.join("domes").join(map));
     }
     let mut stamps = vec![file_stamp(&root.join("missions.json"))];
     let mut files = Vec::new();
@@ -2164,6 +2190,7 @@ fn cache_key(
         // server's choices apart and marks its class rules as the battle's (serverScope), with
         // options or not.
         let server = layer.allow_server_scope;
+        let world = if layer.other_world { "x" } else { "" };
         let mode = match (layer.cosmetic_only, layer.plays_map, server) {
             (true, _, _) => "c",
             (false, true, true) => "ms",
@@ -2190,7 +2217,7 @@ fn cache_key(
         let folder = layer.prepared_dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let deltas = digest(&format!("{opts:?}|{:?}", server_groups(layer)));
         let enhanced = enhanced_stamp(&overlay_family);
-        let what = format!("{mode}:{id}@{gen}:{stamp}/{folder}/{deltas}/{enhanced}");
+        let what = format!("{mode}{world}:{id}@{gen}:{stamp}/{folder}/{deltas}/{enhanced}");
         if opts.choices.is_empty() {
             parts.push(what);
         } else {
@@ -2423,15 +2450,15 @@ fn is_cosmetic_path(rel: &str) -> bool {
     COSMETIC_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
 }
 
-/// Whether `rel` is a file of the map `map` (`maps/<map>/...`).
+/// Whether `rel` belongs to the map `map` or its sky colours.
 fn is_map_file(rel: &str, map: &str) -> bool {
-    rel.strip_prefix("maps/")
+    rel.strip_prefix("maps/").or_else(|| rel.strip_prefix("domes/"))
         .and_then(|rest| rest.split_once('/'))
         .is_some_and(|(folder, _)| folder.eq_ignore_ascii_case(map))
 }
 
 fn is_other_map_file(rel: &str, map: &str) -> bool {
-    let Some(rest) = rel.strip_prefix("maps/") else {
+    let Some(rest) = rel.strip_prefix("maps/").or_else(|| rel.strip_prefix("domes/")) else {
         return false;
     };
     let folder = rest.split('/').next().unwrap_or("");
@@ -2553,7 +2580,7 @@ fn link_base_dir(
             if child == "maps" && map.is_empty() {
                 continue;
             }
-            if rel == "maps" && !name.eq_ignore_ascii_case(map) {
+            if matches!(rel, "maps" | "domes") && !name.eq_ignore_ascii_case(map) {
                 continue;
             }
             if child == "audio/enhanced" && (!*enhanced_hardlink_ok || enhanced_banks.is_empty()) {
@@ -2657,6 +2684,88 @@ fn is_mergeable_manifest(rel: &str) -> bool {
             | "common/shell/shell.json"
             | "missions.json"
     ) || is_side_units(rel)
+}
+
+/// Settles which world of the library's `map` the battle of `mission` (a
+/// [`crate::mods::mission_id`]) is played on, as its script reads it in the original game. An
+/// add-on's missions read a world of the add-on's own (`dc:`), and every other mission the game's
+/// world file, which a replacement mod can stand in for. So a mod's own world plays only in its
+/// own missions ([`keeps_own_world`]): in any other the mod is laid without its files of the map,
+/// or left out when it brings nothing else. The last mod offering the mission has it. Nothing
+/// changes without a mission, or on a map the library lacks. The ids of the mods laid without
+/// their files of the map.
+pub(crate) fn settle_worlds(
+    base_family: &Path,
+    family: GameFamily,
+    map: &str,
+    mission: Option<&str>,
+    layers: &mut Vec<OverlayLayer<'_>>,
+) -> BTreeSet<String> {
+    let map = safe_map_slug(map);
+    let mut apart = BTreeSet::new();
+    let Some(mission) = mission.filter(|_| family == GameFamily::Swbf2 && !map.is_empty() && base_family.join("maps").join(map).is_dir()) else {
+        return apart;
+    };
+    let own: Vec<bool> = layers.iter().map(|layer| keeps_own_world(layer, base_family, map)).collect();
+    if !own.contains(&true) {
+        return apart;
+    }
+    // A player's own mod on a server that lacks it never decides the mission.
+    let offers = |layer: &OverlayLayer<'_>| layer.allow_server_scope && crate::mods::offers_mission(layer.record, mission);
+    let owner = layers.iter().rposition(offers).filter(|at| own[*at]);
+    for (index, layer) in layers.iter_mut().enumerate() {
+        layer.other_world = match owner {
+            Some(owner) => index != owner && (own[index] || layer_makes_map_over(layer, base_family, map)),
+            None => own[index],
+        };
+        if layer.other_world {
+            apart.insert(layer.record.id.clone());
+        }
+    }
+    layers.retain(|layer| !layer.other_world || !layer.record.replaces.is_empty() || !layer.record.options.is_empty());
+    apart
+}
+
+/// Whether the mod of `layer` makes the library's `map` over for its own missions alone
+/// ([`lists_only_own`]).
+fn keeps_own_world(layer: &OverlayLayer<'_>, base_family: &Path, map: &str) -> bool {
+    lists_only_own(layer, map) && layer_makes_map_over(layer, base_family, map)
+}
+
+/// [`keeps_own_world`] where the world itself is another one, not only an object of an army the
+/// mod changed that stands in it: what the menus tell a player.
+pub(crate) fn remakes_world(layer: &OverlayLayer<'_>, base_family: &Path, map: &str) -> bool {
+    let manifest = format!("maps/{map}/map.json");
+    lists_only_own(layer, map) && map_world_differs(&family_dir(&layer.prepared_dir, GameFamily::Swbf2).join(&manifest), &base_family.join(&manifest))
+}
+
+/// Whether the manifest of `map` the mod of `layer` brings lists missions, each one the mod offers
+/// itself. A mod that replaces the game's world file is prepared with the game's missions on it,
+/// and its world plays in every mission.
+fn lists_only_own(layer: &OverlayLayer<'_>, map: &str) -> bool {
+    let own: BTreeSet<String> = layer.record.missions.iter().filter(|m| m.map.eq_ignore_ascii_case(map)).map(|m| m.script.to_ascii_lowercase()).collect();
+    if own.is_empty() || layer.cosmetic_only {
+        return false;
+    }
+    let manifest = read_ordered(&family_dir(&layer.prepared_dir, GameFamily::Swbf2).join("maps").join(map).join("map.json"));
+    let Some(missions) = manifest.as_ref().and_then(|manifest| manifest.get("missions")).and_then(JsValue::as_object) else {
+        return false;
+    };
+    !missions.is_empty() && missions.keys().all(|script| own.contains(&script.to_ascii_lowercase()))
+}
+
+/// [`makes_map_over`] for the files of `layer` with its chosen options.
+fn layer_makes_map_over(layer: &OverlayLayer<'_>, base_family: &Path, map: &str) -> bool {
+    let root = family_dir(&layer.prepared_dir, GameFamily::Swbf2);
+    let options = resolve_layer_options(layer);
+    let own = collect_layer_files(&root, Some(base_family), layer.cosmetic_only).is_ok_and(|(mut files, _)| {
+        files.retain(|rel| !matches_omission(rel, &options.omit_prepared));
+        makes_map_over(&root, &files, base_family, map)
+    });
+    own || options.extra_overlays.iter().any(|sub| {
+        let dir = root.join(sub);
+        collect_extra_overlay_files(&dir, layer.cosmetic_only).is_ok_and(|files| makes_map_over(&dir, &files, base_family, map))
+    })
 }
 
 /// What became of a layer's file merged into the composed one.

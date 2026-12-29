@@ -174,6 +174,7 @@ shared framing changes.
 | Hero combo record | 38 | server | revision 1 | no | personal field `0x0226` in the hero's own datagram |
 | Soldier buffs | 39 | server | revision 2 | no | world field `0x0227` |
 | Missile warning | 40 | server | revision 1 | no | personal field `0x0228` |
+| Marked scoring zones | 42 | server | revision 1 | no | world field `0x022a` |
 
 Soldier buffs cover up to four pages of 128 unit slots each. The field id
 is the zero-based page number. After the revision, each active life takes
@@ -685,6 +686,22 @@ shows this one's health with its own, 255 for none), and its name. A rebuilt obj
 Its fate, side, mark and the shield's fall go with the next publication, its
 wear every 12 ticks.
 
+**Marked scoring zones, `0x022a`** (kind 42, optional), id the team's number,
+life the epoch: `team:u8` (1 or 2), the zone's centre and its mark's size (four
+f32, the size above zero), its picture's name and its colour's name (empty for
+none). Only one-flag Capture the Flag sends it. The zone is the flag region the
+mission script marks for that team. In Space a marked building can identify
+the one active region outside the flag’s home that contains it. The zone is
+sent only while it is the one region the team is shown. The authority checks
+all the script's marks before encoding them. A second region marked for the
+team or for everybody suppresses the field even if the record cannot carry it.
+A change goes with the next publication, and the field goes when the zone
+is no longer certain.
+Both teams' zones go to every client. A client shows its player only his own
+team's, and only while he carries the neutral flag. A client that does not read
+the field shows no zone, and a server that does not write it leaves its clients
+without one.
+
 **Notices** (kind 25, optional). Reliable records to each player they are for,
 with the body `{"sequence":N,"tick":T,"until":U,…}`: the recipient's own rising
 sequence, the authority tick it happened on, the tick it stops being worth
@@ -948,15 +965,23 @@ feeds decoded `PilotControls` through the same shared Space pilot and terminal
 seat driver (`rust/sim/src/space/local.rs`) connected to both local Instant
 Action and network players.
 
-**A stick turn in a seat** (both games, no record). In a pilot's seat, and at a
-2005 gun, the stick turns by its speed, and a gun's sight sends its turn keys
-the same way. A command that starts, changes or ends such a turn goes on its own
+**Stick movement and turns** (both games, no new record). For a soldier the last
+two gamepad axes in a command's view give travel to the right and back. With a
+movement key held, the server and prediction use that vector up to unit length.
+A zero vector keeps the digital input. The soldier checks the bounded
+stick direction and strength for sprint, roll and side dive after commands
+for the tick have been combined. A controller requests a roll once per press,
+or a crouch when the stick is too weak or too far back to roll.
+Holding the keyboard Roll key keeps requesting one, even if stamina is too low to roll.
+Droidekas keep digital steering. The first two axes and gamepad buttons have
+no effect on foot. In a pilot's seat, and at a 2005 gun, the stick turns
+by its speed, and a gun's sight sends its turn keys the same way.
+A command that starts, changes or ends such movement or a turn goes on its own
 tick, and in two packets beside the newest one. A packet has room for eight
 commands: those never sent yet come before the ones it repeats. Each command
 names the view context with its own axes, and equal contexts are written once. A
-held speed keeps the ordinary rate of one packet every second tick. On foot, and
-in a seat where only keys or the mouse turn, none of this applies. In a ship
-battle the pilot record above carries each command's stick.
+held speed keeps the ordinary rate of one packet every second tick. In a ship
+battle the pilot record above carries each pilot command's stick.
 
 A key change waiting for its receipt is repeated only in the seat it was made
 in. The server counts a stick off its centre as activity, as it does a held key.

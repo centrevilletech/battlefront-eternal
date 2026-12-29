@@ -307,7 +307,11 @@ In Battlefront II on the ground (Instant Action and online), the camera, the
 player's soldier, first-person arms and side-roll camera tilt interpolate the
 last two predicted movement ticks. The prediction
 replays pending commands, including sprint and roll, from the local world's
-latest correction. Mouse motion turns the view between commands. While the
+latest correction. Mouse motion turns the view between commands. In a local
+battle the look stick does too: it is read once a tick, each frame draws its
+part of that turn, and a command carries only the turn its own frame draws.
+Shots, held fire and the reticle's target search therefore share the drawn
+crosshair. While the
 battle is paused the drawn fraction of a tick is held. After a stall the
 commands of the slow frame share the ticks the world ran meanwhile, and the
 command clock slows with a world that cannot keep 60 ticks a second. Other

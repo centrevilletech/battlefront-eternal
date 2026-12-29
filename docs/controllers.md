@@ -90,6 +90,16 @@ triggers; LS and RS a click of the left and right stick.
 | Aim assist | On. In Instant Action the reticle slows over a visible enemy, gently follows it when the left stick leaves the dead zone and bends a shot slightly toward it. Online only the slowdown applies, and only on servers that allow it. | |
 | Menu confirm | Bottom face button (A / × / B) | Bottom or Right (B / ○ / A), useful for Nintendo-style A-to-confirm menus without changing battle bindings |
 
+As a soldier or hero, push the left stick a little to walk and farther to move faster.
+Once either axis passes the movement threshold, both axes steer you, so you
+can ease sideways while moving forward. Full travel gives normal running speed.
+In Battlefront II, hold Sprint and push firmly forward to build up speed. The
+crouch button rolls with a strong forward or sideways push. With a light push
+or the stick straight back, it crouches. In Battlefront (2004), push firmly sideways to dive
+when you jump. Holding a movement key gives the keyboard control of
+movement until you release it. A rolling droideka turns only when the sideways
+push crosses the threshold.
+
 If a light push starts your character moving, raise **Movement Threshold** in
 **Options > Controller Options**. At 0%, movement starts as soon as the left stick
 leaves the dead zone. At the default 10%, a straight push with the default 18%
@@ -106,6 +116,10 @@ to browse. Confirm to replace your playlist or go back to keep it. In
 In a text box, Start moves to the next field. Open a list with the
 confirm button, then use the D-pad to choose a row. To launch the
 session, select **Start Server** and confirm.
+In **Direct Connection**, the shoulder buttons move between the address, the
+port and the **Connect**, **Watch** and **Cancel** buttons. Start connects from
+either text box. On the buttons, the D-pad moves and the confirm button selects.
+
 You can also hold the confirm button and drag with the right stick to
 scroll a panel.
 

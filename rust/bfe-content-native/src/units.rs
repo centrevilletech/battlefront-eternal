@@ -4,6 +4,22 @@
 use bfe_content::{actor::Actor, clips::Clips, Value};
 use bfe_presentation::unit_content::{Bone, ClipInput, Input, TableInput};
 
+/// The shared clip reader clips ranges to the bytes available. A drawing-only
+/// bank may be partly written, so admit only whole samples remapped by name.
+pub(crate) fn drawing_clips(meta: &Value, floats: &std::rc::Rc<[f32]>, bones: &[String]) -> Clips {
+    if meta.get("bones").and_then(Value::as_array).is_none() {
+        return Clips::default();
+    }
+    let mut clips = bfe_content::clips::load_clips(meta, floats, Some(bones)).unwrap_or_default();
+    clips.list.retain(|clip| {
+        let frames = clip.frames_f64();
+        frames > 0. && frames.fract() == 0. && clip.fps.is_finite() && clip.fps > 0.
+            && !clip.tracks.is_empty()
+            && (frames as usize).checked_mul(clip.tracks.len()).and_then(|n| n.checked_mul(7)) == Some(clip.data().len())
+    });
+    clips
+}
+
 const POSTURES: [&str; 3] = ["stand", "crouch", "prone"];
 const GAITS: [&str; 9] = [
     "idle",

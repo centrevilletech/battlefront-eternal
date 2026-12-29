@@ -6,11 +6,11 @@ pub mod screen;
 mod solid;
 mod throw;
 mod weapon_input;
-pub use cloak::cloak_drain;
+pub use cloak::{cloak_def, CloakDef};
 pub(super) use cloak::pass as cloak_pass;
 pub(super) use weapon_input::{mask_special_actions, offhand_power};
 pub(super) use hero_powers::{input as power_input, kit_slots, pass as powers_pass};
-pub(crate) use weapon_input::{detonator_trigger_all, press_taker, reload_allowed, takes_press, PressTaker};
+pub(crate) use weapon_input::{detonator_trigger_all, press_taker, reload_allowed, stealth_field, stealth_field_put_away, takes_press, PressTaker};
 pub mod contact;
 pub mod hero_audio;
 mod hero_powers;
@@ -22,6 +22,7 @@ use crate::{
         soldier::{
             swbf2::{
                 classes::{self, control_speed, pairs},
+                stick_allows_roll, strong_input,
                 Actions, MovementOverride, Roll, State, Step, Tumble, TumblePhase, Tuning, TurnScales,
             },
         },
@@ -932,9 +933,7 @@ impl TurnPredictor {
         let on_foot = !locked && self.grounded && self.air.is_none();
         let f = v8math::max(-1.0, v8math::min(1.0, eff_forward));
         let s = v8math::max(-1.0, v8math::min(1.0, eff_right));
-        let directed = f * f + s * s >= 0.81;
-        let stick_roll =
-            !land_cooling && eff_actions.roll && directed && (f > 0.0 || v8math::abs(s) > -0.839 * f);
+        let stick_roll = !land_cooling && eff_actions.roll && stick_allows_roll(f, s);
         let try_roll = on_foot && self.movement.roll.is_none() && (force_roll || stick_roll);
         if try_roll
             && eff_tuning.roll_speed_factor > 0.0
@@ -1009,7 +1008,7 @@ impl TurnPredictor {
                 && eff_actions.sprint
                 && !self.movement.exhausted
                 && eff_tuning.sprint.forward > eff_tuning.stand.forward
-                && directed
+                && strong_input(f, s)
                 && f > 0.0
                 && if continuing {
                     v8math::abs(s) < 1.732 * f && along > 0.2
@@ -1261,6 +1260,31 @@ pub(crate) fn admit(
     // Soldiers admitted with the battle are targets from its first tick.
     contact::observe_lives(world);
     Ok(())
+}
+
+/// Admit a single ranged soldier class in a synthetic 2005 battle without
+/// content files. Use the same movement defaults and bot driver as admission.
+#[cfg(test)]
+pub(crate) fn admit_test_soldier(world: &mut World, name: StrId) {
+    let capacity = world.sim.store.unit.slots() as usize + 1;
+    let tuning = classes::tuning(&Value::Null, 0, DEFAULT_GETUP_FRONT_SECONDS, DEFAULT_GETUP_BACK_SECONDS).unwrap();
+    world.movement.swbf2.set_class(name, tuning).unwrap();
+    world.movement.swbf2.reserve(capacity);
+    let mut infantry = Infantry::test_empty(capacity);
+    infantry.classes.push(Class {
+        name,
+        registry_id: None,
+        tuning,
+        acceleration: None,
+        offhand_guns: Vec::new(),
+        cloak: None,
+    });
+    infantry.weapons.push(None);
+    infantry.power_kits.push(None);
+    world.units.infantry = Some(Box::new(infantry));
+    super::target_lock::reserve_in(world, capacity);
+    world.register_bot_melee_driver(Box::new(bot_input::stage_goal_frame));
+    contact::observe_lives(world);
 }
 
 impl World {

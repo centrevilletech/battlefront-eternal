@@ -52,6 +52,7 @@ fn panel(texture: usize, sky: bool, far: bool, [a, b]: [f32; 2]) -> Mesh {
             .map(|(x, y)| Vertex {
                 position: [x * 2., y * 2., -2.],
                 color: if sky { [1., 0., 0., 0.] } else { [1.; 4] },
+                weights0: if sky { [255; 4] } else { [0; 4] },
                 ..Default::default()
             })
             .to_vec(),

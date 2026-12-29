@@ -38,6 +38,7 @@ pub(super) fn assemble(words: &[f64], frame: &ClientFrame, out: &mut Vec<f64>) -
             out[start + C::FLIGHT_ACTIONS] = 0.;
             if source != Source::Movement as u32 as f64 {
                 out[start + C::HELD] = frame.held as f64;
+                out[start + C::FOOT_AXES..start + C::FOOT_AXES + 2].copy_from_slice(&frame.foot_axes);
                 out[start + C::LOOK_COUNT] = 0.;
             }
         }

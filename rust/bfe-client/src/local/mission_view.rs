@@ -385,7 +385,8 @@ pub struct Observation {
     pub(crate) notices: Vec<NoticeAt>,
     /// Capture the Flag: each flag, where it is and who carries it.
     pub(crate) flags: Vec<bfe_sim::battle::ctf::FlagSight>,
-    /// The mission script's small-map markers where they are now.
+    /// The mission script's small-map markers where they are now. Online, only the player's own
+    /// scoring zone, while he carries a one-flag battle's flag.
     pub(crate) markers: Vec<bfe_sim::battle::script::state::MarkerSight>,
     /// The battle's open hero offers (heroes on): to whom, which hero, the seconds left.
     pub(crate) hero_offers: Vec<bfe_sim::battle::rules::hero_award::HeroOfferSight>,
@@ -407,6 +408,15 @@ impl Observation {
     /// The mission script's small-map markers (empty when it set none).
     pub fn markers(&self) -> &[bfe_sim::battle::script::state::MarkerSight] {
         &self.markers
+    }
+
+    /// Where the player at `slot` scores with the neutral flag he carries: the place in `markers`
+    /// of the one flag region the script marks for his team. None while he carries no neutral
+    /// flag, and none when the script marks no region or several, since none of those is known
+    /// to be the zone.
+    pub(crate) fn scoring_zone(&self, slot: usize, team: u8) -> Option<usize> {
+        self.flags.iter().find(|f| f.team == 0 && f.carrier.is_some_and(|(carrier, _)| carrier == slot))?;
+        bfe_sim::battle::script::state::sole_region(&self.markers, team.into())
     }
 
     /// Whether the admitted class of team 1 or 2 has room for a player now;
@@ -928,6 +938,43 @@ mod tests {
         seen.copy_into(&mut window);
         let window = window.unwrap();
         assert_eq!((window.objectives.len(), window.objectives.capacity()), (MAX_OBJECTIVES, reserved));
+    }
+
+    /// The scoring zone follows the mission's own state: the region marked for the team of the
+    /// player who carries the neutral flag, and nothing else.
+    #[test]
+    fn the_scoring_zone_is_the_region_marked_for_the_neutral_flags_carrier() {
+        use super::{Admission, Observation};
+        use bfe_sim::battle::{ctf::FlagSight, script::{state::MarkerSight, MissionScore}};
+        let score = MissionScore { script_tick: 0, teams: [0; 2], target: None, outcome: None,
+            over: false, game_over: false, finished: false, faulted: false };
+        let mut seen = Observation::new(std::sync::Arc::new(Admission { teams: Default::default() }), score, 4);
+        let flag = |team, carrier| FlagSight { team, position: [0.; 3], carrier, dropped: carrier.is_none(), home_in: None,
+            map_icon: None, map_scale: None, geometry: None };
+        let mark = |team, region| MarkerSight { position: [5., 0., 5.], icon: "ring".into(), size: 0.5, team, color: "YELLOW".into(), region };
+        for team in [1u8, 2] {
+            // The script marks the flag itself for everybody, and the zone for the carrier's team.
+            seen.markers = vec![mark(0, false), mark(team.into(), true)];
+            seen.flags = vec![flag(0, Some((3, team)))];
+            assert_eq!(seen.scoring_zone(3, team), Some(1), "team {team}");
+            assert_eq!(seen.scoring_zone(4, team), None, "a team mate without the flag");
+            assert_eq!(seen.scoring_zone(3, 3 - team), None, "a region marked for the other team");
+            // A team mate takes it over; then it lies on the ground.
+            seen.flags = vec![flag(0, Some((4, team)))];
+            assert_eq!((seen.scoring_zone(3, team), seen.scoring_zone(4, team)), (None, Some(1)));
+            seen.flags = vec![flag(0, None)];
+            assert_eq!(seen.scoring_zone(4, team), None, "dropped");
+            // Two Flag: a team's own flag is no neutral one.
+            seen.flags = vec![flag(3 - team, Some((3, team)))];
+            assert_eq!(seen.scoring_zone(3, team), None, "the other team's flag");
+            // No region, one for everybody, or two: none is known to be the zone.
+            seen.flags = vec![flag(0, Some((3, team)))];
+            for markers in [vec![], vec![mark(team.into(), false)], vec![mark(0, true)], vec![mark(team.into(), true), mark(team.into(), true)],
+                vec![mark(team.into(), true), mark(0, true)]] {
+                seen.markers = markers;
+                assert_eq!(seen.scoring_zone(3, team), None, "{:?}", seen.markers);
+            }
+        }
     }
 
     #[test]

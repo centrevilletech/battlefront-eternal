@@ -1,5 +1,5 @@
-//! The battle behind the screen spawn screen. The 2004 look's hologram room hides it completely, so it is not
-//! drawn. In the other looks it is darkened behind the screen; on a machine that cannot hold 45 frames a
+//! The battle behind the spawn screen. The 2004 look's hologram room hides it completely, so it is not
+//! drawn. In the other looks it is darkened behind the screen; on a machine that cannot hold 30 frames a
 //! second the battle and the stage over it (body, hologram) are drawn every other frame and that frame kept
 //! and shown in between, so the screen's chrome (pointer, picks) keeps twice the rate.
 use glow::HasContext;
@@ -19,8 +19,13 @@ pub(super) struct Kept {
     target: Option<(glow::Framebuffer, glow::Renderbuffer, [i32; 2])>,
     valid: bool,
     reused: bool,
+    // The usual length of a frame that drew the battle.
     frame_ms: f64,
     slow: bool,
+    // Frames in a row the machine looked fast, and how many end a slow spell: twice as many each time
+    // it soon turned out slow after all, so the picture does not keep flipping between the two rates.
+    calm: u32,
+    trust: u32,
 }
 
 impl Kept {
@@ -31,12 +36,27 @@ impl Kept {
             return Backdrop::Clear;
         }
         let ms = dt * 1000.;
-        self.frame_ms = if self.frame_ms == 0. { ms } else { self.frame_ms + (ms - self.frame_ms) * 0.1 };
-        // Slow below 45 fps, fast again above 70 (the halved world itself lifts the rate).
-        if self.frame_ms > 22. {
+        // A frame that showed the kept picture is short because it drew nothing: it says nothing of the machine.
+        if !self.reused {
+            self.frame_ms = if self.frame_ms == 0. { ms } else { self.frame_ms + (ms - self.frame_ms) * 0.1 };
+        }
+        // Allow for jitter at 30 fps and resume full draws once we can hold it.
+        if !self.slow && self.frame_ms > 36. {
             self.slow = true;
-        } else if self.frame_ms < 14. {
-            self.slow = false;
+            self.calm = 0;
+            self.trust = (self.trust * 2).clamp(30, 1800);
+        } else if self.slow {
+            self.calm = if self.frame_ms < 34. { self.calm + 1 } else { 0 };
+            if self.calm >= self.trust {
+                self.slow = false;
+                self.calm = 0;
+            }
+        } else {
+            // Ten seconds at 60 without trouble: an old hitch counts no more.
+            self.calm = self.calm.saturating_add(1);
+            if self.calm > 600 {
+                self.trust = 0;
+            }
         }
         if self.slow && self.valid && !self.reused {
             self.reused = true;
@@ -120,6 +140,47 @@ unsafe fn blit(gl: &glow::Context, from: glow::Framebuffer, to: glow::Framebuffe
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_machine_keeping_up_at_thirty_shows_each_new_picture() {
+        let mut kept = Kept::default();
+        let frame = 1. / 30.;
+        assert_eq!(kept.choose(2, frame), Backdrop::Draw);
+        kept.valid = true;
+        assert_eq!(kept.choose(2, frame), Backdrop::Draw);
+        for _ in 0..20 {
+            kept.choose(2, 0.06);
+        }
+        assert!(kept.slow());
+        for _ in 0..150 {
+            kept.choose(2, frame);
+        }
+        assert!(!kept.slow());
+    }
+
+    /// `length` gives a frame's time from whether it and the frame before it drew the battle.
+    fn flips(length: impl Fn(bool, bool) -> f64) -> usize {
+        let mut kept = Kept::default();
+        let (mut dt, mut before, mut flips) = (0.045, true, 0);
+        for _ in 0..3600 {
+            let was = kept.slow();
+            let drew = kept.choose(2, dt) == Backdrop::Draw;
+            kept.valid = kept.slow();
+            flips += usize::from(kept.slow() != was);
+            dt = length(drew, before);
+            before = drew;
+        }
+        flips
+    }
+
+    #[test]
+    fn a_slow_machine_does_not_flip_between_the_two_rates() {
+        // 45 ms with the battle, 5 ms without: alternate frames average 25 ms.
+        assert_eq!(flips(|drew, _| if drew { 0.045 } else { 0.005 }), 1);
+        // The same machine where the display queue evens the two out.
+        let even = flips(|drew, before| if drew && before { 0.045 } else { 0.025 });
+        assert!(even <= 15, "{even} changes in 3600 frames");
+    }
+
     #[test]
     fn a_slow_machine_draws_the_world_every_other_frame_and_the_room_never() {
         let mut kept = Kept::default();

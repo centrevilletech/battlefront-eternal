@@ -99,6 +99,11 @@ pub(crate) enum ArenaRules {
     Conquest,
     /// Test rules; the table starts with these goals.
     Goals(Vec<Op>),
+    /// An on-foot Space mission with supply stations and no craft.
+    Station {
+        goals: Vec<Op>, enhanced: bool, server: bool, supply: PbSupply,
+        plan: Vec<u8>, second: Option<BuildingSpec>,
+    },
     /// Test rules without a goal table.
     NoTable,
 }
@@ -296,6 +301,7 @@ pub(crate) fn init_tail(w: &mut World, bots: usize) {
 
 pub(crate) struct Arena {
     pub w: Box<World>,
+    server: bool,
     pub units: Vec<Ref<Unit>>,
     pub building_handle: Option<F4Handle>,
     pub tick: u32,
@@ -360,6 +366,14 @@ impl Arena {
         let ops: Rc<RefCell<Vec<Op>>> = Rc::default();
         let handles: Rc<RefCell<Vec<Option<u32>>>> = Rc::new(RefCell::new(Vec::with_capacity(64)));
         let mut w = World::new();
+        let (rules, station, server, plan, second) = match rules {
+            ArenaRules::Station { goals, enhanced, server, supply, plan, second } => {
+                w.movement.select_family(GameFamily::Swbf2).unwrap();
+                (ArenaRules::Goals(goals), Some((enhanced, supply)), server, plan, second)
+            }
+            other => (other, None, true, Vec::new(), None),
+        };
+        let space = station.is_some();
         let collision_world = install_flat_floor_opt_wall(&mut w, wall_at_x0);
         w.fleet.collision = Some(crate::vehicles::native::Collision::new(collision_world as usize, None));
         f3::f3_init_in(&mut w, collision_world, f64::NAN, 0);
@@ -544,6 +558,26 @@ impl Arena {
             F3WeaponService { ordnance: None, channel: 1.0, ..Default::default() }.put(row, heap);
         });
         f3::f3_weapon_services_in(&mut w, 3, 1);
+        if space {
+            register_js_weapon(&mut w, 4, &js_obj(vec![
+                ("class", Js::Str("syn_cutter".into())),
+                ("base", Js::Str("repair".into())),
+                ("channel", Js::Num(0.0)),
+                ("ShotDelay", Js::Num(0.2)),
+                ("MaxRange", Js::Num(6.0)),
+                ("LockOnRange", Js::Num(6.0)),
+                ("LockOnAngle", Js::Num(15.0)),
+                ("BuildingHealth", Js::Num(25.0)),
+                ("BuildingRebuild", Js::Num(20.0)),
+                ("TargetFriendly", Js::Num(1.0)),
+                ("TargetNeutral", Js::Num(1.0)),
+                ("TargetEnemy", Js::Num(0.0)),
+            ]));
+            w.sim.calls.result(F3WeaponService::WORDS, |row, heap| {
+                F3WeaponService { channel: 0.0, ..Default::default() }.put(row, heap);
+            });
+            f3::f3_weapon_services_in(&mut w, 4, 1);
+        }
 
         // Unit classes: DefId(0) ranged trooper, DefId(1) melee hero.
         let make_class = |weapon_ids: &[u32]| {
@@ -558,7 +592,7 @@ impl Arena {
                 ("weapons", loadout),
             ])
         };
-        register_js_class(&mut w, 0, &make_class(&[0]));
+        register_js_class(&mut w, 0, &make_class(if space { &[0, 4] } else { &[0] }));
         register_js_class(&mut w, 1, &make_class(&[1]));
         register_js_class(&mut w, 2, &make_class(&[2, 1]));
         register_js_class(&mut w, 3, &make_class(&[0, 3]));
@@ -598,13 +632,15 @@ impl Arena {
                 class_name: Some(class_name),
                 ..Default::default()
             });
-            let mut weapons = arm(defs.loadout(class_def), &defs.weapons, false);
+            let human = space && spec.human;
+            let mut weapons = arm(defs.loadout(class_def), &defs.weapons, human);
             for wp in &mut weapons {
                 if wp.def == DefId(1) || wp.def == DefId(3) {
                     wp.prepare_melee(defs.weapons.class(wp.def));
                 }
             }
             let combat = Combat {
+                team: if space { spec.team } else { 0.0 },
                 health: spec.health,
                 max_health: spec.health,
                 scale: person_scale,
@@ -638,6 +674,7 @@ impl Arena {
                 removed: false,
                 generation: 1.0,
                 team: spec.team,
+                human,
                 hero: spec.hero,
                 character: Some(ch),
                 root_scale: 1.0,
@@ -667,20 +704,19 @@ impl Arena {
             units.push(u);
         }
 
-        // Optional named destructible building prop for Destroy/Defend tests.
+        // Named destructible buildings for Destroy/Defend and station tests.
         let mut building_handle = None;
-        let mut building_mission_name: Option<&'static str> = None;
+        let mut named = Vec::new();
         let mut prop_rows = Vec::new();
-        if let Some(bspec) = building {
-            building_mission_name = Some(bspec.name);
-            let b_ref = Ref::<Building>::new(0, 1);
+        for (index, bspec) in building.into_iter().chain(second).enumerate() {
+            let b_ref = Ref::<Building>::new(index as u32, 1);
             let member = if bspec.targetable {
                 let id = w.sim.store.units.add(|id| Member::ObjectiveTarget(Ref::new(id, 1)));
                 Some(Member::ObjectiveTarget(Ref::new(id, 1)))
             } else {
                 None
             };
-            let lock_key_id = w.sim.strings.intern_str("l0");
+            let lock_key_id = w.sim.strings.intern_str(&format!("l{index}"));
             let name_id = w.sim.strings.intern_str(bspec.name);
             let box_pos: Vec<f32> = vec![
                 (bspec.pos[0] - 2.0) as f32, bspec.pos[1] as f32, (bspec.pos[2] - 2.0) as f32,
@@ -743,7 +779,7 @@ impl Arena {
                 ..Default::default()
             };
             let setup = F3BuildingSetup {
-                index: 0,
+                index: index as u32,
                 target: RepairTarget::Building(b_ref),
                 member,
                 key: lock_key_id,
@@ -760,6 +796,7 @@ impl Arena {
                 bodies: vec![Some(body_ref), None, None],
                 live: F4BuildingBirth {
                     settings,
+                    supply: station.as_ref().map(|(_, supply)| PbSupply { position: bspec.pos, ..supply.clone() }),
                     state: PbStation {
                         building: PbState {
                             state: PbStateName::Built,
@@ -771,7 +808,7 @@ impl Arena {
                     },
                     ..Default::default()
                 },
-                trap_sphere: Some(Bounds {
+                trap_sphere: (!space).then_some(Bounds {
                     center: [bspec.pos[0], bspec.pos[1] + 1.5, bspec.pos[2]],
                     radius: 2.5,
                 }),
@@ -779,7 +816,7 @@ impl Arena {
             };
             w.sim.calls.result(F3BuildingSetup::WORDS, |row, heap| setup.put(row, heap));
             f3_props::f3_building_in(&mut w);
-            let handle = f3_props::owner_in(&mut w, 0);
+            let handle = f3_props::owner_in(&w, index);
             prop_rows.push(AiPropDefinition {
                 target: RepairTarget::Building(b_ref),
                 member,
@@ -792,7 +829,12 @@ impl Arena {
                 },
                 ..Default::default()
             });
-            building_handle = Some(handle);
+            named.push(crate::battle::rules::events::NamedObject {
+                object: crate::battle::rules::events::ObjectHandle::Prop(handle.clone()),
+                name: Some(bspec.name.into()),
+                class: Some("building".into()),
+            });
+            building_handle.get_or_insert(handle);
         }
 
         // F4 live + battle core + battle tail (zero command posts).
@@ -812,10 +854,27 @@ impl Arena {
         f4_core::f4_battle_init_in(&mut w);
 
         init_tail(&mut w, bots.len());
+        if space {
+            w.sim.calls.result(F4UnitClass::WORDS, |row, heap| {
+                F4UnitClass { def: DefId(0), ..Default::default() }.put(row, heap);
+            });
+            f4_live::f4_unit_class_in(&mut w);
+            for (id, ammo) in [(0, 90.0), (4, 0.0)] {
+                w.sim.calls.result(F4WeaponClass::WORDS, |row, heap| {
+                    F4WeaponClass { def: DefId(id), ammunition: vec![ammo], ..Default::default() }.put(row, heap);
+                });
+                f4_live::f4_weapon_class_in(&mut w);
+            }
+            w.sim.calls.result(F4WeaponClass::WORDS, |row, heap| {
+                F4WeaponClass { def: DefId(4), primary: true, ..Default::default() }.put(row, heap);
+            });
+            f4_tail::f4_tail_weapon_class_in(&mut w);
+        }
 
         // Native AI begin + content.
         let ai_setup = AiWorldSetup {
             navigation: AiNavSetup {
+                json: plan,
                 pools: AiNavPools {
                     paths: 32.0,
                     path_nodes: 256.0,
@@ -827,7 +886,8 @@ impl Arena {
             },
             settings: AiColdSettings {
                 seed: 42,
-                enhanced: ARENA_AI.with(Cell::get).0,
+                network: space && server,
+                enhanced: station.as_ref().map_or(ARENA_AI.with(Cell::get).0, |(enhanced, _)| *enhanced),
                 tier: ARENA_AI.with(Cell::get).1,
                 profile_tier: ARENA_AI.with(Cell::get).1,
                 player_skill: 4.0,
@@ -843,7 +903,7 @@ impl Arena {
                     combat_agent: true,
                     population: true,
                     vehicles: false,
-                    classes: false,
+                    classes: space,
                     random_b: true,
                     mine_ground: false,
                     vehicle_adapter: false,
@@ -865,16 +925,20 @@ impl Arena {
             },
         };
         w.sim.calls.result(AiWorldSetup::WORDS, |row, heap| ai_setup.put(row, heap));
-        assert_eq!(ai_world_begin_in(&mut w), 1);
+        if space {
+            assert_eq!(crate::ai::owned::entry::ai_world_begin_swbf2(&mut w, None, &[], &[]).unwrap(), 1);
+        } else {
+            assert_eq!(ai_world_begin_in(&mut w), 1);
+        }
 
         let content = AiWorldContent {
-            weapons: vec![DefId(0), DefId(1), DefId(2), DefId(3)],
+            weapons: (0..if space { 5 } else { 4 }).map(DefId).collect(),
             classes: vec![
                 AiUnitClass {
                     def: DefId(0),
                     name: rifle_class_name,
                     size_type: AiClassScalar::Str(w.sim.strings.intern_str("SOLDIER")),
-                    unit_type: AiClassScalar::Str(w.sim.strings.intern_str("trooper")),
+                    unit_type: AiClassScalar::Str(w.sim.strings.intern_str(if space { "pilot" } else { "trooper" })),
                     max_speed: AiClassScalar::F64(7.0),
                     forward_speed: AiClassScalar::F64(7.0),
                     max_health: AiClassScalar::F64(100.0),
@@ -929,14 +993,6 @@ impl Arena {
                 if let ArenaRules::Goals(initial) = rules {
                     ops.borrow_mut().extend(initial);
                 }
-                let mut named = Vec::new();
-                if let (Some(h), Some(name)) = (&building_handle, building_mission_name) {
-                    named.push(crate::battle::rules::events::NamedObject {
-                        object: crate::battle::rules::events::ObjectHandle::Prop(h.clone()),
-                        name: Some(name.into()),
-                        class: Some("building".into()),
-                    });
-                }
                 let (factory_ops, factory_handles) = (ops.clone(), handles.clone());
                 w.register_goal_rule_factory(move |_, _, parameters, allocator| {
                     Ok(Box::new(TestRules {
@@ -952,7 +1008,18 @@ impl Arena {
             }
         }
 
-        Arena { w, units, building_handle, tick: 0, ops, handles }
+        if space {
+            crate::units::infantry::admit_test_soldier(&mut w, rifle_class_name);
+            let mut field = crate::space::SpaceBattlefield::from_parts(
+                crate::space::bounds::SpaceBounds::from_world_json(&bfe_content::Value::Null), Default::default(),
+                vec![], vec![], vec![], vec![], vec![], collision_world as usize, w.collision.state.bodies.len(),
+            );
+            field.repair_classes.push(rifle_class_name);
+            field.pilots = crate::space::pilots::PilotBots::build(&field.bounds, &[], &[], &[], &w.ai.flyer_paths, bots.len(), content.props.len());
+            w.space = Some(Box::new(field));
+            w.sim.store.battle.reinforcements.set(1.0, -1.0);
+        }
+        Arena { w, server, units, building_handle, tick: 0, ops, handles }
     }
 
     pub(crate) fn activate(&mut self) {
@@ -982,6 +1049,11 @@ impl Arena {
         self.tick += 1;
         let time = self.tick as f64 * DT;
         self.w.tick.running = true;
+        // This harness runs the phases directly. World::step normally sets
+        // the infantry clock before the goal driver delivers this tick's input.
+        if let Some(infantry) = self.w.units.infantry.as_mut() {
+            infantry.tick = self.tick;
+        }
         {
             let battle = self.w.ai.battle_mut().expect("active AI battle");
             let header = AiPhaseHeader {
@@ -1005,11 +1077,20 @@ impl Arena {
             battle.exchange.journal.records.clear();
         }
         assert_eq!(ai_world_phase_in(&mut self.w), 1);
+        if self.w.space().is_some() {
+            crate::space::pilots::after_ai_in(&mut self.w, DT);
+        }
         let external = self.w.prepare_foreign_unit_rows().unwrap();
-        assert_ne!(f3::f3_step_in(&mut self.w, external, DT, f64::NAN, self.tick as f64), 0);
+        assert_ne!(f3::f3_step_in(&mut self.w, external, DT, f64::NAN, self.tick as f64), 0, "F3 rejected tick {}", self.tick);
+        if self.w.space().is_some() {
+            // A refused individual movement step can leave F3 successful.
+            assert_eq!(self.w.soldier_movement_faults(), 0, "movement refused on tick {}", self.tick);
+            F4LiveInput { dt: DT, tick: self.tick as f64 }.put(f4_live::live_input_bank_mut_in(&mut self.w).unwrap(), &mut Vec::new());
+            let _ = f4_live::f4_live_in(&mut self.w);
+        }
         let _ = ord::ord_update_in(&mut self.w, DT);
         {
-            let input = F4TailInput { dt: DT, server: true, ..Default::default() };
+            let input = F4TailInput { dt: DT, server: self.server, ..Default::default() };
             let bank = f4_live::tail_input_bank_mut_in(&mut self.w).unwrap();
             input.put(bank, &mut Vec::new());
         }

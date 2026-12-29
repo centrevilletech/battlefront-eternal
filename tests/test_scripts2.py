@@ -271,6 +271,11 @@ class ScriptChainTests(unittest.TestCase):
                     (out / "haze" / args[0]).mkdir(parents=True, exist_ok=True)
                     (out / "haze" / args[0] / "haze.json").write_text('{"atmosphere":null}')
                     return True
+                if stage == "domes":
+                    # The optional sky colour step after the map: this world's sky has none.
+                    (out / "domes" / args[0]).mkdir(parents=True, exist_ok=True)
+                    (out / "domes" / args[0] / "colors.json").write_text('{"meshes":[]}')
+                    return True
                 ran.append(stage)
                 if stage == "map":
                     chain = script_chain("loom", recording(), script_index(source.read_bytes()))
@@ -429,7 +434,7 @@ class ScriptChainTests(unittest.TestCase):
                     return write_effect_pack(out)
                 map_file = out / "maps/loom/map.json"
                 stage = args[args.index("--only") + 1]
-                if stage in ("attached", "haze"):
+                if stage in ("attached", "haze", "domes"):
                     optional.append(stage)
                 if stage == "water":
                     # The optional water step after the map: this world has no water kept apart.
@@ -450,6 +455,11 @@ class ScriptChainTests(unittest.TestCase):
                     # The optional haze step after the map: this world has no haze.
                     (out / "haze" / args[0]).mkdir(parents=True, exist_ok=True)
                     (out / "haze" / args[0] / "haze.json").write_text('{"atmosphere":null}')
+                    return True
+                if stage == "domes":
+                    # The optional sky colour step after the map: this world's sky has none.
+                    (out / "domes" / args[0]).mkdir(parents=True, exist_ok=True)
+                    (out / "domes" / args[0] / "colors.json").write_text('{"meshes":[]}')
                     return True
                 ran.append(stage)
                 if stage == "map":
@@ -498,7 +508,7 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual(data["plan"], ["effects:loom", "map:loom", "common", "audio:fabric"])
                 outputs = data["outputs"]
                 self.assertEqual(set(outputs), {"effects:loom", "map:loom", "common", "audio:fabric", "water:loom",
-                                                "energy:loom", "attached:loom", "haze:loom", "movies:shell",
+                                                "energy:loom", "attached:loom", "haze:loom", "domes:loom", "movies:shell",
                                                 "reticles:hud", "music:shell", "*"})
                 listed = {entry[0]: entry[1:] for files in outputs.values() for entry in files}
                 self.assertEqual(listed["maps/loom/anim_banks.bin"], [0])
@@ -534,6 +544,7 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual([entry[0] for entry in outputs["*"] if not entry[0].startswith("scripts/")],
                                  ["attached/loom/props.json", "audio/fabric/bank.bin", "audio/fabric/sound.json",
                                   "audio/index.json", "audio/streams/weft.bin", "audio/streams/weft.json",
+                                  "domes/loom/colors.json",
                                   "energy/loom.json", "haze/loom/haze.json", "movies/manifest.json",
                                   "music/music.json", "reticles/shapes.json", "water/loom/water.json"])
                 self.assertFalse(any(rel.startswith(("audio/enhanced/", ".")) for rel in listed))
@@ -738,6 +749,11 @@ class TwoMapPreparation(unittest.TestCase):
                     ran.append(f"haze:{map_id}")
                 put_file(out, f"haze/{map_id}/textures/fluffy.png", b"png")
                 put_file(out, f"haze/{map_id}/haze.json", b'{"atmosphere":{"fogCloud":{"texture":"fluffy"},"dust":null}}')
+                return True
+            if stage == "domes":
+                if self.track_attached:
+                    ran.append(f"domes:{args[0]}")
+                put_file(out, f"domes/{args[0]}/colors.json", b'{"meshes":[]}')
                 return True
             if stage in ("side", "pieces"):
                 side = args[args.index("--side") + 1]
@@ -1442,6 +1458,8 @@ class AttachedStepTests(StopAndResumeTests):
         self.assertNotIn("attached:loom", receipt["done"])
         self.assertFalse((self.root / "attached").exists())
         self.assertIn("haze:loom", receipt["done"], "the other optional packs still build")
+        self.assertIn("domes:loom", receipt["done"])
+        self.assertNotIn("domes:loom", receipt["plan"])
 
     def test_the_haze_pack_is_listed_with_shared_files_kept_out_of_plan_and_kept_whole(self):
         self.track_attached = True
@@ -1519,6 +1537,25 @@ class BackgroundRunTests(StopAndResumeTests):
         self.assert_still_complete(receipt)
         self.assertIn("attached:loom", receipt["done"])
         self.assertEqual((self.root / "attached/loom/props.json").read_bytes(), b'{"instances":[],"models":{}}')
+
+    def test_only_missing_sky_colors_are_added_to_an_older_library(self):
+        self.background()
+        old = self.receipt()
+        marker = "domes/loom/colors.json"
+        key = "domes:loom"
+        (self.root / marker).unlink()
+        old["done"].remove(key)
+        old["outputs"].pop(key)
+        old["outputs"]["*"] = [row for row in old["outputs"]["*"] if row[0] != marker]
+        (self.root / ".prepare-swbf2.json").write_text(json.dumps(old))
+        before = (self.root / "maps/loom/map.json").read_bytes()
+        ran, _ = self.background()
+        self.assertEqual(ran, [key])
+        receipt = self.receipt()
+        self.assert_still_complete(receipt)
+        self.assertIn([marker, (self.root / marker).stat().st_size], receipt["outputs"]["*"])
+        self.assertEqual((self.root / "maps/loom/map.json").read_bytes(), before)
+        self.assertEqual(self.background()[0], [])
 
     def test_a_tool_the_run_cannot_start_leaves_the_receipt_as_it_was(self):
         recorder = FileNotFoundError("BFE_SCRIPT_TOOL is not set or does not exist; "

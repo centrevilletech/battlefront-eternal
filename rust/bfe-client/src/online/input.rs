@@ -23,6 +23,8 @@ struct State {
     look: [f64; 2],
     /// The stick, or a gunner's turn at the sight's speed, as this command asked for it.
     axes: [f64; 4],
+    /// Forward and right for this foot command, independent of pilot controls.
+    foot_axes: [f64; 2],
     revision: f64,
     pilot: Option<bfe_sim::space::local::PilotControls>,
     seat: Seat,
@@ -39,9 +41,14 @@ fn put_contexts(x: &mut [f64], start: usize, states: &[State], buttons: f64) -> 
     let shared = rows[0];
     for (row, state) in rows.iter_mut().zip(states) {
         *row = shared;
-        if buttons != 0. || state.axes.iter().any(|a| *a != 0.) {
+        let axes = if state.foot_axes != [0.; 2] {
+            crate::input_family::foot_pad(state.foot_axes)
+        } else {
+            state.axes
+        };
+        if buttons != 0. || axes.iter().any(|a| *a != 0.) {
             row[v::FLAGS] += 16.;
-            row[v::AXES..v::AXES + 4].copy_from_slice(&state.axes);
+            row[v::AXES..v::AXES + 4].copy_from_slice(&axes);
             row[v::BUTTONS] = buttons;
         }
     }
@@ -138,6 +145,8 @@ pub struct Sender {
     pilot_buf: Vec<u8>,
     records_buf: Vec<u8>,
     last_sent: Option<LastInput>,
+    /// When the input bytes accepted by the transport have been paid for, in endpoint milliseconds.
+    input_due: f64,
     /// Commands that change a seat's stick turn, and ship battle commands with
     /// a press, oldest first, and the packets each went in: every one goes
     /// with the newest command until it was in two, so neither a slow frame's
@@ -267,8 +276,8 @@ struct CorrectedVelocity {
 struct PendingInfantry {
     sequence: f64,
     tick: f64,
-    forward: f64,
-    right: f64,
+    held: u32,
+    foot_axes: [f64; 2],
     jump: bool,
     crouch: bool,
     controls: bfe_sim::units::infantry::Controls,
@@ -286,17 +295,40 @@ struct HeldInfantry {
     right: f64,
     controls: bfe_sim::units::infantry::Controls,
 }
-fn held_only(controls: bfe_sim::units::infantry::Controls) -> bfe_sim::units::infantry::Controls {
-    bfe_sim::units::infantry::Controls {
-        sprint: controls.sprint,
-        block: controls.block,
-        hold_to_block: controls.hold_to_block,
-        melee_held: controls.melee_held,
-        ..Default::default()
+impl PendingInfantry {
+    /// A slow frame can give several commands one tick. The latest one
+    /// supplies its stick and holds, and the earlier presses still count.
+    fn carry_presses(&mut self, earlier: &Self) {
+        self.jump |= earlier.jump;
+        self.crouch |= earlier.crouch;
+        self.controls.roll |= earlier.controls.roll;
+        self.controls.block_pressed |= earlier.controls.block_pressed;
+        self.controls.lock_pressed |= earlier.controls.lock_pressed;
+        self.controls.melee_pressed |= earlier.controls.melee_pressed;
+        self.controls.offhand_pressed |= earlier.controls.offhand_pressed;
+    }
+
+    fn held_only(&self) -> HeldInfantry {
+        let controls = bfe_sim::units::infantry::Controls {
+            sprint: self.controls.sprint,
+            block: self.controls.block,
+            hold_to_block: self.controls.hold_to_block,
+            melee_held: self.controls.melee_held,
+            ..Default::default()
+        };
+        let [forward, right] = bfe_sim::client::infantry_movement(self.held, self.foot_axes);
+        HeldInfantry { forward, right, controls }
     }
 }
 fn wrap_delta(delta: f64) -> f64 {
     delta.sin().atan2(delta.cos())
+}
+/// Whether the player of a local battle walks: in no seat, no droideka and no recon droid.
+pub(crate) fn local_on_foot(receiver: &Receiver) -> bool {
+    let own = &receiver.own;
+    // Interior ground maps also publish space records. The own seat decides.
+    receiver.infantry_view.is_some() && !receiver.space_mounted()
+        && own.alive && !own.walker && own.mount.is_none() && own.vehicle == 0. && own.remote.is_none()
 }
 /// The furthest ahead of the server an online command may be stamped (the client's 24 ticks).
 const ONLINE_MAX_LEAD: f64 = 24.;
@@ -360,6 +392,7 @@ impl Sender {
             pilot_buf: Vec::with_capacity(1 + PACKET_COMMANDS * bfe_sim::wire::space::PILOT_ENTRY_BYTES),
             records_buf: Vec::with_capacity(32 + PACKET_COMMANDS * bfe_sim::wire::space::PILOT_ENTRY_BYTES),
             last_sent: None,
+            input_due: 0.,
             presses: Vec::with_capacity(PACKET_COMMANDS),
             edge_ack_lane: Lane::Events,
             flight: None,
@@ -558,7 +591,21 @@ impl Sender {
 
     fn deployment_edge(&mut self, kind: f64, receiver: &Receiver) -> &mut [f64; e::STRIDE] {
         let tick = self.last_tick.max(receiver.latest + 1.);
-        self.queue_edge(kind, tick, !self.local && !receiver.own.alive)
+        let deployment = !self.local && !receiver.own.alive;
+        if deployment {
+            // Keep one pending team choice and one spawn or cancellation.
+            // Retire the old request before a full queue can evict another
+            // press. The replacement gets its own ID in the usual order.
+            const TEAM: f64 = 2.;
+            if let Some(at) = (0..self.edge_count).find(|&i| {
+                self.deployment[i] && (self.edges[i][e::KIND] == TEAM) == (kind == TEAM)
+            }) {
+                self.edges.copy_within(at + 1..self.edge_count, at);
+                self.deployment.copy_within(at + 1..self.edge_count, at);
+                self.edge_count -= 1;
+            }
+        }
+        self.queue_edge(kind, tick, deployment)
     }
 
     fn record_fire_aim(&mut self, tick: f64, button: u32, aim: [f64; 2]) {
@@ -658,11 +705,7 @@ impl Sender {
         {
             let acked = self.infantry_pending[self.infantry_at as usize];
             self.infantry_acked_mouse_yaw += acked.mouse_yaw;
-            self.last_acked_infantry = HeldInfantry {
-                forward: acked.forward,
-                right: acked.right,
-                controls: held_only(acked.controls),
-            };
+            self.last_acked_infantry = acked.held_only();
             self.infantry_at = (self.infantry_at + 1) % 128;
             self.infantry_count -= 1;
         }
@@ -850,8 +893,8 @@ impl Sender {
         }
         x[count] = (at - start) as f64;
         let axes = if flying { flight.pad_axes.map(|a| a.clamp(-1., 1.)) } else { [0.; 4] };
-        let turned = self.stick_turned(axes, held, receiver);
-        if turned { self.owner.revise(); }
+        let changed = self.stick_changed(axes, c.foot_axes, held, receiver);
+        if changed { self.owner.revise(); }
         let mut values = [0.; out::STRIDE];
         if self.owner.run(op::OUTBOUND_COMMAND, &mut Words::new(&x[..at]), &mut Output { values: &mut values, at: 0 }).is_err() {
             self.refused += 1;
@@ -865,11 +908,12 @@ impl Sender {
             held,
             look: [values[out::LOOK_X], values[out::LOOK_Y]],
             axes,
+            foot_axes: c.foot_axes,
             revision: values[out::REVISION],
             pilot: None,
             seat: seat(receiver),
         };
-        if turned { self.keep(state, receiver, false); }
+        if changed { self.keep(state, receiver, false); }
         if values[out::RESET] != 0. {
             self.latest = None;
             self.backup = None;
@@ -893,6 +937,7 @@ impl Sender {
         let mut fires = [bfe_presentation::network::outbound::Fire::default(); 128];
         let fc = self.owner.fires().len().min(128);
         fires[..fc].copy_from_slice(&self.owner.fires()[..fc]);
+        if !self.local { self.history.pressed(&fires[..fc]); }
         let zoom = self.look_zoom(&receiver.own);
         self.counted += look.x * self.mouse_scale / zoom;
         if look.x != 0. || look.y != 0. {
@@ -925,13 +970,11 @@ impl Sender {
                 self.infantry_count -= 1;
             }
             let to = ((self.infantry_at + self.infantry_count) % 128) as usize;
-            let forward = f64::from((c.held & (1 << 0) != 0) as u8) - f64::from((c.held & (1 << 1) != 0) as u8);
-            let right = f64::from((c.held & (1 << 2) != 0) as u8) - f64::from((c.held & (1 << 3) != 0) as u8);
             self.infantry_pending[to] = PendingInfantry {
                 sequence: state.sequence,
                 tick: state.tick,
-                forward,
-                right,
+                held: c.held,
+                foot_axes: c.foot_axes,
                 jump: c.actions & (1 << 0) != 0,
                 crouch: c.actions & (1 << 1) != 0,
                 controls: infantry.unwrap_or_default(),
@@ -999,14 +1042,14 @@ impl Sender {
         if self.presses.len() == PACKET_COMMANDS { self.presses.remove(0); }
         self.presses.push((LastInput::new(state, self.edge_id, receiver, space), 0));
     }
-    /// Whether the next command starts, changes or ends a stick turn in its
-    /// seat. On foot nothing turns by the stick's speed, and a ship battle's
-    /// pilot sends every command and its stick in his own controls.
-    fn stick_turned(&self, axes: [f64; 4], held: u32, receiver: &Receiver) -> bool {
+    /// A changed speed or direction needs a command even when the held keys
+    /// did not change. A Space pilot already sends every tick.
+    fn stick_changed(&self, axes: [f64; 4], foot_axes: [f64; 2], held: u32, receiver: &Receiver) -> bool {
         const TURN: u32 = 1 << ClientHeld::TurnRight as u32 | 1 << ClientHeld::TurnLeft as u32;
         let seat = seat(receiver);
-        if seat.is_none() || receiver.space_mounted() { return false; }
+        if receiver.space_mounted() { return false; }
         let before = self.latest.filter(|s| s.seat == seat).unwrap_or_default();
+        if seat.is_none() { return foot_axes != before.foot_axes; }
         // The server adds the turn keys to the stick.
         axes != before.axes || axes != [0.; 4] && (held ^ before.held) & TURN != 0
     }
@@ -1178,8 +1221,8 @@ impl Sender {
         }
         x[count] = (at - start) as f64;
         let axes = flight.pad_axes.map(|a| a.clamp(-1., 1.));
-        let turned = self.stick_turned(axes, held, receiver);
-        if turned { self.owner.revise(); }
+        let changed = self.stick_changed(axes, c.foot_axes, held, receiver);
+        if changed { self.owner.revise(); }
         let mut values = [0.; out::STRIDE];
         if self.owner.run(op::OUTBOUND_COMMAND, &mut Words::new(&x[..at]), &mut Output { values: &mut values, at: 0 }).is_err() {
             self.refused += 1;
@@ -1199,11 +1242,12 @@ impl Sender {
             held,
             look: [values[out::LOOK_X], values[out::LOOK_Y]],
             axes,
+            foot_axes: c.foot_axes,
             revision: values[out::REVISION],
             pilot: pilot_controls,
             seat: seat(receiver),
         };
-        if turned { self.keep(state, receiver, false); }
+        if changed { self.keep(state, receiver, false); }
         if let Some(controls) = pilot_controls {
             let space = receiver.space_mounted();
             let f = controls.flight;
@@ -1267,6 +1311,7 @@ impl Sender {
         let mut fires = [bfe_presentation::network::outbound::Fire::default(); 128];
         let fc = self.owner.fires().len().min(128);
         fires[..fc].copy_from_slice(&self.owner.fires()[..fc]);
+        if !self.local { self.history.pressed(&fires[..fc]); }
         let mut melee_held = 0u8;
         let mut melee_pressed = 0u8;
         let mut offhand_pressed = false;
@@ -1471,12 +1516,19 @@ impl Sender {
                 let mut cur_tick = receiver.latest;
                 let mut prev = self.last_acked_infantry;
                 let mut pending_mouse_yaw = 0.;
+                let mut earlier = None;
+                let mut group_end = 0;
+                let mut analog = false;
                 for i in 0..self.infantry_count {
                     let idx = ((self.infantry_at + i) % 128) as usize;
-                    let p = self.infantry_pending[idx];
-                    let gap = ((p.tick - cur_tick - 1.).round().max(0.) as usize).min(8);
-                    for _ in 0..gap {
-                        pred.step(model, prev.forward, prev.right, false, false, prev.controls, body.aim_yaw, 1. / 60.);
+                    let mut p = self.infantry_pending[idx];
+                    if let Some(first) = earlier.take() {
+                        p.carry_presses(&first);
+                    } else {
+                        let gap = ((p.tick - cur_tick - 1.).round().max(0.) as usize).min(8);
+                        for _ in 0..gap {
+                            pred.step(model, prev.forward, prev.right, false, false, prev.controls, body.aim_yaw, 1. / 60.);
+                        }
                     }
                     let scale = pred.scale(model);
                     body.lock = pred.lock;
@@ -1487,12 +1539,23 @@ impl Sender {
                     let dy = wrap_delta(body.aim_yaw - yaw_before);
                     self.infantry_pending[idx].mouse_yaw = dy;
                     pending_mouse_yaw += dy;
-                    pred.step(model, p.forward, p.right, p.jump, p.crouch, p.controls, body.aim_yaw, 1. / 60.);
-                    prev = HeldInfantry {
-                        forward: p.forward,
-                        right: p.right,
-                        controls: held_only(p.controls),
-                    };
+                    // Fold a shared stamp only for stick movement. Keyboard-only
+                    // turns keep the posture reached after each command.
+                    if i == group_end {
+                        analog = false;
+                        while group_end < self.infantry_count {
+                            let next = &self.infantry_pending[((self.infantry_at + group_end) % 128) as usize];
+                            if next.tick != p.tick { break; }
+                            analog |= next.foot_axes != [0.; 2];
+                            group_end += 1;
+                        }
+                    }
+                    if analog && i + 1 < group_end {
+                        earlier = Some(p);
+                        continue;
+                    }
+                    prev = p.held_only();
+                    pred.step(model, prev.forward, prev.right, p.jump, p.crouch, p.controls, body.aim_yaw, 1. / 60.);
                     cur_tick = p.tick.max(cur_tick + 1.);
                 }
                 let current_scale = pred.scale(model);
@@ -1603,6 +1666,28 @@ impl Sender {
         w.tick = own.tick;
         self.yaw += w.left;
     }
+    /// Clamp each mouse event before another can cancel it. The displayed
+    /// pitch already includes the loose counts from the previous frame.
+    pub(crate) fn limit_pitch(&self, receiver: &Receiver, device: &mut crate::input::Input) {
+        let own = &receiver.own;
+        if !own.alive || own.mount.is_some() || own.remote.is_some() || own.walker
+            || own.flight.is_some() || receiver.space_mounted() || own.lock > 0. {
+            return;
+        }
+        let Some(turn) = self.turns.get(own.class) else { return };
+        let loose = &self.history.loose;
+        let rate = turn.max_turn * loose.scale / (2048. * self.look_zoom(own));
+        if !rate.is_finite() || rate <= 0. { return; }
+        let body = Soldier {
+            pitch_limits: turn.pitch_limits,
+            posture: Posture::from_u8(own.posture as u8).unwrap_or_default(),
+            air: if own.air == 0 { None } else { Air::from_u8(own.air - 1) },
+            ..Default::default()
+        };
+        let signed = if loose.invert { rate } else { -rate };
+        device.limit_pitch(body.pitch_range().map(|stop| loose.y + (stop - self.pitch) / signed));
+    }
+
     /// The frame's loose look: the mouse counts `look` holds that the input
     /// clock, `alpha` of the way into its tick, has not put in a command,
     /// with the mouse settings the next command will carry.
@@ -1661,6 +1746,12 @@ impl Sender {
             // the pick for `spawn`, which sends it once one has come.
             self.pick = Some((team, class_id, post_id));
             return;
+        }
+        // Returning to the current team normally needs no team request,
+        // but a previous switch may still be on its way to the server.
+        if team != 0 && (0..self.edge_count).any(|i| self.deployment[i]
+            && self.edges[i][e::TEAM_RANGE_VALID] != 0. && self.edges[i][e::TEAM] != f64::from(team)) {
+            self.request_team(receiver, team);
         }
         self.send_spawn(receiver, class_id, post_id);
     }
@@ -1728,6 +1819,25 @@ impl Sender {
         self.edge_count = count;
     }
 
+    // One source gets 32,000 bytes/s at the server. Leave 4,000 for framing
+    // and other traffic. Repeated edges can otherwise fill a packet every tick.
+    fn count_input(&mut self, now: f64, bytes: usize) {
+        const BYTES_PER_MS: f64 = 28.;
+        self.input_due = self.input_due.max(now) + bytes as f64 / BYTES_PER_MS;
+    }
+
+    fn input_ready(&self, now: f64, latest: State) -> bool {
+        // Leave short bursts alone. At 28 bytes/ms the two allowances
+        // use 5,600 of the server's 8,000 burst bytes, leaving room for
+        // the next packet and its framing. Reserve three ticks for presses.
+        const BURST_MS: f64 = 150.;
+        const PRESS_ADVANCE_MS: f64 = 50.;
+        let Some(sent) = self.last_sent else { return true };
+        let pressed = sent.edge != self.edge_id;
+        (pressed || sent.state.sequence != latest.sequence)
+            && self.input_due <= now + BURST_MS + if pressed { PRESS_ADVANCE_MS } else { 0. }
+    }
+
     pub fn send(&mut self, endpoint: &mut Endpoint, receiver: &mut Receiver) -> Result<(), String> {
         match self.inputs.family {
             bfe_family::GameFamily::Swbf1 => self.released_send(endpoint, receiver),
@@ -1765,11 +1875,10 @@ impl Sender {
         // re-send an already transmitted command/edge pair on redraw frames, or
         // an in-flight edge at high FPS floods the server's datagram rate limit.
         let sent = self.last_sent;
-        let repeated = sent.is_some_and(|last| last.state.sequence == latest.sequence && last.edge == self.edge_id);
         let turning = receiver.own.remote.is_none()
             && latest.look != sent.map_or([0.; 2], |last| last.state.look);
         let interval = if turning { 1 } else { 2 };
-        if !repeated && self.owner.allow(latest.tick, self.edge_count, interval) {
+        if self.input_ready(now, latest) && self.owner.allow(latest.tick, self.edge_count, interval) {
             self.prepare_edges(receiver, latest.tick);
             // A held transition takes priority. During an active turn
             // carry the last unacknowledged look through one lost packet.
@@ -1835,6 +1944,7 @@ impl Sender {
                 match encode(op::INPUT, &mut Words::new(&x[..at]), &mut bytes) {
                     Ok(length) => {
                         if send(Lane::State, false, &bytes[..length])? {
+                            self.count_input(now, length);
                             self.sent += 1;
                             self.last_sent = Some(LastInput::new(latest, self.edge_id, receiver, false));
                             self.packet_sent(&states[..commands]);
@@ -1875,6 +1985,7 @@ impl Sender {
             )
             .map_err(|e| e.to_string())?;
             if send(self.edge_ack_lane, true, &bytes.values[..bytes.at])? {
+                self.count_input(now, bytes.at);
                 receiver.outcomes.count = 0;
             }
         }
@@ -1909,11 +2020,10 @@ impl Sender {
         // with the next command, and send a newly generated edge immediately.
         let space_mounted = receiver.space_mounted();
         let sent = self.last_sent;
-        let repeated = sent.is_some_and(|last| last.state.sequence == latest.sequence && last.edge == self.edge_id);
         let turning = !space_mounted && receiver.own.remote.is_none()
             && latest.look != sent.map_or([0.; 2], |last| last.state.look);
         let interval = if turning { 1 } else { 2 };
-        if !repeated && (space_mounted || self.owner.allow(latest.tick, self.edge_count, interval)) {
+        if self.input_ready(now, latest) && (space_mounted || self.owner.allow(latest.tick, self.edge_count, interval)) {
             self.prepare_edges(receiver, latest.tick);
             // Space pilot controls always prefer the previous tick. On
             // ground maps preserve a held transition ahead of a turn backup.
@@ -1947,9 +2057,11 @@ impl Sender {
                     x[start + v::FLAGS] += flags;
                 }
                 let buttons = self.flight.as_ref().map_or(0., |flight| f64::from(flight.pad_buttons & 0xffff));
-                // A ship battle's pilot record carries each command's stick, and on foot nothing
-                // turns by it, so one context serves them all.
-                let contexts = if space_mounted || latest.seat.is_none() { [latest; PACKET_COMMANDS] } else { states };
+                // A Space pilot has a separate record. Ordinary foot commands can
+                // share one view only when no command in the packet has travel.
+                let share = space_mounted || latest.seat.is_none()
+                    && states[..commands].iter().all(|s| s.foot_axes == [0.; 2]);
+                let contexts = if share { [latest; PACKET_COMMANDS] } else { states };
                 at = put_contexts(&mut x, start, &contexts[..commands], buttons);
                 for (context, state) in states[..commands].iter().enumerate() {
                     for n in [1., state.sequence, state.tick, context as f64] {
@@ -2011,6 +2123,7 @@ impl Sender {
                 match encode_swbf2(op::INPUT, &mut Words::new(&x[..at]), &mut bytes, self.inputs.actions().len(), &self.records_buf) {
                     Ok(length) => {
                         if send(Lane::State, false, &bytes[..length])? {
+                            self.count_input(now, length);
                             self.sent += 1;
                             for st in &states[..commands] {
                                 if st.pilot.is_some() {
@@ -2053,6 +2166,7 @@ impl Sender {
             )
             .map_err(|e| e.to_string())?;
             if send(self.edge_ack_lane, true, &bytes.values[..bytes.at])? {
+                self.count_input(now, bytes.at);
                 receiver.outcomes.count = 0;
             }
         }
@@ -2177,7 +2291,10 @@ mod tests {
         // Once sent, the pick is not sent again.
         sender.spawned = false;
         sender.spawn(&receiver);
-        assert_eq!(sender.edges[1][e::CLASS_ID], 1., "a later automatic spawn takes the server's class");
+        assert_eq!(sender.edge_count, 1, "only the new spawn should be retried");
+        let automatic = sender.edges[0];
+        assert!(automatic[e::ID] > edge[e::ID]);
+        assert_eq!(automatic[e::CLASS_ID], 1., "a later automatic spawn takes the server's class");
         // A pick made once the correction is in goes at once, as before.
         let mut sender = Sender::default();
         sender.request_spawn(&receiver, 0, 4, 2);
@@ -2260,6 +2377,37 @@ mod tests {
         sender.spawned = false;
         sender.spawn(&receiver);
         assert_eq!(sender.edge_count, 1, "no automatic spawn follows the pick");
+    }
+
+    #[test]
+    fn unreceipted_deployment_choices_are_replaced_before_retry() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.complete = true;
+        receiver.corrections = 1;
+        let mut sender = Sender::default();
+        let pending = |sender: &mut Sender| {
+            sender.prepare_edges(&receiver, receiver.latest + 1.);
+            sender.edges[..sender.edge_count].iter().map(|row| row[e::ID] as u32).collect::<Vec<_>>()
+        };
+        sender.request_team(&receiver, 1);
+        sender.request_spawn(&receiver, 1, 1, 1);
+        assert_eq!(pending(&mut sender), [1, 2]);
+        sender.request_spawn(&receiver, 1, 2, 1);
+        assert_eq!(pending(&mut sender), [1, 3]);
+        sender.request_team(&receiver, 2);
+        sender.request_spawn(&receiver, 2, 1, 2);
+        assert_eq!(pending(&mut sender), [4, 5]);
+        sender.request_cancel(&receiver);
+        assert_eq!(pending(&mut sender), [4, 6]);
+        sender.request_spawn(&receiver, 2, 1, 2);
+        assert_eq!(pending(&mut sender), [4, 7]);
+        // The menu skips request_team when a player picks the current team again.
+        receiver.own.team = 1;
+        sender.request_spawn(&receiver, 1, 1, 1);
+        sender.prepare_edges(&receiver, receiver.latest + 1.);
+        assert_eq!(sender.edge_count, 2);
+        assert_eq!((sender.edges[0][e::ID], sender.edges[0][e::TEAM]), (8., 1.));
+        assert_eq!(sender.edges[1][e::ID], 9.);
     }
 
     // Back on the page that waits for the wave takes the pick back with a cancel edge; never while
@@ -2589,6 +2737,187 @@ mod tests {
         }
     }
 
+    /// The loose look of a local frame: the mouse no command has taken and the stick's part of the tick.
+    fn loose_with_stick(input: &crate::input::BattleInput, stick: &crate::input::controller::StickTurn, alpha: f64) -> ClientLook {
+        let mut loose = input.device.loose_look();
+        let [x, y] = stick.loose(alpha);
+        loose.x += x;
+        loose.y += y;
+        loose
+    }
+
+    #[test]
+    fn local_stick_look_draws_every_frame_and_its_commands_aim_where_it_is_drawn() {
+        use bfe_family::GameFamily::Swbf2;
+        use bfe_interface::hotkeys::ControlContext::Infantry;
+        use bfe_sim::units::infantry::{Sample, TurnModel};
+
+        for dt in [1. / 60., 1. / 120., 1. / 144., 0.0086] {
+            let mut input = crate::input::BattleInput::default();
+            input.controller.occupy(Swbf2, Infantry);
+            let mut r = Receiver::new(serde_json::Value::Null);
+            r.enable_local_infantry_view();
+            r.control_family = Swbf2;
+            r.welcomed = true;
+            r.complete = true;
+            r.corrections = 1;
+            r.own.id = 1.;
+            r.own.generation = 1.;
+            r.own.alive = true;
+            r.own.zoom = 2.;
+            r.infantry = Some(Sample {
+                id: 1, generation: 1., energy: 100., exhausted: false, sprint: false, sprint_time: None,
+                roll: None, roll_seconds: 0., jump_count: 0, land_cooldown: 0., tumble: None, tumble_state: None,
+                combo: None, state_time: 0., anim_time: 0., blades_off: 0, turn_factor: 1., swing_turn: 0.,
+                saber: None, combo_state: None, buttons_armed: 0, saber_locked: false,
+            });
+            let mut sender = Sender::new(&[ClassTurn::classic(3.25, [-0.8, 1.1])]);
+            sender.set_swbf2_models(vec![Some(TurnModel {
+                tuning: test_swbf2_tuning(Default::default()), max_speed: 6., machine: None,
+            })]);
+            sender.local_lateness(0);
+            sender.feedback(&mut r);
+            let mut stick = crate::input::controller::StickTurn::default();
+            let mut shown = Soldier::default();
+            let mut per_tick = [0.; 2];
+            // Start a slow diagonal pan, then centre the stick after eight ticks.
+            // Every other tick acknowledges both commands before the draw.
+            for frame in 0..28 {
+                let time = f64::from(frame) * dt * 60.;
+                let turns = time.min(8.);
+                if time >= sender.command_sequence() {
+                    let tick = sender.command_sequence() as u32 + 1;
+                    input.controller.axes = if tick <= 8 { [0., 0., 0.3, -0.2] } else { [0.; 4] };
+                    let ((cmd, mut look, flight, _), _) = input.sample_battle(tick, 1, true, 1., 0.5, true);
+                    let mouse = input.controller.mouse_before_stick;
+                    assert_eq!(mouse.is_some(), tick <= 8);
+                    if tick == 1 {
+                        let rate = 0.5 * 3.25 / (2048. * r.own.zoom);
+                        per_tick = [-look.x * rate, look.y * rate];
+                        assert!(per_tick[0] < 0. && per_tick[1] > 0.);
+                    }
+                    stick.take(std::iter::once((&mut look, mouse)), time.fract());
+                    sender.local_next_tick(r.latest + 1.);
+                    sender.tick(&cmd, &look, &flight, &r, 0., 0.);
+                    let [yaw, pitch] = sender.fire_aim.unwrap();
+                    assert!((yaw - turns * per_tick[0]).abs() < 1e-12, "{dt} tick {tick}");
+                    assert!((pitch - turns * per_tick[1]).abs() < 1e-12, "{dt} tick {tick}");
+                    if tick.is_multiple_of(2) {
+                        r.own.yaw = yaw;
+                        r.own.pitch = pitch;
+                        r.latest = sender.command_tick();
+                        r.own.tick = r.latest;
+                        r.corrected_sequence = sender.command_sequence();
+                    }
+                    sender.feedback(&mut r);
+                }
+                sender.set_loose(&loose_with_stick(&input, &stick, time.fract()), 0.5, true, time.fract());
+                let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+                    sender.preview(&r);
+                    sender.ease_walker_turn(&r, dt);
+                    crate::online::replay::apply_local_infantry_aim(&mut shown, &r, &sender);
+                });
+                assert_eq!(allocations, 0);
+                assert!((shown.aim_yaw - turns * per_tick[0]).abs() < 1e-12, "{dt} frame {frame}");
+                assert!((shown.aim_pitch - turns * per_tick[1]).abs() < 1e-12, "{dt} frame {frame}");
+            }
+
+            // The world advanced over a hitch, and a frame's two commands share a
+            // stamp. The mouse turns at once, the second tick's stick by its part,
+            // and both commands aim where the frame draws.
+            sender.feedback(&mut r);
+            sender.local_next_tick(r.latest + 6.);
+            input.controller.axes = [0.; 4];
+            input.device.motion(7., 0.);
+            let ((first, look, flight, _), _) = input.sample_battle(30, 1, true, 1., 0.5, true);
+            assert_eq!(input.controller.mouse_before_stick, None);
+            input.controller.axes = [0., 0., 0.3, 0.];
+            let ((second, turned, ..), _) = input.sample_battle(31, 1, true, 1., 0.5, true);
+            let counts = turned.x;
+            assert!(counts > 0.);
+            let mut looks = [(look, None), (turned, input.controller.mouse_before_stick)];
+            stick.take(looks.iter_mut().map(|(look, mouse)| (look, *mouse)), 0.5);
+            assert!((looks[0].0.x - 7. - counts * 0.5).abs() < 1e-12);
+            assert_eq!(looks[1].0.x, 0.);
+            sender.tick(&first, &looks[0].0, &flight, &r, 0., 0.);
+            let (stamp, aim) = (sender.command_tick(), sender.fire_aim.unwrap());
+            sender.tick(&second, &looks[1].0, &flight, &r, 0., 0.);
+            assert_eq!((sender.command_tick(), sender.fire_aim.unwrap()), (stamp, aim));
+            sender.set_loose(&loose_with_stick(&input, &stick, 0.5), 0.5, true, 0.5);
+            sender.preview(&r);
+            assert_eq!([sender.yaw, sender.pitch], aim);
+        }
+    }
+
+    #[test]
+    fn local_stick_look_respects_pitch_stops_and_immediate_mouse_handoff() {
+        use bfe_family::GameFamily::Swbf2;
+        use bfe_interface::hotkeys::ControlContext::Infantry;
+
+        let mut input = crate::input::BattleInput::default();
+        input.controller.occupy(Swbf2, Infantry);
+        input.controller.axes = [0., 0., 0.5, -0.5];
+        let mut r = Receiver::new(serde_json::Value::Null);
+        r.enable_local_infantry_view();
+        r.control_family = Swbf2;
+        r.welcomed = true;
+        r.corrections = 1;
+        r.own.alive = true;
+        r.own.generation = 1.;
+        r.own.pitch = 0.499;
+        let rate = 2. / 2048.;
+        let mut sender = Sender::new(&[ClassTurn::classic(2., [-0.5, 0.5])]);
+        sender.feedback(&mut r);
+        let mut stick = crate::input::controller::StickTurn::default();
+        // Sends one frame's command and gives the counts of its whole stick turn.
+        let send = |input: &mut crate::input::BattleInput, sender: &mut Sender, stick: &mut crate::input::controller::StickTurn, tick: u32, alpha: f64| {
+            let ((cmd, mut look, flight, _), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+            let mouse = input.controller.mouse_before_stick;
+            let [x, y] = mouse.unwrap_or([look.x, look.y]);
+            let counts = [look.x - x, look.y - y];
+            stick.take(std::iter::once((&mut look, mouse)), alpha);
+            sender.tick(&cmd, &look, &flight, &r, 0., 0.);
+            counts
+        };
+        // The view for a frame, which any command sent in it must share.
+        let draw = |input: &crate::input::BattleInput, sender: &mut Sender, stick: &crate::input::controller::StickTurn, alpha: f64| {
+            sender.set_loose(&loose_with_stick(input, stick, alpha), 1., false, alpha);
+            sender.preview(&r);
+            [sender.yaw, sender.pitch]
+        };
+        let near = |[yaw, pitch]: [f64; 2], want: [f64; 2]| {
+            assert!((yaw - want[0]).abs() < 1e-12 && (pitch - want[1]).abs() < 1e-12, "{yaw} {pitch} {want:?}");
+        };
+        let full = send(&mut input, &mut sender, &mut stick, 1, 0.5)[0];
+        near(sender.fire_aim.unwrap(), [-full * 0.5 * rate, 0.5]);
+        input.release_controller();
+        assert_eq!(draw(&input, &mut sender, &stick, 0.5), sender.fire_aim.unwrap());
+        near(draw(&input, &mut sender, &stick, 0.75), [-full * 0.75 * rate, 0.5]);
+
+        // The mouse is never held back, whatever is left of the stick's turn.
+        input.device.motion(4., 4.);
+        near(draw(&input, &mut sender, &stick, 0.75), [-(full * 0.75 + 4.) * rate, 0.5 - loose_with_stick(&input, &stick, 0.75).y * rate]);
+        input.device.motion(-4., -4.);
+        near(draw(&input, &mut sender, &stick, 0.875), [-full * 0.875 * rate, 0.5]);
+
+        // A centred stick can still follow a target. The mouse goes at once
+        // even when it and the follow cancel over the whole tick.
+        input.controller.occupy(Swbf2, Infantry);
+        input.controller.assist.follow = [-1., 0.];
+        input.device.motion(1., 0.);
+        assert_eq!(send(&mut input, &mut sender, &mut stick, 2, 0.5), [-1., 0.]);
+        near(sender.fire_aim.unwrap(), [-(full + 0.5) * rate, 0.5]);
+        for alpha in [0.5, 0.75, 1.] {
+            near(draw(&input, &mut sender, &stick, alpha), [-(full + 1. - alpha) * rate, 0.5]);
+        }
+        // A mixed command turns by its mouse, the rest of the last follow and its part of the new one.
+        input.controller.assist.follow = [1., -1.5];
+        input.device.motion(3., 1.);
+        assert_eq!(send(&mut input, &mut sender, &mut stick, 3, 0.25), [1., -1.5]);
+        near(sender.fire_aim.unwrap(), [-(full + 3.25) * rate, 0.5 - (1. - 1.5 * 0.25) * rate]);
+        assert_eq!(draw(&input, &mut sender, &stick, 0.25), sender.fire_aim.unwrap());
+    }
+
     #[test]
     fn swbf2_preview_uses_class_control_speed_turn_and_smooth_jump_transition() {
         use bfe_sim::movement::soldier::swbf2::{Roll, RollDirection, TurnScales};
@@ -2678,6 +3007,30 @@ mod tests {
         receiver.own.air = 0;
         let mut auth_pred = TurnPredictor::from_sample(Posture::Stand, None, [0.; 3], 0., &sample(false, false));
         receiver.infantry = Some(sample(false, false));
+        // A tap and a strong side push on one stamp. Both looks use the
+        // standing turn speed. Only the next tick sees the roll's speed.
+        sender.infantry_pending[0] = PendingInfantry {
+            tick: 1., x: 2., zoom: 1., scale: 1.,
+            controls: Controls { roll: true, ..Default::default() },
+            ..Default::default()
+        };
+        sender.infantry_pending[1] = PendingInfantry {
+            tick: 1., x: 3., zoom: 1., scale: 1.,
+            held: bfe_sim::client::RIGHT, foot_axes: [0.01, 0.95],
+            ..Default::default()
+        };
+        sender.infantry_count = 2;
+        sender.preview(&receiver);
+        assert!((-sender.yaw - rate * 5.).abs() < 1e-12);
+        assert!((-sender.per_count - rate * scales.roll).abs() < 1e-12);
+        // Keyboard-only commands still preview each turn with the posture
+        // reached after the preceding command, even on a shared stamp.
+        sender.infantry_pending[0].held = bfe_sim::client::RIGHT;
+        sender.infantry_pending[1].foot_axes = [0.; 2];
+        sender.preview(&receiver);
+        assert!((-sender.yaw - rate * (2. + 3. * scales.roll)).abs() < 1e-12);
+        sender.infantry_count = 0;
+        sender.preview(&receiver);
         let mut auth = Soldier { max_turn, pitch_limits: [-0.8, 1.1], ..Default::default() };
         let mut queue: std::collections::VecDeque<(u32, f64, bool)> = Default::default();
         let mut loose_x = 0.;
@@ -3093,6 +3446,39 @@ mod tests {
     }
 
     #[test]
+    fn reversing_at_a_pitch_stop_moves_away_immediately() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.alive = true;
+        receiver.own.generation = 1.;
+        receiver.own.class = 0;
+        receiver.own.zoom = 1.;
+        let upper = 1.1;
+        receiver.own.pitch = upper;
+        let mut sender = Sender::new(&[ClassTurn::classic(4., [-0.8, upper])]);
+        for (stop, invert, out) in [(upper, false, -80.), (-0.8, true, -80.)] {
+            receiver.own.pitch = stop;
+            sender.pitch = stop;
+            let mut device = crate::input::Input::default();
+            sender.set_loose(&ClientLook::default(), 1., invert, 0.);
+            for dy in [out, -out] {
+                device.motion(2., dy);
+                sender.limit_pitch(&receiver, &mut device);
+            }
+            sender.set_loose(&device.loose_look(), 1., invert, 0.5);
+            sender.preview(&receiver);
+            assert!((sender.pitch - stop).abs() > 0.1);
+            // A frame between commands already showed the reversal.
+            device.motion(0., -out);
+            sender.limit_pitch(&receiver, &mut device);
+            let (_, look) = device.take(1, 1);
+            assert_eq!((look.x, look.y), (4., -2. * out));
+        }
+    }
+
+    #[test]
     fn preview_locks_yaw_and_pitch_while_own_lock_is_positive() {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.welcomed = true;
@@ -3210,6 +3596,53 @@ mod tests {
     }
 
     #[test]
+    fn unreceipted_presses_stay_under_the_servers_byte_limit() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        use bfe_server::inbound::{Inbound, Verdict};
+        use bfe_transport::layout::{data, limits};
+        // A state frame has a type, a text flag and up to two bytes for this length.
+        const FRAMING: usize = data::BYTES + limits::TAG + 4;
+        const HZ: i32 = 60;
+        const FIRE: f64 = 1.;
+        for family in [Swbf1, Swbf2] {
+            for draws in [1, 4] {
+                let mut receiver = Receiver::new(serde_json::Value::Null);
+                receiver.welcomed = true;
+                receiver.complete = true;
+                receiver.corrections = 1;
+                receiver.own.generation = 1.;
+                let mut sender = Sender::for_inputs(WireInputs::new(family));
+                sender.feedback(&mut receiver);
+                let mut inbound = Inbound::default();
+                let source = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+                // Alternate press and release every other tick for six seconds without receipts.
+                for step in 1..=6 * HZ {
+                    receiver.latest = f64::from(step);
+                    sender.tick(&Default::default(), &Default::default(), &Default::default(), &receiver, 0., 0.);
+                    for draw in 0..draws {
+                        let now = 1000. * (f64::from(step) + f64::from(draw) / f64::from(draws)) / f64::from(HZ);
+                        if draw == draws / 2 && step % 2 == 0 {
+                            let tick = sender.latest.unwrap().tick;
+                            sender.edge(FIRE, tick)[e::PRESSED] = f64::from(u8::from(step % 4 == 0));
+                        }
+                        let send = |_: Lane, _: bool, bytes: &[u8]| {
+                            assert_eq!(inbound.check(source, bytes.len() + FRAMING, now), Verdict::Take,
+                                "{family:?}, {draws} draws, step {step}");
+                            Ok(true)
+                        };
+                        match family {
+                            Swbf1 => sender.released_send_with(now, &mut receiver, send),
+                            Swbf2 => sender.swbf2_send_with(now, &mut receiver, send),
+                        }.unwrap();
+                    }
+                    assert_eq!(sender.last_sent.unwrap().edge, sender.edge_id, "new presses leave on their tick");
+                }
+                assert_eq!(sender.refused, 0);
+            }
+        }
+    }
+
+    #[test]
     fn redraws_between_input_ticks_do_not_repeat_an_outstanding_edge() {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.welcomed = true;
@@ -3272,6 +3705,77 @@ mod tests {
             Ok(true)
         }).unwrap();
         assert_eq!(bni, 3);
+    }
+
+    #[test]
+    fn foot_stick_changes_keep_their_own_axes_through_loss_and_a_slow_frame() {
+        use bfe_family::GameFamily;
+        use bfe_sim::input::owner::view_flags::{FLIGHT, GAMEPAD};
+        use bfe_sim::wire::revisions::{plan, Supports, Table, SUPPORTS, WRITES_SPACE};
+        use crate::input::BattleInput;
+        use bfe_interface::hotkeys::ControlContext;
+
+        for family in GameFamily::ALL {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            (receiver.welcomed, receiver.complete, receiver.corrections, receiver.epoch) = (true, true, 1, 1.);
+            (receiver.own.generation, receiver.own.alive, receiver.latest) = (1., true, 100.);
+            receiver.control_family = family;
+            if family == GameFamily::Swbf2 {
+                receiver.swbf2_plan = Some(plan(&Table::of(WRITES_SPACE), &Supports::of(SUPPORTS)).unwrap());
+            }
+            let mut sender = Sender::for_inputs(WireInputs::new(family));
+            sender.feedback(&mut receiver);
+            let mut input = BattleInput::default();
+            input.controller.occupy(family, ControlContext::Infantry);
+            let mut expected = [[0.; 2]; 10];
+            let mut sequence = 0;
+            for batch in [1, 1, 8] {
+                let mut data = [0; 1100];
+                let mut length = 0;
+                let now = 1000. + f64::from(sequence) * (1000. / 60.);
+                let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+                    for _ in 0..batch {
+                        sequence += 1;
+                        input.controller.axes = if sequence == 10 {
+                            [0.; 4]
+                        } else {
+                            [0.04, -0.3 - sequence as f32 * 0.07, 0., 0.]
+                        };
+                        let ((cmd, look, flight, _), _) = input.sample_battle(sequence, 1, true, 1., 1., false);
+                        expected[sequence as usize - 1] = cmd.foot_axes;
+                        sender.tick(&cmd, &look, &flight, &receiver, 40., now);
+                    }
+                    let mut capture = |lane, text: bool, bytes: &[u8]| {
+                        if lane == Lane::State && !text && bytes.starts_with(b"BNI1") {
+                            length = bytes.len();
+                            data[..length].copy_from_slice(bytes);
+                        }
+                        Ok(true)
+                    };
+                    match family {
+                        GameFamily::Swbf1 => sender.released_send_with(now, &mut receiver, &mut capture),
+                        GameFamily::Swbf2 => sender.swbf2_send_with(now, &mut receiver, &mut capture),
+                    }.unwrap();
+                });
+                if sequence > 1 { assert_eq!(allocations, 0); }
+                let decoded = bfe_server::world_worker::decode_entity_input_with_records(
+                    &data[..length], family, receiver.swbf2_plan.as_ref(),
+                ).unwrap();
+                // Packet one can be lost. The next repeats it even though both held only W.
+                let commands = &decoded.packet.commands;
+                assert_eq!(commands.len(), (sequence as usize).min(PACKET_COMMANDS));
+                for command in commands {
+                    let [forward, right] = expected[command.sequence as usize - 1];
+                    assert_eq!(command.view.axes, [0., 0., right, -forward]);
+                    assert_eq!(command.view.flags as u16 & GAMEPAD != 0, command.sequence != 10);
+                    assert_eq!(command.view.flags as u16 & FLIGHT, 0);
+                }
+                for pilot in decoded.pilot_entries() {
+                    assert_eq!((pilot.controls.flight.throttle, pilot.controls.flight.roll), (0., 0.));
+                }
+                receiver.latest += f64::from(batch);
+            }
+        }
     }
 
     #[test]

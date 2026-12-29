@@ -358,6 +358,9 @@ pub struct ShellApp {
     pub mp_needs_notice: bool,
     /// The installed mods' names and authors, for CREDITS (empty without mods: the stock text).
     pub mod_credits: Vec<String>,
+    /// The game's Battlefront II maps an enabled mod remade for its own missions alone, with the
+    /// names of those mods (`bfe_content::mods::own_worlds`).
+    pub remade_maps: BTreeMap<String, Vec<String>>,
     /// Direct connect draft address (`"127.0.0.1:18451"`).
     pub direct_connect_draft: String,
     pub direct_port_draft: String,
@@ -438,6 +441,7 @@ impl ShellApp {
             mp_status: None,
             mp_needs_notice: false,
             mod_credits: Vec::new(),
+            remade_maps: BTreeMap::new(),
             direct_connect_draft: String::new(),
             direct_port_draft: bfe_online::direct::DEFAULT_DIRECT_PORT.to_string(),
             direct_field: 0,
@@ -873,6 +877,16 @@ impl ShellApp {
         }
     }
 
+    /// Return to the menu a battle left, including when it could not start.
+    /// Replace an existing copy so Back leaves the menu in one press.
+    /// Enter it normally to refresh the Instant Action picker.
+    pub fn return_to_battle_menu(&mut self, screen: ScreenId) {
+        if let Some(at) = self.stack.iter().rposition(|&page| page == screen) {
+            self.stack.truncate(at);
+        }
+        self.push_screen(screen);
+    }
+
     /// Pushes `screen` onto the navigation stack and updates [`ShellMedia`].
     pub fn push_screen(&mut self, screen: ScreenId) {
         let prev_media = self
@@ -895,6 +909,10 @@ impl ShellApp {
         // Entering `INSTANT ACTION` keeps its picker on a game the player has prepared.
         if screen == ScreenId::InstantAction {
             self.ia_setup_settle();
+        }
+        // The Direct Connection dialog opens on its address, wherever it was left.
+        if screen == ScreenId::DirectConnect {
+            self.direct_field = 0;
         }
         // Transition background movie and music when entering a screen with a
         // different `media_id` (or when first arriving on `Main` from `Gate`).
@@ -1211,6 +1229,38 @@ mod tests {
             mod_name: None,
             mod_authors: Vec::new(),
         }
+    }
+
+    #[test]
+    fn returning_to_the_battle_menu_does_not_stack_extra_pages() {
+        let mut app = ShellApp::new(test_shell_data(), None);
+        app.unlock_gate();
+        // A direct join has no multiplayer menu in its history.
+        app.return_to_battle_menu(ScreenId::Multiplayer);
+        for _ in 0..2 {
+            app.push_screen(ScreenId::MultiplayerList(MultiplayerKind::Online));
+            app.return_to_battle_menu(ScreenId::Multiplayer);
+            assert_eq!(app.current_screen(), ScreenId::Multiplayer);
+        }
+        app.popup = Some(PopupState::Notice { message: "Join refused".into() });
+        app.back();
+        assert_eq!(app.current_screen(), ScreenId::Multiplayer);
+        app.back();
+        assert_eq!(app.current_screen(), ScreenId::Main);
+    }
+
+    #[test]
+    fn returning_to_the_battle_menu_settles_the_local_picker() {
+        let mut app = ShellApp::new(test_shell_data(), None);
+        app.unlock_gate();
+        app.push_screen(ScreenId::Singleplayer);
+        app.push_screen(ScreenId::InstantAction);
+        // A launch can fail after the selected map is no longer available.
+        app.ia_setup.picker.map = app.ia_maps().len();
+        app.return_to_battle_menu(ScreenId::InstantAction);
+        assert!(app.ia_setup.picker.map < app.ia_maps().len());
+        app.back();
+        assert_eq!(app.current_screen(), ScreenId::Singleplayer);
     }
 
     // Instant Action's game picker offers exactly the games the player has
@@ -1530,7 +1580,9 @@ mod tests {
         assert!(!app.host_config.playlist.contains(&entry("con")));
         app.ia_entries = vec![entry("con")];
         app.data.maps.retain(|map| map.name != "FIELD OF ASH");
+        app.remade_maps.insert("zq1a".into(), vec!["Old pack".into()]);
         app.settle_mod_maps();
+        assert!(app.remade_maps.is_empty(), "a new map list must drop the previous mods' map notes");
         assert!(app.ia_entries.is_empty());
         assert!(!app.host_config.playlist.contains(&entry("ctf")));
     }

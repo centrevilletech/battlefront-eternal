@@ -287,6 +287,17 @@ impl Ctf {
         self.regions.get(region as usize).is_some_and(|r| in_region(&r.built, &v3(point)))
     }
 
+    /// A space mission can mark a building inside the scoring area. Use that
+    /// area's centre only when a single active region outside home contains it.
+    pub(super) fn marked_gate(&self, position: [f64; 3]) -> Option<[f64; 3]> {
+        let [flag] = self.flags.as_slice() else { return None };
+        let mut gates = self.regions.iter().enumerate().filter(|(i, region)| {
+            region.active && Some(*i as u32) != flag.home_region && self.contains(*i as u32, position)
+        });
+        let (_, gate) = gates.next()?;
+        gates.next().is_none().then_some(gate.centre)
+    }
+
     /// The flag a character carries.
     pub fn carried_by(&self, character: Ref<Character>) -> Option<u32> {
         self.flags.iter().position(|f| f.carrier == Some(character)).map(|i| i as u32)
@@ -421,6 +432,25 @@ mod tests {
     }
 
     #[test]
+    fn a_marked_building_identifies_only_a_single_active_flag_gate_outside_home() {
+        let mut ctf = field();
+        let at = [41., 0., 0.];
+        assert_eq!(ctf.marked_gate(at), None);
+        ctf.set_region_active(0, true);
+        assert_eq!(ctf.marked_gate(at), Some([40., 0., 0.]));
+        assert_eq!(ctf.marked_gate([45., 0., 0.]), None);
+        ctf.flags[0].home_region = Some(0);
+        assert_eq!(ctf.marked_gate(at), None);
+        let mut overlap = Ctf::new(
+            vec![("left".into(), sphere([40., 0., 0.], 3.)), ("right".into(), sphere([42., 0., 0.], 3.))],
+            vec![FlagHome::default()],
+        );
+        overlap.set_region_active(0, true);
+        overlap.set_region_active(1, true);
+        assert_eq!(overlap.marked_gate(at), None);
+    }
+
+    #[test]
     fn a_soldier_on_foot_takes_a_lying_enemy_flag_but_its_own_team_only_when_allowed() {
         let mut ctf = field();
         ctf.flags[0].allow_team_pickup = false;
@@ -521,6 +551,39 @@ mod tests {
         assert_eq!(ctf.flags[0].carrier, Some(fighter.character));
         ctf.step(0.1, &[fighter], &mut events);
         assert_eq!(ctf.flags[0].position, [-40.0, 7.0, 0.0], "the flag rides with the craft");
+    }
+
+    #[test]
+    fn a_space_flag_stays_with_the_landing_pilot_until_lost_and_can_be_recovered() {
+        let mut ctf = field();
+        ctf.space = true;
+        ctf.gameplay = Gameplay::OneFlag;
+        ctf.flags[0].team = 0.0;
+        let mut events = Vec::new();
+        let mut pilot = Walker {
+            seat: Seat::Craft, reach: PICKUP_REACH + 6.0, ..walker(4, 1.0, [-40.0, 7.0, 0.0])
+        };
+        let mut other = walker(5, 2.0, [0.0; 3]);
+        let mut step = |ctf: &mut Ctf, pilot, other| ctf.step(0.5, &[pilot, other], &mut events);
+        step(&mut ctf, pilot, other);
+        pilot.position = [0.0, 1.0, 0.0];
+        step(&mut ctf, pilot, other);
+        assert_eq!(ctf.flags[0].position, pilot.position);
+        assert_eq!(ctf.flags[0].carrier, Some(pilot.character), "no pickup under a live carrier");
+
+        pilot = walker(4, 1.0, [8.0, 0.0, 0.0]);
+        step(&mut ctf, pilot, other);
+        assert_eq!(ctf.flags[0].position, pilot.position);
+        assert_eq!(ctf.flags[0].hold_left, ONE_FLAG_HOLD - 1.0, "leaving does not restart the hold");
+        pilot.alive = false;
+        step(&mut ctf, pilot, other);
+        assert_eq!(ctf.flags[0].position, [8.0, DROP_RAISE, 0.0]);
+        assert_eq!(ctf.flags[0].dropped_left, DROPPED_RETURN);
+        other.position = pilot.position;
+        step(&mut ctf, pilot, other);
+        assert_eq!(ctf.flags[0].carrier, Some(other.character));
+        assert!(!ctf.flags[0].dropped);
+        assert_eq!(ctf.flags[0].hold_left, ONE_FLAG_HOLD);
     }
 
     #[test]

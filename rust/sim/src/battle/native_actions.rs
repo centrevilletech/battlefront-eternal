@@ -548,8 +548,14 @@ fn spawn_intersects_wall(w: &mut Root, [x, y, z]: [f64; 3]) -> bool {
             return true;
         }
     }
-    // A thin tabletop can sit entirely between the two horizontal checks.
-    fixed_cast_in(w, world, [x, y + 0.6, z], [0., 1., 0.], 0.65, SOLDIER, true).is_some()
+    // A thick prop can enclose both horizontal checks. A 2005 soldier needs
+    // the same headroom here as when standing up. Keep the 2004 torso check.
+    let [from, length] = if w.battle.has_rule_events() {
+        crate::movement::soldier::STAND_CLEAR
+    } else {
+        [0.6, 0.65]
+    };
+    fixed_cast_in(w, world, [x, y + from, z], [0., 1., 0.], length, SOLDIER, true).is_some()
 }
 
 /// The 2005 game's spawn placement: from the spawn point a cast 10 m up (to just under a roof, else 9.9 m), then a
@@ -614,6 +620,31 @@ mod settle_tests {
         }
         assert!(!super::spawn_intersects_wall(&mut w, [0.6, 0., 0.]));
         assert!(!super::spawn_intersects_wall(&mut w, [0., 2., 0.]));
+    }
+
+    #[test]
+    fn a_2005_spawn_needs_room_up_to_the_soldiers_head() {
+        use bfe_content::install::CollisionKernel;
+        let mut w = crate::world::owner::World::new();
+        // A thick overhang encloses both horizontal probes. Its lower face lies
+        // below the knees and its upper face crosses the standing soldier's head.
+        let verts = [
+            -2., 0.3, -2., 2., 0.3, -2., 0., 0.3, 2.,
+            -2., 1.7, -2., 0., 1.7, 2., 2., 1.7, -2.,
+        ];
+        let indices = [0, 1, 2, 3, 4, 5];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&verts), &indices);
+        let pos = w.collision.positions(&verts);
+        let tree = w.collision.tree(pos, &indices, &bvh);
+        let world = w.collision.world_new(tree, -1, -1);
+        crate::units::f3::f3_init_in(&mut w, world, f64::NAN, 0);
+        let at = [0.; 3];
+        assert!(!super::spawn_intersects_wall(&mut w, at), "2004 placement stays unchanged");
+        w.battle.rule_events = Some(crate::battle::rules::events::EventQueue::new(1));
+        assert_eq!(super::settle_spawn_in(&mut w, at), at);
+        assert!(super::spawn_intersects_wall(&mut w, at));
+        assert!(!super::spawn_intersects_wall(&mut w, [0., -2., 0.]), "clear below");
+        assert!(!super::spawn_intersects_wall(&mut w, [0., 1.7, 0.]), "clear on top");
     }
 
     #[test]

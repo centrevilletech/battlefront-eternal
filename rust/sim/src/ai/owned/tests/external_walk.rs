@@ -77,7 +77,7 @@ impl Mesh {
     }
 }
 
-fn swbf2_plan_json(hubs: &[([f64; 3], f64)], arcs: &[(usize, usize)]) -> Vec<u8> {
+pub(in crate::ai) fn swbf2_plan_json(hubs: &[([f64; 3], f64)], arcs: &[(usize, usize)]) -> Vec<u8> {
     let mut hub_slots: Vec<Vec<usize>> = vec![Vec::new(); hubs.len()];
     let mut arcs_json = Vec::with_capacity(arcs.len());
     for (idx, &(a, b)) in arcs.iter().enumerate() {
