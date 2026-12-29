@@ -804,7 +804,7 @@ fn remade_maps(content: &Path, mods_dir: &Path, profile: Option<&str>) -> Remade
 /// What the map box says of a map a mod remade: which missions play on which version.
 pub(super) fn remade_note(app: &ShellApp, map: Option<&bfe_shell::screens::picker::PickMap>) -> Option<String> {
     let mods = app.remade_maps.get(&map.filter(|m| m.family == GameFamily::Swbf2)?.id)?;
-    let words = super::text_language::caption("Missions from {mod} use its own version of this map. The original missions use the original map.");
+    let words = super::text_language::caption("Missions from {mod} use a separate version of this map. The original missions use the original map.");
     Some(words.replace("{mod}", &mods.join(", ")))
 }
 
@@ -4166,8 +4166,10 @@ mod multiplayer_form_tests {
                 eras: Vec::new(), modes: Vec::new(), picture: None,
             }))
         };
-        assert_eq!(note(GameFamily::Swbf2, "qq1").as_deref(),
-            Some("Missions from Invented Pack use its own version of this map. The original missions use the original map."));
+        let expected = super::super::text_language::caption(
+            "Missions from {mod} use a separate version of this map. The original missions use the original map."
+        );
+        assert_eq!(note(GameFamily::Swbf2, "qq1"), Some(expected.replace("{mod}", "Invented Pack")));
         assert_eq!(note(GameFamily::Swbf2, "qq2"), None);
         assert_eq!(note(GameFamily::Swbf1, "qq1"), None);
     }
