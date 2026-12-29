@@ -204,7 +204,9 @@ checked again (the Mos Eisley look-round). Grenades are always dodged.
 Against a vehicle a soldier can prefer a missile launcher over a larger
 magazine or the 2004 grenade roll. The loaded launcher must be in its
 preferred range, pass the target checks and score more damage than the
-ordinary choice. The 2005 AI can also make this choice against turrets
+ordinary choice. The target must also be farther away than the blast
+reaches, so a mod's launcher with a very wide blast is not picked only to
+be held at the trigger. The 2005 AI can also make this choice against turrets
 and buildings. Stock 2004 infantry torpedoes exclude the building category.
 
 At the trigger the bot needs a live target, ammunition and a clear line

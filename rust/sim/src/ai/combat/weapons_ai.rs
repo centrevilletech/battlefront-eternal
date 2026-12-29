@@ -1043,6 +1043,16 @@ pub enum RocketHold {
     Ally,
 }
 
+/// How far from its impact a launcher's rocket can hurt a soldier.
+fn rocket_blast(def: &JsObj) -> f64 {
+    let impact = def.get("ordnance").get("ExplosionImpact");
+    if impact.get("Damage").or(0.) > 0. {
+        v8math::max(impact.get("DamageRadiusInner").or(0.), impact.get("DamageRadiusOuter").or(0.))
+    } else {
+        0.
+    }
+}
+
 /// Only check an actual launcher press. The target may have moved closer,
 /// gone out of sight or passed a friendly soldier since the weapon choice.
 fn rocket_hold<W: World + ?Sized>(w: &mut W, unit: Obj, index: usize, target: Option<Ref>) -> Option<RocketHold> {
@@ -1059,12 +1069,7 @@ fn rocket_hold<W: World + ?Sized>(w: &mut W, unit: Obj, index: usize, target: Op
     let origin = w.origin(unit);
     let aim = w.aim_point(target);
     let Some((point, body)) = w.rocket_impact(&origin, &aim, unit, target) else { return Some(RocketHold::Blocked) };
-    let impact = weapon.def.get("ordnance").get("ExplosionImpact");
-    let radius = if impact.get("Damage").or(0.) > 0. {
-        v8math::max(impact.get("DamageRadiusInner").or(0.), impact.get("DamageRadiusOuter").or(0.))
-    } else {
-        0.
-    };
+    let radius = rocket_blast(&weapon.def);
     // MinRange is a preference. A close fallback against armor can be
     // the soldier's only useful weapon even outside its preferred band.
     if radius > 0. && body.center.distance_to(&point) - 0.5 * body.radius < radius {
@@ -1236,9 +1241,12 @@ pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
         // Keep the ordinary choice, including the 2004 grenade roll. Utility
         // already checks the 2005 AI mask. In 2004 it only checks infantry
         // targets, so check the target category before promoting a missile.
+        // A mod's blast can reach back to the shooter from anywhere in band.
+        // The trigger would hold every such shot, so leave the ordinary choice.
         if anti_armor && rocket_launcher(&def) && score > 0.
             && (swbf2 || a.category_mask & shl1(category_of(&w.unit(target))) != 0)
             && best_rocket.is_none_or(|(_, damage)| score > damage)
+            && { let blast = rocket_blast(&def); blast * blast < d2 }
         {
             best_rocket = Some((i, score));
         }
@@ -3076,6 +3084,25 @@ mod swbf2_cadence_tests {
                 fields: vec![("ordnance".into(), heavy)], def: None,
             }));
             assert_eq!(choose(&mut w), Some(1), "the rocket does less damage");
+        }
+    }
+
+    #[test]
+    fn infantry_rocket_with_a_blast_wider_than_the_range_leaves_the_rifle_in_hand() {
+        for swbf2 in [false, true] {
+            let mut w = infantry_rocket_world(swbf2);
+            let mut shared = enhanced_weapons(swbf2);
+            let def = w.weapons[1].def.clone();
+            let blast = Js::Obj(Rc::new(JsObj {
+                fields: vec![("Damage".into(), Js::Num(100.)), ("DamageRadiusOuter".into(), Js::Num(30.))], def: None,
+            }));
+            let Js::Obj(ordnance) = def.get("ordnance") else { panic!("missile") };
+            let ordnance = ordnance.spread(&JsObj { fields: vec![("ExplosionImpact".into(), blast)], def: None });
+            w.weapons[1].def = Rc::new(def.spread(&JsObj { fields: vec![("ordnance".into(), Js::Obj(Rc::new(ordnance)))], def: None }));
+            // At 20 m the trigger would refuse every shot.
+            assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0), "swbf2={swbf2}");
+            w.target.position.x = 40.;
+            assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(1), "swbf2={swbf2}");
         }
     }
 

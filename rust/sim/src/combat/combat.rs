@@ -2660,6 +2660,21 @@ mod tests {
         // 2004 standing: 5.573 m to a centre 1 m up less half of 1.4626 m = 4.842 m: 373.1.
         let got = taken(GameFamily::Swbf1, Posture::Stand);
         assert!((got - 373.08).abs() < 0.05, "2004 standing: {got}");
+        // The check a bot makes before a rocket ends exactly where this damage does, in every stance and in the air.
+        for (family, swbf2) in [(GameFamily::Swbf1, false), (GameFamily::Swbf2, true)] {
+            for (posture, air) in [(Posture::Stand, None), (Posture::Crouch, None), (Posture::Prone, None), (Posture::Prone, Some(Air::Jet))] {
+                let hurt = |past: f64| {
+                    let soldier = Soldier { posture, air, position: [3.0, 7.0, -2.0], aim_yaw: 1.1, ..Default::default() };
+                    let mut u = Unit { alive: true, soldier: UnitBody::Soldier(soldier), ..Default::default() };
+                    let (mut at, radius) = defs.soldier_blast_sphere(&u, swbf2);
+                    at.x += blast.outer + 0.5 * radius + past;
+                    let mut c = Combat { health: 10_000.0, max_health: 10_000.0, ..Default::default() };
+                    explode_prepared(&mut c, &mut u, &defs, &blast, HealthScale::Person, &at, Attacker::Null, 1.0, &mut Stub(family));
+                    c.health < 10_000.0
+                };
+                assert!(hurt(-0.01) && !hurt(0.01), "{family:?} {posture:?} {air:?}");
+            }
+        }
         // A push reaches the survivors of a 2004 blast, but in 2005 only the dead, unless the
         // explosion says otherwise. The dead fly in both.
         let pushed = |family: GameFamily, health: f64, push_dead_only: bool| {
