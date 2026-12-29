@@ -6,15 +6,15 @@
 //! it is a looks-only layer there ([`bfe_content::mods::ModPlay`]).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 
 use bfe_content::files::{read_file, DirFiles, Files};
 use bfe_content::layout::{family_dir, is_swbf2_marked_dir};
 use bfe_content::mods::{
-    measure_battle_root, measure_single_mod_root, mission_id, mod_footprint, write_mod_play, MeasureOverlays, MissionPlay,
-    ModPlay, ModRecord, MOD_PLAY_SCHEMA,
+    measure_battle_root, measure_single_mod_root, mission_id, mod_footprint, offers_mission, write_mod_play, MeasureOverlays,
+    MissionPlay, ModPlay, ModRecord, MOD_PLAY_SCHEMA,
 };
 use bfe_content::GameFamily;
 
@@ -141,11 +141,11 @@ pub fn compare_mission(stock: &dyn Files, modded: &dyn Files, query: &str) -> Re
 }
 
 /// Every mission of the library at `stock_root` compared with the same mission over the root
-/// `modded_root(map)` gives for its map.
+/// `modded_root(mission)` gives for it.
 pub fn compare_library(
     stock_root: &Path,
     missions: &[LibraryMission],
-    mut modded_root: impl FnMut(&str) -> Result<std::path::PathBuf, String>,
+    mut modded_root: impl FnMut(&LibraryMission) -> Result<std::path::PathBuf, String>,
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<ModPlay, String> {
     let mut play = ModPlay { schema: MOD_PLAY_SCHEMA, missions: BTreeMap::new() };
@@ -157,9 +157,16 @@ pub fn compare_library(
     for map in maps {
         // Files are read afresh for each map: a reader keeps what it read.
         let stock = DirFiles::from_resolved_root(swbf2_folder(stock_root), GameFamily::Swbf2);
-        let modded = DirFiles::from_resolved_root(swbf2_folder(&modded_root(map)?), GameFamily::Swbf2);
+        let mut modded: Option<(std::path::PathBuf, DirFiles)> = None;
         for mission in missions.iter().filter(|m| m.map == map) {
-            let measured = compare_mission(&stock, &modded, &mission.query)
+            // Missions of one map mostly share a root: its reader is kept while they do.
+            let root = modded_root(mission)?;
+            if modded.as_ref().is_none_or(|(read, _)| *read != root) {
+                let files = DirFiles::from_resolved_root(swbf2_folder(&root), GameFamily::Swbf2);
+                modded = Some((root, files));
+            }
+            let Some((_, files)) = &modded else { continue };
+            let measured = compare_mission(&stock, files, &mission.query)
                 .map_err(|e| format!("{} on the library: {e}", mission.id))?;
             play.missions.insert(mission.id.clone(), measured);
             completed += 1;
@@ -188,9 +195,20 @@ pub fn measure_mod(
         .ok_or_else(|| format!("Mod '{}' has not been prepared yet.", record.name))?;
     let missions = library_missions(content_root)?;
     let measure = MeasureOverlays::new(mods_dir);
-    let play = compare_library(content_root, &missions, |map| {
-        measure.clear();
-        measure_single_mod_root(&measure, mods_dir, content_root, GameFamily::Swbf2, map, record)
+    // The roots of one map: for the missions the mod offers, and for the others.
+    let mut composed = (String::new(), BTreeMap::new());
+    let play = compare_library(content_root, &missions, |mission| {
+        if composed.0 != mission.map {
+            measure.clear();
+            composed = (mission.map.clone(), BTreeMap::new());
+        }
+        let offered = offers_mission(record, &mission.id);
+        if let Some(root) = composed.1.get(&offered) {
+            return Ok(std::path::PathBuf::clone(root));
+        }
+        let root = measure_single_mod_root(&measure, mods_dir, content_root, GameFamily::Swbf2, &mission.map, Some(&mission.id), record)?;
+        composed.1.insert(offered, root.clone());
+        Ok(root)
     }, progress)?;
     write_mod_play(&prepared, &play)?;
     Ok(Some(play))
@@ -211,7 +229,7 @@ pub fn measure_mod(
 /// is read whole by every battle on the map). The game's missions are read from the
 /// library at `content_root`, a mod's own from its record (a mod's mission of a game's mission
 /// id in its place). Each map's root is composed apart from the battle cache
-/// ([`MeasureOverlays`]), and only that one root per map.
+/// ([`MeasureOverlays`]), one map at a time.
 pub fn server_same_play(
     mods_dir: &Path,
     content_root: &Path,
@@ -261,11 +279,25 @@ pub fn server_same_play(
         // one's files of it are not read; on one of the game's each lays its own over the game's.
         let base_at = active.iter().rposition(|record| record.missions.iter().any(|m| m.map == map));
         let of_game = game_map(map);
-        let whole = measure_battle_root(&measure, mods_dir, content_root, GameFamily::Swbf2, map, &active, options)?;
-        let whole = DirFiles::from_resolved_root(swbf2_folder(&whole), GameFamily::Swbf2);
-        let battle_options = bfe_content::mod_rules::battle::Rules::contributors(&whole);
+        let map_folder = format!("maps/{}/", map.to_ascii_lowercase());
+        let mut worlds = BTreeMap::new();
+        let mut read_root: Option<(std::path::PathBuf, DirFiles)> = None;
         for mission in missions.iter().filter(|m| m.map == map) {
-            let reads = ReadSet::new(&whole);
+            // The mods whose world of the map this mission does not play change none of its files.
+            let offering = active.iter().rposition(|record| offers_mission(record, &mission.id));
+            let (root, apart) = match worlds.entry(offering) {
+                Entry::Occupied(settled) => settled.into_mut(),
+                Entry::Vacant(open) => open.insert(measure_battle_root(&measure, mods_dir, content_root, GameFamily::Swbf2, map, Some(&mission.id), &active, options)?),
+            };
+            if read_root.as_ref().is_none_or(|(read, _)| read != root) {
+                if let Some((_, before)) = &read_root {
+                    before.check_budget()?;
+                }
+                read_root = Some((root.clone(), DirFiles::from_resolved_root(swbf2_folder(root), GameFamily::Swbf2)));
+            }
+            let Some((_, whole)) = &read_root else { continue };
+            let battle_options = bfe_content::mod_rules::battle::Rules::contributors(whole);
+            let reads = ReadSet::new(whole);
             // A battle that cannot be read needs every mod.
             let Ok(manifest) = manifest_for_family(&reads, GameFamily::Swbf2, &mission.query) else {
                 continue;
@@ -274,7 +306,7 @@ pub fn server_same_play(
             // The mods whose play rules the fingerprint names for this battle.
             let mission_name = manifest.iter().find(|(key, _)| key == "mission").and_then(|(_, name)| name.as_deref());
             let playing = match mission_name {
-                Some(name) => bfe_content::mod_rules::PlayRules::read(&whole, name)
+                Some(name) => bfe_content::mod_rules::PlayRules::read(whole, name)
                     .contributors(manifest.iter().map(|(key, _)| key.as_str()).filter(|key| key.starts_with("mod-play/"))),
                 None => BTreeSet::new(),
             };
@@ -285,7 +317,9 @@ pub fn server_same_play(
                 let laid = *laid_over || (of_game && record.missions.iter().any(|m| m.map == map));
                 let untouched = !playing.contains(&record.id) && !battle_options.contains(&record.id)
                     && match footprint {
-                        Some(footprint) if laid => !read.iter().any(|path| footprint.touches(path)),
+                        Some(footprint) if laid => !read.iter().any(|path| {
+                            footprint.touches(path) && !(apart.contains(&record.id) && path.to_ascii_lowercase().starts_with(&map_folder))
+                        }),
                         _ => !laid,
                     };
                 if !base && !chooses && untouched {
@@ -293,8 +327,9 @@ pub fn server_same_play(
                 }
             }
         }
-        whole.check_budget()?;
-        drop(whole);
+        if let Some((_, files)) = read_root {
+            files.check_budget()?;
+        }
         measure.clear();
     }
     Ok(out)
@@ -476,7 +511,7 @@ mod tests {
         for (ai, weapons) in [(true, false), (false, false), (true, true), (false, true)] {
             let on = |v| if v { "on" } else { "off" };
             let declared = save(&server, &[("ai-heroes", on(ai)), ("award-weapons", on(weapons))]);
-            let host = battle_content_root(&server, &library, family, "qq1", None);
+            let host = battle_content_root(&server, &library, family, "qq1", None, None);
             let expected = Rules { ai_heroes: ai, award_weapons: weapons };
             assert_eq!(Rules::read(&open(&host), None), expected);
             let served = battle_digest(&host);
@@ -490,7 +525,7 @@ mod tests {
                 ("custom-map-color", "off"), ("hero-voice-over", "off"), ("award-effects", "on")]);
             let hash = "a".repeat(64);
             let supplied = ServerMod { id: "settings", hash: &hash, files: None, choices: Some(&declared) };
-            let joined = session_battle_root(&player, &library, family, "qq1", &[supplied], true, None);
+            let joined = session_battle_root(&player, &library, family, "qq1", None, &[supplied], true, None);
             assert_eq!(Rules::read(&open(&joined), None), expected);
             assert_eq!(Presentation::read(&open(&joined)), Presentation { hero_vo: false, custom_map_color: false, award_effects: true });
             assert_eq!(Presentation::read(&open(&host)), Presentation { hero_vo: true, custom_map_color: true, award_effects: false });
@@ -519,14 +554,14 @@ mod tests {
         state.default.options.insert("pack-a".into(), [("bonus".to_string(), "off".to_string())].into());
         std::fs::write(server.join(bfe_content::mods::MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
 
-        let served = battle_digest(&battle_content_root(&server, &library, GameFamily::Swbf2, "qq1", None));
+        let served = battle_digest(&battle_content_root(&server, &library, GameFamily::Swbf2, "qq1", None, None));
         let declared = record.server_choices(chosen_options(&server, None).get("pack-a"));
         assert_eq!(declared, [("bonus".to_string(), "off".to_string())].into());
         let hash = "a".repeat(64);
         let told = ServerMod { id: "pack-a", hash: &hash, files: None, choices: Some(&declared) };
-        let joined = session_battle_root(&player, &library, GameFamily::Swbf2, "qq1", &[told], true, None);
+        let joined = session_battle_root(&player, &library, GameFamily::Swbf2, "qq1", None, &[told], true, None);
         assert_eq!(battle_digest(&joined), served, "the server's choice");
-        let untold = session_battle_root(&player, &library, GameFamily::Swbf2, "qq1", &[ServerMod::new("pack-a", &hash)], true, None);
+        let untold = session_battle_root(&player, &library, GameFamily::Swbf2, "qq1", None, &[ServerMod::new("pack-a", &hash)], true, None);
         assert_ne!(battle_digest(&untold), served, "the default choice is not the server's");
         assert_ne!(served, battle_digest(&library));
 
@@ -534,7 +569,7 @@ mod tests {
         // under the server's id.
         std::fs::remove_dir_all(player.join("pack-a")).unwrap();
         invented_mod(&player, "my-copy", files, serde_json::to_value(&record.options).unwrap());
-        let renamed = session_battle_root(&player, &library, GameFamily::Swbf2, "qq1", &[told], true, None);
+        let renamed = session_battle_root(&player, &library, GameFamily::Swbf2, "qq1", None, &[told], true, None);
         assert_ne!(renamed, joined);
         assert_eq!(battle_digest(&renamed), served, "a copy under another id");
 
@@ -542,7 +577,7 @@ mod tests {
         // server that records none.
         state.default.options.insert("pack-a".into(), [("bonus".to_string(), "on".to_string())].into());
         std::fs::write(server.join(bfe_content::mods::MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
-        let at_defaults = battle_content_root(&server, &library, GameFamily::Swbf2, "qq1", None);
+        let at_defaults = battle_content_root(&server, &library, GameFamily::Swbf2, "qq1", None, None);
         let files = DirFiles::from_resolved_root(swbf2_folder(&at_defaults), GameFamily::Swbf2);
         let manifest = manifest_for_family(&files, GameFamily::Swbf2, QQ1).unwrap();
         assert!(manifest.iter().all(|(path, _)| path != "/mod-options.json"), "{manifest:?}");
@@ -634,7 +669,7 @@ mod tests {
 
         let measure = MeasureOverlays::new(&mods);
         let manifest = |record: &ModRecord| {
-            let root = measure_single_mod_root(&measure, &mods, &library, GameFamily::Swbf2, "qq1", record).unwrap();
+            let root = measure_single_mod_root(&measure, &mods, &library, GameFamily::Swbf2, "qq1", None, record).unwrap();
             let files = DirFiles::from_resolved_root(swbf2_folder(&root), GameFamily::Swbf2);
             manifest_for_family(&files, GameFamily::Swbf2, QQ1).unwrap()
         };
@@ -673,7 +708,7 @@ mod tests {
 
         let measure = MeasureOverlays::new(&mods);
         let compose = |active: &[ModRecord]| {
-            battle_digest(&measure_battle_root(&measure, &mods, &library, GameFamily::Swbf2, "qq1", active, &options).unwrap())
+            battle_digest(&measure_battle_root(&measure, &mods, &library, GameFamily::Swbf2, "qq1", None, active, &options).unwrap().0)
         };
         assert_ne!(compose(&[early.clone(), late.clone()]), compose(std::slice::from_ref(&late)), "the earlier pack's walls are read");
         drop(measure);
@@ -720,9 +755,36 @@ mod tests {
         assert!(play["first-era"].is_empty() && play["second-era"].is_empty(), "the map's last pack as the first: {play:?}");
         let measure = MeasureOverlays::new(&mods);
         let compose = |active: &[ModRecord]| {
-            battle_digest(&measure_battle_root(&measure, &mods, &library, GameFamily::Swbf2, "qq1", active, &BTreeMap::new()).unwrap())
+            battle_digest(&measure_battle_root(&measure, &mods, &library, GameFamily::Swbf2, "qq1", None, active, &BTreeMap::new()).unwrap().0)
         };
         assert_ne!(compose(&[first.clone(), second.clone()]), compose(std::slice::from_ref(&second)), "without the first pack the game's mission reads another manifest");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A mod that remade a map of the game for its own missions leaves the game's missions there as
+    // they are: a player joins those without it, and its own only with it.
+    #[test]
+    fn a_remade_map_is_needed_only_in_its_mods_own_missions() {
+        let dir = scratch("remade");
+        let library = dir.join("library");
+        invented_library(&library);
+        let mods = dir.join("mods");
+        write_files(&mods.join("remade/prepared/3/swbf2/.content"), &[
+            ("maps/qq1/map.json", br#"{"family":"swbf2","name":"qq1","sky":"other","missions":{"qq1x_con":{"mode":"con","era":"xa","sides":{"aaa":[]}}}}"#),
+            ("maps/qq1/collision.bin", b"other walls"),
+            ("sides/aaa/textures/skin.png", b"finer"),
+        ]);
+        let record: ModRecord = serde_json::from_value(serde_json::json!({
+            "id": "remade", "name": "Invented", "game": "swbf2", "kinds": ["map", "side"], "preparedHash": "e".repeat(64),
+            "preparedGeneration": 3, "replaces": [{"kind": "side", "target": "side/aaa.lvl"}],
+            "missions": [{"id": "swbf2/qq1:xa:con", "map": "qq1", "mapName": "Qq One", "era": "xa", "mode": "con", "script": "qq1x_con"}],
+        }))
+        .unwrap();
+        let rotation = ["swbf2/qq1:cw:con", "swbf2/qq1:xa:con"].map(String::from);
+        let play = server_same_play(&mods, &library, std::slice::from_ref(&record), &BTreeMap::new(), &rotation).unwrap();
+        assert_eq!(play["remade"], ["swbf2/qq1:cw:con"]);
+        let measured = measure_mod(&mods, &library, &record, &mut |_, _| ()).unwrap().unwrap();
+        assert!(measured.plays_same("swbf2/qq1:cw:con"), "{measured:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

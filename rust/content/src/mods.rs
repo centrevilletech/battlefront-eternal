@@ -8,7 +8,7 @@
 //! load order ([`battle_content_root`]). With no mod enabled, or "Classic only"
 //! on, every battle is played from the library as before.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::files::read_file;
 pub use crate::mods_overlay::{prune_overlay_cache, COMPOSED_OPTIONS_FILE};
-use crate::mods_overlay::{compose_root_held, fnv1a_32, OverlayLayer};
+use crate::mods_overlay::{compose_root_held, fnv1a_32, remakes_world, settle_worlds, OverlayLayer};
 pub use crate::mods_overlay::{hold_overlay, mod_footprint, HeldRoot, MeasureOverlays, ModFootprint, OverlayHold};
 
 /// The release's 2005 tools and runtime must agree about the layout of packed assets.
@@ -1075,7 +1075,7 @@ pub fn session_content_root(
     map: &str,
     server: &[ServerMod<'_>],
 ) -> PathBuf {
-    session_battle_root(mods_dir, content_root, family, map, server, false, None)
+    session_battle_root(mods_dir, content_root, family, map, None, server, false, None)
 }
 
 fn profile_options_map(
@@ -1105,30 +1105,35 @@ fn profile_options_map(
 /// the options each player chooses ([`ModOptionScope::PlayerChoice`]) and the server's of
 /// those the server chooses ([`ServerMod::choices`], their defaults where it names none), so
 /// simulation files are the server's. The player's own mods go under the server's: where a
-/// server's mod has a file of its own, the server's is read.
+/// server's mod has a file of its own, the server's is read. `mission` (a [`mission_id`]) settles
+/// which mod's world of the map plays, as offline ([`battle_content_root`]).
+#[allow(clippy::too_many_arguments)]
 pub fn session_battle_root(
     mods_dir: &Path,
     content_root: &Path,
     family: GameFamily,
     map: &str,
+    mission: Option<&str>,
     server: &[ServerMod<'_>],
     allow_client_mods: bool,
     profile: Option<&str>,
 ) -> PathBuf {
-    session_battle_root_held(mods_dir, content_root, family, map, server, allow_client_mods, profile).root
+    session_battle_root_held(mods_dir, content_root, family, map, mission, server, allow_client_mods, profile).root
 }
 
 /// [`session_battle_root`], held from the moment it is composed ([`hold_overlay`]).
+#[allow(clippy::too_many_arguments)]
 pub fn session_battle_root_held(
     mods_dir: &Path,
     content_root: &Path,
     family: GameFamily,
     map: &str,
+    mission: Option<&str>,
     server: &[ServerMod<'_>],
     allow_client_mods: bool,
     profile: Option<&str>,
 ) -> HeldRoot {
-    session_battle_root_with_looks_held(mods_dir, content_root, family, map, None, server, allow_client_mods, profile)
+    session_root_of(mods_dir, content_root, family, map, mission, false, server, allow_client_mods, profile)
 }
 
 /// [`session_battle_root`] for the battle of `mission` (a [`mission_id`]): where the server
@@ -1164,6 +1169,24 @@ pub fn session_battle_root_with_looks_held(
     allow_client_mods: bool,
     profile: Option<&str>,
 ) -> HeldRoot {
+    session_root_of(mods_dir, content_root, family, map, mission, true, server, allow_client_mods, profile)
+}
+
+/// The root of an online battle, with the looks of the player's own mods in it (`looks`,
+/// [`session_battle_root_with_looks`]) or their cosmetic paths alone ([`session_battle_root`]).
+#[allow(clippy::too_many_arguments)]
+fn session_root_of(
+    mods_dir: &Path,
+    content_root: &Path,
+    family: GameFamily,
+    map: &str,
+    mission: Option<&str>,
+    looks: bool,
+    server: &[ServerMod<'_>],
+    allow_client_mods: bool,
+    profile: Option<&str>,
+) -> HeldRoot {
+    let look_mission = mission.filter(|_| looks);
     // The player's copy of each of the server's mods, in the server's order, with the
     // server's choices of its options.
     let held_server: Vec<_> = server
@@ -1191,9 +1214,9 @@ pub fn session_battle_root_with_looks_held(
             .into_iter()
             .filter(|(record, _)| (!record.replaces.is_empty() || record.look_only()) && !is_servers(record))
             .filter_map(|(record, dir)| {
-                let whole = mission.is_some_and(|m| ModRecord::read_play_from(&dir).is_some_and(|play| play.plays_same(m)));
+                let whole = look_mission.is_some_and(|m| ModRecord::read_play_from(&dir).is_some_and(|play| play.plays_same(m)));
                 if !whole && record.impact() != ModImpact::CosmeticOnly {
-                    let dir = mission.and_then(|_| record.presentation_from(&dir, &base_root))?;
+                    let dir = look_mission.and_then(|_| record.presentation_from(&dir, &base_root))?;
                     // Its own files, not the whole mod's: an overlay of them is cached apart.
                     // Without its options: their files and markers are not among them.
                     let mut looks = record;
@@ -1219,6 +1242,7 @@ pub fn session_battle_root_with_looks_held(
             selected_options: options_by_mod.get(&record.id).cloned().unwrap_or_default(),
             allow_server_scope: false,
             plays_map: false,
+            other_world: false,
             server_id: &record.id,
         });
     }
@@ -1232,11 +1256,12 @@ pub fn session_battle_root_with_looks_held(
                 selected_options: record.choices_on_server(options_by_mod.get(&record.id), *choices),
                 allow_server_scope: true,
                 plays_map,
+                other_world: false,
                 server_id,
             });
         }
     }
-    played_root(mods_dir, content_root, family, map, stock_map, &layers)
+    played_root(mods_dir, content_root, family, map, mission, stock_map, layers)
 }
 
 /// Whether `record` offers missions on the map `map`.
@@ -1268,19 +1293,21 @@ fn uncomposed_root(content_root: &Path, stock_map: bool, layers: &[OverlayLayer<
 }
 
 /// The root a battle on `map` is played from with `layers` (in load order) over the library at
-/// `content_root`: [`uncomposed_root`], else a root composed in the battle cache, held from the
-/// moment it is composed.
+/// `content_root`, each on the world `mission` plays ([`settle_worlds`]): [`uncomposed_root`],
+/// else a root composed in the battle cache, held from the moment it is composed.
 fn played_root(
     mods_dir: &Path,
     content_root: &Path,
     family: GameFamily,
     map: &str,
+    mission: Option<&str>,
     stock_map: bool,
-    layers: &[OverlayLayer<'_>],
+    mut layers: Vec<OverlayLayer<'_>>,
 ) -> HeldRoot {
-    match uncomposed_root(content_root, stock_map, layers) {
+    settle_worlds(&library_family(content_root, family), family, map, mission, &mut layers);
+    match uncomposed_root(content_root, stock_map, &layers) {
         Some(root) => HeldRoot::unheld(root),
-        None => compose_root_held(mods_dir, content_root, family, map, layers),
+        None => compose_root_held(mods_dir, content_root, family, map, &layers),
     }
 }
 
@@ -1326,6 +1353,7 @@ pub fn shell_content_root_held(
             selected_options: options_by_mod.get(&record.id).cloned().unwrap_or_default(),
             allow_server_scope: true,
             plays_map: false,
+            other_world: false,
             server_id: &record.id,
         })
         .collect();
@@ -1338,16 +1366,20 @@ pub fn shell_content_root_held(
 /// and the mods that offer missions on the map. On a map of the library every such mod lays
 /// its files of the map over the library's; a map the library lacks is played by the last mod
 /// that offers it, and no other mod's files of that map are read. That mod alone, with
-/// neither replacements nor options, plays from its own prepared root. Under "Classic only"
-/// or with no enabled mods, returns `content_root` untouched.
+/// neither replacements nor options, plays from its own prepared root. Where a mod made a map of
+/// the library over for its own missions alone, its world plays in those, and the battle of any
+/// other `mission` (a [`mission_id`]) keeps the map it was made for. Without a mission the last
+/// such world is read. Under "Classic only" or with no enabled mods, returns `content_root`
+/// untouched.
 pub fn battle_content_root(
     mods_dir: &Path,
     content_root: &Path,
     family: GameFamily,
     map: &str,
+    mission: Option<&str>,
     profile: Option<&str>,
 ) -> PathBuf {
-    battle_content_root_held(mods_dir, content_root, family, map, profile).root
+    battle_content_root_held(mods_dir, content_root, family, map, mission, profile).root
 }
 
 /// [`battle_content_root`], held from the moment it is composed for as long as the battle keeps
@@ -1357,6 +1389,7 @@ pub fn battle_content_root_held(
     content_root: &Path,
     family: GameFamily,
     map: &str,
+    mission: Option<&str>,
     profile: Option<&str>,
 ) -> HeldRoot {
     let active = enabled_prepared(mods_dir, family, profile);
@@ -1366,7 +1399,7 @@ pub fn battle_content_root_held(
     let (stock_map, layers) = battle_layers(content_root, family, map, &active, &profile_options_map(mods_dir, profile),
         // enabled_prepared has just checked every file in this generation.
         |record| Some(record.prepared_dir(mods_dir, record.prepared_generation?)));
-    played_root(mods_dir, content_root, family, map, stock_map, &layers)
+    played_root(mods_dir, content_root, family, map, mission, stock_map, layers)
 }
 
 /// The layers of a battle on `map` of `family` played with `active` (in load order, the prepared
@@ -1394,6 +1427,7 @@ fn battle_layers<'r>(
                 selected_options: options.get(&record.id).cloned().unwrap_or_default(),
                 allow_server_scope: true,
                 plays_map,
+                other_world: false,
                 server_id: &record.id,
             })
         })
@@ -1423,7 +1457,8 @@ pub fn battle_mods<'r>(content_root: &Path, family: GameFamily, map: &str, activ
 
 /// [`battle_content_root`] with `active` the prepared mods of `family` played (in load order)
 /// and `options` the choices of their options, composed in `measure` to be measured, never in
-/// the battle cache ([`MeasureOverlays`]): the battle a server plays with all its mods.
+/// the battle cache ([`MeasureOverlays`]): the battle a server plays with all its mods. With it
+/// the ids of the mods whose files of the map `mission` does not read.
 #[allow(clippy::too_many_arguments)]
 pub fn measure_battle_root(
     measure: &MeasureOverlays,
@@ -1431,14 +1466,17 @@ pub fn measure_battle_root(
     content_root: &Path,
     family: GameFamily,
     map: &str,
+    mission: Option<&str>,
     active: &[ModRecord],
     options: &BTreeMap<String, BTreeMap<String, String>>,
-) -> Result<PathBuf, String> {
-    let (stock_map, layers) = battle_layers(content_root, family, map, active, options, |record| record.active_prepared_dir(mods_dir));
-    match uncomposed_root(content_root, stock_map, &layers) {
-        Some(root) => Ok(root),
-        None => measure.compose(content_root, family, map, &layers),
-    }
+) -> Result<(PathBuf, BTreeSet<String>), String> {
+    let (stock_map, mut layers) = battle_layers(content_root, family, map, active, options, |record| record.active_prepared_dir(mods_dir));
+    let apart = settle_worlds(&library_family(content_root, family), family, map, mission, &mut layers);
+    let root = match uncomposed_root(content_root, stock_map, &layers) {
+        Some(root) => root,
+        None => measure.compose(content_root, family, map, &layers)?,
+    };
+    Ok((root, apart))
 }
 
 /// The content root a battle on `map` of `family` would be played from with `record` alone
@@ -1451,10 +1489,35 @@ pub fn measure_single_mod_root(
     content_root: &Path,
     family: GameFamily,
     map: &str,
+    mission: Option<&str>,
     record: &ModRecord,
 ) -> Result<PathBuf, String> {
     // The mod's own default choices: the measure of the mod itself.
-    measure_battle_root(measure, mods_dir, content_root, family, map, std::slice::from_ref(record), &BTreeMap::new())
+    measure_battle_root(measure, mods_dir, content_root, family, map, mission, std::slice::from_ref(record), &BTreeMap::new()).map(|(root, _)| root)
+}
+
+/// The library's maps `record`, prepared in `prepared_dir`, made over for its own missions alone:
+/// the game's missions there keep the game's map ([`battle_content_root`]).
+pub fn own_worlds(content_root: &Path, record: &ModRecord, prepared_dir: &Path, options: Option<&BTreeMap<String, String>>) -> BTreeSet<String> {
+    if record.game != GameFamily::Swbf2 {
+        return BTreeSet::new();
+    }
+    let library = library_family(content_root, record.game);
+    let layer = OverlayLayer {
+        record,
+        prepared_dir: prepared_dir.to_path_buf(),
+        cosmetic_only: false,
+        selected_options: options.cloned().unwrap_or_default(),
+        allow_server_scope: true,
+        plays_map: true,
+        other_world: false,
+        server_id: &record.id,
+    };
+    let maps: BTreeSet<&str> = record.missions.iter().map(|m| m.map.as_str()).collect();
+    maps.into_iter()
+        .filter(|map| library_has_map(content_root, record.game, map) && remakes_world(&layer, &library, map))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Filename, in a mod's prepared generation folder, of what the mod does to the play of the
@@ -1722,6 +1785,12 @@ pub fn mission_id(map: &str, era: &str, mode: &str) -> String {
     format!("{}{map}:{era}:{mode}", bfe_family::swbf2::PREFIX)
 }
 
+/// Whether `record` offers the 2005 `mission` (a [`mission_id`]). The last mod offering it decides
+/// which world of the map it is played on: missions of one map with the same one share a root.
+pub fn offers_mission(record: &ModRecord, mission: &str) -> bool {
+    record.missions.iter().any(|m| mission_id(&m.map, &m.era, &m.mode).eq_ignore_ascii_case(mission))
+}
+
 /// The [`mission_id`] of the 2005 battle a battle query plays (its map, its era or else its
 /// side's, and its mode); none for a 2004 battle or a query that names no era or side.
 pub fn query_mission_id(query: &str) -> Option<String> {
@@ -1748,6 +1817,15 @@ pub fn query_mission_id(query: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Most battles here name no mission: every world of the map is the one a mission of it plays.
+    fn battle_content_root(mods: &Path, library: &Path, family: GameFamily, map: &str, profile: Option<&str>) -> PathBuf {
+        super::battle_content_root(mods, library, family, map, None, profile)
+    }
+
+    fn session_battle_root(mods: &Path, library: &Path, family: GameFamily, map: &str, server: &[ServerMod<'_>], client: bool, profile: Option<&str>) -> PathBuf {
+        super::session_battle_root(mods, library, family, map, None, server, client, profile)
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -3392,6 +3470,108 @@ mod tests {
     }
 
     #[test]
+    fn each_mission_of_a_remade_map_plays_on_the_world_its_script_reads() {
+        let root = temp_dir("own-worlds");
+        let mods_dir = root.join("mods");
+        let library = root.join("library");
+        let lib2 = family(library.clone());
+        invented_library(&lib2);
+        let map = |sun: &str, missions: &[&str]| {
+            let missions: serde_json::Map<String, serde_json::Value> = missions.iter().map(|m| (m.to_string(), serde_json::json!({"sun": sun}))).collect();
+            serde_json::json!({"family": "swbf2", "name": "qq1", "lighting": {"sun": sun}, "layers": {}, "missions": missions}).to_string()
+        };
+        let stock = map("stock", &["qq1c_con", "qq1g_con"]);
+        put(&lib2, &[
+            ("maps/qq1/map.json", &stock),
+            ("maps/qq1/geom.bin", "STOCK"),
+            ("maps/qq1/scripts/cw-con.json", "STOCK"),
+            ("sides/aaa/weapons.json", "STOCK"),
+            ("audio/qq1cw/sound.json", r#"{"names":{"0x1":"stock"}}"#),
+            ("audio/qq1cw/bank.bin", "BANK"),
+        ]);
+        let add = |id: &str, era: &str, world: &str, replaces: &[(ModKind, &str)], game_missions: &[&str], more: &[(&str, &str)]| {
+            let mut record = invented_record(id, GameFamily::Swbf2, vec![ModKind::Map]);
+            if !era.is_empty() {
+                record.addon_dirs = vec![format!("addon/{id}")];
+                record.missions = vec![invented_mission("qq1", era, "con", "Quarry")];
+            }
+            record.replaces = replaces.iter().map(|(kind, target)| ModReplacement { kind: *kind, target: (*target).into() }).collect();
+            let mut missions = game_missions.to_vec();
+            missions.extend(record.missions.iter().map(|m| m.script.as_str()));
+            let map = map(world, &missions);
+            let mut own = vec![("maps/qq1/map.json", map.as_str()), ("maps/qq1/geom.bin", world)];
+            own.extend(more);
+            add_root_mod(&mods_dir, &record, &lib2, &own);
+            record
+        };
+        // Two add-ons with a world of their own, one of which also changes an army and brings the
+        // map's bank indexed for its own mission; one adding a mission to the game's world; one
+        // remaking a battle of the game's on its own world; one replacing the game's world.
+        let first = add("first", "xa", "first", &[], &[], &[]);
+        let second = add("second", "ya", "second", &[(ModKind::Side, "side/aaa.lvl"), (ModKind::Sound, "sound/qq.lvl")], &[], &[
+            ("sides/aaa/weapons.json", "SECOND"), ("audio/qq1cw/sound.json", r#"{"names":{"0x2":"second"}}"#), ("audio/qq1cw/bank.bin", "BANK"),
+        ]);
+        let era = add("era", "za", "stock", &[], &[], &[("maps/qq1/geom.bin", "STOCK")]);
+        let remake = add("remake", "gcw", "remake", &[], &[], &[]);
+        let replaced = add("replaced", "", "replaced", &[(ModKind::Map, "qq1/qq1.lvl")], &["qq1c_con", "qq1g_con"], &[]);
+
+        let read = |battle: &Path| {
+            let battle = family(battle.to_path_buf());
+            let map = json(&battle.join("maps/qq1/map.json"));
+            (map["lighting"]["sun"].as_str().unwrap().to_string(), text_of(&battle, "maps/qq1/geom.bin"), map["missions"].clone())
+        };
+        // The mods in load order, then the era, script and world of each mission played.
+        type Case<'a> = (&'a [&'a str], &'a [(&'a str, &'a str, &'a str)]);
+        let cases: [Case<'_>; 11] = [
+            (&["first"], &[("cw", "qq1c_con", "stock"), ("xa", "qq1x_con", "first")]),
+            (&["first", "second"], &[("cw", "qq1c_con", "stock"), ("xa", "qq1x_con", "first"), ("ya", "qq1y_con", "second")]),
+            (&["second", "first"], &[("cw", "qq1c_con", "stock"), ("xa", "qq1x_con", "first"), ("ya", "qq1y_con", "second")]),
+            (&["first", "era"], &[("cw", "qq1c_con", "stock"), ("za", "qq1z_con", "stock"), ("xa", "qq1x_con", "first")]),
+            (&["era", "first"], &[("cw", "qq1c_con", "stock"), ("za", "qq1z_con", "stock"), ("xa", "qq1x_con", "first")]),
+            (&["remake"], &[("cw", "qq1c_con", "stock"), ("gcw", "qq1g_con", "remake")]),
+            (&["first", "remake"], &[("cw", "qq1c_con", "stock"), ("gcw", "qq1g_con", "remake"), ("xa", "qq1x_con", "first")]),
+            (&["replaced", "first"], &[("cw", "qq1c_con", "replaced"), ("xa", "qq1x_con", "first")]),
+            (&["first", "replaced"], &[("cw", "qq1c_con", "replaced"), ("xa", "qq1x_con", "first")]),
+            (&["replaced", "remake", "era"], &[("gcw", "qq1g_con", "remake"), ("za", "qq1z_con", "replaced")]),
+            (&["era", "remake", "replaced"], &[("gcw", "qq1g_con", "remake"), ("za", "qq1z_con", "replaced")]),
+        ];
+        let hash = "a".repeat(64);
+        for (order, missions) in cases {
+            enable(&mods_dir, order, &[]);
+            let server: Vec<ServerMod<'_>> = order.iter().map(|id| ServerMod::new(id, &hash)).collect();
+            for (era, script, world) in missions {
+                let mission = mission_id("qq1", era, "con");
+                let host = super::battle_content_root(&mods_dir, &library, GameFamily::Swbf2, "qq1", Some(&mission), None);
+                let (sun, geom, listed) = read(&host);
+                let geometry = if *world == "stock" { "STOCK" } else { world };
+                assert_eq!((sun.as_str(), geom.as_str()), (*world, geometry), "{mission}, {order:?}");
+                // The mission's record is that of whoever brings the mission.
+                let brought = if *era == "za" { "stock" } else { world };
+                assert_eq!(listed[script]["sun"], brought, "{mission}, {order:?}");
+                let joined = super::session_battle_root(&mods_dir, &library, GameFamily::Swbf2, "qq1", Some(&mission), &server, true, None);
+                assert_eq!(read(&joined), (sun, geom, listed), "the client plays the host's map, {mission}, {order:?}");
+            }
+        }
+        // An add-on that changes nothing else leaves the game's battle on the library itself. One
+        // that also replaces an army keeps that, as the game reads it, and none of its map's sound.
+        let stock_battle = || super::battle_content_root(&mods_dir, &library, GameFamily::Swbf2, "qq1", Some("swbf2/qq1:cw:con"), None);
+        enable(&mods_dir, &["first"], &[]);
+        assert_eq!(stock_battle(), library);
+        enable(&mods_dir, &["second"], &[]);
+        let c = family(stock_battle());
+        assert_eq!(text_of(&c, "maps/qq1/map.json"), stock);
+        assert_eq!(text_of(&c, "maps/qq1/scripts/cw-con.json"), "STOCK");
+        assert_eq!(text_of(&c, "sides/aaa/weapons.json"), "SECOND");
+        assert_eq!(text_of(&c, "audio/qq1cw/sound.json"), r#"{"names":{"0x1":"stock"}}"#);
+        enable(&mods_dir, &[], &[]);
+        assert_eq!(stock_battle(), library);
+        // What the menus say of each mod.
+        let worlds = |record: &ModRecord| own_worlds(&library, record, &record.active_prepared_dir(&mods_dir).unwrap(), None).len();
+        assert_eq!([&first, &second, &era, &remake, &replaced].map(worlds), [1, 1, 0, 1, 0]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_2005_folder_of_its_own_has_its_maps_for_mods_adding_missions_to_them() {
         let root = temp_dir("standalone-eras");
         let mods_dir = root.join("mods");
@@ -4173,7 +4353,7 @@ mod tests {
             "without a mission the session reads only cosmetic mods, as before"
         );
         let measure = MeasureOverlays::new(&mods_dir);
-        let alone = measure_single_mod_root(&measure, &mods_dir, &library, GameFamily::Swbf2, "qq1", &looks).unwrap();
+        let alone = measure_single_mod_root(&measure, &mods_dir, &library, GameFamily::Swbf2, "qq1", None, &looks).unwrap();
         assert_eq!(fs::read(crate::layout::family_dir(&alone, GameFamily::Swbf2).join("sides/aaa/textures/skin.png")).unwrap(), b"mod-skin");
         assert_eq!(fs::read(lib2.join("sides/aaa/textures/skin.png")).unwrap(), b"base-skin", "the library is never written");
         let _ = fs::remove_dir_all(&root);
@@ -4813,11 +4993,11 @@ mod tests {
     fn a_battle_holds_its_root_from_the_moment_it_is_composed() {
         let root = temp_dir("held-composed");
         let (library, mods_dir) = one_replacement(&root);
-        let held = battle_content_root_held(&mods_dir, &library, GameFamily::Swbf2, "qq1", None);
+        let held = battle_content_root_held(&mods_dir, &library, GameFamily::Swbf2, "qq1", None, None);
         assert!(held.hold.is_some(), "{}", held.root.display());
         prune_overlay_cache(&mods_dir, std::time::SystemTime::now());
         assert!(plays_the_replacement(&held.root), "no prune takes it while the battle keeps it");
-        let again = battle_content_root_held(&mods_dir, &library, GameFamily::Swbf2, "qq1", None);
+        let again = battle_content_root_held(&mods_dir, &library, GameFamily::Swbf2, "qq1", None, None);
         assert_eq!(again.root, held.root, "the same root, held twice");
         let path = held.root.clone();
         drop((held, again));
@@ -4860,7 +5040,7 @@ mod tests {
                     .map(|_| {
                         scope.spawn(|| {
                             barrier.wait();
-                            let held = battle_content_root_held(&mods_dir, &library, GameFamily::Swbf2, "qq1", None);
+                            let held = battle_content_root_held(&mods_dir, &library, GameFamily::Swbf2, "qq1", None, None);
                             done.fetch_add(1, Ordering::SeqCst);
                             held
                         })

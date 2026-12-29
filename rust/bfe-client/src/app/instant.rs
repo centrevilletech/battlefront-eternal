@@ -16,12 +16,14 @@ pub(crate) fn content_root(root: &Path, family: GameFamily) -> Cow<'_, Path> {
     }
 }
 
-/// The family's prepared folder a battle on `map` is played from: the enabled mod's that
-/// offers the map (docs/mods-internals.md), else the library's under `root`. With no mod installed
-/// or "Classic only" on it is [`content_root`] itself. A root composed for it is held from the
-/// moment it is composed for as long as the battle keeps the hold.
-pub(crate) fn battle_root(root: &Path, family: GameFamily, map: &str) -> bfe_content::mods::HeldRoot {
+/// The family's prepared folder the `planned` battle is played from: the enabled mod's that
+/// offers the map, on the world its mission plays (docs/mods-internals.md), else the library's
+/// under `root`. With no mod installed or "Classic only" on it is [`content_root`] itself. A root
+/// composed for it is held from the moment it is composed for as long as the battle keeps the hold.
+pub(crate) fn battle_root(root: &Path, planned: PlannedBattle<'_>) -> bfe_content::mods::HeldRoot {
+    let PlannedBattle { family, map, era, mode } = planned;
+    let mission = (family == GameFamily::Swbf2).then(|| bfe_content::mods::mission_id(map, era.unwrap_or("cw"), mode));
     let mods = super::settings::current_desktop_paths().user_data.join("mods");
-    let chosen = bfe_content::mods::battle_content_root_held(&mods, root, family, map, None);
+    let chosen = bfe_content::mods::battle_content_root_held(&mods, root, family, map, mission.as_deref(), None);
     bfe_content::mods::HeldRoot { root: content_root(&chosen.root, family).into_owned(), hold: chosen.hold }
 }

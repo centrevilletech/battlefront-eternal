@@ -1786,7 +1786,7 @@ impl ModContext {
     /// The content root a battle on `map` of `family` is played from: the enabled mod's
     /// that offers the map, else the library's (`content_root`).
     pub fn battle_root(&self, family: GameFamily, map: &str) -> PathBuf {
-        battle_content_root(&self.mods_dir, &self.content_root, family, map, self.profile.as_deref())
+        battle_content_root(&self.mods_dir, &self.content_root, family, map, None, self.profile.as_deref())
     }
 
     /// What a session on a server that plays `server_mods` (its `/info` or directory entry)
@@ -5226,11 +5226,11 @@ exit 1
         assert!(!mod_root.join("swbf2").exists(), "the 2005 game's tree beside the 2004 library stays out");
         assert!(mod_root.join(".prepare.json").is_file());
         assert_eq!(fs::read(library.join("common/shell/shell.json")).unwrap(), b"library catalog", "nothing is written into the library");
-        assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "qq1", None), ctx.content_root,
+        assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "qq1", None, None), ctx.content_root,
                    "installed, not enabled: the library");
         ctx.set_enabled(&installed.record.id, true).unwrap();
-        assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "qq1", None), mod_root);
-        assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "stock", None), ctx.content_root);
+        assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "qq1", None, None), mod_root);
+        assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "stock", None, None), ctx.content_root);
         let _ = fs::remove_dir_all(&root);
     }
 
