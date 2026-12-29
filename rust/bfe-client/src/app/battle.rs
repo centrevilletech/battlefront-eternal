@@ -3330,7 +3330,9 @@ impl BattleController {
         // A soldier taken off for the hero or a change of unit fades away with the unit effects.
         self.scene.arrivals_enhanced = settings.interface.get_string("destructionEffects") == "enhanced";
         // The effect looks the client reads the same two settings for.
+        let own_kills_only = settings.interface.get_string("killFeed") == "own";
         if let Some(online) = &mut self.scene.online {
+            online.hud.set_own_kills_only(own_kills_only);
             let enhanced = |name: &str| settings.interface.get_string(name) != "classic";
             let volume = |name: &str| {
                 let v = settings.interface.get_f64(name);
@@ -3360,6 +3362,9 @@ impl BattleController {
                 rockets: settings.interface.get_string("rocketEffects") == "enhanced",
                 reticle: enhanced("reticleEffects"),
             });
+        }
+        if own_kills_only {
+            self.scene.bridge.hud_model.drop_other_kills();
         }
         let family = self.authority.family();
         self.input.set_profile(family, &settings.interface);
