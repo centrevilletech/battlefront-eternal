@@ -175,28 +175,41 @@ pub(super) fn delivery(
             _ => None,
         })
     };
+    let marks = || markers.iter().filter(move |m| m.team == army || m.team == 0).map(|m| &m.on);
     let marked = || {
-        markers.iter().filter(move |m| m.team == army || m.team == 0).filter_map(|m| match &m.on {
+        marks().filter_map(|on| match on {
             MarkerOn::Region(region) => Some(*region),
-            MarkerOn::Entity(name) => {
-                // Stock space missions mark a prop inside the scoring area
-                // after pickup. A marker on the flag itself is for the chase.
-                if ctf.flag(name.as_bytes()).is_some() {
-                    return None;
-                }
-                let space = space?;
-                let index = space.building_by_name(name)?;
-                let slot = space.building_slot_by_index.get(index).copied().flatten()?;
-                let at = space.buildings.get(slot)?.position;
-                only((0..ctf.regions.len() as u32).filter(|&r| ctf.region_active(r) && ctf.contains(r, at)))
-            }
+            MarkerOn::Entity(_) => None,
         })
     };
     let region = named().find(active)
-        .or_else(|| only(marked().filter(active)))
+        .or_else(|| {
+            // Direct region markers take precedence over props, even when
+            // two active regions are marked and we cannot choose between them.
+            let mut regions = marked().filter(active).peekable();
+            if regions.peek().is_some() {
+                return only(regions);
+            }
+            let space = space?;
+            only(marks().filter_map(|on| prop_region(space, ctf, on)))
+        })
         .or_else(|| named().next())
         .or_else(|| only(marked()))?;
     ctf.regions.get(region as usize).map(|r| r.centre)
+}
+
+/// Stock space missions mark a prop inside the scoring area after pickup.
+/// A marker on the flag itself is for the chase. Only a single active area
+/// around the prop identifies a destination.
+fn prop_region(space: &crate::space::SpaceBattlefield, ctf: &Ctf, on: &MarkerOn) -> Option<u32> {
+    let MarkerOn::Entity(name) = on else { return None };
+    if ctf.flag(name.as_bytes()).is_some() {
+        return None;
+    }
+    let index = space.building_by_name(name)?;
+    let slot = space.building_slot_by_index.get(index).copied().flatten()?;
+    let at = space.buildings.get(slot)?.position;
+    only((0..ctf.regions.len() as u32).filter(|&r| ctf.region_active(r) && ctf.contains(r, at)))
 }
 
 /// The region they all are, if they are all one.

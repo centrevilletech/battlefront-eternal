@@ -419,6 +419,12 @@ fn a_marked_prop_identifies_the_one_active_area_around_it() {
     assert_eq!(to(&ctf, &beacon), Some(AREAS[0]));
     assert_eq!(to(&ctf, &[mark("beacon", 0)]), Some(AREAS[0]));
     assert_eq!(to(&ctf, &[mark("beacon", 2), mark("missing", 1)]), None);
+    let east = MapMarker { on: MarkerOn::Region(1), ..mark("", 1) };
+    let west = MapMarker { on: MarkerOn::Region(0), ..mark("", 1) };
+    assert_eq!(to(&ctf, &[east.clone(), mark("beacon", 1)]), Some(AREAS[1]), "direct region first");
+    assert_eq!(to(&ctf, &[east, west, mark("beacon", 1)]), None, "conflicting direct markers");
+    ctf.flags[0].name = "beacon".into();
+    assert_eq!(to(&ctf, &beacon), None, "a marker on the flag gives no destination");
     let mut overlap = ground(FLAG, [AREAS[0]; 2]);
     overlap.set_region_active(0, true);
     overlap.set_region_active(1, true);
