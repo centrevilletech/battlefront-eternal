@@ -133,6 +133,7 @@ struct SeatedCarrier {
     epoch: f64,
     unit: (u32, u32),
     tick: u32,
+    leaving: bool,
 }
 
 /// Live 2005 flag presentation state. Empty (no-op) on 2004 battles.
@@ -1229,11 +1230,23 @@ impl Flags {
                         epoch: receiver.epoch,
                         unit,
                         tick: receiver.swbf2_summary_tick() as u32,
+                        leaving: false,
                     });
                 } else {
                     let after = seated
+                        .as_mut()
                         .filter(|s| s.epoch == receiver.epoch && s.unit == unit)
-                        .map(|s| s.tick);
+                        .map(|s| {
+                            // A complete snapshot between draws can restamp
+                            // the boarding pose. Wait for the first unseated
+                            // snapshot's tick, without moving the limit again.
+                            if !s.leaving {
+                                let exit = receiver.swbf2_summary_tick() as u32;
+                                s.tick = s.tick.max(exit.saturating_sub(1));
+                                s.leaving = true;
+                            }
+                            s.tick
+                        });
                     if let Some(head) = characters.flag_carrier_head(unit, after) {
                         *seated = None;
                         return head.map(|axis| axis as f32);

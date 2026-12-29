@@ -3231,7 +3231,10 @@ mod thrown_tests {
         seats(&mut receiver, 15., &[]);
         assert!(!receiver.is_space_seated(unit.0));
         flag.position = [94., 0., 50.];
-        chars.shown = 13.;
+        // A completed snapshot between draws can confirm the frozen
+        // boarding position with a newer tick before the exit row arrives.
+        chars.publish(unit, 0, State { position: [5., 0., -2.], tick: 14, ..State::default() });
+        chars.shown = 14.;
         assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.35, 50.]);
         chars.publish(unit, 0, State { position: flag.position, tick: 15, discontinuity: true, ..State::default() });
         assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.25, 50.]);
