@@ -288,7 +288,8 @@ fn sniper_bolts_and_lines_cross_smoke_without_moving_vapour_or_sparks() {
     let mut data = [0.; 127];
     data[2] = -5.;
     data[114] = -4.;
-    for (row, (z, kind, fade)) in data[21..111].chunks_exact_mut(18).zip([
+    let (rows, _) = data[21..111].as_chunks_mut::<18>();
+    for (row, (z, kind, fade)) in rows.iter_mut().zip([
         (-8., 2., 0.5), // head
         (-8., 0., 0.5), // line
         (-8., 1., 0.5), // vapour
@@ -325,7 +326,7 @@ fn sniper_bolts_and_lines_cross_smoke_without_moving_vapour_or_sparks() {
             [0, 1, 2, 4]
         );
     }
-    for row in data[21..111].chunks_exact_mut(18) {
+    for row in data[21..111].as_chunks_mut::<18>().0 {
         row[12] = 1.;
     }
     frame.publish(&input, &data);

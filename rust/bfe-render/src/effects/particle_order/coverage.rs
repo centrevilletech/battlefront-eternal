@@ -145,7 +145,9 @@ impl Grid {
         let start = rect.x[0] as usize;
         let end = rect.x[1] as usize;
         self.cells[rect.y[0] as usize * SIDE..rect.y[1] as usize * SIDE]
-            .chunks_exact_mut(SIDE)
+            .as_chunks_mut::<SIDE>()
+            .0
+            .iter_mut()
             .flat_map(move |row| row[start..end].iter_mut())
     }
 
