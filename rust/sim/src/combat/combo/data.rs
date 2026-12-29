@@ -2143,11 +2143,11 @@ fn parse_state_child(
                     "Until" => {
                         am.until_cond = Some(parse_condition_group(ckids)?);
                     }
-                    other => {
-                        return Err(ComboLoadError::new(format!(
-                            "unknown AnimatedMove key '{other}'"
-                        )));
-                    }
+                    // The game reads this one, and no stock move has it.
+                    "Or" => return Err(ComboLoadError::new("AnimatedMove Or is not supported")),
+                    // This block only drives horizontal movement. The game
+                    // skips other fields here, including VelocityY.
+                    _ => {}
                 }
             }
             st.animated_move = Some(am);

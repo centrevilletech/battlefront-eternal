@@ -1517,16 +1517,9 @@ impl Scene {
                 }
             }
             layer_ids.push(ids);
-            details.push(
-                if let Some(name) = mesh.material.record["detail"].as_str() {
-                    let path = layers
-                        .get(&name.to_lowercase())
-                        .ok_or("missing terrain detail sampler")?;
-                    Some(content.textures.load(path)?)
-                } else {
-                    None
-                },
-            );
+            let detail = terrain::detail_path(&layers, mesh.material.record["detail"].as_str(),
+                is_swbf2 && mesh.material.kind == MaterialKind::Terrain)?;
+            details.push(detail.map(|path| content.textures.load(path)).transpose()?);
         }
         let mut sun = Vector3::new(0., -1., 0.);
         if let Ok(v) =

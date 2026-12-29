@@ -135,6 +135,10 @@ m gives it); `JumpForwardSpeedFactor` 1.3, `JumpStrafeSpeedFactor` 1,
 `RollSpeedFactor` 1.7. Rows are read in order: a `ControlSpeed` row replaces
 the numbers it gives for its mode, so a row with one or two numbers keeps
 the rest, and a word that is not a number ends the row there.
+Each `EnergyBar` row lowers the sprint threshold if it exceeds the new
+capacity. Each `EnergyMinSprint` row raises the capacity if necessary.
+This also applies when a derived class sets its energy bar to zero. A
+negative number counts as zero.
 
 The `jump` row's first two numbers steer a soldier in the air (jumping or
 falling). The stick accelerates him along his facing by `Acceleration` x
@@ -1635,13 +1639,19 @@ Path rotations `[a,b,c,d]` become `[c,d,a,-b]` in the same wxyz order
 as the binary spawn paths. Light and portal rotations become
 `[c,-d,a,-b]`. The format conventions come from swbf-unmunge.
 
+When a second path of the same name leaves a command post's `spawns`
+entry empty, the reader gets the first definition's points from that
+layer's ordered `paths` list, or from the base world's when the layer has
+no path of that name. Names match in any letter case. Spawn yaw is twice
+`atan2(y, w)`.
+
 | Chunk | Layout |
 | --- | --- |
 | `wrld` | Named world with `inst`, `regn` and optional `anim`, `anmg`, `anmh` children. The latter name curves, groups and object hierarchies. |
 | `path`, `lght`, `port`, `comb`, `sanm` | Named `DATA` records and nested `SCOP` trees for paths, lights, portal sectors, melee state machines and animation sets. A config name is a 32-bit FNV id. The `bnd_` config stores its path reference as an FNV word. |
 | `entc`, `wpnc`, `ordc`, `expc` | `TYPE` and `BASE` strings followed by repeated `PROP` hash/string pairs. A parent may come from another package or a shared archive. |
 | `modl`, `segm` | The 72-byte model INFO places bounds after four words. MTRL has six u32 fields (flags, ARGB diffuse, ARGB specular, exponent and two parameters) followed by an optional attached-light string. Raw flags are preserved. |
-| `tex_`, `tern` | The 2D texture reader also supports L8 and A8L8. Terrain retains its patch/grid format. A name-only terrain chunk represents an empty map surface. |
+| `tex_`, `tern` | The 2D texture reader also supports L8 and A8L8. Terrain retains its patch/grid format. A name-only terrain chunk represents an empty map surface. If the map has no texture matching the detail name, the ground keeps its neutral detail sampler. |
 | `coll`, `prim` | A mesh or primitive can carry a one-byte `MASK` after its name. Primitive transforms may be relative to a skeleton node. |
 | `zaa_`, `zaf_` | Version 8 compressed banks use `SMNA/MINA/TNJA/TADA`, with signed deltas, absolute samples and runs. In a skeleton's `BIN_`, `FFAZ` contains `SREV` and `LEKS`. Each 44-byte `TNOJ` gives bone CRC, rotation xyzw, translation xyz, parent CRC and two more words. |
 | `CLTH` | Mesh name, parent and 4×3 transform, then packed texture string, vertex count, positions, UVs, fixed vertex count, counted weight strings, indexed triangles and three sets of index pairs. Each collision primitive holds a parent string, type, size, 3×3 rotation and position. |

@@ -178,14 +178,24 @@ pub fn tuning(
         last(key).map(|v| v.parse::<f64>().map_err(|_| format!("invalid infantry property {key}"))).transpose()
     };
     let or = |key: &str, default: f64| given(key).map(|v| v.unwrap_or(default));
-    // A capacity or recovery threshold left out keeps the two in order, as
-    // the game's readers do: the threshold never above the capacity.
-    let (energy_capacity, energy_min_sprint) = match (given("EnergyBar")?, given("EnergyMinSprint")?) {
-        (Some(capacity), Some(threshold)) => (capacity, threshold),
-        (Some(capacity), None) => (capacity, if capacity < DEFAULT_ENERGY_MIN_SPRINT { capacity } else { DEFAULT_ENERGY_MIN_SPRINT }),
-        (None, Some(threshold)) => (if threshold > DEFAULT_ENERGY_BAR { threshold } else { DEFAULT_ENERGY_BAR }, threshold),
-        (None, None) => (DEFAULT_ENERGY_BAR, DEFAULT_ENERGY_MIN_SPRINT),
-    };
+    // Each row can change the other limit, including a threshold inherited
+    // from a parent whose child removes the energy bar. The game takes a
+    // negative number as zero. A last row that is no number refuses.
+    given("EnergyBar")?;
+    given("EnergyMinSprint")?;
+    let mut energy_capacity = DEFAULT_ENERGY_BAR;
+    let mut energy_min_sprint = DEFAULT_ENERGY_MIN_SPRINT;
+    for (key, value) in pairs(record) {
+        let Ok(number) = value.parse::<f64>() else { continue };
+        let limit = if number > 0. { number } else { 0. };
+        if key.eq_ignore_ascii_case("EnergyBar") {
+            energy_capacity = limit;
+            energy_min_sprint = v8math::min(energy_min_sprint, limit);
+        } else if key.eq_ignore_ascii_case("EnergyMinSprint") {
+            energy_min_sprint = limit;
+            energy_capacity = v8math::max(energy_capacity, limit);
+        }
+    }
     let speed = |mode: &str| control_speed(record, mode);
     let energy_cost_jump = or("EnergyCostJump", DEFAULT_ENERGY_COST_JUMP)?;
     let energy_cost_jump_sprint = or("EnergyCostJumpSprint", DEFAULT_ENERGY_COST_JUMP_SPRINT)?;
@@ -414,6 +424,30 @@ mod tests {
         assert_eq!((low.energy_capacity, low.energy_min_sprint), (12., 12.));
         let high = tuning(&record(&[("EnergyMinSprint", "130")]), 0, 1.2, 1.4).unwrap();
         assert_eq!((high.energy_capacity, high.energy_min_sprint), (130., 130.));
+    }
+
+    #[test]
+    fn inherited_energy_limits_adjust_each_other_in_property_order() {
+        let mut rows = complete();
+        rows.push(("EnergyBar", "0"));
+        let limits = |rows: &[(&str, &str)]| {
+            let t = tuning(&record(rows), 0, 1., 1.).unwrap();
+            (t.energy_capacity, t.energy_min_sprint)
+        };
+        assert_eq!(limits(&rows), (0., 0.));
+        rows.push(("EnergyBar", "5"));
+        assert_eq!(limits(&rows), (5., 0.));
+        rows.push(("energyminsprint", "9"));
+        assert_eq!(limits(&rows), (9., 9.));
+        // A replaced row that is no number changes nothing; a negative one is
+        // zero; a last one that is no number, or is endless, refuses.
+        rows.extend([("EnergyBar", "none"), ("EnergyBar", "50"), ("EnergyMinSprint", "-3")]);
+        assert_eq!(limits(&rows), (50., 0.));
+        for value in ["none", "", "inf", "1e999"] {
+            let mut last = rows.clone();
+            last.push(("EnergyBar", value));
+            assert!(tuning(&record(&last), 0, 1., 1.).is_err(), "{value}");
+        }
     }
 
     // Rows apply in order; a row of a posture replaces the numbers it gives
