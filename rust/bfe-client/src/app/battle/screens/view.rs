@@ -231,6 +231,57 @@ pub(super) fn slot_icons<'a>(
 /// The most the message list is handed inline: a view's notices and the chat log's lines.
 const LISTED: usize = 32 + 8;
 
+/// Projects mission notices into HUD feed events, omitting non-local kills when `own_kills_only`
+/// is enabled. Chat, objective/mission notices and command post notices are handled separately
+/// and always remain visible.
+fn collect_notice_events<'a>(
+    notices: &'a [mission::NoticeAt],
+    local_slot: Option<usize>,
+    own_kills_only: bool,
+    name: impl Fn(mission::Participant) -> &'a str,
+) -> SmallVec<[Event<'a>; LISTED]> {
+    notices
+        .iter()
+        .filter_map(|n| {
+            let (audience, message) = match &n.value {
+                mission::Notice::Message { team, key } => {
+                    (audience(*team), Message::Notice(Caption::Key(key.as_str())))
+                }
+                // A voice-over is heard, not shown.
+                mission::Notice::Voice { .. } => return None,
+                mission::Notice::Kill {
+                    killer,
+                    victim,
+                    weapon,
+                } => {
+                    if own_kills_only && !mission::kill_involves_local(local_slot, *killer, *victim) {
+                        return None;
+                    }
+                    let victim = name(*victim);
+                    let killer = killer.map(&name).unwrap_or("");
+                    let weapon = weapon.as_str();
+                    (
+                        Audience::All,
+                        Message::Kill {
+                            killer,
+                            victim,
+                            weapon,
+                            weapon_name: None,
+                        },
+                    )
+                }
+            };
+            Some(Event {
+                sequence: n.sequence,
+                // Listed for the message list's own time, from the tick the notice was made.
+                until_tick: n.until.saturating_add(MESSAGE_TICKS - NOTICE_TICKS),
+                audience,
+                message,
+            })
+        })
+        .collect()
+}
+
 /// Adds the chat lines to the kill messages and notices, in the order they came. The screen
 /// lists them together in Classic and draws the chat on rows of its own in Enhanced.
 pub(super) fn list_chat<'a>(events: &mut SmallVec<[Event<'a>; LISTED]>, chat: &'a [ChatMessage]) {
@@ -297,6 +348,7 @@ pub(super) fn observed<R>(
     tags: &[NameTag<'_>],
     seated: super::ground::Seated,
     stats_due: bool,
+    own_kills_only: bool,
     chat: &[ChatMessage],
     mut eyes: Option<(&mut crate::graphics::eye_hud::Frame, f32)>,
     fraction: f32,
@@ -565,44 +617,12 @@ pub(super) fn observed<R>(
             (change.sequence, change.tick, crate::online::hud::post_change_line(&hud.strings, change, team))
         })
         .collect();
-    let mut events: SmallVec<[_; LISTED]> = observed
-        .notices
-        .iter()
-        .filter_map(|n| {
-            let (audience, message) = match &n.value {
-                mission::Notice::Message { team, key } => {
-                    (audience(*team), Message::Notice(Caption::Key(key.as_str())))
-                }
-                // A voice-over is heard, not shown.
-                mission::Notice::Voice { .. } => return None,
-                mission::Notice::Kill {
-                    killer,
-                    victim,
-                    weapon,
-                } => {
-                    let victim = name(*victim);
-                    let killer = killer.map(name).unwrap_or("");
-                    let weapon = weapon.as_str();
-                    (
-                        Audience::All,
-                        Message::Kill {
-                            killer,
-                            victim,
-                            weapon,
-                            weapon_name: None,
-                        },
-                    )
-                }
-            };
-            Some(Event {
-                sequence: n.sequence,
-                // Listed for the message list's own time, from the tick the notice was made.
-                until_tick: n.until.saturating_add(MESSAGE_TICKS - NOTICE_TICKS),
-                audience,
-                message,
-            })
-        })
-        .collect();
+    let mut events = collect_notice_events(
+        &observed.notices,
+        local.map(|(slot, _)| slot),
+        own_kills_only,
+        name,
+    );
     events.extend(post_lines.iter().map(|(sequence, tick, line)| Event {
         // Apart from the notices' numbers.
         sequence: sequence | 0x8000_0000,
@@ -1263,5 +1283,93 @@ mod tests {
             100,
         );
         assert!(hot.overheated && hot.refire.is_some());
+    }
+
+    #[test]
+    fn own_kills_only_hides_bot_ai_hero_and_other_human_kills_while_keeping_own_and_notices() {
+        let names = Names {
+            profile: "Juniper".into(),
+            buildings: Vec::new(),
+            classes: [(1, "Trooper".into()), (2, "Droid".into()), (9, "Obi-Wan".into()), (10, "Maul".into())].into(),
+            heroes: vec!["Obi-Wan".into(), "Maul".into()],
+            bots: Default::default(),
+        };
+        let me = mission::Participant { slot: 0, human: true, class: Some(1) };
+        let me_hero = mission::Participant { slot: 0, human: true, class: Some(9) };
+        let bot_a = mission::Participant { slot: 1, human: false, class: Some(1) };
+        let bot_b = mission::Participant { slot: 2, human: false, class: Some(2) };
+        let ai_hero = mission::Participant { slot: 3, human: false, class: Some(10) };
+        let guest = mission::Participant { slot: 4, human: true, class: Some(1) };
+        let wire_name = |slot: usize| match slot {
+            0 => "LOCAL",
+            1 => "CT 101",
+            2 => "B1 202",
+            3 => "Maul",
+            4 => "Guest",
+            _ => "",
+        };
+        let resolve = |actor: mission::Participant| names.name(0, actor, wire_name(actor.slot));
+        let notice = |seq: u32, value: mission::Notice| mission::NoticeAt {
+            sequence: seq,
+            until: 400 + seq,
+            value,
+        };
+        let notices = vec![
+            // 1: Mission / objective notice (always visible)
+            notice(1, mission::Notice::message(None, "mission.objective")),
+            // 2: Ordinary bot kills ordinary bot (hidden when own_kills_only)
+            notice(2, mission::Notice::Kill { killer: Some(bot_a), victim: bot_b, weapon: mission::label("") }),
+            // 3: AI hero kills ordinary bot (hidden when own_kills_only)
+            notice(3, mission::Notice::Kill { killer: Some(ai_hero), victim: bot_a, weapon: mission::label("") }),
+            // 4: Ordinary bot kills AI hero (hidden when own_kills_only)
+            notice(4, mission::Notice::Kill { killer: Some(bot_a), victim: ai_hero, weapon: mission::label("") }),
+            // 5: Another human player kills a bot online (hidden when own_kills_only)
+            notice(5, mission::Notice::Kill { killer: Some(guest), victim: bot_b, weapon: mission::label("") }),
+            // 6: Local player kills bot (foot, vehicle, turret or mine)
+            notice(6, mission::Notice::Kill { killer: Some(me), victim: bot_b, weapon: mission::label("") }),
+            // 7: Local player kills bot while playing as hero
+            notice(7, mission::Notice::Kill { killer: Some(me_hero), victim: bot_b, weapon: mission::label("") }),
+            // 8: Local player killed by AI hero
+            notice(8, mission::Notice::Kill { killer: Some(ai_hero), victim: me, weapon: mission::label("") }),
+            // 9: Local player suicide
+            notice(9, mission::Notice::Kill { killer: Some(me), victim: me, weapon: mission::label("") }),
+            // 10: Local player death by scenery (no killer)
+            notice(10, mission::Notice::Kill { killer: None, victim: me, weapon: mission::label("") }),
+            // 11: Local player killed by unmanned auto-turret
+            notice(11, mission::Notice::Kill { killer: None, victim: me, weapon: mission::unmanned_gun_label(Some("cis_bldg_turret")) }),
+            // 12: Bot suicide / scenery death (hidden when own_kills_only)
+            notice(12, mission::Notice::Kill { killer: None, victim: bot_b, weapon: mission::label("") }),
+        ];
+        let chat = [ChatMessage {
+            channel: ChatChannel::Global,
+            name: "Guest".into(),
+            text: "Hello".into(),
+            time: 0.,
+            tick: Some(120),
+        }];
+
+        // Default (ALL): every kill, mission notice and chat line appears.
+        let mut all = collect_notice_events(&notices, Some(0), false, resolve);
+        list_chat(&mut all, &chat);
+        let all_seqs: Vec<u32> = all.iter().filter(|e| !matches!(e.message, Message::Chat { .. })).map(|e| e.sequence).collect();
+        assert_eq!(all_seqs, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        assert!(all.iter().any(|e| matches!(e.message, Message::Chat { text: "Hello", .. })));
+
+        // Filtered (MY KILLS AND DEATHS): only mission notice, chat, and local player's own kills/deaths appear.
+        let mut own = collect_notice_events(&notices, Some(0), true, resolve);
+        list_chat(&mut own, &chat);
+        let own_seqs: Vec<u32> = own.iter().filter(|e| !matches!(e.message, Message::Chat { .. })).map(|e| e.sequence).collect();
+        assert_eq!(own_seqs, vec![1, 6, 7, 8, 9, 10, 11]);
+        assert!(own.iter().any(|e| matches!(e.message, Message::Chat { text: "Hello", .. })));
+
+        // Switching back to ALL on the same observation restores recent bot and AI hero kills at once.
+        let restored = collect_notice_events(&notices, Some(0), false, resolve);
+        let restored_seqs: Vec<u32> = restored.iter().map(|e| e.sequence).collect();
+        assert_eq!(restored_seqs, vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+        // Spectator (no local slot): hides all kills when own_kills_only is on, keeps notices and chat.
+        let spec = collect_notice_events(&notices, None, true, resolve);
+        let spec_seqs: Vec<u32> = spec.iter().map(|e| e.sequence).collect();
+        assert_eq!(spec_seqs, vec![1]);
     }
 }

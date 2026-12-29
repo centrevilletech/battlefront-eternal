@@ -2094,6 +2094,11 @@ impl Hud {
         self.feed.squads = on;
     }
 
+    /// The killFeed setting: whether only the local player's kills and deaths show in the feed.
+    pub fn set_own_kills_only(&mut self, on: bool) {
+        self.feed.own_kills_only = on;
+    }
+
     pub fn frame(&mut self, bridge: &mut Bridge, receiver: &Receiver, prediction: &Replay, dt: f64) {
         // Reset before this frame's events, so a new life, remote or hull starts
         // with its own health baseline. Changing seats on the same hull keeps it.

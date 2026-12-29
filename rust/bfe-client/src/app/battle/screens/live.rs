@@ -15,6 +15,8 @@ pub(in crate::app::battle) struct Live {
     pub(super) tips: bfe_battle_ui::battle2::Tips,
     pub(super) tips_tick: Option<u32>,
     pub(super) landable: bool,
+    /// The killFeed setting: whether only the local player's kills and deaths show in the feed.
+    pub(super) own_kills_only: bool,
     binding_revision: Option<u64>,
     pub screens: Screens,
     pub art: ScreenArt,
@@ -236,6 +238,7 @@ impl Live {
             tips: Default::default(),
             tips_tick: None,
             landable: false,
+            own_kills_only: false,
             binding_revision: None,
             weapon_icons,
             screens,
@@ -290,6 +293,7 @@ impl Live {
     pub fn apply_bindings(&mut self, settings: &bfe_interface::Settings) {
         if self.binding_revision != Some(settings.revision) {
             super::refresh_screens(&mut self.screens, &mut self.tips, settings);
+            self.own_kills_only = settings.get_string("killFeed") == "own";
             self.binding_revision = Some(settings.revision);
         }
     }

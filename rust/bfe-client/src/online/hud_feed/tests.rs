@@ -5,6 +5,7 @@ use super::*;
 struct Recorder {
     events: Vec<[f64; 5]>,
     texts: Vec<String>,
+    other_kills: Vec<usize>,
 }
 impl Sink for Recorder {
     fn event(&mut self, kind: u32, a: f64, b: f64, c: f64, d: f64) {
@@ -13,6 +14,11 @@ impl Sink for Recorder {
     fn text(&mut self, value: &str) -> u32 {
         self.texts.push(value.to_uppercase());
         self.texts.len() as u32
+    }
+    fn mark_other_kill(&mut self) {
+        if let Some(last) = self.events.len().checked_sub(1) {
+            self.other_kills.push(last);
+        }
     }
 }
 
@@ -230,6 +236,69 @@ fn a_local_player_without_a_roster_name_is_player_one() {
     let receiver = Receiver::new(serde_json::Value::Null);
     feed.present(&mut hud, &own(), &world, &receiver, &teams, true, &feedback((7, 2), (0, 0), 1, -1, None));
     assert_eq!(hud.texts, ["PLAYER 1"]);
+}
+
+#[test]
+fn own_kills_only_hides_ai_hero_and_other_human_kills_in_2004_and_keeps_own() {
+    let (mut feed, mut hud, teams) = (Feed::new(tables()), Recorder::default(), teams());
+    let mut receiver = Receiver::new(serde_json::Value::Null);
+    // Slot 0: local human "Rex"; slot 1: bot "Cody"; slot 2: remote human "Guest".
+    let mut roster = vec![3, 0, 0, 0, 3];
+    for (human, name) in [(1, "Rex"), (0, "Cody"), (1, "Guest")] {
+        roster.extend([1, human, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, name.len() as u8]);
+        roster.extend(name.bytes());
+    }
+    assert_eq!(receiver.roster.receive(4, 70000, &roster), Some(()));
+    let mut spawn = vec![0; 24];
+    spawn.extend([0, 0, 0, 0, 0]);
+    assert_eq!(receiver.roster.receive(3, 65536, &spawn), Some(()));
+    let state = |id: u32, slot: u16, flags: u8| {
+        let mut bytes = vec![0; 21];
+        bytes[..4].copy_from_slice(&id.to_le_bytes());
+        bytes[4] = flags;
+        bytes[UNIT_STATE_SLOT..UNIT_STATE_SLOT + 2].copy_from_slice(&slot.to_le_bytes());
+        let mut row = [0.; r::STRIDE];
+        row[r::ID] = UNIT_STATE_ID + id as f64;
+        row[r::GENERATION] = 2.;
+        (row, bytes)
+    };
+    // Unit 8 is an AI hero, unit 9 is a bot (slot 1), unit 10 is another human (slot 2),
+    // unit 11 is an earlier life of the local player (slot 0, e.g. mine after respawn).
+    let (row, bytes) = state(8, NO_SLOT, 1);
+    feed.unit_state(&row, &bytes, &own());
+    let (row, bytes) = state(9, 1, 0);
+    feed.unit_state(&row, &bytes, &own());
+    let (row, bytes) = state(10, 2, 0);
+    feed.unit_state(&row, &bytes, &own());
+    let (row, bytes) = state(11, 0, 0);
+    feed.unit_state(&row, &bytes, &own());
+    let extended_world = |id: u32| match id {
+        10 => Some(unit(10, k::SOLDIER, 1, 1.)),
+        11 => Some(unit(11, k::SOLDIER, 1, 1.)),
+        other => world(other),
+    };
+
+    // Default (ALL): AI hero kill and other human kill both show and are marked as non-local.
+    feed.present(&mut hud, &own(), &extended_world, &receiver, &teams, true, &feedback((9, 2), (8, 2), 1, 2, None));
+    feed.present(&mut hud, &own(), &extended_world, &receiver, &teams, true, &feedback((9, 2), (10, 2), 1, 1, None));
+    assert_eq!(hud.events.len(), 2);
+    assert_eq!(hud.other_kills, [0, 1]);
+
+    // With own_kills_only enabled: AI hero kill and other human kill are hidden.
+    feed.own_kills_only = true;
+    feed.present(&mut hud, &own(), &extended_world, &receiver, &teams, true, &feedback((9, 2), (8, 2), 1, 2, None));
+    feed.present(&mut hud, &own(), &extended_world, &receiver, &teams, true, &feedback((9, 2), (10, 2), 1, 1, None));
+    feed.present(&mut hud, &own(), &extended_world, &receiver, &teams, true, &feedback((10, 2), (8, 2), 1, 2, None));
+    assert_eq!(hud.events.len(), 2);
+
+    // Local player's own kill, previous-life kill (slot match), death to AI hero, suicide, and scenery death all show.
+    feed.present(&mut hud, &own(), &extended_world, &receiver, &teams, true, &feedback((9, 2), (7, 2), 2, 1, None));
+    feed.present(&mut hud, &own(), &extended_world, &receiver, &teams, true, &feedback((9, 2), (11, 2), 2, 1, None));
+    feed.present(&mut hud, &own(), &extended_world, &receiver, &teams, true, &feedback((7, 2), (8, 2), 1, 2, None));
+    feed.present(&mut hud, &own(), &extended_world, &receiver, &teams, true, &feedback((7, 2), (7, 2), 1, 1, None));
+    feed.present(&mut hud, &own(), &extended_world, &receiver, &teams, true, &feedback((7, 2), (0, 0), 1, -1, None));
+    assert_eq!(hud.events.len(), 7);
+    assert_eq!(hud.other_kills, [0, 1], "none of the player's own kills or deaths are marked as other");
 }
 
 #[test]

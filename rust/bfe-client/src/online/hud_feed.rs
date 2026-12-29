@@ -25,6 +25,9 @@ pub trait Sink {
     fn sighted(&self, _unit: usize, _generation: f64) -> bool {
         false
     }
+    /// Marks the kill line just emitted via [`C::KILL`] as not involving the local player, so
+    /// switching to `KILL FEED: MY KILLS AND DEATHS` can hide it immediately.
+    fn mark_other_kill(&mut self) {}
 }
 impl Sink for HudModel {
     fn event(&mut self, kind: u32, a: f64, b: f64, c: f64, d: f64) {
@@ -35,6 +38,9 @@ impl Sink for HudModel {
     }
     fn sighted(&self, unit: usize, generation: f64) -> bool {
         HudModel::sighted(self, unit, generation)
+    }
+    fn mark_other_kill(&mut self) {
+        HudModel::mark_other_kill(self);
     }
 }
 
@@ -386,6 +392,8 @@ pub struct Feed {
     /// Whether the player's squad orders show: with no bots (aiMode off) there is no squad to order and the
     /// browser's game has no `ai.playerCommand`, so nothing shows.
     pub squads: bool,
+    /// The killFeed setting: whether only the local player's kills and deaths show in the feed.
+    pub own_kills_only: bool,
 }
 
 impl Feed {
@@ -414,6 +422,7 @@ impl Feed {
             trace: std::env::var_os("BFE_HUD_TRACE").is_some(),
             trace_tick: [0.; 2],
             squads: true,
+            own_kills_only: false,
         }
     }
 
@@ -742,8 +751,9 @@ impl Feed {
         self.kill(hud, own, receiver, teams, killer, victim, event.attacker_team);
     }
 
-    // killMessage: only a line a human took part in, or
-    // one a hero scored. HudModel substitutes the names into the template.
+    // killMessage: by default only a line a human took part in, or one a hero
+    // scored. With `own_kills_only`, only kills and deaths of the local player
+    // show. HudModel substitutes the names into the template.
     #[allow(clippy::too_many_arguments)]
     fn kill(
         &mut self,
@@ -755,8 +765,14 @@ impl Feed {
         victim: Unit,
         attacker_team: i32,
     ) {
-        let shown = self.human(own, receiver, &victim)
-            || killer.is_some_and(|unit| self.human(own, receiver, &unit) || self.state(&unit).is_some_and(|state| state.hero));
+        let own_kill = self.is_local(own, receiver, &victim)
+            || killer.is_some_and(|unit| self.is_local(own, receiver, &unit));
+        let shown = if self.own_kills_only {
+            own_kill
+        } else {
+            self.human(own, receiver, &victim)
+                || killer.is_some_and(|unit| self.human(own, receiver, &unit) || self.state(&unit).is_some_and(|state| state.hero))
+        };
         if !shown {
             return;
         }
@@ -765,6 +781,9 @@ impl Feed {
         // radarRelation(own.team, event.attackerTeam): the line's colour.
         let color = teams.color_relation(own.team, index(attacker_team));
         self.raise(hud, "kill", C::KILL, [kill_kind(killer, victim), killer_text as f64, victim_text as f64, color]);
+        if !own_kill {
+            hud.mark_other_kill();
+        }
     }
 
     // Whether a shot is of the crew that holds the 2004 vehicle it came from,
@@ -823,6 +842,15 @@ impl Feed {
         let local = if own.is((unit.id, unit.generation)) { receiver.roster.local } else { None };
         let slot = local.or_else(|| self.state(unit).filter(|state| state.slot != NO_SLOT).map(|state| state.slot as usize))?;
         receiver.roster.rows().nth(slot).map(|(_, character)| character)
+    }
+
+    // Whether `unit` belongs to the local player (their current body, or an earlier life
+    // sharing their roster slot such as a delayed mine kill).
+    fn is_local(&self, own: &Own, receiver: &Receiver, unit: &Unit) -> bool {
+        own.is((unit.id, unit.generation))
+            || receiver.roster.local.is_some_and(|local| {
+                self.state(unit).is_some_and(|state| state.slot != NO_SLOT && usize::from(state.slot) == local)
+            })
     }
 
     // victim.human || victim.character?.human: the client's own unit is its
