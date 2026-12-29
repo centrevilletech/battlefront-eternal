@@ -3155,14 +3155,14 @@ fn two_first_deployments_survive_a_slow_draw_at_85ms() {
 
 // One bot-held battle of the invented yard on a real server, as the min-players
 // battle below: its scratch folder, content root and starting server.
-fn held_battle(case: &str, bot_hold: &str, bot_hold_seconds: u32, bot_hold_max_seconds: u32) -> (LocalDedicatedServer, std::path::PathBuf, std::path::PathBuf) {
+fn held_battle(case: &str, bot_hold: &str, bot_hold_seconds: u32, bot_hold_max_seconds: u32, min_players: u32) -> (LocalDedicatedServer, std::path::PathBuf, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("bfe-client-bot-hold-{case}-{}", std::process::id()));
     let root = common::minimal_content_dir(&dir);
     common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
     let identity = ServerIdentity::load(&dir).unwrap();
     let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec!["swbf2/yard:cw:eli".into()], ai: "classic".into(),
         game_port: Some(0), discovery: false, gate: bfe_test_gate::OPEN, auto_spawn: false, auto_assign_teams: true,
-        bot_hold: bot_hold.into(), bot_hold_seconds, bot_hold_max_seconds, ..Default::default() };
+        bot_hold: bot_hold.into(), bot_hold_seconds, bot_hold_max_seconds, min_players, ..Default::default() };
     let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
     (server, root, dir)
 }
@@ -3181,7 +3181,7 @@ fn steps_of(server: &LocalDedicatedServer) -> usize {
 // whoever leaves, never holding again.
 #[test]
 fn a_battle_holds_its_bots_until_the_first_player_spawns() {
-    let (server, root, dir) = held_battle("first", "firstPlayer", 10, 600);
+    let (server, root, dir) = held_battle("first", "firstPlayer", 10, 600, 0);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(steps_of(&server), 0, "an empty held battle does not advance");
 
@@ -3207,13 +3207,64 @@ fn a_battle_holds_its_bots_until_the_first_player_spawns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// The only player who asked to deploy leaves before the minimum is met.
+// Two new players reaching that minimum still get to choose before bots play.
+#[test]
+fn a_held_battle_waits_for_a_current_player_to_spawn() {
+    let (server, root, dir) = held_battle("left", "firstPlayer", 10, 600, 2);
+    let idle = |_: &Receiver| (ClientCommand::default(), ClientLook::default());
+    let mut one = Player::join(&server, &root, &dir.join("one.key"), Duration::ZERO);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !one.sender.spawned {
+        assert!(Instant::now() < until, "the first client never asked to spawn");
+        one.turn(idle);
+    }
+    // Let the server receive the choice and publish the standing battle again.
+    let sent = one.receiver.latest;
+    while one.receiver.latest <= sent + 6. {
+        assert!(Instant::now() < until);
+        one.turn(idle);
+    }
+    assert_eq!(steps_of(&server), 0);
+    one.endpoint.close(0, b"leaving");
+    one.endpoint.flush().unwrap();
+    while server.udp.lock().unwrap().player_count() != 0 {
+        assert!(Instant::now() < until, "the first player never left");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    drop(one);
+
+    let mut two = Player::join(&server, &root, &dir.join("two.key"), Duration::ZERO);
+    let mut three = Player::join(&server, &root, &dir.join("three.key"), Duration::ZERO);
+    two.sender.auto_spawn = false;
+    three.sender.auto_spawn = false;
+    let choosing = |p: &Player| p.receiver.has_player_state()
+        && p.receiver.waiting_for_players.as_deref() == Some("Spawn to start the battle ...");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !choosing(&two) || !choosing(&three) {
+        assert!(Instant::now() < until);
+        two.turn(idle);
+        three.turn(idle);
+        assert_eq!(steps_of(&server), 0, "the departed player's choice started the battle");
+    }
+    two.sender.auto_spawn = true;
+    while !two.receiver.own.alive {
+        assert!(Instant::now() < until, "the new player's choice did not release the hold");
+        two.turn(idle);
+        three.turn(idle);
+    }
+    assert!(steps_of(&server) > 0);
+    drop((two, three, server));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // Hold Bots at Start on Countdown: the countdown runs from the first player in, not from the
 // battle's load. Both players in during it are told the seconds left, the world does not step
 // until it is over even with both their spawns asked for, and then both deploy: each asked once,
 // too long before the start for the world to take a request that old.
 #[test]
 fn a_held_battle_counts_down_from_its_first_player() {
-    let (server, root, dir) = held_battle("countdown", "countdown", 5, 600);
+    let (server, root, dir) = held_battle("countdown", "countdown", 5, 600, 0);
     std::thread::sleep(Duration::from_secs(4));
     assert_eq!(steps_of(&server), 0, "no player, no countdown, no battle");
 
@@ -3250,7 +3301,7 @@ fn a_held_battle_counts_down_from_its_first_player() {
 // so an empty server's playlist keeps rotating (bots play it without a human).
 #[test]
 fn a_held_battle_starts_without_a_player_after_its_longest_wait() {
-    let (server, _root, dir) = held_battle("longest", "firstPlayer", 10, 10);
+    let (server, _root, dir) = held_battle("longest", "firstPlayer", 10, 10, 0);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(steps_of(&server), 0, "still waiting within its longest wait");
     let start = Instant::now();

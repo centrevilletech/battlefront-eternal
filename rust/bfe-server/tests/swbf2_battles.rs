@@ -71,6 +71,37 @@ fn a_spectator_does_not_change_a_players_battle_or_take_a_team_slot() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// Below minPlayers, a player can already ask to deploy. A replacement who
+/// takes that player's slot must not start the battle just by joining.
+#[test]
+fn a_held_spawn_request_leaves_with_its_player() {
+    use bfe_family::GameFamily;
+    let root = temp_dir("held-spawn");
+    common::invented_battle(&root);
+    let mut host = NativeWorldHost::load_for(&root, "?map=yard&side=rep&ai=off&seed=1&mode=duel&era=cw", 1, GameFamily::Swbf2, OPEN).unwrap();
+    let one = host.add_seeded_player("one", "One", false, false, false, [1; 32]).unwrap();
+    host.handle_start("one", 1000.);
+    host.step_held(1017., 1017.).unwrap();
+    let classes = host.registry_descriptor["classes"].as_array().unwrap();
+    let id = classes.iter().find(|row| row[1] == one.class_name).unwrap()[0].as_u64().unwrap() as u16;
+    let choice = [id.to_le_bytes(), 0u16.to_le_bytes()].concat();
+    let packet = input_packet(one.generation, host.tick + 1, &[], &[(1, 3, choice)]);
+    assert!(!host.spawn_asked("one"));
+    assert!(host.handle_input("one", &packet, 1020.));
+    assert!(host.spawn_asked("one"));
+
+    let slot = host.native_by_client["one"];
+    host.remove_player("one");
+    host.add_seeded_player("two", "Two", false, false, false, [2; 32]).unwrap();
+    assert_eq!(host.native_by_client["two"], slot);
+    assert!(!host.spawn_asked("two"));
+    host.add_seeded_player("three", "Three", false, true, false, [3; 32]).unwrap();
+    assert!(host.spawn_asked("three"));
+    host.remove_player("two");
+    assert!(host.spawn_asked("three"), "another player leaving keeps this request");
+    let _ = fs::remove_dir_all(root);
+}
+
 #[path = "support/snapshot.rs"]
 mod snapshot;
 use snapshot::snapshot_world_fields;

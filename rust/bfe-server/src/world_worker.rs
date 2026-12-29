@@ -1348,8 +1348,8 @@ pub struct NativeWorldHost {
     pub dropped_ticks: u32,
     /// Most recent monotonic timestamp (`now_ms`) observed on the tick thread.
     pub last_now_ms: f64,
-    /// A player of this battle has asked to spawn (the bot hold's first player).
-    pub spawn_asked: bool,
+    /// First Player requests by native client slot (1..=256), cleared on leave.
+    spawn_asked: [bool; 257],
     /// The world waits to start: the last interval was [`NativeWorldHost::step_held`].
     held: bool,
     /// Whether the active battle has reached victory/defeat (`battle_mirror.finished`).
@@ -1899,7 +1899,7 @@ impl NativeWorldHost {
             tick: 0,
             dropped_ticks: 0,
             last_now_ms: 0.0,
-            spawn_asked: false,
+            spawn_asked: [false; 257],
             held: false,
             ended: false,
             winner: None,
@@ -2294,7 +2294,6 @@ impl NativeWorldHost {
         key: [u8; 32],
     ) -> Result<PlayerWelcome, String> {
         let welcome = self.add_player(peer_id, name, spectator, auto_spawn, team_select)?;
-        self.spawn_asked |= welcome.auto_spawn;
         if spectator { return Ok(welcome); }
         let bound = self.native_by_client.get(peer_id).and_then(|id| self.player_by_native.get(id))
             .is_some_and(|&player| self.context.owned(|w| {
@@ -2305,6 +2304,13 @@ impl NativeWorldHost {
             return Err("cannot bind dedicated player policy".into());
         }
         Ok(welcome)
+    }
+
+    /// A held battle may still need more players. Only a current player's
+    /// own spawn request (or automatic spawn on join) can release it.
+    pub fn spawn_asked(&self, peer_id: &str) -> bool {
+        self.native_by_client.get(peer_id).is_some_and(|&id| self.spawn_asked[id as usize])
+            || self.player_welcomes.get(peer_id).is_some_and(|welcome| welcome.auto_spawn)
     }
 
     /// Read back only aggregate counters. Timing uses the transport's RTT.
@@ -2744,6 +2750,7 @@ impl NativeWorldHost {
         self.answered_at.remove(peer_id);
         self.notices.leave(peer_id);
         if let Some(native_id) = self.native_by_client.remove(peer_id) {
+            self.spawn_asked[native_id as usize] = false;
             self.client_by_native.remove(&native_id);
             if self.world_admitted && self.host_handle != 0 {
                 if self.player_welcomes.get(peer_id).is_some_and(|welcome| welcome.spectator) {
@@ -3026,11 +3033,11 @@ impl NativeWorldHost {
             return true;
         }
 
-        self.spawn_asked |= pkt.edges.iter().any(|edge| edge.kind == 3);
         // A world that waits to start takes no input: a choice would grow too old to play before
         // its first tick, and moves would queue up. Left without a receipt, the player's client
         // sends the choice again, stamped anew, until the world takes it.
         if self.held {
+            self.spawn_asked[native_id as usize] |= pkt.edges.iter().any(|edge| edge.kind == 3);
             if let Some(player) = controls { player.waiting(now_ms); }
             return true;
         }
