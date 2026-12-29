@@ -277,6 +277,12 @@ struct Swbf2Input {
 }
 
 impl Swbf2Input {
+    fn movement_only(&self, slot: usize) -> bool {
+        let binding = self.banks[self.context as usize][slot];
+        let movement = Intent::Forward.bit().or(Intent::Back.bit()).or(Intent::Right.bit()).or(Intent::Left.bit());
+        !binding.is_zero() && binding.and(movement.not()).is_zero()
+    }
+
     fn held_keys(&self) -> Wide {
         self.banks[self.context as usize]
             .iter()
@@ -390,7 +396,8 @@ impl Swbf2Input {
             (Jump, Held::Space),
             (Takeoff, Held::Space),
         ] {
-            if held(intent) {
+            let direction = matches!(intent, Forward | Back | Right | Left);
+            if held(intent) || (direction && pressed(intent)) {
                 command.held |= 1 << flag as u8;
             }
         }
@@ -833,6 +840,16 @@ impl BattleInput {
         if let Some(side) = self.controller.button(key, down) { self.device.press_fire(side); }
     }
 
+    pub(crate) fn gunner_boost(&self, flight: &mut ClientFlightCommand) {
+        let Some(input) = &self.swbf2 else { return };
+        let pilot = &input.banks[ControlContext::Starfighter as usize];
+        if self.controller.gunner_boost || input.down.iter().zip(pilot).any(|(down, binding)| {
+            *down && !binding.and(Intent::Boost.bit()).is_zero()
+        }) {
+            flight.held |= 1 << FlightHeld::Boost as u8;
+        }
+    }
+
     pub(crate) fn controller_primary_only(&self) -> bool {
         self.controller.firing_primary() && !self.device.primary_down()
             && self.device.fire[0] == self.controller.fire_presses[0]
@@ -859,6 +876,53 @@ impl BattleInput {
             input.impulses = Wide::ZERO;
             input.reset_sprint();
         }
+    }
+
+    /// Track the physical level only. A menu click or key must never
+    /// create a gameplay press, even if the page closes on this event.
+    pub(crate) fn deployment_button(&mut self, trigger: InputTrigger, down: bool) {
+        let Some(at) = index(trigger) else { return };
+        if let Some(input) = &mut self.swbf2 {
+            input.down[at] = down && input.movement_only(at);
+            input.held = input.held_keys();
+        } else {
+            let down = down && self.device.ground.movement_only(trigger);
+            match trigger {
+                InputTrigger::Key(_) => self.device.keys.0[at] = down,
+                InputTrigger::Mouse(id) => self.device.mouse_buttons[id as usize] = down,
+                _ => {}
+            }
+        }
+    }
+
+    /// A deployment sends a neutral command. Keep only physical movement
+    /// holds so releasing a key on the page also cancels its return.
+    pub(crate) fn sample_deployment(
+        &mut self, tick: u32, generation: u32, aspect: f64, mouse_scale: f64, invert: bool,
+    ) -> (BattleCommands, Swbf2Actions) {
+        let mut down = [false; DEVICES];
+        if let Some(input) = &self.swbf2 {
+            for (i, held) in input.down.iter().enumerate() {
+                down[i] = *held && input.movement_only(i);
+            }
+        } else {
+            for (slot, _) in self.device.ground.directions() {
+                for &trigger in slot {
+                    if let Some(i) = index(trigger) {
+                        down[i] = self.device.trigger_down(trigger) && self.device.ground.movement_only(trigger);
+                    }
+                }
+            }
+        }
+        let neutral = self.sample_battle(tick, generation, false, aspect, mouse_scale, invert);
+        if let Some(input) = &mut self.swbf2 {
+            input.down = down;
+            input.held = input.held_keys();
+        } else {
+            self.device.keys.0.copy_from_slice(&down[..KEYS]);
+            self.device.mouse_buttons.copy_from_slice(&down[KEYS..KEYS + 5]);
+        }
+        neutral
     }
 
     pub fn sample_battle(
@@ -1204,6 +1268,44 @@ mod movement_tests {
         (KeyCode::KeyD, Held::Right),
         (KeyCode::KeyA, Held::Left),
     ];
+
+    #[test]
+    fn deployment_keeps_only_directions_still_down() {
+        for mut input in each_game() {
+            let mut tick = 0;
+            input.key(KeyCode::KeyW, true);
+            assert_eq!(held_of(&mut input, &mut tick), bit(Held::Forward));
+            input.mouse(MouseButton::Left, true);
+            input.key(KeyCode::Space, true);
+            let ((cmd, ..), _) = input.sample_deployment(2, 1, 1., 1., false);
+            assert_eq!((cmd.held, cmd.actions, cmd.primary_count), (0, 0, 0));
+            let ((cmd, ..), _) = input.sample_battle(3, 2, true, 1., 1., false);
+            assert_eq!((cmd.held, cmd.actions, cmd.primary_count), (bit(Held::Forward), 0, 0));
+            input.deployment_button(InputTrigger::Key(KeyCode::KeyW), false);
+            input.deployment_button(InputTrigger::Key(KeyCode::KeyA), true);
+            input.sample_deployment(4, 2, 1., 1., false);
+            assert_eq!(input.sample_battle(5, 3, true, 1., 1., false).0 .0.held, bit(Held::Left));
+            input.clear();
+            assert_eq!(input.sample_battle(6, 3, true, 1., 1., false).0 .0.held, 0);
+        }
+    }
+
+    #[test]
+    fn a_direction_tapped_between_samples_moves_once() {
+        for mut input in each_game() {
+            let mut tick = 0;
+            for (code, flag) in DIRECTIONS {
+                input.key(code, true);
+                input.key(code, false);
+                assert_eq!(held_of(&mut input, &mut tick), bit(flag));
+                assert_eq!(held_of(&mut input, &mut tick), 0);
+                input.key(code, true);
+                input.key(code, false);
+                input.clear();
+                assert_eq!(held_of(&mut input, &mut tick), 0);
+            }
+        }
+    }
 
     #[test]
     fn every_movement_key_moves_alone_and_opposites_both_reach_the_command() {

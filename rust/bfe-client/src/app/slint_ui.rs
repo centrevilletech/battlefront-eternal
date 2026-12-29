@@ -656,6 +656,10 @@ impl SlintHost {
         self.root.set_shell_visible(visible);
     }
 
+    pub(super) fn start_battle(&mut self) {
+        self.motion.start_battle();
+    }
+
     pub fn sync_battle(&mut self, battle: &mut super::battle::BattleController) {
         super::slint_battle::sync_battle(&self.root, &self.battle_lists, battle);
         self.motion.sync_battle(&self.root);

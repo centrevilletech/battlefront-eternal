@@ -1659,6 +1659,28 @@ impl Sender {
         w.tick = own.tick;
         self.yaw += w.left;
     }
+    /// Clamp each mouse event before another can cancel it. The displayed
+    /// pitch already includes the loose counts from the previous frame.
+    pub(crate) fn limit_pitch(&self, receiver: &Receiver, device: &mut crate::input::Input) {
+        let own = &receiver.own;
+        if !own.alive || own.mount.is_some() || own.remote.is_some() || own.walker
+            || own.flight.is_some() || receiver.space_mounted() || own.lock > 0. {
+            return;
+        }
+        let Some(turn) = self.turns.get(own.class) else { return };
+        let loose = &self.history.loose;
+        let rate = turn.max_turn * loose.scale / (2048. * self.look_zoom(own));
+        if !rate.is_finite() || rate <= 0. { return; }
+        let body = Soldier {
+            pitch_limits: turn.pitch_limits,
+            posture: Posture::from_u8(own.posture as u8).unwrap_or_default(),
+            air: if own.air == 0 { None } else { Air::from_u8(own.air - 1) },
+            ..Default::default()
+        };
+        let signed = if loose.invert { rate } else { -rate };
+        device.limit_pitch(body.pitch_range().map(|stop| loose.y + (stop - self.pitch) / signed));
+    }
+
     /// The frame's loose look: the mouse counts `look` holds that the input
     /// clock, `alpha` of the way into its tick, has not put in a command,
     /// with the mouse settings the next command will carry.
@@ -3233,6 +3255,39 @@ mod tests {
         assert_eq!(sent(&receiver), (vec![], 0, false));
         receiver.own.flight = Some(0);
         assert_eq!(sent(&receiver), (vec![takeoff], 1 << 9, true));
+    }
+
+    #[test]
+    fn reversing_at_a_pitch_stop_moves_away_immediately() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.alive = true;
+        receiver.own.generation = 1.;
+        receiver.own.class = 0;
+        receiver.own.zoom = 1.;
+        let upper = 1.1;
+        receiver.own.pitch = upper;
+        let mut sender = Sender::new(&[ClassTurn::classic(4., [-0.8, upper])]);
+        for (stop, invert, out) in [(upper, false, -80.), (-0.8, true, -80.)] {
+            receiver.own.pitch = stop;
+            sender.pitch = stop;
+            let mut device = crate::input::Input::default();
+            sender.set_loose(&ClientLook::default(), 1., invert, 0.);
+            for dy in [out, -out] {
+                device.motion(2., dy);
+                sender.limit_pitch(&receiver, &mut device);
+            }
+            sender.set_loose(&device.loose_look(), 1., invert, 0.5);
+            sender.preview(&receiver);
+            assert!((sender.pitch - stop).abs() > 0.1);
+            // A frame between commands already showed the reversal.
+            device.motion(0., -out);
+            sender.limit_pitch(&receiver, &mut device);
+            let (_, look) = device.take(1, 1);
+            assert_eq!((look.x, look.y), (4., -2. * out));
+        }
     }
 
     #[test]

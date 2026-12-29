@@ -193,13 +193,15 @@ impl Walker {
         // the body.
         let target = (newest - 1.25 * interval).max(oldest);
         let dt = dt.max(0.);
-        self.clock += dt * 60.;
-        if cut || !(target - 2. * interval..=newest).contains(&self.clock) {
-            self.clock = target;
+        let next = self.clock + dt * 60.;
+        // Catch up after a long gap, but never replay a step when the clock
+        // reaches the last correction before the next one arrives.
+        self.clock = if self.len == 1 || next < target - 2. * interval {
+            target
         } else {
-            self.clock += (target - self.clock) * (1. - (-3. * dt).exp());
-        }
-        self.clock = self.clock.clamp(oldest, newest);
+            let eased = next + (target - next) * (1. - (-3. * dt).exp());
+            eased.max(self.clock).clamp(oldest, newest)
+        };
         let after = self.ticks[..self.len].iter().position(|t| *t > self.clock).unwrap_or(self.len);
         let mut shown = if after == 0 || after == self.len {
             self.rows[after.min(self.len - 1)]
@@ -284,6 +286,40 @@ mod tests {
         let shown = display.sample(&far, Some(&body), 0., life, 0.25, 1. / 240.);
         assert_eq!(shown.position, far.position);
         assert_eq!(shown.aim_yaw, far.aim_yaw);
+    }
+
+    fn stalled_walker(interval: usize) {
+        use crate::online::receiver::Own;
+        let life = [1., 7., 1.];
+        let mut view = Walker::default();
+        let mut own = Own { walker: true, alive: true, velocity: [6., 0., 0.], ..Default::default() };
+        let mut shown = ShownWalker::default();
+        for frame in 0..(4 * interval * 32) {
+            let step = frame / (4 * interval);
+            if frame % (4 * interval) == 0 && !(17..22).contains(&step) {
+                own.tick = (step * interval) as f64;
+                own.position[0] = own.tick / 10.;
+                own.walker_roll = own.tick / 5.;
+                own.walker_mode = if step < 16 { 12 } else { 13 };
+                own.walker_time = ((step % 16) * interval) as f64 / 60.;
+            }
+            let next = view.sample(&own, life, 1. / 240.);
+            assert!(next.position[0] >= shown.position[0] && next.position[0] <= own.position[0]);
+            assert!(next.pose[0] >= shown.pose[0] && next.pose[0] <= own.walker_roll);
+            assert!(next.mode >= shown.mode);
+            if (19..22).contains(&step) {
+                assert_eq!((next.mode, next.position), (13, own.position));
+            }
+            shown = next;
+        }
+        // Ordinary interpolation resumes when the reports return.
+        assert!(own.position[0] - shown.position[0] < 0.25 * interval as f64);
+    }
+
+    #[test]
+    fn a_walker_does_not_replay_its_unfold_after_a_gap() {
+        stalled_walker(1);
+        stalled_walker(3);
     }
 
     // The player's droideka rolls at 6 m/s; a correction arrives every tick

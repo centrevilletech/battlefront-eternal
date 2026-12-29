@@ -402,12 +402,14 @@ pub struct Controller {
     /// The seat is a 2005 turret on a server that turns it by its class speeds: the look stick
     /// is a speed (sent as the pad's axes), not mouse movement the turret would bank.
     pub rate_turret: bool,
+    pub(crate) gunner_boost: bool,
 }
 
 impl Controller {
     pub fn clear(&mut self) {
         self.held = 0;
         self.pressed = 0;
+        self.gunner_boost = false;
         self.axes = [0.; 4];
         self.stance_tap = None;
         self.full_ticks = 0;
