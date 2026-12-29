@@ -66,6 +66,48 @@ pub(crate) fn shown_craft<'a>(receiver: &'a super::receiver::Receiver, meta: Opt
     ships
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum Surface {
+    Craft(u32, u32),
+    Body(u32),
+}
+
+pub(crate) struct Sight {
+    pub eye: [f64; 3],
+    pub aim: [f64; 3],
+    pub weapon_origin: [f64; 3],
+    pub far: f64,
+}
+
+/// The first surface under the displayed sight. The craft meshes live outside
+/// the ordinary ray query, so stop at cover before testing their hulls.
+pub(crate) fn aimed_surface(
+    collision: &mut CollisionOwner, world: u32, ignore: i32, bounds: &bfe_sim::space::bounds::SpaceBounds,
+    Sight { eye, aim, weapon_origin, far }: Sight, ships: &[Ship<'_>],
+) -> Option<Surface> {
+    let delta = std::array::from_fn(|i| aim[i] - eye[i]);
+    let length = collision::dot(delta, delta).sqrt();
+    if !length.is_finite() || length <= f64::EPSILON || !far.is_finite() || far <= 0. {
+        return None;
+    }
+    let dir = delta.map(|d| d / length);
+    // As for the weapon's building check, see through hangar membranes. The
+    // total distance includes any steps past a shield on the way to a wall.
+    let world_hit = bfe_sim::space::flight::cast_flyer_ray(eye, dir, far, ignore, bounds, collision, world as usize);
+    let stop = world_hit.as_ref().map_or(far, |(_, _, distance)| *distance);
+    // The chase camera can sit behind or inside a parked hull. Check solid
+    // cover from the eye, but only identify craft ahead of the soldier or seat.
+    let depth = collision::dot(std::array::from_fn(|i| weapon_origin[i] - eye[i]), dir);
+    if !depth.is_finite() || depth >= stop {
+        return None;
+    }
+    let point = |distance: f64| std::array::from_fn(|i| eye[i] + dir[i] * distance);
+    if let Some((slot, generation)) = first_craft(&collision.state, point(depth.max(0.)), point(stop), ships) {
+        return Some(Surface::Craft(slot, generation));
+    }
+    Some(Surface::Body(u32::try_from(world_hit?.0).ok()?))
+}
+
 /// The first of `ships` a round from `eye` would meet before it reaches `to`.
 pub(crate) fn first_craft(state: &collision::State, eye: [f64; 3], to: [f64; 3], ships: &[Ship<'_>]) -> Option<(u32, u32)> {
     let delta = std::array::from_fn(|i| to[i] - eye[i]);

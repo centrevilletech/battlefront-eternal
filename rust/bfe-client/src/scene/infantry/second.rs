@@ -443,8 +443,6 @@ impl Scene {
                 None => resources.aim_ray(receiver, replay),
             };
             resources.hud.target(&mut self.bridge, receiver, replay, ray);
-            resources.hud.aimed_building = ray.filter(|_| receiver.space.is_some() && receiver.own.alive)
-                .and_then(|ray| replay.aimed_building(receiver, ray, camera.far()));
             let reticle = mounted.or_else(|| {
                 resources
                     .reticle_point(receiver, replay)
@@ -457,6 +455,13 @@ impl Scene {
             resources
                 .hud
                 .aim(&mut self.bridge, camera.snapshot(), reticle, &resources.hulls);
+            // A ship gun is flown with the craft but drawn by the gunner's camera.
+            let chase_origin = mounted.filter(|_| receiver.space.is_some()).and_then(|_| {
+                let craft = resources.space_fleet.as_ref().and_then(|fleet| fleet.chase_origin);
+                craft.or_else(|| resources.cameras.mounted_chase_origin())
+            });
+            let ignored = resources.cameras.subject();
+            resources.hud.aimed_space = resources.hud.space_hit(receiver, replay, camera, ray, chase_origin, ignored);
             if let Some((frame, alpha)) = receiver
                 .space
                 .as_ref()

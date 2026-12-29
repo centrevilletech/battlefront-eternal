@@ -697,23 +697,6 @@ pub(super) fn observed<R>(
                 lock: Lock::None,
                 ..Target::default()
             })
-        })
-        .or_else(|| {
-            if phase != Phase::Playing {
-                return None;
-            }
-            let building = hud.aimed_building?;
-            let label = names.buildings.get(building).filter(|name| !name.is_empty())?;
-            let shown = hud.building_target(receiver.space.as_ref()?.latest()?, building)?;
-            Some(Target {
-                subject: Subject { id: shown.id, generation: 0 },
-                team: shown.team,
-                name: Caption::Literal(label),
-                health: Some(gauge(shown.value, shown.value, shown.maximum)),
-                lock: Lock::None,
-                shielded: shown.shielded,
-                ..Target::default()
-            })
         });
     let aim = Aim {
         position: Some([hud.reticle_at[0] as f32, hud.reticle_at[1] as f32]),
@@ -892,6 +875,49 @@ pub(super) fn observed<R>(
     consume(&shown)
 }
 
+/// A direct sighting in Space. Resolve the current life again at draw time, without
+/// borrowing health from a previous hit, a held lock or a linked system's whole group.
+pub(super) fn space_target<'a>(
+    hud: &Hud, receiver: &'a Receiver, systems: &'a [mission::System], names: &'a Names,
+    catalog: &bfe_render::hud_model2::catalog::Catalog,
+) -> Option<Target<'a>> {
+    use crate::online::hud::SpaceHit;
+    let frame = receiver.space.as_ref()?.latest()?;
+    match hud.aimed_space? {
+        SpaceHit::Craft { slot, generation, profile } => {
+            let hull = frame.hulls.iter().find(|h| h.id == slot as usize && h.generation == generation)?;
+            let (hp, max) = (hull.health as f32, hull.max_health as f32);
+            if frame.mount == Some(hull.id) || !(hp.is_finite() && hp > 0. && max.is_finite() && max > 0.) {
+                return None;
+            }
+            let name = frame.labels.as_ref().and_then(|labels| labels.craft.get(profile))
+                .map_or(Caption::Literal(""), |label| super::flight::caption(label, catalog));
+            Some(Target {
+                subject: Subject { id: bfe_sim::units::target_lock::CRAFT_ID + slot, generation },
+                team: hull.team,
+                name,
+                health: Some(gauge(hp, hp, max)),
+                ..Target::default()
+            })
+        }
+        SpaceHit::Building(building) => {
+            let placed = bfe_sim::wire::mission::Placed::Building(u16::try_from(building).ok()?);
+            let system = systems.iter().find(|s| s.state.placed == placed);
+            let label = names.buildings.get(building).map(String::as_str).filter(|name| !name.is_empty())
+                .or_else(|| system.map(|s| s.name.as_str()))?;
+            let shown = hud.building_target(frame, building, system.map(|s| &s.state))?;
+            Some(Target {
+                subject: Subject { id: shown.id, generation: 0 },
+                team: shown.team,
+                name: Caption::Literal(label),
+                health: Some(gauge(shown.value, shown.value, shown.maximum)),
+                shielded: shown.shielded,
+                ..Target::default()
+            })
+        }
+    }
+}
+
 /// A target the player holds, bounded by `radius` about `point`.
 fn held_target<'a>(camera: Option<&crate::scene::View>, point: [f64; 3], radius: f64) -> Target<'a> {
     Target {
@@ -975,6 +1001,73 @@ fn named_color(name: &str) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_hover_reads_the_current_life_and_clears_on_loss() {
+        use crate::local::space::{Counts, Frame, History, Hull};
+        use crate::online::hud::SpaceHit;
+        use bfe_sim::wire::mission::{Placed, System};
+        let catalog = bfe_render::hud_model2::catalog::Catalog::default();
+        let names = Names::new("", &[], &[], &catalog);
+        let mut hud = Hud::test_repair_hud(vec![], vec![], vec![], 0);
+        let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
+        let size = Counts { fighters: 1, ..Default::default() };
+        let mut frame = Frame::reserved(size);
+        frame.hulls.push(Hull { id: 0, generation: 3, team: 2, health: 60., max_health: 80., ..Default::default() });
+        let mut history = History::new(size);
+        history.publish(&mut frame);
+        receiver.space = Some(history);
+        let mut memory = super::super::linger::TargetMemory::default();
+        let mut held = false;
+        let mut read = |hud: &Hud, receiver: &Receiver, systems: &[mission::System]| {
+            let target = space_target(hud, receiver, systems, &names, &catalog);
+            // Lost, the panel only fades out as it last was, whatever became of the target since.
+            let fading = memory.observe(target.as_ref(), 12, 0.);
+            assert_eq!(fading.is_some_and(|t| t.fading.is_some()), target.is_none() && held);
+            held |= target.is_some();
+            let t = target?;
+            let g = t.health?;
+            Some((t.team, g.value.current, g.maximum, t.shielded))
+        };
+        hud.aimed_space = Some(SpaceHit::Craft { slot: 0, generation: 3, profile: 0 });
+        assert_eq!(read(&hud, &receiver, &[]), Some((2, 60., 80., false)));
+        receiver.space.as_mut().unwrap().latest_mut().unwrap().hulls[0].health = 17.;
+        let (changed, allocations) = bfe_test_alloc::measure_thread(|| read(&hud, &receiver, &[]));
+        assert_eq!(changed, Some((2, 17., 80., false)));
+        assert_eq!(allocations, 0);
+        let hit = hud.aimed_space.take();
+        assert_eq!(read(&hud, &receiver, &[]), None, "no stale reading");
+        hud.aimed_space = hit;
+        receiver.space.as_mut().unwrap().latest_mut().unwrap().mount = Some(0);
+        assert_eq!(read(&hud, &receiver, &[]), None, "own craft");
+        receiver.space.as_mut().unwrap().latest_mut().unwrap().mount = None;
+        receiver.space.as_mut().unwrap().latest_mut().unwrap().hulls[0].health = 0.;
+        assert_eq!(read(&hud, &receiver, &[]), None, "wreck");
+        receiver.space.as_mut().unwrap().latest_mut().unwrap().hulls[0].health = 80.;
+        receiver.space.as_mut().unwrap().latest_mut().unwrap().hulls[0].generation += 1;
+        assert_eq!(read(&hud, &receiver, &[]), None, "reused slot");
+
+        // A joined client has no local systems in its flight frame. The placed
+        // building, not the system's ordinal or a shared icon, identifies it.
+        let mut systems = [mission::System {
+            name: mission::label("Relay"),
+            state: System { placed: Placed::Building(7), team: 1, alive: true,
+                health: Some([73., 90.]), shield: Some([5., 10.]), ..Default::default() },
+        }];
+        hud.aimed_space = Some(SpaceHit::Building(0));
+        assert_eq!(read(&hud, &receiver, &systems), None);
+        hud.aimed_space = Some(SpaceHit::Building(7));
+        assert_eq!(read(&hud, &receiver, &systems), Some((1, 5., 10., true)));
+        systems[0].state.shield = Some([0., 10.]);
+        assert_eq!(read(&hud, &receiver, &systems), Some((1, 73., 90., false)));
+        systems[0].state.health = Some([22., 90.]);
+        assert_eq!(read(&hud, &receiver, &systems), Some((1, 22., 90., false)));
+        systems[0].state.alive = false;
+        assert_eq!(read(&hud, &receiver, &systems), None);
+        systems[0].state.alive = true;
+        systems[0].state.health = None;
+        assert_eq!(read(&hud, &receiver, &systems), None);
+    }
 
     #[test]
     fn radar_shows_a_friendly_vehicle_once_for_its_current_passengers() {

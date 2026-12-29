@@ -1029,6 +1029,8 @@ pub(crate) struct Fleet {
     foot_view: bool,
     /// The gun's forward axis while the player sits in a turret chair: the reticle's aim.
     chair_aim: Option<Vector3>,
+    /// The displayed craft's pivot in chase view, for the HUD's near cutoff.
+    pub(crate) chase_origin: Option<[f64; 3]>,
     pub(crate) cockpit: Option<(u32, usize)>,
     /// `BFE_DEV_SWBF2_CAMERA_TRACE`: one line per drawn frame while seated in a
     /// craft, the frame's step, the craft's drawn frame and the camera.
@@ -1170,6 +1172,7 @@ impl Fleet {
             death_cam: None,
             foot_view: false,
             chair_aim: None,
+            chase_origin: None,
             cockpit: None,
             trace: std::env::var_os("BFE_DEV_SWBF2_CAMERA_TRACE")
                 .and_then(|path| std::fs::File::create(path).ok())
@@ -1297,6 +1300,7 @@ impl Fleet {
         self.drawn.clear();
         self.bone_matrices.clear();
         self.chair_aim = None;
+        self.chase_origin = None;
         let Some((frame, alpha)) = history.sample(shown) else {
             self.chase.reset();
             self.foot_view = false;
@@ -1516,6 +1520,15 @@ impl Fleet {
                     self.cockpit = Some(seat);
                     continue;
                 }
+                // Online the seat travels in the cockpit record. Use the same
+                // unbanked pose as SeatFrame, including the predicted own hull.
+                let seat = frame.cockpit.filter(|c| matches!(c.mount, super::space::instruments::Mount::Fighter(_))
+                    && c.slot == hull.id && (c.generation ^ hull.generation) & 0xffff == 0)
+                    .map_or(frame.mount_seat, |c| c.seat);
+                let pivot = seat.checked_sub(1).and_then(|i| craft.camera.seats.get(usize::from(i)))
+                    .and_then(|s| s.pivot);
+                let at = pivot.map_or(unbanked_pos, |p| add(unbanked_pos, rotate(p, unbanked_q)));
+                self.chase_origin = Some([at.x, at.y, at.z]);
             }
             self.push_drawn(index, matrix, lift, &aims);
         }
@@ -1552,6 +1565,7 @@ impl Fleet {
             death_cam: None,
             foot_view: false,
             chair_aim: None,
+            chase_origin: None,
             cockpit: None,
             trace: None,
             lens: Lens::player(1.0, 1.0, 1.0),
@@ -2444,6 +2458,75 @@ pub(crate) mod tests {
         let p169 = projection_from_hfov(&lens, 48.0 * DEG, 16.0 / 9.0, 0.3, 1000.0);
         assert!((p43[5] - p169[5]).abs() < 1e-12);
         assert!(((p169[5] / p169[0]) - (16.0 / 9.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn space_hover_skips_a_craft_behind_the_drawn_pilot_or_gunner() {
+        use crate::local::space::{instruments::{Cockpit, Mount}, Counts};
+        use crate::online::space_hulls::{aimed_surface, Ship, Sight, Surface};
+        use bfe_content::install::CollisionKernel;
+        use bfe_sim::{collision::CollisionOwner, space::{bounds::SpaceBounds, flight::SpaceFlightProfile}};
+        let mut owner = Box::new(CollisionOwner::new());
+        let vertices = [-2., -2., 0., 2., -2., 0., 0., 2., 0.];
+        let indices = [0, 2, 1];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&vertices), &indices);
+        let positions = owner.positions(&vertices);
+        let tree = owner.tree(positions, &indices, &bvh);
+        let world = owner.world(tree, -1, -1);
+        let collision = std::rc::Rc::new(std::cell::RefCell::new(owner));
+        let bounds = SpaceBounds::from_world_json(&Value::Null);
+        let profile = SpaceFlightProfile {
+            collision_tree: Some(tree), bounds_min: [-2., -2., 0.], bounds_max: [2., 2., 0.], ..Default::default()
+        };
+        let mut fleet = Fleet::of_one(7, &synthetic_fighter_def(), collision.clone(), world);
+        fleet.craft[0].camera.seats[0].pivot = Some(Vector3::new(0., 0., 2.));
+        let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+        let hull = |id, position| {
+            let mut h = Hull { id, generation: 1, class: 7, health: 50., ..Default::default() };
+            h.current.position = position;
+            h.current.rotation[3] = 1.;
+            h.previous = h.current;
+            h
+        };
+        let size = Counts { fighters: 3, ..Default::default() };
+        let mut history = History::new(size);
+        let mut frame = Frame::reserved(size);
+        frame.tick = 10;
+        frame.mount = Some(0);
+        frame.hulls.push(hull(0, [0., 0., 32.]));
+        frame.hulls[0].previous.position[2] = 28.;
+        history.publish(&mut frame);
+        let mut matrix = Matrix4::default();
+        matrix.set_position_v3(&Vector3::new(0., 0., 35.));
+        let predicted = OwnSpaceOverride::Pilot {
+            fighter_id: 0, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: Some([0., 0., 1.]),
+        };
+        // Local pilot midway between frames, then a joined gunner with a
+        // predicted hull and the seat carried by the own cockpit record.
+        for (pose, z) in [(None, 30.), (Some(&predicted), 37.)] {
+            if pose.is_some() {
+                history.latest_mut().unwrap().cockpit = Some(Cockpit {
+                    mount: Mount::Fighter(0), slot: 0, generation: 1, seat: 1, can_land: false,
+                    flight_state: 2, team: 1, hull: 50., hull_max: 80., speed: 0., speed_max: 1.,
+                    energy: 0., energy_max: 0., weapons: [None; 2], target: None,
+                });
+            }
+            fleet.sample(&history, 9.5, &mut camera, 1. / 60., pose, None);
+            assert_eq!(fleet.chase_origin, Some([0., 0., z]));
+            let eye = camera.position;
+            assert!(eye[2] < z - 1.);
+            let aim = fleet.pilot_aim(&camera).unwrap().point;
+            let others = [hull(1, [eye[0], eye[1], z - 1.]), hull(2, [eye[0], eye[1], z + 5.])];
+            let ships = others.each_ref().map(|h| Ship::new(h, &profile, 1.));
+            let sight = |origin, ships: &[Ship<'_>]| aimed_surface(&mut collision.borrow_mut(), world, -1, &bounds,
+                Sight { eye, aim, weapon_origin: origin, far: camera.far() }, ships);
+            assert_eq!(sight(eye, &ships), Some(Surface::Craft(1, 1)));
+            assert_eq!(sight(fleet.chase_origin.unwrap(), &ships), Some(Surface::Craft(2, 1)));
+            assert_eq!(sight(fleet.chase_origin.unwrap(), &ships[..1]), None);
+        }
+        camera.first_person = true;
+        fleet.sample(&history, 9.5, &mut camera, 1. / 60., Some(&predicted), None);
+        assert_eq!(fleet.chase_origin, None, "no chase cutoff in the cockpit");
     }
 
     #[test]
