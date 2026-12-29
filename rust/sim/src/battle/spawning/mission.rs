@@ -492,7 +492,7 @@ fn population(s: &Store, t: usize) -> Population {
 
 /// A character a player holds: human, with a body or a running clock (a
 /// parked place waits for a player and holds none).
-fn player_held(c: &crate::gen::Character) -> bool {
+pub(crate) fn player_held(c: &crate::gen::Character) -> bool {
     c.human && (c.unit.is_some() || c.spawn.as_ref().is_some_and(|s| s.timer.is_finite()))
 }
 

@@ -331,6 +331,7 @@ fn private_views_remove_restore_and_resync_on_the_receivers_actual_baseline() {
         pitch: Some(0.), yaw: Some(0.), state: WireRecordState::F64(0.), ..Default::default()
     };
     let mut offer = WireField { schema: f64::from(HERO_OFFER_SCHEMA), id: 3., generation: 1., ..Default::default() };
+    offer.payload.extend(super::mission::REVISION.to_le_bytes());
     write_hero_offer(&HeroOffer { slot: 3, due: 999, hero: "Private offer", class: "hero" }, &mut offer.payload);
     let display = WireField { schema: 6., id: 100007., generation: 1., payload: vec![10, 11, 12] };
     let allowed = Audience { offer: Some(3), ..Audience::default() };

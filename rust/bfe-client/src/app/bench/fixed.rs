@@ -55,7 +55,7 @@ pub(super) fn capture(
         // aiUnits=N fields N bots a team; without it the mission's own count.
         let preferences = MissionPreferences {
             bots_per_team: super::value("aiUnits").and_then(|v| v.parse().ok()),
-            heroes: heroes.then_some(HeroSettings { unlock: HeroUnlock::Seconds(1), assign: HeroAssign::Random, respawn: Some(1) }),
+            heroes: heroes.then_some(HeroSettings { unlock: HeroUnlock::Seconds(1), assign: HeroAssign::Random, respawn: Some(1), ..Default::default() }),
             ..Default::default()
         };
         let (mut setup, journal) = Prepared::developer_mission(&root, &options, &selection, preferences)?;

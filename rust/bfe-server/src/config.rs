@@ -168,12 +168,13 @@ pub struct ModeRules {
     pub hero_points: Option<u32>,
     pub hero_seconds: Option<u32>,
     pub hero_assign: Option<u32>,
+    pub hero_humans_only: Option<u32>,
     pub hero_return: Option<u32>,
 }
 
 impl ModeRules {
     // (key, field, lowest, highest), in the order they are read and written.
-    fn fields(&mut self) -> [(&'static str, &mut Option<u32>, u32, u32); 18] {
+    fn fields(&mut self) -> [(&'static str, &mut Option<u32>, u32, u32); 19] {
         [
             ("conquestAiUnits", &mut self.conquest_ai_units, 0, 64),
             ("conquestTimer", &mut self.conquest_timer, 0, 600),
@@ -192,6 +193,7 @@ impl ModeRules {
             ("heroPoints", &mut self.hero_points, 0, 1000),
             ("heroSeconds", &mut self.hero_seconds, 0, 3600),
             ("heroAssign", &mut self.hero_assign, 0, 2),
+            ("heroHumansOnly", &mut self.hero_humans_only, 0, 1),
             ("heroReturn", &mut self.hero_return, 0, 3600),
         ]
     }
@@ -1221,7 +1223,8 @@ pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
         }
         if rules.heroes == Some(1) {
             for (key, value) in [("heroUnlock", rules.hero_unlock), ("heroPoints", rules.hero_points),
-                ("heroSeconds", rules.hero_seconds), ("heroAssign", rules.hero_assign), ("heroReturn", rules.hero_return)] {
+                ("heroSeconds", rules.hero_seconds), ("heroAssign", rules.hero_assign),
+                ("heroHumansOnly", rules.hero_humans_only), ("heroReturn", rules.hero_return)] {
                 if let Some(value) = value {
                     out.push_str(&format!("&{key}={value}"));
                 }
@@ -2067,12 +2070,14 @@ mod tests {
             "heroes": 1, "heroUnlock": 1, "heroPoints": 10, "heroSeconds": 45, "heroAssign": 2, "heroReturn": 0
         }})).unwrap();
         assert_eq!(ServerConfig::from_json_value(&on.to_json_value()).unwrap().mode_rules, on.mode_rules);
+        assert!(on.to_json_value()["modeRules"].get("heroHumansOnly").is_none());
         assert_eq!(with_ai_settings("?map=nab2&side=rep&ai=enhanced&seed=1", &on), "?map=nab2&side=rep&ai=enhanced&seed=1");
         assert_eq!(with_ai_settings("?map=swbf2/kas2&mode=con", &on),
             "?map=swbf2/kas2&mode=con&heroes=1&heroUnlock=1&heroPoints=10&heroSeconds=45&heroAssign=2&heroReturn=0");
-        let off = ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"heroes": 0, "heroPoints": 10}})).unwrap();
+        let off = ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"heroes": 0, "heroPoints": 10, "heroHumansOnly": 1}})).unwrap();
         assert_eq!(with_ai_settings("?map=swbf2/kas2&mode=con", &off), "?map=swbf2/kas2&mode=con&heroes=0");
         assert!(ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"heroAssign": 3}})).is_err());
+        assert!(ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"heroHumansOnly": 2}})).is_err());
     }
 
     #[test]
