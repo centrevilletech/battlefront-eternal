@@ -53,56 +53,12 @@ export component SpawnWaveCount inherits Rectangle {
     in property <float> ring;
     in property <CountMotionModel> motion;
     in property <length> size: 21 * Theme.vh;
-    // Horizontal centre of the dial and panel (screen centre, or the middle column on Select Soldier).
-    in property <length> center-x: self.width / 2;
-    // When over the Select Soldier middle column, shrink long localized captions to stay inside it.
-    in property <length> column-width: 0px;
     // Alone over the battle (the page put away for the wave): the themes' panel behind it, and the key that
     // brings the page back before the game's line (Esc, or the pad's Back button).
     in property <bool> alone;
     // Fades the backing panel and key badge in as the spawn page fades away.
     in property <float> panel-opacity: 1;
     property <length> key-size: clamp(1.3 * Theme.vh, 10px, 14px);
-    property <string> back-key: Theme.controller-back != "" ? Theme.controller-back : Theme.bf2 ? "Esc" : "ESC";
-
-    // Measure the caption and Esc + note row so German and French text never spills outside the panel.
-    caption-measure := PageText {
-        visible: false;
-        x: 0px;
-        y: 0px;
-        width: self.preferred-width;
-        height: self.preferred-height;
-        role: TextRole.label;
-        text: Theme.format-label(root.caption, !Theme.bf2);
-    }
-    note-measure := PageText {
-        visible: false;
-        x: 0px;
-        y: 0px;
-        width: self.preferred-width;
-        height: self.preferred-height;
-        role: TextRole.prompt;
-        text: root.note;
-    }
-    key-measure := Text {
-        visible: false;
-        x: 0px;
-        y: 0px;
-        width: self.preferred-width;
-        height: self.preferred-height;
-        text: root.back-key;
-        font-family: Theme.font-family;
-        font-size: root.key-size;
-        font-weight: 700;
-    }
-    property <length> key-w: key-measure.preferred-width + root.key-size * 1.4;
-    property <length> max-panel-w: max(200px, root.width - 2 * Theme.bfe-gutter);
-    property <length> note-natural-w: root.alone && root.note != ""
-        ? root.key-w + 1.2 * Theme.vh + note-measure.preferred-width
-        : 0px;
-    property <length> content-w: max(caption-measure.preferred-width, root.note-natural-w);
-    out property <length> panel-width: min(root.max-panel-w, max(max(root.size * 1.9, 58 * Theme.vh), root.content-w + 4.8 * Theme.vh));
-    out property <length> panel-height: root.size + 13 * Theme.vh;
 
     // When the number last changed and when the count ended, on the animation clock.
     property <duration> changed-at: 0ms;
@@ -138,9 +94,11 @@ export component SpawnWaveCount inherits Rectangle {
     height: 100%;
 
     if root.alone && root.shown : Surface {
-        property <length> w: root.panel-width;
-        property <length> h: root.panel-height;
-        x: root.center-x - self.w / 2;
+        // Keep the localized key hint on its backing even in a short window.
+        property <length> w: min(parent.width - 2 * Theme.bfe-gutter,
+            max(max(root.size * 1.9, 58 * Theme.vh), hint.preferred-width + 4.8 * Theme.vh));
+        property <length> h: root.size + 13 * Theme.vh;
+        x: (parent.width - self.w) / 2;
         y: (parent.height - root.size) / 2 - 6.6 * Theme.vh;
         width: self.w;
         height: self.h;
@@ -152,7 +110,7 @@ export component SpawnWaveCount inherits Rectangle {
         property <length> r: root.size / 2;
         property <length> light: root.size * (Theme.eternal ? 0.08 : 0.072);
         property <float> lit: root.shown ? root.ring * 15 : 0;
-        x: root.center-x - root.size / 2;
+        x: (parent.width - root.size) / 2;
         y: (parent.height - root.size) / 2;
         width: root.size;
         height: root.size;
@@ -172,7 +130,7 @@ export component SpawnWaveCount inherits Rectangle {
     // The ring burst at the wave (Enhanced).
     if root.bursting : Rectangle {
         property <length> d: root.size * (0.6 + 0.9 * root.burst);
-        x: root.center-x - self.d / 2;
+        x: (parent.width - self.d) / 2;
         y: (parent.height - self.d) / 2;
         width: self.d;
         height: self.d;
@@ -182,11 +140,8 @@ export component SpawnWaveCount inherits Rectangle {
     }
 
     if root.shown : Rectangle {
-        width: parent.width;
-        height: parent.height;
         // The glow of the last three seconds, behind the number.
         if root.glow > 0 : Text {
-            x: root.center-x - parent.width / 2;
             width: parent.width;
             height: parent.height;
             text: root.count;
@@ -200,7 +155,6 @@ export component SpawnWaveCount inherits Rectangle {
             vertical-alignment: center;
         }
         Text {
-            x: root.center-x - parent.width / 2;
             width: parent.width;
             height: parent.height;
             text: root.count;
@@ -216,54 +170,46 @@ export component SpawnWaveCount inherits Rectangle {
         }
         // What is happening, above the lights; the game's own line under them when alone over the battle.
         PageText {
-            property <length> room: root.alone ? max(80px, root.panel-width - 4.8 * Theme.vh)
-                : (root.column-width > 0px ? max(80px, root.column-width - 8px) : max(80px, parent.width - 2 * Theme.bfe-gutter));
-            property <float> fit: min(1, self.room / max(1px, caption-measure.preferred-width));
             role: TextRole.label;
-            font-size: Theme.label-font-size * self.fit;
-            letter-spacing: self.font-size * 0.2;
-            x: root.center-x - self.room / 2;
+            x: 0px;
             y: (parent.height - root.size) / 2 - self.preferred-height - 2.2 * Theme.vh;
-            width: self.room;
+            width: parent.width;
             text: Theme.format-label(root.caption, !Theme.bf2);
             color: Theme.bfe-text;
             horizontal-alignment: center;
         }
-        if root.alone : HorizontalLayout {
-            property <length> note-room: max(60px, root.panel-width - 4.8 * Theme.vh - root.key-w - 1.2 * Theme.vh);
-            property <float> note-fit: min(1, self.note-room / max(1px, note-measure.preferred-width));
-            x: root.center-x - root.panel-width / 2;
-            y: (parent.height + root.size) / 2 + 1.6 * Theme.vh;
-            width: root.panel-width;
-            height: root.key-size * 2.2;
-            alignment: center;
-            spacing: 1.2 * Theme.vh;
-            opacity: root.panel-opacity;
-            Rectangle {
-                width: root.key-w;
-                border-radius: Theme.bf2 ? self.height / 2 : 3px;
-                border-width: 1px;
-                border-color: Theme.bfe-text;
-                background: Theme.bfe-text.with-alpha(0.12);
-                Text {
-                    width: 100%;
-                    height: 100%;
-                    text: root.back-key;
-                    font-family: Theme.font-family;
-                    font-size: root.key-size;
-                    font-weight: 700;
-                    color: Theme.bfe-text;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-            PageText {
-                role: TextRole.prompt;
-                font-size: Theme.prompt-font-size * parent.note-fit;
-                letter-spacing: self.font-size * 0.32;
-                text: root.note;
+    }
+    hint := HorizontalLayout {
+        visible: root.alone && root.shown;
+        x: 0px;
+        y: (parent.height + root.size) / 2 + 1.6 * Theme.vh;
+        width: parent.width;
+        height: root.key-size * 2.2;
+        alignment: center;
+        spacing: 1.2 * Theme.vh;
+        opacity: root.panel-opacity;
+        Rectangle {
+            width: key-label.preferred-width + root.key-size * 1.4;
+            border-radius: Theme.bf2 ? self.height / 2 : 3px;
+            border-width: 1px;
+            border-color: Theme.bfe-text;
+            background: Theme.bfe-text.with-alpha(0.12);
+            key-label := Text {
+                width: 100%;
+                height: 100%;
+                text: Theme.controller-back != "" ? Theme.controller-back : Theme.bf2 ? "Esc" : "ESC";
+                font-family: Theme.font-family;
+                font-size: root.key-size;
+                font-weight: 700;
+                color: Theme.bfe-text;
+                horizontal-alignment: center;
                 vertical-alignment: center;
             }
+        }
+        PageText {
+            role: TextRole.prompt;
+            text: root.note;
+            vertical-alignment: center;
         }
     }
 }
