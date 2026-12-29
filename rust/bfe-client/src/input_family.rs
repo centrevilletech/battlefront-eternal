@@ -9,6 +9,12 @@ use bfe_transport::layout::{INPUT_ACTIONS, INPUT_CODES, SWBF2_INPUT_ACTIONS, SWB
 /// The wire code a held sprint uses on foot, whatever key the player bound.
 pub const SPRINT_CODE: &str = "ShiftLeft";
 
+/// The shared gamepad travel axes are right and down. The other stick
+/// already contributed its look counts, including the player's settings.
+pub fn foot_pad([forward, right]: [f64; 2]) -> [f64; 4] {
+    [0., 0., right, -forward]
+}
+
 /// What a 2005 soldier holds that no released command carries, each with the
 /// wire code that stands for it on foot, whatever key the player bound.
 /// The roll's level uses the game's second roll key.

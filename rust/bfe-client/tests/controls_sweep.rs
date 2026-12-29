@@ -38,7 +38,13 @@ fn sample(input: &mut Input, tick: &mut u32, digest: &mut Sha256) {
     command.put(&mut a, &mut heap);
     look.put(&mut b, &mut heap);
     flight.put(&mut c, &mut heap);
-    for word in a.iter().chain(&b).chain(&c).chain(&heap) {
+    // The digest predates the stick axes. Check them and the current
+    // look offset before hashing the released layout.
+    assert_eq!(a[ClientCommand::LOOK_AT], ClientCommand::WORDS as f64);
+    let (released, axes) = a.split_at_mut(ClientCommand::FOOT_AXES);
+    assert_eq!(axes, [0., 0.]);
+    released[ClientCommand::LOOK_AT] = released.len() as f64;
+    for word in released.iter().chain(&b).chain(&c).chain(&heap) {
         digest.update(word.to_le_bytes());
     }
     digest.update([view.perspective as u8, view.map as u8, view.stats as u8]);
