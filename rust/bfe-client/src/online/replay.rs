@@ -668,10 +668,9 @@ impl Replay {
         if !length.is_finite() || length <= f64::EPSILON {
             return None;
         }
-        // A hangar membrane stops infantry rounds but leaves the ship beyond it visible.
-        let (body, _, _) = bfe_sim::space::flight::cast_flyer_ray(
-            from, dir.map(|v| v / length), far, ignore, &self.space.as_ref()?.meta.data.bounds,
-            &mut self.collision.borrow_mut(), self.world as usize,
+        let (body, _) = super::space_hulls::sight_ray(
+            &mut self.collision.borrow_mut(), self.world, ignore, &self.space.as_ref()?.meta.data.bounds,
+            (from, dir.map(|v| v / length)), far,
         )?;
         // In chase view the weapon and the camera need not see the same surface.
         if u32::try_from(body).ok()? != visible {

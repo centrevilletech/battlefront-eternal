@@ -747,7 +747,9 @@ mod tests {
         use bfe_sim::space::{bounds::SpaceBounds, flight::SpaceFlightProfile};
         let mut collision = Box::new(CollisionOwner::new());
         let (membrane, world) = low_wall(&mut collision, [2., 2.]);
-        collision.tree_masks(membrane, &[mask::SOLDIER | mask::ORDNANCE; 2]);
+        // A hangar shield as preparation writes it: solid, but to no vehicle and no flyer.
+        let shield = mask::EVERY & !(mask::VEHICLE | mask::FLYER);
+        collision.tree_masks(membrane, &[shield; 2]);
         // A fixed building behind the shield, and a craft just in front of it.
         let vertices = [-2., 0., -9., 2., 0., -9., 2., 2., -9.];
         let indices = [0, 1, 2];
@@ -785,12 +787,32 @@ mod tests {
             Sight { eye, aim: [0.5, 1., -9.], weapon_origin: eye, far: 60. }, &hidden);
         assert_eq!(past, Some(Surface::Craft(5, 8)));
 
+        // A room's wall can be solid to soldiers and shots only: no shield, and nothing shows
+        // through it, though its triangles leave flyers out as a shield's do.
+        let corners = [[-2., 0., 0.], [2., 0., 0.], [2., 2., 0.]];
+        for bits in [mask::SOLDIER | mask::ORDNANCE, mask::ORDNANCE, mask::EVERY & !(mask::BUILDING | mask::TERRAIN | mask::FLYER)] {
+            collision.tree_masks(membrane, &[bits; 2]);
+            for clear in [vec![], vec![corners]] {
+                bounds.flyer_clear = clear;
+                assert_eq!(sight(&mut collision, &bounds, &ships), None, "{bits:#b}");
+                assert_eq!(sight(&mut collision, &bounds, &[]), None, "{bits:#b}");
+            }
+        }
+        // A ship's system or gun can be solid like that too, and is found.
+        collision.tree_masks(membrane, &[shield; 2]);
+        for bits in [mask::SOLDIER | mask::VEHICLE | mask::ORDNANCE, mask::ORDNANCE] {
+            collision.tree_masks(tree, &[bits]);
+            bounds.flyer_clear = vec![corners];
+            assert_eq!(sight(&mut collision, &bounds, &[]), Some(Surface::Body(building)));
+        }
+        bounds.flyer_clear.clear();
+
         // With a solid mask it blocks both, unless the authored opening identifies
         // it as a shield. The craft lies beyond the remaining distance after that step.
         collision.tree_masks(membrane, &[mask::ALL; 2]);
         assert_eq!(sight(&mut collision, &bounds, &ships), None);
         assert_eq!(sight(&mut collision, &bounds, &[]), None);
-        bounds.flyer_clear.push([[-2., 0., 0.], [2., 0., 0.], [2., 2., 0.]]);
+        bounds.flyer_clear.push(corners);
         assert_eq!(sight(&mut collision, &bounds, &ships), Some(Surface::Craft(5, 8)));
         assert_eq!(sight(&mut collision, &bounds, &[]), Some(Surface::Body(building)));
     }
