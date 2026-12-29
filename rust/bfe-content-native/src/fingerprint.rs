@@ -1015,3 +1015,6 @@ mod layout_tests {
         assert_ne!(swbf2_files.root, swbf1_files.root);
     }
 }
+
+#[cfg(test)]
+mod canonical_tests;
