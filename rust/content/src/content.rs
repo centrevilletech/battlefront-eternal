@@ -759,11 +759,12 @@ impl Content {
         if let Some(props) = &b.props {
             // 1229-1231: present with props_collision.bin; a missing
             // index or polygon file is `new Uint32Array(null)`, empty.
+            let named = |e: String| format!("maps/{} props collision: {e}", b.map);
             let triangles = match &b.props_coll_buf {
                 Some(p) => Some((
-                    floats(p)?,
-                    match &b.props_coll_index_buf { Some(i) => indices(i)?, None => Vec::new() },
-                    match &b.props_coll_poly_buf { Some(g) => indices(g)?, None => Vec::new() },
+                    floats(p).map_err(named)?,
+                    match &b.props_coll_index_buf { Some(i) => indices(i).map_err(named)?, None => Vec::new() },
+                    match &b.props_coll_poly_buf { Some(g) => indices(g).map_err(named)?, None => Vec::new() },
                 )),
                 None => None,
             };
