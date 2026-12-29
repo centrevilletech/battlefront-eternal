@@ -90,6 +90,12 @@ triggers; LS and RS a click of the left and right stick.
 | Aim assist | On. In Instant Action the reticle slows over a visible enemy, gently follows it when the left stick leaves the dead zone and bends a shot slightly toward it. Online only the slowdown applies, and only on servers that allow it. | |
 | Menu confirm | Bottom face button (A / × / B) | Bottom or Right (B / ○ / A), useful for Nintendo-style A-to-confirm menus without changing battle bindings |
 
+On foot, push the left stick a little to walk and farther to move faster.
+Once either axis passes the movement threshold, both axes steer you, so you
+can ease sideways while moving forward. Full travel gives normal running speed.
+Sprint still needs its own control. Holding a movement key gives the keyboard
+control of movement until you release it.
+
 If a light push starts your character moving, raise **Movement Threshold** in
 **Options > Controller Options**. At 0%, movement starts as soon as the left stick
 leaves the dead zone. At the default 10%, a straight push with the default 18%

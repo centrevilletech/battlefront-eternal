@@ -371,6 +371,20 @@ pub fn stick(x: f32, y: f32, tuning: Tuning) -> [f64; 2] {
     [x * scale, y * scale]
 }
 
+/// The threshold still opens when either axis crosses it. Along this direction,
+/// stretch the remaining travel to 0..1 without clipping the smaller component.
+fn foot_axes([x, y]: [f64; 2], cutoff: f64) -> [f64; 2] {
+    let peak = jsrt::js_max(x.abs(), y.abs());
+    if peak <= cutoff {
+        return [0.; 2];
+    }
+    // The threshold lies at radius * cutoff / peak. Subtract from the
+    // peak directly so even the first push above it stays positive.
+    let radius = jsrt::js_min(jsrt::js_hypot2(x, y), 1.);
+    let scale = (peak - cutoff) / (peak - cutoff * radius);
+    [-y * scale, x * scale]
+}
+
 #[derive(Default)]
 pub struct Controller {
     held: u32,
@@ -446,7 +460,8 @@ impl Controller {
         let left = stick(lx, ly, self.tuning);
         let right = stick(rx, ry, self.tuning);
         let (travel, aim) = if pilot { (right, left) } else { (left, right) };
-        let threshold = if matches!(seat, ControlContext::Infantry | ControlContext::Jedi) {
+        let on_foot = matches!(seat, ControlContext::Infantry | ControlContext::Jedi);
+        let threshold = if on_foot {
             self.tuning.movement_threshold.min(MAX_MOVEMENT_THRESHOLD)
         } else {
             DEFAULT_MOVEMENT_THRESHOLD
@@ -482,14 +497,23 @@ impl Controller {
                 look.y +=
                     (aim[1] * counts * invert + self.assist.follow[1]) * mouse_sign / scale;
             }
-            for (on, flag) in [
-                (travel[1] < -cutoff, Held::Forward),
-                (travel[1] > cutoff, Held::Backward),
-                (travel[0] > cutoff, Held::Right),
-                (travel[0] < -cutoff, Held::Left),
-            ] {
-                if on {
-                    cmd.held |= 1 << flag as u8;
+            // Keep the direction holds for gestures, recon and seat changes. A
+            // movement key (even an opposing pair) owns the entire foot sample.
+            let keys = bfe_sim::client::FORWARD | bfe_sim::client::BACKWARD
+                | bfe_sim::client::RIGHT | bfe_sim::client::LEFT;
+            if !on_foot || cmd.held & keys == 0 {
+                if on_foot {
+                    cmd.foot_axes = foot_axes(travel, cutoff);
+                }
+                for (on, flag) in [
+                    (travel[1] < -cutoff, Held::Forward),
+                    (travel[1] > cutoff, Held::Backward),
+                    (travel[0] > cutoff, Held::Right),
+                    (travel[0] < -cutoff, Held::Left),
+                ] {
+                    if on {
+                        cmd.held |= 1 << flag as u8;
+                    }
                 }
             }
         }
@@ -614,6 +638,13 @@ impl Controller {
                 }
             }
         }
+        // The 2004 side dive and 2005 roll take a full directional press.
+        // Keep that gesture on its press tick, including at light travel.
+        let dive = !second && cmd.actions & (1 << Action::Jump as u8) != 0
+            && travel[0].abs() > cutoff;
+        if on_foot && (dive || extra.roll) {
+            cmd.foot_axes = [0.; 2];
+        }
     }
 }
 
@@ -623,6 +654,63 @@ mod tests {
     use crate::input::BattleInput;
     use ControlContext::{Infantry, Starfighter};
     use GameFamily::{Swbf1, Swbf2};
+
+    #[test]
+    fn foot_stick_scales_remaining_travel_and_keeps_shallow_diagonals() {
+        assert_eq!(foot_axes([0.05, -0.25], 0.25), [0.; 2]);
+        let [forward, right] = foot_axes([0.05, -0.25_f64.next_up()], 0.25);
+        assert!(forward > 0. && forward < 1e-12 && right > 0.);
+        for (game, seat) in [(Swbf1, Infantry), (Swbf2, Infantry), (Swbf2, ControlContext::Jedi)] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(game, seat);
+            input.controller.tuning.dead_zone = 20;
+            input.controller.tuning.movement_threshold = 25;
+            let mut sample = |x, y| {
+                input.controller.axes = [x, y, 0.35, -0.2];
+                let ((cmd, look, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
+                assert_eq!(flight.pad_axes, [0.; 4]);
+                (cmd.foot_axes, look)
+            };
+            let (rest, aim) = sample(0., -0.39);
+            assert_eq!(rest, [0.; 2]);
+            for (y, speed) in [(-0.55, 0.25), (-0.70, 0.5), (-1., 1.)] {
+                let ([forward, right], look) = sample(0., y);
+                assert!((forward - speed).abs() < 1e-6 && right == 0.);
+                assert_eq!(look, aim);
+            }
+            for radius in [0.75, 1.] {
+                for i in 0..64 {
+                    let side = f64::from(i % 16) / 8. - 1.;
+                    let (x, y) = [(side, 1.), (1., -side), (-side, -1.), (-1., side)][i as usize / 16];
+                    let scale = radius / jsrt::js_hypot2(x, y);
+                    let (x, y) = (x * scale, y * scale);
+                    let ([forward, right], look) = sample(x as f32, -y as f32);
+                    assert_eq!(look, aim);
+                    assert!((forward * x - right * y).abs() < 1e-6 && forward * y + right * x > 0.);
+                    let speed = jsrt::js_hypot2(forward, right);
+                    assert!(speed <= 1. + 1e-12);
+                    assert!(if radius == 1. { speed > 0.99999 } else { speed < 0.75 });
+                }
+            }
+            assert_eq!(sample(0., 0.).0, [0.; 2]);
+        }
+    }
+
+    #[test]
+    fn side_dive_and_roll_keep_the_direction_press_for_one_tick() {
+        for (game, button) in [(Swbf1, PadKey::South), (Swbf2, PadKey::East)] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(game, Infantry);
+            input.controller.axes[0] = 0.5;
+            input.pad_button(button, true);
+            let ((cmd, ..), extra) = input.sample_battle(1, 1, true, 1., 1., false);
+            assert_eq!(extra.roll, game == Swbf2);
+            assert_eq!(cmd.actions & (1 << Action::Jump as u8) != 0, game == Swbf1);
+            assert_eq!(bfe_sim::client::foot_movement(cmd.held, cmd.foot_axes), [0., 1.]);
+            let ((next, ..), _) = input.sample_battle(2, 1, true, 1., 1., false);
+            assert!(next.foot_axes[1] > 0. && next.foot_axes[1] < 0.5);
+        }
+    }
 
     #[test]
     fn movement_threshold_uses_travel_after_the_dead_zone_and_keeps_the_original_default() {
@@ -660,16 +748,19 @@ mod tests {
                     input.controller.tuning.movement_threshold = threshold;
                     input.controller.axes = [0.35, -0.35, 0.4, -0.3];
                     let ((cmd, look, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
-                    (cmd.held, (look.x, look.y, flight.pad_axes, input.controller.moving()))
+                    (cmd.held, cmd.foot_axes, (look.x, look.y, flight.pad_axes, input.controller.moving()))
                 };
-                let (held, aim) = sample(DEFAULT_MOVEMENT_THRESHOLD);
-                let (raised, same_aim) = sample(MAX_MOVEMENT_THRESHOLD);
+                let (held, axes, aim) = sample(DEFAULT_MOVEMENT_THRESHOLD);
+                let (raised, raised_axes, same_aim) = sample(MAX_MOVEMENT_THRESHOLD);
                 assert_eq!(same_aim, aim, "{game:?} {seat:?}");
                 if matches!(seat, Infantry | ControlContext::Jedi) {
                     assert_ne!(held, 0);
+                    assert_ne!(axes, [0.; 2]);
+                    assert_eq!(raised_axes, [0.; 2]);
                     assert_eq!(raised, 0);
                 } else {
                     assert_eq!(raised, held);
+                    assert_eq!((axes, raised_axes), ([0.; 2], [0.; 2]));
                 }
             }
         }
@@ -686,10 +777,12 @@ mod tests {
             let ((cmd, look, ..), _) = input.sample_battle(1, 1, true, 1., 0.5, false);
             assert_eq!(cmd.primary_count, 1);
             assert_ne!(cmd.held & (1 << Held::Forward as u8), 0);
+            assert_eq!(cmd.foot_axes, [1., 0.]);
             assert_eq!(cmd.held & (1 << Held::Primary as u8), 0);
             assert!(look.x > 0. && look.y > 0.);
             input.clear();
             let ((cmd, look, flight, _), _) = input.sample_battle(2, 1, true, 1., 0.5, false);
+            assert_eq!(cmd.foot_axes, [0.; 2]);
             assert_eq!(
                 (cmd.held, look.x, look.y, flight.pad_axes),
                 (0, 0., 0., [0.; 4])
@@ -713,10 +806,9 @@ mod tests {
     }
 
     // Online, a server that allows it gives a pad only a slower turn near a highlighted
-    // enemy: the player's own look counts shrink and nothing is added to the command.
-    // On foot no gamepad field is produced, so a client has nothing to claim with.
+    // enemy. The player's own look counts shrink and movement stays independent.
     #[test]
-    fn online_slowdown_only_scales_own_look_and_sends_no_gamepad_field_on_foot() {
+    fn online_slowdown_only_scales_own_look_and_keeps_foot_movement() {
         for game in [Swbf1, Swbf2] {
             let sample = |slowdown: f64| {
                 let mut input = BattleInput::default();
@@ -728,6 +820,8 @@ mod tests {
             };
             let ((plain, plain_look, plain_flight, _), _) = sample(0.);
             let ((slowed, slowed_look, slowed_flight, _), _) = sample(0.45);
+            assert_ne!(plain.foot_axes, [0.; 2]);
+            assert_eq!(plain.foot_axes, slowed.foot_axes);
             assert_eq!(
                 (slowed.held, slowed.actions, slowed.primary_count, slowed.secondary_count),
                 (plain.held, plain.actions, plain.primary_count, plain.secondary_count)

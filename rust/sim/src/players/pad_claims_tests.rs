@@ -1,14 +1,12 @@
-//! Online fairness for controller players. A command's gamepad field is read only by a
-//! flown seat, as its stick; nothing on the wire asks for aim help. A client that claims
-//! a controller on foot, with any axes and every button down, therefore gets exactly what
-//! the same keys, look counts and trigger edges give a keyboard and mouse player.
+//! On foot a gamepad may refine travel. A client that claims every button
+//! down and both sticks deflected gets no change to aim, actions or fire.
 use crate::gen::{IfEdge, Unit};
 use crate::players::commands::{apply, Command};
 use crate::players::owner::{Player, Players, Swbf2Names};
 use bfe_family::GameFamily;
 
 /// A soldier's state and shadow after four ticks of one invented command stream.
-fn soldier_after(family: GameFamily, gamepad: Option<([f64; 4], u32)>) -> Vec<(Unit, String)> {
+fn soldier_after(family: GameFamily, gamepad: Option<([f64; 4], u32)>, expected: [f64; 2]) -> Vec<(Unit, String)> {
     let mut world = crate::world::owner::World::new();
     world.movement.select_family(family).unwrap();
     crate::units::f3::f3_init_in(&mut world, 0, 0., 0);
@@ -34,18 +32,38 @@ fn soldier_after(family: GameFamily, gamepad: Option<([f64; 4], u32)>) -> Vec<(U
         let command = Command { mouse_scale: Some(1.), first_person: Some(true), view_tick: Some(tick - 1.), gamepad, ..Default::default() };
         apply(&mut world, &mut players, key, unit, &command, &looks, tick, 1., 0.);
         let body = world.sim.store.unit.get(unit).unwrap().clone();
-        states.push((body, format!("{:?}", players.shadows[unit.slot as usize])));
+        let mut shadow = players.shadows[unit.slot as usize].clone();
+        let intent = shadow.intent.as_mut().unwrap();
+        assert!((intent.forward - expected[0]).abs() < 1e-12 && (intent.right - expected[1]).abs() < 1e-12);
+        // Compare every other field against the keyboard stream.
+        (intent.forward, intent.right) = (0., 0.);
+        states.push((body, format!("{shadow:?}")));
     }
     states
 }
 
 #[test]
-fn a_claimed_controller_changes_nothing_for_a_soldier_in_either_game() {
+fn a_claimed_controller_changes_only_bounded_foot_movement_in_either_game() {
     for family in GameFamily::ALL {
-        let mouse = soldier_after(family, None);
-        assert!(mouse.iter().any(|(_, shadow)| shadow.contains("forward: 1.0")), "the stream moves the soldier");
-        for claim in [([0.; 4], 0), ([1., -1., 1., -1.], 0xffff), ([-0.3, 0.9, 0.2, -1.], 1)] {
-            assert!(soldier_after(family, Some(claim)) == mouse, "{family:?} {claim:?}");
+        let mouse = soldier_after(family, None, [1., 1.]);
+        for (claim, expected) in [
+            (([0.; 4], 0), [1., 1.]),
+            (([1., -1., 1., -1.], 0xffff), [std::f64::consts::FRAC_1_SQRT_2; 2]),
+            (([-0.3, 0.9, 0.2, -0.5], 1), [0.5, 0.2]),
+            (([0., 0., 0.03, -0.25], 0), [0.25, 0.03]),
+        ] {
+            assert!(soldier_after(family, Some(claim), expected) == mouse, "{family:?} {claim:?}");
         }
+    }
+}
+
+#[test]
+fn foot_stick_never_revives_cleared_holds_or_accepts_invalid_axes() {
+    use crate::players::commands::foot_movement;
+    assert_eq!(foot_movement([0.; 2], [1., 0.]), [0.; 2]);
+    let keys = [1., -1.];
+    for axis in [f64::NAN, f64::INFINITY, -1.01, 1.01] {
+        assert_eq!(foot_movement(keys, [axis, 0.1]), keys);
+        assert_eq!(foot_movement(keys, [0.1, axis]), keys);
     }
 }

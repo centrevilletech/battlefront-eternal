@@ -1392,13 +1392,13 @@ mod movement_tests {
             let mut tick = 0;
             input.controller.occupy(family, ControlContext::Infantry);
             // The movement stick jammed to the opposite corner, as an idle or
-            // virtual controller could rest: the pad only ever adds its own bits.
+            // virtual controller could rest: the keys still have full control.
             input.controller.axes = [-1., 1., 0., 0.];
             input.key(KeyCode::KeyW, true);
             input.key(KeyCode::KeyD, true);
-            let held = held_of(&mut input, &mut tick);
-            assert_eq!(held & bit(Held::Forward), bit(Held::Forward), "{family:?}");
-            assert_eq!(held & bit(Held::Right), bit(Held::Right), "{family:?}");
+            let ((command, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+            assert_eq!(command.held, bit(Held::Forward) | bit(Held::Right), "{family:?}");
+            assert_eq!(command.foot_axes, [0.; 2]);
             input.key(KeyCode::KeyW, false);
             input.key(KeyCode::KeyD, false);
             input.controller.axes = [0.; 4];

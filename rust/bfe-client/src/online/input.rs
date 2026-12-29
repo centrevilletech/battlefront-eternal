@@ -23,6 +23,8 @@ struct State {
     look: [f64; 2],
     /// The stick, or a gunner's turn at the sight's speed, as this command asked for it.
     axes: [f64; 4],
+    /// Forward and right for this foot command, independent of pilot controls.
+    foot_axes: [f64; 2],
     revision: f64,
     pilot: Option<bfe_sim::space::local::PilotControls>,
     seat: Seat,
@@ -39,9 +41,14 @@ fn put_contexts(x: &mut [f64], start: usize, states: &[State], buttons: f64) -> 
     let shared = rows[0];
     for (row, state) in rows.iter_mut().zip(states) {
         *row = shared;
-        if buttons != 0. || state.axes.iter().any(|a| *a != 0.) {
+        let axes = if state.foot_axes != [0.; 2] {
+            crate::input_family::foot_pad(state.foot_axes)
+        } else {
+            state.axes
+        };
+        if buttons != 0. || axes.iter().any(|a| *a != 0.) {
             row[v::FLAGS] += 16.;
-            row[v::AXES..v::AXES + 4].copy_from_slice(&state.axes);
+            row[v::AXES..v::AXES + 4].copy_from_slice(&axes);
             row[v::BUTTONS] = buttons;
         }
     }
@@ -850,8 +857,8 @@ impl Sender {
         }
         x[count] = (at - start) as f64;
         let axes = if flying { flight.pad_axes.map(|a| a.clamp(-1., 1.)) } else { [0.; 4] };
-        let turned = self.stick_turned(axes, held, receiver);
-        if turned { self.owner.revise(); }
+        let changed = self.stick_changed(axes, c.foot_axes, held, receiver);
+        if changed { self.owner.revise(); }
         let mut values = [0.; out::STRIDE];
         if self.owner.run(op::OUTBOUND_COMMAND, &mut Words::new(&x[..at]), &mut Output { values: &mut values, at: 0 }).is_err() {
             self.refused += 1;
@@ -865,11 +872,12 @@ impl Sender {
             held,
             look: [values[out::LOOK_X], values[out::LOOK_Y]],
             axes,
+            foot_axes: c.foot_axes,
             revision: values[out::REVISION],
             pilot: None,
             seat: seat(receiver),
         };
-        if turned { self.keep(state, receiver, false); }
+        if changed { self.keep(state, receiver, false); }
         if values[out::RESET] != 0. {
             self.latest = None;
             self.backup = None;
@@ -925,8 +933,7 @@ impl Sender {
                 self.infantry_count -= 1;
             }
             let to = ((self.infantry_at + self.infantry_count) % 128) as usize;
-            let forward = f64::from((c.held & (1 << 0) != 0) as u8) - f64::from((c.held & (1 << 1) != 0) as u8);
-            let right = f64::from((c.held & (1 << 2) != 0) as u8) - f64::from((c.held & (1 << 3) != 0) as u8);
+            let [forward, right] = bfe_sim::client::foot_movement(c.held, c.foot_axes);
             self.infantry_pending[to] = PendingInfantry {
                 sequence: state.sequence,
                 tick: state.tick,
@@ -999,14 +1006,14 @@ impl Sender {
         if self.presses.len() == PACKET_COMMANDS { self.presses.remove(0); }
         self.presses.push((LastInput::new(state, self.edge_id, receiver, space), 0));
     }
-    /// Whether the next command starts, changes or ends a stick turn in its
-    /// seat. On foot nothing turns by the stick's speed, and a ship battle's
-    /// pilot sends every command and its stick in his own controls.
-    fn stick_turned(&self, axes: [f64; 4], held: u32, receiver: &Receiver) -> bool {
+    /// A changed speed or direction needs a command even when the held keys
+    /// did not change. A Space pilot already sends every tick.
+    fn stick_changed(&self, axes: [f64; 4], foot_axes: [f64; 2], held: u32, receiver: &Receiver) -> bool {
         const TURN: u32 = 1 << ClientHeld::TurnRight as u32 | 1 << ClientHeld::TurnLeft as u32;
         let seat = seat(receiver);
-        if seat.is_none() || receiver.space_mounted() { return false; }
+        if receiver.space_mounted() { return false; }
         let before = self.latest.filter(|s| s.seat == seat).unwrap_or_default();
+        if seat.is_none() { return foot_axes != before.foot_axes; }
         // The server adds the turn keys to the stick.
         axes != before.axes || axes != [0.; 4] && (held ^ before.held) & TURN != 0
     }
@@ -1178,8 +1185,8 @@ impl Sender {
         }
         x[count] = (at - start) as f64;
         let axes = flight.pad_axes.map(|a| a.clamp(-1., 1.));
-        let turned = self.stick_turned(axes, held, receiver);
-        if turned { self.owner.revise(); }
+        let changed = self.stick_changed(axes, c.foot_axes, held, receiver);
+        if changed { self.owner.revise(); }
         let mut values = [0.; out::STRIDE];
         if self.owner.run(op::OUTBOUND_COMMAND, &mut Words::new(&x[..at]), &mut Output { values: &mut values, at: 0 }).is_err() {
             self.refused += 1;
@@ -1199,11 +1206,12 @@ impl Sender {
             held,
             look: [values[out::LOOK_X], values[out::LOOK_Y]],
             axes,
+            foot_axes: c.foot_axes,
             revision: values[out::REVISION],
             pilot: pilot_controls,
             seat: seat(receiver),
         };
-        if turned { self.keep(state, receiver, false); }
+        if changed { self.keep(state, receiver, false); }
         if let Some(controls) = pilot_controls {
             let space = receiver.space_mounted();
             let f = controls.flight;
@@ -1947,9 +1955,11 @@ impl Sender {
                     x[start + v::FLAGS] += flags;
                 }
                 let buttons = self.flight.as_ref().map_or(0., |flight| f64::from(flight.pad_buttons & 0xffff));
-                // A ship battle's pilot record carries each command's stick, and on foot nothing
-                // turns by it, so one context serves them all.
-                let contexts = if space_mounted || latest.seat.is_none() { [latest; PACKET_COMMANDS] } else { states };
+                // A Space pilot has a separate record. Ordinary foot commands can
+                // share one view only when no command in the packet has travel.
+                let share = space_mounted || latest.seat.is_none()
+                    && states[..commands].iter().all(|s| s.foot_axes == [0.; 2]);
+                let contexts = if share { [latest; PACKET_COMMANDS] } else { states };
                 at = put_contexts(&mut x, start, &contexts[..commands], buttons);
                 for (context, state) in states[..commands].iter().enumerate() {
                     for n in [1., state.sequence, state.tick, context as f64] {
@@ -3272,6 +3282,77 @@ mod tests {
             Ok(true)
         }).unwrap();
         assert_eq!(bni, 3);
+    }
+
+    #[test]
+    fn foot_stick_changes_keep_their_own_axes_through_loss_and_a_slow_frame() {
+        use bfe_family::GameFamily;
+        use bfe_sim::input::owner::view_flags::{FLIGHT, GAMEPAD};
+        use bfe_sim::wire::revisions::{plan, Supports, Table, SUPPORTS, WRITES_SPACE};
+        use crate::input::BattleInput;
+        use bfe_interface::hotkeys::ControlContext;
+
+        for family in GameFamily::ALL {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            (receiver.welcomed, receiver.complete, receiver.corrections, receiver.epoch) = (true, true, 1, 1.);
+            (receiver.own.generation, receiver.own.alive, receiver.latest) = (1., true, 100.);
+            receiver.control_family = family;
+            if family == GameFamily::Swbf2 {
+                receiver.swbf2_plan = Some(plan(&Table::of(WRITES_SPACE), &Supports::of(SUPPORTS)).unwrap());
+            }
+            let mut sender = Sender::for_inputs(WireInputs::new(family));
+            sender.feedback(&mut receiver);
+            let mut input = BattleInput::default();
+            input.controller.occupy(family, ControlContext::Infantry);
+            let mut expected = [[0.; 2]; 10];
+            let mut sequence = 0;
+            for batch in [1, 1, 8] {
+                let mut data = [0; 1100];
+                let mut length = 0;
+                let now = 1000. + f64::from(sequence) * (1000. / 60.);
+                let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+                    for _ in 0..batch {
+                        sequence += 1;
+                        input.controller.axes = if sequence == 10 {
+                            [0.; 4]
+                        } else {
+                            [0.04, -0.3 - sequence as f32 * 0.07, 0., 0.]
+                        };
+                        let ((cmd, look, flight, _), _) = input.sample_battle(sequence, 1, true, 1., 1., false);
+                        expected[sequence as usize - 1] = cmd.foot_axes;
+                        sender.tick(&cmd, &look, &flight, &receiver, 40., now);
+                    }
+                    let mut capture = |lane, text: bool, bytes: &[u8]| {
+                        if lane == Lane::State && !text && bytes.starts_with(b"BNI1") {
+                            length = bytes.len();
+                            data[..length].copy_from_slice(bytes);
+                        }
+                        Ok(true)
+                    };
+                    match family {
+                        GameFamily::Swbf1 => sender.released_send_with(now, &mut receiver, &mut capture),
+                        GameFamily::Swbf2 => sender.swbf2_send_with(now, &mut receiver, &mut capture),
+                    }.unwrap();
+                });
+                if sequence > 1 { assert_eq!(allocations, 0); }
+                let decoded = bfe_server::world_worker::decode_entity_input_with_records(
+                    &data[..length], family, receiver.swbf2_plan.as_ref(),
+                ).unwrap();
+                // Packet one can be lost. The next repeats it even though both held only W.
+                let commands = &decoded.packet.commands;
+                assert_eq!(commands.len(), (sequence as usize).min(PACKET_COMMANDS));
+                for command in commands {
+                    let [forward, right] = expected[command.sequence as usize - 1];
+                    assert_eq!(command.view.axes, [0., 0., right, -forward]);
+                    assert_eq!(command.view.flags as u16 & GAMEPAD != 0, command.sequence != 10);
+                    assert_eq!(command.view.flags as u16 & FLIGHT, 0);
+                }
+                for pilot in decoded.pilot_entries() {
+                    assert_eq!((pilot.controls.flight.throttle, pilot.controls.flight.roll), (0., 0.));
+                }
+                receiver.latest += f64::from(batch);
+            }
+        }
     }
 
     #[test]

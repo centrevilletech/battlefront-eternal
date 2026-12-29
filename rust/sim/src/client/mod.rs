@@ -60,6 +60,13 @@ fn action(bits: u32, key: Action) -> bool { bits & (1 << key as u8) != 0 }
 fn axis(bits: u32, plus: u32, minus: u32) -> f64 {
     f64::from(bits & plus != 0) - f64::from(bits & minus != 0)
 }
+
+/// Forward and right, for both the body replay and the local turn preview.
+pub fn foot_movement(held: u32, stick: [f64; 2]) -> [f64; 2] {
+    let keys = [axis(held, FORWARD, BACKWARD), axis(held, RIGHT, LEFT)];
+    crate::players::commands::foot_movement(keys, stick)
+}
+
 // The client describes subranges, not borrowed JavaScript arrays. Check both
 // overflow and the final bound before any command may mutate the session.
 fn span(words: &[f64], at: u32, count: u32, stride: usize) -> Result<&[f64], &'static str> {
@@ -108,6 +115,7 @@ pub struct ClientPrediction {
     tick: f64,
     sequence: f64,
     held: u32,
+    foot_axes: [f64; 2],
     presented: f64,
     // Each mounted trigger can fire independently, even on the same tick.
     mounted_presented: [MountedPresentation; 2],
@@ -421,6 +429,7 @@ impl ClientPrediction {
             self.arsenal.input.extend_from_slice(span(words, frame.weapons_at, frame.weapons_words, 1)?);
             self.arsenal.run(WEAPON_RESTORE)?;
             self.tick = frame.authority_tick; self.held = frame.held;
+            self.foot_axes = frame.foot_axes;
             self.sequence = 0.0;
         }
         // WeaponPrediction.presentedThrough prevents duplicated cosmetics
@@ -486,7 +495,12 @@ impl ClientPrediction {
                     counts[channel] = counts[channel].saturating_add(n); if n != 0 { ids[channel] = id; press_sequences[channel] = c.sequence; }
                 }
                 if c.tick == tick && tick_sequence == 0.0 { tick_sequence = c.sequence; }
-                if c.sent { self.held = c.held; mouse_scale = if c.has_mouse_scale {c.mouse_scale}else{mouse_scale}; invert = c.invert.unwrap_or(invert); }
+                if c.sent {
+                    self.held = c.held;
+                    self.foot_axes = c.foot_axes;
+                    if c.has_mouse_scale { mouse_scale = c.mouse_scale; }
+                    invert = c.invert.unwrap_or(invert);
+                }
             }
             // presentation.beforeStep previously saved the pose just before
             // the last replayed tick. Save its notice index too, so JS can
@@ -516,8 +530,7 @@ impl ClientPrediction {
                 }
             }
             let look_yaw = self.actor.unit.aim_yaw() - yaw_before;
-            let forward = axis(self.held, FORWARD, BACKWARD);
-            let right = axis(self.held, RIGHT, LEFT);
+            let [forward, right] = foot_movement(self.held, self.foot_axes);
             self.actor.unit.input = MoveInput { forward, right, turn: axis(self.held, TURN_RIGHT, TURN_LEFT),
                 jump: action(actions, Action::Jump), crouch: action(actions, Action::Crouch),
                 prone: action(actions, Action::Prone), r#use: action(actions, Action::Use), ..MoveInput::default() };
@@ -697,6 +710,7 @@ impl ClientPrediction {
             // The authority's waiting presses at that tick, beside its weapons.
             self.arsenal.pending = waiting;
             self.tick = frame.authority_tick; self.held = frame.held;
+            self.foot_axes = frame.foot_axes;
             self.sequence = 0.0;
         }
         if !same_life { self.presented = frame.authority_tick; }
@@ -776,7 +790,12 @@ impl ClientPrediction {
                         self.swbf2_controls_held = held_c;
                     }
                 }
-                if c.sent { self.held = c.held; mouse_scale = if c.has_mouse_scale {c.mouse_scale}else{mouse_scale}; invert = c.invert.unwrap_or(invert); }
+                if c.sent {
+                    self.held = c.held;
+                    self.foot_axes = c.foot_axes;
+                    if c.has_mouse_scale { mouse_scale = c.mouse_scale; }
+                    invert = c.invert.unwrap_or(invert);
+                }
             }
             if !has_cmd_controls {
                 tick_controls.sprint = self.held & SPRINT != 0;
@@ -810,8 +829,7 @@ impl ClientPrediction {
                 }
             }
             let look_yaw = self.actor.unit.aim_yaw() - yaw_before;
-            let forward = axis(self.held, FORWARD, BACKWARD);
-            let right = axis(self.held, RIGHT, LEFT);
+            let [forward, right] = foot_movement(self.held, self.foot_axes);
             self.actor.unit.input = MoveInput { forward, right, turn: axis(self.held, TURN_RIGHT, TURN_LEFT),
                 jump: action(actions, Action::Jump), crouch: action(actions, Action::Crouch),
                 prone: false, r#use: action(actions, Action::Use), ..MoveInput::default() };

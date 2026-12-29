@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-65`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-66`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,12 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Controller movement on foot.** In `bfe-sim-66` both games use the direction
+and amount of left stick travel on foot. The server and client prediction use
+the travel axes in the existing command view. Protocol 5 and the correction
+formats are unchanged. Instant Action recordings include the movement sample
+and require the matching simulation revision.
 
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
 changes these results:

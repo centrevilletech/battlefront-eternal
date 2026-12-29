@@ -177,10 +177,16 @@ impl Commands {
         if command.invert == Some(true) { flags |= bfe_sim::input::owner::view_flags::INVERT_MOUSE; }
         if flight.invert { flags |= FLIGHT_INVERT; }
         if view_tick.is_some() { flags |= VIEW_TICK; }
-        if flight.pad_buttons != 0 || flight.pad_axes.iter().any(|v| *v != 0.) { flags |= GAMEPAD; }
+        let axes = if !flight_mode && command.foot_axes != [0.; 2] {
+            flags &= !(FLIGHT | FLIGHT_INVERT | SENSITIVITY | CURVE);
+            bfe_client::input_family::foot_pad(command.foot_axes)
+        } else {
+            flight.pad_axes
+        };
+        if flight.pad_buttons != 0 || axes.iter().any(|v| *v != 0.) { flags |= GAMEPAD; }
         entry.publication = WiView { flags: flags as f64, profile_found: true, mouse_scale: command.mouse_scale,
             aspect, view_tick: view_tick.unwrap_or(0.), sensitivity: flight.scale, curve: flight.curve,
-            axes: flight.pad_axes, buttons: flight.pad_buttons as f64, ..Default::default() };
+            axes, buttons: flight.pad_buttons as f64, ..Default::default() };
         entry.view.clear();
         // Include false and zero values too: removing the last gamepad axis
         // or leaving flight must clear yesterday's input publication fields.
@@ -240,6 +246,38 @@ impl Commands {
 mod tests {
     use super::*;
     use bfe_client::generated_input::ClientHeld;
+
+    #[test]
+    fn foot_stick_survives_a_recording_and_clears_in_the_local_mailbox() {
+        use crate::local::{tape, thread::WorldMessage};
+        for family in bfe_family::GameFamily::ALL {
+            let context = Context::new();
+            let mut commands = Commands::new(Names::new(&context, WireInputs::new(family)).unwrap());
+            for (sequence, foot_axes) in [(1., [0.5, 0.025]), (2., [0.; 2])] {
+                let message = WorldMessage::Step {
+                    command: ClientCommand {
+                        sequence, foot_axes, mouse_scale: 1.,
+                        held: u32::from(sequence == 1.) << ClientHeld::Forward as u8,
+                        ..Default::default()
+                    },
+                    look: ClientLook::default(),
+                    flight: ClientFlightCommand { scale: 1., curve: 1., ..Default::default() },
+                    infantry: None, pilot: None, view_tick: 0., fire_aim: None, flight_mode: false,
+                };
+                let mut bytes = Vec::new();
+                let kind = tape::encode(&message, &mut bytes).unwrap().unwrap();
+                let WorldMessage::Step { command, look, flight, .. } = tape::decode(kind, &bytes).unwrap() else {
+                    panic!("expected a step");
+                };
+                assert_eq!(command.foot_axes, foot_axes);
+                commands.capture(&command, &look, &flight, 1., 1., sequence, false, 1., None, false).unwrap();
+                let view = &commands.mailbox.entry.as_ref().unwrap().publication;
+                assert_eq!(view.axes, [0., 0., foot_axes[1], -foot_axes[0]]);
+                assert_eq!(view.flags as u16 & GAMEPAD != 0, sequence == 1.);
+                if sequence == 1. { assert_eq!(view.flags as u16 & FLIGHT, 0); }
+            }
+        }
+    }
 
     // A block still held when a new life starts is pressed again in it.
     #[test]
