@@ -72,16 +72,9 @@ fn count_allocs_tracks_this_thread_and_ignores_other_threads() {
     assert_eq!(cross, 0, "allocations on sibling threads must not taint this thread's count");
 }
 
-#[test]
-fn remote_chair_turns_and_fires_through_the_rear_only_with_a_full_turn() {
+fn remote_chair_mount(limits: Option<&str>) -> bfe_sim::space::objects::SpaceBuildingAttachment {
     use bfe_content::map::PlacedObject;
-    use bfe_sim::space::{
-        combat::{SpaceOrdnancePool, SpaceRng},
-        local::terminal::{advance_chair_aim, chair_aim_direction},
-        local::PilotControls,
-        objects::{aim_turret_toward, build_space_attachments_and_doors, step_turret_fire},
-    };
-    use std::f64::consts::PI;
+    use bfe_sim::space::objects::build_space_attachments_and_doors;
 
     let classes = bfe_content::json::parse(r#"{
         "entc":{"mount":{"base":"armedbuilding","properties":[
@@ -90,20 +83,34 @@ fn remote_chair_turns_and_fires_through_the_rear_only_with_a_full_turn() {
     }"#).unwrap();
     // The mounting faces +X, so crossing its rear changes the sign of world Z.
     let matrix = [0., 0., -1., 0., 0., 1., 0., 0., 1., 0., 0., 0., 0., 0., 0., 1.];
+    let mount = PlacedObject {
+        index: 0, layer: None, name: "gun".into(), class: "mount".into(),
+        base: "armedbuilding".into(), model: None, door_animation: None,
+        destroyed_model: None, unbuilt_model: None, matrix, position: [0.; 3],
+        team: 1, radius: None, collision: None, destroyed_collision: None,
+        unbuilt_collision: None, visible: true, settings: Value::Null, raw: Value::Null,
+        properties: limits.into_iter().map(|s| ("YawLimits".into(), s.into())).collect(),
+    };
+    build_space_attachments_and_doors(
+        &[mount], &[(0, 0, [None; 3])], Some(&classes), None, &[], &[], &CollisionOwner::new(),
+    ).buildings.remove(0)
+}
+
+#[test]
+fn remote_chair_turns_and_fires_through_the_rear_only_with_a_full_turn() {
+    use bfe_sim::space::{
+        combat::{SpaceOrdnancePool, SpaceRng},
+        local::terminal::{advance_chair_aim, chair_aim_direction},
+        local::PilotControls,
+        objects::{aim_turret_toward, step_turret_fire},
+    };
+    use std::f64::consts::PI;
+
     for limits in [None, Some("-180 180"), Some("0 360"), Some("-10 350"), Some("-179.9 179.9")] {
-        let mount = PlacedObject {
-            index: 0, layer: None, name: "gun".into(), class: "mount".into(),
-            base: "armedbuilding".into(), model: None, door_animation: None,
-            destroyed_model: None, unbuilt_model: None, matrix, position: [0.; 3],
-            team: 1, radius: None, collision: None, destroyed_collision: None,
-            unbuilt_collision: None, visible: true, settings: Value::Null, raw: Value::Null,
-            properties: limits.into_iter().map(|s| ("YawLimits".into(), s.into())).collect(),
-        };
-        let built = build_space_attachments_and_doors(
-            &[mount], &[(0, 0, [None; 3])], Some(&classes), None, &[], &[], &CollisionOwner::new(),
-        );
+        let mount = remote_chair_mount(limits);
+        let matrix = mount.matrix;
         for sign in [-1., 1.] {
-            let mut gun = built.buildings[0].turret.clone().unwrap();
+            let mut gun = mount.turret.clone().unwrap();
             // The parity inventory must still see the authored endpoints, even
             // when aiming can cross the rear heading in either direction.
             if let Some(pair) = limits {
@@ -144,6 +151,60 @@ fn remote_chair_turns_and_fires_through_the_rear_only_with_a_full_turn() {
             assert!((vx / gun.weapon.velocity - v8math::cos(actual)).abs() < 1e-12);
             assert_eq!(vy, 0.);
             assert!((vz / gun.weapon.velocity + v8math::sin(actual)).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn rotating_mount_preserves_the_full_turn_chair_step_in_gun_space() {
+    use bfe_sim::space::{
+        local::terminal::{advance_chair_aim, chair_aim_direction},
+        local::PilotControls,
+        objects::aim_turret_toward,
+    };
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    for sign in [-1., 1.] {
+        for (limits, is_human) in [("0 360", true), ("-179.9 179.9", true), ("0 360", false)] {
+            let mut mount = remote_chair_mount(Some(limits));
+            mount.animated_index = Some(0);
+            let gun = mount.turret.as_mut().unwrap();
+            gun.remote_operator = Some(SpacePilotId {
+                owner: bfe_sim::store::Ref::new(1, 1), team: 1, is_human, repair_capable: false,
+            });
+            gun.yaw = sign * (PI - 0.01);
+            let mut wish = [gun.yaw, 0.];
+            let input = PilotControls { turret_look: [sign * 0.1, 0.], ..Default::default() };
+            let target = advance_chair_aim(
+                &mut wish, gun.yaw, &input, [gun.yaw_min, gun.yaw_max],
+                [gun.pitch_min, gun.pitch_max], [gun.turn_rate, gun.pitch_rate], SPACE_FIXED_DT,
+            );
+            let queued = chair_aim_direction(target, &mount.matrix);
+            gun.pending_remote_aim = Some(queued);
+
+            // Moving the origin alone must leave the world direction intact.
+            let mut translated = mount.matrix;
+            translated[12] = 10.;
+            mount.update_from_matrix(translated);
+            assert_eq!(mount.turret.as_ref().unwrap().pending_remote_aim, Some(queued));
+
+            // Animation runs between the chair command and the barrel step.
+            // Without carrying the target, the gun turns 0.016 instead of 0.02 rad.
+            let live = Matrix4::default().make_rotation_y(FRAC_PI_2 + sign * 0.004).elements;
+            let (_, allocations) = count_allocs(|| mount.update_from_matrix(live));
+            assert_eq!(allocations, 0);
+            let gun = mount.turret.as_mut().unwrap();
+            let direction = gun.pending_remote_aim.unwrap();
+            if !is_human || limits != "0 360" {
+                assert_eq!(direction, queued);
+                continue;
+            }
+            let (_, shot) = aim_turret_toward(gun, &mount.matrix, direction, SPACE_FIXED_DT);
+            let predicted = [-sign * (PI - 0.01), 0.];
+            assert!((gun.yaw - predicted[0]).abs() < 1e-12);
+            for (actual, expected) in shot.into_iter().zip(chair_aim_direction(predicted, &live)) {
+                assert!((actual - expected).abs() < 1e-12);
+            }
         }
     }
 }

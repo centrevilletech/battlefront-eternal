@@ -23,7 +23,7 @@ use super::flight::{
     parse_explosion, parse_space_weapon, SpaceLockTargetKind, SpacePilotId, SpaceWeaponSpec, EXPIRE_BLAST, IMPACT_BLASTS,
 };
 use crate::battle::props;
-use crate::collision::{CollisionOwner, Ray, MISS};
+use crate::collision::{transform_direction, CollisionOwner, Ray, MISS};
 use crate::gen::F4Handle;
 use bfe_content::map::PlacedObject;
 use bfe_content::vehicle_pack::Swbf2VehiclePack;
@@ -306,6 +306,19 @@ impl SpaceBuildingAttachment {
     /// Updates live transform from a world-animated prop matrix (such as an
     /// orbiting frigate or a frigate-mounted turret).
     pub fn update_from_matrix(&mut self, matrix: [f64; 16]) {
+        // The player queued a full-turn gun's next barrel step in the old
+        // placement. Carry that step with the mount before the gun slews.
+        // Bots aim at world targets and limited guns keep their authored arcs.
+        if let Some(aim) = self.turret.as_mut().filter(|t| {
+            t.pilot_type == SpaceTurretPilotType::Remote
+                && t.remote_operator.is_some_and(|p| p.is_human)
+                && chair_yaw_wraps([t.yaw_min, t.yaw_max])
+                && self.matrix[..12] != matrix[..12]
+        }).and_then(|t| t.pending_remote_aim.as_mut()) {
+            let mut old = three::Matrix4 { elements: self.matrix };
+            let local = transform_direction(&old.invert().elements, *aim);
+            *aim = transform_direction(&matrix, local);
+        }
         self.matrix = matrix;
         self.position = [matrix[12], matrix[13], matrix[14]];
         let o = self.local_center_offset;
