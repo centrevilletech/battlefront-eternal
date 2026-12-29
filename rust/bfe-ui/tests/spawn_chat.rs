@@ -150,7 +150,7 @@ fn deploy_chat_clears_the_roster_and_leaves_the_class_and_preview_clickable() {
             let full = height * 0.252;
             let rows = (full * scale).round() as u32;
             let mut ink = SharedPixelBuffer::<Rgba8Pixel>::new(1, rows);
-            for (i, row) in ink.make_mut_bytes().chunks_exact_mut(4).enumerate() {
+            for (i, row) in ink.make_mut_bytes().as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 if i < 12 || i >= rows as usize - 12 {
                     row.copy_from_slice(&[255, 255, 64, 255]);
                 }

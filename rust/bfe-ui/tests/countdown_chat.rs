@@ -106,7 +106,7 @@ fn start_notice_wave_and_chat_have_separate_rows() {
         if ink {
             // Mark the first and last rows of the mission font image.
             let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(1, 144);
-            for (i, row) in buf.make_mut_bytes().chunks_exact_mut(4).enumerate() {
+            for (i, row) in buf.make_mut_bytes().as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 if !(12..132).contains(&i) {
                     row.copy_from_slice(&[255, 255, 64, 255]);
                 }
