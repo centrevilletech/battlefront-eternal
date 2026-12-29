@@ -485,7 +485,7 @@ impl World {
         })
     }
 
-    /// The vehicle hull or turret currently in reach of the local on-foot player's use key.
+    /// The vehicle, turret or landed craft in reach of the local on-foot player's use key.
     pub fn screen_local_enterable_mount(&mut self) -> Option<EnterableMount> {
         let local = {
             let store = &self.sim.store;
@@ -496,9 +496,10 @@ impl World {
                     .then_some(r)
             })
         }?;
-        match crate::vehicles::module::f2::live_seats::mount_in_reach_in(self, local, true)? {
-            crate::seats::boarding::Mount::Hull(_) => Some(EnterableMount::Vehicle),
-            crate::seats::boarding::Mount::Turret(_) => Some(EnterableMount::Turret),
+        match crate::vehicles::module::f2::live_seats::mount_in_reach_in(self, local, true) {
+            Some(crate::seats::boarding::Mount::Hull(_)) => Some(EnterableMount::Vehicle),
+            Some(crate::seats::boarding::Mount::Turret(_)) => Some(EnterableMount::Turret),
+            None => self.space_craft_in_reach(local).then_some(EnterableMount::Vehicle),
         }
     }
 }
