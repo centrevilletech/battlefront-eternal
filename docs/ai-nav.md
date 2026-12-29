@@ -629,11 +629,17 @@ as the game's straight walk does: two metres toward its point, its own
 collision deciding, over a floor that lies below the end within those eight
 metres and through no solid barrier. A soldier that can jet out under open sky
 does that instead.
-When pursuing an enemy flag carrier along a one-way jump, soldiers treat
-a rail too high to step onto as a takeoff point. They check for a consistent
-floor at jumping range and at the landing, up to two ordinary drops below.
-They aim at the clear centre of a lower landing and use its floor height
-to steer in the air.
+A map's one-way jump can lead down to a landing deeper than an ordinary drop,
+such as the one off a tower in Mos Eisley. Soldiers take it when the landing's
+centre has a floor up to two ordinary drops below. They steer in the air by
+that floor. A landing beyond the reach of one jump must also be clear of the
+planning barriers, with a consistent floor on the way. When pursuing an enemy
+flag carrier, they treat a rail too high to step onto as a takeoff point too.
+In Enhanced, a soldier pressed against a ledge too high to step onto jumps
+onto it if the floor stays raised across the landing, or goes on from the
+ledge to his next point, as stairs do behind the parapet of a courtyard in
+Mos Eisley. If the jump gets nowhere he steps aside before trying again. In
+Classic these courtyards hold bots, as in the original game.
 An authored jump must reach its landing floor. Under an overhang the survey
 can place an exposed touchdown beyond the landing hub and certify a walk back
 to it. Every distinct admitted soldier jump profile must complete the airborne

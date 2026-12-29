@@ -53,6 +53,8 @@ pub(in crate::ai::nav) struct TestWorld {
     carrier: bool,
     landing: Option<f64>,
     pursuit: bool,
+    /// Stairs lead down from behind the ledge.
+    stairs: bool,
 }
 
 impl TestWorld {
@@ -78,6 +80,7 @@ impl TestWorld {
             carrier: false,
             landing: None,
             pursuit: false,
+            stairs: false,
         }
     }
 
@@ -211,7 +214,8 @@ impl Swbf2GotoWorld for TestWorld {
     }
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
         if let Some(height) = self.ledge {
-            return self.on_deck(p.x, p.z).then_some(Vec3::new(p.x, if p.x > 1.0 { height } else { 0.0 }, p.z));
+            let down = if self.stairs { v8math::max(p.x - 2.5, 0.0) * 0.6 } else { 0.0 };
+            return self.on_deck(p.x, p.z).then_some(Vec3::new(p.x, if p.x > 0.7 { height - down } else { 0.0 }, p.z));
         }
         self.step_floor(p)
     }
@@ -4063,13 +4067,14 @@ fn a_one_way_arc_takes_no_point_and_a_jump_arc_only_as_the_nearest() {
 }
 
 #[test]
-fn a_pressed_flag_carrier_jumps_onto_a_raised_floor_but_never_over_a_pit() {
-    let jumps = |carrier: bool, height, pit| {
+fn a_pressed_soldier_jumps_onto_a_raised_floor_or_the_stairs_behind_it_but_never_over_a_pit() {
+    let jumps = |carrier: bool, height, pit, stairs| {
         let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
         let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
         let mut world = TestWorld::new(71);
         world.carrier = carrier;
         world.ledge = Some(height);
+        world.stairs = stairs;
         let mut unit = make_soldier(1, Vec3::default(), false);
         let mut h = Swbf2GroundGoto::new(nav.new_control());
         nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Route);
@@ -4080,10 +4085,12 @@ fn a_pressed_flag_carrier_jumps_onto_a_raised_floor_but_never_over_a_pit() {
             nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world).jump
         })
     };
-    assert!(jumps(true, 0.6, false));
-    assert!(!jumps(true, 0.6, true));
-    assert!(!jumps(true, 0.3, false));
-    assert!(!jumps(false, 0.6, false));
+    for stairs in [false, true] {
+        assert!(jumps(true, 0.6, false, stairs));
+        assert!(!jumps(true, 0.6, true, stairs));
+        assert!(!jumps(true, 0.3, false, stairs));
+        assert!(!jumps(false, 0.6, false, stairs));
+    }
 }
 
 #[test]
@@ -4797,6 +4804,30 @@ fn a_one_way_jump_over_a_low_rail_requires_a_landing_on_the_lower_deck() {
     assert!(!launch(-8., false, false));
     assert!(!launch(-8., true, true));
     assert!(!launch(-30., false, true));
+}
+
+/// A map's one-way jump off a tower: the ground right below lies deeper than a foot jump's own landing check looks, and
+/// nothing between the edge and the landing can be stood on. Any soldier takes it, flag or no flag.
+#[test]
+fn a_one_way_jump_off_a_tower_is_taken_down_to_its_landing_only() {
+    let launch = |level, pit| {
+        let data = json::parse_bytes(br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":2},{"position":[8.5,0,0],"radius":0.4},{"position":[30,0,0],"radius":2}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1,"oneWay":true,"jump":true},{"start":1,"end":2,"filterFlags":1}]
+        },"barriers":[{"sourceIndex":0,"name":"tower","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,1,7.5,0,0],"size":[0.9,0,3],"flags":1}]}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(31);
+        world.landing = Some(level);
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(30., 0., 0.), GotoMode::Route);
+        unit.position.x = 4.95;
+        if pit { world.pits.push([8., -5., 11., 5.]); }
+        nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world).jump
+    };
+    assert!(launch(-8., false), "the landing is in the margin of the tower's barrier");
+    assert!(!launch(-8., true), "no floor at the landing");
+    assert!(!launch(-13., false), "deeper than two drops");
 }
 
 #[test]
