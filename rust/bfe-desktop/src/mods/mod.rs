@@ -568,6 +568,17 @@ impl ModContext {
 
     /// Every installed mod: enabled ones in load order first, then the rest by name.
     pub fn list_installed(&self) -> Result<Vec<InstalledMod>, String> {
+        self.list(None)
+    }
+
+    /// [`ModContext::list_installed`] without going through every mod's prepared files: each is as
+    /// `known`, an earlier list, found it, and one not in it as its record says. Turning a mod on or
+    /// off, or showing the list before the check of a large mod is through, needs no more.
+    pub fn list_as_known(&self, known: &[InstalledMod]) -> Result<Vec<InstalledMod>, String> {
+        self.list(Some(known))
+    }
+
+    fn list(&self, known: Option<&[InstalledMod]>) -> Result<Vec<InstalledMod>, String> {
         let records = scan_installed_records(&self.mods_dir)?;
         if records.is_empty() {
             return Ok(Vec::new());
@@ -578,7 +589,7 @@ impl ModContext {
             .iter()
             .map(|record| {
                 let order = enabled.iter().position(|id| id == &record.id);
-                self.installed_among(record.clone(), order.and_then(|i| u32::try_from(i).ok()), &records, enabled)
+                self.installed_among(record.clone(), order.and_then(|i| u32::try_from(i).ok()), &records, enabled, known)
             })
             .collect();
         out.sort_by(|a, b| match (a.order, b.order) {
@@ -593,11 +604,23 @@ impl ModContext {
     fn installed(&self, record: ModRecord, order: Option<u32>) -> InstalledMod {
         let all = scan_installed_records(&self.mods_dir).unwrap_or_default();
         let enabled = self.load_state().map(|state| state.for_profile(self.profile.as_deref()).enabled.clone()).unwrap_or_default();
-        self.installed_among(record, order, &all, &enabled)
+        self.installed_among(record, order, &all, &enabled, None)
     }
 
-    /// `record` as the manager lists it, among every installed mod (`all`) with `enabled` on.
-    fn installed_among(&self, mut record: ModRecord, order: Option<u32>, all: &[ModRecord], enabled: &[String]) -> InstalledMod {
+    /// `record` as the manager lists it, among every installed mod (`all`) with `enabled` on. With
+    /// `known` its files are not checked ([`ModContext::list_as_known`]).
+    fn installed_among(
+        &self,
+        mut record: ModRecord,
+        order: Option<u32>,
+        all: &[ModRecord],
+        enabled: &[String],
+        known: Option<&[InstalledMod]>,
+    ) -> InstalledMod {
+        if let Some(found) = known.and_then(|known| known.iter().find(|m| m.record.id == record.id)) {
+            let (missing_requires, waiting_requires) = self.requirements(&found.record, all, enabled, known);
+            return InstalledMod { enabled: order.is_some(), order, missing_requires, waiting_requires, ..found.clone() };
+        }
         // What an earlier generation with the same layout prepared is as good as today's.
         let generation = record.prepared_generation
             .filter(|&g| record.game == GameFamily::Swbf2 && bfe_content::mods::swbf2_layout_matches(g))
@@ -609,7 +632,9 @@ impl ModContext {
         // reporting the same thing as an additional failed preparation.
         if let Some(active) = record.prepared_generation.filter(|_| !record.needs_swbf2_refresh()) {
             let root = record.prepared_dir(&self.mods_dir, active);
-            let check = if root.is_dir() {
+            let check = if root.is_dir() && known.is_some() {
+                Ok(None)
+            } else if root.is_dir() {
                 bfe_content::mods_overlay::validated_preparation_version(&record.clone().as_prepared(), &root)
             } else {
                 Err(format!("Missing prepared generation {active}."))
@@ -643,7 +668,7 @@ impl ModContext {
             detect::refresh_shell_notes(&mut record.problems);
         }
         let missing_parts = refresh_package_notes(&mut record);
-        let (missing_requires, waiting_requires) = self.requirements(&record, all, enabled);
+        let (missing_requires, waiting_requires) = self.requirements(&record, all, enabled, known);
         InstalledMod {
             // What plays decides: an earlier install's files while an update waits to be prepared.
             impact: record.clone().as_prepared().impact(),
@@ -661,14 +686,29 @@ impl ModContext {
 
     /// Whether `record`'s files play: it has nothing to prepare, or prepared files (an earlier
     /// install's while an update waits).
-    fn plays(&self, record: &ModRecord) -> bool {
-        !is_preparable(record) || record.clone().as_prepared().active_prepared_dir(&self.mods_dir).is_some()
+    fn plays(&self, record: &ModRecord, known: Option<&[InstalledMod]>) -> bool {
+        if !is_preparable(record) {
+            return true;
+        }
+        let Some(known) = known else {
+            return record.clone().as_prepared().active_prepared_dir(&self.mods_dir).is_some();
+        };
+        let skipped = |m: &InstalledMod| m.record.id == record.id && m.record.problems.iter().any(|p| p.ends_with(SKIPPED_FOR_NOW));
+        !record.needs_swbf2_refresh()
+            && record.prepared_generation.is_some_and(|generation| record.prepared_dir(&self.mods_dir, generation).is_dir())
+            && !known.iter().any(skipped)
     }
 
     /// What `record` requires that no installed mod meets, and, when it is on, what an
     /// installed mod meets only once it is on, prepared or earlier in the load order. A
     /// requirement is met by a mod of the same game that is it or provides it.
-    fn requirements(&self, record: &ModRecord, all: &[ModRecord], enabled: &[String]) -> (Vec<String>, Vec<ModRequireWait>) {
+    fn requirements(
+        &self,
+        record: &ModRecord,
+        all: &[ModRecord],
+        enabled: &[String],
+        known: Option<&[InstalledMod]>,
+    ) -> (Vec<String>, Vec<ModRequireWait>) {
         let position = |id: &str| enabled.iter().position(|on| on == id);
         let mine = position(&record.id);
         let (mut missing, mut waiting) = (Vec::new(), Vec::new());
@@ -686,7 +726,7 @@ impl ModContext {
             // The mod itself before one that carries it, and those that are on in load order.
             providers.sort_by_key(|other| (position(&other.id).is_none(), position(&other.id), other.id != *id, other.id.clone()));
             let earlier = |other: &&ModRecord| position(&other.id).is_some_and(|at| at < mine);
-            if providers.iter().any(|other| earlier(other) && self.plays(other) && (*other).clone().as_prepared().meets(id)) {
+            if providers.iter().any(|other| earlier(other) && self.plays(other, known) && (*other).clone().as_prepared().meets(id)) {
                 continue;
             }
             let (provider, why) = match providers.iter().find(|other| earlier(other)) {
@@ -3342,6 +3382,34 @@ mod tests {
 
     fn enabled_ids(ctx: &ModContext) -> Vec<String> {
         ctx.list_installed().unwrap().into_iter().filter(|m| m.enabled).map(|m| m.record.id).collect()
+    }
+
+    #[test]
+    fn listing_mods_as_known_reads_none_of_their_files() {
+        let root = temp("as-known");
+        let ctx = context(&root, [true, true]);
+        put_record(&ctx, "base-patch", serde_json::json!({
+            "addonDirs": ["PATCH"], "installedAt": "2026-01-01", "preparedGeneration": ctx.current_generation(GameFamily::Swbf2)}));
+        put_record(&ctx, "era-pack", serde_json::json!({"requires": ["base-patch"]}));
+        ctx.set_enabled("era-pack", true).unwrap();
+        let prepared = read_mod_record(&ctx.mods_dir.join("base-patch")).unwrap().prepared_dir(&ctx.mods_dir, ctx.current_generation(GameFamily::Swbf2));
+        let game = bfe_content::layout::family_dir(&prepared, GameFamily::Swbf2);
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(".prepare-mod.json"), br#"{"complete":true,"family":"swbf2","overlayFiles":["maps/qq1/map.json"]}"#).unwrap();
+        let of = |list: &[InstalledMod], id: &str| list.iter().find(|m| m.record.id == id).unwrap().clone();
+
+        // Before the check: a mod is as its record says.
+        let listed = ctx.list_as_known(&[]).unwrap();
+        assert!(of(&listed, "base-patch").prepared_ready && of(&listed, "era-pack").waiting_requires.is_empty());
+        // The check finds the missing file, and what was found stays while mods are turned on and off.
+        let checked = ctx.list_installed().unwrap();
+        assert!(!of(&checked, "base-patch").prepared_ready);
+        assert_eq!(of(&checked, "era-pack").waiting_requires.len(), 1);
+        ctx.set_enabled("base-patch", false).unwrap();
+        assert_eq!(ctx.list_as_known(&checked).unwrap(), ctx.list_installed().unwrap());
+        ctx.set_enabled("base-patch", true).unwrap();
+        assert_eq!(ctx.list_as_known(&checked).unwrap(), ctx.list_installed().unwrap());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

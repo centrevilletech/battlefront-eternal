@@ -737,10 +737,32 @@ root its own menu catalog listing the mod's maps.
   File lengths come from individual metadata checks. A Windows directory
   listing can have an old length after a write through a hard link.
   Instant Action and Host wait for the updated list before offering maps.
+  Opening Host during the wait leaves the saved rotation alone until the list
+  arrives. A late startup read alone does not prune saved playlists. Scripted
+  starts, benchmarks and command-line replays wait for the full list.
   Returning from Mods without changing anything skips that refresh.
   A server join keeps its request and password while an active reader
   finishes. Even a failed local refresh allows the join to proceed because
   the server selects the map. Back cancels a queued join.
+- The root composed for the menus (no map) holds what the menus read: every
+  file but the worlds of the mods' maps (their JSON manifests stay, the lists of
+  compressed twins do not) and, for the 2005 game, the sound samples under
+  `audio/`. With a mod of many maps that is a small part of its files.
+  Menu copies have a separate cache key and record the sizes and modification
+  times of the main menu and mission catalogs to detect a missing or truncated
+  copy. The mods folder can be a link, but its cache must be a real folder.
+- The client never checks or composes on the drawing thread for its menus. At
+  start the loader waits up to three seconds for that work, then the menus open
+  with the library alone and take the mods' maps and texts when it is done (and,
+  where a 2004 mod changes the menus' own look, load once more at the main menu).
+  Opening Mods or joining a server stops the work at its next file and it starts
+  again afterwards; CLASSIC ONLY on the waiting screens stops it for good. In one
+  such read each mod's prepared files are checked once
+  (`bfe_content::mods_overlay::watched`). What earlier starts left unfinished in
+  `mods/.overlay/` is cleared after the menus have their list.
+- Mods shows its list from the records and lets mods be turned on, off and
+  reordered while their files are still checked. Installing, preparing and
+  removing wait for the check.
 - `mods/.overlay/` keeps the eight roots used last (a root used again counts
   as just used). A battle holds the root it is played from, from the moment
   it is composed until the battle ends (`hold_overlay`, an advisory shared

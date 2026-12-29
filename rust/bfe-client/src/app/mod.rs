@@ -1305,6 +1305,12 @@ impl StandaloneWindowApp {
             Self::pause_optional_work(&mut self.additions, &mut self.later);
             return;
         }
+        if let Some(folder) = self.shell.as_ref().and_then(|shell| shell.late_look()) {
+            eprintln!("mods: reloading the menu with their look");
+            self.menu_after_add = true;
+            self.state = AppState::StartupLoader(StartupContentState::Ready(folder));
+            return;
+        }
         // Files added since the content was prepared come first: seconds of work, under the
         // preparation's lock like the optional work.
         if let Some(folder) = content.as_ref().filter(|_| self.later.is_none() && self.later_reload.is_none()) {
@@ -3937,6 +3943,10 @@ impl StandaloneWindowApp {
                         StartupContentState::Ready(dir) if update_view.is_none() => Some(dir.clone()),
                         _ => None,
                     };
+                    // The mods are read off this thread, and the menus wait for them only briefly.
+                    let ready_dir = ready_dir.filter(|dir| {
+                        self.shell.as_mut().is_none_or(|shell| shell.mods_ready(dir, &self.settings))
+                    });
                     let presented = Instant::now();
                     if let Some((fb, sz)) = blit_info {
                         self.blit_framebuffer_to_window(fb, sz)?;
@@ -4120,14 +4130,17 @@ impl StandaloneWindowApp {
                         let (content_dir, family) = self.sound_left.remove(0);
                         self.sound_session = startup::menu_sound_session(&content_dir, family, &self.settings);
                     }
-                    if transition.is_none() {
-                        if let (Some(gate), Some(shell)) = (&mut self.gate, &mut self.shell) {
-                            transition = gate.step_shell(shell, &mut self.settings)?;
+                    let automatic = self.gate.is_some() || self.opts.replay.is_some() || self.bench.is_some();
+                    if automatic && self.shell.as_deref().map_or(Ok(true), ShellHost::automatic_start_ready)? {
+                        if transition.is_none() {
+                            if let (Some(gate), Some(shell)) = (&mut self.gate, &mut self.shell) {
+                                transition = gate.step_shell(shell, &mut self.settings)?;
+                            }
                         }
-                    }
-                    if let Some(path) = self.opts.replay.take() { transition = Some(ShellTransition::PlayReplay(path)); }
-                    if let Some(bench) = &mut self.bench {
-                        transition = bench.launch(self.shell.as_ref().map(|shell| &shell.core.gl)).or(transition);
+                        if let Some(path) = self.opts.replay.take() { transition = Some(ShellTransition::PlayReplay(path)); }
+                        if let Some(bench) = &mut self.bench {
+                            transition = bench.launch(self.shell.as_ref().map(|shell| &shell.core.gl)).or(transition);
+                        }
                     }
                     // A change held for the fade is made once the window is black; nothing else starts meanwhile.
                     let released = self.held_shell.is_some() && self.curtain.closed();

@@ -11,6 +11,7 @@ use crate::{
     canvas::Canvas,
     resources::Ranges,
 };
+use bfe_content::mods_overlay::{trim_overlay_cache, watched, ModWork};
 use bfe_content_native::textures::Library;
 use bfe_desktop::host::{
     AiDifficulty, ClosePrompt, HostMode, HostOptions, RelayPolicy,
@@ -691,6 +692,7 @@ enum LoadingTexture {
     Native(u32),
 }
 
+#[derive(Clone)]
 struct ModStatus {
     credits: Vec<String>,
     classic_only: bool,
@@ -699,7 +701,8 @@ struct ModStatus {
 }
 
 impl ModStatus {
-    fn read(data: &ShellData, mods_dir: &Path, profile: Option<&str>) -> Self {
+    /// `files`: whether to go through every prepared file for the mods battles leave out.
+    fn read(data: &ShellData, mods_dir: &Path, profile: Option<&str>, files: bool) -> Self {
         let records = bfe_desktop::mods::scan_installed_records(mods_dir).unwrap_or_default();
         let state = bfe_desktop::mods::read_mod_state(mods_dir).unwrap_or_default();
         let active = state.for_profile(profile);
@@ -713,7 +716,7 @@ impl ModStatus {
                 .collect()
         };
         let outdated = named(&|r| prepared[1] && r.needs_swbf2_refresh());
-        let left_out = named(&|r| prepared[usize::from(r.game == bfe_family::GameFamily::Swbf2)] && bfe_desktop::mods::is_left_out(r, mods_dir));
+        let left_out = named(&|r| files && prepared[usize::from(r.game == bfe_family::GameFamily::Swbf2)] && bfe_desktop::mods::is_left_out(r, mods_dir));
         let credits = records
             .iter()
             .map(|r| {
@@ -770,7 +773,44 @@ impl ModRefreshNotice {
     }
 }
 
-type MapUpdate = (ShellData, ModStatus);
+/// How long the loader waits for the mods before the menus open without them: enough for most.
+/// The menus take a larger mod's maps and texts once they are read.
+const MODS_WAIT: Duration = Duration::from_secs(3);
+
+/// What the menus show with the player's mods on.
+struct ModMenus {
+    data: ShellData,
+    status: ModStatus,
+    /// The roots each game's menus are read from (the 2004 game's first), with their holds.
+    roots: Option<[PathBuf; 2]>,
+    holds: Vec<bfe_content::mods::OverlayHold>,
+}
+
+impl ModMenus {
+    /// Goes through every prepared file of the mods that are on and puts together the roots the
+    /// menus read: minutes with a large mod on a slow disk, so never on the drawing thread.
+    fn read(content_dir: Option<&Path>, listed: ShellData, mods_dir: &Path, profile: Option<&str>) -> Self {
+        let (mut data, roots, holds) = if let Some(dir) = content_dir {
+            let (first, second, holds) = shell_roots(mods_dir, dir, profile);
+            let family = bfe_content::layout::family_dir(&first, GameFamily::Swbf1);
+            (load_shell_data_from_roots(dir, &family, &second), Some([first, second]), holds)
+        } else {
+            let mut data = listed;
+            data.maps.retain(|m| m.mod_id.is_none());
+            (data, None, Vec::new())
+        };
+        // Enabled mods' maps, eras, and modes join the list under their mods' names (docs/mods-internals.md).
+        bfe_shell::data::add_mod_maps(&mut data, mods_dir, profile);
+        let status = ModStatus::read(&data, mods_dir, profile, true);
+        Self { data, status, roots, holds }
+    }
+}
+
+struct MapRefresh {
+    generation: u32,
+    work: Arc<ModWork>,
+    rx: mpsc::Receiver<ModMenus>,
+}
 
 /// The window is the only place that starts a reader. A reader keeps a
 /// reference until its last file is closed, even if Back dropped its receiver.
@@ -778,7 +818,14 @@ type MapUpdate = (ShellData, ModStatus);
 struct ModMaps {
     reader: Arc<()>,
     generation: u32,
-    active: Option<(u32, mpsc::Receiver<MapUpdate>)>,
+    active: Option<MapRefresh>,
+    /// Read, and to be shown when the menus next load.
+    ready: Option<ModMenus>,
+    /// When the loader began to wait for the mods.
+    waited: Option<Instant>,
+    /// The menus loaded without the mods' fonts, pictures and sounds, which came too late.
+    plain: bool,
+    changed: bool,
     dirty: bool,
     failed: bool,
     dropped: Option<PathBuf>,
@@ -798,10 +845,62 @@ pub(super) fn ignore_join_repeat(app: &ShellApp, repeat: bool) -> bool {
 }
 
 impl ModMaps {
+    /// What is being read no longer counts: it stops at its next file, and the list is read anew.
     fn invalidate(&mut self) {
+        if let Some(active) = &self.active {
+            active.work.stop();
+        }
+        self.ready = None;
         self.generation = self.generation.wrapping_add(1);
         self.dirty = true;
         self.failed = false;
+    }
+
+    /// Makes way for what needs the mods folder now. The list is read once that is through.
+    fn pause(&mut self) {
+        if self.active.as_ref().is_some_and(|active| !active.work.is_stopped()) {
+            self.invalidate();
+        }
+    }
+
+    fn start(&mut self, content_dir: Option<PathBuf>, listed: ShellData, mods_dir: PathBuf, profile: Option<String>) {
+        self.dirty = false;
+        let (tx, rx) = mpsc::channel();
+        let work = Arc::new(ModWork::default());
+        let (watch, reader) = (Arc::clone(&work), Arc::clone(&self.reader));
+        let began = Instant::now();
+        let worker = thread::Builder::new().name("bfe-mod-maps".into()).spawn(move || {
+            let read = watched(&watch, || ModMenus::read(content_dir.as_deref(), listed, &mods_dir, profile.as_deref()));
+            drop(reader);
+            let done = if watch.is_stopped() { "stopped" } else { "read" };
+            eprintln!("mods: {done} for the menus after {:.1} s, {} files", began.elapsed().as_secs_f32(), watch.files());
+            let _ = tx.send(read);
+            // Starts that were ended early can have left a great many files, which nobody waits for.
+            trim_overlay_cache(&mods_dir, std::time::SystemTime::now());
+        });
+        if let Err(error) = worker {
+            eprintln!("Cannot refresh mod maps: {error}");
+        }
+        self.active = Some(MapRefresh { generation: self.generation, work, rx });
+    }
+
+    /// Whether the menus wait no longer: the mods are read, or have taken [`MODS_WAIT`].
+    fn menus_can_load(&mut self) -> bool {
+        if self.ready.is_some() {
+            return true;
+        }
+        let since = *self.waited.get_or_insert_with(Instant::now);
+        self.ready = self.take_update();
+        let ready = self.active.is_none() || since.elapsed() >= MODS_WAIT;
+        if ready {
+            self.waited = None;
+        }
+        ready
+    }
+
+    /// Whether a removal or a check of the Mods screen still has the mods folder.
+    fn held_elsewhere(&self) -> bool {
+        Arc::strong_count(&self.reader) > 1 + usize::from(self.active.is_some())
     }
 
     fn busy(&self) -> bool {
@@ -838,13 +937,13 @@ impl ModMaps {
         app.take_action()
     }
 
-    fn take_update(&mut self) -> Option<MapUpdate> {
-        let (generation, rx) = self.active.as_ref()?;
-        let result = rx.try_recv();
+    fn take_update(&mut self) -> Option<ModMenus> {
+        let active = self.active.as_ref()?;
+        let result = active.rx.try_recv();
         if matches!(result, Err(mpsc::TryRecvError::Empty)) {
             return None;
         }
-        let current = *generation == self.generation;
+        let current = active.generation == self.generation;
         self.active = None;
         if !current {
             return None;
@@ -993,6 +1092,8 @@ pub struct ShellHost {
     /// The holds on the composed roots the shell reads its menus, music and pictures from (of each
     /// game; none for the library), kept while they are the shell's: no trim or prune takes them.
     shell_roots: Vec<bfe_content::mods::OverlayHold>,
+    /// The same for the map list, which is read again when the mods change.
+    list_roots: Vec<bfe_content::mods::OverlayHold>,
     /// Path to the prepared content directory once loaded.
     pub content_dir: Option<PathBuf>,
     controls_content_root: Option<PathBuf>,
@@ -1229,6 +1330,7 @@ impl ShellHost {
             content_textures: Vec::new(),
             content_fonts: Vec::new(),
             shell_roots: Vec::new(),
+            list_roots: Vec::new(),
             content_dir: None,
             controls_content_root: None,
             size,
@@ -1310,6 +1412,29 @@ impl ShellHost {
         Ok(())
     }
 
+    /// Whether the menus of `content_dir` can load. The mods are read first, on a thread of their
+    /// own; after [`MODS_WAIT`] the menus open without them and take them later
+    /// ([`Self::poll_mod_maps`]).
+    pub(super) fn mods_ready(&mut self, content_dir: &Path, settings: &AppSettingsStore) -> bool {
+        if self.mod_maps.ready.is_none() && self.mod_maps.waited.is_none() {
+            self.mod_maps.invalidate();
+            self.mod_maps.changed = false;
+            // Without a state file there are no enabled mods. Load the library just once.
+            if self.mod_maps.active.is_none() && !settings.paths.user_data.join("mods").join(bfe_content::mods::MOD_STATE_FILE).is_file() {
+                self.mod_maps.dirty = false;
+                return true;
+            }
+            self.start_mod_maps(Some(content_dir.to_path_buf()), settings);
+        }
+        self.mod_maps.menus_can_load()
+    }
+
+    fn start_mod_maps(&mut self, content_dir: Option<PathBuf>, settings: &AppSettingsStore) {
+        let listed = if content_dir.is_none() { self.app.data.clone() } else { ShellData::default() };
+        let profile = active_mod_profile(settings).map(str::to_owned);
+        self.mod_maps.start(content_dir, listed, settings.paths.user_data.join("mods"), profile);
+    }
+
     /// Loads `common.json` and `shell.json` from `content_dir`, uploading bitmap
     /// fonts, backdrops, map previews, and stage textures, and installing a
     /// [`ShellAudioMixer`] into `audio_router`.
@@ -1325,15 +1450,20 @@ impl ShellHost {
         let made = std::cell::RefCell::new(Vec::new());
         let mods_dir = settings.paths.user_data.join("mods");
         let profile = active_mod_profile(settings);
-        let (swbf1_root, swbf2_root, holds) = shell_roots(&mods_dir, content_dir, profile);
+        // Read by now, or the menus start as the library alone has them.
+        let read = self.mod_maps.ready.take();
+        self.mod_maps.plain = read.is_none() && self.mod_maps.status().is_some();
+        let (read, status, roots, holds) = match read {
+            Some(ModMenus { data, status, roots, holds }) => (Some(data), Some(status), roots, holds),
+            None => (None, None, None, Vec::new()),
+        };
+        let [swbf1_root, swbf2_root] = roots.unwrap_or_else(|| [content_dir.to_path_buf(), content_dir.to_path_buf()]);
         let family_dir = bfe_content::layout::family_dir(
             &swbf1_root,
             bfe_family::GameFamily::Swbf1,
         );
         super::text_language::load_prepared(&bfe_content::layout::family_dir(content_dir, bfe_family::GameFamily::Swbf2));
-        let mut data = load_shell_data_from_roots(content_dir, &family_dir, &swbf2_root);
-        // Enabled mods' maps, eras, and modes join the list under their mods' names (docs/mods-internals.md).
-        bfe_shell::data::add_mod_maps(&mut data, &mods_dir, profile);
+        let data = read.unwrap_or_else(|| load_shell_data_from_roots(content_dir, &family_dir, &swbf2_root));
         let mut lib = Library::new(&family_dir, false, 4096, 0)?;
 
         // Deduplicate texture uploads by relative asset URL.
@@ -1501,6 +1631,7 @@ impl ShellHost {
         let release = super::cli::release_version();
         let about = AboutInfo::from_content_dir(&family_dir, release.as_deref());
         let mut app = ShellApp::new(data.clone(), Some(&about));
+        app.mod_maps_pending = self.mod_maps.status().is_some();
         settings.apply_to_shell_app(&mut app);
         // A game never chosen is not mentioned on the version line.
         app.set_added_games([bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2]
@@ -1542,14 +1673,14 @@ impl ShellHost {
         );
         self.movie_clock = std::time::Instant::now();
         self.app = app;
-        self.mod_maps.invalidate();
-        self.mod_maps.dirty = false;
-        self.apply_mod_status(ModStatus::read(&self.app.data, &mods_dir, profile));
+        let status = status.unwrap_or_else(|| ModStatus::read(&self.app.data, &mods_dir, profile, false));
+        self.apply_mod_status(status);
         self.content_dir = Some(content_dir.to_path_buf());
         self.frames = 0;
         self.content_textures = made.into_inner();
         // The roots just read are the shell's now; those of the content they replace go.
         self.shell_roots = holds;
+        self.list_roots.clear();
         self.retire_pictures(retired);
         Ok(())
     }
@@ -2800,6 +2931,8 @@ impl ShellHost {
         self.mod_maps.dropped = None;
         if let Some(mods) = self.mods.take() {
             if mods.changed || self.mod_maps.failed {
+                self.app.mod_maps_pending = true;
+                self.mod_maps.changed |= mods.changed;
                 self.mod_maps.invalidate();
             }
         }
@@ -2812,17 +2945,49 @@ impl ShellHost {
         self.close_mods();
     }
 
-    pub(super) fn map_status(&self) -> Option<&'static str> {
-        self.mod_maps.status()
+    /// Scripted starts bypass the menu actions. Wait for the list before taking a
+    /// screenshot, consuming a replay argument or starting a benchmark.
+    pub(super) fn automatic_start_ready(&self) -> Result<bool, String> {
+        if self.mod_maps.failed {
+            return Err("Could not read installed mods for automatic start.".into());
+        }
+        Ok(self.mod_maps.status().is_none())
     }
 
-    pub(super) fn mod_wait(&self, screen: ScreenId) -> Option<&'static str> {
+    pub(super) fn map_status(&self) -> Option<String> {
+        let status = self.mod_maps.status()?;
+        Some(match self.mod_maps.active.as_ref().map(|active| active.work.files()) {
+            Some(files) if files > 0 => format!("{status} {files} mod files checked"),
+            _ => status.to_string(),
+        })
+    }
+
+    /// Whether a wait for the mods can end by playing without them (CLASSIC ONLY).
+    pub(super) fn can_skip_mods(&self, screen: ScreenId) -> bool {
+        matches!(screen, ScreenId::InstantAction | ScreenId::HostDialog)
+            && self.mod_maps.active.is_some()
+            && self.mod_status.0 > 0
+            && !self.mod_status.1
+            && !self.mod_maps.held_elsewhere()
+    }
+
+    /// CLASSIC ONLY where a screen waits for the mods.
+    pub(super) fn skip_mods(&mut self, settings: &AppSettingsStore) {
+        if self.can_skip_mods(self.app.current_screen()) {
+            self.toggle_classic_only(settings);
+        }
+    }
+
+    pub(super) fn mod_wait(&self, screen: ScreenId) -> Option<String> {
         if pending_join(&self.app) {
-            return Some("Checking installed mods before joining...");
+            return Some("Checking installed mods before joining...".into());
         }
         match screen {
-            ScreenId::Mods if self.mods.as_ref().is_some_and(|m| m.removing()) => Some("Removing mod..."),
-            ScreenId::Mods if self.mods.as_ref().is_none_or(|m| m.checking()) => Some("Checking installed mods..."),
+            ScreenId::Mods if self.mods.as_ref().is_some_and(|m| m.removing()) => Some("Removing mod...".into()),
+            ScreenId::Mods if self.mods.as_ref().is_none_or(|m| m.checking()) => Some("Checking installed mods...".into()),
+            ScreenId::InstantAction | ScreenId::HostDialog if self.can_skip_mods(screen) => self
+                .map_status()
+                .map(|status| format!("{status}\n\nClassic only plays without mods now. They stay installed, and you can turn them back on at any time.")),
             ScreenId::InstantAction | ScreenId::HostDialog => self.map_status(),
             _ => None,
         }
@@ -2831,13 +2996,15 @@ impl ShellHost {
     /// CLASSIC ONLY from outside the manager (Instant Action): turned over, lists refreshed.
     pub(super) fn toggle_classic_only(&mut self, settings: &AppSettingsStore) {
         // A removal still saving the same choices would undo this, or this it.
-        if Arc::strong_count(&self.mod_maps.reader) > 1 {
+        if self.mod_maps.held_elsewhere() {
             return;
         }
         let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), [true, true]);
         let classic = !ctx.classic_only();
         if ctx.set_classic_only(classic).is_ok() {
             self.mod_status.1 = classic;
+            self.app.mod_maps_pending = true;
+            self.mod_maps.changed = true;
             self.mod_maps.invalidate();
             self.app.sound_queue.push("shell_menu_accept");
         }
@@ -2849,7 +3016,24 @@ impl ShellHost {
         if self.mods.is_some() {
             return;
         }
-        if let Some((fresh, status)) = self.mod_maps.take_update() {
+        // The Mods screen and a join never wait for the list: it is read again after them.
+        if pending_join(&self.app) || self.app.stack.contains(&ScreenId::Mods) {
+            self.mod_maps.pause();
+        }
+        if let Some(ModMenus { data: fresh, status, roots, holds }) = self.mod_maps.take_update() {
+            if let Some([first, second]) = roots {
+                if GameFamily::Swbf2.is_available() {
+                    self.options_ctrl.context.swbf2_control_strings = super::control_strings::load(&second);
+                    self.controls_content_root = Some(second.clone());
+                }
+                // Menus that opened before their mods were read take a mod's own look by loading
+                // once more, at the main menu.
+                if std::mem::take(&mut self.mod_maps.plain) && self.content_dir.as_deref().is_some_and(|dir| dir != first) {
+                    self.mod_maps.ready = Some(ModMenus { data: fresh.clone(), status: status.clone(), roots: Some([first, second]), holds });
+                } else {
+                    self.list_roots = holds;
+                }
+            }
             self.app.data.maps = fresh.maps;
             self.app.data.later_texts = fresh.later_texts;
             self.app.data.later_playable = fresh.later_playable;
@@ -2860,7 +3044,11 @@ impl ShellHost {
             self.app.data.picture_movies.clear();
             bfe_shell::data::prefer_clear_pictures(&mut self.app.data, &self.movie_library);
             self.pictures_changed = true;
-            self.app.settle_mod_maps();
+            if std::mem::take(&mut self.mod_maps.changed) {
+                self.app.settle_mod_maps();
+            } else {
+                self.app.finish_mod_read();
+            }
             self.apply_mod_status(status);
         }
         if self.mod_maps.busy() || pending_join(&self.app) {
@@ -2870,33 +3058,16 @@ impl ShellHost {
             self.sync_mods(settings);
             return;
         }
-        if !std::mem::take(&mut self.mod_maps.dirty) {
-            return;
+        if self.mod_maps.dirty {
+            self.start_mod_maps(self.content_dir.clone(), settings);
         }
-        let mods_dir = settings.paths.user_data.join("mods");
-        let profile = active_mod_profile(settings).map(str::to_owned);
-        let content = self.content_dir.clone();
-        let fallback = content.is_none().then(|| self.app.data.clone());
-        let (tx, rx) = mpsc::channel();
-        let worker = thread::Builder::new().name("bfe-mod-maps".into()).spawn(move || {
-            let profile = profile.as_deref();
-            let mut data = if let Some(dir) = content {
-                let (first, second, _reading) = shell_roots(&mods_dir, &dir, profile);
-                let family = bfe_content::layout::family_dir(&first, GameFamily::Swbf1);
-                load_shell_data_from_roots(&dir, &family, &second)
-            } else {
-                let mut data = fallback.unwrap_or_default();
-                data.maps.retain(|m| m.mod_id.is_none());
-                data
-            };
-            bfe_shell::data::add_mod_maps(&mut data, &mods_dir, profile);
-            let status = ModStatus::read(&data, &mods_dir, profile);
-            let _ = tx.send((data, status));
-        });
-        if let Err(error) = worker {
-            eprintln!("Cannot refresh mod maps: {error}");
-        }
-        self.mod_maps.active = Some((self.mod_maps.generation, rx));
+    }
+
+    /// The content to load the menus again from, at the main menu, for the look of mods that were
+    /// not read when they opened.
+    pub(super) fn late_look(&self) -> Option<PathBuf> {
+        let at_main = self.app.popup.is_none() && self.app.current_screen() == ScreenId::Main;
+        self.content_dir.clone().filter(|_| at_main && self.mod_maps.ready.is_some())
     }
 
     fn apply_mod_status(&mut self, status: ModStatus) {
@@ -3010,6 +3181,9 @@ impl ShellHost {
         }
         let screen = self.app.current_screen();
         if self.app.popup.is_none() && self.mod_wait(screen).is_some() {
+            if key == "Tab" {
+                self.skip_mods(settings);
+            }
             if matches!(key, "Escape" | "Enter" | " ") {
                 if pending_join(&self.app) {
                     self.app.pending_action = None;
@@ -4077,7 +4251,7 @@ mod multiplayer_form_tests {
             app.password_submit();
             if during {
                 let (tx, rx) = mpsc::channel();
-                maps.active = Some((maps.generation, rx));
+                maps.active = Some(MapRefresh { generation: maps.generation, work: Default::default(), rx });
                 assert!(maps.take_action(&mut app).is_none());
                 assert!(pending_join(&app));
                 assert!(ignore_join_repeat(&app, true));
@@ -4105,15 +4279,64 @@ mod multiplayer_form_tests {
         for obsolete in [true, false] {
             let (tx, rx) = mpsc::channel();
             maps.dirty = false;
-            maps.active = Some((maps.generation, rx));
+            maps.active = Some(MapRefresh { generation: maps.generation, work: Default::default(), rx });
             if obsolete {
                 maps.invalidate();
             }
             let status = ModStatus { credits: vec![], classic_only: false, outdated: vec![], left_out: vec![] };
-            tx.send((ShellData::default(), status)).unwrap();
+            tx.send(ModMenus { data: ShellData::default(), status, roots: None, holds: Vec::new() }).unwrap();
             assert_eq!(maps.take_update().is_none(), obsolete);
             assert_eq!(maps.status().is_some(), obsolete);
         }
+    }
+
+    #[test]
+    fn the_menus_open_while_a_large_mod_is_still_read() {
+        let update = || ModMenus {
+            data: ShellData::default(),
+            status: ModStatus { credits: vec!["Pack".into()], classic_only: false, outdated: vec![], left_out: vec![] },
+            roots: None,
+            holds: Vec::new(),
+        };
+        let mut maps = ModMaps::default();
+        let (tx, rx) = mpsc::channel();
+        maps.active = Some(MapRefresh { generation: 0, work: Default::default(), rx });
+        assert!(!maps.menus_can_load(), "a small mod is waited for");
+        maps.waited = Instant::now().checked_sub(MODS_WAIT);
+        assert!(maps.menus_can_load() && maps.ready.is_none(), "a large one is not");
+        // Its maps come later: until then what needs the list waits and online play does not.
+        assert_eq!(maps.status(), Some("Updating the map list..."));
+        tx.send(update()).unwrap();
+        assert!(maps.take_update().is_some() && maps.status().is_none());
+
+        let (tx, rx) = mpsc::channel();
+        maps.active = Some(MapRefresh { generation: 0, work: Default::default(), rx });
+        assert!(!maps.menus_can_load());
+        tx.send(update()).unwrap();
+        assert!(maps.menus_can_load() && maps.ready.is_some(), "read in time: shown from the first frame");
+        maps.invalidate();
+        assert!(maps.ready.is_none(), "not once the mods changed");
+    }
+
+    #[test]
+    fn the_mods_screen_and_a_join_stop_a_running_read_of_the_mods() {
+        let mut maps = ModMaps::default();
+        maps.pause();
+        assert!(!maps.dirty, "nothing to stop");
+        let work = Arc::new(ModWork::default());
+        let (tx, rx) = mpsc::channel::<ModMenus>();
+        let reader = Arc::clone(&maps.reader);
+        maps.active = Some(MapRefresh { generation: 0, work: Arc::clone(&work), rx });
+        assert!(!maps.held_elsewhere(), "its own reader is no reason to keep Classic only from the player");
+        maps.pause();
+        assert!(work.is_stopped() && maps.dirty && maps.busy(), "read again afterwards, and not before it has let go");
+        let generation = maps.generation;
+        maps.pause();
+        assert_eq!(maps.generation, generation);
+        drop((tx, reader));
+        assert!(maps.take_update().is_none() && !maps.busy() && maps.dirty);
+        let _removal = Arc::clone(&maps.reader);
+        assert!(maps.held_elsewhere());
     }
 
     #[test]
