@@ -1037,6 +1037,8 @@ impl Animator {
             return;
         }
         if airborne && !self.airborne {
+            // A planted foot's unfinished turn no longer applies after the jump.
+            self.turn = None;
             self.start(
                 if s.air == 1 {
                     Action::Jump
@@ -1255,7 +1257,7 @@ impl Animator {
         }
         self.aim_pitch += (pitch - self.aim_pitch) * k;
         self.aim_share = if matches!(self.action, Action::Jump | Action::Fall | Action::LandSoft | Action::LandHard) {
-            0.0
+            max(self.aim_share - dt / 0.15, 0.0)
         } else {
             min(self.aim_share + dt / 0.3, 1.0)
         };
@@ -1534,6 +1536,26 @@ mod tests {
     }
 
     #[test]
+    fn landing_does_not_resume_a_turn_started_before_takeoff() {
+        let (mut rig, clips, tables) = standing();
+        for hz in [15, 60, 144] {
+            let mut anim = Animator::new(&rig, clips.len());
+            let dt = 1. / f64::from(hz);
+            let mut state = SoldierState { yaw: 1.2, ..Default::default() };
+            anim.update(dt, &state, &mut rig, &tables, &clips);
+            assert!(anim.turn.is_some());
+            for frame in 0..3 * hz {
+                state.air = if frame < hz { 4 } else { 0 };
+                state.yaw = wrap(state.yaw + if frame < hz { 3. * dt } else { 0. });
+                anim.update(dt, &state, &mut rig, &tables, &clips);
+                if frame >= hz {
+                    assert!(anim.legs.abs() < 0.001, "at {hz} fps frame {frame}: {}", anim.legs);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn legs_turned_by_a_strafe_come_round_to_the_aim_in_the_air() {
         let (mut rig, clips, tables) = standing();
         let mut anim = Animator::new(&rig, clips.len());
@@ -1561,7 +1583,8 @@ mod tests {
         };
         let ground = tip(120, 0);
         assert!(ground > 0.4, "{ground}");
-        assert!(tip(1, 1) < 1e-9, "he holds the jump's own pose from take-off");
+        let first = tip(1, 1);
+        assert!(first < ground && first > ground * 0.8, "the aim blends out with the jump: {first} of {ground}");
         assert!(tip(30, 2) < 1e-9 && tip(5, 0) < 1e-9, "through the fall and the landing");
         // The one second landing clip ends, then the aim eases in over 0.3 s.
         assert!(tip(54, 0) < 1e-9);
