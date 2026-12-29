@@ -768,6 +768,8 @@ impl ChaseSolver {
 pub(crate) enum OwnSpaceOverride {
     Pilot {
         fighter_id: usize,
+        /// The seat `gunner_aim` belongs to, which a delayed frame may not show yet.
+        seat: u8,
         class: u32,
         matrix: Matrix4,
         /// The predicted manoeuvre, which the fighter snapshots leave out.
@@ -1339,9 +1341,9 @@ impl Fleet {
             let craft = &self.craft[index];
             // Online, the predicted own craft is drawn where the prediction puts it.
             let predicted = match own_override {
-                Some(&OwnSpaceOverride::Pilot { fighter_id, matrix, trick, gunner_aim, .. }) if fighter_id == hull.id => {
+                Some(&OwnSpaceOverride::Pilot { fighter_id, seat, matrix, trick, gunner_aim, .. }) if fighter_id == hull.id => {
                     own_pilot_drawn = true;
-                    Some((matrix, trick, gunner_aim))
+                    Some((matrix, trick, seat, gunner_aim))
                 }
                 _ => None,
             };
@@ -1350,10 +1352,13 @@ impl Fleet {
             let mut aims = hull.gunner_aims;
             if frame.mount == Some(hull.id) || predicted.is_some() {
                 mounted_found = true;
-                // Online the seat travels in the cockpit record alone.
-                let mount_seat = frame.cockpit.filter(|c| matches!(c.mount, super::space::instruments::Mount::Fighter(_))
-                    && c.slot == hull.id && (c.generation ^ hull.generation) & 0xffff == 0)
-                    .map_or(frame.mount_seat, |c| c.seat);
+                // The prediction knows the seat before the delayed frame does. Without
+                // one, a joined frame carries the seat in its cockpit record alone.
+                let mount_seat = predicted.map(|(_, _, seat, _)| seat).or_else(|| {
+                    frame.cockpit.filter(|c| matches!(c.mount, super::space::instruments::Mount::Fighter(_))
+                        && c.slot == hull.id && (c.generation ^ hull.generation) & 0xffff == 0)
+                        .map(|c| c.seat)
+                }).unwrap_or(frame.mount_seat);
                 let bank = hull.previous.bank + alpha * (hull.current.bank - hull.previous.bank);
                 let mut bank_q = Quaternion::default();
                 bank_q.set_from_axis_angle(&Vector3::new(0.0, 0.0, 1.0), bank);
@@ -1494,7 +1499,7 @@ impl Fleet {
                     Vector3::new(hull.velocity[0], hull.velocity[1], hull.velocity[2]),
                     hull.max_speed,
                     hull.boost_speed,
-                    predicted.map_or(hull.trick, |(_, trick, _)| trick),
+                    predicted.map_or(hull.trick, |(_, trick, ..)| trick),
                     gunner_aim,
                     camera.effective_first_person(),
                     (hull.id, hull.generation, mount_seat),
@@ -1636,7 +1641,7 @@ pub(crate) mod tests {
         let mut matrix = Matrix4::default();
         matrix.make_translation(10., 0., 0.);
         let predicted = OwnSpaceOverride::Pilot {
-            fighter_id: 1, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: None,
+            fighter_id: 1, seat: 0, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: None,
         };
         for (own, x) in [(None, 0.), (Some(&predicted), 10.)] {
             let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
@@ -2466,11 +2471,11 @@ pub(crate) mod tests {
         assert!(((p169[5] / p169[0]) - (16.0 / 9.0)).abs() < 1e-12);
     }
 
-    /// The own record of a joined player in a craft's first gun.
-    fn gunner_cockpit(slot: usize) -> crate::local::space::instruments::Cockpit {
+    /// The own record of a joined player in a craft.
+    fn own_cockpit(slot: usize, seat: u8) -> crate::local::space::instruments::Cockpit {
         use crate::local::space::instruments::{Cockpit, Mount};
         Cockpit {
-            mount: Mount::Fighter(0), slot, generation: 1, seat: 1, can_land: false,
+            mount: Mount::Fighter(0), slot, generation: 1, seat, can_land: false,
             flight_state: 2, team: 1, hull: 50., hull_max: 80., speed: 0., speed_max: 1.,
             energy: 0., energy_max: 0., weapons: [None; 2], target: None,
         }
@@ -2492,41 +2497,57 @@ pub(crate) mod tests {
         // Across the nose, which points along +z.
         let aim = [1., 0., 0.];
         let predicted = OwnSpaceOverride::Pilot {
-            fighter_id: 1, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: Some(aim),
+            fighter_id: 1, seat: 1, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: Some(aim),
+        };
+        let took_the_helm = OwnSpaceOverride::Pilot {
+            fighter_id: 1, seat: 0, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: None,
         };
         for first_person in [false, true] {
-            let look = |joined: bool| {
+            // `own`: the prediction, over a frame that shows him in `cockpit`'s seat or not aboard.
+            let look = |own: Option<&OwnSpaceOverride>, cockpit: Option<u8>| {
                 let mut fleet = Fleet::of_one(7, &synthetic_fighter_def(), collision.clone(), world);
                 fleet.craft[0].camera.seats[0].pivot = Some(Vector3::new(0., 0., 2.));
                 let hull = Hull { id: 1, generation: 1, class: 7, previous: pose, current: pose, ..Default::default() };
-                let mut frame = Frame { mount: Some(1), hulls: vec![hull], ..Default::default() };
+                let mut frame = Frame { hulls: vec![hull], ..Default::default() };
                 // A joined player's frame leaves its own seat number at the pilot's.
-                if joined {
-                    frame.cockpit = Some(gunner_cockpit(1));
+                if own.is_some() {
+                    frame.mount = cockpit.map(|_| 1);
+                    frame.cockpit = cockpit.map(|seat| own_cockpit(1, seat));
                 } else {
-                    (frame.mount_seat, frame.gunner_aim) = (1, Some([aim; 2]));
+                    (frame.mount, frame.mount_seat, frame.gunner_aim) = (Some(1), 1, Some([aim; 2]));
                 }
                 let mut history = History::new(Default::default());
                 history.publish(&mut frame);
                 let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
                 camera.first_person = first_person;
-                fleet.sample(&history, 0., &mut camera, 1. / 60., joined.then_some(&predicted), None);
+                fleet.sample(&history, 0., &mut camera, 1. / 60., own, None);
                 let sight = fleet.pilot_aim(&camera).unwrap();
                 (camera, sight, fleet.chase_origin, fleet.cockpit)
             };
-            let (camera, sight, origin, cockpit) = look(true);
-            let toward: [f64; 3] = std::array::from_fn(|i| (sight.point[i] - camera.position[i]) / 1024.);
-            assert!((0..3).all(|i| (toward[i] - aim[i]).abs() < 1e-9), "first_person={first_person}: aims {toward:?}");
-            assert!(sight.project_x && !sight.detached_pilot);
-            let view = &camera.snapshot().values[16..32];
-            assert!(-view[2] > 0.99, "first_person={first_person}: the view looks along the gun");
-            assert_eq!(origin, (!first_person).then_some([0., 0., 37.]));
-            assert_eq!(cockpit, first_person.then_some((7, 1)));
-            let (local, local_sight, ..) = look(false);
             let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
-            assert!(near(&camera.position, &local.position), "first_person={first_person}");
-            assert!(near(&camera.snapshot().values, &local.snapshot().values));
-            assert!(near(&sight.point, &local_sight.point));
+            let toward = |camera: &MapCamera, point: [f64; 3]| -> [f64; 3] {
+                std::array::from_fn(|i| (point[i] - camera.position[i]) / 1024.)
+            };
+            let (local, local_sight, ..) = look(None, None);
+            // Settled in the gun, just come from the helm, and just aboard.
+            for shown in [Some(1), Some(0), None] {
+                let case = format!("first_person={first_person} shown={shown:?}");
+                let (camera, sight, origin, cockpit) = look(Some(&predicted), shown);
+                assert!(near(&toward(&camera, sight.point), &aim), "{case}: aims {:?}", toward(&camera, sight.point));
+                assert!(sight.project_x && !sight.detached_pilot, "{case}");
+                let view = &camera.snapshot().values[16..32];
+                assert!(-view[2] > 0.99, "{case}: the view looks along the gun");
+                assert_eq!(origin, (!first_person).then_some([0., 0., 37.]), "{case}");
+                assert_eq!(cockpit, first_person.then_some((7, 1)), "{case}");
+                assert!(near(&camera.position, &local.position), "{case}");
+                assert!(near(&camera.snapshot().values, &local.snapshot().values), "{case}");
+                assert!(near(&sight.point, &local_sight.point), "{case}");
+            }
+            // Back at the helm while the frame still shows him in the gun.
+            let (camera, sight, origin, cockpit) = look(Some(&took_the_helm), Some(1));
+            assert!(near(&toward(&camera, sight.point), &[0., 0., 1.]), "first_person={first_person}: along the nose");
+            assert_eq!(origin, (!first_person).then_some([0., 0., 35.]));
+            assert_eq!(cockpit, first_person.then_some((7, 0)));
         }
     }
 
@@ -2569,13 +2590,13 @@ pub(crate) mod tests {
         let mut matrix = Matrix4::default();
         matrix.set_position_v3(&Vector3::new(0., 0., 35.));
         let predicted = OwnSpaceOverride::Pilot {
-            fighter_id: 0, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: Some([0., 0., 1.]),
+            fighter_id: 0, seat: 1, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: Some([0., 0., 1.]),
         };
         // Local pilot midway between frames, then a joined gunner with a
         // predicted hull and the seat carried by the own cockpit record.
         for (pose, z) in [(None, 30.), (Some(&predicted), 37.)] {
             if pose.is_some() {
-                history.latest_mut().unwrap().cockpit = Some(gunner_cockpit(0));
+                history.latest_mut().unwrap().cockpit = Some(own_cockpit(0, 1));
             }
             fleet.sample(&history, 9.5, &mut camera, 1. / 60., pose, None);
             assert_eq!(fleet.chase_origin, Some([0., 0., z]));

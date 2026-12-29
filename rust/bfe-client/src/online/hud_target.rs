@@ -830,9 +830,8 @@ mod tests {
     fn a_soldier_aboard_a_craft_leaves_the_reticle_to_the_craft_behind_where_he_boarded() {
         use crate::local::space::{Frame, History, Hull};
         use crate::online::space_hulls::{aimed_surface, Sight, Surface};
-        use crate::online::space_receiver::{tests::test_meta, OnlineSpace};
+        use crate::online::space_receiver::tests::seat_unit;
         use bfe_sim::space::{bounds::SpaceBounds, flight::SpaceFlightProfile};
-        use bfe_sim::wire::space::{write_seats, SeatEntry, FIGHTER_SCHEMA, REVISION};
         let mut collision = Box::new(CollisionOwner::new());
         let (tree, world) = low_wall(&mut collision, [2., 2.]);
         let bodies = Bodies::new(&mut collision, world, &[], 0);
@@ -867,16 +866,9 @@ mod tests {
         let (seen, gone) = ([(2., Some((3, 1))); 2], [(NOTHING, None); 2]);
         assert_eq!(look(&receiver), seen, "on foot before the craft");
 
-        let online = OnlineSpace::new(test_meta().0, bfe_sim::wire::PositionBounds::default());
-        let seat = |receiver: &mut Receiver, is_chair| {
-            let mut payload = REVISION.to_le_bytes().to_vec();
-            write_seats(&[SeatEntry { unit_slot: 3, is_chair, seat: 0, mount_index: 2 }], &mut payload).unwrap();
-            receiver.space_online.as_mut().unwrap().receive_field(FIGHTER_SCHEMA, 256, &payload).unwrap();
-        };
-        receiver.space_online = Some(Box::new(online));
-        seat(&mut receiver, false);
+        seat_unit(&mut receiver, 3, false);
         assert_eq!(look(&receiver), gone, "aboard a craft");
-        seat(&mut receiver, true);
+        seat_unit(&mut receiver, 3, true);
         assert_eq!(look(&receiver), seen, "a chair's operator is still drawn");
         receiver.space_online = None;
 

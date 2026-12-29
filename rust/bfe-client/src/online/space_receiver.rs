@@ -2043,7 +2043,7 @@ impl SpacePredictor {
     /// display override for [`crate::local::flight_view::Fleet::sample`].
     pub fn present(&mut self, alpha: f64, dt: f64) {
         let dt = dt.clamp(0.0, 0.25);
-        if let Some((fighter_id, _gen, _seat, class)) = self.active_pilot {
+        if let Some((fighter_id, _gen, seat, class)) = self.active_pilot {
             let tau = if self.flight_state == SpaceFlightState::Flying {
                 AIR_TAU
             } else {
@@ -2081,6 +2081,7 @@ impl SpacePredictor {
             );
             self.override_pose = Some(OwnSpaceOverride::Pilot {
                 fighter_id: usize::from(fighter_id),
+                seat,
                 class,
                 matrix,
                 trick: self.trick,
@@ -2896,6 +2897,22 @@ pub(crate) mod tests {
         let aim = predictor.gunner_aim.expect("gunner world aim");
         // Without attitude extrapolation, forward is [0,0,1]; with yaw_rate=1.0 for 0.2s, x rotates away from 0.
         assert!(aim[0].abs() > 0.15, "gunner aim {aim:?} did not follow turning craft");
+        // The seat is shown with its aim, and goes with it when he takes the helm.
+        for own in [gun_own, own0] {
+            predictor.reconcile_pilot(&own, 1, 1, &space, PilotControls::default(), true, &gun_pending);
+            predictor.present(1., STEP_DT);
+            let Some(OwnSpaceOverride::Pilot { seat, gunner_aim, .. }) = predictor.override_pose else { panic!("no craft view") };
+            assert_eq!((seat, gunner_aim.is_some()), (own.seat, own.is_gunner));
+        }
+    }
+
+    /// A joined battle's seat snapshot: one unit, in a craft or at a chair.
+    pub(crate) fn seat_unit(receiver: &mut Receiver, unit_slot: u16, is_chair: bool) {
+        let online = receiver.space_online
+            .get_or_insert_with(|| Box::new(OnlineSpace::new(test_meta().0, PositionBounds::default())));
+        let mut payload = REVISION.to_le_bytes().to_vec();
+        bfe_sim::wire::space::write_seats(&[SeatEntry { unit_slot, is_chair, seat: 0, mount_index: 2 }], &mut payload).unwrap();
+        online.receive_field(FIGHTER_SCHEMA, 256, &payload).unwrap();
     }
 
     #[test]

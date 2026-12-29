@@ -2659,6 +2659,23 @@ impl Hud {
         x[H::RETICLE] = receiver.own.alive as u8 as f64;
     }
 
+    /// Whether a correction has come since the last target search. A soldier can board a
+    /// craft by a snapshot between two: what he left under the reticle goes at once.
+    fn target_due(&mut self, receiver: &Receiver, input: &mut [f64]) -> bool {
+        let aboard = |unit: Hovered| unit.kind == k::SOLDIER && receiver.aboard_craft(unit.key);
+        if self.hover_target.is_some_and(aboard) {
+            self.hover_target = None;
+            self.reticle_relation = 4.;
+            input[H::TARGET_RELATION] = 4.;
+        }
+        if self.marked.is_some_and(|mark| aboard(mark.target)) {
+            self.marked = None;
+        }
+        let due = self.corrected != receiver.corrections;
+        self.corrected = receiver.corrections;
+        due
+    }
+
     // updateTargetHud, once for each applied correction: what
     // each channel's reticle is on colours it, and an enemy under channel 0
     // shows his health. `ray`: the gun's origin and aim on foot, the camera
@@ -2669,10 +2686,9 @@ impl Hud {
         let mark = receiver.own.power_lock.map(super::hud_target::marked_key);
         self.craft = mark.into_iter().chain(self.locks.iter().flatten().map(|lock| lock.key))
             .find_map(|key| Some((key, super::hud_target::craft_point(receiver, key)?)));
-        if self.corrected == receiver.corrections {
+        if !self.target_due(receiver, &mut bridge.hud_model.input) {
             return;
         }
-        self.corrected = receiver.corrections;
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
         let viewer = receiver.own.mount.map_or(own, |lease| (lease.0, lease.1));
         // Only a vehicle's seat has a second reticle with a target of its own.
@@ -3775,6 +3791,40 @@ mod tests {
             let gunner = super::Aim { detached_pilot: false, ..pilot([side, 0., -2.]) };
             assert_eq!(gunner.anchor(&view, false), Some([0.5 + side * 0.25, 0.5]));
         }
+    }
+
+    #[test]
+    fn a_soldier_who_boards_between_corrections_leaves_the_reticle_at_once() {
+        use crate::online::{hud_target::Marked, space_receiver::tests::seat_unit};
+        let mut receiver = Box::new(Receiver::new(Value::Null));
+        receiver.corrections = 7;
+        let mut hud = Hud::empty_for_test();
+        let mut input = vec![0.; H::TARGET_RELATION + 1];
+        assert!(hud.target_due(&receiver, &mut input), "a new correction");
+        // What that search found, kept until the next correction.
+        let unit = Hovered { key: (3, 1), kind: k::SOLDIER, source: 0, team: 2, health: 80., relation: 2. };
+        let hold = |hud: &mut Hud, input: &mut [f64], unit: Hovered| {
+            hud.hover_target = Some(unit);
+            hud.marked = Some(Marked { target: unit, point: [0.; 3], radius: 1., max_health: None });
+            (hud.reticle_relation, input[H::TARGET_RELATION]) = (2., 2.);
+        };
+        let shown = |hud: &Hud, input: &[f64]| (hud.hover_target.is_some(), hud.marked.is_some(), hud.reticle_relation, input[H::TARGET_RELATION]);
+        let (kept, gone) = ((true, true, 2., 2.), (false, false, 4., 4.));
+        hold(&mut hud, &mut input, unit);
+        assert!(!hud.target_due(&receiver, &mut input));
+        assert_eq!(shown(&hud, &input), kept, "on foot");
+        seat_unit(&mut receiver, 3, true);
+        assert!(!hud.target_due(&receiver, &mut input));
+        assert_eq!(shown(&hud, &input), kept, "at a chair he is still drawn");
+        seat_unit(&mut receiver, 3, false);
+        assert!(!hud.target_due(&receiver, &mut input), "no correction came with the seats");
+        assert_eq!(shown(&hud, &input), gone, "aboard a craft");
+        // A vehicle's own id can equal his unit's.
+        hold(&mut hud, &mut input, Hovered { kind: k::VEHICLE, ..unit });
+        assert!(!hud.target_due(&receiver, &mut input));
+        assert_eq!(shown(&hud, &input), kept, "a vehicle of the same number");
+        receiver.corrections += 1;
+        assert!(hud.target_due(&receiver, &mut input));
     }
 
     #[test]
