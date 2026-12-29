@@ -146,6 +146,12 @@ impl Phase {
         if row.len() != weapon::STRIDE { return; }
         let id = row[weapon::ID] as usize;
         if id >= RECORDS { return; }
+        // A retired slot cannot report cooling or the end of a repair.
+        // Release the loops before a rebind resets both owners' histories.
+        if row[weapon::OWNER] < 0.0 {
+            self.quiet_own_weapon(id);
+            self.quiet_weapon(id);
+        }
         if row[weapon::OWNER] >= 0.0 && self.weapons[id][weapon::OWNER] < 0.0 {
             self.weapon_state[id] = Default::default();
             self.player_weapon_state[id] = Default::default();
