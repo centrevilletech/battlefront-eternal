@@ -3899,10 +3899,13 @@ impl BattleController {
         self.sync_swbf2_sprint();
         self.input_tick = self.input_tick.wrapping_add(1);
         // The transport revision can consume the resolved 2005 actions at this boundary.
-        let (mut commands, actions) = self.input.sample_battle(
-            self.input_tick, generation, active_gameplay,
-            self.aspect, settings.interface.mouse_scale(), settings.player.shell.invert_y,
-        );
+        let scale = settings.interface.mouse_scale();
+        let invert = settings.player.shell.invert_y;
+        let (mut commands, actions) = if self.spawn_ctrl.is_open() && !self.pause_menu.is_open && !self.chat.is_open() && !self.any_board_open() {
+            self.input.sample_deployment(self.input_tick, generation, self.aspect, scale, invert)
+        } else {
+            self.input.sample_battle(self.input_tick, generation, active_gameplay, self.aspect, scale, invert)
+        };
         // A 2005 turret turned by its class speeds: the gunner's Mouse Turn Assist shapes the
         // mouse the gunner sends (their own input; the battle turns the turret as for any mouse).
         // Only while the battle has the input: chat, the pause menu, the scoreboard or another
@@ -5644,6 +5647,12 @@ impl BattleController {
             }
         }
 
+        if self.spawn_ctrl.is_open() && !self.any_board_open() {
+            if let Some(key) = dom_code_to_keycode(code) {
+                self.input.deployment_button(InputTrigger::Key(key), down);
+            }
+        }
+
         // 4. Spawn screen input when open (not while it is put away for the wave: then no key acts on it).
         if self.overlay_route().spawn_visible() {
             let fh = self.scene.bridge.hud_model.fonts[0].height;
@@ -5847,6 +5856,7 @@ impl BattleController {
         }
         // An open board takes the click before the spawn page (a board over the wave's wait).
         if self.spawn_ctrl.is_open() && !self.overlay_route().board_takes_pointer() {
+            self.input.deployment_button(InputTrigger::Mouse(button), down);
             // Put away for the wave: no click acts on the hidden page (and none fires).
             if self.spawn_waiting_hidden() {return;}
             if self.page_battle.spawn && self.page_battle.button(self.page_cursor(),button,down) {return;}

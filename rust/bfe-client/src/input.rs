@@ -332,6 +332,21 @@ impl Default for GroundBindings {
 }
 
 impl GroundBindings {
+    fn movement_only(&self, trigger: InputTrigger) -> bool {
+        self.directions().iter().any(|(slot, _)| slot_matches(slot, trigger))
+            && !slot_matches(&self.fire_primary, trigger) && !slot_matches(&self.fire_secondary, trigger)
+            && !slot_matches(&self.turn_plus, trigger) && !slot_matches(&self.turn_minus, trigger)
+    }
+
+    fn directions(&self) -> [(&TriggerSlot, Held); 4] {
+        [
+            (&self.forward_plus, Held::Forward),
+            (&self.forward_minus, Held::Backward),
+            (&self.right_plus, Held::Right),
+            (&self.right_minus, Held::Left),
+        ]
+    }
+
     /// Applies user overrides (`keyBindings`) on top of [`Self::default`].
     pub fn from_overrides(own: &BTreeMap<String, Vec<String>>) -> Self {
         let def = Self::default();
