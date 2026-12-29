@@ -253,6 +253,22 @@ impl CombatDefs {
     pub(crate) fn model_sphere(&self, id: DefId) -> Option<ModelSphere> {
         self.facts.get(id.0 as usize).and_then(|facts| facts.sphere)
     }
+
+    /// The body a living soldier exposes to a blast, for a shooter's safety check.
+    /// Use the same prepared model and airborne stance as `explode_prepared`.
+    pub(crate) fn soldier_blast_sphere(&self, unit: &Unit, swbf2: bool) -> (Vector3, f64) {
+        let b = body(unit);
+        if swbf2 {
+            if let Some(sphere) = self.facts.get(unit.class_def.0 as usize).and_then(|facts| facts.stored_sphere) {
+                let [x, y, z] = sphere.carried([b.position.x, b.position.y, b.position.z], b.aim_yaw);
+                return (Vector3 { x, y, z }, sphere.radius);
+            }
+        }
+        let [middle, radius, _] = blast_body(if b.air.is_some() { Posture::Stand } else { b.posture });
+        let mut center = b.position;
+        center.y += middle;
+        (center, radius)
+    }
 }
 
 /// A trigger edge a network player's press carries (unit.networkShot or

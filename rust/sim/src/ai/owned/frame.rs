@@ -56,6 +56,7 @@ pub trait Hooks<C:Changes+?Sized,M:Mounted>:super::navigation::Environment {
     fn relation(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,a: f64,b: f64)-> f64;
     fn living(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState)-> List<Obj>;
     fn los(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,from: &Vector3,to: &Vector3,a: Option<Obj>,b: Option<Obj>)-> bool;
+    fn rocket_impact(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,from:&Vector3,to:&Vector3,unit:Obj,target:Obj)->Option<Vector3>;
     fn set_stance(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,c:Obj,stance:f64);
     fn human_target(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,hull:Obj)->Option<Obj>;
     fn interrupts_tick(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,agent: Obj,combat:&mut crate::ai::combat::binding::CombatAi)-> bool;
@@ -276,6 +277,13 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
     fn relation(&mut self, a: f64, b: f64)-> f64 { self.hooks.relation(self.rows,self.random,a,b) }
     fn living(&mut self)-> List<Obj> { self.hooks.living(self.rows,self.random) }
     fn los(&mut self, from: &Vector3, to: &Vector3, a: Option<Obj>, b: Option<Obj>)-> bool { self.hooks.los(self.rows,self.random,from,to,a,b) }
+    fn rocket_impact(&mut self,from:&Vector3,to:&Vector3,unit:Obj,target:Obj)->Option<(Vector3,Sphere)> {
+        let point=self.hooks.rocket_impact(self.rows,self.random,from,to,unit,target)?;
+        let super::entities::Entity::Unit(body)=self.rows.state.entities.get(unit)? else {return None};
+        let defs=crate::combat::module::defs_in(&mut self.rows.w.combat);
+        let (center,radius)=defs.soldier_blast_sphere(self.rows.w.sim.store.unit.get(body)?,self.uses_swbf2());
+        Some((point,Sphere {center,radius}))
+    }
     fn curves_for(&mut self, team: f64)-> Option<Curves> { {let c=self.settings.difficulty.borrow().curves(team);Some(Curves {a:c.a,d:c.d,b:Some(c.b),s:Some(c.s)})} }
     fn character_team(&self, character: Obj)-> f64 { self.rows.character_team(character) }
     fn fresh_perception(&mut self,c:Obj)->crate::ai::combat::perception::Perception { self.rows.state.controllers.fresh_perception(&self.rows.state.entities,c).expect("prepared native perception") }

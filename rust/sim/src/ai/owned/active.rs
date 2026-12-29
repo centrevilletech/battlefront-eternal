@@ -65,6 +65,9 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> Hooks<C,M> for Active<'_,S> {
     fn relation(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,a: f64,b: f64)-> f64 { Hooks::relation(self.services,rows,random,a,b) }
     fn living(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState)-> List<Obj> { Hooks::living(self.services,rows,random) }
     fn los(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,from: &Vector3,to: &Vector3,a: Option<Obj>,b: Option<Obj>)-> bool { Hooks::los(self.services,rows,random,from,to,a,b) }
+    fn rocket_impact(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,from:&Vector3,to:&Vector3,unit:Obj,target:Obj)->Option<Vector3> {
+        Hooks::rocket_impact(self.services,rows,random,from,to,unit,target)
+    }
     fn set_stance(&mut self,rows:&mut Rows<'_,C,M>,_random:&mut RandomState,c:Obj,stance:f64) { let controller=rows.state.controllers.core(&rows.state.entities,c).expect("current native stance controller");
         self.core.controllers[controller].set_stance(stance);
         rows.state.controllers.write(&rows.state.entities,c).unwrap().set_stance(stance);

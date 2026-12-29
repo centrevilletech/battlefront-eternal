@@ -54,6 +54,12 @@ everything protocol 4 adds for the 2005 game is in
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
+**Infantry rockets, in the next revision.** Enhanced soldiers in both games
+can prefer a missile launcher against a vehicle. Battlefront II soldiers can
+also prefer it against a turret or building. They hold fire if cover blocks
+the shot or the estimated blast could reach them or a friendly soldier.
+Classic play, player controls, weapon data and the wire layout are unchanged.
+
 **Battlefront II space battles after Preview 504.** In `bfe-sim-67`, remote
 guns with a full turn of yaw can track and fire through the rear heading
 in either direction. Narrow arcs keep their stops. When a ship loses its
