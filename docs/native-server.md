@@ -272,8 +272,14 @@ heap allocations on the transport packet path.
 
 - `GET /healthz`: unauthenticated JSON readiness probe reporting `ok`,
   `service` (`"bfeserver"`), `status` (`"setup"`, `"loading"`, `"running"`,
-  `"fault"`, or `"stopping"`), `multiplayerReady`, `tick`, `error`, and
-  `networkContract`. `ok` is false only in a fault. `"stopping"` holds from a
+  `"fault"`, or `"stopping"`), `multiplayerReady`, `waitingForPlayers`, `tick`,
+  `error`, and `networkContract`. `ok` is false only in a fault. `tick` advances
+  with the 60 Hz battle loop even while the server waits for Min Players to
+  Start (while `/admin` `status` `tick` stays at the battle's simulation tick),
+  and stops advancing if the loop hangs or refuses ticks. The counter starts
+  over for each battle and wraps at 2^32. After a reset or a loading interval,
+  compare two fresh running, ready samples. `waitingForPlayers` covers both
+  Min Players to Start and Hold Bots at Start. `"stopping"` holds from a
   stop request (`stop` below, or `SIGINT`/`SIGTERM`) until the operator
   endpoint closes, last, after the server has left the online directory and
   closed its sessions; the desktop host counts a stopping server as not running

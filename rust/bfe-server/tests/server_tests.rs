@@ -672,6 +672,14 @@ fn local_dedicated_server_healthz_reports_multiplayer_ready_truth_and_sqlite_com
         "LocalDedicatedServer.ready must reflect whether Context::world_admit admitted the world"
     );
 
+    // The fallback host still counts intervals. Those are not live battle ticks.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.tick.load(Ordering::Relaxed) == 0 {
+        assert!(Instant::now() < deadline, "missing fallback interval");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(server.health_tick.load(Ordering::Relaxed), 0);
+
     // Expose `server.ready` through `OperatorHttpServer` `/healthz` and assert `multiplayerReady` is truthful.
     let ctrl = Arc::new(DummyControl {
         kicked: Mutex::new(Vec::new()),
@@ -3903,6 +3911,31 @@ impl StartupService {
         serde_json::from_slice(&bytes[start..]).map_err(|e| e.to_string())
     }
 
+    fn healthz(&self) -> Result<Value, String> {
+        let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.port);
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(100))
+            .map_err(|e| e.to_string())?;
+        stream
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        )
+        .map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        let start = bytes
+            .windows(4)
+            .position(|p| p == b"\r\n\r\n")
+            .ok_or("missing HTTP body")?
+            + 4;
+        serde_json::from_slice(&bytes[start..]).map_err(|e| e.to_string())
+    }
+
     fn wait_status(&mut self, wanted: &str) -> Value {
         let start = Instant::now();
         loop {
@@ -4016,6 +4049,107 @@ fn idle_update_waits_for_players_and_spectators_and_rechecks_before_stopping() {
         std::thread::sleep(Duration::from_millis(25));
     }
     assert!(service.child.wait().unwrap().success());
+}
+
+#[test]
+fn a_blocked_waiting_world_cannot_report_progress() {
+    let dir = temp_dir("healthz-blocked");
+    let root = minimal_content_dir(&dir);
+    common::invented_battle(&bfe_family::GameFamily::Swbf2.content_dir(&root));
+    let cfg = ServerConfig {
+        data: root.to_string_lossy().into_owned(),
+        rotation: vec!["swbf2/yard:cw:duel".into()],
+        game_port: Some(0),
+        discovery: false,
+        min_players: 2,
+        ..Default::default()
+    };
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let server = LocalDedicatedServer::start(&cfg, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    let wait_for_progress = |last| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while server.health_tick.load(Ordering::Relaxed) == last {
+            assert!(Instant::now() < deadline, "waiting world did not advance");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait_for_progress(0);
+    // The world loop holds this lock through publication and the health update.
+    let guard = server.udp.lock().unwrap();
+    let stopped = server.health_tick.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(server.health_tick.load(Ordering::Relaxed), stopped);
+    drop(guard);
+    wait_for_progress(stopped);
+    assert_eq!(server.tick.load(Ordering::Relaxed), 0);
+    drop(server);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn healthz_advances_and_reports_waiting_for_min_players_bot_hold_and_empty_server() {
+    for (case, min_players, bot_hold, expect_waiting, expect_world_zero) in [
+        ("min-players", 2u32, "off", true, true),
+        ("bot-hold", 0u32, "countdown", true, false),
+        ("empty-running", 0u32, "off", false, false),
+    ] {
+        let dir = temp_dir(&format!("healthz-wait-{case}"));
+        let root = minimal_content_dir(&dir);
+        common::invented_battle(&bfe_family::GameFamily::Swbf2.content_dir(&root));
+        let game = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = game.local_addr().unwrap();
+        drop(game);
+        ServerConfig {
+            data: root.to_string_lossy().into_owned(),
+            rotation: vec!["swbf2/yard:cw:duel".into()],
+            game_port: Some(address.port()),
+            discovery: false,
+            master: String::new(),
+            min_players,
+            bot_hold: bot_hold.to_string(),
+            bot_hold_seconds: 15,
+            bot_hold_max_seconds: 600,
+            ..Default::default()
+        }
+        .save_to_dir(&dir)
+        .unwrap();
+        let service = StartupService::spawn(dir);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let first = loop {
+            if let Ok(health) = service.healthz() {
+                if health["multiplayerReady"] == true && health["tick"].as_u64().unwrap_or(0) > 0 {
+                    break health;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{case}: {}",
+                fs::read_to_string(service.directory.join("service.log")).unwrap()
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        assert_eq!(first["ok"], true, "{case}: {first}");
+        assert_eq!(first["status"], "running", "{case}: {first}");
+        assert_eq!(first["multiplayerReady"], true, "{case}: {first}");
+        assert_eq!(first["waitingForPlayers"], expect_waiting, "{case}: {first}");
+        assert_eq!(first["networkContract"], NetworkContract::current().to_json(), "{case}: {first}");
+        let tick_one = first["tick"].as_u64().unwrap();
+
+        std::thread::sleep(Duration::from_millis(250));
+        let second = service.healthz().expect("second /healthz");
+        let tick_two = second["tick"].as_u64().unwrap();
+        assert!(tick_two > tick_one, "{case}: /healthz tick did not advance ({tick_one} -> {tick_two})");
+        assert_eq!(second["waitingForPlayers"], expect_waiting, "{case}: {second}");
+
+        let status = service.status().expect("/admin status");
+        assert_eq!(status["waitingForPlayers"], expect_waiting, "{case}: {status}");
+        let world_tick = status["tick"].as_u64().unwrap();
+        if expect_world_zero {
+            assert_eq!(world_tick, 0, "{case}: battle world must not advance while waiting");
+        } else {
+            assert!(world_tick > 0, "{case}: expected advancing world/publication tick, got {world_tick}");
+        }
+    }
 }
 
 // The build plays both games: what refuses a 2005 rotation is game data that
