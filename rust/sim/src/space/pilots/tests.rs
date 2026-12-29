@@ -3038,6 +3038,131 @@ fn the_seat_keys_pass_a_persons_seat_and_trade_places_with_a_bot() {
 }
 
 #[test]
+fn landed_craft_prompt_requires_a_friendly_live_hull_in_body_reach() {
+    use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+    use crate::units::infantry::screen::EnterableMount;
+    let raised = SpaceFlightProfile { landed_height: Some(4.), ..fighter_profile() };
+    let at = [4., 0., 0.];
+    let (mut w, keys) = scene(vec![raised], &[(0, 1, [0.; 3])], &[(1, at)], &[], |_, _| Vec::new());
+    let person = &keys[0];
+    w.sim.store.unit.get_mut(person.reference()).unwrap().human = true;
+
+    w.space_mut().unwrap().fighters[0].team = 2;
+    assert_eq!(w.screen_local_enterable_mount(), None);
+    w.space_mut().unwrap().fighters[0].team = 1;
+    w.space_mut().unwrap().fighters[0].alive = false;
+    assert_eq!(w.screen_local_enterable_mount(), None);
+    w.space_mut().unwrap().fighters[0].alive = true;
+    w.space_mut().unwrap().fighters[0].state = SpaceFlightState::TakingOff;
+    assert_eq!(w.screen_local_enterable_mount(), None);
+    w.space_mut().unwrap().fighters[0].state = SpaceFlightState::Landed;
+
+    let far = [20., 0., 0.];
+    let body = |w: &mut World, point| {
+        let u = w.sim.store.unit.get_mut(person.reference()).unwrap();
+        let UnitBody::Soldier(s) = &mut u.soldier else { unreachable!() };
+        s.position = point;
+    };
+    body(&mut w, far);
+    assert_eq!(w.space_nearest_boardable(far, 1), Some(0));
+    assert_eq!(w.screen_local_enterable_mount(), None);
+    assert!(w.space_board_person(person, 0).is_none());
+    body(&mut w, at);
+    ALLOCATIONS.with(|n| n.set(0));
+    COUNTING.with(|on| on.set(true));
+    let hint = w.screen_local_enterable_mount();
+    COUNTING.with(|on| on.set(false));
+    assert_eq!(ALLOCATIONS.with(std::cell::Cell::get), 0);
+    assert_eq!(hint, Some(EnterableMount::Vehicle));
+    assert_eq!(w.space_board_person(person, 0).unwrap().seat, 0);
+    assert_eq!(w.screen_local_enterable_mount(), None, "already aboard");
+}
+
+#[test]
+fn landed_craft_prompt_offers_a_bots_seat_but_never_another_persons() {
+    use crate::units::infantry::screen::EnterableMount;
+    for human in [false, true] {
+        let (mut w, keys) = deck(&[[0.; 3]], &[[4., 0., 0.], [-4., 0., 0.]], &[]);
+        w.sim.store.unit.get_mut(keys[0].reference()).unwrap().human = true;
+        w.sim.store.unit.get_mut(keys[1].reference()).unwrap().human = human;
+        w.space_board_seat(&keys[1], 0, 0).unwrap();
+        assert_eq!(w.screen_local_enterable_mount(), (!human).then_some(EnterableMount::Vehicle));
+        assert_eq!(w.space_board_person(&keys[0], 0).is_some(), !human);
+    }
+}
+
+#[test]
+fn landed_craft_prompt_matches_the_reachable_diagonal_hull() {
+    use crate::units::infantry::screen::EnterableMount;
+    // The first hull is closer, but too far along X. The second is in reach on both axes.
+    let (mut w, keys) = deck(&[[6., 0., 0.], [5.5, 0., 6.5]], &[[0.; 3]], &[]);
+    w.sim.store.unit.get_mut(keys[0].reference()).unwrap().human = true;
+    assert!(w.space_board_person(&keys[0], 0).is_none());
+    assert_eq!(w.screen_local_enterable_mount(), Some(EnterableMount::Vehicle));
+    let target = w.space_nearest_boardable([0.; 3], 1).unwrap();
+    assert_eq!(target, 1);
+    assert!(w.space_board_person(&keys[0], target).is_some());
+}
+
+#[test]
+fn landed_craft_prompt_survives_a_change_of_nearest_hull_and_facing() {
+    use crate::units::infantry::screen::EnterableMount;
+    let floor = ([-20., -1., -20.], [20., 0., 20.]);
+    let (mut w, keys) = deck(&[[-5., 0., 0.], [5., 0., 0.]], &[[0.; 3]], &[floor]);
+    let key = &keys[0];
+    // From just beyond one wing to just beyond the other, turning at the midpoint.
+    for tenth in -107..=107 {
+        let point = [f64::from(tenth) / 10., 0., 0.];
+        human(&mut w, key, point, [0.; 3]);
+        let u = w.sim.store.unit.get_mut(key.reference()).unwrap();
+        let UnitBody::Soldier(s) = &mut u.soldier else { unreachable!() };
+        s.aim_yaw = if tenth < 0 { -1.5 } else { 1.5 };
+        let target = w.space_nearest_boardable(point, 1).unwrap();
+        assert_eq!(target, usize::from(tenth > 0));
+        let reachable = (-106..=106).contains(&tenth);
+        assert_eq!(w.screen_local_enterable_mount(), reachable.then_some(EnterableMount::Vehicle), "{point:?}");
+        let seat = w.space_board_person(key, target);
+        assert_eq!(seat.is_some(), reachable, "{point:?}");
+        if let Some(seat) = seat {
+            assert!(w.space_leave_seat(seat).is_some());
+        }
+    }
+}
+
+#[test]
+fn landed_craft_prompt_yields_to_a_chair_that_would_take_use() {
+    use crate::space::objects::{SpaceTerminalState, SpaceTurretPilotType};
+    use crate::space::tests::add_synthetic_building;
+    use crate::units::infantry::screen::EnterableMount;
+    let at = [4., 0., 0.];
+    let far = [40., 0., 0.];
+    let (mut w, keys) = scene(vec![fighter_profile()], &[(0, 1, [0.; 3])], &[(1, at), (1, far)], &[], |w, _| {
+        add_synthetic_building(w, 0, 0., 400., [20.; 3], [None; 3], false);
+        add_synthetic_building(w, 1, 1., 400., at, [None; 3], false);
+        add_synthetic_building(w, 2, 1., 400., far, [None; 3], false);
+        let mut remote = gun(0, [20.; 3]);
+        remote.turret.as_mut().unwrap().pilot_type = SpaceTurretPilotType::Remote;
+        let chair = |id, point| {
+            let mut chair = gun(id, point);
+            chair.turret = None;
+            chair.base = "remoteterminal".into();
+            chair.terminal = Some(SpaceTerminalState { remote_turret: Some(0), ..Default::default() });
+            chair
+        };
+        vec![remote, chair(1, at), chair(2, far)]
+    });
+    w.sim.store.unit.get_mut(keys[0].reference()).unwrap().human = true;
+    assert_eq!(w.screen_local_enterable_mount(), None);
+    let seat = w.space_board_terminal(&keys[0], 1).unwrap();
+    assert!(w.space_leave_terminal(seat));
+    // The nearby chair is free, but the distant chair now controls its gun.
+    w.space_board_terminal(&keys[1], 2).unwrap();
+    assert!(w.space_board_terminal(&keys[0], 1).is_none());
+    assert_eq!(w.screen_local_enterable_mount(), Some(EnterableMount::Vehicle));
+    assert!(w.space_board_person(&keys[0], 0).is_some());
+}
+
+#[test]
 fn boarding_a_high_landed_hull_counts_the_soldiers_body() {
     let raised = SpaceFlightProfile {
         landed_height: Some(4.),

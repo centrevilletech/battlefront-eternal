@@ -1302,7 +1302,7 @@ impl StandaloneWindowApp {
                 .map(|(seat, key)| self.pad.profile.caption(game, seat, key, face));
                 if self.pad.battle_captions != Some(captions) {
                     let hints = if game == bfe_family::GameFamily::Swbf2 {
-                        settings::hint_texts(&self.pad.profile, face)
+                        settings::hint_texts(&self.pad.profile, face, b.craft_entry_pattern())
                     } else {
                         Vec::new()
                     };

@@ -140,6 +140,10 @@ pub fn wanted(v: &super::BattleView<'_>, was_landable: bool) -> Hints {
     }
     match (v.vehicle, v.body) {
         (Some(seat), _) if seat.flight != super::Flight::None => {
+            // Reaching either seat confirms that the player used the boarding control.
+            if seat.ground.is_none() {
+                hints.use_(slot::ENTER_VEHICLE);
+            }
             // A craft's hints are its pilot's; lifting off or setting down asks for none.
             if seat.seat != super::Seat::Pilot {
                 return hints;
@@ -252,6 +256,14 @@ impl Tips {
         }
         for i in 0..DEFS.len() {
             if hints.used & (1 << i) != 0 && self.tips[i].state != State::Done {
+                // A craft reports the occupied seat every tick. Consume only a pending or
+                // visible entry hint, so staying aboard cannot restart its pause.
+                let tip = self.tips[i];
+                if i == slot::ENTER_VEHICLE && tip.state != State::Shown
+                    && !(tip.state == State::Waiting && tip.wanted > 0.)
+                {
+                    continue;
+                }
                 // A control the player has used counts that hint as shown, without showing it.
                 self.tips[i].state = State::Shown;
                 self.tips[i].timer = 0.;

@@ -192,6 +192,23 @@ mod tests {
     }
 
     #[test]
+    fn craft_entry_hint_uses_the_infantry_key_in_each_language() {
+        use bfe_battle_ui::battle2::tips::{slot::ENTER_VEHICLE, DEFS};
+        use bfe_interface::hotkeys::ControlContext::Infantry;
+        for verb in ["Board", "Einsteigen", "Monter"] {
+            let mut settings = bfe_interface::Settings::new();
+            let mut screens = Screens::new(Default::default());
+            let pattern = format!("{verb} [E]");
+            screens.catalog.push_language([(DEFS[ENTER_VEHICLE].text, pattern.as_str())]);
+            bind_keyboard_hints(&mut screens, &settings);
+            assert_eq!(screens.keyboard_hints[ENTER_VEHICLE], pattern);
+            Infantry.rebind(&mut settings, "presses.use", Some("KeyB"));
+            bind_keyboard_hints(&mut screens, &settings);
+            assert_eq!(screens.keyboard_hints[ENTER_VEHICLE], format!("{verb} [B]"));
+        }
+    }
+
+    #[test]
     fn the_tooltip_setting_reaches_the_battle_and_leaves_the_captions_alone() {
         let mut settings = bfe_interface::Settings::new();
         let mut screens = Screens::new(Default::default());
