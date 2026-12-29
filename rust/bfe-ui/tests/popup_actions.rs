@@ -57,7 +57,9 @@ fn highlight(pixels: &[Rgb8Pixel], w: usize) -> Bounds {
         bottom: 0,
     };
     for (i, p) in pixels.iter().enumerate() {
-        if p.r > 140 && p.b < 110 && p.r.saturating_sub(p.g) > 70 {
+        // Include the light end of the gradient (#ffbe55), but not the
+        // dim accent stripe on an unselected Eternal button.
+        if p.r > 155 && p.b < 128 && p.r.saturating_sub(p.g) > 40 {
             b.left = b.left.min(i % w);
             b.right = b.right.max(i % w);
             b.top = b.top.min(i / w);
@@ -98,6 +100,7 @@ fn popup_actions_fit_the_panel_and_click_in_order_after_resize() {
     // Keep the popup open across changes of size, scale, language and look.
     for (w, h, scale, look, count, french, stacked) in [
         (1920, 1080, 1., "eternal", 3, false, false),
+        (800, 600, 1., "eternal", 3, false, false),
         (480, 360, 1., "eternal", 3, false, true),
         (480, 360, 1., "bf1", 3, false, true),
         (1280, 720, 1., "bf2", 3, false, false),
