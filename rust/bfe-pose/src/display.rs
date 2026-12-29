@@ -119,6 +119,16 @@ struct Layer {
     rate: f64,
 }
 
+/// Whether a jump, a fall or a prone transition cut into a weapon action.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    No,
+    /// It gives way to that move's own pose.
+    Held,
+    /// It started over on the ground and plays to its end, though its weapon may be ready sooner.
+    Replayed,
+}
+
 #[derive(Clone, Copy)]
 struct WeaponLayer {
     clip: usize,
@@ -127,6 +137,7 @@ struct WeaponLayer {
     weight: f64,
     blend: f64,
     stopping: bool,
+    cut: Cut,
     // A clip borrowed from the standing posture (a crouched throw): it
     // plays on the whole body while the soldier stands still.
     whole: bool,
@@ -510,6 +521,7 @@ impl Animator {
             weight: keep,
             blend: if shooting { 0.02 } else { 0.5 },
             stopping: false,
+            cut: Cut::No,
             whole,
         });
     }
@@ -521,7 +533,7 @@ impl Animator {
     /// SoldierAnimator.endWeaponAction accepts any current action with None.
     pub fn end_weapon_action(&mut self, action: Option<u32>) {
         if let Some(w) = self.weapon.as_mut() {
-            if action.is_none() || action == Some(w.action) {
+            if action.is_none() || action == Some(w.action) && w.cut == Cut::No {
                 w.stopping = true;
             }
         }
@@ -752,10 +764,30 @@ impl Animator {
         let Some(mut w) = self.weapon else {
             return;
         };
-        w.time += dt;
         let duration = clips[w.clip].duration;
+        let held = matches!(
+            self.action,
+            Action::Jump | Action::Fall | Action::LandSoft | Action::LandHard | Action::Transition
+        );
+        if held {
+            // A shot, or an action already ending, is over with the jump.
+            w.stopping |= w.blend < 0.5 || w.time >= duration;
+            w.cut = Cut::Held;
+        } else {
+            if w.cut == Cut::Held {
+                w.cut = Cut::Replayed;
+                w.time = 0.0;
+            }
+            w.time += dt;
+        }
         let ending = w.stopping || w.time >= duration;
-        w.weight += (if ending { -dt } else { dt }) / max(if ending { 0.5 } else { w.blend }, 1e-3);
+        w.weight += if held {
+            -dt / 0.4
+        } else if ending {
+            -dt / 0.5
+        } else {
+            dt / max(w.blend, 1e-3)
+        };
         w.weight = clamp(w.weight, 0.0, 1.0);
         if ending && w.weight <= 0.0 {
             self.weapon = None;
@@ -1323,6 +1355,60 @@ impl Animator {
 mod tests {
     use super::*;
     use crate::rig::skeleton::BoneDesc;
+
+    #[test]
+    fn a_jump_holds_a_reload_and_the_ground_starts_it_over() {
+        let id = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+        let bone = |name: &str, parent| BoneDesc { name: name.into(), parent, local: id };
+        let skel = Skeleton::actor(&[bone("DummyRoot", -1), bone("bone_pelvis", 0), bone("bone_a_spine", 1)]);
+        let clip = |frames: usize| DisplayClip {
+            sample: Clip { frames, fps: 30.0, root_motion: false, tracks: vec![2], data: [0., 0., 0., 1., 0., 0., 0.].repeat(frames) },
+            duration: (frames - 1) as f64 / 30.0,
+            speed: 0.,
+            idle: false,
+        };
+        // Clip 0 is every body move, 0.2 s long. Clip 1 is a reload of 2 s.
+        let clips = [clip(7), clip(61)];
+        let tables = Tables {
+            sets: [[0; 9]; 3], alert: [0; 9], transitions: [[NONE; 3]; 3], jump: 0, fall: 0, land_soft: 0, land_hard: 0,
+            dive: NONE, jet: 0, thrown: [[0; 4]; 2], fling: [0; 7], upper: vec![vec![0, 1]],
+        };
+        const RELOAD: u32 = 4;
+        let mut rig = DisplayRig::new(&skel);
+        let mut anim = Animator::new(&rig, clips.len());
+        let mut run = |anim: &mut Animator, ticks: usize, air: u32| {
+            for _ in 0..ticks {
+                anim.update(1.0 / 60.0, &SoldierState { air, ..Default::default() }, &mut rig, &tables, &clips);
+            }
+            anim.weapon.map(|w| (w.time, w.weight))
+        };
+        anim.weapon_action(RELOAD, 1, false, false);
+        let (time, weight) = run(&mut anim, 60, 0).unwrap();
+        assert!((time - 1.0).abs() < 1e-9 && weight == 1.0, "half way: {time} {weight}");
+        // Every jump holds it, out of sight before he lands, and every landing starts it over.
+        for jump in 0..2 {
+            run(&mut anim, 6, 1);
+            assert!(run(&mut anim, 30, 2).is_some_and(|(_, weight)| weight == 0.0), "jump {jump}");
+            assert_eq!(anim.acting(), Some(RELOAD));
+            let (time, weight) = run(&mut anim, 24, 0).unwrap();
+            assert!(time < 0.25 && weight < 0.5, "jump {jump}: {time} {weight}");
+        }
+        // The weapon is ready while he is in the air once more: the pose still plays through on the ground.
+        run(&mut anim, 30, 1);
+        anim.end_weapon_action(Some(RELOAD));
+        assert!(run(&mut anim, 90, 0).is_some_and(|(_, weight)| weight == 1.0));
+        assert!(run(&mut anim, 90, 0).is_none(), "and ends with its clip");
+        // A shot is over with the jump, a jet carries a reload on, and on the ground a ready weapon ends it.
+        anim.weapon_action(1, 1, true, false);
+        run(&mut anim, 6, 0);
+        assert!(run(&mut anim, 30, 1).is_none());
+        run(&mut anim, 30, 0);
+        anim.weapon_action(RELOAD, 1, false, false);
+        run(&mut anim, 1, 4);
+        assert!(run(&mut anim, 59, 4).is_some_and(|(time, weight)| (time - 1.0).abs() < 1e-9 && weight == 1.0));
+        anim.end_weapon_action(Some(RELOAD));
+        assert!(run(&mut anim, 31, 4).is_none());
+    }
 
     // A 2004 soldier's shooting overlay blends in at its own short blend and
     // fades out over half a second after its clip ends, as every overlay does:

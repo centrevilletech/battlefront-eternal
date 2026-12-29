@@ -1009,6 +1009,7 @@ Clips are looked up by name: `human_<weapon>_<posture>_<action>`, with `_alert` 
 - **Alert timer:** firing sets it to 2.5 s, or 2.0 s if already alert. It eases in over the initial 0.5 s and back out over the 0.5 s after it runs out.
 - **Air and landing:** a jump shows the jump pose for 0.3 s, then the fall pose. A landing after more than 2 s in the air plays `landhard`, otherwise `landsoft`, which is cut short after 0.15 s if the soldier is already moving. Off the ground and while landing the whole body turns with the aim at once, and a turn the legs still had from a strafe runs out, a quarter of it per 1/30 s in the air. In a jump, a fall and a landing neither the head nor the chest takes the aim, and it comes back over 0.3 s afterwards. Going prone and getting up play `stand_getdown_prone`, `crouch_getdown_prone`, `prone_getup_stand`, and `prone_getup_crouch`.
 - **Dive:** a side dive plays `diveforward` with the legs turned a quarter turn toward the dive (right is -90°, left +90°).
+- **Reload cut short:** in the air, landing and going prone or getting up, though not in the jet hover, the arms play the move's own clip too. A reload's pose gives way to it and starts over from its first frame each time he moves on the ground again, then plays through even if the weapon is ready sooner. Only the pose does: the reload itself runs on, so the ammo and the next shot come at the usual time.
 
 ### Sound
 
