@@ -48,7 +48,10 @@ fn prepared_files(error: &str) -> bool {
     let error = error.strip_prefix("mission setup for ")
         .and_then(|setup| setup.split_once(" failed: ")).map_or(error, |(_, detail)| detail);
     let detail = error.strip_prefix("Content: ").unwrap_or(error);
-    if detail.contains("geometry index exceeds vertex storage") {
+    // A buffer cut short, or one that does not belong to its index, whatever the loader read it for.
+    if detail.contains("geometry index exceeds vertex storage")
+        || detail.contains("byte length ") && detail.contains(" is not a multiple of ")
+    {
         return true;
     }
     // The system refused for want of memory or open files, or another program holds the file
@@ -208,6 +211,9 @@ mod tests {
             "Content: executed mission setup differs from prepared chain",
             "Content: 404 /sides/rep/units.json",
             "Content: /maps/cor1: byte length 15 is not a multiple of 4",
+            "/maps/nab2/map.json: JSON: unexpected token at byte 0",
+            "maps/nab2 collision: byte length 15 is not a multiple of 4",
+            "byte length 15 is not a multiple of 4",
             "world maps/cor1/index.bin mesh 0: geometry indexOffset exceeds its buffer",
             "404 maps/cor1/collision.bin",
             "asset maps/cor1/geom.bin: No such file or directory",
