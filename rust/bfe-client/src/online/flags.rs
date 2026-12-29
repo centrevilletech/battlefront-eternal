@@ -366,6 +366,31 @@ fn carried_world_matrix(
     }
 }
 
+/// The drawn place of the space craft this unit pilots at the shown time.
+fn piloted_craft(history: &crate::local::space::History, shown: f64, unit: u32) -> Option<Matrix4> {
+    let (frame, alpha) = history.sample(shown)?;
+    let hull = frame.hulls.iter().find(|hull| hull.pilot_unit == Some(unit))?;
+    Some(hull.previous.matrix(&hull.current, alpha))
+}
+
+/// Where a carried flag is drawn: on the craft or vehicle its carrier rides, else on
+/// his drawn body, else at the place the world gives it.
+fn carried_world(
+    ridden: Option<Matrix4>,
+    worn: Option<(Matrix4, bool)>,
+    position: [f64; 3],
+    offset: [f64; 3],
+) -> Matrix4 {
+    match (ridden, worn) {
+        (Some(craft), _) => carried_world_matrix(craft, false, offset),
+        (None, Some((body, attached))) => carried_world_matrix(body, attached, offset),
+        (None, None) => {
+            let [x, y, z] = std::array::from_fn(|i| position[i] + offset[i]);
+            translation_matrix(x, y, z)
+        }
+    }
+}
+
 fn build_cloth_piece(raw: &RawClothPiece) -> Result<cloth::Piece, String> {
     let n = raw.positions.len();
     if n == 0 || n != raw.uvs.len() || n > usize::from(u16::MAX) {
@@ -960,47 +985,21 @@ impl Flags {
                     // Own carried flag is hidden in first person (`player1_1stperson_hastheflag`).
                     continue;
                 }
-                if let Some(unit_id) =
-                    Self::find_carrier_unit(receiver, character_slots, hud, roster_slot)
-                {
-                    if let Some(pose) =
-                        characters.carrier_pose(unit_id, meta.attach_bone.as_deref())
-                    {
-                        if pose.hidden {
-                            if unit_id == own_unit && own_first_person && !spectator {
-                                continue;
-                            }
-                            // Carrier is inside a vehicle or starfighter: attach to craft or flag position.
-                            let mount_mat = (unit_id == own_unit)
-                                .then_some(receiver.own.mount)
-                                .flatten()
-                                .and_then(|(mid, mgen, _)| hulls.drawn((mid, mgen)));
-                            if let Some(m) = mount_mat {
-                                carried_world_matrix(m, false, meta.carried_offset)
-                            } else {
-                                translation_matrix(
-                                    flag.position[0] + meta.carried_offset[0],
-                                    flag.position[1] + meta.carried_offset[1],
-                                    flag.position[2] + meta.carried_offset[2],
-                                )
-                            }
-                        } else {
-                            carried_world_matrix(pose.matrix, pose.attached, meta.carried_offset)
-                        }
-                    } else {
-                        translation_matrix(
-                            flag.position[0] + meta.carried_offset[0],
-                            flag.position[1] + meta.carried_offset[1],
-                            flag.position[2] + meta.carried_offset[2],
-                        )
-                    }
-                } else {
-                    translation_matrix(
-                        flag.position[0] + meta.carried_offset[0],
-                        flag.position[1] + meta.carried_offset[1],
-                        flag.position[2] + meta.carried_offset[2],
-                    )
+                let unit = Self::find_carrier_unit(receiver, character_slots, hud, roster_slot);
+                let pose = unit.and_then(|id| characters.carrier_pose(id, meta.attach_bone.as_deref()));
+                let hidden = pose.as_ref().is_some_and(|pose| pose.hidden);
+                if hidden && unit == Some(own_unit) && own_first_person && !spectator {
+                    continue;
                 }
+                // Carrier is inside a craft or vehicle: the flag rides it as it is drawn.
+                let ridden = receiver.space.as_ref().zip(unit)
+                    .and_then(|(history, (id, _))| piloted_craft(history, shown, id))
+                    .or_else(|| (hidden && unit == Some(own_unit))
+                        .then_some(receiver.own.mount)
+                        .flatten()
+                        .and_then(|(mid, mgen, _)| hulls.drawn((mid, mgen))));
+                let worn = pose.filter(|pose| !pose.hidden).map(|pose| (pose.matrix, pose.attached));
+                carried_world(ridden, worn, flag.position, meta.carried_offset)
             } else {
                 translation_matrix(flag.position[0], flag.position[1], flag.position[2])
             };
@@ -1211,6 +1210,13 @@ impl Flags {
             if let Some(unit_id) =
                 Self::find_carrier_unit(receiver, character_slots, hud, roster_slot)
             {
+                let craft = receiver.space.as_ref()
+                    .and_then(|history| piloted_craft(history, receiver.clock.shown, unit_id.0));
+                if let Some(craft) = craft {
+                    // A pilot's own body stays where he boarded.
+                    let e = &craft.elements;
+                    return [e[12] as f32, (e[13] + 2.35) as f32, e[14] as f32];
+                }
                 if let Some(head) = characters.head_world(unit_id) {
                     return [head[0] as f32, head[1] as f32, head[2] as f32];
                 }
@@ -1232,6 +1238,39 @@ impl Flags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pilot's flag stays put on his craft as it is drawn, through its turns and between publications, while the
+    /// place the world gives it moves only once a publication.
+    #[test]
+    fn a_pilots_flag_rides_his_craft_as_it_is_drawn() {
+        use crate::local::space::{Counts, Frame, History, Hull, Pose};
+        let size = Counts { fighters: 1, ..Default::default() };
+        let (mut history, mut frame) = (History::new(size), Frame::reserved(size));
+        let pose = |tick: u32| {
+            let turn = f64::from(tick) * 0.03;
+            Pose { position: [f64::from(tick) * 2.5, 40., 0.], rotation: [0., turn.sin(), 0., turn.cos()], ..Default::default() }
+        };
+        let offset = [0., 1.5, -1.5];
+        for tick in [3u32, 6, 9] {
+            frame.tick = tick;
+            frame.prev_tick = Some(tick - 3);
+            frame.hulls.clear();
+            frame.hulls.push(Hull { pilot_unit: Some(7), previous: pose(tick - 3), current: pose(tick), ..Default::default() });
+            history.publish(&mut frame);
+        }
+        for step in 1..36 {
+            let shown = f64::from(step) * 0.25;
+            let world = carried_world(piloted_craft(&history, shown, 7), None, pose(9).position, offset);
+            let (frame, alpha) = history.sample(shown).unwrap();
+            let mut on_craft = frame.hulls[0].previous.matrix(&frame.hulls[0].current, alpha);
+            on_craft.invert();
+            on_craft.multiply(&world);
+            for (at, want) in on_craft.elements[12..15].iter().zip(offset) {
+                assert!((at - want).abs() < 1e-9, "at tick {shown} the flag is at {:?} on its craft", &on_craft.elements[12..15]);
+            }
+        }
+        assert!(piloted_craft(&history, 5., 8).is_none());
+    }
 
     #[test]
     fn flag_geometry_normalizes_carried_and_standing_variants() {

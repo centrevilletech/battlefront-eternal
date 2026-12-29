@@ -219,7 +219,7 @@ pub struct OnlineSpace {
     seated: [Option<(u8, u8)>; 512],
     turret_aims: Vec<[f64; 2]>,
     prev_turret_aims: Vec<[f64; 2]>,
-    pilots: [bool; MAX_FIGHTERS],
+    pilots: [Option<u32>; MAX_FIGHTERS],
     chair_guns: Vec<Option<usize>>,
     occupied_guns: [bool; MAX_TURRETS],
     turret_weapons: Vec<u32>,
@@ -369,7 +369,7 @@ impl OnlineSpace {
             seated: [None; 512],
             turret_aims: vec![[0.0; 2]; turret_count],
             prev_turret_aims: vec![[0.0; 2]; turret_count],
-            pilots: [false; MAX_FIGHTERS],
+            pilots: [None; MAX_FIGHTERS],
             chair_guns,
             occupied_guns: [false; MAX_TURRETS],
             turret_weapons,
@@ -477,7 +477,7 @@ impl OnlineSpace {
 
     fn clear_seats(&mut self) {
         self.seated.fill(None);
-        self.pilots.fill(false);
+        self.pilots.fill(None);
         self.occupied_guns.fill(false);
     }
 
@@ -626,7 +626,7 @@ impl OnlineSpace {
                                 continue;
                             }
                             if s.seat == 0 {
-                                self.pilots[mount] = true;
+                                self.pilots[mount] = Some(s.unit_slot.into());
                             }
                             let idx = usize::from(s.unit_slot);
                             if idx < self.seated.len() {
@@ -1157,7 +1157,7 @@ impl OnlineSpace {
                 _ => f.pose,
             };
             self.prev_fighters[slot] = Some((f.generation, f.pose));
-            let piloted = self.pilots[slot] || (mount == Some(slot) && cockpit.is_some_and(|c| c.seat == 0));
+            let piloted = self.pilots[slot].is_some() || (mount == Some(slot) && cockpit.is_some_and(|c| c.seat == 0));
             frame.hulls.push(Hull {
                 id: slot,
                 generation: f.generation,
@@ -1170,6 +1170,7 @@ impl OnlineSpace {
                 max_speed: f.max_speed,
                 thrusting: f.thrusting,
                 piloted,
+                pilot_unit: self.pilots[slot],
                 velocity: f.velocity,
                 state: f.state,
                 mobile_spawn: f.mobile_spawn,
