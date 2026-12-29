@@ -378,6 +378,9 @@ pub struct Turrets {
     /// The turret the player mans, when the battle turns it by its class speeds: its top speed over
     /// its mouse gain (`seat_view::View::mouse_speed_share`), for the Mouse Turn Assist.
     pub gunner_share: Option<f64>,
+    // Only guns with shots ahead of the playout clock need another look.
+    pending: Vec<usize>,
+    by_building: Vec<Option<usize>>,
     epoch: f64,
     mounted_feedback: super::mounted_feedback::MountedFeedback,
 }
@@ -789,7 +792,15 @@ impl Turrets {
                 next_muzzle: 0,
             });
         }
+        let mut by_building = vec![None; buildings.len()];
+        for (index, turret) in rows.iter().enumerate() {
+            if let Some(building) = turret.building {
+                by_building[building] = Some(index);
+            }
+        }
         Ok(Self {
+            pending: Vec::with_capacity(rows.iter().filter(|row| row.has_kicks()).count()),
+            by_building,
             owner,
             rows,
             visible: 0,
@@ -867,7 +878,7 @@ impl Turrets {
         })
     }
     fn receive_shots(&mut self, receiver: &Receiver) {
-        if !self.rows.iter().any(Turret::has_kicks) {
+        if self.pending.capacity() == 0 {
             return;
         }
         for field in receiver.publications.iter() {
@@ -894,13 +905,16 @@ impl Turrets {
             {
                 continue;
             }
-            let Some(index) = self
-                .source(id, generation)
-                .filter(|&i| self.rows[i].has_kicks())
+            let Some(index) = receiver.record(k::TURRET, id, generation)
+                .and_then(|row| self.by_building.get(row[r::BUILDING] as usize).copied().flatten())
+                .filter(|&i| self.rows[i].shown && self.rows[i].has_kicks())
             else {
                 continue;
             };
             let pending = &mut self.rows[index].pending_kicks;
+            if pending.is_empty() {
+                self.pending.push(index);
+            }
             if pending.len() == PENDING_KICKS {
                 pending.remove(0);
             }
@@ -913,7 +927,9 @@ impl Turrets {
 
     /// Kick the barrel of every shot the playout clock has reached.
     fn apply_kicks(&mut self, tick: f64) {
-        for index in 0..self.rows.len() {
+        let mut cursor = 0;
+        while cursor < self.pending.len() {
+            let index = self.pending[cursor];
             while let Some(due) = self.rows[index]
                 .pending_kicks
                 .iter()
@@ -929,6 +945,11 @@ impl Turrets {
                 if let Some(barrel) = turret.kicks[muzzle] {
                     self.owner.kick_turret(index, barrel, shot.tick / 60.);
                 }
+            }
+            if self.rows[index].pending_kicks.is_empty() {
+                self.pending.swap_remove(cursor);
+            } else {
+                cursor += 1;
             }
         }
     }
@@ -1017,15 +1038,25 @@ impl Turrets {
         if self.epoch != receiver.epoch {
             self.epoch = receiver.epoch;
             self.mounted_feedback = Default::default();
+            self.pending.clear();
             for (index, turret) in self.rows.iter_mut().enumerate() {
                 turret.pending_kicks.clear();
+                turret.next_muzzle = 0;
+                turret.heard = AimHistory::default();
                 self.owner.settle_turret(index);
             }
         }
         for row in receiver.active().filter(|r| r[r::KIND] == k::TURRET as f64) {
-            if let Some((index, turret)) = self.rows.iter_mut().enumerate().find(|(_, t)| t.building == Some(row[r::BUILDING] as usize)) {
-                if (turret.id, turret.generation) != (row[r::ID], row[r::GENERATION]) {
-                    turret.pending_kicks.clear();
+            if let Some(&Some(index)) = self.by_building.get(row[r::BUILDING] as usize) {
+                let turret = &mut self.rows[index];
+                if (turret.id, turret.generation) != (row[r::ID], row[r::GENERATION])
+                    || turret.shown != (row[r::STATE] == 1.)
+                {
+                    if !turret.pending_kicks.is_empty() {
+                        self.pending.retain(|&i| i != index);
+                        turret.pending_kicks.clear();
+                    }
+                    turret.heard = AimHistory::default();
                     turret.next_muzzle = 0;
                     self.owner.settle_turret(index);
                 }
@@ -1977,6 +2008,8 @@ mod recoil_tests {
         Turrets {
             owner,
             rows: vec![row],
+            pending: Vec::with_capacity(1),
+            by_building: vec![Some(0)],
             visible: 0,
             hidden: None,
             sighted: false,
@@ -2166,6 +2199,37 @@ mod recoil_tests {
         // The gun itself is drawn, and fires, at its present aim.
         let muzzle = turrets.muzzle(0, Some(1)).unwrap().origin;
         assert!(apart(muzzle, left_from(0., 1)) < 1e-18);
+    }
+
+    #[test]
+    fn destruction_cancels_a_kick_and_a_queued_shot_even_when_the_building_keeps_its_id() {
+        let mut turrets = turrets();
+        let (collision, world) = test_collision();
+        let history = History::default();
+        let sight = MountedSight::for_test(&history, &collision, world, 10, &[]);
+        let mut fx = HullEffects::default();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let from = left_from(0.7, 1);
+        let mut step = |guns: &mut Turrets, receiver: &mut Receiver, tick, state| {
+            let mut row = aimed(1, 0.7);
+            row[r::STATE] = state;
+            receiver.set_test_row(0, row);
+            let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+                guns.frame(receiver, None, tick, 1. / 60., &mut fx, &sight);
+            });
+            assert_eq!(allocations, 0);
+            receiver.publications.clear();
+        };
+        step(&mut turrets, &mut receiver, 600., 1.);
+        shot(99, 601., from, &mut receiver, 1);
+        shot(99, 605., from, &mut receiver, 2);
+        step(&mut turrets, &mut receiver, 601., 1.);
+        assert_eq!(turrets.pending, [0]);
+        assert_back(&turrets, [0., 0.5], "fired");
+        step(&mut turrets, &mut receiver, 602., 2.);
+        assert!(turrets.pending.is_empty());
+        step(&mut turrets, &mut receiver, 605., 1.);
+        assert_back(&turrets, [0., 0.], "rebuilt");
     }
 
     #[test]
