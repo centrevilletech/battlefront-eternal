@@ -121,6 +121,11 @@ pub(super) fn tooltip(p: &mut Painter<'_>, prompt: super::Caption<'_>, hints: &[
     strip(p, 1., format_args!("{text}"));
 }
 
+/// A line of our own wording on the strip.
+pub(super) fn instruction(p: &mut Painter<'_>, text: &str, opacity: f32) {
+    strip(p, opacity, format_args!("{text}"));
+}
+
 /// The strip and its text at `opacity` of their own alpha.
 fn strip(p: &mut Painter<'_>, opacity: f32, text: std::fmt::Arguments<'_>) {
     let Some(w) = p.catalog.layout.binding("text", "player1.tooltips") else {

@@ -773,7 +773,7 @@ pub struct Scene {
     vehicle_speed: f64,
     depth_texture: u32,
     is_swbf2: bool,
-    is_space: bool,
+    pub(crate) is_space: bool,
     light2_data: Option<[f64; shader::LIGHT2_FLOATS]>,
     light_regions: Vec<LightRegionMeta>,
     region_slots: Vec<usize>,
@@ -1844,12 +1844,7 @@ impl Scene {
         }
         let is_swbf2 = content.family == bfe_content_native::GameFamily::Swbf2;
         let want_shadows = live || is_swbf2;
-        let near_scene_end = content.map["distance"]["nearScene"][3]
-            .as_f64()
-            .filter(|v| v.is_finite() && *v > 0.3);
-        let is_space = is_swbf2
-            && content.map["distance"]["lowRes"].is_null()
-            && near_scene_end.is_some_and(|v| v >= 1000.);
+        let is_space = is_swbf2 && space_scene(&content.map);
         let flight_chart = is_swbf2.then(|| FlightChart::read(&content)).flatten();
         let far_near = if is_space { 25. } else { 2. };
         let sky_scale = if is_space { 100. } else { 1. };
@@ -4839,6 +4834,14 @@ fn far_scene_reach(map: &serde_json::Value, is_swbf2: bool) -> f64 {
     }
 }
 
+/// Space uses a long near scene and no low-resolution terrain. A ground
+/// battle on platforms can also have no terrain collision.
+fn space_scene(map: &serde_json::Value) -> bool {
+    let distance = &map["distance"];
+    distance["lowRes"].is_null()
+        && distance["nearScene"][3].as_f64().is_some_and(|v| v.is_finite() && v >= 1000.)
+}
+
 /// A map's battlefield, its centre (x, z) and radius (every command post and
 /// spawn point lies inside), and the far end of the map's own near scene.
 /// The game never draws the near ground past that range, and outside the
@@ -5658,6 +5661,13 @@ impl Scene {
 #[cfg(test)]
 mod online_scene_tests {
     use super::*;
+
+    #[test]
+    fn a_ground_scene_without_terrain_keeps_the_ground_flag_instruction() {
+        let scene = |end| serde_json::json!({"distance":{"nearScene":[0, 0, 0, end]}});
+        assert!(!space_scene(&scene(200)));
+        assert!(space_scene(&scene(1500)));
+    }
 
     // A 2004 battle's scene is read by the 2004 loader whatever else its query
     // carries: with no content, the refusal names the 2004 map either way.

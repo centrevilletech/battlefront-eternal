@@ -15,11 +15,13 @@
 //!   and who carries it, and how it looks. A battle without flags has none.
 //! - `HERO_OFFER` (kind 30) world fields, at the offered human's roster slot:
 //!   the hero's name and the tick the offer ends (the HUD's "Play as %s?").
+//! - `MAP_MARKER` (kind 42) world fields: where each team of a one-flag battle
+//!   scores with the flag, while the script's marks leave no doubt of it.
 //!
 //! Every reader takes exactly one record, whole: an unknown flag, a value out
 //! of range, a text that is too long or a byte left over refuses it, before
 //! anything is stored.
-use super::revisions::{field_schema, FLAG, HERO_OFFER, MATCH_STATE, SYSTEM};
+use super::revisions::{field_schema, FLAG, HERO_OFFER, MAP_MARKER, MATCH_STATE, SYSTEM};
 use crate::battle::script::state::{CompactOutcome, ScriptNotification};
 use crate::world::owner::World;
 use serde_json::{json, Map, Value};
@@ -43,10 +45,15 @@ pub const FLAG_LOOK_BYTES: usize = 2 + 1 + 1 + 1 + 1 + 4 + 2 * (1 + MAX_TEXT);
 const FLAG_LOOK_ID: u32 = 0x100;
 const FLAG_PLACE: u8 = 0;
 const FLAG_LOOK: u8 = 1;
+/// The marked scoring zones' schema, and the most a one-flag battle publishes (one a team).
+pub const MARKER_SCHEMA: u16 = field_schema(MAP_MARKER);
+pub const MARKER_FIELDS: usize = 2;
 /// The hero offer fields' schema.
 pub const HERO_OFFER_SCHEMA: u16 = field_schema(HERO_OFFER);
 /// A hero offer field at its largest: revision, slot, the tick it ends, the hero's name.
 pub const HERO_OFFER_BYTES: usize = 2 + 2 + 4 + 2 * (1 + MAX_TEXT);
+/// A marker field at its largest: revision, team, position, size and two texts.
+pub const MARKER_BYTES: usize = 2 + 1 + 12 + 4 + 2 * (1 + MAX_TEXT);
 pub const SPECIALIST_SCHEMA: u16 = field_schema(super::revisions::SPECIALISTS);
 /// Revision, a roster mask and the points, living count and maximum of each present row.
 pub const SPECIALIST_BYTES: usize = 2 + 2 + 12 * crate::battle::spawning::CLASS_CAPACITY;
@@ -267,6 +274,40 @@ impl Flag<'_> {
             Flag::Look { index, .. } => FLAG_LOOK_ID | u32::from(*index),
         }
     }
+}
+
+/// Where a team of a one-flag battle scores with the flag (`MAP_MARKER` world
+/// fields, at the team's number): the centre of the one flag region the mission
+/// script marks for it directly or through a building, and how that mark looks. The field
+/// goes when the script takes the mark off, or marks a second region for the team.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marker<'a> {
+    /// The team that scores there, 1 or 2.
+    pub team: u8,
+    pub position: [f32; 3],
+    /// Its size as the game takes it (the script's scale times 0.3).
+    pub size: f32,
+    pub icon: &'a str,
+    /// The colour's name as the script gives it (empty for none).
+    pub color: &'a str,
+}
+
+impl Marker<'_> {
+    /// Whether the record can carry it whole.
+    pub fn fits(&self) -> bool {
+        matches!(self.team, 1 | 2) && self.position.iter().all(|axis| axis.is_finite()) && self.size.is_finite() && self.size > 0.
+            && (1..=MAX_TEXT).contains(&self.icon.len()) && self.color.len() <= MAX_TEXT
+    }
+}
+
+/// The scoring zone of each playable team that has a certain one. It is judged on `markers`, every
+/// mark the script has set, before anything is encoded: a mark the record cannot carry must not
+/// make another look like the only one.
+pub fn scoring_marks(markers: &[crate::battle::script::state::MarkerSight]) -> impl Iterator<Item = Marker<'_>> + '_ {
+    (1..=MARKER_FIELDS as u8).filter_map(move |team| {
+        let sight = &markers[crate::battle::script::state::sole_region(markers, team.into())?];
+        Some(Marker { team, position: sight.position.map(|axis| axis as f32), size: sight.size as f32, icon: &sight.icon, color: &sight.color })
+    })
 }
 
 /// A hero offered to a human (`HERO_OFFER` world fields, at his roster slot):
@@ -597,6 +638,24 @@ pub fn write_flag(flag: &Flag<'_>, out: &mut Vec<u8>) {
             text(geometry, out);
         }
     }
+}
+
+/// Writes a marker field's body, after its revision.
+pub fn write_marker(marker: &Marker<'_>, out: &mut Vec<u8>) {
+    out.push(marker.team);
+    for value in marker.position.iter().chain([&marker.size]) { out.extend(value.to_le_bytes()); }
+    text(marker.icon, out);
+    text(marker.color, out);
+}
+
+/// Reads a marker field's body, after its revision. A marker has a team, a picture and a size.
+pub fn read_marker(body: &[u8]) -> Result<Marker<'_>, &'static str> {
+    let mut r = Reader(body);
+    let marker = Marker { team: r.u8()?, position: [r.f32()?, r.f32()?, r.f32()?], size: r.f32()?,
+        icon: r.text(1)?, color: r.text(0)? };
+    if !marker.fits() { return Err(INVALID); }
+    r.end()?;
+    Ok(marker)
 }
 
 /// Reads a flag field's body, after its revision. A carried flag lies nowhere
@@ -968,6 +1027,8 @@ pub struct Bank {
     pub omitted: u32,
     // The battle's flags as last sampled (kept for its storage).
     flags: Vec<crate::battle::ctf::FlagSight>,
+    // The script's markers as last sampled (kept for its storage).
+    markers: Vec<crate::battle::script::state::MarkerSight>,
     // The battle's open hero offers as last sampled (kept for its storage).
     hero_offers: Vec<crate::battle::rules::hero_award::HeroOfferSight>,
     // A ground battle's world animation clocks as last sampled (kept for its storage).
@@ -1161,6 +1222,20 @@ impl Bank {
             self.add(FLAG_SCHEMA, look.id(), 12., |out| write_flag(&look, out));
         }
         self.flags = flags;
+        // Where each team of a one-flag battle scores with the flag.
+        let mut markers = std::mem::take(&mut self.markers);
+        markers.clear();
+        if world.event_rules().and_then(|rules| rules.ctf()).is_some_and(|ctf| ctf.gameplay == crate::battle::ctf::Gameplay::OneFlag) {
+            world.marker_sights(&mut markers);
+        }
+        for marker in scoring_marks(&markers) {
+            if marker.fits() {
+                self.add(MARKER_SCHEMA, u32::from(marker.team), 60., |out| write_marker(&marker, out));
+            } else {
+                self.omitted = self.omitted.saturating_add(1);
+            }
+        }
+        self.markers = markers;
         // The hero offered to a human, at his roster slot.
         let mut offers = std::mem::take(&mut self.hero_offers);
         world.hero_offers(&mut offers);

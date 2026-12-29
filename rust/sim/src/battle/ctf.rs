@@ -287,6 +287,17 @@ impl Ctf {
         self.regions.get(region as usize).is_some_and(|r| in_region(&r.built, &v3(point)))
     }
 
+    /// A space mission can mark a building inside the scoring area. Use that
+    /// area's centre only when a single active region outside home contains it.
+    pub(super) fn marked_gate(&self, position: [f64; 3]) -> Option<[f64; 3]> {
+        let [flag] = self.flags.as_slice() else { return None };
+        let mut gates = self.regions.iter().enumerate().filter(|(i, region)| {
+            region.active && Some(*i as u32) != flag.home_region && self.contains(*i as u32, position)
+        });
+        let (_, gate) = gates.next()?;
+        gates.next().is_none().then_some(gate.centre)
+    }
+
     /// The flag a character carries.
     pub fn carried_by(&self, character: Ref<Character>) -> Option<u32> {
         self.flags.iter().position(|f| f.carrier == Some(character)).map(|i| i as u32)
@@ -418,6 +429,25 @@ mod tests {
             vec![("goal_a".into(), sphere([40.0, 0.0, 0.0], 3.0)), ("home_b".into(), sphere([-40.0, 0.0, 0.0], 3.0))],
             vec![FlagHome { name: "banner".into(), team: 2.0, home: [-40.0, 0.0, 0.0], life_span: Some(9.0), ..Default::default() }],
         )
+    }
+
+    #[test]
+    fn a_marked_building_identifies_only_a_single_active_flag_gate_outside_home() {
+        let mut ctf = field();
+        let at = [41., 0., 0.];
+        assert_eq!(ctf.marked_gate(at), None);
+        ctf.set_region_active(0, true);
+        assert_eq!(ctf.marked_gate(at), Some([40., 0., 0.]));
+        assert_eq!(ctf.marked_gate([45., 0., 0.]), None);
+        ctf.flags[0].home_region = Some(0);
+        assert_eq!(ctf.marked_gate(at), None);
+        let mut overlap = Ctf::new(
+            vec![("left".into(), sphere([40., 0., 0.], 3.)), ("right".into(), sphere([42., 0., 0.], 3.))],
+            vec![FlagHome::default()],
+        );
+        overlap.set_region_active(0, true);
+        overlap.set_region_active(1, true);
+        assert_eq!(overlap.marked_gate(at), None);
     }
 
     #[test]

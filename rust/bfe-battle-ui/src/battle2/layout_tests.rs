@@ -1959,9 +1959,7 @@ fn the_flag_marks_show_each_flag_state_for_the_players_team() {
         dropped,
         icon: "pennant_map",
         icon_scale: 0.8,
-        screen: None,
-        screen_distance: 0.0,
-        home_in: None,
+        ..Flag::default()
     };
     {
         let (catalog, mut surface) = flag_hud();
@@ -2647,7 +2645,7 @@ fn every_seat_kind_and_on_foot_board_prompt_renders_across_all_three_themes() {
             hull: Gauge { value: Sample::steady(0.8), maximum: 1. },
             boost: Some(Gauge { value: Sample::steady(1.), maximum: 1. }),
             slots: [Some(slot("test_prong", Some(0.5), None)), Some(slot("test_spindle", None, Some(0.8)))],
-            map_pose: Some(MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(0.) }),
+            map_pose: Some(MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(0.), reach: None }),
             ..seat_view(&seats, Seat::Pilot, 590, 590)
         });
         surface.batch.begin();
@@ -2750,7 +2748,7 @@ fn seated_hud_pins_edges_on_wide_screens_like_the_soldier_hud() {
         hull: Gauge { value: Sample::steady(1.), maximum: 1. },
         boost: Some(Gauge { value: Sample::steady(1.), maximum: 1. }),
         slots: [None, None],
-        map_pose: Some(MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(0.) }),
+        map_pose: Some(MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(0.), reach: None }),
         ..seat_view(&seats, Seat::Pilot, 590, 590)
     });
     v.tooltip = Some((super::tips::slot::SWITCH_SEATS, 1.));
@@ -2786,6 +2784,320 @@ fn seated_hud_pins_edges_on_wide_screens_like_the_soldier_hud() {
     }
 }
 
+fn on_foot() -> Body<'static> {
+    Body {
+        subject: Subject::default(),
+        role: Role::Trooper,
+        health: Gauge::default(),
+        stamina: Gauge::default(),
+        exhausted: false,
+        blocking: false,
+        map: [Sample::steady(0.5); 2],
+        yaw: Sample::default(),
+        slots: [None; 2],
+        reticle: "",
+    }
+}
+
+/// The neutral flag in the player's own hands, his scoring zone at `at` from the view.
+fn flag_to_deliver(team: u8, at: [f32; 2], facing: f32) -> Flag<'static> {
+    Flag {
+        carrier_team: Some(team),
+        carried_by_player: true,
+        goal: true,
+        bearing: Some(Bearing { at, facing, rise: 0., covered: false }),
+        screen_distance: 15.,
+        ..Flag::default()
+    }
+}
+
+// The carrier of a one-flag battle's flag sees where he scores: over the zone while it is in view,
+// else at the edge of the screen on its side, whichever team he is on. The other team's flag in his
+// hands in a two-flag battle has no such mark.
+#[test]
+fn a_neutral_flags_carrier_is_shown_his_scoring_zone_in_view_and_at_the_edge() {
+    let (catalog, mut surface) = flag_hud();
+    surface.textures.insert("hud_target_flag_onscreen".into(), 950);
+    let mut screens = Screens::new(catalog);
+    let mut mark = |team: u8, flag: Flag<'static>| {
+        let flags = [flag];
+        let view = BattleView { team, mode: Mode::OneFlag, body: Some(on_foot()), flags: &flags, ..super::screens_tests::view() };
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        let quads: Vec<usize> = surface.batch.draws.iter().filter(|d| d.texture == 950).flat_map(|d| d.first / 6..(d.first + d.count) / 6).collect();
+        assert!(quads.len() <= 1, "one mark at most");
+        quads.first().map(|&q| {
+            let corners: [[f32; 2]; 4] = std::array::from_fn(|corner| plane_corner(&surface, q, corner));
+            let tint: [f32; 3] = std::array::from_fn(|i| surface.batch.tint[q * 16 + i]);
+            ([0, 1].map(|axis| corners.iter().map(|c| c[axis]).sum::<f32>() / 4.), tint)
+        })
+    };
+    for team in [7, 12] {
+        let (at, tint) = mark(team, flag_to_deliver(team, [0.5, 0.], 0.9)).expect("the zone in view");
+        assert!((at[0] - 768.).abs() < 1. && (at[1] - 364.).abs() < 1., "the triangle stands on the zone: {at:?}");
+        assert_eq!(tint, [1., 0.85, 0.25], "gold for either team");
+        let (right, _) = mark(team, flag_to_deliver(team, [4., 0.], 0.3)).expect("out of view to the right");
+        assert!((right[0] - 972.8).abs() < 1. && (right[1] - 384.).abs() < 1., "{right:?}");
+        let (left, _) = mark(team, flag_to_deliver(team, [-0.4, 0.], -0.8)).expect("behind on the left");
+        assert!((left[0] - 51.2).abs() < 1., "{left:?}");
+        let theirs = Flag { team: 19 - team, goal: false, bearing: None, screen: Some([0.5; 2]), ..flag_to_deliver(team, [0.; 2], 1.) };
+        assert_eq!(mark(team, theirs), None, "a two-flag carrier");
+        // The headset draws it at each eye's own point, and nothing while the zone is out of its view.
+        let worn = Flag { bearing: None, screen: Some([0.75, 0.5]), ..flag_to_deliver(team, [0.; 2], 1.) };
+        assert!((mark(team, worn).expect("in the headset's view").0[0] - 768.).abs() < 1.);
+        assert_eq!(mark(team, Flag { screen: None, ..worn }), None);
+    }
+}
+
+// The strip quads of one frame with the instruction, the hints and the prompts of a player on foot.
+fn strip_quads(screens: &mut Screens, surface: &mut OwnedUiSurface, view: &BattleView<'_>) -> usize {
+    surface.batch.begin();
+    screens.draw(surface, view, [1024., 768.], 0.);
+    surface.batch.draws.iter().filter(|d| d.texture == 25).map(|d| d.count / 6).sum()
+}
+
+// The instruction comes with the flag, goes after a while, and comes again with the next flag. It
+// shows with the control hints switched off.
+#[test]
+fn a_neutral_flags_carrier_is_told_once_where_to_take_it() {
+    let (catalog, mut surface) = full_seated_catalog();
+    let mut screens = Screens::new(catalog);
+    screens.tooltips = false;
+    // Every sixth tick of a stretch is drawn; the strip as its last frame has it.
+    let mut told = |ticks: std::ops::RangeInclusive<u32>, flags: &[Flag<'static>]| {
+        ticks.step_by(6).fold(0, |_, tick| {
+            let view = BattleView { tick, mode: Mode::OneFlag, body: Some(on_foot()), flags, ..super::screens_tests::view() };
+            strip_quads(&mut screens, &mut surface, &view)
+        })
+    };
+    let mine = [flag_to_deliver(7, [0.; 2], 1.)];
+    let mate = [Flag { carrier_team: Some(7), ..Flag::default() }];
+    let fallen = [Flag { dropped: true, ..Flag::default() }];
+    let theirs = [Flag { team: 12, goal: false, bearing: None, ..mine[0] }];
+    assert_eq!(told(600..=660, &theirs), 0, "a two-flag carrier is told nothing");
+    assert_eq!(told(1_002..=1_062, &mine), 9, "the strip a second after he took it");
+    assert_eq!(told(1_068..=1_440, &mine), 9, "still there seven seconds after");
+    assert_eq!(told(1_446..=1_500, &mine), 0, "gone after eight");
+    // A team mate has it, then it lies on the ground: he is not told.
+    assert_eq!(told(1_506..=1_560, &mate), 0);
+    assert_eq!(told(1_566..=1_620, &fallen), 0);
+    assert_eq!(told(1_626..=1_686, &mine), 9, "told again when he takes it up again");
+    // Scored: the flag is home and nobody has it.
+    assert_eq!(told(1_692..=1_692, &[Flag::default()]), 0, "gone at once with the flag");
+}
+
+// The instruction and a control hint never pass each other by: the hint keeps its time while the
+// instruction shows, and the instruction keeps its own while a prompt has the strip.
+#[test]
+fn a_flag_carriers_instruction_and_a_control_hint_are_each_shown_in_full() {
+    use super::tips::{slot::TAKE_OFF, Hints, Tips};
+    let (catalog, mut surface) = full_seated_catalog();
+    let mut screens = Screens::new(catalog);
+    let mut tips = Tips::default();
+    let mut wanted = Hints::default();
+    wanted.want(TAKE_OFF);
+    let mine = [flag_to_deliver(7, [0.; 2], 1.)];
+    // Ticks of a hint shown in full with the flag taken two seconds after it came.
+    let mut hint = 0;
+    let mut told = 0;
+    for tick in 1_000..3_000 {
+        let flags: &[Flag<'static>] = if tick < 1_120 { &[] } else { &mine };
+        let bare = BattleView { tick, mode: Mode::OneFlag, body: Some(on_foot()), flags, ..super::screens_tests::view() };
+        let waits = screens.hint_steps(&bare, 1) == 0;
+        tips.advance(true, wanted, screens.hint_steps(&bare, 1));
+        let view = BattleView { tooltip: tips.strip(), ..bare };
+        let quads = strip_quads(&mut screens, &mut surface, &view);
+        assert!(quads <= 9, "one text on the strip on tick {tick}");
+        if waits { told += 1; } else if view.tooltip.is_some_and(|(_, opacity)| opacity >= 1.) { hint += 1; }
+    }
+    assert!((478..=483).contains(&told), "eight seconds of the instruction: {told}");
+    // Eight seconds of the hint less its quarter second fade.
+    assert!((460..=482).contains(&hint), "the hint's own time: {hint}");
+
+    // A prompt he must answer holds the strip first; so does boarding with the full map open.
+    for (prompt, map) in [(super::CHANGE_UNIT, false), (super::ENTER_VEHICLE, true)] {
+        let mut screens = Screens::new(full_seated_catalog().0);
+        if map { screens.toggle_map(); }
+        let view = |tick, enter_prompt| BattleView { tick, mode: Mode::OneFlag, body: Some(on_foot()), flags: &mine, enter_prompt, ..super::screens_tests::view() };
+        for tick in 100..1_000 { strip_quads(&mut screens, &mut surface, &view(tick, Some(Caption::Key(prompt)))); }
+        assert_eq!(screens.hint_steps(&view(1_000, None), 1), 0, "not a tick of it has passed behind {prompt}");
+        let shown = (1_000..2_000).filter(|&tick| {
+            strip_quads(&mut screens, &mut surface, &view(tick, None));
+            screens.hint_steps(&view(tick, None), 1) == 0
+        }).count();
+        assert!((478..=483).contains(&shown), "all of it after {prompt}: {shown}");
+    }
+}
+
+// The time a scoreboard or a menu hides the battle's screen is not taken from the instruction, and a
+// flag dropped and taken again behind one brings it afresh.
+#[test]
+fn a_flag_carriers_instruction_keeps_its_time_behind_a_scoreboard() {
+    let (catalog, mut surface) = full_seated_catalog();
+    let mut screens = Screens::new(catalog);
+    let mine = [flag_to_deliver(7, [0.; 2], 1.)];
+    // One frame: observed always, drawn unless hidden. Whether the instruction still has time left.
+    let mut frame = |tick: u32, carrying: bool, hidden: bool| {
+        let flags: &[Flag<'static>] = if carrying { &mine } else { &[] };
+        let view = BattleView { tick, mode: Mode::OneFlag, body: Some(on_foot()), flags, ..super::screens_tests::view() };
+        screens.observe_flag_goal(carrying);
+        let quads = if hidden { 0 } else { strip_quads(&mut screens, &mut surface, &view) };
+        (screens.hint_steps(&view, 1) == 0, quads)
+    };
+    // The board is up for half of every two seconds.
+    let hidden = |tick: u32| tick % 120 >= 60;
+    let shown = (1_200..4_800).filter(|&tick| frame(tick, true, hidden(tick)).0 && !hidden(tick)).count();
+    // Eight seconds, and a frame each time the board goes.
+    assert!((478..=492).contains(&shown), "eight seconds in sight: {shown}");
+    assert_eq!(frame(4_800, true, false), (false, 0), "all of it told");
+
+    // Behind the board he keeps the flag: nothing new to tell.
+    for tick in 4_801..5_000 { frame(tick, true, true); }
+    assert_eq!(frame(5_000, true, false), (false, 0));
+    // Behind the board he drops it and takes it up again.
+    for tick in 5_001..5_200 { frame(tick, !(5_050..5_060).contains(&tick), true); }
+    let again = (5_200..6_000).filter(|&tick| frame(tick, true, false).0).count();
+    assert!((478..=483).contains(&again), "told in full: {again}");
+    for tick in 6_000..6_010 { frame(tick, tick != 6_005, true); }
+    for tick in 6_010..6_070 { frame(tick, true, false); }
+    assert_eq!(frame(6_070, true, false), (true, 9), "on the strip a second after the board goes");
+}
+
+// A locked target's own mark at the edge of the screen does not cover the pointer to the scoring
+// zone: where the two would meet, the pointer stands further in on the same line.
+#[test]
+fn a_lock_and_the_small_map_leave_the_pointer_to_the_scoring_zone_in_sight() {
+    let (mut catalog, mut surface) = flag_hud();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[
+          {"name":"position","values":[940,85]}
+        ]}]}"#.as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    ).unwrap();
+    surface.textures.insert("hud_target_flag_onscreen".into(), 950);
+    let mut screens = Screens::new(catalog);
+    let mut pointer = |zone: [f32; 2], lock: Option<Target<'static>>| {
+        let flags = [flag_to_deliver(7, zone, 0.3)];
+        let view = BattleView { mode: Mode::OneFlag, body: Some(on_foot()), flags: &flags, locked: lock, ..super::screens_tests::view() };
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        let q = quad(&surface, 950);
+        let corners: [[f32; 2]; 4] = std::array::from_fn(|corner| plane_corner(&surface, q, corner));
+        [0, 1].map(|axis| corners.iter().map(|c| c[axis]).sum::<f32>() / 4.)
+    };
+    let lock = |at: [f32; 2]| Some(Target { bearing: Some(Bearing { at, facing: 0.3, rise: 0., covered: false }), ..Target::default() });
+    let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1. && (a[1] - b[1]).abs() < 1.;
+    assert!(close(pointer([4., 0.], None), [972.8, 384.]), "alone");
+    let [x, y] = pointer([4., -4.], None);
+    assert!((x - 940.).hypot(y - 85.) > 107., "clear of the small map");
+    assert!(x > 512. && ((x - 512.) * 0.75 - (384. - y)).abs() < 1., "same bearing");
+    assert!(close(pointer([4., 0.], lock([4., 0.])), [870.4, 384.]), "the same way");
+    assert!(close(pointer([0., -4.], lock([0., -4.])), [512., 115.2]), "both above");
+    assert!(close(pointer([4., 0.], lock([-4., 0.])), [972.8, 384.]), "the other side");
+    assert!(close(pointer([4., 0.], lock([0.2, 0.1])), [972.8, 384.]), "a lock in view");
+    let far = lock([4., 0.]).map(|t| Target { person: true, range: 600., ..t });
+    assert!(close(pointer([4., 0.], far), [972.8, 384.]), "a lock too far to be marked");
+}
+
+// Out of the small map's range the script's markers are not shown, but the zone the player takes a
+// flag to rests on the rim.
+#[test]
+fn the_carriers_scoring_zone_rests_on_the_small_maps_rim() {
+    let (catalog, mut surface) = flag_hud();
+    let mut screens = Screens::new(catalog);
+    let mut place = |at: f32, goal: bool| {
+        let markers = [Marker { map: [Sample::steady(at), Sample::steady(0.5)], icon: "pennant_map", size: 0.5, color: [1., 1., 0., 1.], goal }];
+        let view = BattleView { mode: Mode::OneFlag, body: Some(on_foot()), markers: &markers, ..super::screens_tests::view() };
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        let quad = surface.batch.draws.iter().find(|d| d.texture == 908 && d.count > 0).map(|d| d.first / 6);
+        quad.map(|q| { let [a, b] = [0, 3].map(|corner| plane_corner(&surface, q, corner)); [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.] })
+    };
+    assert_eq!(place(0.98, false), None, "another marker");
+    let near = place(0.98, true).expect("on the rim");
+    let far = place(8., true).expect("on the rim");
+    assert!((near[0] - far[0]).abs() < 0.1 && (near[1] - far[1]).abs() < 0.1, "the rim, however far: {near:?} {far:?}");
+    assert_eq!(place(0.5, true), place(0.5, false), "in range, where it lies");
+    assert_ne!(place(0.5, true), Some(far));
+}
+
+// A zone keeps its bearing on every diagonal, even with an uneven chart and crop.
+#[test]
+fn the_small_map_of_a_chart_that_is_not_square_keeps_the_pilots_ahead_and_sides() {
+    let (_, mut surface) = flag_hud();
+    let half = [1_000_f32, 500.];
+    // Degrees to the right of straight up at which a zone stands, `at` metres from the pilot.
+    let mut shown = |cut: &str, reach: Option<[f32; 2]>, yaw: f32, at: [f32; 2]| {
+        let mut catalog = Catalog::default();
+        catalog.layout = Layout::read(
+            format!(r#"{{"file":"1playerhud","entries":[{{"name":"map","values":["player1map"],"children":[
+                {{"name":"position","values":[230,170]}},
+                {{"name":"BackdropSmall","values":["BackdropSmall"],"children":[{{"name":"MASK","values":["disc"]}},{{"name":"texcoords","values":[{cut}]}}]}}]}}]}}"#).as_bytes(),
+            br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+        ).unwrap();
+        let mut screens = Screens::new(catalog);
+        let mut mark = |at: [f32; 2]| {
+            let map = std::array::from_fn(|i| Sample::steady(0.5 + at[i] / (2. * half[i])));
+            let markers = [Marker { map, icon: "pennant_map", size: 0.5, color: [1.; 4], goal: true }];
+            let pose = MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(yaw), reach };
+            let vehicle = Vehicle { map_pose: Some(pose), ground: None, ..seat_view(&[], Seat::Pilot, 0, 0) };
+            let view = BattleView { mode: Mode::OneFlag, vehicle: Some(vehicle), markers: &markers, ..super::screens_tests::view() };
+            surface.batch.begin();
+            screens.draw(&mut surface, &view, [1024., 768.], 0.);
+            quads_of(&surface, 908)[0].0
+        };
+        let (own, zone) = (mark([0.; 2]), mark(at));
+        (zone[0] - own[0]).atan2(own[1] - zone[1]).to_degrees()
+    };
+    let even = "0.1,0.1,0.6,0.6";
+    // Turned by the bare heading, as a two-flag battle's map is: a zone dead ahead on the diagonal
+    // stands 18.4 degrees to the right, and one 5.2 degrees to the left stands 14 to the right.
+    let diagonal = std::f32::consts::FRAC_PI_4;
+    assert!((shown(even, None, diagonal, [100., 100.]) - 18.435).abs() < 0.1);
+    assert!((shown(even, None, diagonal, [120., 100.]) - 14.036).abs() < 0.1);
+    assert!(shown(even, Some(half), diagonal, [100., 100.]).abs() < 0.1);
+    assert!(shown(even, Some(half), diagonal, [120., 100.]) < -1., "to the left");
+    assert!(shown(even, Some(half), diagonal, [100., 120.]) > 1., "to the right");
+    for cut in [even, "0.1,0.1,0.6,0.35", "0.1,0.1,0.35,0.6"] {
+        for quarter in 0..8 {
+            let yaw = quarter as f32 * diagonal;
+            // A greater yaw lies to the left.
+            let toward = |left: f32| { let (sin, cos) = (yaw + left).sin_cos(); [60. * sin, 60. * cos] };
+            let ahead = shown(cut, Some(half), yaw, toward(0.));
+            assert!(ahead.abs() < 0.1, "{cut}, heading {quarter}: {ahead}");
+            for side in [0.09, 1., 1.4, 1.7, 2., 3.] {
+                let (left, right) = (shown(cut, Some(half), yaw, toward(side)), shown(cut, Some(half), yaw, toward(-side)));
+                let degrees = side.to_degrees();
+                assert!((left + degrees).abs() < 0.1 && (right - degrees).abs() < 0.1,
+                    "{cut}, heading {quarter}, {degrees} degrees to a side: {left} {right}");
+            }
+        }
+    }
+    // Where both axes have one scale the heading is the bare one.
+    for quarter in 0..8 {
+        let yaw = quarter as f32 * diagonal + 0.3;
+        let (plain, same) = (shown(even, None, yaw, [60., 20.]), shown(even, Some([800.; 2]), yaw, [60., 20.]));
+        assert!((plain - same).abs() < 0.1, "{plain} {same}");
+    }
+}
+
+// The full map keeps north up, and the pilot's pointer on it its own heading.
+#[test]
+fn a_chart_that_is_not_square_leaves_the_full_map_as_it_was() {
+    let (catalog, mut surface) = flag_hud();
+    let mut screens = Screens::new(catalog);
+    screens.toggle_map();
+    let mut drawn = |reach| {
+        let pose = MapPose { map: [Sample::steady(0.6); 2], yaw: Sample::steady(0.8), reach };
+        let vehicle = Vehicle { map_pose: Some(pose), ground: None, ..seat_view(&[], Seat::Pilot, 0, 0) };
+        let view = BattleView { mode: Mode::OneFlag, vehicle: Some(vehicle), ..super::screens_tests::view() };
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        surface.batch.position[..surface.batch.count * 12].to_vec()
+    };
+    assert_eq!(drawn(None), drawn(Some([1_000., 500.])));
+}
+
 #[test]
 fn the_scripts_markers_draw_on_the_small_map_in_their_colour() {
     {
@@ -2804,7 +3116,7 @@ fn the_scripts_markers_draw_on_the_small_map_in_their_colour() {
             slots: [None; 2],
             reticle: "",
         });
-        let markers = [Marker { map: [Sample::steady(0.52); 2], icon: "pennant_map", size: 0.9, color: [1., 1., 0., 1.] }];
+        let markers = [Marker { map: [Sample::steady(0.52); 2], icon: "pennant_map", size: 0.9, color: [1., 1., 0., 1.], goal: false }];
         let view = BattleView { markers: &markers, ..base };
         surface.batch.begin();
         screens.draw(&mut surface, &view, [1024., 768.], 0.);
