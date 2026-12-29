@@ -123,6 +123,7 @@ impl Live {
         let mut sides = std::collections::BTreeSet::from(["all", "cis", "imp", "rep", "tur"]);
         if let Some(replicas) = &scene.online {
             wanted.extend(replicas.hud.scope_names().filter(|name| picture_name(name)).take(4096));
+            wanted.extend(replicas.turrets.scope_names().filter(|name| picture_name(name)));
             sides.extend(classes.iter().map(|c| c.side.as_str()).filter(|side| picture_name(side)));
         }
         for scope in wanted.into_iter().filter(|name| !catalog.textures.contains_key(*name)).take(64) {

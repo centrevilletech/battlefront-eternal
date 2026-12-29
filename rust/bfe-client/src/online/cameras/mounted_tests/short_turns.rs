@@ -95,19 +95,17 @@ fn play(case: Case) -> Outcome {
     match seat {
         Seat::Gun => {
             (receiver.own.mount, receiver.own.mount_kind) = (Some((7, 1, 0)), net_kind::TURRET);
-            let gun = if moving { r#"{"weapon":{"ZoomMin":2,"ZoomMax":8,"ZoomRate":15}}"# } else { r#"{"weapon":{"ZoomMin":2,"ZoomMax":8,"ZoomRate":60}}"# };
-            let gun = bfe_content::json::parse(gun).unwrap();
+            let rate = if moving { 3.5 } else { 60. };
+            let gun = format!(r#"{{"weapon":{{"ZoomMin":{},"ZoomMax":8,"ZoomRate":{rate}}}}}"#, zoom.max(2));
+            let gun = bfe_content::json::parse(&gun).unwrap();
             sight.select_turret_zoom(Zoom::read(Swbf2, &gun), true);
             sight.owner.output[o::MODE] = bfe_presentation::layout::camera_mode::TURRET as f64;
-            // Zoom in with the player's own keys, one step a tick.
-            let mut press = |key, input: &mut BattleInput| {
-                input.key(key, true);
+            if zoom > 1 {
+                input.key(KeyCode::KeyZ, true);
                 let (mut commands, extra) = input.sample_battle(1, 1, true, 1.6, 1., false);
-                input.key(key, false);
-                sight.turret_input(&mut commands, &extra, true);
-            };
-            if zoom > 1 { press(KeyCode::KeyZ, &mut input); }
-            for _ in 2..zoom { press(KeyCode::KeyW, &mut input); }
+                input.key(KeyCode::KeyZ, false);
+                sight.turret_input(&mut commands, &extra, Turning::Rates);
+            }
             assert_eq!(sight.sight_zoom(), f64::from(zoom));
         }
         Seat::Foot => receiver.own.zoom = f64::from(zoom),
@@ -135,7 +133,7 @@ fn play(case: Case) -> Outcome {
                 input.key(KeyCode::KeyD, down);
             }
             let (mut commands, extra) = input.sample_battle(at, 1, true, 1.6, 1., false);
-            if seat == Seat::Gun { sight.turret_input(&mut commands, &extra, true); }
+            if seat == Seat::Gun { sight.turret_input(&mut commands, &extra, Turning::Rates); }
             let (mut command, look, flight, _) = commands;
             // The turn keys have no default on foot.
             if seat == Seat::Foot && down && !stick { command.held |= 1 << ClientHeld::TurnRight as u8; }

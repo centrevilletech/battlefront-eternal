@@ -262,7 +262,7 @@ impl Scene {
             let cockpit = if fixed || !receiver.own.alive || receiver.own.remote.is_some() {
                 None
             } else if piloting {
-                resources.space_fleet.as_ref().and_then(|fleet| fleet.cockpit)
+                resources.space_fleet.as_ref().and_then(|fleet| fleet.cockpit).filter(|_| !resources.cameras.sighted())
             } else {
                 resources.cameras.mounted_view(&resources.hulls, &resources.turrets)
             };
@@ -299,6 +299,9 @@ impl Scene {
                 resources.cameras.eye_view
             };
             resources.hud.scope_view = scope_view;
+            resources.hud.gun_scope = resources.cameras.gun()
+                .filter(|_| resources.cameras.sighted() && !fixed && receiver.own.alive)
+                .map(|gun| resources.turrets.scope(gun).clone());
             self.bridge.hud_model.input[bfe_render::hud_model::layout::HudFrame::SCOPE] =
                 if resources.hud.scoped && scope_view {
                     resources.hud.scope as f64

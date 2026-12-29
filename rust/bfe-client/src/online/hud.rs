@@ -12,7 +12,7 @@ use bfe_render::{
     },
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::Arc};
 use three::{CoordinateSystem, Matrix4};
 // store_summaries.rs battle payload: four booleans, loser team, then
 // overTime and the two nullable clocks. The preceding team table is variable.
@@ -586,6 +586,8 @@ pub struct Hud {
     /// weapon's scope picture shows zoomed through the eyes, whether the
     /// weapon itself forces that view or the player chose it.
     pub scope_view: bool,
+    /// The picture of the gun sight the player looks through, on the ground or aboard a ship.
+    pub gun_scope: Option<Arc<str>>,
     pub(crate) sight: crate::graphics::eye_hud::Sight,
     pub reticle_at: [f64; 2],
     pub reticle_visible: bool,
@@ -1616,6 +1618,7 @@ impl Prepared {
             zoom_first_person: false,
             scoped: false,
             scope_view: false,
+            gun_scope: None,
             sight: Default::default(),
             reticle_at: [0.5, 0.5],
             reticle_visible: true,
@@ -2763,6 +2766,9 @@ impl Hud {
     }
 
     pub fn active_scope(&self) -> Option<&str> {
+        if let Some(scope) = &self.gun_scope {
+            return Some(scope);
+        }
         // Zoomed through the eyes: the player's own first-person view counts
         // beside a weapon that forces it, as the 2004 HUD's scope does. A
         // launcher or mortar sight therefore shows in first person even
@@ -4082,6 +4088,7 @@ mod heading_tests {
             zoom_first_person: false,
             scoped: false,
             scope_view: false,
+            gun_scope: None,
             sight: Default::default(),
             reticle_at: [0., 0.],
             reticle_visible: false,

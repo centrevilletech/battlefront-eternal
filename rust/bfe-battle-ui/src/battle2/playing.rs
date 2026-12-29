@@ -42,7 +42,7 @@ pub(super) fn draw(
     // Like the world beneath them, names disappear behind the scope surround.
     names(p, v, show_reticle && v.aim.visible);
     let first = p.surface.batch_mut().count;
-    let scoped = v.vehicle.is_none() && v.aim.scope.is_some_and(|name| scope_overlay(p, name));
+    let scoped = v.aim.scope.is_some_and(|name| scope_overlay(p, name));
     p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
     // Above the scope's opaque surround, below the reticle and instruments.
     hurt(p, v, f, &mut memory.hurt);
@@ -92,7 +92,7 @@ pub(super) fn draw(
             }
         }
         // A ground hull's seat keeps its weapon's rings on its reticle, where its aim projects.
-        if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some()) {
+        if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some() && !scoped) {
             weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat, None);
         } else if flying {
             // The chase camera looks below the nose. Keep the projected aim for the
