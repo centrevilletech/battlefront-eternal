@@ -2436,6 +2436,95 @@ mod tests {
         }
     }
 
+    /// Feed the local chase the pose that fired each shot. A bolt's velocity
+    /// gives its direction without the parallax of its muzzle position.
+    #[test]
+    fn the_chase_reticle_follows_fired_bolts_through_a_turnaround_and_loop_recovery() {
+        use crate::local::flight_view::{tests::synthetic_fighter_def, Fleet};
+        use bfe_sim::space::combat::{try_fire_fighter_weapon, SpaceOrdnancePool, SpaceRng};
+
+        let (meta, collision) = test_meta();
+        let pad = &meta.data.pads[0];
+        let mut profile = meta.data.profiles[0].clone();
+        // A straight gun without spread, aim assist or wingtip convergence.
+        profile.weapons = vec![SpaceWeaponSpec::default()];
+        for (flip, roll, size) in [[1440, 1080], [1920, 1080], [5120, 2160], [5120, 1440]]
+            .into_iter().flat_map(|size| [(2, 0), (1, 0), (0, -1), (0, 1)].map(|(flip, roll)| (flip, roll, size)))
+        {
+            let class = meta.profile_hashes[0];
+            let mut fleet = Fleet::of_one(class, &synthetic_fighter_def(), collision.clone(), 0);
+            let mut camera = crate::scene::MapCamera::new([0.; 3], size).unwrap();
+            let mut history = History::new(meta.counts);
+            let mut frame = Frame::reserved(meta.counts);
+            let mut ship = SpaceFighter::spawned_on_pad(0, 1, 0, pad, 0, &profile, 0., None, None);
+            ship.state = SpaceFlightState::Flying;
+            ship.airspeed = profile.mid_speed;
+            ship.velocity = [0., 0., ship.airspeed];
+            ship.pilot = Some(bfe_sim::space::flight::SpacePilotId {
+                owner: bfe_sim::store::Ref::new(0, 1), team: 1, is_human: true, repair_capable: false,
+            });
+            let mut rng = SpaceRng::new(bfe_wide::Wide::from_u32(7));
+            let mut rounds = SpaceOrdnancePool::new(1);
+            let mut off_centre = false;
+            let mut detached = false;
+            for tick in 1..=360 {
+                let previous = pose_of_fighter(&ship);
+                ship.pending_input = SpacePilotInput {
+                    fire_primary: true,
+                    trick_flip: if tick == 180 { flip } else { 0 },
+                    trick_roll: if tick == 180 { roll } else { 0 },
+                    stick_x: if flip == 1 && tick > 180 && ship.trick == SpaceTrick::None { 0.6 } else { 0. },
+                    ..Default::default()
+                };
+                let notice = ship.step_tick(
+                    STEP_DT, &profile, pad, &meta.data.bounds, &mut collision.borrow_mut(), 0, &mut [0; 8],
+                );
+                frame.tick = tick;
+                frame.mount = Some(ship.id);
+                frame.hulls.clear();
+                frame.hulls.push(Hull {
+                    id: ship.id, generation: ship.generation, class, previous, current: pose_of_fighter(&ship),
+                    velocity: ship.velocity, max_speed: profile.max_speed, boost_speed: profile.boost_speed,
+                    trick: ship.trick, state: ship.state, ..Default::default()
+                });
+                history.publish(&mut frame);
+                let (aim, allocations) = bfe_test_alloc::measure_thread(|| {
+                    fleet.sample(&history, f64::from(tick), &mut camera, STEP_DT, None, None);
+                    fleet.pilot_aim(&camera).unwrap()
+                });
+                if tick > 1 { assert_eq!(allocations, 0); }
+
+                detached |= aim.detached_pilot;
+                rounds.slots[0].active = false;
+                let nose = ship.forward();
+                let target = std::array::from_fn(|i| ship.position[i] + nose[i] * bfe_sim::space::PROVISIONAL_RETICLE_RANGE);
+                let (fired, _, _) = try_fire_fighter_weapon(
+                    &mut ship, &profile, 0, STEP_DT, notice.fire_primary, false, target, &[], &mut rng, &mut rounds,
+                );
+                if fired == 0 { continue; }
+                let values = &camera.snapshot().values;
+                let view = Matrix4 { elements: std::array::from_fn(|i| values[16 + i]) };
+                let [vx, vy, vz] = rounds.slots[0].velocity;
+                let mut bolt = Vector3::new(vx, vy, vz);
+                bolt.transform_direction(&view);
+                if bolt.z >= 0. || (bolt.x * values[0]).abs() > -bolt.z || (bolt.y * values[5]).abs() > -bolt.z {
+                    continue;
+                }
+                let dx = 0.5 * f64::from(size[0]) * values[0] * bolt.x / -bolt.z;
+                let dy = 0.5 * f64::from(size[1]) * values[5] * bolt.y / bolt.z;
+                let [ax, ay] = aim.anchor(camera.snapshot(), true).unwrap();
+                assert_eq!(aim.anchor(camera.snapshot(), false), Some([0.5, ay]));
+                let x = (ax - 0.5) * f64::from(size[0]);
+                let y = (ay - 0.5) * f64::from(size[1]);
+                assert!((x - dx).abs() < 0.01 && (y - dy).abs() < 0.01,
+                    "{size:?} flip {flip} tick {tick}: sight ({x}, {y}), bolt ({dx}, {dy})");
+                off_centre |= dx.abs() > 1.;
+            }
+            assert!(detached, "expected a detached chase during flip {flip}, roll {roll}");
+            assert!(roll != 0 || off_centre, "expected a visible shot away from the middle during flip {flip}");
+        }
+    }
+
     /// The reversing craft stays in the online pilot's picture: his own
     /// prediction carries the manoeuvre the fighter snapshots leave out.
     #[test]

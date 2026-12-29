@@ -451,6 +451,7 @@ impl Scene {
                     .map(|point| crate::online::hud::Aim {
                         point,
                         project_x: false,
+                        detached_pilot: false,
                     })
             });
             resources

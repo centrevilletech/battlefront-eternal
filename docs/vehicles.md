@@ -738,7 +738,14 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   is drawn only: its own rounds and flashes leave from the resting fire point.
   A Battlefront II aimer that gives a recoil without naming a barrel (the
   AT-AT's chin guns, the combat speeder's guns) draws no kick, as in the
-  original. Stationary turrets draw none yet.
+  original.
+- Battlefront II's stationary turrets kick by the same rule, as drawn only: a
+  shot moves the barrel the fired weapon ties to that fire point, else, of its
+  barrels that name no fire point, the one that carries it in the model. A
+  weapon that names no barrel, or gives it no `BarrelRecoil`, draws none,
+  whatever the class's other weapons do. The fire point is the nearest to the
+  shot's start with the gun posed at the aim it had on the shot's tick. The guns of a space battle's capital ships draw
+  none yet, since an online launch does not say which gun it left.
 - A walker's turret, aimer and barrel nodes start from the model's rest pose
   on every frame, crewed or empty, standing, walking or dying: only the aim
   and the recoil move them, as the original draws them. Its clips' keys for
@@ -1559,6 +1566,12 @@ gives one. Within two seconds of either at the present climb, the
 pitch stick is drawn toward the input that levels the nose, by one minus the
 square of that time over two seconds, wholly at the limit, unless the nose
 already points away from it.
+
+In Battlefront II space battles the Classic pilot reticle stays on the centre
+line at the height of the nose's aim. While the chase camera detaches during a
+manoeuvre, the Enhanced reticle also follows that aim sideways. It disappears
+when the nose points out of view. The cockpit and gunner sights keep their
+usual aim.
 
 The pilot's chase camera follows the frame that does not lean: TrackCenter
 plus an offset that moves from FOVEFFectMinCamOffset3rd to

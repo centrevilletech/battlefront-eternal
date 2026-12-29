@@ -1215,16 +1215,24 @@ fn pose_alive(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], sin: &[f64], 
     }
 }
 
+/// A barrel's kick at `now` (s): 1 as it fires at `fired` (NaN: it has not),
+/// decaying at 4 a second on the host's clock.
+pub(crate) fn barrel_kick(fired: f64, now: f64) -> f64 {
+    if fired.is_nan() || now < fired {
+        0.0
+    } else {
+        v8math::max(0.0, 1.0 - 4.0 * (now - fired))
+    }
+}
+
 /// recoilBarrels: each barrel back along its z by its kick.
-/// The kick: 1 as it fires, decaying at 4 a second on the host's clock.
 fn recoil_barrels(r: &mut Rig, sin: &[f64], now: f64) {
     let kicks = r.in_kicks();
     for m in &r.muzzles {
         r.tree.node_mut(m.barrel).position = m.rest;
     }
     for (k, m) in r.muzzles.iter().enumerate() {
-        let at = sin[kicks + k];
-        let kick = if at.is_nan() || now < at { 0.0 } else { v8math::max(0.0, 1.0 - 4.0 * (now - at)) };
+        let kick = barrel_kick(sin[kicks + k], now);
         if kick > 0.0 && m.recoil != 0.0 && !m.recoil.is_nan() {
             let n = r.tree.node_mut(m.barrel);
             let mut axis = Vector3::new(0.0, 0.0, 1.0);
