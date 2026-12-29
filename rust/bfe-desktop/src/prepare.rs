@@ -808,6 +808,20 @@ pub fn recount(snapshot: &mut PrepareSnapshot) {
     };
 }
 
+/// A tool may print progress text without a newline before its marked event.
+/// Prefer a complete event, including any marker inside its own message.
+pub(crate) fn marked_event(line: &str) -> Option<Value> {
+    if let Some(marked) = line.strip_prefix("@@") {
+        return serde_json::from_str(marked).ok();
+    }
+    let at = line.find("@@{")?;
+    serde_json::from_str(&line[at + "@@".len()..]).ok()
+}
+
+fn tool_event(line: &str) -> Option<Value> {
+    serde_json::from_str(line).ok().or_else(|| marked_event(line))
+}
+
 /// Applies a JSON event emitted by `prepare.py` to a [`PrepareSnapshot`].
 ///
 /// Handles `"log"`, `"plan"`, `"step"`, `"playable"`, `"finished"`, `"busy"`,
@@ -1815,9 +1829,7 @@ impl PrepareSession {
                     .map(|d| d.as_millis() as u64)
                     .unwrap_or(0);
                 if let Ok(mut guard) = snap_clone.lock() {
-                    if let Ok(val) =
-                        serde_json::from_str::<Value>(trimmed.strip_prefix("@@").unwrap_or(trimmed))
-                    {
+                    if let Some(val) = tool_event(trimmed) {
                         // The plan, steps, errors and the end go in the log (with the plan a log can be
                         // replayed through the time-left estimate); the frequent busy ticks do not.
                         if val["event"].as_str() != Some("busy") {
@@ -2004,6 +2016,15 @@ pub fn verify_prepared_outputs(
 mod tool_protocol_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn preparation_reads_a_completion_after_partial_output() {
+        let done = r#"{"event":"done","message":"contains @@{ text"}"#;
+        for prefix in ["", "@@", "@@ ", "working...@@"] {
+            assert_eq!(tool_event(&format!("{prefix}{done}")).unwrap()["event"], "done");
+        }
+        assert!(tool_event("working...@@{").is_none());
+    }
 
     #[test]
     fn verbatim_spellings_read_as_the_place_they_name() {

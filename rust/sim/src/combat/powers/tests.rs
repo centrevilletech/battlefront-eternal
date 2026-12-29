@@ -712,6 +712,33 @@ mod live {
     }
 
     #[test]
+    fn a_choke_takes_nobody_behind_its_caster_and_keeps_whoever_it_holds() {
+        let class = hero(&[GRIP]);
+        let t = tuning(400.0);
+        for (at, taken) in [(-2.0, false), (6.0, true)] {
+            let mut a = arena(&class, soldier(1.0, [0.0; 3], 0.0), vec![soldier(2.0, [0.0, 0.0, at], 0.0)]);
+            let mut energy = State::new(&t);
+            cast(&mut a, 0, 30, &mut energy, &t);
+            assert_eq!(world::held_in(&a.w, a.others[0]).is_some(), taken, "a soldier at {at}");
+            if !taken {
+                continue;
+            }
+            // The caster steps past the soldier he holds: the recheck reads only the wedge.
+            let victim = a.others[0].reference();
+            if let UnitBody::Soldier(s) = &mut a.w.sim.store.unit.get_mut(victim).unwrap().soldier {
+                s.position = [0.0, 0.0, -2.0];
+            }
+            let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+            for _ in 0..60 {
+                let input = Forward { power: PowerInput { selected: Some(0), pressed: false, held: true }, ..Forward::default() };
+                world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), kit, input, &mut energy, &t);
+                world::finish_tick_in(&mut a.w, 1.0 / 60.0);
+            }
+            assert_eq!(world::powers_in(&a.w).unwrap().held_targets(a.caster), vec![a.others[0]]);
+        }
+    }
+
+    #[test]
     fn a_choke_holds_and_hurts_the_target_ahead_until_released() {
         let class = hero(&[GRIP]);
         let mut a = arena(&class, soldier(1.0, [0.0, 0.0, 0.0], 0.0), vec![soldier(2.0, [0.0, 0.0, 6.0], 0.0)]);

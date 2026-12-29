@@ -203,7 +203,30 @@ impl StartHold {
 
 /// A line from the server to its players, as the operator's announcements are sent.
 fn server_message(text: &str) -> Value {
+    // A longer message makes the client reject the whole event. Count
+    // UTF-16 units as the receiver does, stopping at a character boundary.
+    const CHAT_UNITS: usize = 240;
+    let mut units = 0;
+    let end = text.char_indices().find_map(|(at, c)| {
+        units += c.len_utf16();
+        (units > CHAT_UNITS).then_some(at)
+    }).unwrap_or(text.len());
+    let text = &text[..end];
     json!({"type": "chat", "sender": "Server", "text": text, "team": false, "admin": true})
+}
+
+#[test]
+fn operator_announcement_fits_the_chat_receiver_at_the_character_limit() {
+    // The operator counts characters. The chat receiver counts UTF-16 units.
+    const CHAT_LIMIT: usize = 240;
+    let prefix = "a".repeat(CHAT_LIMIT - 1);
+    let text = format!("{prefix}\u{1f600}");
+    assert_eq!(text.chars().count(), CHAT_LIMIT);
+    let line = server_message(&text);
+    assert_eq!(line["text"].as_str(), Some(prefix.as_str()));
+    let exact = format!("{}😀", "a".repeat(CHAT_LIMIT - 2));
+    assert_eq!(server_message(&exact)["text"], exact);
+    assert_eq!(server_message(&format!("{exact}!"))["text"], exact);
 }
 
 /// Generates a 16-byte (32-hex) random `match` token (`randomBytes(16).toString('hex')`).
@@ -1462,12 +1485,11 @@ impl LocalDedicatedServer {
     /// Broadcasts an admin announcement chat message to all connected players
     /// (`notice(m.text)` for `m.type === "announcement"`).
     pub fn announce(&self, text: &str) {
-        let cleaned: String = text.chars().take(240).collect();
-        if cleaned.is_empty() {
+        if text.is_empty() {
             return;
         }
         let Ok(mut u) = self.udp.lock() else { return };
-        u.broadcast_events(&server_message(&cleaned));
+        u.broadcast_events(&server_message(text));
         u.flush();
     }
 
