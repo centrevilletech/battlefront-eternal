@@ -2558,7 +2558,11 @@ impl ApplicationHandler for StandaloneWindowApp {
         }
         if let WindowEvent::KeyboardInput { event: key, is_synthetic, .. } = &event {
             if matches!(self.state, AppState::Shell)
-                && self.shell.as_ref().is_some_and(|s| shell::ignore_join_repeat(&s.app, key.repeat))
+                && self.shell.as_ref().is_some_and(|s| {
+                    shell::ignore_join_repeat(&s.app, key.repeat)
+                        || map_shell_key(&key.logical_key)
+                            .is_some_and(|name| shell::ignore_direct_repeat(&s.app, &name, key.repeat))
+                })
             {
                 return;
             }
