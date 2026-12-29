@@ -632,7 +632,8 @@ impl Arena {
                 class_name: Some(class_name),
                 ..Default::default()
             });
-            let mut weapons = arm(defs.loadout(class_def), &defs.weapons, false);
+            let human = space && spec.human;
+            let mut weapons = arm(defs.loadout(class_def), &defs.weapons, human);
             for wp in &mut weapons {
                 if wp.def == DefId(1) || wp.def == DefId(3) {
                     wp.prepare_melee(defs.weapons.class(wp.def));
@@ -673,6 +674,7 @@ impl Arena {
                 removed: false,
                 generation: 1.0,
                 team: spec.team,
+                human,
                 hero: spec.hero,
                 character: Some(ch),
                 root_scale: 1.0,
@@ -1007,6 +1009,7 @@ impl Arena {
         }
 
         if space {
+            crate::units::infantry::admit_test_soldier(&mut w, rifle_class_name);
             let mut field = crate::space::SpaceBattlefield::from_parts(
                 crate::space::bounds::SpaceBounds::from_world_json(&bfe_content::Value::Null), Default::default(),
                 vec![], vec![], vec![], vec![], vec![], collision_world as usize, w.collision.state.bodies.len(),
@@ -1046,6 +1049,11 @@ impl Arena {
         self.tick += 1;
         let time = self.tick as f64 * DT;
         self.w.tick.running = true;
+        // This harness runs the phases directly. World::step normally sets
+        // the infantry clock before the goal driver delivers this tick's input.
+        if let Some(infantry) = self.w.units.infantry.as_mut() {
+            infantry.tick = self.tick;
+        }
         {
             let battle = self.w.ai.battle_mut().expect("active AI battle");
             let header = AiPhaseHeader {
@@ -1073,8 +1081,10 @@ impl Arena {
             crate::space::pilots::after_ai_in(&mut self.w, DT);
         }
         let external = self.w.prepare_foreign_unit_rows().unwrap();
-        assert_ne!(f3::f3_step_in(&mut self.w, external, DT, f64::NAN, self.tick as f64), 0);
+        assert_ne!(f3::f3_step_in(&mut self.w, external, DT, f64::NAN, self.tick as f64), 0, "F3 rejected tick {}", self.tick);
         if self.w.space().is_some() {
+            // A refused individual movement step can leave F3 successful.
+            assert_eq!(self.w.soldier_movement_faults(), 0, "movement refused on tick {}", self.tick);
             F4LiveInput { dt: DT, tick: self.tick as f64 }.put(f4_live::live_input_bank_mut_in(&mut self.w).unwrap(), &mut Vec::new());
             let _ = f4_live::f4_live_in(&mut self.w);
         }

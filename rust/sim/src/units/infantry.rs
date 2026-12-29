@@ -1263,6 +1263,31 @@ pub(crate) fn admit(
     Ok(())
 }
 
+/// Admit a single ranged soldier class in a synthetic 2005 battle without
+/// content files. Use the same movement defaults and bot driver as admission.
+#[cfg(test)]
+pub(crate) fn admit_test_soldier(world: &mut World, name: StrId) {
+    let capacity = world.sim.store.unit.slots() as usize + 1;
+    let tuning = classes::tuning(&Value::Null, 0, DEFAULT_GETUP_FRONT_SECONDS, DEFAULT_GETUP_BACK_SECONDS).unwrap();
+    world.movement.swbf2.set_class(name, tuning).unwrap();
+    world.movement.swbf2.reserve(capacity);
+    let mut infantry = Infantry::test_empty(capacity);
+    infantry.classes.push(Class {
+        name,
+        registry_id: None,
+        tuning,
+        acceleration: None,
+        offhand_guns: Vec::new(),
+        cloak: None,
+    });
+    infantry.weapons.push(None);
+    infantry.power_kits.push(None);
+    world.units.infantry = Some(Box::new(infantry));
+    super::target_lock::reserve_in(world, capacity);
+    world.register_bot_melee_driver(Box::new(bot_input::stage_goal_frame));
+    contact::observe_lives(world);
+}
+
 impl World {
     pub fn select_local_spawn_path(&mut self, path: String) {
         self.units.spawn_path = Some(path);
