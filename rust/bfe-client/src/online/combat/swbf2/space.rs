@@ -1453,9 +1453,9 @@ mod tests {
         assert!((turn[3] - 1.).abs() < 1e-9);
         let mut predicted = three::Matrix4::default();
         predicted.make_translation(3., 5., 13.25);
-        let own = OwnSpaceOverride::Pilot { fighter_id: 4, class: 0, matrix: predicted, trick: Default::default(), gunner_aim: None };
+        let own = OwnSpaceOverride::Pilot { fighter_id: 4, seat: 0, class: 0, matrix: predicted, trick: Default::default(), gunner_aim: None };
         assert_eq!(super::drawn_pose(&hull, 0.25, Some(&own)).0, [3., 5., 13.25]);
-        let other = OwnSpaceOverride::Pilot { fighter_id: 5, class: 0, matrix: predicted, trick: Default::default(), gunner_aim: None };
+        let other = OwnSpaceOverride::Pilot { fighter_id: 5, seat: 0, class: 0, matrix: predicted, trick: Default::default(), gunner_aim: None };
         assert!((super::drawn_pose(&hull, 0.25, Some(&other)).0[2] - 10.5).abs() < 1e-9);
     }
 

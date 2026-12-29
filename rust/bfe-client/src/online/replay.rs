@@ -680,18 +680,20 @@ impl Replay {
 
     /// The first visible surface in the 2005 weapon's line of sight. A wall or another
     /// collision body in front of the building prevents its identification.
-    pub(crate) fn aimed_building(&self, receiver: &Receiver, (from, dir): ([f64; 3], [f64; 3]), far: f64) -> Option<usize> {
+    pub(crate) fn aimed_building(&self, (from, dir): ([f64; 3], [f64; 3]), far: f64, ignore: i32, visible: u32) -> Option<usize> {
         let length = dir[0].hypot(dir[1]).hypot(dir[2]);
         if !length.is_finite() || length <= f64::EPSILON {
             return None;
         }
-        let ignore = self.mounted_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
-        // A hangar membrane stops infantry rounds but leaves the ship beyond it visible.
-        let (body, _, _) = bfe_sim::space::flight::cast_flyer_ray(
-            from, dir.map(|v| v / length), far, ignore, &self.space.as_ref()?.meta.data.bounds,
-            &mut self.collision.borrow_mut(), self.world as usize,
+        let (body, _) = super::space_hulls::sight_ray(
+            &mut self.collision.borrow_mut(), self.world, ignore, &self.space.as_ref()?.meta.data.bounds,
+            (from, dir.map(|v| v / length)), far,
         )?;
-        self.props.building_for_body(u32::try_from(body).ok()?)
+        // In chase view the weapon and the camera need not see the same surface.
+        if u32::try_from(body).ok()? != visible {
+            return None;
+        }
+        self.props.building_for_body(visible)
     }
 
     /// The mounted subject stays out of its camera and aiming rays.
@@ -711,6 +713,21 @@ impl Replay {
             }
             _ => None,
         }
+    }
+    /// The ship gun the player works from a chair, by its building.
+    pub(crate) fn chair(&self, receiver: &Receiver) -> Option<usize> {
+        use crate::local::flight_view::OwnSpaceOverride;
+        let space = receiver.space.as_ref()?;
+        match self.space.as_ref().and_then(|s| s.override_pose.as_ref()) {
+            Some(OwnSpaceOverride::Chair { chair, .. }) => Some(chair.building),
+            Some(_) => None,
+            None => Some(space.sample(receiver.clock.shown)?.0.chair?.building),
+        }
+    }
+    /// The body the target panel's sight passes through: the player's mount, or the
+    /// ship gun worked from a chair, which stands in its own gunner's view.
+    pub(crate) fn sight_body(&self, receiver: &Receiver) -> Option<u32> {
+        self.mounted_body(receiver).or_else(|| self.built_body(self.chair(receiver)?))
     }
     /// The body that stands for building `index` now.
     pub(crate) fn built_body(&self, index: usize) -> Option<u32> {

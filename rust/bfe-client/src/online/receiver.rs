@@ -2041,6 +2041,12 @@ impl Receiver {
     pub fn is_space_seated(&self, unit_slot: u32) -> bool {
         self.space_online.as_ref().is_some_and(|s| s.is_seated(unit_slot))
     }
+    /// Whether this life rides out of sight in a craft. Its soldier record stays
+    /// where it boarded: online the craft's seats say so, in a local battle its crew.
+    pub(crate) fn aboard_craft(&self, id: (u32, u32)) -> bool {
+        self.is_space_seated(id.0)
+            || self.space.as_ref().and_then(|h| h.latest()).is_some_and(|f| f.hidden_crew.contains(&id))
+    }
     pub fn space_mounted(&self) -> bool {
         self.space_online.as_ref().is_some_and(|s| s.own_body.is_some())
             || self.space.as_ref().and_then(|h| h.latest()).is_some_and(|f| f.mount.is_some() || f.chair.is_some())
