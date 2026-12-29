@@ -908,6 +908,13 @@ fn gunship() -> SpaceFlightProfile {
     SpaceFlightProfile { seat_count: 2, weapons: vec![gun(0, 0), gun(1, 2)], ..fighter_profile() }
 }
 
+/// Fills the pilot's seat of craft 0, whose gunner a test watches: he would take the
+/// stick of a craft without a pilot. The gunner's own identity stands in for a bot's.
+fn keep_pilot(w: &mut World) {
+    let f = &mut w.space_mut().unwrap().fighters[0];
+    f.pilot = f.gunners[0];
+}
+
 #[test]
 fn a_gunner_holds_fire_through_a_wall_or_a_friendly_craft() {
     // Our transport at the origin with a gunner aboard; an enemy craft north
@@ -918,6 +925,7 @@ fn a_gunner_holds_fire_through_a_wall_or_a_friendly_craft() {
     let life = w.sim.store.unit.get(bots[0].reference()).unwrap().generation;
     let slot = bots[0].reference().slot as usize;
     w.space_mut().unwrap().pilots.bots[slot] = Bot { phase: PilotPhase::Gunner, receipt: Some(seat), craft: 0, seat: 1, ..Bot::fresh(life, 0) };
+    keep_pilot(&mut w);
     fly(&mut w, 0, [0.0, 0.0, 0.0]);
     fly(&mut w, 1, [0.0, 0.0, 150.0]);
     run(&mut w, 61);
@@ -955,6 +963,7 @@ fn a_gunner_fires_a_beam_within_its_weapons_range_and_never_ahead_of_its_target(
         let life = w.sim.store.unit.get(bots[0].reference()).unwrap().generation;
         let slot = bots[0].reference().slot as usize;
         w.space_mut().unwrap().pilots.bots[slot] = Bot { phase: PilotPhase::Gunner, receipt: Some(seat), craft: 0, seat: 1, ..Bot::fresh(life, 0) };
+        keep_pilot(&mut w);
         (0..180)
             .map(|_| {
                 fly(&mut w, 0, [0.0; 3]);
@@ -999,6 +1008,7 @@ fn a_bot_gunner_aims_off_a_crafts_lead_by_its_sphere_of_miss_and_less_when_bots_
         let life = w.sim.store.unit.get(bots[0].reference()).unwrap().generation;
         let slot = bots[0].reference().slot as usize;
         w.space_mut().unwrap().pilots.bots[slot] = Bot { phase: PilotPhase::Gunner, receipt: Some(seat), craft: 0, seat: 1, ..Bot::fresh(life, 0) };
+        keep_pilot(&mut w);
         let owner = w.space_launch_owner(&bots[1]).unwrap();
         w.space_mut().unwrap().fighters[1].pilot = Some(SpacePilotId { owner, team: 2, is_human: human, repair_capable: false });
         for _ in 0..60 {
@@ -1872,6 +1882,7 @@ fn a_gunner_with_no_craft_in_reach_fires_on_an_enemy_object_it_can_see() {
     let life = w.sim.store.unit.get(bots[0].reference()).unwrap().generation;
     let slot = bots[0].reference().slot as usize;
     w.space_mut().unwrap().pilots.bots[slot] = Bot { phase: PilotPhase::Gunner, receipt: Some(seat), craft: 0, seat: 1, ..Bot::fresh(life, 0) };
+    keep_pilot(&mut w);
     fly(&mut w, 0, [0.0, 0.0, 0.0]);
     let mut shot = false;
     for _ in 0..240 {
@@ -3211,4 +3222,84 @@ fn a_bot_flies_and_fires_a_six_weapon_fighter_without_panicking() {
         w.space().unwrap().fighters[0].weapons[5].shots_fired > 0,
         "sixth weapon slot fires cleanly without panicking"
     );
+}
+
+/// A person's craft aloft at `at` with a bot in a gunner's seat, and with the
+/// other person aboard too when `both`. Left empty off its pad it is gone in
+/// two seconds.
+fn crewed_by_a_person(at: [f64; 3], both: bool) -> (Box<World>, Vec<F3UnitKey>) {
+    let (mut w, keys) = three_seats();
+    assert_eq!(w.space_board_person(&keys[1], 0).map(|s| s.seat), Some(0));
+    let seat = w.space_board_seat(&keys[0], 0, 1).expect("the bot takes a gunner's seat");
+    let slot = keys[0].reference().slot as usize;
+    let life = w.sim.store.unit.get(keys[0].reference()).unwrap().generation;
+    w.space_mut().unwrap().pilots.bots[slot] = Bot { phase: PilotPhase::Gunner, receipt: Some(seat), craft: 0, seat: 1, ..Bot::fresh(life, 0) };
+    if both {
+        assert_eq!(w.space_board_person(&keys[2], 0).map(|s| s.seat), Some(1));
+        assert_eq!(seat_of(&w, &keys[0]), Some(2), "the bot makes room");
+    }
+    let pad = &mut w.space_mut().unwrap().pads[0];
+    (pad.expire_time_enemy, pad.expire_time_field, pad.decay_time) = (1.0, 1.0, 1.0);
+    fly(&mut w, 0, at);
+    (w, keys)
+}
+
+/// Ends a life as a respawn or a departure from the match does: the craft flies on.
+fn die(w: &mut World, key: &F3UnitKey) {
+    let u = w.sim.store.unit.get_mut(key.reference()).unwrap();
+    u.alive = false;
+    u.combat.dead = true;
+}
+
+fn fly_on(w: &mut World, ticks: u32) {
+    for _ in 0..ticks {
+        run(w, 1);
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+    }
+}
+
+#[test]
+fn a_gunner_left_alone_in_flight_takes_the_stick() {
+    let (mut w, keys) = crewed_by_a_person([0.0, 300.0, 0.0], false);
+    let bot = &keys[0];
+    fly_on(&mut w, 2 * THINK_TICKS);
+    assert_eq!(seat_of(&w, bot), Some(1), "the pilot's seat is a living person's");
+    die(&mut w, &keys[1]);
+    fly_on(&mut w, THINK_TICKS + 2);
+    assert_eq!(seat_of(&w, bot), Some(0));
+    let space = w.space().unwrap();
+    let b = space.pilots.bots[bot.reference().slot as usize];
+    assert_eq!((b.phase, b.receipt.map(|r| r.seat)), (PilotPhase::Fight, Some(0)));
+    assert!(space.fighters[0].gunners.iter().all(Option::is_none), "he holds one seat");
+    assert_eq!(space.pilots.census.gunner_takeovers, 1);
+}
+
+#[test]
+fn a_gunner_leaves_a_drifting_craft_to_a_person_aboard() {
+    let (mut w, keys) = crewed_by_a_person([0.0, 300.0, 0.0], true);
+    let bot = &keys[0];
+    die(&mut w, &keys[1]);
+    // Far longer than an empty craft lasts here: anyone aboard keeps it.
+    fly_on(&mut w, 240);
+    let f = &w.space().unwrap().fighters[0];
+    assert!(f.alive && f.pilot.is_none() && f.health == f.max_health);
+    assert_eq!((seat_of(&w, bot), seat_of(&w, &keys[2])), (Some(2), Some(1)));
+    // The person is gone too: the bot flies it.
+    die(&mut w, &keys[2]);
+    fly_on(&mut w, THINK_TICKS + 2);
+    assert_eq!(seat_of(&w, bot), Some(0));
+}
+
+#[test]
+fn a_gunner_left_alone_in_its_own_hangar_flies_the_craft_out() {
+    let (mut w, keys) = crewed_by_a_person([0.0, 6.0, 0.0], false);
+    let m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 6.0, 0.0, 1.0];
+    let region = crate::space::bounds::OrientedRegion::from_matrix(String::from("deck"), 1, m, [80.0, 10.0, 80.0], Some(0.0));
+    let space = w.space_mut().unwrap();
+    space.bounds.landing_zones.push(region);
+    space.pilots.routes = Routes { exits: vec![north_opening(12.0)], nodes: Vec::new() };
+    die(&mut w, &keys[1]);
+    fly_on(&mut w, THINK_TICKS + 8);
+    let b = w.space().unwrap().pilots.bots[keys[0].reference().slot as usize];
+    assert_eq!((b.phase, b.exit, b.receipt.map(|r| r.seat)), (PilotPhase::Hangar, 0, Some(0)));
 }
