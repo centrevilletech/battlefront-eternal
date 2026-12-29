@@ -407,10 +407,23 @@ pub fn identity(path:&Path)->Result<Identity,String>{
         // (the rejoin probe's rule is "changed when the server's query differs from the loaded").
         let loaded="?map=nab2&side=all&match=00000000000000000000000000000000";
         let mut server:Server=serde_json::from_value(serde_json::json!({"id":"ab".repeat(32),"protocol":3,"profile":"p","simulation":"s","content":"c","query":loaded})).unwrap();
-        server.take_answer(AnsweredBattle{battle:Some("?map=tat1&match=11111111111111111111111111111111".into()),next:None});
+        let id="ab".repeat(32);let nonces=vec!["1".repeat(32)];
+        let reply=|text:&str|probe_reply(text,&id,&nonces);
+        // Silence and a next-only reply cannot confirm the listing. A legacy reply can.
+        assert!(matches!(probe_answer(None),Err(PrepareError::Failed(_))));
+        let next=answer(&id,"answer",serde_json::json!({"nonce":nonces[0],"next":"?map=swbf2/tat2"}));
+        assert!(matches!(probe_answer(reply(&next)),Err(PrepareError::Failed(_))));
+        let reject=answer(&id,"reject",serde_json::json!({"udp":1,"nonce":nonces[0],"reason":"local"}));
+        assert_eq!(probe_answer(reply(&reject)),Err(PrepareError::Refused(bfe_online::rendezvous::Refusal::Local.message().into())));
+        let legacy=answer(&id,"answer",serde_json::json!({"udp":1,"nonce":nonces[0]}));
+        server.take_answer(probe_answer(reply(&legacy)).unwrap());
+        assert_eq!(server.query,loaded);
+        let changed=answer(&id,"answer",serde_json::json!({"udp":1,"nonce":nonces[0],"battle":"?map=tat1&match=11111111111111111111111111111111"}));
+        server.take_answer(probe_answer(reply(&changed)).unwrap());
         assert_ne!(server.query,loaded);
         // The server names the loaded battle itself: a real content mismatch.
-        server.take_answer(AnsweredBattle{battle:Some(loaded.into()),next:None});
+        let same=answer(&id,"answer",serde_json::json!({"udp":1,"nonce":nonces[0],"battle":loaded}));
+        server.take_answer(probe_answer(reply(&same)).unwrap());
         assert_eq!(server.query,loaded);
     }
     // Between battles a signalling answer names two battles; both are this build's to join
@@ -844,8 +857,8 @@ pub fn battle_to_load(listing:&str,answer:&AnsweredBattle)->Option<String>{
     Some(answer.battle.clone().unwrap_or_else(||listing.to_string()))
 }
 // Asks a listed server through the master's signalling which battle it runs: one offer
-// without candidates, its answer read for "battle". None when the server names none.
-fn listed_battle(master:&bfe_online::master::MasterClient,server_id:&str)->Result<Option<AnsweredBattle>,String>{
+// without candidates, its answer read for "battle".
+fn listed_battle(master:&bfe_online::master::MasterClient,server_id:&str)->Result<AnsweredBattle,PrepareError>{
     use bfe_online::rendezvous::{self as rv,Signalling};
     let id=server_id.to_ascii_lowercase();
     let mut signalling=Signalling::open(master)?;
@@ -853,23 +866,38 @@ fn listed_battle(master:&bfe_online::master::MasterClient,server_id:&str)->Resul
     let nonces=[nonce];let by=Instant::now()+Duration::from_secs(3);let mut answer=None;
     while answer.is_none()&&Instant::now()<by{
         match signalling.receive(Duration::from_millis(200)){
-            Ok(Some(text))=>answer=answered_battle(&text,&id,&nonces),
+            Ok(Some(text))=>answer=probe_reply(&text,&id,&nonces),
             Ok(None)=>{},
             Err(_)=>break,
         }
     }
     signalling.close();
-    Ok(answer.filter(|a|a.battle.is_some()))
+    probe_answer(answer)
+}
+fn probe_reply(text:&str,id:&str,nonces:&[String])->Option<Result<AnsweredBattle,PrepareError>>{
+    if let Some(reason)=bfe_online::rendezvous::parse_refusal(text,id,nonces){
+        return Some(Err(PrepareError::Refused(reason.message().into())));
+    }
+    answered_battle(text,id,nonces).map(Ok)
+}
+// Only a legacy reply naming neither battle leaves the listing in force.
+// Silence or an announcement alone cannot establish the current battle.
+fn probe_answer(reply:Option<Result<AnsweredBattle,PrepareError>>)->Result<AnsweredBattle,PrepareError>{
+    match reply.transpose()?{
+        Some(answer) if answer.battle.is_some()||answer.next.is_none()=>Ok(answer),
+        _=>Err(PrepareError::Failed("Waiting for the server's current battle.".into())),
+    }
 }
 // Rotation and rejoin probes: /info over HTTP for an address; for a listed server its
 // listing, with the battle the server itself names through the master's signalling (the
 // listing lags a battle change, so a refusal must not be judged by it).
-pub fn read_target(target:&str)->Result<Server,String>{
-    let Some(id)=target.strip_prefix(LISTED)else{return Server::read(target);};
+pub fn read_target(target:&str)->Result<Server,PrepareError>{
+    let discovery=|text:String|if text.starts_with("This server runs "){PrepareError::Refused(text)}else{PrepareError::Failed(text)};
+    let Some(id)=target.strip_prefix(LISTED)else{return Server::read(target).map_err(discovery);};
     let player=bfe_online::identity::PlayerIdentity::load_or_create(&default_identity()?)?;
     let master=bfe_online::master::MasterClient::new(bfe_online::master::resolve_master_url(),player);
-    let (mut server,_)=listed_server(&master,id)?;
-    if let Some(answer)=listed_battle(&master,id)?{server.take_answer(answer);}
+    let (mut server,_)=listed_server(&master,id).map_err(discovery)?;
+    server.take_answer(listed_battle(&master,id)?);
     Ok(server)
 }
 impl Server{
