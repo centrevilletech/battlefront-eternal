@@ -127,12 +127,16 @@ reports lack a shooter ID, so those reports cannot trigger vibration.
 When a server shot identifies the weapon but omits the charge level,
 Eternal uses the weapon's base recoil settings.
 
-For weapon authors, Eternal reads the following ODF fields with either the
-`Light` or `Heavy` suffix. Strengths run from 0 to 1 and times are in seconds.
+Eternal interprets the following ODF fields with either the `Light` or
+`Heavy` suffix. The units, fade and hold rules below describe Eternal's
+implementation. We haven't verified them against the original game.
+Strengths run from 0 to 1 and times are in seconds.
 
 - `RecoilStrength`, `RecoilDelay` and `RecoilLength` set the pulse. `RecoilDecay`
-  fades it linearly over the last part of its length. Each motor stops within
-  0.6 seconds of the shot, including its delay.
+  fades it linearly at the end of the pulse. A length of zero stays silent.
+  Shorter nonzero pulses get 65 milliseconds so the controller can respond.
+  The 0.6 second limit, including the delay, takes priority. The fade ends
+  with the pulse even when this limit cuts it short.
 - `ChargeDelay`, `ChargeRate` (strength per second) and `MaxChargeStrength`
   control the buildup. A maximum alone ramps up to full charge. A rate alone
   ramps up to 1. With neither, that motor stays silent during charging.

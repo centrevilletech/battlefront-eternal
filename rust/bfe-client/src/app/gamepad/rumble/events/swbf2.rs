@@ -179,6 +179,28 @@ fn authored_shot_tracks_both_motors_through_delay_decay_stop_and_live_gain() {
     }
 }
 
+#[test]
+fn authored_recoil_spans_a_device_tick_and_fades_before_the_watchdog() {
+    let mut f = feed(
+        GameFamily::Swbf2,
+        r#"{
+        "RecoilStrengthLight":1,"RecoilLengthLight":0.01,
+        "RecoilStrengthHeavy":1,"RecoilLengthHeavy":1.5,"RecoilDecayHeavy":0.75
+    }"#,
+    );
+    let mut mixer = RumbleMixer::default();
+    let mut sink = Sink::default();
+    f.fire(1, false, 0);
+    play(&mut f, &mut mixer, &mut sink);
+    mixer.step(0.0625, &mut sink);
+    assert_eq!(sink.0.weak, u16::MAX);
+    mixer.step(MAX_PULSE_SECS / 2. - 0.0625, &mut sink);
+    assert_eq!(sink.0.weak, 0);
+    assert_eq!(sink.0.strong, 32768);
+    mixer.step(MAX_PULSE_SECS / 2., &mut sink);
+    assert_eq!(sink.0, Motors::ZERO);
+}
+
 fn state(def: u32, held: f64) -> gen::Weapon {
     gen::Weapon {
         def: DefId(def),

@@ -173,17 +173,20 @@ impl Motor {
         if self.strength == 0 || self.length == 0. || self.delay >= MAX_PULSE_SECS {
             0.
         } else {
-            (self.delay + self.length).min(MAX_PULSE_SECS)
+            // Keep a nonzero pulse across gilrs's 50 ms update, like the
+            // class cues. The watchdog still includes the authored delay.
+            (self.delay + self.length.max(0.065)).min(MAX_PULSE_SECS)
         }
     }
 
     fn sample(self, elapsed: f32) -> u16 {
-        if elapsed < self.delay || elapsed >= self.end() {
+        let end = self.end();
+        if elapsed < self.delay || elapsed >= end {
             return 0;
         }
         // Eternal interprets decay as the final seconds of the pulse.
-        let left = self.length - (elapsed - self.delay);
-        let fade = self.decay.min(self.length);
+        let left = end - elapsed;
+        let fade = self.decay.min(end - self.delay);
         if fade > 0. && left < fade {
             (f32::from(self.strength) * (left / fade)).round() as u16
         } else {
