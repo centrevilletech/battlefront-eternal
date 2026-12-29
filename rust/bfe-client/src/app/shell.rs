@@ -3169,6 +3169,7 @@ impl ShellHost {
         let stepped = shift
             && key == "Tab"
             && prev_screen == ScreenId::DirectConnect
+            && self.app.popup.is_none()
             && !self.app.profile.editing
             && self.app.direct_key(key, true);
         if !stepped {

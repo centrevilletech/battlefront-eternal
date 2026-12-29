@@ -562,6 +562,15 @@ pub(super) fn settle_direct(root: &super::slint_ui::GameUi) {
     }
 }
 
+/// A pad poll can move focus or open a message even when frame pacing skips
+/// the next draw. Update the page before the next desktop event in that case.
+pub(super) fn direct_changed(root: &super::slint_ui::GameUi, app: &ShellApp) -> bool {
+    let mp = root.global::<MpModel>();
+    let open = app.stack.last() == Some(&ScreenId::DirectConnect);
+    open != mp.get_direct_active()
+        || open && (mp.get_direct_focus() != app.direct_field as i32 || root.get_popup_open() != app.popup.is_some())
+}
+
 /// Shows Direct Connection as the shell has it now, before the next press of a pad.
 pub(super) fn project_direct(root: &super::slint_ui::GameUi, app: &ShellApp) {
     let mp = root.global::<MpModel>();

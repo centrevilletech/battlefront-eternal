@@ -611,6 +611,36 @@ fn quick_presses_in_direct_connection_never_act_on_the_last_control() {
 }
 
 #[test]
+fn a_pad_press_can_change_the_next_desktop_event_before_another_frame() {
+    use super::super::slint_mp::{direct_changed, direct_covered};
+    let direct = Direct::new();
+    let root = &direct.menu.root;
+    let mp = root.global::<MpModel>();
+    let changed = || direct_changed(root, &direct.app.borrow());
+    assert!(!changed());
+
+    // Left shoulder to Cancel, then a keyboard Return without a redraw.
+    direct.key("Tab", true);
+    assert!(changed());
+    direct.next_press();
+    assert!(!changed() && !mp.get_direct_addr_focused());
+    assert_eq!(mp.get_direct_focus(), 4);
+    direct.types(slint::platform::Key::Return);
+    assert!(direct.joined().is_none(), "the old address box submitted a connection");
+
+    // A refused Start can also leave an unseen notice in front of a box.
+    direct.key("Tab", false);
+    direct.next_press();
+    direct.app.borrow_mut().direct_port_draft.clear();
+    direct.types(slint::platform::Key::Return);
+    assert!(changed() && direct.app.borrow().popup.is_some());
+    root.set_popup_open(true);
+    assert!(direct_covered(root) && !changed());
+    direct.app.borrow_mut().popup = None;
+    assert!(changed());
+}
+
+#[test]
 fn a_message_over_direct_connection_has_the_keys_and_gives_the_box_back() {
     use super::super::slint_mp::direct_covered;
 
