@@ -1010,8 +1010,12 @@ const GRENADE_FRIEND: f64 = 7.0;
 /// registry's pooled query buffer (no allocation).
 pub(crate) fn grenade_endangers_friends<W: World + ?Sized>(w: &mut W, unit: Obj, target: Obj) -> bool {
     let aim = w.aim_point(target);
+    blast_endangers_friends(w, unit, target, &aim, GRENADE_FRIEND)
+}
+
+fn blast_endangers_friends<W: World + ?Sized>(w: &mut W, unit: Obj, target: Obj, aim: &Vector3, radius: f64) -> bool {
     let team = w.unit_scalars(unit).team;
-    let found = w.query(&aim, GRENADE_FRIEND, QueryFilter::Ally { except: unit, team });
+    let found = w.query(aim, radius, QueryFilter::Ally { except: unit, team });
     for friend in found {
         if friend == target {
             continue;
@@ -1023,6 +1027,53 @@ pub(crate) fn grenade_endangers_friends<W: World + ?Sized>(w: &mut W, unit: Obj,
         }
     }
     false
+}
+
+fn rocket_launcher(def: &JsObj) -> bool {
+    is_launcher(Some(def)) && def.get("ordnance").get("base").is_str("missile")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RocketHold {
+    NoTarget,
+    Empty,
+    Busy,
+    TooClose,
+    Blocked,
+    Ally,
+}
+
+/// Only check an actual launcher press. The target may have moved closer,
+/// gone out of sight or passed a friendly soldier since the weapon choice.
+fn rocket_hold<W: World + ?Sized>(w: &mut W, unit: Obj, index: usize, target: Option<Ref>) -> Option<RocketHold> {
+    let Some(target) = resolve(w, target) else { return Some(RocketHold::NoTarget) };
+    let weapon = w.weapon(unit, index).expect("arsenal member");
+    if ammo_count(&weapon) <= 0. {
+        return Some(RocketHold::Empty);
+    }
+    // A 2004 launcher ignores these presses. The 2005 weapon can accept a
+    // held trigger on the last tick of its reload, so still check that one.
+    if !w.uses_swbf2() && (weapon.reloading || weapon.busy) {
+        return Some(RocketHold::Busy);
+    }
+    let origin = w.origin(unit);
+    let aim = w.aim_point(target);
+    let Some((point, body)) = w.rocket_impact(&origin, &aim, unit, target) else { return Some(RocketHold::Blocked) };
+    let impact = weapon.def.get("ordnance").get("ExplosionImpact");
+    let radius = if impact.get("Damage").or(0.) > 0. {
+        v8math::max(impact.get("DamageRadiusInner").or(0.), impact.get("DamageRadiusOuter").or(0.))
+    } else {
+        0.
+    };
+    // MinRange is a preference. A close fallback against armor can be
+    // the soldier's only useful weapon even outside its preferred band.
+    if radius > 0. && body.center.distance_to(&point) - 0.5 * body.radius < radius {
+        return Some(RocketHold::TooClose);
+    }
+    if radius > 0. && blast_endangers_friends(w, unit, target, &point, radius) {
+        return Some(RocketHold::Ally);
+    }
+    None
 }
 
 /// Whether the unit's selected weapon cannot hurt a friend standing in its line (a repair tool, a dispenser such
@@ -1109,6 +1160,9 @@ pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
         false
     };
     let by_damage = cx.enhanced_swbf2 && owner_soldier && matches!(target_scalars.kind, 8.0 | 9.0);
+    let anti_armor = cx.enhanced() && owner_soldier && !shooter_scalars.human
+        && matches!(target_scalars.kind, 2.0 | 5.0 | 6.0 | 8.0 | 9.0);
+    let mut best_rocket = None;
     let mut best: Option<usize> = None;
     let mut best_score = -1.0;
     let mut best_big = false;
@@ -1179,6 +1233,15 @@ pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
             }
             continue;
         }
+        // Keep the ordinary choice, including the 2004 grenade roll. Utility
+        // already checks the 2005 AI mask. In 2004 it only checks infantry
+        // targets, so check the target category before promoting a missile.
+        if anti_armor && rocket_launcher(&def) && score > 0.
+            && (swbf2 || a.category_mask & shl1(category_of(&w.unit(target))) != 0)
+            && best_rocket.is_none_or(|(_, damage)| score > damage)
+        {
+            best_rocket = Some((i, score));
+        }
         let mut take = !best_in_band || (if best_big { big && better } else { big || better });
         if !swbf2 {
             let t = w.unit(target);
@@ -1211,6 +1274,9 @@ pub fn select_weapon<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controller: 
             best_score = score;
             best = Some(i);
         }
+    }
+    if let Some((i, _)) = best_rocket.filter(|&(_, damage)| damage > best_score) {
+        best = Some(i);
     }
     if best.is_none() && !other_weapon {
         if let Some(i) = grenade_fallback {
@@ -1264,6 +1330,8 @@ impl Default for Burst {
 pub struct FireControl {
     pub channel: f64,
     pub buttons: [Button; 2],
+    /// Observation only. The Enhanced infantry rocket check that refused this tick's press.
+    pub rocket_hold: Option<RocketHold>,
     pub last_release: f64,
     pub charging: bool,
     pub hold: f64,
@@ -1282,6 +1350,7 @@ impl Default for FireControl {
         FireControl {
             channel: 0.0,
             buttons: [Button::default(); 2],
+            rocket_hold: None,
             last_release: -1.0,
             charging: false,
             hold: 0.0,
@@ -1301,6 +1370,7 @@ impl FireControl {
     /// `reset()` (the burst keeps all but its state).
     pub fn reset(&mut self) {
         self.channel = 0.0;
+        self.rocket_hold = None;
         for b in &mut self.buttons {
             b.count = 0.0;
             b.code = 0.0;
@@ -1325,16 +1395,19 @@ impl FireControl {
 pub struct Shared {
     pub weapons:Rc<WeaponAiTable>,
     pub clusters:Rc<RefCell<Clusters>>,
+    /// Enhanced 2004 shares infantry rocket decisions with Enhanced 2005.
+    pub enhanced_swbf1:bool,
     /// The battle is a 2005 one with the Enhanced AI setting (its weapon choice adds the Enhanced rules).
     pub enhanced_swbf2:bool,
 }
 impl Clone for Shared {
-    fn clone(&self)->Self {Self {weapons:self.weapons.clone(),clusters:Rc::new(RefCell::new(self.clusters.borrow().clone())),enhanced_swbf2:self.enhanced_swbf2}}
+    fn clone(&self)->Self {Self {weapons:self.weapons.clone(),clusters:Rc::new(RefCell::new(self.clusters.borrow().clone())),enhanced_swbf1:self.enhanced_swbf1,enhanced_swbf2:self.enhanced_swbf2}}
 }
 impl Shared {
     /// Native vehicle dispatch and combat use the same cluster authority. A
     /// scope borrows it only for the pure edit, never across a world query.
-    pub fn share(&self)->Self {Self {weapons:self.weapons.clone(),clusters:self.clusters.clone(),enhanced_swbf2:self.enhanced_swbf2}}
+    pub fn share(&self)->Self {Self {weapons:self.weapons.clone(),clusters:self.clusters.clone(),enhanced_swbf1:self.enhanced_swbf1,enhanced_swbf2:self.enhanced_swbf2}}
+    fn enhanced(&self) -> bool { self.enhanced_swbf1 || self.enhanced_swbf2 }
     pub fn register(&mut self,records:&[(String,Registered)])->usize {
         Rc::get_mut(&mut self.weapons).expect("AI records load before native services bind").register(records)
     }
@@ -1456,6 +1529,7 @@ pub fn consume_fire_held<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controll
     };
     let mut request = fire_a;
     let mut melee_fire_raw = false;
+    let mut held_rocket = None;
     if let Some(index) = weapon {
         if !fire_a && fire_b {
             if let Some(t) = resolve(w, target) {
@@ -1477,13 +1551,23 @@ pub fn consume_fire_held<W: World + ?Sized>(w: &mut W, cx: &mut Shared, controll
         if request && protected_veto(w, controller, unit, Some(index), cx.enhanced_swbf2) {
             request = false;
         }
-        if request && w.uses_swbf2() && line_veto(w, controller, unit) {
-            request = false;
+        if request {
+            let rocket = cx.enhanced() && rocket_launcher(&def) && {
+                let shooter = w.unit_scalars(unit);
+                shooter.kind == 0. && !shooter.human
+            };
+            if rocket {
+                held_rocket = rocket_hold(w, unit, index, target);
+                request = held_rocket.is_none();
+            } else if w.uses_swbf2() && line_veto(w, controller, unit) {
+                request = false;
+            }
         }
         prepare_spread(w, &cx.weapons, controller, unit, Some(index));
     }
     let fire = fire_mut(w, controller).unwrap();
     fire.melee_fire_raw = melee_fire_raw;
+    fire.rocket_hold = held_rocket;
     let channel = fire.channel;
     let a = index_of(channel).filter(|&i| i < 2).expect("consumeFire: the fire channel's button (0 or 1)");
     let b = index_of(1.0 - channel).filter(|&i| i < 2).expect("consumeFire: the other button (0 or 1)");
@@ -2037,6 +2121,9 @@ mod swbf2_cadence_tests {
         cloaked: Option<Obj>,
         throw_reloading: bool,
         line_clear: bool,
+        surface: Option<Vector3>,
+        blast_body: super::super::world::Sphere,
+        rocket_casts: u32,
         now: f64,
         skill: f64,
         lease_count: usize,
@@ -2057,6 +2144,9 @@ mod swbf2_cadence_tests {
                 cloaked: None,
                 throw_reloading: false,
                 line_clear: true,
+                surface: None,
+                blast_body: Default::default(),
+                rocket_casts: 0,
                 now: 1.0,
                 skill: 10.0,
                 lease_count: 0,
@@ -2114,6 +2204,7 @@ mod swbf2_cadence_tests {
         fn weapon(&self, _u: Obj, index: usize) -> Option<super::super::world::WeaponView> { self.weapons.get(index).cloned() }
         fn body_lease_count(&self, _u: Obj) -> usize { self.lease_count }
         fn body_lease(&self, _u: Obj, _index: usize) -> Option<super::super::world::LeaseView> { None }
+        fn set_weapon_yaw(&mut self, _u: Obj, index: usize, value: Option<f64>) { self.weapons[index].yaw_spread_override = value; }
         fn weapon_settings(&self, _u: Obj, _index: usize) -> super::super::world::WeaponSettings { unimplemented!() }
         fn edit_weapon<R>(&mut self, _u: Obj, _index: usize, _edit: impl FnOnce(&mut super::super::world::WeaponSettings) -> R) -> R { unimplemented!() }
         fn origin(&mut self, u: Obj) -> Vector3 { self.unit(u).position }
@@ -2149,6 +2240,10 @@ mod swbf2_cadence_tests {
         }
         fn living(&mut self) -> crate::ai::owned::scratch::List<Obj> { crate::ai::owned::scratch::List::from(vec![self.shooter.obj]) }
         fn los(&mut self, _from: &Vector3, _to: &Vector3, _a: Option<Obj>, _b: Option<Obj>) -> bool { self.line_clear }
+        fn rocket_impact(&mut self, _from: &Vector3, to: &Vector3, _unit: Obj, _target: Obj) -> Option<(Vector3, super::super::world::Sphere)> {
+            self.rocket_casts += 1;
+            self.line_clear.then_some((self.surface.unwrap_or(*to), self.blast_body))
+        }
         fn curves_for(&mut self, _team: f64) -> Option<super::super::world::Curves> { None }
         fn character_team(&self, _character: Obj) -> f64 { 1.0 }
         fn fresh_perception(&mut self, _c: Obj) -> super::super::perception::Perception { Default::default() }
@@ -2654,6 +2749,376 @@ mod swbf2_cadence_tests {
         perception.enhanced = Some(super::super::enhanced::EnhancedAimer::new(super::super::enhanced::profile(2.0), 10.0));
         w.ctl.perception = Some(perception);
         w
+    }
+
+    fn infantry_rocket_world(swbf2: bool) -> TestWeaponWorld {
+        let explosion = Js::Obj(Rc::new(JsObj {
+            fields: vec![
+                ("Damage".into(), Js::Num(100.)),
+                ("DamageRadiusOuter".into(), Js::Num(if swbf2 { 3. } else { 2. })),
+                ("VehicleScale".into(), Js::Num(0.)),
+            ],
+            def: None,
+        }));
+        let ordnance = Js::Obj(Rc::new(JsObj {
+            fields: vec![
+                ("base".into(), Js::Str("missile".into())),
+                ("Damage".into(), Js::Num(if swbf2 { 500. } else { 300. })),
+                ("ExplosionImpact".into(), explosion),
+            ],
+            def: None,
+        }));
+        let def = Rc::new(JsObj {
+            fields: vec![
+                ("base".into(), Js::Str("launcher".into())),
+                ("AnimationBank".into(), Js::Str("bazooka".into())),
+                ("MinRange".into(), Js::Num(if swbf2 { 15. } else { 6. })),
+                ("TriggerSingle".into(), Js::Num(1.)),
+                ("TargetAll".into(), Js::Num(0.)),
+                ("TargetVehicle".into(), Js::Num(1.)),
+                ("AITargetPerson".into(), Js::Num(0.)),
+                ("AITargetVehicle".into(), Js::Num(1.)),
+                ("AITargetBuilding".into(), Js::Num(1.)),
+                ("MaxRange".into(), Js::Num(80.)),
+                ("ammo".into(), Js::Num(3.)),
+                ("ordnance".into(), ordnance),
+            ],
+            def: None,
+        });
+        let rocket = super::super::world::WeaponView {
+            def, channel: Js::Num(0.), clip: 1., reserve: 2., rounds: Js::Num(1.), ..Default::default()
+        };
+        let mut rifle = small_rifle_view("60");
+        rifle.channel = Js::Num(0.);
+        let mut w = enhanced_grenade_world(vec![rifle, rocket]);
+        w.swbf2 = swbf2;
+        w.target.kind = 2.;
+        w.target.position.x = 20.;
+        w.target.category = Some(3.);
+        w.target.combat_max_health = Js::Num(1200.);
+        w.ctl.target = Some(Ref { obj: 2, generation: 1. });
+        w
+    }
+
+    fn enhanced_weapons(swbf2: bool) -> Shared {
+        Shared { enhanced_swbf2: swbf2, enhanced_swbf1: !swbf2, ..Default::default() }
+    }
+
+    #[test]
+    fn infantry_rocket_outscores_a_large_rifle_magazine_against_armor() {
+        for swbf2 in [false, true] {
+            let mut w = infantry_rocket_world(swbf2);
+            let mut shared = enhanced_weapons(swbf2);
+            for kind in [2., 5., 6., 8., 9.] {
+                w.target.kind = kind;
+                w.target.category = Some(if kind < 8. { 3. } else { 4. });
+                w.selected = Some(0);
+                let choice = select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), false);
+                assert!(choice.in_band);
+                if !swbf2 && kind >= 8. {
+                    assert_eq!(choice.index, Some(0), "2004 torpedoes do not target buildings");
+                    continue;
+                }
+                assert_eq!(choice.index, Some(1), "swbf2={swbf2}, kind={kind}");
+                assert_eq!(w.selected, Some(0), "a scan must not switch");
+                let choice = select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true);
+                assert_eq!(w.selected, Some(1));
+                assert_eq!(choice.action, action::LAUNCHER);
+            }
+            w.target.kind = 0.;
+            w.target.category = Some(0.);
+            w.target.position.x = 4.;
+            assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+        }
+    }
+
+    #[test]
+    fn infantry_rocket_beats_the_2004_grenade_roll_only_in_enhanced() {
+        let mut w = infantry_rocket_world(false);
+        let mut grenade = grenade_view();
+        grenade.channel = Js::Num(1.);
+        let blast = Js::Obj(Rc::new(JsObj {
+            fields: vec![("Damage".into(), Js::Num(80.)), ("DamageRadiusInner".into(), Js::Num(3.))],
+            def: None,
+        }));
+        let ord = Js::Obj(Rc::new(JsObj {
+            fields: vec![("base".into(), Js::Str("sticky".into())), ("ExplosionExpire".into(), blast)],
+            def: None,
+        }));
+        grenade.def = Rc::new(grenade.def.spread(&JsObj {
+            fields: vec![("ordnance".into(), ord), ("ammo".into(), Js::Num(3.))], def: None,
+        }));
+        w.weapons[0] = w.weapons[1].clone();
+        w.weapons[1] = grenade;
+        w.target.velocity = Some(Vector3::default());
+        w.ctl.roll = 1.;
+        assert_eq!(select_weapon(&mut w, &mut Shared::default(), Some(10), 1, Some(2), true).index, Some(0));
+        w.ctl.roll = 2.;
+        assert_eq!(select_weapon(&mut w, &mut Shared::default(), Some(10), 1, Some(2), true).index, Some(1));
+        assert_eq!(select_weapon(&mut w, &mut enhanced_weapons(false), Some(10), 1, Some(2), true).index, Some(0));
+    }
+
+    // Single triggers pulse. Advance through the ordinary wait until a press is made or vetoed.
+    fn rocket_pulse(w: &mut TestWeaponWorld, shared: &mut Shared) -> Option<RocketHold> {
+        for _ in 0..180 {
+            w.now += 1. / 60.;
+            let fired = consume_fire(w, shared, 10, Some(1));
+            let reason = w.ctl.perception.as_ref().unwrap().fire.rocket_hold;
+            if fired || reason.is_some() {
+                assert_ne!(fired, reason.is_some());
+                return reason;
+            }
+        }
+        panic!("no trigger pulse");
+    }
+
+    #[test]
+    fn infantry_rocket_rechecks_splash_when_a_friend_moves_in_after_selection() {
+        for swbf2 in [true, false] {
+            let mut w = infantry_rocket_world(swbf2);
+            let mut shared = enhanced_weapons(swbf2);
+            assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(1));
+            w.ctl.fire_b = true;
+            w.surface = Some(Vector3::new(15., 0., 0.));
+            assert_eq!(rocket_pulse(&mut w, &mut shared), None);
+            w.nearby.push(UnitView {
+                obj: 3, team: 1., alive: true, position: Vector3::new(15., 0., 1.5), ..Default::default()
+            });
+            assert_eq!(rocket_pulse(&mut w, &mut shared), Some(RocketHold::Ally));
+            assert_eq!(w.selected, Some(1));
+            w.nearby[0].position.z = 12.;
+            assert_eq!(rocket_pulse(&mut w, &mut shared), None);
+        }
+    }
+
+    #[test]
+    fn infantry_rocket_vetoes_cover_self_blast_stale_target_and_empty_launcher() {
+        for swbf2 in [false, true] {
+            let mut w = infantry_rocket_world(swbf2);
+            let mut shared = enhanced_weapons(swbf2);
+            w.selected = Some(1);
+            w.ctl.fire_b = true;
+            if !swbf2 {
+                w.weapons[1].reloading = true;
+                assert_eq!(rocket_pulse(&mut w, &mut shared), Some(RocketHold::Busy));
+                assert_eq!(w.rocket_casts, 0);
+                w.weapons[1].reloading = false;
+            }
+            w.line_clear = false;
+            assert_eq!(rocket_pulse(&mut w, &mut shared), Some(RocketHold::Blocked));
+            w.line_clear = true;
+            w.surface = Some(Vector3::new(1.9, 0., 0.));
+            assert_eq!(rocket_pulse(&mut w, &mut shared), Some(RocketHold::TooClose));
+            w.surface = None;
+            w.ctl.fire_a = true;
+            w.ctl.target = None;
+            assert_eq!(rocket_pulse(&mut w, &mut shared), Some(RocketHold::NoTarget));
+            w.ctl.target = Some(Ref { obj: 2, generation: 1. });
+            (w.weapons[1].clip, w.weapons[1].reserve) = (0., 0.);
+            assert_eq!(rocket_pulse(&mut w, &mut shared), Some(RocketHold::Empty));
+            assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+            w.weapons.pop();
+            assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+        }
+    }
+
+    #[test]
+    fn infantry_rocket_self_blast_uses_the_body_and_half_its_radius() {
+        use crate::{combat::combat::CombatDefs, gen::{Posture, Soldier, Unit, UnitBody}, store::DefId};
+        let unit = Unit {
+            class_def: DefId(0), alive: true,
+            soldier: UnitBody::Soldier(Soldier { posture: Posture::Stand, ..Default::default() }),
+            ..Default::default()
+        };
+        let model = Js::Arr(Rc::new([0., 1.1, 0., 1.24].map(Js::Num).to_vec()));
+        let mut defs = CombatDefs::default();
+        defs.set_class(DefId(0), Rc::new(JsObj { fields: vec![("sphere".into(), model)], def: None }));
+        for swbf2 in [false, true] {
+            let mut w = infantry_rocket_world(swbf2);
+            let mut shared = enhanced_weapons(swbf2);
+            w.selected = Some(1);
+            w.ctl.fire_b = true;
+            let (center, radius) = defs.soldier_blast_sphere(&unit, swbf2);
+            w.blast_body = super::super::world::Sphere { center, radius };
+            let (middle, body_radius, blast): (f64, f64, f64) = if swbf2 { (1.1, 1.24, 3.) } else { (1., 1.4626, 2.) };
+            assert_eq!((center.y, radius), (middle, body_radius));
+            // A level shot at eye height. Both points are outside the eye-based veto.
+            let reach = blast + 0.5 * body_radius;
+            let dy = 1.7 - middle;
+            let edge = (reach * reach - dy * dy).sqrt();
+            w.shooter.position.y = 1.7;
+            w.target.position.y = 1.7;
+            w.surface = Some(Vector3::new(edge - 0.01, 1.7, 0.));
+            assert_eq!(rocket_pulse(&mut w, &mut shared), Some(RocketHold::TooClose));
+            w.surface = Some(Vector3::new(edge + 0.01, 1.7, 0.));
+            assert_eq!(rocket_pulse(&mut w, &mut shared), None);
+        }
+    }
+
+    #[test]
+    fn infantry_rocket_inside_preferred_range_is_still_a_useful_fallback() {
+        for range in [8., 13.] {
+            for thermals in [false, true] {
+                let mut w = infantry_rocket_world(true);
+                let mut shared = enhanced_weapons(true);
+                w.target.position.x = range;
+                w.target.combat_max_health = Js::Num(40000.);
+                w.target.velocity = Some(Vector3::default());
+                // A 2005 pistol can scratch the walker but does not pass the utility check.
+                let pistol = Js::Obj(Rc::new(JsObj {
+                    fields: vec![("base".into(), Js::Str("bolt".into())), ("Damage".into(), Js::Num(45.)), ("VehicleScale".into(), Js::Num(0.1))],
+                    def: None,
+                }));
+                w.weapons[0].def = Rc::new(w.weapons[0].def.spread(&JsObj {
+                    fields: vec![("ordnance".into(), pistol)], def: None,
+                }));
+                w.weapons.swap(0, 1);
+                let mut grenade = grenade_view();
+                grenade.channel = Js::Num(1.);
+                let blast = Js::Obj(Rc::new(JsObj {
+                    fields: vec![("Damage".into(), Js::Num(450.)), ("DamageRadiusInner".into(), Js::Num(4.5))],
+                    def: None,
+                }));
+                let thermal = Js::Obj(Rc::new(JsObj {
+                    fields: vec![("base".into(), Js::Str("sticky".into())), ("ExplosionExpire".into(), blast)],
+                    def: None,
+                }));
+                grenade.def = Rc::new(grenade.def.spread(&JsObj {
+                    fields: vec![("MinRange".into(), Js::Num(12.)), ("ammo".into(), Js::Num(2.)), ("ordnance".into(), thermal)], def: None,
+                }));
+                if !thermals { (grenade.clip, grenade.reserve) = (0., 0.); }
+                w.weapons.push(grenade);
+                // At 8 m both explosives are out of band. The stock launcher
+                // beats the thermal on damage while the pistol is ineffective.
+                assert_eq!(weapon_utility(&mut w, &shared.weapons, 1, 0, 2), (true, 500.));
+                assert!(!weapon_utility(&mut w, &shared.weapons, 1, 1, 2).0);
+                assert_eq!(weapon_utility(&mut w, &shared.weapons, 1, 2, 2), (true, 450.));
+                let choice = select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true);
+                if thermals && range == 13. {
+                    assert_eq!(choice.index, Some(2), "in-band thermal");
+                } else {
+                    assert_eq!(choice.index, Some(0), "launcher fallback, range={range} thermals={thermals}");
+                    assert!(!choice.in_band);
+                    w.ctl.fire_b = true;
+                    assert_eq!(rocket_pulse(&mut w, &mut shared), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn infantry_rocket_battle_owner_enables_the_enhanced_trigger_for_both_games() {
+        use crate::{ai::nav::Nav, gen::{AiColdSettings, AiCapacity}};
+        for swbf2 in [false, true] {
+            let mut world = crate::world::owner::World::new();
+            let input = AiColdSettings {
+                enhanced: true, tier: 2.,
+                capacity: AiCapacity { scopes: 2, registry: 3, characters: 1, controls: 1, ..Default::default() },
+                ..Default::default()
+            };
+            let nav = Nav::empty(Default::default());
+            let battle = if swbf2 {
+                world.ai.begin_swbf2(nav, &input, &mut world.sim.strings, Default::default())
+            } else {
+                world.ai.begin(nav, &input, &mut world.sim.strings, Default::default())
+            };
+            let mut w = infantry_rocket_world(swbf2);
+            let ai = &mut battle.combat;
+            assert_eq!(select_weapon(&mut w, &mut ai.shared, Some(10), 1, Some(2), true).index, Some(1));
+            w.surface = Some(Vector3::new(15., 0., 0.));
+            w.nearby.push(UnitView {
+                obj: 3, team: 1., alive: true, position: Vector3::new(15., 0., 1.5), ..Default::default()
+            });
+            let mut held = false;
+            for tick in 0..240 {
+                w.ctl.fire_b = true;
+                w.now = 7. + tick as f64 / 60.;
+                ai.consume_fire(&mut w, 10, 1, 1. / 60., false);
+                let fire = &w.ctl.perception.as_ref().unwrap().fire;
+                assert!(fire.buttons[0].count <= 0.);
+                held |= fire.rocket_hold == Some(RocketHold::Ally);
+            }
+            assert!(held, "a real Enhanced press must reach the rocket check");
+            w.nearby.clear();
+            assert!((0..180).any(|_| {
+                w.ctl.fire_b = true;
+                w.now += 1. / 60.;
+                ai.consume_fire(&mut w, 10, 1, 1. / 60., false);
+                w.ctl.perception.as_ref().unwrap().fire.buttons[0].count > 0.
+            }));
+        }
+    }
+
+    #[test]
+    fn infantry_rocket_respects_target_masks_range_and_stronger_weapons() {
+        for swbf2 in [false, true] {
+            let mut w = infantry_rocket_world(swbf2);
+            let mut shared = enhanced_weapons(swbf2);
+            w.weapons.swap(0, 1);
+            let mut choose = |w: &mut TestWeaponWorld| select_weapon(w, &mut shared, Some(10), 1, Some(2), true).index;
+            assert_eq!(choose(&mut w), Some(0), "launcher first in the arsenal");
+            w.target.position.x = 5.;
+            assert_eq!(choose(&mut w), Some(1), "in-band rifle");
+            w.target.position.x = 20.;
+            w.shooter.human = true;
+            assert_eq!(choose(&mut w), Some(1), "human");
+            w.shooter.human = false;
+            let flag = if swbf2 { "AITargetVehicle" } else { "TargetVehicle" };
+            let def = w.weapons[0].def.clone();
+            w.weapons[0].def = Rc::new(def.spread(&JsObj { fields: vec![(flag.into(), Js::Num(0.))], def: None }));
+            assert_eq!(choose(&mut w), Some(1), "target mask");
+            w.weapons[0].def = def;
+            let heavy = Js::Obj(Rc::new(JsObj {
+                fields: vec![("base".into(), Js::Str("bolt".into())), ("Damage".into(), Js::Num(600.))],
+                def: None,
+            }));
+            w.weapons[1].def = Rc::new(w.weapons[1].def.spread(&JsObj {
+                fields: vec![("ordnance".into(), heavy)], def: None,
+            }));
+            assert_eq!(choose(&mut w), Some(1), "the rocket does less damage");
+        }
+    }
+
+    #[test]
+    fn infantry_rocket_warm_selection_and_clear_shots_allocate_nothing() {
+        use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+        for swbf2 in [false, true] {
+            let mut w = infantry_rocket_world(swbf2);
+            let mut shared = enhanced_weapons(swbf2);
+            for weapon in &w.weapons {
+                shared.prepare_class(&crate::combat::defs::WeaponClass::new(weapon.def.clone()));
+            }
+            shared.begin(2);
+            w.ctl.fire_b = true;
+            let mut step = || {
+                let choice = select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true);
+                choice.index == Some(1) && rocket_pulse(&mut w, &mut shared).is_none()
+            };
+            assert!(step());
+            ALLOCATIONS.set(0);
+            COUNTING.set(true);
+            let fired = (0..60).all(|_| step());
+            COUNTING.set(false);
+            assert!(fired);
+            assert_eq!(ALLOCATIONS.get(), 0);
+        }
+    }
+
+    #[test]
+    fn infantry_rocket_rules_leave_classic_and_mounted_choices_alone() {
+        for swbf2 in [false, true] {
+            let mut w = infantry_rocket_world(swbf2);
+            let mut shared = Shared::default();
+            assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+            w.ctl.fire_b = true;
+            w.selected = Some(1);
+            w.target.position.x = 4.;
+            assert_eq!(rocket_pulse(&mut w, &mut shared), None);
+            w.target.position.x = 20.;
+            w.shooter.kind = 6.;
+            let mut shared = enhanced_weapons(swbf2);
+            assert_eq!(select_weapon(&mut w, &mut shared, Some(10), 1, Some(2), true).index, Some(0));
+        }
     }
 
     /// Six shooter teams weigh one target with a crowd of another side round it, tick after tick: each team keeps

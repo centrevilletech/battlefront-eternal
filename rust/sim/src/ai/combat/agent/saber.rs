@@ -295,6 +295,7 @@ mod leap_tests {
         fn relation(&mut self, a: f64, b: f64) -> f64 { if a == b { 1.0 } else { -1.0 } }
         fn living(&mut self) -> crate::ai::owned::scratch::List<super::super::Obj> { unimplemented!() }
         fn los(&mut self, _from: &Vector3, _to: &Vector3, _a: Option<super::super::Obj>, _b: Option<super::super::Obj>) -> bool { true }
+        fn rocket_impact(&mut self, _: &Vector3, _: &Vector3, _: super::super::Obj, _: super::super::Obj) -> Option<(Vector3, super::super::super::world::Sphere)> { unreachable!() }
         fn curves_for(&mut self, _team: f64) -> Option<super::super::super::world::Curves> { None }
         fn character_team(&self, _character: super::super::Obj) -> f64 { 1.0 }
         fn fresh_perception(&mut self, _c: super::super::Obj) -> super::super::super::perception::Perception { Default::default() }

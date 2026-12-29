@@ -2065,6 +2065,7 @@ fn query(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,center: &Vecto
 fn relation(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,a: f64,b: f64)-> f64 { if a==b {1.}else{-1.} }
 fn living(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState)-> List<Obj> { panic!("unbound fixture service living") }
 fn los(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,from: &Vector3,to: &Vector3,a: Option<Obj>,b: Option<Obj>)-> bool { panic!("unbound fixture service los") }
+fn rocket_impact(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,from:&Vector3,to:&Vector3,unit:Obj,target:Obj)->Option<Vector3> {panic!("unbound fixture service rocket_impact")}
 fn set_stance(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,c:Obj,stance:f64) {rows.state.controllers.write(&rows.state.entities,c).unwrap().set_stance(stance);}
 fn human_target(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,hull:Obj)->Option<Obj> {
     let Some(Entity::Hull(reference))=rows.state.entities.get(hull) else {panic!("native reticle hull")};
