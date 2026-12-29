@@ -1142,8 +1142,9 @@ pub fn try_fire_fighter_weapon(
             let between = rt.clock.salvos == 0;
             let due = rt.clock.due(spec, may_start && loaded, &mut left);
             if between && rt.clock.salvos > 0 {
-                // A new shot: a lock guides the whole of one shot, and only one.
-                if lock.spent {
+                // A bot fires one locked shot. A player's automatic launcher
+                // can start another in the same firing sequence, even this tick.
+                if lock.spent && pilot.is_some_and(|p| !p.is_human) {
                     *lock = SpaceLockState::default();
                 }
                 lock.spent = true;

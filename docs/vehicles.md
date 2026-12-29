@@ -178,8 +178,10 @@ craft, and each chair that works a ship's gun, holds one target
   first weapon states, 20 km for the fighters.
 - A launcher locks on that target by itself, while it is loaded, sees the target
   and has it within 26 degrees of the aim. Outside that the lock starts over.
-  Stinger missiles take .1 s, torpedoes 3 s. A shot uses the lock up. Missiles
-  lock on craft only, not on the ships' systems, which a seat can still hold.
+  Stinger missiles take .1 s, torpedoes 3 s. Holding the trigger keeps the
+  lock for successive shots at the same craft. Once firing ends or the launcher
+  reloads, it needs a fresh lock. A seat can also mark a ship's systems, but
+  missiles lock on craft only.
 - A missile speeds up from its own launch speed, reaches its full turn rate after
   a second and follows its target until one of them is gone. It steers at the
   middle of the craft. While the craft flips (a loop or an Immelmann) it steers
