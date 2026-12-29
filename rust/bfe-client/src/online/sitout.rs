@@ -6,8 +6,7 @@ use super::{lobby::Reason, lobby_client::LobbyClient, rotation::Probe};
 use bfe_content_native::fingerprint::compare::{Act, Difference};
 use bfe_family::GameFamily;
 
-/// How long after the next battle was due the client waits for it, and how
-/// long it looks for the server's current battle after a refused join.
+/// How long after the next battle was due the client waits for it.
 const NEXT_BATTLE_PATIENCE_MS: f64 = 60_000.;
 
 /// Why this client sits the battle out, as it decided before joining.
@@ -152,8 +151,9 @@ impl SitOut {
                 self.changed_at = Some(now);
             }
         }
-        if self.changed_at.is_some_and(|since| now - since > NEXT_BATTLE_PATIENCE_MS) {
-            return Err(self.client.refusal().unwrap_or("battle connection timed out: the server did not answer").to_string());
+        if let (Some(probe), Some(since)) = (&self.probe, self.changed_at) {
+            let refusal = self.client.refusal().unwrap_or("battle connection timed out: the server did not answer");
+            if let Some(error) = probe.gave_up(now - since, refusal) { return Err(error); }
         }
         if let Some(next) = &self.client.lobby.next {
             if now > next.ready_at + NEXT_BATTLE_PATIENCE_MS {

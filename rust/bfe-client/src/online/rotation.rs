@@ -67,9 +67,15 @@ pub enum Answer {
     Decided(bool),
     Mismatch(String),
 }
+/// How long a refused join looks for the server's current battle.
+const PATIENCE_MS: f64 = 60_000.;
+/// The same once the server said it is between battles: its end table can last a minute, and
+/// the next battle then loads.
+const BETWEEN_PATIENCE_MS: f64 = 120_000.;
 pub struct Probe {
     received: mpsc::Receiver<Answer>,
     cancelled: Arc<AtomicBool>,
+    between: Arc<AtomicBool>,
     found: std::cell::RefCell<Option<Answer>>,
 }
 impl Probe {
@@ -92,7 +98,7 @@ impl Probe {
                     answer => { let _ = send.send(answer); }
                 }
             });
-            return Self { received, cancelled, found: Default::default() };
+            return Self { received, cancelled, between: Default::default(), found: Default::default() };
         }
         // A server loading its next battle answers with the battle before's reply: not yet known.
         Self::spawn(address, move |s| (!s.loading() && s.query == query).then_some(true))
@@ -112,16 +118,21 @@ impl Probe {
         let (send, received) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
+        let between = Arc::new(AtomicBool::new(false));
+        let waiting = between.clone();
         std::thread::spawn(move || {
             for _ in 0..120 {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
                 match super::info::read_target(&address) {
-                    Ok(server) => if let Some(answer) = decide(&server) {
-                        let _ = send.send(Answer::Decided(answer));
-                        break;
-                    },
+                    Ok(server) => {
+                        if let Some(answer) = decide(&server) {
+                            let _ = send.send(Answer::Decided(answer));
+                            break;
+                        }
+                        if server.loading() || server.next.is_some() { waiting.store(true, Ordering::Release); }
+                    }
                     // An explicit refusal or another version is final.
                     Err(PrepareError::Refused(text)) => {
                         let _ = send.send(Answer::Mismatch(text));
@@ -135,8 +146,18 @@ impl Probe {
         Self {
             received,
             cancelled,
+            between,
             found: Default::default(),
         }
+    }
+    /// Why a refused join stops looking for the server's current battle, after `waited`
+    /// milliseconds without an answer; none while it still waits. A server that was between
+    /// battles never confirmed the `refusal`, so that is not the reason given.
+    pub(super) fn gave_up(&self, waited: f64, refusal: &str) -> Option<String> {
+        let between = self.between.load(Ordering::Acquire);
+        (waited > if between { BETWEEN_PATIENCE_MS } else { PATIENCE_MS }).then(|| {
+            if between { "battle connection timed out: the server did not start the next battle" } else { refusal }.into()
+        })
     }
     fn found(&self) -> Option<Answer> {
         let mut found = self.found.borrow_mut();
@@ -309,7 +330,11 @@ mod tests {
             }
         };
         // The server still plays the loaded battle: a real content mismatch.
-        assert!(!answer(Probe::changed(address.clone(), now.into())));
+        let same = Probe::changed(address.clone(), now.into());
+        // Until it says so the refusal stands, for a minute.
+        assert_eq!(same.gave_up(60_000., "differs"), None);
+        assert_eq!(same.gave_up(60_001., "differs").as_deref(), Some("differs"));
+        assert!(!answer(same));
         // It plays another battle now: reload into it.
         assert!(answer(Probe::changed(address, "?map=nab2&match=00000000000000000000000000000000".into())));
         server.join().unwrap();
@@ -364,6 +389,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         };
         assert!(answer, "the loading reply was taken for the loaded battle still running");
+        // A minute's end table and the load after it fit the wait, which never ends in the
+        // refusal the server did not confirm.
+        assert_eq!(probe.gave_up(120_000., "differs"), None);
+        assert!(probe.gave_up(120_001., "differs").unwrap().contains("did not start the next battle"));
         server.join().unwrap();
     }
 

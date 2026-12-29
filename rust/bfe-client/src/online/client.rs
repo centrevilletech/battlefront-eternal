@@ -323,8 +323,7 @@ impl Client {
                     self.rotation_ready = true;
                 }
                 Some(false) => return Err(error.clone()),
-                None if self.endpoint.now() - since > 60_000. => return Err(error.clone()),
-                None => return Ok(()),
+                None => return probe.gave_up(self.endpoint.now() - since, error).map_or(Ok(()), Err),
             }
         }
 
