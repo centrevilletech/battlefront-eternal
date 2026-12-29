@@ -490,8 +490,12 @@ fn candidate_of<W: World + ?Sized>(w: &W, controller: Obj) -> Option<Obj> {
     resolve(w, c)
 }
 
-/// `requestLive(req)`.
+/// `requestLive(req)`. A request can outlive its bot: one left over from the tick before still waits when a player
+/// takes the bot's place, and the bot's controller goes with the place.
 fn request_live<W: World + ?Sized>(w: &W, req: &LosRequest) -> bool {
+    if !w.is_controller(req.controller) {
+        return false;
+    }
     let c = w.ctl(req.controller);
     let unit_alive = c.unit.is_some_and(|u| w.unit_scalars(u).alive);
     unit_alive && c.generation == req.generation && c.perception.is_some() && resolve(w, req.target).is_some()
