@@ -689,6 +689,8 @@ pub struct UdpGameServer {
     pub endpoint: ServerEndpoint,
     /// Connected players keyed by 64-hex Ed25519 identity (`peers` map).
     pub peers: HashMap<String, ConnectedPeer>,
+    /// Set under the same lock as admission, only for a graceful idle shutdown.
+    closing_for_update: bool,
     pub(crate) lobby: crate::lobby_ping::Lobby,
     pub(crate) recent: crate::review::Recent,
     pub(crate) access: crate::trust::Access,
@@ -788,6 +790,7 @@ impl UdpGameServer {
             family,
             endpoint,
             peers: HashMap::new(),
+            closing_for_update: false,
             lobby: Default::default(),
             recent: Default::default(),
             access: Default::default(),
@@ -831,6 +834,16 @@ impl UdpGameServer {
 
     /// Returns the list of currently connected 64-hex player identities (`players: () => [...peers.keys()]`).
     pub fn player_count(&self) -> usize { self.peers.values().filter(|peer| !peer.watching).count() }
+
+    /// Include spectators and clients still joining. Once committed, no poll can
+    /// admit a late arrival while the service unregisters and closes its sockets.
+    pub fn idle_for_update(&mut self, stop: bool) -> bool {
+        if self.closing_for_update || !self.peers.is_empty() || self.endpoint.live_sessions() != 0 {
+            return false;
+        }
+        self.closing_for_update = stop;
+        true
+    }
 
     pub fn players(&self) -> Vec<String> {
         self.peers.keys().cloned().collect()
@@ -1037,6 +1050,9 @@ impl UdpGameServer {
     where
         F: FnMut(&str) -> bool,
     {
+        if self.closing_for_update {
+            return Vec::new();
+        }
         let now_ms = self.now_ms();
         let mut events = Vec::new();
         events.extend(self.removed_by_policy.drain(..).map(|id| WorldPeerEvent::Left { id }));

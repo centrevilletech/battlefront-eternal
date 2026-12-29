@@ -472,7 +472,7 @@ def prepare_mod(args):
     contributed_strings = _extra_string_targets_with_locl(replaces) if replaces else []
     problems = no_effect_notes(replaces, SWBF1, contributed_strings=contributed_strings) if replaces else []
 
-    bad = bad_archives(replaces, GAME)
+    bad = bad_archives(replaces, GAME, SWBF1)
     problems += bad.values()
 
     # A run that was stopped leaves its copy of the game's tree here, which would count as the mod's files.

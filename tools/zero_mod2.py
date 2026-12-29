@@ -79,7 +79,8 @@ RECEIPT = ".prepare-mod.json"
 # 7 includes missions offered by a replacement shell and the add-on's era and mode labels.
 # 10 resolves nested side archives and the classes a mission selects from its packages.
 # 11 keeps direct Entity armies and whole-file reads alongside named packages.
-RECEIPT_VERSION = 12
+# 13 prepares an unfinished mod's models again: some held normals that are not numbers.
+RECEIPT_VERSION = 13
 # The Shader Patch settings a mod ships, and the post effects prepared from them.
 SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
@@ -1570,7 +1571,7 @@ def prepare_mod(args):
 
     plan = classify_replaces(replaces, interface_addon=interface_addon) if replaces else None
     contributed_strings = _extra_string_targets_with_locl(replaces, interface_addon=interface_addon) if replaces else []
-    bad = bad_archives(replaces, GAME)
+    bad = bad_archives(replaces, GAME, SWBF2)
     problems = [*bad.values()]
     if replaces:
         problems.extend(no_effect_notes(
@@ -2260,8 +2261,8 @@ def prepare_mod(args):
             problems.append(problem)
     overlay_files, replaced_banks = [], []
     if complete:
-        if not zero_mod_resume.matches(PUBLIC, state.pop("products")):
-            raise ValueError("Prepared files changed or went missing during mod preparation. Try preparing again.")
+        if wrong := zero_mod_resume.mismatch(PUBLIC, state.pop("products")):
+            raise ValueError(f"Prepared files changed or went missing during mod preparation ({wrong}). Try preparing again.")
         # Pruning and option deltas change the meaning of the inventory. Never
         # resume from partially pruned files or a subsequently linked library.
         save(receipt_path, {**state, "family": SWBF2})

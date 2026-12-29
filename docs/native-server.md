@@ -277,5 +277,12 @@ heap allocations on the transport packet path.
   host waits for the endpoint to close either way.)
 - `POST /admin`: bearer-authenticated (`operator-token`, mode `0600`) JSON
   actions (`status`, `kick`, `ban`, `unban`, `stats`, `metrics`, `message`, `restart`,
-  `stop`, `reports`, `resolve-report`, `tunnel-offers`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
+  `idle`, `stop-if-empty`, `stop`, `reports`, `resolve-report`, `tunnel-offers`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
   WAL mode).
+
+The [hosting eggs](server-updates.md#pelican-and-pterodactyl) supply the
+child process ID as `pid` with both `idle` and `stop-if-empty`. The former
+checks readiness and occupancy. The latter repeats that check, closes
+admission and requests a graceful stop only on success. Both return
+`"idle": false` during loading, rotation or an active client session,
+including a spectator. A different process ID is an error.
