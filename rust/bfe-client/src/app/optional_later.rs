@@ -43,6 +43,9 @@ struct Record {
     /// 2005 maps whose haze pack a finished background run could not build.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     haze_tried: Vec<String>,
+    /// 2005 maps whose sky colours a finished background run could not build.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    domes_tried: Vec<String>,
     /// A finished background run could not write the list of the 2005 menu's movies: not asked
     /// for again at every start.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -84,6 +87,7 @@ fn write(user_data: &Path, record: &Record) {
         && record.pieces_tried.is_empty()
         && record.attached_tried.is_empty()
         && record.haze_tried.is_empty()
+        && record.domes_tried.is_empty()
         && !record.movies_tried
         && !record.reticles_tried
         && !record.music_tried
@@ -348,6 +352,34 @@ pub fn haze_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
     let Some(generation) = generation else { return };
     let mut record = record_for(user_data, content);
     record.haze_tried = swbf2_haze_missing(content, generation);
+    write(user_data, &record);
+}
+
+/// The maps of a prepared 2005 tree in `content` without the colours of their sky models
+/// (`domes/<map>/colors.json` listed at its size in the receipt).
+pub fn swbf2_domes_missing(content: &Path, generation: u32) -> Vec<String> {
+    swbf2_optional_missing(content, generation, "map:", "domes/", "colors.json")
+}
+
+/// Leaves the sky colours a prepared 2005 tree in `content` lacks to the menu's background run
+/// ([`swbf2_domes_missing`]), unless a finished run already tried every such map. Meanwhile the
+/// skies draw their textures alone, as they did before.
+pub fn note_swbf2_domes(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let tried = record_for(user_data, content).domes_tried;
+    let untried = swbf2_domes_missing(content, generation).into_iter().any(|map| !tried.contains(&map));
+    if untried && !pending_for(user_data, content, GameFamily::Swbf2) {
+        eprintln!("game content: the 2005 skies' colours are built in the background");
+        remember(user_data, content, GameFamily::Swbf2);
+    }
+}
+
+/// A background 2005 run finished: the maps it still left without sky colours are not asked for
+/// again.
+pub fn domes_tried(user_data: &Path, content: &Path, generation: Option<u32>) {
+    let Some(generation) = generation else { return };
+    let mut record = record_for(user_data, content);
+    record.domes_tried = swbf2_domes_missing(content, generation);
     write(user_data, &record);
 }
 
@@ -887,6 +919,32 @@ mod tests {
         assert_eq!(swbf2_haze_missing(&content, 15), ["end1"]);
         haze_tried(&dir, &content, Some(15));
         note_swbf2_haze(&dir, &content, Some(15));
+        assert!(!pending_for(&dir, &content, GameFamily::Swbf2), "a map a finished run could not build is not asked again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_prepared_2005_map_without_its_sky_colors_is_left_to_the_background_once() {
+        let dir = std::env::temp_dir().join(format!("bfe-optional-domes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let content = dir.join("game-data");
+        let tree = content.join("swbf2").join(".content");
+        std::fs::create_dir_all(tree.join("domes/dag1")).unwrap();
+        let receipt = |rows: &str| {
+            let text = format!(r#"{{"swbf2Version":15,"complete":true,"done":["map:dag1","map:end1"],"outputs":{{"*":[{rows}]}}}}"#);
+            std::fs::write(tree.join(".prepare-swbf2.json"), text).unwrap();
+        };
+        receipt("");
+        assert_eq!(swbf2_domes_missing(&content, 15), ["dag1", "end1"]);
+        assert!(swbf2_domes_missing(&content, 14).is_empty(), "an older tree is prepared again, not patched");
+        note_swbf2_domes(&dir, &content, Some(15));
+        assert!(pending_for(&dir, &content, GameFamily::Swbf2));
+        forget(&dir, &content, GameFamily::Swbf2);
+        std::fs::write(tree.join("domes/dag1/colors.json"), "{}").unwrap();
+        receipt(r#"["domes/dag1/colors.json",2]"#);
+        assert_eq!(swbf2_domes_missing(&content, 15), ["end1"]);
+        domes_tried(&dir, &content, Some(15));
+        note_swbf2_domes(&dir, &content, Some(15));
         assert!(!pending_for(&dir, &content, GameFamily::Swbf2), "a map a finished run could not build is not asked again");
         let _ = std::fs::remove_dir_all(&dir);
     }

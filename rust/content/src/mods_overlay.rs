@@ -2109,7 +2109,7 @@ fn asset_directories(root: &Path, map: &str) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut pending = [
         "sides", "common", "firstperson", "audio", ".options", "skins",
-        "scripts", "attached", "energy", "haze", "pieces", "reticles", "water",
+        "scripts", "attached", "energy", "haze", "domes", "pieces", "reticles", "water",
     ].map(|name| root.join(name)).to_vec();
     if !map.is_empty() {
         pending.push(root.join("maps").join(map));

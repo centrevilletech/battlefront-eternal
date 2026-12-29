@@ -530,6 +530,25 @@ def _load_sky_subarchive(map_id, sky_sub=None):
     return sky_bytes, selected["range"], f"{source};{selected['name']}"
 
 
+def _sky_sections(data, base_range, sky_bytes, sky_range):
+    """A map's sky config with its SkyInfo and DomeInfo. A planet's sub-archive supplies the domes of a map
+    whose own DomeInfo has no DomeModel."""
+    from extract import dome_models
+
+    sky_config = next((parse_config(data, b, e) for t, b, e in chunks(data, *base_range) if t == b"sky_"), [])
+    sky_info = section(sky_config, "SkyInfo")
+    dome_info = section(sky_config, "DomeInfo")
+    if sky_bytes and sky_range and not dome_models(dome_info):
+        for t, b, e in chunks(sky_bytes, *sky_range):
+            if t == b"sky_":
+                ext_sky = parse_config(sky_bytes, b, e)
+                sky_config = sky_config + ext_sky
+                dome_info = dome_info + section(ext_sky, "DomeInfo")
+                sky_info = sky_info or section(ext_sky, "SkyInfo")
+                break
+    return sky_config, sky_info, dome_info
+
+
 def _lighting_from_swbf2(sky_info, lights_list, global_lights):
     """Build the map.json `lighting` block from SkyInfo + 2005 lght chunks."""
     by_lower = {l["name"].lower(): l for l in lights_list if l.get("name")}
@@ -1495,23 +1514,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
                 water = parse_water(data, b, e, configs(data, b"fx__"))
             elif with_scenery:
                 separate_water = parse_water(data, b, e, configs(data, b"fx__"))
-    sky_configs = [parse_config(data, b, e) for t, b, e in chunks(data, root_b, root_e) if t == b"sky_"]
-    sky_config = sky_configs[0] if sky_configs else []
-    sky_info = section(sky_config, "SkyInfo")
-    dome_info = section(sky_config, "DomeInfo")
-
-    # Merge spa_sky.lvl DomeInfo when map's own DomeInfo has no DomeModel
-    if sky_bytes and sky_range and not dome_models(dome_info):
-        for t, b, e in chunks(sky_bytes, sky_range[0], sky_range[1]):
-            if t == b"sky_":
-                ext_sky = parse_config(sky_bytes, b, e)
-                sky_config = sky_config + ext_sky
-                ext_dome = section(ext_sky, "DomeInfo")
-                if ext_dome:
-                    dome_info = dome_info + ext_dome
-                if not sky_info:
-                    sky_info = section(ext_sky, "SkyInfo")
-                break
+    sky_config, sky_info, dome_info = _sky_sections(data, base_sec["range"], sky_bytes, sky_range)
 
     if terrain is not None and not value(dome_info, "TerrainEnable", [1])[0]:
         terrain = None
@@ -1883,6 +1886,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     if with_scenery:
         _write_water(name, separate_water if water is None else None, textures)
         _write_haze(name, data, scenery_records, classes_by_lower, textures)
+        _write_domes(name, dome_info, folded_models)
         _write_attached(name, scenery_records, classes_by_lower, skeletons_by_lower, folded_models,
                         textures, {key.lower() for key in texture_paths}, cubes)
 
@@ -2914,8 +2918,8 @@ def run_extraction(args):
     only = "map" if args.skip_shared else args.only
     manifests = [zero_family.preparation_manifest(json.loads(path.read_text(encoding="utf-8")))
                  for path in args.manifest or ()]
-    # The haze reads the world alone: no mission record is needed for it.
-    if not manifests and only not in ("side", "common", "haze") and args.map in OPENING_MISSIONS:
+    # The haze and the domes read the world alone: no mission record is needed for them.
+    if not manifests and only not in ("side", "common", "haze", "domes") and args.map in OPENING_MISSIONS:
         if zero_family.script_tool() or not args.side:
             manifests = [opening_manifest(args.map)]
     manifest = manifests[0] if manifests else None
@@ -2942,6 +2946,9 @@ def run_extraction(args):
     if only == "haze":
         extract_haze_swbf2(args.map, shared)
         encode_optional([PUBLIC / "haze" / args.map])
+        return 0
+    if only == "domes":
+        extract_domes_swbf2(args.map, shared)
         return 0
     if only in (None, "side"):
         # Armies can borrow assets from their parents. Maps use only the
@@ -3184,6 +3191,51 @@ def _write_haze(name, data, records, classes_by_lower, textures):
           f"dust classes={len(dust.get('classes') or {})} placed={len(dust.get('instances') or [])} "
           f"textures={len(record.get('textures') or {})} height fog={record.get('fogHeight')}", flush=True)
     write_text_lf(out / "haze.json", json.dumps(record, sort_keys=True, separators=(",", ":")))
+
+
+def extract_domes_swbf2(name, shared):
+    """domes/<name>/colors.json for a map prepared already: only the models its sky names are read."""
+    import zero_model
+    from extract import dome_models, map_archive
+
+    data = read_archive(map_archive(name))
+    record = json.loads((PUBLIC / "maps" / name / "map.json").read_text(encoding="utf-8"))
+    planet = next((m["sky"] for m in (record.get("missions") or {}).values() if m.get("sky")), None)
+    sky_bytes, sky_range, _ = _load_sky_subarchive(name, planet)
+    base = zero_swbf2.world_sections(data, name, keep_unnamed=True)["base"]
+    _, _, dome_info = _sky_sections(data, base["range"], sky_bytes, sky_range)
+    missing = {model.lower() for model, _ in dome_models(dome_info) if model}
+    models = {}
+    sources = [(data, list(iter_all_archives(data))), *([(sky_bytes, [sky_range])] if sky_range else ()),
+               *((d, list(iter_all_archives(d))) for d in shared)]
+    for source, spans in sources:
+        for start, end in spans if missing else ():
+            for t, b, e in chunks(source, start, end):
+                model = next((source[x:y].split(b"\0")[0].decode("latin-1").lower()
+                              for n, x, y in chunks(source, b, e) if n == b"NAME"), "") if t == b"modl" else ""
+                parsed = zero_model.parse_model(source, b, e, {}, swbf2=True) if model in missing else None
+                if parsed is not None:
+                    models[model] = parsed[1]
+                    missing.discard(model)
+    _write_domes(name, dome_info, models)
+
+
+def _write_domes(name, dome_info, folded_models):
+    """domes/<name>/colors.json: the vertex colours of the map's sky models, one entry per sky mesh in map.json's
+    order, as rgba bytes, or null for a mesh with none or all white. Drawing only, and written outside
+    maps/<name>/ so the battle's files and the content fingerprint stay as prepared."""
+    from extract import dome_models
+
+    rows = []
+    for model, _ in dome_models(dome_info):
+        for part in folded_models.get((model or "").lower()) or ():
+            if part["indices"]:
+                row = [min(255, max(0, int(c * 255 + 0.5))) for color in part.get("colors") or () for c in color]
+                rows.append(row if any(c != 255 for c in row) else None)
+    out = PUBLIC / "domes" / name
+    out.mkdir(parents=True, exist_ok=True)
+    print(f"  swbf2 domes {name}: meshes={len(rows)} colored={sum(row is not None for row in rows)}", flush=True)
+    write_text_lf(out / "colors.json", json.dumps({"meshes": rows}, separators=(",", ":")))
 
 
 def write_mission_audio(map_id, manifest, sides):
