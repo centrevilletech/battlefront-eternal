@@ -86,7 +86,7 @@ pub const CONTROLS: &[Control] = &[
     Control { id: "teams", page: Page::Host, label: "Teams", kind: Kind::Choice(&["Auto Assign", "Player Select"]), start: 0, wired: true, help: "Whether a joining player is given a team or picks one." },
     Control { id: "minPlayers", page: Page::Host, label: "Min Players to Start", kind: Kind::Slider { min: 0, max: 64, step: 1, zero: None }, start: 0, wired: true, help: "Players needed before the battle starts." },
     // Our own addition: hold both teams' bots (and the battle itself) until players are in.
-    Control { id: "botHold", page: Page::Host, label: "Hold Bots at Start", kind: Kind::Choice(&["Off", "First Player", "Countdown"]), start: 0, wired: true, help: "No bot spawns and no clock runs until the first player is in; Countdown then waits the seconds below for everyone to choose a class." },
+    Control { id: "botHold", page: Page::Host, label: "Hold Bots at Start", kind: Kind::Choice(&["Off", "First Player", "Countdown"]), start: 0, wired: true, help: "No bot spawns and no clock runs until the first player spawns, or for the countdown below once a player is in." },
     Control { id: "botHoldSeconds", page: Page::Host, label: "Start Countdown", kind: Kind::Slider { min: 5, max: 60, step: 5, zero: None }, start: 10, wired: true, help: "Seconds to choose a class once the first player is in, with Hold Bots at Start on Countdown." },
     Control { id: "awards", page: Page::Host, label: "Player Awards", kind: Kind::Choice(ON_OFF), start: 0, wired: false, help: "Award weapons for good play." },
     Control { id: "heroes", page: Page::Hero, label: "Heroes", kind: Kind::Choice(ON_OFF), start: 0, wired: true, help: "Whether heroes join the battle." },

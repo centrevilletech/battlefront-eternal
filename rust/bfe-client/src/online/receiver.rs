@@ -221,19 +221,22 @@ pub(crate) fn deployed_paths(message: &serde_json::Value) -> Option<Vec<String>>
     Some(paths.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
 }
 
-/// The words of a server line that says the battle waits for more players (an operator's line
-/// marked `"waiting": true`); none for any other chat line.
-fn waiting_line(bytes: &[u8]) -> Option<String> {
+/// What a server line says about the battle's wait to start (an operator's line marked
+/// `"waiting"`): its words while it waits, none once it is over, and whether world state comes
+/// meanwhile (`"held"`: the bot hold). None for any other chat line.
+fn waiting_line(bytes: &[u8]) -> Option<(Option<String>, bool)> {
     #[derive(Deserialize)]
     struct Line {
         text: String,
         #[serde(default)]
         admin: bool,
+        waiting: Option<bool>,
         #[serde(default)]
-        waiting: bool,
+        held: bool,
     }
     let line: Line = serde_json::from_slice(bytes).ok()?;
-    (line.admin && line.waiting).then(|| line.text.chars().take(240).collect())
+    let waiting = line.waiting.filter(|_| line.admin)?;
+    Some((waiting.then(|| line.text.chars().take(240).collect()), line.held))
 }
 
 /// The session's Show Player Names from a welcome: only `"showNames": false` turns the names
@@ -436,9 +439,11 @@ pub struct Receiver {
     /// life `((playerId, generation), welcomeTick)` so its spawn-protection countdown anchors to
     /// the join spawn tick.
     pub opening_spawn: Option<((f64, f64), f64)>,
-    /// The server's words while the battle waits for its Min Players to Start (its waiting
-    /// line, marked `"waiting"`), until world state arrives.
+    /// The server's words while the battle waits to start (its waiting line, marked
+    /// `"waiting"`), until world state arrives or, for a held battle, the server says it began.
     pub waiting_for_players: Option<String>,
+    /// The waiting line is of a held battle, whose world state arrives while it waits.
+    waiting_held: bool,
     /// The hero offer this player declined (its place and hero class): no longer shown, until it ends.
     pub declined_offer: Option<(usize, String)>,
     /// A 2005 match's combat checkpoint parts, reassembled against the
@@ -603,6 +608,7 @@ impl Receiver {
             spawn_protection: 0,
             opening_spawn: None,
             waiting_for_players: None,
+            waiting_held: false,
             declined_offer: None,
             combat_parts: Box::default(),
             mission: None,
@@ -694,8 +700,8 @@ impl Receiver {
             }
             return;
         }
-        // World state: the battle is under way.
-        self.waiting_for_players = None;
+        // World state: the battle is under way, unless its host holds it for its players.
+        if !self.waiting_held { self.waiting_for_players = None; }
         if !self.registry || !self.welcomed {
             if !(20..=l::PAYLOAD).contains(&bytes.len()) {
                 self.fault = Some("invalid early snapshot");
@@ -1704,6 +1710,18 @@ impl Receiver {
             self.swbf2_text(bytes, now);
         }
     }
+    fn chat_line(&mut self, bytes: &[u8], now: f64) {
+        let waiting = waiting_line(bytes);
+        // A held battle's count changes every second: it shows mid-screen, not as a line of chat each time.
+        if !matches!(waiting, Some((Some(_), true))) {
+            if let Err(error) = super::chat::receive(bytes, &mut self.chat, now) {
+                self.fault = Some(error);
+            }
+        }
+        if let Some((words, held)) = waiting {
+            (self.waiting_for_players, self.waiting_held) = (words, held);
+        }
+    }
     fn released_text(&mut self, bytes: &[u8], now: f64) {
         let m = match read_server_message(bytes) {
             Ok(message) => message,
@@ -1711,12 +1729,7 @@ impl Receiver {
         };
         match m.kind {
             "chat" => {
-                if let Err(error) = super::chat::receive(bytes, &mut self.chat, now) {
-                    self.fault = Some(error);
-                }
-                if let Some(words) = waiting_line(bytes) {
-                    self.waiting_for_players = Some(words);
-                }
+                self.chat_line(bytes, now);
             }
             "entity-registry" => {
                 if self.registry {
@@ -1821,12 +1834,7 @@ impl Receiver {
         };
         match m.kind {
             "chat" => {
-                if let Err(error) = super::chat::receive(bytes, &mut self.chat, now) {
-                    self.fault = Some(error);
-                }
-                if let Some(words) = waiting_line(bytes) {
-                    self.waiting_for_players = Some(words);
-                }
+                self.chat_line(bytes, now);
             }
             "entity-registry" => {
                 if self.registry {
@@ -2483,13 +2491,22 @@ mod tests {
     // server line or a player's is not one.
     #[test]
     fn the_servers_waiting_line_shows_until_the_battle_starts() {
-        assert_eq!(waiting_line(br#"{"type":"chat","sender":"Server","text":"Waiting for players ...","team":false,"admin":true,"waiting":true}"#).as_deref(), Some("Waiting for players ..."));
+        assert_eq!(waiting_line(br#"{"type":"chat","sender":"Server","text":"Waiting for players ...","team":false,"admin":true,"waiting":true}"#), Some((Some("Waiting for players ...".into()), false)));
         assert_eq!(waiting_line(br#"{"type":"chat","sender":"Server","text":"Welcome","team":false,"admin":true}"#), None);
         assert_eq!(waiting_line(br#"{"type":"chat","sender":"Ann","text":"Waiting for players ...","team":false,"waiting":true}"#), None);
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.waiting_for_players = Some("Waiting for players ...".into());
         receiver.message(false, &[0; 24], 0.);
         assert_eq!(receiver.waiting_for_players, None, "world state ends the wait");
+        // A held battle sends world state while it waits: its line stays, each count replacing the
+        // last and none of them a line of chat, until the server says it began.
+        for words in ["Battle starts in 2 seconds ...", "Battle starts in 1 second ..."] {
+            receiver.chat_line(format!(r#"{{"type":"chat","sender":"Server","text":"{words}","team":false,"admin":true,"waiting":true,"held":true}}"#).as_bytes(), 0.);
+            receiver.message(false, &[0; 24], 0.);
+            assert_eq!(receiver.waiting_for_players.as_deref(), Some(words));
+        }
+        receiver.chat_line(br#"{"type":"chat","sender":"Server","text":"The battle has started.","team":false,"admin":true,"waiting":false}"#, 0.);
+        assert_eq!(receiver.waiting_for_players, None);
     }
 
     #[test]

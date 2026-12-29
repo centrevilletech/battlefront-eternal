@@ -311,15 +311,16 @@ pub struct ServerConfig {
     pub min_players: u32,
     /// Whether a battle's world waits at its start so players can load in and choose a class
     /// before any bot spawns (`botHold`): `"off"` (the default, the battle starts as it always
-    /// did), `"firstPlayer"` (the world waits until the first player who will play, not watch,
-    /// is in) or `"countdown"` (then a further `botHoldSeconds` for every player to choose).
+    /// did), `"firstPlayer"` (the world waits until the first player asks to spawn) or
+    /// `"countdown"` (it waits `botHoldSeconds` from the first player in who will play, not watch).
     /// While the world waits nothing in it advances: no match clock, tickets, post or flag
     /// progress. `botHoldMaxSeconds` bounds the wait, so a server nobody joins starts its
     /// battles anyway and keeps rotating.
     pub bot_hold: String,
     /// The countdown of a `botHold` of `"countdown"`, in seconds (1 to 60).
     pub bot_hold_seconds: u32,
-    /// The longest a `botHold` waits for its first player, in seconds (10 to 3600).
+    /// The longest a `botHold` waits for its first player, and then for his spawn, in seconds
+    /// (10 to 3600).
     pub bot_hold_max_seconds: u32,
     /// Whether players see the names of other players over them (`showNames`, the game's "Show
     /// Player Names", on by default): a session flag every client's drawing reads.

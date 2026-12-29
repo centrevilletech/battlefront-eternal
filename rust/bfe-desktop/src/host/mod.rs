@@ -336,8 +336,8 @@ pub struct HostOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_wave: Option<u8>,
     /// The host page's Hold Bots at Start (`botHold` in `config.json`): `"firstPlayer"` waits
-    /// for the first player who will play, `"countdown"` gives a further `bot_hold_seconds`
-    /// to choose a class. Unset: off, the battle starts at once as it always did.
+    /// for the first player to spawn, `"countdown"` gives `bot_hold_seconds` from the first
+    /// player in to choose a class. Unset: off, the battle starts at once as it always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_hold: Option<String>,
     /// The host page's start countdown in seconds (`botHoldSeconds` in `config.json`, 1 to

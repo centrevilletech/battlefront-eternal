@@ -1348,6 +1348,10 @@ pub struct NativeWorldHost {
     pub dropped_ticks: u32,
     /// Most recent monotonic timestamp (`now_ms`) observed on the tick thread.
     pub last_now_ms: f64,
+    /// A player of this battle has asked to spawn (the bot hold's first player).
+    pub spawn_asked: bool,
+    /// The world waits to start: the last interval was [`NativeWorldHost::step_held`].
+    held: bool,
     /// Whether the active battle has reached victory/defeat (`battle_mirror.finished`).
     pub ended: bool,
     /// Winning team (`1`, `2`, or `0` for draw) once `ended` is `true`.
@@ -1894,6 +1898,8 @@ impl NativeWorldHost {
             tick: 0,
             dropped_ticks: 0,
             last_now_ms: 0.0,
+            spawn_asked: false,
+            held: false,
             ended: false,
             winner: None,
             content_root: root.to_path_buf(),
@@ -2287,6 +2293,7 @@ impl NativeWorldHost {
         key: [u8; 32],
     ) -> Result<PlayerWelcome, String> {
         let welcome = self.add_player(peer_id, name, spectator, auto_spawn, team_select)?;
+        self.spawn_asked |= welcome.auto_spawn;
         if spectator { return Ok(welcome); }
         let bound = self.native_by_client.get(peer_id).and_then(|id| self.player_by_native.get(id))
             .is_some_and(|&player| self.context.owned(|w| {
@@ -3018,6 +3025,15 @@ impl NativeWorldHost {
             return true;
         }
 
+        self.spawn_asked |= pkt.edges.iter().any(|edge| edge.kind == 3);
+        // A world that waits to start takes no input: a choice would grow too old to play before
+        // its first tick, and moves would queue up. Left without a receipt, the player's client
+        // sends the choice again, stamped anew, until the world takes it.
+        if self.held {
+            if let Some(player) = controls { player.waiting(now_ms); }
+            return true;
+        }
+
         // Forward discrete gameplay edges (`pkt.edges`) into the client's `wire_edges` receiver
         // (`state.edges.receive(packet, game.worldClock.tick)`).
         if !pkt.edges.is_empty() {
@@ -3204,10 +3220,65 @@ impl NativeWorldHost {
         now_ms: f64,
         unix_ms: u64,
     ) -> Result<Option<DecodedPublication>, String> {
+        self.held = false;
         match self.family {
             GameFamily::Swbf1 => self.released_step(now_ms, unix_ms),
             GameFamily::Swbf2 => self.swbf2_step(now_ms, unix_ms),
         }
+    }
+
+    /// One interval of a battle whose world waits to start (`botHold`): the publication clock
+    /// runs on and the players in are sent the battle as it stands, so their spawn screens open
+    /// and their first choices arrive, but the world itself does not step: no bot, match clock,
+    /// ticket, post, flag or spawn wave moves, and the choices wait for its first real tick.
+    pub fn step_held(&mut self, now_ms: f64, unix_ms: f64) -> Result<Option<DecodedPublication>, String> {
+        if let Some(startup) = self.mission.as_ref().map(|m| m.startup) {
+            match startup {
+                MissionStartup::Advance if !self.advance_scripted_rotation(false)? => return Ok(None),
+                MissionStartup::Parked(_) => return Ok(None),
+                _ => {}
+            }
+        }
+        if self.publication_session == 0 {
+            return Ok(None);
+        }
+        if now_ms > self.last_now_ms { self.last_now_ms = now_ms; }
+        self.held = true;
+        self.tick_input.clock.tick += 1.;
+        // The clock's time goes with its tick, or the world would refuse its first ticks until it caught up.
+        bfe_sim::world::clock::rebase(&mut self.tick_input.clock);
+        self.tick = self.tick_input.clock.tick as u32;
+        self.publish_tick(unix_ms).map(Some)
+    }
+
+    /// Publishes the world as it stands at `self.tick` to every player.
+    fn publish_tick(&mut self, unix_ms: f64) -> Result<DecodedPublication, String> {
+        self.facts_words.clear();
+        self.facts_words.resize(WireWorldFacts::WORDS, 0.0);
+        self.facts_words[WireWorldFacts::TICK] = self.tick as f64;
+        self.facts_words[WireWorldFacts::AT] = self.last_now_ms;
+        self.facts_words[WireWorldFacts::UNIX_MS] = unix_ms;
+        self.facts_words[WireWorldFacts::DROPPED_TICKS] = self.dropped_ticks as f64;
+        self.facts_words[WireWorldFacts::LINKS + 1] = self.links.len() as f64;
+        for link in &mut self.links {
+            if let Some(player) = self.player_by_native.get(&link.id) {
+                link.discarded_actions = self
+                    .context
+                    .world_network_discarded(*player)
+                    .map_err(|e| e.to_string())?;
+            }
+            let mut row = [0.; WirePublicationLink::WORDS];
+            link.put(&mut row, &mut Vec::new());
+            self.facts_words.extend_from_slice(&row);
+        }
+        self.context
+            .world_publish_into(
+                self.publication_session,
+                &self.facts_words,
+                &mut self.published,
+            )
+            .map_err(|e| e.to_string())?;
+        decode_publication_block(&self.published, &self.client_by_native).map_err(str::to_string)
     }
 
     fn released_step(
@@ -3282,33 +3353,7 @@ impl NativeWorldHost {
                 .context
                 .read_bank(bank::F4_BATTLE, &mut self.bank_words);
 
-            self.facts_words.clear();
-            self.facts_words.resize(WireWorldFacts::WORDS, 0.0);
-            self.facts_words[WireWorldFacts::TICK] = self.tick as f64;
-            self.facts_words[WireWorldFacts::AT] = self.last_now_ms;
-            self.facts_words[WireWorldFacts::UNIX_MS] = unix_ms as f64;
-            self.facts_words[WireWorldFacts::DROPPED_TICKS] = self.dropped_ticks as f64;
-            self.facts_words[WireWorldFacts::LINKS + 1] = self.links.len() as f64;
-            for link in &mut self.links {
-                if let Some(player) = self.player_by_native.get(&link.id) {
-                    link.discarded_actions = self
-                        .context
-                        .world_network_discarded(*player)
-                        .map_err(|e| e.to_string())?;
-                }
-                let mut row = [0.; WirePublicationLink::WORDS];
-                link.put(&mut row, &mut Vec::new());
-                self.facts_words.extend_from_slice(&row);
-            }
-            self.context
-                .world_publish_into(
-                    self.publication_session,
-                    &self.facts_words,
-                    &mut self.published,
-                )
-                .map_err(|e| e.to_string())?;
-            let decoded = decode_publication_block(&self.published, &self.client_by_native)?;
-            return Ok(Some(decoded));
+            return self.publish_tick(unix_ms as f64).map(Some);
         }
 
         // In synthetic publication-replay tests (`recorded_publications`), decode the next recorded frame.
@@ -3409,33 +3454,7 @@ impl NativeWorldHost {
                 .context
                 .read_bank(bank::F4_BATTLE, &mut self.bank_words);
 
-            self.facts_words.clear();
-            self.facts_words.resize(WireWorldFacts::WORDS, 0.0);
-            self.facts_words[WireWorldFacts::TICK] = self.tick as f64;
-            self.facts_words[WireWorldFacts::AT] = self.last_now_ms;
-            self.facts_words[WireWorldFacts::UNIX_MS] = unix_ms as f64;
-            self.facts_words[WireWorldFacts::DROPPED_TICKS] = self.dropped_ticks as f64;
-            self.facts_words[WireWorldFacts::LINKS + 1] = self.links.len() as f64;
-            for link in &mut self.links {
-                if let Some(player) = self.player_by_native.get(&link.id) {
-                    link.discarded_actions = self
-                        .context
-                        .world_network_discarded(*player)
-                        .map_err(|e| e.to_string())?;
-                }
-                let mut row = [0.; WirePublicationLink::WORDS];
-                link.put(&mut row, &mut Vec::new());
-                self.facts_words.extend_from_slice(&row);
-            }
-            self.context
-                .world_publish_into(
-                    self.publication_session,
-                    &self.facts_words,
-                    &mut self.published,
-                )
-                .map_err(|e| e.to_string())?;
-            let decoded = decode_publication_block(&self.published, &self.client_by_native)?;
-            return Ok(Some(decoded));
+            return self.publish_tick(unix_ms as f64).map(Some);
         }
 
         if self.recorded_cursor < self.recorded_publications.len() {

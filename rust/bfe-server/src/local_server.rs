@@ -61,10 +61,11 @@ struct WorldLoop {
 pub const WAITING_FOR_PLAYERS: &str = "Waiting for players ...";
 
 /// The host's hold on a battle's first bot spawn (`botHold` in `config.json`), so players can
-/// load in and choose a class before any bot is on the field: until the first player who will
-/// play is in, and with a countdown a set time on from that player for everyone to choose.
-/// Its longest wait bounds both: a battle nobody joins starts without a player once it is
-/// over, so an empty server's playlist keeps rotating. Off, the default, holds nothing.
+/// load in and choose a class before any bot is on the field: until the first player asks to
+/// spawn, or a set time on from the first player in for everyone to choose. Its longest wait
+/// bounds both: a battle nobody joins starts without a player once it is over, so an empty
+/// server's playlist keeps rotating, and so does one whose player never leaves the class
+/// screen. Off, the default, holds nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BotHold {
     Off,
@@ -85,7 +86,7 @@ impl BotHoldSettings {
             "countdown" => BotHold::Countdown(config.bot_hold_seconds.clamp(1, 60)),
             _ => BotHold::Off,
         };
-        Self { mode, longest: Duration::from_secs(u64::from(config.bot_hold_max_seconds.clamp(10, 3600))) }
+        Self { mode, longest: Duration::from_secs(config.bot_hold_max_seconds.clamp(10, 3600).into()) }
     }
 }
 
@@ -99,60 +100,68 @@ struct StartHold {
     min: usize,
     hold: BotHoldSettings,
     started: bool,
-    /// When this battle's loop began: the bot hold's longest wait runs from it.
-    born: Instant,
-    /// When the countdown's first player was in; a player leaving does not restart it.
-    countdown_from: Option<Instant>,
+    /// This battle's first interval: the bot hold's longest wait runs from it.
+    born: Option<Instant>,
+    /// When the first player who will play was in; his leaving does not restart it.
+    first_in: Option<Instant>,
     /// The waiting line each player was last sent, so a changed line only is sent again.
-    told: std::collections::HashMap<String, String>,
+    told: std::collections::BTreeMap<String, String>,
 }
 
 impl StartHold {
     fn new(min: usize, hold: BotHoldSettings) -> Self {
-        Self { started: min == 0 && hold.mode == BotHold::Off, min, hold, born: Instant::now(), countdown_from: None, told: Default::default() }
+        Self { started: min == 0 && hold.mode == BotHold::Off, min, hold, born: None, first_in: None, told: Default::default() }
     }
 
-    /// Whether every start condition is met with `playing` players in at `now`. The longest
-    /// wait releases a held battle even with nobody in, and even below Min Players to Start:
-    /// it is the host's own bound on how long either wait may last.
-    fn ready(&mut self, playing: usize, now: Instant) -> bool {
-        if self.hold.mode != BotHold::Off && now.saturating_duration_since(self.born) >= self.hold.longest {
+    /// Whether the players in are sent the standing battle while it waits (the bot hold), so they
+    /// can choose; Min Players to Start alone sends nothing, as the game's.
+    fn shows(&self) -> bool {
+        self.hold.mode != BotHold::Off
+    }
+
+    /// Whether every start condition is met with `playing` players in at `now`, one of whom has
+    /// `asked` to spawn or not. The longest wait releases a held battle even with nobody in, and
+    /// even below Min Players to Start: it is the host's own bound on how long either wait may
+    /// last. It runs again from the first player in, so he gets all of his time to choose.
+    fn ready(&mut self, playing: usize, asked: bool, now: Instant) -> bool {
+        let born = *self.born.get_or_insert(now);
+        if playing > 0 && self.first_in.is_none() {
+            self.first_in = Some(now);
+        }
+        if self.shows() && now.saturating_duration_since(self.first_in.unwrap_or(born)) >= self.hold.longest {
             return true;
         }
-        if let BotHold::Countdown(_) = self.hold.mode {
-            if playing > 0 && self.countdown_from.is_none() {
-                self.countdown_from = Some(now);
-            }
-        }
-        if playing < self.min {
-            return false;
-        }
-        match self.hold.mode {
+        playing >= self.min && match self.hold.mode {
             BotHold::Off => true,
-            BotHold::FirstPlayer => playing > 0,
-            BotHold::Countdown(seconds) => self.countdown_from
-                .is_some_and(|from| now.saturating_duration_since(from) >= Duration::from_secs(u64::from(seconds))),
+            BotHold::FirstPlayer => playing > 0 && asked,
+            BotHold::Countdown(seconds) => self.first_in
+                .is_some_and(|from| now.saturating_duration_since(from) >= Duration::from_secs(seconds.into())),
         }
     }
 
     /// The line for a player who is in while the battle waits: the countdown's whole seconds
-    /// left while it runs, else the game's waiting words.
-    fn line(&self, now: Instant) -> String {
-        if let (BotHold::Countdown(seconds), Some(from)) = (self.hold.mode, self.countdown_from) {
-            let left = Duration::from_secs(u64::from(seconds)).saturating_sub(now.saturating_duration_since(from));
-            if !left.is_zero() {
-                let whole = left.as_millis().div_ceil(1000).max(1);
-                return format!("Battle starts in {whole} {} ...", if whole == 1 { "second" } else { "seconds" });
+    /// left while it runs, what starts the battle once enough players are in, else the game's
+    /// waiting words.
+    fn line(&self, playing: usize, now: Instant) -> String {
+        match (self.hold.mode, self.first_in) {
+            (BotHold::Countdown(seconds), Some(from)) => {
+                let left = Duration::from_secs(seconds.into()).saturating_sub(now.saturating_duration_since(from));
+                match left.as_millis().div_ceil(1000) {
+                    0 => WAITING_FOR_PLAYERS.to_string(),
+                    1 => "Battle starts in 1 second ...".to_string(),
+                    whole => format!("Battle starts in {whole} seconds ..."),
+                }
             }
+            (BotHold::FirstPlayer, _) if playing >= self.min => "Spawn to start the battle ...".to_string(),
+            _ => WAITING_FOR_PLAYERS.to_string(),
         }
-        WAITING_FOR_PLAYERS.to_string()
     }
 
     /// Whether the world waits this tick. A player counts once in the battle: welcomed and started
     /// (the client's `start` after its welcome, so the battle's first messages never reach a client
     /// still taking its join); players sitting a 2005 battle out are not in it, and a player who
     /// only watches never releases the hold.
-    fn waits(&mut self, u: &mut UdpGameServer, now: Instant) -> bool {
+    fn waits(&mut self, u: &mut UdpGameServer, asked: bool, now: Instant) -> bool {
         if self.started {
             return false;
         }
@@ -162,26 +171,28 @@ impl StartHold {
             .filter(|(_, p)| !p.watching && p.sitting_out.is_none() && p.session.started)
             .map(|(id, _)| id.clone())
             .collect();
-        let longest_over = self.hold.mode != BotHold::Off && now.saturating_duration_since(self.born) >= self.hold.longest;
-        if self.ready(playing.len(), now) {
+        if self.ready(playing.len(), asked, now) {
             self.started = true;
-            if longest_over && playing.is_empty() {
-                eprintln!("battle starts: no player came within the bot hold's longest wait");
-            } else if !self.told.is_empty() || self.countdown_from.is_some() {
-                eprintln!("battle starts: {} player{} in", playing.len(), if playing.len() == 1 { " is" } else { "s are" });
+            eprintln!("battle starts with {} players in", playing.len());
+            if self.shows() {
+                // Its players were sent the battle while it waited, so they are told the wait is over.
+                let mut line = server_message("The battle has started.");
+                line["waiting"] = Value::Bool(false);
+                for id in self.told.keys() { u.send_events(id, &line); }
             }
             return false;
         }
         if self.told.is_empty() && !playing.is_empty() && playing.len() < self.min {
             eprintln!("battle waits: {} of the {} players it needs are in", playing.len(), self.min);
         }
-        let words = self.line(now);
+        let words = self.line(playing.len(), now);
         for id in playing {
             if self.told.get(&id) != Some(&words) {
                 // Marked as the waiting line: a client of this version shows it in the middle of
                 // the screen until the battle starts; every client shows it as a server line.
                 let mut line = server_message(&words);
                 line["waiting"] = Value::Bool(true);
+                if self.shows() { line["held"] = Value::Bool(true); }
                 u.send_events(&id, &line);
                 self.told.insert(id, words.clone());
             }
@@ -555,9 +566,9 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 }
             }
             let unix_ms = UdpGameServer::unix_ms();
-            let waits = hold.waits(&mut u, now);
+            let waits = hold.waits(&mut u, w.spawn_asked, now);
             if !waits { world_ticks_c.attempted.fetch_add(1, Ordering::Relaxed); }
-            let publication = match if waits { Ok(None) } else { w.step(now_ms, unix_ms) } {
+            let publication = match if !waits { w.step(now_ms, unix_ms) } else if hold.shows() { w.step_held(now_ms, unix_ms as f64) } else { Ok(None) } {
                 Ok(publication) => {
                     world_tick_failed = false;
                     publication
@@ -829,9 +840,9 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 }
             }
             let unix_ms = UdpGameServer::unix_ms();
-            let waits = hold.waits(&mut u, now);
+            let waits = hold.waits(&mut u, w.spawn_asked, now);
             if !waits { world_ticks_c.attempted.fetch_add(1, Ordering::Relaxed); }
-            let publication = match if waits { Ok(None) } else { w.step(now_ms, unix_ms) } {
+            let publication = match if !waits { w.step(now_ms, unix_ms) } else if hold.shows() { w.step_held(now_ms, unix_ms as f64) } else { Ok(None) } {
                 Ok(publication) => {
                     world_tick_failed = false;
                     publication
@@ -1829,10 +1840,10 @@ mod bot_hold_tests {
     use super::{BotHold, BotHoldSettings, StartHold, WAITING_FOR_PLAYERS};
     use std::time::{Duration, Instant};
 
-    fn hold(min: usize, mode: BotHold, longest: u64) -> (StartHold, Instant) {
-        let mut hold = StartHold::new(min, BotHoldSettings { mode, longest: Duration::from_secs(longest) });
+    fn hold(min: usize, mode: BotHold, longest: u32) -> (StartHold, Instant) {
+        let mut hold = StartHold::new(min, BotHoldSettings { mode, longest: Duration::from_secs(longest.into()) });
         let born = Instant::now();
-        hold.born = born;
+        hold.born = Some(born);
         (hold, born)
     }
 
@@ -1841,48 +1852,53 @@ mod bot_hold_tests {
     #[test]
     fn off_holds_nothing_and_min_players_still_waits() {
         let (off, born) = hold(0, BotHold::Off, 10);
-        assert!(off.started, "a battle with neither wait starts at once");
+        assert!(off.started && !off.shows(), "a battle with neither wait starts at once");
         let (mut min, _) = hold(2, BotHold::Off, 10);
-        assert!(!min.ready(1, born));
-        assert!(!min.ready(1, born + Duration::from_secs(60)), "no longest wait without a bot hold");
-        assert!(min.ready(2, born));
-        assert_eq!(min.line(born), WAITING_FOR_PLAYERS);
+        assert!(!min.ready(1, false, born) && !min.shows());
+        assert!(!min.ready(1, true, born + Duration::from_secs(60)), "no longest wait without a bot hold");
+        assert!(min.ready(2, false, born));
+        assert_eq!(min.line(1, born), WAITING_FOR_PLAYERS);
     }
 
-    // The first player releases the hold; nobody in does not, until the longest wait,
-    // which also releases a battle still short of Min Players to Start.
+    // The first player's spawn releases the hold, his being in does not; nobody in does not,
+    // until the longest wait, which also releases a battle still short of Min Players to Start.
     #[test]
-    fn first_player_releases_and_the_longest_wait_bounds_it() {
+    fn the_first_spawn_releases_and_the_longest_wait_bounds_it() {
         let (mut first, born) = hold(0, BotHold::FirstPlayer, 30);
         assert!(!first.started);
-        assert!(!first.ready(0, born + Duration::from_secs(29)));
-        assert!(first.ready(0, born + Duration::from_secs(30)), "an empty server starts anyway");
+        assert!(!first.ready(0, false, born + Duration::from_secs(29)));
+        assert!(first.ready(0, false, born + Duration::from_secs(30)), "an empty server starts anyway");
         let (mut first, born) = hold(0, BotHold::FirstPlayer, 30);
-        assert!(first.ready(1, born), "the first player in starts the battle");
+        let came = born + Duration::from_secs(20);
+        assert!(!first.ready(1, false, came), "he is still choosing");
+        assert_eq!(first.line(1, came), "Spawn to start the battle ...");
+        assert!(!first.ready(1, false, came + Duration::from_secs(29)), "the longest wait runs again from him");
+        assert!(first.ready(1, true, came + Duration::from_secs(5)));
+        assert!(first.ready(1, false, came + Duration::from_secs(30)), "a player who never chooses holds nobody up for good");
         let (mut both, born) = hold(4, BotHold::FirstPlayer, 30);
-        assert!(!both.ready(1, born), "Min Players to Start still waits");
-        assert!(both.ready(4, born));
-        let (mut both, born) = hold(4, BotHold::FirstPlayer, 30);
-        assert!(both.ready(1, born + Duration::from_secs(30)), "the longest wait bounds the pair of them");
+        assert!(!both.ready(1, true, born), "Min Players to Start still waits");
+        assert_eq!(both.line(1, born), WAITING_FOR_PLAYERS);
+        assert!(both.ready(4, true, born));
+        assert!(both.ready(1, true, born + Duration::from_secs(30)), "the longest wait bounds the pair of them");
     }
 
     // The countdown runs from the first player in, not from the battle's load: a player who
-    // takes longer than the countdown to load still gets all of it. It does not restart when
-    // that player leaves, its line counts the whole seconds left, and a later player does
-    // not begin it again.
+    // takes longer than the countdown to load still gets all of it, even past the longest wait.
+    // It does not restart when that player leaves, its line counts the whole seconds left, and a
+    // later player does not begin it again.
     #[test]
     fn the_countdown_runs_from_the_first_player_in() {
-        let (mut cd, born) = hold(0, BotHold::Countdown(10), 120);
-        assert!(!cd.ready(0, born + Duration::from_secs(60)), "nobody in: the countdown has not begun");
-        assert_eq!(cd.line(born + Duration::from_secs(60)), WAITING_FOR_PLAYERS);
+        let (mut cd, born) = hold(0, BotHold::Countdown(10), 65);
+        assert!(!cd.ready(0, false, born + Duration::from_secs(60)), "nobody in: the countdown has not begun");
+        assert_eq!(cd.line(0, born + Duration::from_secs(60)), WAITING_FOR_PLAYERS);
         let first = born + Duration::from_secs(60);
-        assert!(!cd.ready(1, first));
-        assert_eq!(cd.line(first), "Battle starts in 10 seconds ...");
-        assert_eq!(cd.line(first + Duration::from_millis(9_500)), "Battle starts in 1 second ...");
-        assert!(!cd.ready(0, first + Duration::from_secs(9)), "the first player left: it runs on");
-        assert!(!cd.ready(2, first + Duration::from_secs(9)), "a second player does not restart it");
-        assert!(cd.ready(2, first + Duration::from_secs(10)));
-        assert_eq!(cd.line(first + Duration::from_secs(10)), WAITING_FOR_PLAYERS, "over: no countdown line");
+        assert!(!cd.ready(1, true, first), "a spawn asked for early waits for the count");
+        assert_eq!(cd.line(1, first), "Battle starts in 10 seconds ...");
+        assert_eq!(cd.line(1, first + Duration::from_millis(9_500)), "Battle starts in 1 second ...");
+        assert!(!cd.ready(0, true, first + Duration::from_secs(9)), "the first player left: it runs on");
+        assert!(!cd.ready(2, true, first + Duration::from_secs(9)), "a second player does not restart it");
+        assert!(cd.ready(2, false, first + Duration::from_secs(10)));
+        assert_eq!(cd.line(2, first + Duration::from_secs(10)), WAITING_FOR_PLAYERS, "over: no countdown line");
     }
 
     // The settings read the config's words, with the config's own clamps for a value set

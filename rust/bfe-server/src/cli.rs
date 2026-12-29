@@ -34,8 +34,8 @@ Battle rules for this run (over config.json, which keeps its own values):
                              order (\"randomize\")
   --bot-hold off|firstPlayer|countdown
                              hold each battle's first bot spawn: until the first player
-                             is in, then (countdown) a further --bot-hold-seconds to
-                             choose a class; off starts as always (\"botHold\")
+                             spawns, or (countdown) for --bot-hold-seconds from the
+                             first player in; off starts as always (\"botHold\")
   --bot-hold-seconds SECONDS the countdown's length, 1 to 60 (\"botHoldSeconds\")
   Each takes its value after a space or an equals sign (--spawn-wave=5).
 
