@@ -26,7 +26,7 @@
 //! vehicles, collision, props, routes, scripts, the bots' settings, the
 //! shared animations. A battle is simulated from exactly the same numbers on
 //! both ends or the join is refused.
-use super::{animation_bytes, digest, manifest_with, parsed, serialize, vehicle_bytes, without_keys};
+use super::{digest, manifest_with, parsed, released_digest, serialize, vehicle_bytes, without_keys};
 use bfe_content::{files::Files, Value};
 use std::rc::Rc;
 
@@ -108,23 +108,19 @@ fn without_drawn_meshes(world: &Value) -> Value {
     )))
 }
 
-/// The bytes the play digest hashes for a file (`vehicles`: the battle's vehicle pack).
-fn play_bytes(path: &str, vehicles: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
-    if path == "/common/anims.json" {
-        return animation_bytes(bytes);
+/// Play fingerprints skip drawing data. Shared animations and binary files count as released.
+pub(super) fn play_digest(path: &str, vehicles: &str, bytes: &[u8]) -> Result<String, String> {
+    if path == "/common/anims.json" || !path.ends_with(".json") {
+        return released_digest(path, vehicles, bytes);
     }
-    if !path.ends_with(".json") {
-        return Ok(bytes.to_vec());
-    }
-    let value = view(path, &parsed(bytes)?);
-    let text = serialize(&value)?;
-    if path == vehicles { vehicle_bytes(&text) } else { Ok(text) }
+    let text = serialize(&view(path, &parsed(bytes)?))?;
+    Ok(digest(&if path == vehicles { vehicle_bytes(&text)? } else { text }))
 }
 
 /// The play manifest of a 2004 battle's query: the released manifest's rows,
-/// each file read as `play_bytes` reads it.
+/// each file read as `play_digest` reads it.
 pub fn manifest(files: &dyn Files, query: &str) -> Result<Vec<(String, Option<String>)>, String> {
-    manifest_with(files, query, &play_bytes)
+    manifest_with(files, query, true)
 }
 
 /// The play digest of a 2004 battle's query over a prepared folder.

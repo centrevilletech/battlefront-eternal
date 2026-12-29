@@ -8,7 +8,7 @@ use std::io::{self, Read};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bfe_family::GameFamily;
 
@@ -17,6 +17,50 @@ use crate::layout::family_dir;
 pub trait Files {
     /// The file's bytes, or None where a fetch would fail (404).
     fn read(&self, path: &str) -> Option<Rc<[u8]>>;
+
+    /// A map for battle admission. Read through the same snapshot and limits as the full map.
+    fn read_played(&self, path: &str) -> Option<Rc<[u8]>> {
+        self.read(path).map(played)
+    }
+}
+
+const LARGE: usize = 1024 * 1024;
+
+/// Only the renderer reads placed plants.
+pub fn played(bytes: Rc<[u8]>) -> Rc<[u8]> {
+    reduced(&bytes).unwrap_or(bytes)
+}
+
+/// Installers can preserve file times. Compare every byte, which costs less
+/// than hashing a large map again at each side check and admission step.
+/// Bound the combined size of originals and reduced copies, across all mods.
+fn reduced(bytes: &[u8]) -> Option<Rc<[u8]>> {
+    const LIMIT: usize = 96 * LARGE;
+    struct Map {
+        original: Box<[u8]>,
+        view: Box<[u8]>,
+    }
+    static MAPS: Mutex<Vec<Map>> = Mutex::new(Vec::new());
+    if bytes.len() < LARGE { return None; }
+    let held = || MAPS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(hit) = held().iter().find(|map| map.original.as_ref() == bytes) {
+        return Some(Rc::from(&*hit.view));
+    }
+    let view = crate::json::without_placements(bytes)?;
+    let size = bytes.len() + view.len();
+    if size <= LIMIT && view.len() < LARGE {
+        let mut cache = held();
+        let used: usize = cache.iter().map(|map| map.original.len() + map.view.len()).sum();
+        if used + size > LIMIT { cache.clear(); }
+        cache.push(Map { original: Box::from(bytes), view: Box::from(&*view) });
+    }
+    Some(Rc::from(view))
+}
+
+/// A bounded map read for the rotation's side check.
+pub fn read_played_file(path: &Path, limit: u32) -> io::Result<Rc<[u8]>> {
+    let bytes = read_file(path, limit)?;
+    Ok(reduced(&bytes).unwrap_or_else(|| Rc::from(bytes)))
 }
 
 /// Files handed over by the host, by path.
@@ -60,8 +104,8 @@ pub fn open_regular(path: &Path, limit: u32) -> io::Result<(std::fs::File, u32)>
 
 /// Read a regular file up to the caller's byte budget, including if the file grows during the read.
 pub fn read_file(path: &Path, limit: u32) -> io::Result<Vec<u8>> {
-    let (mut file, _) = open_regular(path, limit)?;
-    let mut bytes = Vec::new();
+    let (mut file, length) = open_regular(path, limit)?;
+    let mut bytes = Vec::with_capacity(length as usize);
     (&mut file).take(limit.into()).read_to_end(&mut bytes)?;
     if bytes.len() == limit as usize && file.read(&mut [0])? != 0 { return Err(invalid_file()); }
     Ok(bytes)
@@ -244,5 +288,28 @@ mod pinned_tests {
         let unpinned = PinnedFiles::new(None, &disk);
         assert_eq!(unpinned.read("sides/rep/units.json").as_deref(), Some(&b"second"[..]));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod played_tests {
+    use super::*;
+
+    #[test]
+    fn a_remembered_map_still_counts_against_read_limits() {
+        let root = std::env::temp_dir().join(format!("bfe-map-limit-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("map.json");
+        let mut map = br#"{"foliage":{"instances":[1]}}"#.to_vec();
+        map.resize(LARGE, b' ');
+        std::fs::write(&path, &map).unwrap();
+        assert!(read_played_file(&path, LARGE as u32).unwrap().len() < LARGE);
+        let limited = read_played_file(&path, 100);
+        let disk = DirFiles::new(&root, GameFamily::Swbf1);
+        disk.bytes_left.set(100);
+        let played = disk.read_played("map.json");
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(limited.is_err());
+        assert!(played.is_none() && disk.check_budget().is_err());
     }
 }

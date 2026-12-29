@@ -69,9 +69,13 @@ impl Big {
     }
     fn zero(&self) -> bool { self.len == 1 && self.words[0] == 0 }
 }
+/// A finite double's size as `mantissa x 2^exponent`.
+fn parts(x: f64) -> (u64, i32) {
+    let bits = x.abs().to_bits(); let raw = (bits >> 52) as i32; let hidden = 1 << 52; let fraction = bits & (hidden - 1);
+    if raw == 0 { (fraction, -1074) } else { (fraction | hidden, raw - 1075) }
+}
 fn distance(x: f64, candidate: u64, exponent: i32) -> Result<Big, fmt::Error> {
-    let bits = x.to_bits(); let raw = ((bits >> 52) & 2047) as i32; let fraction = bits & ((1u64 << 52) - 1);
-    let (mantissa, binary) = if raw == 0 { (fraction, -1074) } else { (fraction | (1u64 << 52), raw - 1075) };
+    let (mantissa, binary) = parts(x);
     let mut a = Big::new(candidate); let mut b = Big::new(mantissa);
     for _ in 0..exponent.max(0) { a.ten()?; }
     if binary < 0 { a.shift((-binary) as usize)?; } else { b.shift(binary as usize)?; }
@@ -140,14 +144,52 @@ pub fn json_number_into(x: f64, output: &mut [u8; 32]) -> Option<usize> {
     output[..text.len].copy_from_slice(&text.bytes[..text.len]); Some(text.len)
 }
 
+/// The part of a JSON number's own text that `Number::toString` of its value writes (all of it but
+/// a fraction's closing zeros; "-0" for negative zero), where the text itself shows that it does.
+/// None where it does not or might not: the value has to be written out then. A document of
+/// millions of coordinates, nearly all written with their shortest digits, is read many times
+/// faster this way.
+pub fn plain_number(text: &str) -> Option<&str> {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let fraction = fraction.trim_end_matches('0');
+    let numeric = |digits: &str| digits.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || whole.len() > 1 && whole.starts_with('0') || !numeric(whole) || !numeric(fraction) { return None; }
+    let point = usize::from(!fraction.is_empty());
+    let plain = &text[..text.len() - unsigned.len() + whole.len() + point + fraction.len()];
+    let leading = if whole == "0" { fraction.len() - fraction.trim_start_matches('0').len() } else { 0 };
+    let digits = if whole == "0" { fraction.len() - leading } else { whole.len() + fraction.len() };
+    // Below 0.000001 the value is written with an exponent. Decimals of at most 15 digits
+    // each have a double of their own, so none is written as another.
+    (leading <= 5 && (digits <= 15 || digits <= 17 && elected(whole, fraction, digits))).then_some(plain)
+}
+
+/// Whether this decimal of 16 or 17 significant digits, `fraction` not ending in 0, is the one
+/// elected for its double: no shorter one reads back as it, and none as long is as close.
+/// Exact, on a scale where the double is `mantissa x 5^places` and its last bit `5^places`.
+fn elected(whole: &str, fraction: &str, digits: usize) -> bool {
+    let places = fraction.len() as u32;
+    let mut text = Text::new();
+    if text.raw(whole.as_bytes()).and_then(|()| text.byte(b'.')).and_then(|()| text.raw(fraction.as_bytes())).is_err() { return false; }
+    let Some(value) = text.text().ok().and_then(|t| t.parse::<f64>().ok()) else { return false };
+    let (mantissa, binary) = parts(value);
+    let Some(shift) = (-binary).checked_sub(places as i32).filter(|shift| (0..=68).contains(shift)) else { return false };
+    fn wide(n: impl Into<u128>) -> u128 { n.into() }
+    let number = whole.bytes().chain(fraction.bytes()).fold(0, |n, b| n * 10 + wide(b - b'0'));
+    let bit = wide(5u8).pow(places); let exact = bit * wide(mantissa);
+    // Just above a power of ten, shorter steps begin below it: left to the full election.
+    if places == 0 || number < wide(10u8).pow(digits as u32 - 1) + 100 || (number << shift).abs_diff(exact) * 2 >= 1 << shift { return false; }
+    // The shorter decimals nearest it are the multiples of ten on both sides.
+    let below = (number - number % 10) << shift; let above = below + (10 << shift);
+    (exact - below) * 2 > bit && (above - exact) * 2 > bit
+}
+
 /// +(value.toFixed(4)), used by creature publication clocks. Multiplying
 /// by 10,000 in f64 can move a halfway value across its rounding point.
 /// The exact mantissa product fits u128 for every value below 1e21.
 pub fn fixed_four_number(x: f64) -> Option<f64> {
     if !x.is_finite() || x.abs() >= 1e21 { return Some(x); }
-    let bits = x.abs().to_bits(); let raw = ((bits >> 52) & 2047) as i32;
-    let fraction = bits & ((1u64 << 52) - 1);
-    let (mantissa, binary) = if raw == 0 { (fraction, -1074) } else { (fraction | (1u64 << 52), raw - 1075) };
+    let (mantissa, binary) = parts(x);
     let value = mantissa as u128 * 10000;
     let rounded = if binary >= 0 { value.checked_shl(binary as u32)? }
         else { let shift = (-binary) as u32;
@@ -165,6 +207,29 @@ pub fn fixed_four_number(x: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Every text taken as it stands is what the election writes; the shortest texts, which nearly
+    // every number of a prepared file has, are taken.
+    #[test]
+    fn a_number_taken_from_its_own_text_is_the_text_of_its_value() {
+        let written = |text: &str| { let x = text.parse::<f64>().unwrap(); if x == 0. && x.is_sign_negative() { "-0".into() } else { crate::numfmt::number_to_string(x) } };
+        let mut taken = 0; let (mut shortest_ones, mut refused) = (0, 0); let mut bits = 0.1f64.to_bits();
+        let mut check = |text: &str| { if let Some(plain) = plain_number(text) { taken += 1; assert_eq!(plain, written(text), "{text}"); return true; } false };
+        for text in ["0", "-0", "-0.0", "0.000", "1.0", "100", "-12.50", "0.000001", "0.30000000000000004", "123456789012345", "9007199254740993", "9007199254740993.5",
+            "0.1000000000000000055", "0.10000000000000001", "0.9999999999999999", "0.99999999999999994", "1.0000000000000002", "10.000000000000002", "0.0000012345678901234567",
+            "5000000000000000.5", "4503599627370497.5", "2251799813685248.2", "0.5000000000000001", "1024.0000000000002", "72057594037927945", "1e5", "1.5e3"] { check(text); }
+        for text in ["01", "", "-", ".5", "1.2.3", "+1", "0.0000001", "1e5", "NaN"] { assert_eq!(plain_number(text), None, "{text}"); }
+        for round in 0..5000 {
+            bits ^= bits << 13; bits ^= bits >> 7; bits ^= bits << 17;
+            // Doubles from about 0.000001 to a million million, written shortest and with 15 to 17 digits.
+            let x = f64::from_bits(bits % (60 << 52) + (1003 << 52));
+            let shortest = written(&format!("{x}"));
+            if x >= 1e-6 { shortest_ones += 1; refused += usize::from(!check(&shortest)); }
+            let exponent = format!("{x:e}").split_once('e').unwrap().1.parse::<i32>().unwrap();
+            check(&format!("{x:.*}", (15 + round % 4 - exponent).max(0) as usize));
+        }
+        // A few of the largest lie halfway between two decimals, which only the full election settles.
+        assert!(taken > 5000 && refused * 20 < shortest_ones, "{taken} taken, {refused} of {shortest_ones} refused");
+    }
     #[test]
     fn retained_digits_match_the_exact_election_across_double_exponents() {
         let mut bits = 8217923123u64; let mut bytes = [0; 32];
