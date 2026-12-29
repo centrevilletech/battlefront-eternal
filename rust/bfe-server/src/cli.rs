@@ -32,6 +32,11 @@ Battle rules for this run (over config.json, which keeps its own values):
                              0 at once, 15 the game's (\"spawnWave\")
   --randomize [on|off]       play the rotation in a random order, or (off) in its own
                              order (\"randomize\")
+  --bot-hold off|firstPlayer|countdown
+                             hold each battle's first bot spawn: until the first player
+                             spawns, or (countdown) for --bot-hold-seconds from the
+                             first player in; off starts as always (\"botHold\")
+  --bot-hold-seconds SECONDS the countdown's length, 1 to 60 (\"botHoldSeconds\")
   Each takes its value after a space or an equals sign (--spawn-wave=5).
 
 Environment:
@@ -84,6 +89,8 @@ pub struct RuleFlags {
     pub spawn_protection: Option<u8>,
     pub spawn_wave: Option<u8>,
     pub randomize: Option<bool>,
+    pub bot_hold: Option<String>,
+    pub bot_hold_seconds: Option<u8>,
 }
 
 impl RuleFlags {
@@ -100,6 +107,12 @@ impl RuleFlags {
         }
         if let Some(on) = self.randomize {
             config.randomize = on;
+        }
+        if let Some(mode) = &self.bot_hold {
+            config.bot_hold = mode.clone();
+        }
+        if let Some(seconds) = self.bot_hold_seconds {
+            config.bot_hold_seconds = u32::from(seconds);
         }
     }
 }
@@ -119,7 +132,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
     let mut rules = RuleFlags::default();
     // `--flag=value` is the same as `--flag value` for the flags that take a value.
     let args = args.into_iter().flat_map(|arg| match arg.split_once('=') {
-        Some((flag, value)) if matches!(flag, "--team-damage" | "--spawn-protection" | "--spawn-wave" | "--randomize" | "--since") => {
+        Some((flag, value)) if matches!(flag, "--team-damage" | "--spawn-protection" | "--spawn-wave" | "--randomize" | "--bot-hold" | "--bot-hold-seconds" | "--since") => {
             vec![flag.to_string(), value.to_string()]
         }
         _ => vec![arg],
@@ -141,6 +154,18 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
             // On by itself; `on` or `off` after it say which (off turns a config file's order back).
             "--randomize" => {
                 rules.randomize = Some(it.next_if(|next| next == "on" || next == "off").as_deref() != Some("off"))
+            }
+            "--bot-hold" => {
+                rules.bot_hold = Some(match it.next().as_deref() {
+                    Some(mode @ ("off" | "firstPlayer" | "countdown")) => mode.to_string(),
+                    Some(other) if !other.starts_with("--") => return Err(format!("--bot-hold takes off, firstPlayer or countdown, not \"{other}\"")),
+                    _ => return Err("missing value for --bot-hold (off, firstPlayer or countdown)".to_string()),
+                })
+            }
+            "--bot-hold-seconds" => {
+                let value = it.next().filter(|v| !v.starts_with("--")).ok_or("missing value for --bot-hold-seconds")?;
+                rules.bot_hold_seconds = Some(value.trim().parse::<u8>().ok().filter(|n| (1..=60).contains(n))
+                    .ok_or_else(|| format!("--bot-hold-seconds takes whole seconds from 1 to 60, not \"{value}\""))?);
             }
             "--serve" => set(Command::Serve, &mut command)?,
             "--version" => set(Command::Version, &mut command)?,
@@ -258,6 +283,22 @@ mod tests {
         cli.rules.apply(&mut config);
         assert_eq!((config.friendly_fire, config.spawn_protection, config.spawn_wave, config.randomize), (false, 5, 0, false));
         assert_eq!(p(&["--serve", "--randomize", "on"]).unwrap().rules.randomize, Some(true));
+        // The bot hold and its countdown, over the configuration; off from the command line
+        // turns a config file's hold back off, and nothing given keeps the file's own hold.
+        let cli = p(&["--serve", "--bot-hold=countdown", "--bot-hold-seconds", "25"]).unwrap();
+        let mut config = crate::config::ServerConfig::default();
+        cli.rules.apply(&mut config);
+        assert_eq!((config.bot_hold.as_str(), config.bot_hold_seconds), ("countdown", 25));
+        let mut held = crate::config::ServerConfig { bot_hold: "firstPlayer".into(), ..Default::default() };
+        p(&["--serve"]).unwrap().rules.apply(&mut held);
+        assert_eq!(held.bot_hold, "firstPlayer");
+        p(&["--serve", "--bot-hold", "off"]).unwrap().rules.apply(&mut held);
+        assert_eq!(held.bot_hold, "off");
+        for bad in [&["--serve", "--bot-hold", "later"][..], &["--serve", "--bot-hold"], &["--serve", "--bot-hold-seconds", "0"],
+            &["--serve", "--bot-hold-seconds", "61"], &["--serve", "--bot-hold-seconds"], &["--bot-hold", "countdown"]] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(p(&["--serve", "--bot-hold", "maybe"]).unwrap_err(), "--bot-hold takes off, firstPlayer or countdown, not \"maybe\"");
         assert_eq!(p(&["--serve", "--team-damage", "maybe"]).unwrap_err(), "--team-damage takes on or off, not \"maybe\"");
         assert_eq!(p(&["--players", "--since=2026-11-01"]).unwrap().command, Command::Players(Some("2026-11-01".into())));
     }

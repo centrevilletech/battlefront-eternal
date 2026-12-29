@@ -309,6 +309,19 @@ pub struct ServerConfig {
     /// "Min Players to Start"): below it the battle's world waits, as the game's dedicated host
     /// does, and its players are told "Waiting for players ...". 0, the default, starts at once.
     pub min_players: u32,
+    /// Whether a battle's world waits at its start so players can load in and choose a class
+    /// before any bot spawns (`botHold`): `"off"` (the default, the battle starts as it always
+    /// did), `"firstPlayer"` (the world waits until the first player asks to spawn) or
+    /// `"countdown"` (it waits `botHoldSeconds` from the first player in who will play, not watch).
+    /// While the world waits nothing in it advances: no match clock, tickets, post or flag
+    /// progress. `botHoldMaxSeconds` bounds the wait, so a server nobody joins starts its
+    /// battles anyway and keeps rotating.
+    pub bot_hold: String,
+    /// The countdown of a `botHold` of `"countdown"`, in seconds (1 to 60).
+    pub bot_hold_seconds: u32,
+    /// The longest a `botHold` waits for its first player, and then for his spawn, in seconds
+    /// (10 to 3600).
+    pub bot_hold_max_seconds: u32,
     /// Whether players see the names of other players over them (`showNames`, the game's "Show
     /// Player Names", on by default): a session flag every client's drawing reads.
     pub show_names: bool,
@@ -407,6 +420,9 @@ impl Default for ServerConfig {
             spawn_wave: DEFAULT_SPAWN_WAVE,
             record_players: true,
             min_players: 0,
+            bot_hold: "off".to_string(),
+            bot_hold_seconds: DEFAULT_BOT_HOLD_SECONDS,
+            bot_hold_max_seconds: DEFAULT_BOT_HOLD_MAX_SECONDS,
             show_names: true,
             world_spectators: false,
             record_replays: false,
@@ -639,6 +655,21 @@ impl ServerConfig {
         if let Some(n) = number("minPlayers", 0..=64, &mut bad) {
             cfg.min_players = n as u32;
         }
+        // Absent is off: a config written before the hold existed starts its battles as it did.
+        cfg.bot_hold = match text("botHold", &mut bad) {
+            Some(mode) if matches!(mode.as_str(), "off" | "firstPlayer" | "countdown") => mode,
+            Some(mode) => {
+                bad.push(format!("\"botHold\" must be off, firstPlayer or countdown, not \"{mode}\""));
+                "off".to_string()
+            }
+            None => "off".to_string(),
+        };
+        if let Some(n) = number("botHoldSeconds", 1..=60, &mut bad) {
+            cfg.bot_hold_seconds = n as u32;
+        }
+        if let Some(n) = number("botHoldMaxSeconds", 10..=3600, &mut bad) {
+            cfg.bot_hold_max_seconds = n as u32;
+        }
         if let Some(b) = flag("distancePilot", &mut bad) { cfg.distance_pilot = b; }
         if let Some(b) = flag("enforceViewLimits", &mut bad) { cfg.enforce_view_limits = b; }
         if let Some(b) = flag("manageReplays", &mut bad) { cfg.manage_replays = b; }
@@ -732,6 +763,9 @@ impl ServerConfig {
             "spawnWave",
             "recordPlayers",
             "minPlayers",
+            "botHold",
+            "botHoldSeconds",
+            "botHoldMaxSeconds",
             "worldSpectators",
             "localModeration",
             "recordReplays",
@@ -882,6 +916,15 @@ impl ServerConfig {
         }
         if self.min_players != 0 {
             map.insert("minPlayers".to_string(), json!(self.min_players));
+        }
+        if self.bot_hold != "off" {
+            map.insert("botHold".to_string(), Value::String(self.bot_hold.clone()));
+        }
+        if self.bot_hold_seconds != DEFAULT_BOT_HOLD_SECONDS {
+            map.insert("botHoldSeconds".to_string(), json!(self.bot_hold_seconds));
+        }
+        if self.bot_hold_max_seconds != DEFAULT_BOT_HOLD_MAX_SECONDS {
+            map.insert("botHoldMaxSeconds".to_string(), json!(self.bot_hold_max_seconds));
         }
         if self.distance_pilot { map.insert("distancePilot".into(), Value::Bool(true)); }
         if self.enforce_view_limits { map.insert("enforceViewLimits".into(), Value::Bool(true)); }
@@ -1117,6 +1160,15 @@ pub fn with_friendly_fire(query: &str, friendly_fire: bool) -> String {
 /// units per team (`bots`). A server that sets neither sends its query unchanged.
 /// The 2005 game's network spawn wave in seconds.
 pub const DEFAULT_SPAWN_WAVE: u8 = 15;
+
+/// The countdown a `botHold` of `"countdown"` gives players to choose a class, unless the
+/// host set `botHoldSeconds`: the ten seconds the feature was asked for with.
+pub const DEFAULT_BOT_HOLD_SECONDS: u32 = 10;
+
+/// The longest a `botHold` waits for its first player, unless the host set
+/// `botHoldMaxSeconds`: two minutes, then the battle starts without one so an empty
+/// server's playlist keeps turning over.
+pub const DEFAULT_BOT_HOLD_MAX_SECONDS: u32 = 120;
 
 pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
     let field = |key: &str| {
@@ -1977,6 +2029,34 @@ mod tests {
         assert_eq!(serde_json::to_value(&told).unwrap()["showNames"], json!(false));
         let told = crate::browser_info::browser_info(&start, "?map=nab2&side=rep", 0, &names, 0);
         assert!(serde_json::to_value(&told).unwrap().get("showNames").is_none());
+    }
+
+    // The bot hold reads and writes back only what a host set: absent, and a server of an older
+    // config, is off with the ten-second countdown and the two-minute longest wait, and writes
+    // nothing; a mode outside the three, or seconds outside their ranges, is refused by name.
+    #[test]
+    fn bot_hold_is_read_kept_and_off_by_default() {
+        let start = ServerConfig::from_json_value(&json!({})).unwrap();
+        assert_eq!((start.bot_hold.as_str(), start.bot_hold_seconds, start.bot_hold_max_seconds), ("off", 10, 120));
+        let saved = start.to_json_value();
+        assert!(saved.get("botHold").is_none() && saved.get("botHoldSeconds").is_none() && saved.get("botHoldMaxSeconds").is_none());
+        for mode in ["firstPlayer", "countdown"] {
+            let config = ServerConfig::from_json_value(&json!({"botHold": mode, "botHoldSeconds": 25, "botHoldMaxSeconds": 300})).unwrap();
+            assert_eq!((config.bot_hold.as_str(), config.bot_hold_seconds, config.bot_hold_max_seconds), (mode, 25, 300));
+            let saved = config.to_json_value();
+            assert_eq!((saved["botHold"].clone(), saved["botHoldSeconds"].clone(), saved["botHoldMaxSeconds"].clone()), (json!(mode), json!(25), json!(300)));
+            assert!(config.unknown_settings().is_empty());
+        }
+        // The countdown's own ten seconds and the longest wait's two minutes write nothing.
+        let plain = ServerConfig::from_json_value(&json!({"botHold": "countdown"})).unwrap().to_json_value();
+        assert_eq!(plain["botHold"], json!("countdown"));
+        assert!(plain.get("botHoldSeconds").is_none() && plain.get("botHoldMaxSeconds").is_none());
+        for (bad, key) in [(json!({"botHold": "later"}), "botHold"), (json!({"botHold": true}), "botHold"),
+            (json!({"botHoldSeconds": 0}), "botHoldSeconds"), (json!({"botHoldSeconds": 61}), "botHoldSeconds"),
+            (json!({"botHoldMaxSeconds": 9}), "botHoldMaxSeconds"), (json!({"botHoldMaxSeconds": 3601}), "botHoldMaxSeconds")] {
+            let error = ServerConfig::from_json_value(&bad).unwrap_err();
+            assert!(error.contains(key), "{error}");
+        }
     }
 
     // The host's Hero page reaches a Battlefront II battle's query (heroes on, and then the award's

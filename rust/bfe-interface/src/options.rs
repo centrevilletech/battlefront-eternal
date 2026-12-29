@@ -793,8 +793,14 @@ const CHOICES_KILL_FEED: [ChoiceItem; 2] = [
     ChoiceItem::s("own", "MY KILLS AND DEATHS"),
 ];
 
+/// `CHAT_DURATION` (`[["standard", "STANDARD"], ["long", "30 SECONDS"]]`).
+const CHOICES_CHAT_DURATION: [ChoiceItem; 2] = [
+    ChoiceItem::s("standard", "STANDARD"),
+    ChoiceItem::s("long", "30 SECONDS"),
+];
+
 /// Option specifications in menu order.
-pub static OPTIONS: [OptionSpec; 85] = [
+pub static OPTIONS: [OptionSpec; 86] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -937,6 +943,17 @@ pub static OPTIONS: [OptionSpec; 85] = [
         ApplyMode::Live,
         None,
         &CHOICES_KILL_FEED,
+    ),
+    // `chatDuration`: how long global and team chat stays on screen with chat closed (`"standard"`
+    // default, each game's own time, or `"long"`). Kills, notices and server messages keep theirs.
+    OptionSpec::choice(
+        "chatDuration",
+        "game",
+        "CHAT DURATION",
+        None,
+        ApplyMode::Live,
+        None,
+        &CHOICES_CHAT_DURATION,
     ),
     // 12. `showStats`: toggles the top-right FPS / frame-timing telemetry line.
     // Default: `true` (`ON`); shows or hides the live performance telemetry line.
@@ -1713,7 +1730,7 @@ pub static OPTIONS: [OptionSpec; 85] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 85] = [
+pub const OPTION_KEYS: [&str; 86] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1730,6 +1747,7 @@ pub const OPTION_KEYS: [&str; 85] = [
     "battleSize",
     "gameplayTips",
     "killFeed",
+    "chatDuration",
     "showStats",
     "physicsRate",
     // 14..26: Video quality preset, frame pacing, upscaling, shadows, textures, water, and distance.
@@ -1881,6 +1899,7 @@ pub fn option_note(
         "fullscreen" => "PRESS F11 TO SWITCH BETWEEN FULLSCREEN AND WINDOWED MODE".to_string(),
         "gameplayTips" => "SHOWS CONTROL HINTS IN BATTLE. WARNINGS AND OBJECTIVES ALWAYS SHOW".to_string(),
         "killFeed" => "SHOWS ALL KILL MESSAGES OR ONLY YOUR OWN KILLS AND DEATHS. CHAT AND OBJECTIVES ALWAYS SHOW".to_string(),
+        "chatDuration" => "HOW LONG PLAYER CHAT STAYS WITH CHAT CLOSED. KILLS, NOTICES AND SERVER MESSAGES KEEP THEIR TIME".to_string(),
         "enhanceModAudio" => "USE EXTRA DISK SPACE FOR MOD SOUND WHEN INSTALLING OR PREPARING AGAIN. REQUIRES ENHANCED SOUND".to_string(),
         "serverBrowserPrivacy" => match settings.get_string(key).as_str() {
             "standard" => "PING CHECKS CAN REVEAL YOUR IP TO SERVERS EVEN IF YOU RELAY GAMEPLAY",
@@ -2103,7 +2122,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 87);
+        assert_eq!(DEFAULTS.len(), 88);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

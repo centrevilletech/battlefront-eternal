@@ -18,6 +18,9 @@ pub struct Screens {
     pub change_unit_hint: String,
     /// The gameplayTips setting: whether the tooltip strip shows its control hints.
     pub tooltips: bool,
+    /// The chatDuration setting: whether the players' chat lines stay longer than the list's
+    /// own time.
+    pub long_chat: bool,
     /// The end of the battle as the end display shows it this frame (set before each draw).
     pub end: Option<super::EndShow>,
     /// The line the player is typing: the team channel and whether the cursor is lit, with
@@ -50,6 +53,7 @@ impl Screens {
             keyboard_hints: Vec::new(),
             change_unit_hint: String::new(),
             tooltips: true,
+            long_chat: false,
             end: None,
             entry: None,
             draft: String::new(),
@@ -95,7 +99,9 @@ impl Screens {
     ) {
         let mut p = Painter::new(surface, &self.catalog, viewport);
         // Chat has already been addressed to this client. There are no combat notices here.
-        let list = super::playing::MessageList { tick, player: 0, team: 0, mode: super::Mode::Other, events };
+        let list = super::playing::MessageList {
+            tick, player: 0, team: 0, mode: super::Mode::Other, events, long_chat: self.long_chat,
+        };
         super::playing::chat_list(&mut p, &list, fraction, band, self.reticle.enhanced);
         self.draw_entry(&mut p);
     }
@@ -147,6 +153,7 @@ impl Screens {
                     if self.pad_hints.is_empty() { &self.change_unit_hint } else { "" },
                     &mut self.playing,
                     &mut self.reticle,
+                    self.long_chat,
                 );
                 self.draw_entry(&mut p);
                 self.messages_drawn = true;
