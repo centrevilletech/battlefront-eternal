@@ -39,6 +39,8 @@ pub struct GameProfile {
     pub steam_app: &'static str,
     /// GOG store page URL.
     pub gog_page: &'static str,
+    /// Private download destination under ~/Games offered by the Mac setup.
+    pub steamcmd_folder: &'static str,
     /// Default folder names under `steamapps/common`.
     pub steam_folders: &'static [&'static str],
     /// Default folder names under GOG / Heroic install roots.
@@ -51,6 +53,7 @@ const SWBF1_PROFILE: GameProfile = GameProfile {
     family: GameFamily::Swbf1,
     display_name: "Star Wars Battlefront (2004)",
     steam_app: BF1_STEAM_APP,
+    steamcmd_folder: "Battlefront2004",
     gog_page: BF1_GOG_PAGE,
     steam_folders: &["Star Wars Battlefront (Classic, 2004)"],
     gog_folders: &["Star Wars - Battlefront", "STAR WARS Battlefront"],
@@ -61,6 +64,7 @@ const SWBF2_PROFILE: GameProfile = GameProfile {
     family: GameFamily::Swbf2,
     display_name: "Star Wars Battlefront II (2005)",
     steam_app: BF2_STEAM_APP,
+    steamcmd_folder: "Battlefront2005",
     gog_page: BF2_GOG_PAGE,
     steam_folders: &[
         "Star Wars Battlefront II",
@@ -1665,8 +1669,7 @@ pub fn steam_libraries(
 ) -> Vec<PathBuf> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut roots = steam_roots(platform, home, env);
-    // Steam's Mac client does not install this Windows game: a Mac player's Steam copy is the
-    // Windows client's, inside a Wine bottle (CrossOver, Whisky, Heroic).
+    // Include Windows Steam inside a Wine bottle alongside the native Mac client.
     if platform == "darwin" || platform == "macos" {
         for prefix in wine_prefixes(home) {
             for rel in PREFIX_STEAM_ROOTS {
@@ -1693,10 +1696,14 @@ pub fn steam_libraries(
 
     for root in roots {
         add(&root);
-        let vdf = root.join("steamapps").join("libraryfolders.vdf");
-        if let Ok(raw) = fs::read_to_string(&vdf) {
-            for lib in parse_library_folders(&raw) {
-                add(Path::new(&lib));
+        for folder in ["steamapps", "config"] {
+            if folder == "config" && !matches!(platform, "darwin" | "macos") {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(root.join(folder).join("libraryfolders.vdf")) {
+                for lib in parse_library_folders(&raw) {
+                    add(Path::new(&lib));
+                }
             }
         }
     }
@@ -2239,6 +2246,32 @@ pub fn find_gog_install_for(opts: &FindGameOptions, family: GameFamily) -> Optio
     None
 }
 
+/// Steam can put the executable and level markers in place before it finishes.
+/// Check after deduplication so the unindexed-folder and saved-path passes cannot
+/// accidentally put a partial download back. SteamCMD keeps steamapps in its target.
+/// Only the Mac setup starts Steam downloads, so only a Mac is held to this.
+pub(crate) fn download_finished(platform: &str, dir: &Path, app: &str) -> bool {
+    if !matches!(platform, "darwin" | "macos") {
+        return true;
+    }
+    let library = dir.parent().filter(|p| p.ends_with("steamapps/common")).and_then(Path::parent);
+    let apps = library.map_or_else(|| dir.join("steamapps"), Path::to_path_buf);
+    let partial = apps.join("downloading").join(app).exists();
+    let Ok(raw) = fs::read_to_string(apps.join(format!("appmanifest_{app}.acf"))) else {
+        return !partial;
+    };
+    if library.is_some() && parse_install_dir(&raw).is_some_and(|name| {
+        dir.file_name().is_some_and(|file| !file.to_string_lossy().eq_ignore_ascii_case(&name))
+    }) {
+        return true; // A separate copy beside the one Steam manages.
+    }
+    // Keep accepting unflagged copies in bottles. 4 is fully installed. With 2 (an update is
+    // offered but has not started) or 64 (running) the files are still whole.
+    parse_vdf_key_values(&raw, "stateflags").first().map_or(!partial, |state| {
+        state.parse::<u32>().is_ok_and(|flags| flags & !(2 | 64) == 4 && (flags & 2 == 0 || !partial))
+    })
+}
+
 /// Discovers all valid installations for `family` on the system.
 pub fn find_game_installs_for(opts: &FindGameOptions, family: GameFamily) -> Vec<GameInstall> {
     let mut installs: Vec<GameInstall> = Vec::new();
@@ -2342,6 +2375,12 @@ pub fn find_game_installs_for(opts: &FindGameOptions, family: GameFamily) -> Vec
         }
     }
 
+    if matches!(opts.platform.as_str(), "darwin" | "macos") {
+        if let Some(home) = &opts.home {
+            add(&home.join("Games").join(profile.steamcmd_folder), "folder", "your Games folder".into());
+        }
+    }
+
     // Step 6: standalone copies inside GOG parent directories (`GOG Games/*`, `Games/Heroic/*`).
     for parent in gog_folders(&opts.platform, opts.home.as_deref()) {
         if family != GameFamily::Swbf1 {
@@ -2411,6 +2450,7 @@ pub fn find_game_installs_for(opts: &FindGameOptions, family: GameFamily) -> Vec
         }
     }
 
+    installs.retain(|copy| download_finished(&opts.platform, &copy.dir, profile.steam_app));
     installs
 }
 

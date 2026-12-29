@@ -451,6 +451,8 @@ impl PersistedPlayerSettings {
         self.pause_kv.remove("audioLanguage2004");
         self.pause_kv.remove("enhanceModAudio");
         self.pause_kv.remove("gameplayTips");
+        self.pause_kv.remove("killFeed");
+        self.pause_kv.remove("utilityBindings");
         self.pause_kv.extend(Self::interface_to_pause_kv(interface, &self.shell));
     }
 
@@ -1632,6 +1634,34 @@ mod tests {
             assert_eq!(saved.interface.get_string("shadows"), "medium");
             assert_eq!(saved.player.values.contains_key("gameplayTips"), !on);
             assert_eq!(saved.player.pause_kv.contains_key("gameplayTips"), !on);
+        }
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    // From a pause menu page, over a profile an older build saved: "own" and "all" both outlive a
+    // restart and a later edit of something else.
+    #[test]
+    fn kill_feed_survives_restarts_and_leaves_an_old_profile_alone_until_changed() {
+        let paths = test_paths();
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        let old = br#"{"complete":false,"values":{"shadows":"medium"}}"#;
+        fs::write(&paths.player_settings_file, old).unwrap();
+        assert_eq!(AppSettingsStore::load(paths.clone()).interface.get_string("killFeed"), "all");
+        assert_eq!(fs::read(&paths.player_settings_file).unwrap(), old);
+        for mode in ["own", "all", "own"] {
+            let mut store = AppSettingsStore::load(paths.clone());
+            let mut page = store.interface.clone();
+            page.set("killFeed", mode);
+            assert!(store.capture_from_interface_settings(&page, &mut app).unwrap());
+            let mut reopened = AppSettingsStore::load(paths.clone());
+            assert_eq!(reopened.interface.get_string("killFeed"), mode);
+            reopened.interface.set("frameLimit", if mode == "all" { "60" } else { "120" });
+            reopened.save_player().unwrap();
+            let saved = AppSettingsStore::load(paths.clone());
+            assert_eq!(saved.interface.get_string("killFeed"), mode);
+            assert_eq!(saved.interface.get_string("shadows"), "medium");
+            assert_eq!(saved.player.values.contains_key("killFeed"), mode == "own");
+            assert_eq!(saved.player.pause_kv.contains_key("killFeed"), mode == "own");
         }
         fs::remove_dir_all(paths.user_data_dir).unwrap();
     }

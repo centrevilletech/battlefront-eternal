@@ -349,14 +349,49 @@ class RunOrderTests(unittest.TestCase):
 
 
 class ImportMigrationTests(unittest.TestCase):
+    def test_generation_19_gets_just_fish_and_can_resume(self):
+        import extract
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            world = root / 'maps' / 'pond'
+            world.mkdir(parents=True)
+            (world / 'map.json').write_bytes(b'{"missions":{}}')
+            record = root / '.prepare.json'
+            done = ['catalog', 'side:rep', 'common', 'map:pond', 'catalog-update', 'environment', 'textures']
+            record.write_text(json.dumps({'version': prepare.STATE_VERSION, 'game': str(prepare.GAME),
+                'mapImportVersion': 19, 'muzzleVersion': prepare.SIDE_EXPORT_VERSION,
+                'commonVersion': prepare.COMMON_VERSION, 'done': done, 'complete': True}))
+            fish = {'ponda': [{'texture': 'minnow', 'size': 0.8}]}
+            with unittest.mock.patch.object(prepare, 'PUBLIC', root), unittest.mock.patch.object(extract, 'PUBLIC', root), \
+                    unittest.mock.patch.object(extract, 'map_fish', return_value=fish), \
+                    unittest.mock.patch.object(extract, 'map_archive', return_value=root / 'pond.lvl'), \
+                    unittest.mock.patch.object(extract, 'read_archive', return_value=b''), \
+                    unittest.mock.patch.object(extract, 'shared_archives', return_value=[]), \
+                    unittest.mock.patch.object(extract, 'collect_textures', lambda _, t: t.update(Minnow=(1, 1, bytes(4)))):
+                state = prepare.State(record, installed=[])
+                self.assertTrue(state.upgrade_fish)
+                prepare.upgrade_fish(state)
+                self.assertTrue(prepare.State(record, installed=[]).upgrade_fish)
+                state.save()
+                resumed = prepare.State(record, installed=[])
+                self.assertFalse(resumed.upgrade_fish)
+                self.assertEqual(resumed.data['done'], done)
+                self.assertEqual((world / 'map.json').read_bytes(), b'{"missions":{}}')
+                data = json.loads((world / 'fish' / 'fish.json').read_bytes())
+                self.assertEqual(data['missions'], fish)
+                self.assertTrue((world / 'fish' / data['textures']['minnow']).is_file())
+
     def test_old_maps_are_rebuilt_without_reextracting_armies_or_audio(self):
         import json
         import tempfile
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / '.prepare.json'
-            preserved = ['catalog', 'side:rep', 'common', 'shell', 'hud', 'movies', 'audio:yav1cw']
+            preserved = ['catalog', 'side:rep', 'shell', 'hud', 'movies', 'audio:yav1cw']
+            # The shared step runs again too: it holds the vehicle crews' squad orders since generation 19.
             path.write_text(json.dumps({'version': prepare.STATE_VERSION, 'game': str(prepare.GAME), 'addOns': prepare.add_on_names(),
-                'done': preserved + ['map:yav1', 'catalog-update', 'environment', 'textures'], 'complete': True, 'muzzleVersion': prepare.SIDE_EXPORT_VERSION, 'commonVersion': prepare.COMMON_VERSION}))
+                'done': preserved + ['common', 'map:yav1', 'catalog-update', 'environment', 'textures'], 'complete': True, 'muzzleVersion': prepare.SIDE_EXPORT_VERSION, 'commonVersion': prepare.COMMON_VERSION}))
             state = prepare.State(path)
             self.assertEqual(state.data['done'], preserved)
             self.assertEqual(state.data['mapImportVersion'], prepare.MAP_IMPORT_VERSION)

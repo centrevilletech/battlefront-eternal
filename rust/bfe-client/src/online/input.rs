@@ -168,8 +168,11 @@ pub struct Sender {
     // for the server's default class, on the team the server chose).
     pick: Option<(u8, usize, usize)>,
     last_tick: f64,
-    ahead: bool,
+    /// Ticks past the one more than it needs that the frame's first stamp lies.
+    ahead: f64,
     measured: bool,
+    /// The stamp of this frame's last command had none of its ticks been skipped.
+    frame_tick: f64,
     last_ack: f64,
     turns: Vec<ClassTurn>,
     /// 2005 hover droid controls, keyed by combat definition.
@@ -376,8 +379,9 @@ impl Sender {
             pick: None,
             auto_spawn: true,
             last_tick: 0.,
-            ahead: false,
+            ahead: 0.,
             measured: false,
+            frame_tick: 0.,
             last_ack: f64::NEG_INFINITY,
             local: false,
             extra: 0.,
@@ -431,8 +435,16 @@ impl Sender {
     /// the clock runs a tenth slow until they are within a tick of where
     /// they need to be. Otherwise every later command would reach the world
     /// that much early and wait, and every frame would replay that many ticks.
+    /// A local world that cannot keep 60 ticks a second falls behind for good:
+    /// a tenth slower for each tick settles the clock at the rate it does run.
     pub fn pace(&self) -> f64 {
-        if self.ahead { 0.9 } else { 1. }
+        if self.ahead <= 0. {
+            1.
+        } else if self.local {
+            (1. - 0.1 * self.ahead).max(0.3)
+        } else {
+            0.9
+        }
     }
     /// A local world's count of commands it took after their tick. As the
     /// page's InputLead for its own world: a late command raises the extra
@@ -621,7 +633,7 @@ impl Sender {
             self.infantry_predicted_mouse = false;
             self.last_acked_infantry = HeldInfantry::default();
             self.last_tick = 0.;
-            self.ahead = false;
+            self.ahead = 0.;
         }
         let mut n = 0;
         for at in 0..self.edge_count {
@@ -774,16 +786,25 @@ impl Sender {
             round_trip_seconds: rtt / 1000.,
         })
         .bounded };
-        let tick = target.floor().max(self.last_tick + 1.).min(receiver.latest + 30.);
+        // A slow frame has a command for every tick it spanned. When its first jumps over the
+        // ticks a local world has run meanwhile, the others are of those ticks too: they share its
+        // stamp until they catch up, or the frame would count that time twice.
+        self.frame_tick = if !self.local || (!self.measured && self.last_tick != 0.) { self.last_tick + 1. }
+            else if self.measured { self.frame_tick + 1. } else { target.floor() };
+        let tick = target.floor().max(self.frame_tick).min(receiver.latest + 30.);
         // Measured on a frame's first command: a slow frame's later ones are
         // stamped for the ticks after it and are not ahead of anything.
         if !self.measured {
-            self.ahead = tick > target + 1.;
+            self.ahead = (tick - target - 1.).max(0.);
             self.measured = true;
         }
         self.last_tick = tick;
         self.stamps[self.sequence as usize % 256] = (self.sequence, tick);
         self.history.push(c, look, flight, tick, receiver.own.generation, self.sequence as f64);
+        // Instant Action sends these beside the command. Replay the same sprint and roll.
+        if let Some(controls) = infantry {
+            self.history.set_swbf2_controls(self.sequence as f64, controls);
+        }
         let mut x = [0.; 512];
         let mut at = 0;
         for n in [receiver.epoch, receiver.own.generation, self.sequence as f64, tick] {
@@ -1103,7 +1124,7 @@ impl Sender {
         .bounded };
         let tick = target.floor().max(self.last_tick + 1.).min(receiver.latest + 30.);
         if !self.measured {
-            self.ahead = tick > target + 1.;
+            self.ahead = (tick - target - 1.).max(0.);
             self.measured = true;
         }
         self.last_tick = tick;
@@ -2267,6 +2288,33 @@ mod tests {
     }
 
     #[test]
+    fn local_prediction_keeps_sprint_and_roll_with_their_command() {
+        use bfe_sim::units::infantry::Controls;
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        receiver.enable_local_infantry_view();
+        receiver.welcomed = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        receiver.own.alive = true;
+        let mut sender = Sender::default();
+        sender.local_lateness(0);
+        sender.local_next_tick(1.);
+        for controls in [Controls { sprint: true, ..Default::default() }, Controls { roll: true, ..Default::default() }] {
+            sender.tick_with_infantry(&ClientCommand::default(), &ClientLook::default(), &Default::default(),
+                Some(controls), &receiver, 0., 0.);
+        }
+        let mut pending = Vec::new();
+        sender.history.write_swbf2_controls(&mut pending);
+        assert!(pending[0].sprint && !pending[0].roll);
+        assert!(!pending[1].sprint && pending[1].roll);
+        sender.history.acknowledge(1.);
+        assert!(sender.history.held_swbf2_controls(1.).sprint);
+        sender.history.acknowledge(2.);
+        assert!(!sender.history.held_swbf2_controls(1.).roll);
+    }
+
+    #[test]
     fn a_local_world_gets_commands_one_tick_above_its_next_tick() {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.welcomed = true;
@@ -2288,6 +2336,59 @@ mod tests {
         // The world took one late: a tick more from now on.
         sender.local_lateness(1);
         assert_eq!(step(&mut sender, 104.), 106.);
+    }
+
+    #[test]
+    fn a_slow_frame_moves_a_local_players_stamps_by_the_time_it_took() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        let mut sender = Sender::default();
+        sender.local_lateness(0);
+        let mut world = 0.;
+        // Ticks each frame spans: steady, then hitches, on which the world ran on without commands.
+        for (frame, ticks) in [1, 1, 2, 2, 1, 6, 1, 1, 3, 1, 8, 1].into_iter().enumerate() {
+            let before = sender.command_tick();
+            world += f64::from(ticks);
+            receiver.latest = world;
+            sender.feedback(&mut receiver);
+            for _ in 0..ticks {
+                sender.local_next_tick(world + 1.);
+                sender.tick(&ClientCommand::default(), &ClientLook::default(), &Default::default(), &receiver, 0., 0.);
+                assert!(sender.command_tick() >= world + 2.);
+            }
+            if frame != 0 {
+                assert!((sender.command_tick() - before - f64::from(ticks)).abs() <= 1., "frame {frame}: {before} to {}", sender.command_tick());
+                assert_eq!(sender.pace(), 1., "frame {frame}");
+            }
+        }
+        assert!(sender.command_tick() <= world + 3., "{} at {world}", sender.command_tick());
+    }
+
+    #[test]
+    fn the_command_clock_settles_at_the_rate_of_a_slow_local_world() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        let mut sender = Sender::default();
+        sender.local_lateness(0);
+        let (mut world, mut steps) = (0., 0.);
+        for _ in 0..1200 {
+            world += 0.7;
+            receiver.latest = f64::floor(world);
+            sender.feedback(&mut receiver);
+            steps += sender.pace();
+            while steps >= 1. {
+                steps -= 1.;
+                sender.local_next_tick(receiver.latest + 1.);
+                sender.tick(&ClientCommand::default(), &ClientLook::default(), &Default::default(), &receiver, 0., 0.);
+            }
+            assert!(sender.command_tick() - world < 9., "{} at {world}", sender.command_tick());
+        }
     }
 
     #[test]

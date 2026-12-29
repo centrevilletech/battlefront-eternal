@@ -597,15 +597,10 @@ pub struct Replay {
     restored_repair_note: Option<(usize, f64)>,
     walker_next: f64,
     walker_ahead: bool,
-    // A local 2005 battle's body, taken from the world's own ticks
-    // (`present_local_infantry`) rather than replayed here: nothing of the
-    // player's fires in this client, so the world's records are his shots.
+    // Instant Action keeps the local world's arsenal for HUD, throws and repair,
+    // even when drawing the predicted soldier and his rounds.
     followed: bool,
-    // A local 2005 battle whose own weapons this frame replayed: the body
-    // stays the world's, but his shots are drawn, heard and played from the
-    // trigger press, as in a 2004 battle, and the world's copies are not
-    // shown again.
-    local_shots: bool,
+    local_prediction: bool,
     // The droideka rounds shown ahead of the world.
     walker_guns: WalkerGuns,
     // The reason and life whose prediction last failed, logged once.
@@ -846,7 +841,7 @@ impl Replay {
             walker_next: 0.,
             walker_ahead: false,
             followed: false,
-            local_shots: false,
+            local_prediction: false,
             walker_guns: WalkerGuns::new(),
             failed: None,
             flight_ceiling: None,
@@ -890,17 +885,17 @@ impl Replay {
     }
     /// The player's own shots are shown from this client's own firing (the
     /// replayed arsenal, or a droideka's held trigger), so the world's
-    /// record of each is not shown again. A body drawn from a local battle's
-    /// own ticks is not replayed: its shots are the world's records.
+    /// record of each is not shown again. Local 2005 battles handle rounds
+    /// separately from the restored weapons (see shots_ahead).
     pub fn ahead(&self) -> bool {
         (self.body.is_some() && !self.followed) || self.walker_ahead
     }
     /// The player's own shots come from this client's firing (`shots`): the
     /// replayed body, a droideka's held trigger, or a local 2005 battle's
-    /// replayed weapons beside the world's body. What shows, sounds or plays
+    /// predicted soldier. What shows, sounds or plays
     /// a shot leaves the world's record of each alone when this holds.
     pub fn shots_ahead(&self) -> bool {
-        self.ahead() || self.local_shots
+        self.ahead() || self.local_prediction
     }
     /// The repair tool in the player's hand, as the server's last
     /// correction restored it (see `restored_repair_in`), for `generation`.
@@ -953,7 +948,6 @@ impl Replay {
     /// corrections of `own`.
     pub fn present(&mut self, alpha: f64, dt: f64, loose: &Loose, own: &super::receiver::Own) {
         let zoom = look_zoom(self.predicted_zoom, own.zoom);
-        self.alpha = alpha;
         self.walker = None;
         if own.alive && own.walker && own.mount.is_none() && self.body.is_none() {
             self.walker = Some(self.walker_view.sample(own, self.life, dt));
@@ -965,6 +959,13 @@ impl Replay {
         if let Some(space) = &mut self.space {
             space.present(alpha, dt);
         }
+        self.present_body(alpha, dt);
+        if let Some(shown) = &mut self.displayed {
+            turn_by_loose(&self.owner, loose, shown, zoom);
+        }
+    }
+    fn present_body(&mut self, alpha: f64, dt: f64) {
+        self.alpha = alpha;
         self.displayed = self.body.as_ref().map(|body| self.display.sample(body, self.before.as_ref(), self.look_yaw, self.life, alpha, dt));
         if self.smoother.decay(0.05, dt) || self.displayed.is_none() {
             self.smoother.reset();
@@ -973,12 +974,14 @@ impl Replay {
             for axis in 0..3 {
                 shown.position[axis] += self.smoother.offset[axis];
             }
-            turn_by_loose(&self.owner, loose, shown, zoom);
         }
     }
     /// The tick of the newest predicted body and the tick this frame displays
     /// it at (between the tick before and that one), while a body is predicted.
     pub(crate) fn predicted_ticks(&self) -> Option<(f64, f64)> {
+        if self.followed {
+            return self.local_prediction.then(|| (self.shown_tick, self.displayed_tick()));
+        }
         self.body.as_ref().map(|_| (self.shown_tick, self.shown_tick - 1. + self.alpha))
     }
     /// The predicted zoom factor while the own infantry body is replayed, if any.
@@ -1014,38 +1017,59 @@ impl Replay {
         }
         self.view = [sender.yaw, sender.pitch];
     }
-    /// A local 2005 battle's frame: the own body as the world's ticks have
-    /// it (`present_local_infantry`), and his shots from his own weapons
-    /// replayed over the commands the world has not answered yet, so they
-    /// leave the gun at the trigger press rather than four ticks later when
-    /// the world's records are shown. On foot only; a seat, a droideka or a
-    /// Space battle keeps the world's records.
-    pub(crate) fn present_local(&mut self, r: &Receiver, sender: &Sender) {
-        let on_foot = r.own.alive && r.own.vehicle == 0. && !r.own.walker && r.own.remote.is_none() && r.space.is_none();
+    /// On foot in a local 2005 battle, draw the same movement interval we
+    /// already replay for firing. Keep the sender's per-frame mouse preview.
+    pub(crate) fn present_local(&mut self, r: &Receiver, sender: &Sender, dt: f64) {
+        let on_foot = r.own.alive && r.own.mount.is_none() && r.own.vehicle == 0.
+            && !r.own.walker && r.own.remote.is_none() && r.space.is_none();
         // Local space presents authoritative records without running predict().
         // Move its aim and camera collision bodies to the same tick as the field.
         if r.space.is_some() {
             self.props.frame(r, &mut collision_mut(&self.collision));
         }
-        let mut shots = Vec::new();
-        let replayed = on_foot && self.predict(r, sender).is_ok() && self.body.is_some() && self.fleet.identity.is_none();
-        let predicted_zoom = if replayed { self.predicted_zoom } else { None };
-        if replayed {
-            shots = std::mem::take(&mut self.shots);
+        if on_foot && self.predict(r, sender).is_ok() && self.body.is_some() && self.fleet.identity.is_none() {
+            self.followed = true;
+            self.local_prediction = true;
+            self.present_local_body(sender.history.loose.alpha, dt);
+            if let Some(shown) = &mut self.displayed {
+                apply_local_infantry_aim(shown, r, sender);
+            }
+            self.restore_local_weapons(r, sender);
+        } else {
+            self.present_local_infantry(r, sender);
         }
-        self.present_local_infantry(r, sender);
-        self.predicted_zoom = predicted_zoom;
-        if replayed {
-            self.shots = shots;
+    }
+    /// Stairs are drawn as the local world climbs them. The body counts the ground's lifts from
+    /// the correction it was replayed from, a new count at every tick here, so the online stair
+    /// offset would drop him a step and creep back.
+    fn present_local_body(&mut self, alpha: f64, dt: f64) {
+        for body in self.body.iter_mut().chain(&mut self.before) {
+            body.ground_adjustment = 0.;
         }
-        self.local_shots = replayed;
+        self.present_body(alpha, dt);
     }
     pub(crate) fn present_local_infantry(&mut self, r: &Receiver, sender: &Sender) {
         self.followed = true;
-        self.local_shots = false;
+        self.local_prediction = false;
         self.predicted_zoom = None;
         self.shots.clear();
         self.walker_ahead = false;
+        self.before = None;
+        self.smoother.reset();
+        self.body = r.infantry_view.as_ref().and_then(|view| view.sample(r.clock.shown));
+        self.displayed = self.body.clone();
+        if let Some(shown) = &mut self.displayed {
+            if let Some(constants) = self.classes.get(r.own.class).and_then(Option::as_ref) {
+                let class = Soldier::take(constants, &[]);
+                shown.max_turn = class.max_turn;
+                shown.max_pitch = class.max_pitch;
+                shown.pitch_limits = class.pitch_limits;
+            }
+            apply_local_infantry_aim(shown, r, sender);
+        }
+        self.restore_local_weapons(r, sender);
+    }
+    fn restore_local_weapons(&mut self, r: &Receiver, sender: &Sender) {
         self.weapon_count = 0;
         if r.own.alive && r.checkpoint_length != 0 && r.own.remote.is_none() {
             let checkpoint = &r.checkpoint[..r.checkpoint_length];
@@ -1063,17 +1087,6 @@ impl Replay {
                 self.weapon_count = self.arsenal.rows.len();
             }
         }
-        self.body = r.infantry_view.as_ref().and_then(|view| view.sample(r.clock.shown));
-        self.displayed = self.body.clone();
-        if let Some(shown) = &mut self.displayed {
-            if let Some(constants) = self.classes.get(r.own.class).and_then(Option::as_ref) {
-                let class = Soldier::take(constants, &[]);
-                shown.max_turn = class.max_turn;
-                shown.max_pitch = class.max_pitch;
-                shown.pitch_limits = class.pitch_limits;
-            }
-            apply_local_infantry_aim(shown, r, sender);
-        }
         self.note_restored_repair(r, sender);
     }
 
@@ -1082,6 +1095,7 @@ impl Replay {
     /// state, and the reason is logged once per reason and life.
     pub fn frame(&mut self, r: &Receiver, sender: &Sender) {
         self.followed = false;
+        self.local_prediction = false;
         let Err(reason) = self.predict(r, sender) else {
             self.note_restored_repair(r, sender);
             return;
@@ -1938,7 +1952,31 @@ mod loose_tests {
         assert!((frames[3] - next_tick).abs() < 1e-12, "{} {next_tick}", frames[3]);
     }
 
-    // Local 2005 infantry runs without client-side body prediction: body
+    // Walking up a slope the ground lifts him 4 cm a tick, and the replay counts those lifts from
+    // the newest correction, two or three ticks ago by turns. He must be drawn rising evenly.
+    #[test]
+    fn a_local_climb_is_drawn_evenly_whatever_the_number_of_replayed_ticks() {
+        let dir = std::env::temp_dir().join(format!("bfe-client-local-climb-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        super::invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = Replay::new(&content).unwrap();
+        for frame in 0..240 {
+            let (tick, alpha) = (f64::from(frame / 2 + 1), f64::from(frame % 2) / 2.);
+            let replayed = f64::from(3 - frame % 2);
+            let at = |tick: f64, ticks: f64| Soldier { position: [0., 0.04 * tick, 0.], ground_adjustment: 0.04 * ticks, ..Default::default() };
+            replay.before = Some(at(tick - 1., replayed - 1.));
+            replay.body = Some(at(tick, replayed));
+            replay.present_local_body(alpha, 1. / 120.);
+            let (shown, expected) = (replay.displayed.as_ref().unwrap().position[1], 0.04 * (tick - 1. + alpha));
+            // The first frame of a life is drawn at the body.
+            assert!(frame == 0 || (shown - expected).abs() < 1e-9, "frame {frame}: {shown} {expected}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // When local 2005 infantry has no client-side body prediction, body
     // position interpolates on `clock.shown` while look angles come from
     // `Sender`'s lag-free pointer preview so mouse turns stay monotonic across
     // 60 Hz step drains and server acknowledgements at high frame rates.

@@ -571,7 +571,7 @@ Turret gunners shown in the open are struck through their posed body (docs/live-
 - **Space crouched or prone:** after 0.5 s, it stands the soldier up instead, if a ray from 0.55 m up has 1.35 m of headroom.
 - **Space with the stick hard to one side** (sideways over 0.9, more sideways than forward) dives that way from a stand or crouch. A dive drives sideways at 1.7 x `MaxStrafeSpeed`, with 0.1 of the forward stick and 0.6 of turning. It uses the crouched body and lasts 0.75 of the dive clip, then returns to the stance it started from.
 - **Landing:** a jump or fall lasts at least 0.3 s before it can land, and landing returns the soldier to standing. A landing after more than 2 s in the air is hard and holds the soldier still for 0.5 s.
-- **Thrown:** an explosion's push of more than 2 m/s upward throws the soldier (gravity 13.5 while thrown). Coming down after at least 0.3 s, he tumbles on if he moves faster than 6 m/s over the ground (from 3 to 6 m/s, 7 times in 10), until he is slower than 4 m/s after half a second or 2.5 s have passed. Then he slides until he is nearly still or a second has passed, and gets up, held for 1.9 s. He is crouched while he tumbles and slides, and can neither move nor fire until he stands. In the air he flails and somersaults at a random speed of up to 10 radians a second either way. A soldier the blast kills is thrown all the same and lands dead in the `thrown_*` rest pose, and a body already lying on the field is thrown too (a droid that blew apart has nothing left to throw). Every soldier on foot a blast kills also gets 5 m/s away from it (the EMP launcher and the CIS mortar, which do not push, send their kills sliding). A living soldier already thrown is not pushed again until he lands. In the retail data every pushing explosion's push radius lies inside its full-damage radius (the thermal detonator's 320 damage and 10 push both reach 4.5 m), so with 300 health it is the killed soldier who flies.
+- **Thrown:** an explosion's push of more than 2 m/s upward throws the soldier (gravity 13.5 while thrown). Coming down after at least 0.3 s, he tumbles on if he moves faster than 6 m/s over the ground (from 3 to 6 m/s, 7 times in 10), until he is slower than 4 m/s after half a second or 2.5 s have passed. Then he slides until he is nearly still or a second has passed, and gets up, held for 1.9 s. He is crouched while he tumbles and slides, and can neither move nor fire until he stands. In the air he flails and, from the moment he is thrown, somersaults about his pelvis (`bone_root`, whose own turn in the clip is replaced; not `DummyRoot`, which lies at his feet) at a random speed of up to 10 radians a second either way: head over heels when thrown forward or back, in a cartwheel when thrown sideways. A soldier the blast kills is thrown all the same and lands dead in the `thrown_*` rest pose, and a body already lying on the field is thrown too (a droid that blew apart has nothing left to throw). Every soldier on foot a blast kills also gets 5 m/s away from it (the EMP launcher and the CIS mortar, which do not push, send their kills sliding). A living soldier already thrown is not pushed again until he lands. In the retail data every pushing explosion's push radius lies inside its full-damage radius (the thermal detonator's 320 damage and 10 push both reach 4.5 m), so with 300 health it is the killed soldier who flies.
 - **Ceiling:** the mission's `SetMaxFlyHeight` (200 unless set; Cloud City sets −10, Theed −20) pushes anyone in the air back down: within 5 m of it, the vertical speed loses 10 × (5 − headroom) m/s per second.
 - **Leaving the ground standing:** the stand state's timer doubles as a drop timer. It jumps to 10.3 when the soldier leaves the ground (to 10 if the soldier had stood for 5 s), and past 11 the soldier falls, so after 0.7 s (or 1.0 s). Touching down again from there sets the timer to 5. Crouched or prone, a drop never turns into a fall.
 - **Landing hard hurts:** see "Collision damage". A landing plays `Land` and the weapon's `LandSound`, soft and hard alike; the damage plays `HurtSound` or `DeathSound` as any other.
@@ -1445,6 +1445,25 @@ rules are unverified. This implementation treats the asteroid memory pool
 as a hint and uses the requested count within the limits above. Objects
 drift freely. Destroyed objects cannot be repaired or respawned. A
 `ChildAsteroid` reference alone does not spawn fragments.
+
+### Fish in 2004 battles
+
+A mission script puts fish in its map's water with `SetNumFishTypes(n)` (up
+to three) and `SetFishType(index, length, texture)`. Kashyyyk: Docks and
+Yavin 4: Temple do, each with one type 0.8 m long. The optional
+`maps/<map>/fish/fish.json` lists the types by mission in `missions`.
+Each type has a `texture` name and a `size` in metres. The `textures`
+table maps each name to a picture beside this file. The whole folder is
+outside both the content fingerprint and the play digest.
+
+As in the original, up to ten fish swim about 35 m ahead of the camera,
+halfway between the bed and the surface, at 3 m/s. They turn back where the
+water ends or shoals, and leave after five seconds out of view. A blast in
+the water harms none of them. It adds dead ones (one, and one more for every
+two metres of its damage radius, up to nine) while there are fewer than
+twenty fish in all, and only when the blast is in or near the view and within
+400 m. Those rise, turn over on the surface and drift the way
+the water moves until it ends.
 
 ### Ambient birds in 2005 missions
 

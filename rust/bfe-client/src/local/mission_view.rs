@@ -75,6 +75,48 @@ pub(crate) fn unmanned_gun_label(entity: Option<&str>) -> Label {
     out
 }
 
+/// Whether a kill notice involves `local_slot` as either killer or victim.
+pub(crate) fn kill_involves_local(
+    local_slot: Option<usize>,
+    killer: Option<Participant>,
+    victim: Participant,
+) -> bool {
+    local_slot.is_some_and(|slot| victim.slot == slot || killer.is_some_and(|k| k.slot == slot))
+}
+
+/// Index to drop when a bounded 32-entry notice queue is full.
+/// Once more than sixteen non-local kills are queued, drop the oldest of those
+/// instead of evicting an earlier local kill or mission notice. The sixteen kept
+/// fill any message list of up to sixteen rows (the game's has eight), so with
+/// `KILL FEED` at `ALL` such a list shows what it would if the oldest notice went.
+pub(crate) fn evict_notice<'a>(
+    notices: impl IntoIterator<Item = &'a NoticeAt>,
+    local_slot: Option<usize>,
+) -> usize {
+    const KEEP_OTHER_KILLS: usize = 16;
+    let mut other_kills = 0usize;
+    let mut oldest_other_kill = None;
+    for (i, n) in notices.into_iter().enumerate() {
+        let is_other_kill = matches!(
+            n.value,
+            Notice::Kill { killer, victim, .. }
+                if !kill_involves_local(local_slot, killer, victim)
+                    && (local_slot.is_some() || (!victim.human && !killer.is_some_and(|k| k.human)))
+        );
+        if is_other_kill {
+            if oldest_other_kill.is_none() {
+                oldest_other_kill = Some(i);
+            }
+            other_kills += 1;
+        }
+    }
+    if other_kills > KEEP_OTHER_KILLS {
+        oldest_other_kill.unwrap_or(0)
+    } else {
+        0
+    }
+}
+
 /// The deadline the HUD's timer counts to, made in this one place for the
 /// local world's view and the replicated one: a running timer's due tick. A
 /// stopped timer shows nothing, and once the match is over the clock stands
@@ -769,9 +811,11 @@ impl History {
         world.visit_mission_systems(|system| out.systems.push(System { name: label(system.name), state: system.unnamed() }));
         out.ships = ship_art(world.mission_ships());
         out.notices.retain(|n| listed(n.until, tick));
+        let local_slot = out.local_character.map(|(slot, _)| slot);
         let mut notice = |value: Notice| {
             if out.notices.len() == 32 {
-                out.notices.remove(0);
+                let drop_at = evict_notice(out.notices.iter(), local_slot);
+                out.notices.remove(drop_at);
             }
             self.sequence = self.sequence.saturating_add(1);
             out.notices.push(NoticeAt {
@@ -1098,5 +1142,69 @@ mod medal_tests {
         assert_eq!(said(&mut net, Some((3, earned)), false), ["game.awards.bonus.frenzy"]);
         // Another place is a new player: nothing is said for what it had.
         assert!(said(&mut net, Some((4, Tally { medals: [2; 9], bonus: 0x1ff, ..Tally::default() })), false).is_empty());
+    }
+
+    #[test]
+    fn a_burst_of_bot_kills_does_not_evict_own_kills_or_mission_messages() {
+        use super::{evict_notice, label, NoticeAt, Participant};
+        let me = Participant { slot: 0, human: true, class: Some(1) };
+        let bot_a = Participant { slot: 1, human: false, class: Some(2) };
+        let bot_b = Participant { slot: 2, human: false, class: Some(3) };
+        let mut queue: Vec<NoticeAt> = Vec::with_capacity(32);
+        let push = |queue: &mut Vec<NoticeAt>, seq: u32, value: Notice| {
+            if queue.len() == 32 {
+                let drop_at = evict_notice(queue.iter(), Some(0));
+                queue.remove(drop_at);
+            }
+            queue.push(NoticeAt { sequence: seq, until: 400 + seq, value });
+        };
+        push(&mut queue, 1, Notice::message(None, "mission.objective"));
+        push(&mut queue, 2, Notice::Kill { killer: Some(me), victim: bot_a, weapon: label("") });
+        for seq in 3..=60 {
+            push(&mut queue, seq, Notice::Kill { killer: Some(bot_a), victim: bot_b, weapon: label("") });
+        }
+        assert_eq!(queue.len(), 32);
+        assert_eq!(queue[0].sequence, 1, "mission notice survived the bot burst");
+        assert_eq!(queue[1].sequence, 2, "own kill survived the bot burst");
+        assert_eq!(queue.last().unwrap().sequence, 60, "newest bot kills remain for ALL mode");
+        let bot_kills = queue.iter().filter(|n| n.sequence >= 3).count();
+        assert!(bot_kills >= 16, "at least one full screen of recent bot kills stays queued");
+    }
+
+    /// With `KILL FEED` at `ALL` the newest sixteen lines are those of a queue that always drops
+    /// its oldest notice, whatever mix of kills, messages and voice-overs came.
+    #[test]
+    fn the_newest_lines_are_those_of_a_plain_queue() {
+        use super::{evict_notice, label, NoticeAt, Participant};
+        let actor = |slot, human| Participant { slot, human, class: None };
+        let shown = |queue: &[NoticeAt]| -> Vec<u32> {
+            queue.iter().rev().filter(|n| !matches!(n.value, Notice::Voice { .. })).take(16).map(|n| n.sequence).collect()
+        };
+        for local in [Some(0), None] {
+            for seed in 1..=200u32 {
+                let (mut kept, mut plain): (Vec<NoticeAt>, Vec<NoticeAt>) = Default::default();
+                let mut random = seed;
+                for sequence in 1..=300 {
+                    random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let value = match (random >> 16) % (4 + seed % 20) {
+                        0 => Notice::message(None, "mission.objective"),
+                        1 => Notice::voice(None, "creak"),
+                        2 => Notice::Kill { killer: Some(actor(0, true)), victim: actor(1, false), weapon: label("") },
+                        _ => Notice::Kill { killer: Some(actor(1, false)), victim: actor(2, false), weapon: label("") },
+                    };
+                    if kept.len() == 32 {
+                        kept.remove(evict_notice(&kept, local));
+                    }
+                    if plain.len() == 32 {
+                        plain.remove(0);
+                    }
+                    let notice = NoticeAt { sequence, until: 300 + sequence, value };
+                    kept.push(notice);
+                    plain.push(notice);
+                    // Not one line fewer or more.
+                    assert_eq!(shown(&kept), shown(&plain), "seed {seed}, notice {sequence}");
+                }
+            }
+        }
     }
 }

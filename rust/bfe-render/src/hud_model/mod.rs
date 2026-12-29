@@ -186,10 +186,12 @@ struct Message {
     len: usize,
     color: Color,
     age: f64,
+    /// True for a kill line that did not involve the local player (AI hero or other player).
+    other_kill: bool,
 }
 impl Default for Message {
     fn default() -> Self {
-        Self { text: 0, line: [0; 512], len: 0, color: [0.; 4], age: 0. }
+        Self { text: 0, line: [0; 512], len: 0, color: [0.; 4], age: 0., other_kill: false }
     }
 }
 #[derive(Clone, Copy)]
@@ -567,6 +569,27 @@ impl HudModel {
         }
     }
 
+    /// Marks the most recently pushed feed line as a kill that did not involve the local player.
+    pub fn mark_other_kill(&mut self) {
+        if let Some(last) = self.message_count.checked_sub(1) {
+            self.messages[last].other_kill = true;
+        }
+    }
+
+    /// Immediately removes any non-local kill lines currently in the feed, keeping the local
+    /// player's own kills and deaths, chat and notices in order.
+    pub fn drop_other_kills(&mut self) {
+        let mut n = 0;
+        for i in 0..self.message_count {
+            let line = self.messages[i];
+            if !line.other_kill {
+                self.messages[n] = line;
+                n += 1;
+            }
+        }
+        self.message_count = n;
+    }
+
     fn push_message(&mut self, message: Message) {
         if self.message_count == 5 {
             self.messages.copy_within(1..5, 0);
@@ -708,6 +731,11 @@ impl HudModel {
         self.fonts[0].draw(&mut self.batch, m, 0.5, y + 0.5, text, SHADOW, 2, scale, scale, 0.);
         self.fonts[0].draw(&mut self.batch, m, 0., y, text, [242. / 255., 239. / 255., 230. / 255., 1.], 2, scale, scale, 0.);
     }
+    /// Append a short notice to the spectator's map or empty camera batch.
+    pub fn spectator_notice(&mut self) {
+        self.instrument(Instrument::Performance, Self::draw_stats_line);
+    }
+
     fn instrument(&mut self, role: Instrument, publish: impl FnOnce(&mut Self)) {
         let first = self.batch.count;
         publish(self);

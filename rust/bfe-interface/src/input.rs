@@ -434,7 +434,7 @@ impl MenuInput {
                 };
                 let outcome = modal.on_key(code);
                 if outcome != KeyCaptureOutcome::Ignored {
-                    stack.sounds.play(SoundCue::MenuAccept);
+                    // Controls plays the cue after checking cross-seat conflicts.
                     return MenuInputEvent::KeyCapture(outcome);
                 }
             }
@@ -549,7 +549,7 @@ impl MenuInput {
             let code = if dy < 0 { "WheelUp" } else { "WheelDown" };
             let outcome = modal.on_key(code);
             if outcome != KeyCaptureOutcome::Ignored {
-                stack.sounds.play(SoundCue::MenuAccept);
+                // As for mouse buttons, let Controls validate before playing the cue.
                 return MenuInputEvent::KeyCapture(outcome);
             }
             return MenuInputEvent::None;

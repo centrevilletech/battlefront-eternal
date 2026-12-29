@@ -4,11 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Every menu scrollbar can be dragged with the mouse. Built by Dylan (nalyDzzz).
-New: Battlefront (2004) shows who sits in each vehicle seat, and empty vehicles are grey on the map (thanks En-REEEE-Kay and davidshort3266).
-New: Fixed guns in Battlefront II use their own sight. Press Zoom at a gun, then hold W or S to adjust it. Built by Dylan (nalyDzzz).
-New: Battles load faster in both games, and command post holograms are back on Geonosis in Battlefront (2004).
-Fixed: AT-AT guns stay on its head, walkers no longer slide through turns, and Hoth walkers have their footsteps back (thanks Sheogorath).
-Fixed: Battlefront II recon droids fire with sound and their self destruct hurts. The Hoth dish turret's damage grows with its charge.
-Fixed: Ewok spears hit Scout Troopers, Geonosians can steer in flight, and the crosshair no longer spots soldiers through walls.
-Fixed: Blaster bolts show over water, the camera stays behind a prone soldier, and one bad map no longer stops a whole add on from working.
+New: Utilities keys for screenshots, pause and stats in Control Options. F12 saves a picture without pausing. Built by Dylan (nalyDzzz).
+New: Servers show their ping through a relay or a closed port too, and more of them can be joined once their host updates.
+New: Fish swim again at Kashyyyk Docks and Yavin 4 Temple in Battlefront (2004), and blasts in the water float dead ones up.
+New: Mac setup helps you download either classic Battlefront from Steam.
+Fixed: Your soldier answers the keys sooner in Battlefront II Instant Action, and vehicle guns kick back when they fire.
+Fixed: Your walker's bolts stay visible for their whole flight, and bolts and sabers keep their color over sand. Color by Dylan (nalyDzzz), thanks davidshort3266.
+Fixed: Battlefront II space battles play their hangar announcements and online weapon sounds, and engines stop when a vehicle is destroyed.
+Fixed: The Bothan Spy's cloak flickers as in the original game and hides him from bots (thanks ArthurClayKingOfTheBritons).

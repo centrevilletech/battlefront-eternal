@@ -44,6 +44,22 @@ fn the_tooltip_setting_costs_no_allocation_per_frame() {
 }
 
 #[test]
+fn dropping_other_kills_in_the_2004_hud_costs_no_allocation() {
+    use bfe_render::hud_model::{layout::HudCommand as C, layout::HudFrame as H, HudModel};
+    let mut hud = HudModel::new();
+    hud.input[H::KILL_TEMPLATES + 3] = hud.add_text("%s KILLED %s", true) as f64;
+    let a = hud.add_text("A", true) as f64;
+    let b = hud.add_text("B", true) as f64;
+    let allocations = counted(|| {
+        hud.event(C::KILL, 3., a, b, 2.);
+        hud.mark_other_kill();
+        hud.drop_other_kills();
+        black_box(&hud);
+    });
+    assert_eq!(allocations, 0);
+}
+
+#[test]
 fn browser_rows_cost_no_allocation_per_frame() {
     let rows: Vec<ServerEntry> = [
         r#"{"id":"a","battle":{"map":"kam1","era":"cw"},"rotation":["swbf1/kam1:rep:conquest"]}"#,

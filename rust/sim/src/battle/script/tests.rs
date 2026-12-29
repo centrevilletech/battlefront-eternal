@@ -22,6 +22,7 @@ use crate::world::owner::World as Root;
 
 mod bot_blade;
 mod campaign;
+mod dispenser_life;
 mod flight_approaches;
 mod flight_sorties;
 mod selection;

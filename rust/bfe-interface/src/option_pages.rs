@@ -10,6 +10,7 @@ mod audio_language;
 mod battle_controls;
 mod controller;
 mod renderer;
+mod utility;
 pub use renderer::RESTART_RENDERER;
 pub use controller::{PadButton, PadEvent, PadOptions, PadPage, PadRow, BUTTONS_PAGE as PAD_BUTTONS_PAGE, SETTINGS_PAGE as PAD_SETTINGS_PAGE};
 pub use battle_controls::CapturePointer;
@@ -698,6 +699,7 @@ fn build_controls_top_items(
     strings: &HashMap<String, String>,
 ) -> Vec<OptionsItem> {
     let keys: &[&str] = match tab {
+        crate::hotkeys::utility::TAB => &[],
         "starfighter" => &["flightSensitivity", "invertFlightY", "flightResponseCurve"],
         "vehicle" => &["mouseSensitivity", "invertMouse", "turretTurnAssist"],
         _ => &["mouseSensitivity", "invertMouse"],
@@ -741,6 +743,9 @@ fn build_controls_binding_entries(
     settings: &Settings,
     strings: &HashMap<String, String>,
 ) -> Vec<ListEntry> {
+    if tab == crate::hotkeys::utility::TAB {
+        return utility::entries(settings, GameFamily::Swbf1, strings);
+    }
     // Select `flightBindings` on the `starfighter` tab and `keyBindings` on `infantry`/`vehicle`.
     let bindings = if tab == "starfighter" {
         let saved_val = settings.get("flightBindings");
@@ -800,7 +805,7 @@ pub fn controls_page(settings: &Settings, ctx: &OptionsContext, active_tab: &str
             }
         })
         .collect();
-    let tabs = TabsWidget::new("tabs", tab_items, active_tab, cw.tab_y, 24.0, FONT_TINY);
+    let tabs = TabsWidget::new("tabs", utility::add_tab(tab_items), active_tab, cw.tab_y, 24.0, FONT_TINY);
 
     // Sensitivity and Y-invert option rows above the bindings list.
     let top_opts = OptionsWidget::with_layout(
@@ -1358,6 +1363,29 @@ mod tests {
     }
 
     #[test]
+    fn kill_feed_switches_between_all_and_own_in_the_menu_and_both_battles() {
+        for family in [None, Some(GameFamily::Swbf1), Some(GameFamily::Swbf2)] {
+            let ctx = OptionsContext { in_battle: family.is_some(), battle_family: family, ..Default::default() };
+            let mut ctrl = OptionsController::new(Settings::new(), ctx);
+            ctrl.open_page("game");
+            let row = |ctrl: &OptionsController| {
+                let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else { panic!() };
+                opts.items.iter().find(|item| item.id == "killFeed").unwrap().clone()
+            };
+            let shown = row(&ctrl);
+            assert_eq!((shown.label.as_str(), shown.value_text.as_str()), ("KILL FEED", "ALL"));
+            assert!(shown.note.contains("CHAT AND OBJECTIVES"));
+            for (dir, mode, text) in [(1, "own", "MY KILLS AND DEATHS"), (1, "all", "ALL"), (-1, "own", "MY KILLS AND DEATHS")] {
+                ctrl.apply_event(MenuInputEvent::StepOption { key: "killFeed".into(), dir });
+                assert_eq!(ctrl.settings.get_string("killFeed"), mode);
+                assert_eq!(row(&ctrl).value_text, text);
+            }
+            reset_page("game", &mut ctrl.settings);
+            assert_eq!(ctrl.settings.get_string("killFeed"), "all");
+        }
+    }
+
+    #[test]
     fn picture_sliders_work_in_the_menu_and_both_battles() {
         for family in [None, Some(GameFamily::Swbf1), Some(GameFamily::Swbf2)] {
             let ctx = OptionsContext { in_battle: family.is_some(), battle_family: family, ..Default::default() };
@@ -1461,7 +1489,8 @@ mod tests {
         assert_eq!(ctrl.controls_family, GameFamily::Swbf1);
         ctrl.on_key_down("ArrowRight", false);
         let Some(Widget::Tabs(tabs)) = ctrl.stack.top().unwrap().widget("tabs") else { panic!() };
-        assert_eq!(tabs.tabs.len(), 5);
+        assert_eq!(tabs.tabs.len(), 6);
+        assert_eq!(tabs.tabs[5].id, "utility");
         assert_eq!(tabs.tabs[0].label, "new tab");
         ctrl.apply_event(MenuInputEvent::Action(WidgetAction::SelectTab("jedi".into())));
         let Some(Widget::List(list)) = ctrl.stack.top().unwrap().widget("bindings") else { panic!() };
@@ -1873,10 +1902,10 @@ mod tests {
         let top = ctrl.stack.top().ok_or("missing options-game top")?;
         assert_eq!(top.id, "options-game");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            // 9 game options + 1 RESET TO DEFAULTS row = 10 rows
-            assert_eq!(opts.items.len(), 10);
+            // 10 game options + 1 RESET TO DEFAULTS row = 11 rows
+            assert_eq!(opts.items.len(), 11);
             assert_eq!(opts.items[0].id, "flightFirstPerson");
-            assert_eq!(opts.items[9].id, "reset");
+            assert_eq!(opts.items[10].id, "reset");
         } else {
             return Err("expected Options widget on gamePage".into());
         }

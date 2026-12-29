@@ -320,6 +320,18 @@ impl EntityRegistry {
     pub fn base_combat(&self) -> &[(String, Value)] {
         &self.combat[..self.combat.len().saturating_sub(self.extra_combat)]
     }
+    /// Drops the base combat definitions a recording's own list (`named`) does not have, so its ids
+    /// name what they did when it was made. A list this content cannot follow changes nothing.
+    pub fn follow_recorded(&mut self, named: &[&str]) {
+        let base = self.base_combat();
+        let mut wanted = named.iter().peekable();
+        let kept: Vec<bool> = base.iter().map(|(path, _)| wanted.next_if(|name| **name == path.as_str()).is_some()).collect();
+        if wanted.next().is_some() {
+            return;
+        }
+        let mut kept = kept.into_iter();
+        self.combat.retain(|_| kept.next().unwrap_or(true));
+    }
 }
 
 /// The battle's posts as the registry names them (entity-spawn-posts.js
@@ -439,5 +451,22 @@ mod tests {
             base_only.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
         );
         assert!(all[split_n].0.contains("awardWeapons"));
+    }
+
+    #[test]
+    fn a_recording_keeps_the_ids_it_was_made_with() {
+        let entry = |name: &str| (name.to_owned(), Value::Null);
+        let registry = || EntityRegistry { combat: ["a", "new", "b", "award"].map(entry).to_vec(), extra_combat: 1, ..Default::default() };
+        let after = |named: &[&str]| {
+            let mut registry = registry();
+            registry.follow_recorded(named);
+            registry.combat.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(after(&["a", "b"]), ["a", "b", "award"]);
+        assert_eq!(after(&["a", "new", "b"]), ["a", "new", "b", "award"]);
+        // One this content lacks, or in another order: refused as before.
+        for named in [&["a", "gone", "b"][..], &["b", "a"]] {
+            assert_eq!(after(named), ["a", "new", "b", "award"]);
+        }
     }
 }

@@ -1821,6 +1821,7 @@ impl Scene {
         // receiver. It still needs live skin, attachment and cloth meshes.
         let actor_images = live || characters.is_some();
         let bird_flock = bfe_content_native::placed::birds::Flock::admit(&mut content, &mut placed)?;
+        let fish = if live { bfe_content_native::placed::fish::Shoal::admit(&mut content, &mut placed)? } else { None };
         let mut modern = if bfe_interface::options::active_renderer_id() == "opengl" {
             None
         } else {
@@ -2003,6 +2004,10 @@ impl Scene {
                 true,
             )?
         };
+        if let Some(fish) = fish {
+            fish.apply(&mut static_content.records);
+            static_content.fish = Some(fish);
+        }
         if is_swbf2 {
             if let Some(flock) = bird_flock {
                 flock.apply(&mut static_content.records, 0.);
@@ -3481,9 +3486,40 @@ impl Scene {
             characters.set_arrivals(self.arrivals_enhanced);
         }
         (self.infantry.present)(self, receiver, replay, history, camera, dt, camera_dt);
+        self.present_fish(camera, dt, receiver.epoch);
         if let Some(resources) = &mut self.online {
             resources.rumble_feed.frame(receiver, replay, &resources.hud, dt);
         }
+    }
+    /// The fish of the battle's water, about the frame's final camera.
+    fn present_fish(&mut self, camera: &MapCamera, dt: f64, epoch: f64) {
+        struct Pond<'a>(&'a crate::water_host::WaterHost, (&'a crate::online::replay::Collision, u32));
+        impl bfe_content_native::placed::fish::Water for Pond<'_> {
+            fn level(&self) -> f64 {
+                self.0.level()
+            }
+            fn bed(&mut self, x: f64, z: f64) -> Option<f64> {
+                self.0.bed(self.1, x, z)
+            }
+        }
+        let (Some(fish), Some(online), Some(water)) = (&mut self.static_content.fish, &mut self.online, &self.water) else { return };
+        fish.sync_epoch(epoch);
+        let (collision, world) = online.water_collision();
+        let collision = collision.clone();
+        let mut pond = Pond(water, (&collision, world));
+        let (views, _) = camera.snapshot().values.as_chunks::<16>();
+        let view = &views[1];
+        let frustum = bfe_render::math::Frustum::from_matrix(&bfe_render::math::mul(&views[0], view));
+        // The original draws nothing of a blast far off or out of view, its dead fish included.
+        online.combat.present_water_blasts(|at, radius| {
+            let away: f64 = at.iter().zip(camera.position).map(|(a, b)| (a - b).powi(2)).sum();
+            if away <= 400_f64.powi(2) && frustum.sphere(&at, 60.) {
+                fish.blast(at, radius, &mut pond);
+            }
+        });
+        let level = view[2].hypot(view[10]).max(1e-9);
+        fish.frame(dt, camera.position, [-view[2] / level, -view[10] / level], &mut pond, |at, radius| frustum.sphere(at, radius));
+        fish.apply(&mut self.static_content.records);
     }
     fn present_classic(&mut self, receiver:&crate::online::receiver::Receiver,
         replay:&crate::online::replay::Replay, history:&crate::online::replay::History,

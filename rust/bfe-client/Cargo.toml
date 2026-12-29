@@ -53,6 +53,8 @@ bfe-pose = { path = "../bfe-pose" }
 bfe-shell = { path = "../bfe-shell" }
 sha2 = "0.10"
 png = "0.18"
+# Publish complete screenshots without replacing an existing image.
+tempfile = "3"
 # Resample HUD glyph coverage without enabling additional image decoders.
 image = { version = "0.25", default-features = false }
 # Mod card pictures published as WebP (lossy or lossless); the same decoder the renderer uses.
@@ -82,10 +84,10 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 
 [dev-dependencies]
 bfe-test-alloc = { path = "../bfe-test-alloc" }
-# Scratch folders for the wgpu texture and map tests.
-tempfile = "3"
 # The rotation tests run a server, which hosts 2005 battles under the test-only open gate.
 bfe-server = { path = "../bfe-server" }
+# The stand-in directory a join through a closed port is asked through.
+tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 bfe-test-gate = { path = "../bfe-test-gate" }
 # The simulation's test-only readers, for the headless probes (characters::heronet::jedi).
 sim = { path = "../sim", features = ["test-support"] }

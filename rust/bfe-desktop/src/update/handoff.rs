@@ -107,6 +107,40 @@ impl UpdaterContext {
         is_package_managed_path(&self.platform, &self.env, &boot)
     }
 
+    /// Whether a launcher that installs and updates the game itself started this copy.
+    /// Launchers following the `recomplauncher.json` convention (Quiver Launcher among
+    /// them) start the programs they keep with `RECOMPLAUNCHER=1`, or with only
+    /// `RECOMPLAUNCHER_DATA`, so a game's own updater stays off: the launcher replaces the installation, and a second updater
+    /// writing versions into the user folder would only install over it from the other
+    /// side. Such copies still check the feed, as package-managed ones do, so the
+    /// player knows when a new version is out, but never hand off, download or restart
+    /// into one; starting the same installation without those variables updates as usual.
+    pub fn is_launcher_managed(&self) -> bool {
+        is_launcher_managed_env(&self.env)
+    }
+
+    /// Whether anything outside the game installs its updates for it: a system package
+    /// manager ([`UpdaterContext::is_package_managed`]) or the launcher that started it
+    /// ([`UpdaterContext::is_launcher_managed`]). Either way the game's own updater
+    /// reports a new version and leaves the installing to that other program.
+    pub fn is_externally_managed(&self) -> bool {
+        self.is_package_managed() || self.is_launcher_managed()
+    }
+
+    /// Why this updater installs nothing itself, in one line for the log and the menus;
+    /// empty when it does install. A launcher-managed start says so even for an
+    /// installation a package manager also owns, because the launcher is what the
+    /// player will update through.
+    pub fn external_manager_line(&self) -> &'static str {
+        if self.is_launcher_managed() {
+            "started by a launcher: update with that launcher"
+        } else if self.is_package_managed() {
+            "installed as a Debian package: update with your package manager"
+        } else {
+            ""
+        }
+    }
+
     /// macOS: who has to have signed a build that updates the running app, read from the
     /// app's own signature unless the context names it. An error means that signature could
     /// not be read; no update is then fetched or started.
@@ -323,9 +357,24 @@ pub(crate) fn is_package_managed_path(
     text.starts_with("/opt/") || text.starts_with("/usr/")
 }
 
+/// Whether `env` says a launcher keeping the game itself started this copy, which it
+/// does with `RECOMPLAUNCHER=1` (see [`UpdaterContext::is_launcher_managed`]). Only
+/// that exact value counts, so a variable another program happened to leave set to
+/// anything else never turns the updater off by accident.
+///
+/// `1` also tells a game to skip its own first window, so Quiver Launcher leaves the
+/// variable out when the player wants that window (its default) and passes only the
+/// convention's folder, `RECOMPLAUNCHER_DATA`. That copy is kept by the launcher too.
+pub(crate) fn is_launcher_managed_env(env: &BTreeMap<String, String>) -> bool {
+    match env.get("RECOMPLAUNCHER") {
+        Some(value) => value == "1",
+        None => env.get("RECOMPLAUNCHER_DATA").is_some_and(|folder| !folder.is_empty()),
+    }
+}
+
 /// Checks `<root>/versions` for a newer eligible version than the running build.
 pub fn hand_off(ctx: &UpdaterContext) -> HandoffOutcome {
-    if ctx.is_package_managed() {
+    if ctx.is_externally_managed() {
         return HandoffOutcome {
             handed_off: false,
             target: None,
@@ -382,8 +431,8 @@ pub fn hand_off(ctx: &UpdaterContext) -> HandoffOutcome {
 /// version's window is up and this process should end now; an error says why it did not
 /// start, and this process carries on.
 pub fn start_version(ctx: &UpdaterContext, version: &str, extra_env: &[(String, String)]) -> Result<(), String> {
-    if ctx.is_package_managed() {
-        return Err("installed as a Debian package: update with your package manager".to_string());
+    if ctx.is_externally_managed() {
+        return Err(ctx.external_manager_line().to_string());
     }
     let resolved = ctx.resolve_active().ok_or("this build does not update itself")?;
     let candidate = installed_versions(&resolved.root, Some(resolved.plat))
@@ -447,8 +496,9 @@ pub enum CheckOutcome {
         /// The release that lacks this platform's build.
         version: String,
     },
-    /// Running copy is managed by a system package manager (such as the Debian package):
-    /// a newer release is out, and the package manager installs it instead of this updater.
+    /// Running copy is managed from outside the game (a system package manager, such
+    /// as the Debian package, or the launcher that started it): a newer release is
+    /// out, and that other program installs it instead of this updater.
     PackageManaged {
         /// Newer published version string.
         version: String,
@@ -515,7 +565,7 @@ where
             });
         }
 
-        if ctx.is_package_managed() {
+        if ctx.is_externally_managed() {
             return Ok(CheckOutcome::PackageManaged {
                 version: release.version.clone(),
             });
@@ -620,11 +670,13 @@ where
     match step {
         Ok(outcome) => outcome,
         Err(err) => {
-            append_update_log(
-                &resolved.root,
-                Some(&resolved.own_version),
-                &format!("update check failed: {err}"),
-            );
+            if !ctx.is_externally_managed() {
+                append_update_log(
+                    &resolved.root,
+                    Some(&resolved.own_version),
+                    &format!("update check failed: {err}"),
+                );
+            }
             CheckOutcome::Failed(err)
         }
     }

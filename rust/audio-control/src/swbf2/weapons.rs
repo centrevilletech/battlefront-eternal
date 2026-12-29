@@ -17,6 +17,7 @@ pub const MAX_SPACE_ORDNANCE_INPUTS: usize = 256;
 /// listener and time are updated for the current frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SpaceAudioEvent {
+    RoundFired { weapon_hash: u32, position: Point },
     RoundHit { weapon_hash: u32, position: Point },
     RoundExpired { weapon_hash: u32, position: Point },
     Destruction { class_hash: u32, position: Point },
@@ -171,6 +172,13 @@ impl Default for Swbf2WeaponBank {
 }
 
 impl Swbf2WeaponBank {
+    pub(super) fn discard_inputs(&mut self) {
+        self.inputs_len = 0;
+        self.audio_events_len = 0;
+        self.ordnance_pending = false;
+        self.ordnance_inputs_len = 0;
+    }
+
     pub fn push(&mut self, input: SpaceWeaponInput) {
         if self.inputs_len < MAX_SPACE_WEAPONS {
             self.inputs[self.inputs_len] = Some(input);
@@ -505,6 +513,14 @@ impl Phase {
         };
         for ev in events[..event_count].iter().flatten().copied() {
             match ev {
+                SpaceAudioEvent::RoundFired { weapon_hash, position } => {
+                    if let Some(class) = self.swbf2_class_by_hash(weapon_hash) {
+                        let fire_snd = self.sound(class, c::FIRE);
+                        if fire_snd != NONE {
+                            self.play_sound_at(fire_snd, WEAPONS, NONE, Some(position), Some(false));
+                        }
+                    }
+                }
                 SpaceAudioEvent::RoundHit { weapon_hash, position } => {
                     self.play_space_round_hit(weapon_hash, position);
                 }
@@ -910,10 +926,7 @@ impl Phase {
             }
         }
         if let Some(swbf2) = self.swbf2_mut() {
-            swbf2.weapons.inputs_len = 0;
-            swbf2.weapons.audio_events_len = 0;
-            swbf2.weapons.ordnance_pending = false;
-            swbf2.weapons.ordnance_inputs_len = 0;
+            swbf2.weapons.discard_inputs();
         }
     }
 }

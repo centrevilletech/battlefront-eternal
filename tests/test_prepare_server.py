@@ -64,12 +64,20 @@ class ServerLibrary(unittest.TestCase):
         one = self.install(server.SWBF1, self.retail / "Original Game")
         self.assertEqual(server.owned_games(self.retail), {server.SWBF1: one, server.SWBF2: two})
 
+    def test_fish_do_not_require_an_existing_server_to_prepare_its_maps_again(self):
+        self.receipt(server.SWBF1, self.data)
+        path = self.data / ".prepare.json"
+        for generation, failed, kept in [(18, [], False), (19, [], True), (19, ["map:pond"], False)]:
+            path.write_text(json.dumps({"mapImportVersion": generation, "failed": failed}))
+            self.assertEqual(server.current(self.data), kept)
+            self.assertFalse(server.current(self.data, fresh=True))
+
     def test_2004_map_upgrade_keeps_2005_server_and_cached_steps(self):
         import zero_outputs2 as products
         self.receipt(server.SWBF2, self.data)
         path = self.data / ".prepare-swbf2.json"
         record = json.loads(path.read_bytes())
-        for version, supported in [(16, True), (17, True), (18, True), (15, False), (999, False), (None, False)]:
+        for version, supported in [(16, True), (17, True), (18, True), (19, True), (15, False), (999, False), (None, False)]:
             with self.subTest(version=version):
                 path.write_text(json.dumps(dict(record, mapImportVersion=version)))
                 self.assertEqual(server.current(self.data, [server.SWBF2]), supported)

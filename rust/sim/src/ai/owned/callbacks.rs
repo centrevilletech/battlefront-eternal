@@ -12,6 +12,8 @@ pub trait Callbacks {
     fn controller_state(&self,store:&Store,unit:Option<Ref<Unit>>)->Option<f64>;
     fn owns_intent(&self,store:&Store,unit:crate::store::Ref<Unit>)->bool;
     fn weapon_hint_in(&self,w:&mut crate::world::owner::World,unit:crate::store::Ref<Unit>,control:Option<crate::store::Ref<SeatUnit>>)->crate::gen::F2TurretHint;
+    /// Whether these are the bots of an Enhanced Battlefront II battle.
+    fn enhanced_swbf2(&self)->bool;
     fn lease_created(&mut self,lease:Ref<SeatLease>);
     fn controllable(&mut self,w:&mut crate::world::owner::World,lease:Ref<SeatLease>)->Option<Ref<SeatUnit>>;
     /// One tick of the goal bots, for event rules with a goal table only.
@@ -102,6 +104,7 @@ impl<F:Factory> Callbacks for Scope<'_,F> {
     fn weapon_hint_in(&self,w:&mut crate::world::owner::World,unit:crate::store::Ref<Unit>,control:Option<crate::store::Ref<SeatUnit>>)->crate::gen::F2TurretHint {
         self.state.weapon_hint_in(w,unit,control)
     }
+    fn enhanced_swbf2(&self)->bool {self.combat.shared.enhanced_swbf2}
 
     fn lease_created(&mut self,lease:Ref<SeatLease>) {
         // Human leases have no SeatUnit construction callback. They still

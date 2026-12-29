@@ -525,7 +525,8 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 22] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 24] = [
+    "utilityBindings",
     "monitor",
     "enhanceModAudio",
     "serverBrowserPrivacy",
@@ -548,6 +549,7 @@ pub const UNWRITTEN_AT_DEFAULT: [&str; 22] = [
     "audioLanguage2004",
     "audioLanguage",
     "gameplayTips",
+    "killFeed",
 ];
 
 /// Resolves the effective logical UI scale factor from physical window dimensions,
@@ -592,7 +594,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 85] = [
+pub const DEFAULTS: [SettingDefault; 87] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -699,6 +701,7 @@ pub const DEFAULTS: [SettingDefault; 85] = [
     SettingDefault::map("keyBindings"),
     // 36. Player-overridden starfighter key bindings (`{}`).
     SettingDefault::map("flightBindings"),
+    SettingDefault::map("utilityBindings"),
     // Near-scene draw distance, distant terrain LOD, mouse look tuning, and HUD stats line.
     // 37. Near-scene full-detail view distance (`"original"`, `"far"`, `"max"`).
     SettingDefault::s("viewDistance", "original"),
@@ -722,6 +725,8 @@ pub const DEFAULTS: [SettingDefault; 85] = [
     SettingDefault::b("turretTurnAssist", true),
     // Both games' control hints in battle.
     SettingDefault::b("gameplayTips", true),
+    // Both games' kill feed filter (`"all"` or `"own"`).
+    SettingDefault::s("killFeed", "all"),
     // 41. Top-right FPS and frame-timing stats line visibility.
     SettingDefault::b("showStats", true),
     // Profile name (`PROFILE MANAGEMENT`) and front-end visual theme (`"bf1"`, `"bf2"`, `"eternal"`).
@@ -1211,6 +1216,11 @@ impl Settings {
                 *mode = SettingValue::from("disabled");
             }
         }
+        if let Some(mode) = settings.values.get_mut("killFeed") {
+            if !matches!(mode.as_str(), Some("all" | "own")) {
+                *mode = SettingValue::from("all");
+            }
+        }
         // `physicsRate` is fixed at 60 Hz.
         settings
             .values
@@ -1301,7 +1311,9 @@ impl Settings {
             for key in self.changed.keys() {
                 if let Some(v) = self.values.get(key) {
                     // Resetting the game page touches every row, even on an old profile.
-                    if key == "gameplayTips" && v.as_bool() == Some(true) {
+                    if key == "gameplayTips" && v.as_bool() == Some(true)
+                        || key == "killFeed" && v.as_str() == Some("all")
+                    {
                         continue;
                     }
                     values.insert(key.clone(), v.to_json());
@@ -1451,7 +1463,7 @@ impl Settings {
         // An older partial profile only saves this session's changes.
         // Keep these preferences across later edits.
         if matches!(key, "fullscreen" | "monitor" | "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
-            | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio" | "gameplayTips") {
+            | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio" | "gameplayTips" | "killFeed") {
             self.complete = true;
         }
 
@@ -1668,6 +1680,34 @@ mod tests {
         // A value of the wrong kind keeps the default.
         let odd = Settings::from_json_str(r#"{"complete":true,"values":{"gameplayTips":"no"}}"#);
         assert!(odd.get_bool("gameplayTips"));
+    }
+
+    // An untouched profile keeps its bytes; "own" is written and read back, and "all" leaves the file again.
+    #[test]
+    fn kill_feed_defaults_to_all_and_is_written_only_when_own() {
+        let bytes = |s: &Settings| serde_json::to_string(&s.to_desktop_snapshot()).unwrap();
+        assert_eq!(Settings::new().get_string("killFeed"), "all");
+        let mut s = Settings::from_json_str(r#"{"complete":true,"values":{"showStats":false}}"#);
+        assert_eq!(s.get_string("killFeed"), "all");
+        let before = bytes(&s);
+        assert!(!before.contains("killFeed"));
+        s.set("killFeed", "own");
+        assert_eq!(s.to_desktop_snapshot().values["killFeed"], "own");
+        let mut back = Settings::from_json_str(&bytes(&s));
+        assert_eq!(back.get_string("killFeed"), "own");
+        back.set("killFeed", "all");
+        assert_eq!(bytes(&back), before);
+        let mut partial = Settings::from_json_str(r#"{"complete":false,"values":{}}"#);
+        partial.reset_keys(["killFeed", "showStats"]);
+        let reset = partial.to_desktop_snapshot();
+        assert!(!reset.complete);
+        assert!(!reset.values.contains_key("killFeed"));
+        assert!(reset.values.contains_key("showStats"));
+        // An unknown or wrong-typed value keeps the default.
+        let odd_type = Settings::from_json_str(r#"{"complete":true,"values":{"killFeed":true}}"#);
+        assert_eq!(odd_type.get_string("killFeed"), "all");
+        let odd_val = Settings::from_json_str(r#"{"complete":true,"values":{"killFeed":"bots"}}"#);
+        assert_eq!(odd_val.get_string("killFeed"), "all");
     }
 
     #[test]
@@ -1923,7 +1963,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 85);
+        assert_eq!(DEFAULTS.len(), 87);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

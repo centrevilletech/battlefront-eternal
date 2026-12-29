@@ -1150,17 +1150,13 @@ impl Characters {
             as u32;
         self.hidden_own = eyes.then_some((receiver.own.id as u32, receiver.own.generation as u32));
         // The player's own 2005 soldier, while this client predicts him, is
-        // drawn at the prediction's ticks (his poses never wait for the
-        // server's word of them); Instant Action and a 2004 battle draw every
-        // soldier from the records at one clock, as released.
-        let predicted = replay
-            .filter(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none())
-            .and_then(|replay| Some((replay.body.as_ref()?, replay.predicted_ticks()?, replay.smoother.offset)));
+        // drawn at the prediction's ticks in both Instant Action and online play.
+        let soldier = replay.filter(|_| receiver.control_family == bfe_family::GameFamily::Swbf2);
+        let predicted = soldier.and_then(|replay| Some((replay.body.as_ref()?, replay.predicted_ticks()?, replay.smoother.offset)));
         let own_life = (receiver.own.id as u32, receiver.own.generation as u32);
         self.own = Some(own_life);
-        let in_prediction = replay.is_some_and(|_| receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.infantry_view.is_none());
-        self.ahead = in_prediction.then(|| network::Ahead::frame(self.ahead, receiver.epoch, own_life, receiver.own.tick, receiver.clock.shown,
-            predicted.map(|(_, (tick, displayed), _)| network::Predicted { tick, displayed, root: Matrix4::default() }))).flatten();
+        self.ahead = soldier.and_then(|_| network::Ahead::frame(self.ahead, receiver.epoch, own_life, receiver.own.tick, receiver.clock.shown,
+            predicted.map(|(_, (tick, displayed), _)| network::Predicted { tick, displayed, root: Matrix4::default() })));
         // Share the shot policy with muzzle flashes and sounds. In particular,
         // an arc caster is an emitter: the world supplies its release even
         // when the client is replaying other weapons on the same soldier.
@@ -1376,7 +1372,16 @@ impl Characters {
                     slot.hear_throw(throw);
                 }
             }
-            let local = receiver.infantry.filter(|s| s.id == id.0 && s.generation == row[r::GENERATION]);
+            let mut local = receiver.infantry.filter(|s| s.id == id.0 && s.generation == row[r::GENERATION]);
+            // Match the legs to the movement tick. Keep the local world's combo,
+            // saber and contact records, which movement cannot predict.
+            if let Some(sample) = &mut local {
+                if let Some(movement) = soldier.filter(|_| own && predicted.is_some()).and_then(|r| r.swbf2_state()) {
+                    sample.sprint = movement.sprint_time.is_some();
+                    sample.roll = movement.roll;
+                    sample.jump_count = movement.jump_count;
+                }
+            }
             let ahead_swbf2 = if local.is_none() && ahead.is_some() {
                 replay.and_then(|r| r.swbf2_state())
             } else {

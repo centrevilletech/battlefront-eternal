@@ -38,7 +38,17 @@ pub(super) struct MountedSight<'a> {
     targets: &'a [(u32, bfe_sim::units::shapes::HitShape)],
     pub first_person: bool,
 }
-impl MountedSight<'_> {
+impl<'a> MountedSight<'a> {
+    #[cfg(test)]
+    pub(super) fn for_test(
+        input: &'a super::replay::History,
+        collision: &'a super::replay::Collision,
+        world: u32,
+        own: u32,
+        targets: &'a [(u32, bfe_sim::units::shapes::HitShape)],
+    ) -> Self {
+        Self { input, collision, world, ignored: -1, own, targets, first_person: false }
+    }
     pub fn point(&self, from: three::Vector3, direction: three::Vector3) -> three::Vector3 {
         let ray = bfe_sim::collision::Ray {
             ox: from.x, oy: from.y, oz: from.z, dx: direction.x, dy: direction.y, dz: direction.z,
@@ -1095,6 +1105,7 @@ impl Replicas {
         }
         // Mounted rounds need the *current* pose, including seat previews.
         // A missing rig leaves the authoritative launch in charge.
+        let mut recoiled_slot = None;
         for shot in &prediction.shots {
             let (origin, aim, ignored) = if let Some(gun) = shot.vehicle {
                 let Some(ray) = mounted_ray(
@@ -1108,6 +1119,10 @@ impl Replicas {
                 };
                 shot.origin.set(Some(ray.0));
                 shot.direction.set(Some(ray.1));
+                let weapon_id = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
+                if let Some(slot) = self.hulls.kick_predicted(gun, self.own.1, weapon_id, shot.button as usize, shot.tick, tick) {
+                    recoiled_slot = Some(slot);
+                }
                 ray
             } else {
                 let basis = bfe_presentation::aim::Basis::new::<bfe_presentation::cameras::math::V8>(
@@ -1151,6 +1166,9 @@ impl Replicas {
                         .map(|(_, hit)| hit.distance)
                 },
             );
+        }
+        if let Some(slot) = recoiled_slot {
+            self.hulls.refresh_recoil(slot, tick);
         }
         if let (Some(effects), Some(space_history)) = (&mut self.space_effects, &receiver.space) {
             effects.repose_beams(space_history, receiver.clock.shown, Some(&self.turrets), &mut *self.combat);

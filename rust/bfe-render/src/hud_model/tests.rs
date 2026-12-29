@@ -393,6 +393,28 @@ fn switched_off_tooltips_hide_the_2004_hints_and_keep_every_flight_warning() {
     assert_eq!((h.prompt, h.prompt_age), (2., 0.));
 }
 #[test]
+fn dropping_other_kills_clears_non_local_kills_immediately_and_keeps_own_and_notices() {
+    let mut h = model();
+    h.input[H::KILL_TEMPLATES + 3] = h.add_text("%s KILLED %s", true) as f64;
+    let hero = h.add_text("VADER", true) as f64;
+    let me = h.add_text("REX", true) as f64;
+    let droid = h.add_text("DROID", true) as f64;
+    let post = h.add_text("REPUBLIC CAPTURED THE SPIRE", true) as f64;
+
+    h.event(C::MESSAGE, post, 1., 0., 0.);
+    h.event(C::KILL, 3., hero, droid, 2.);
+    h.mark_other_kill();
+    h.event(C::KILL, 3., me, droid, 1.);
+    h.event(C::KILL, 3., hero, droid, 2.);
+    h.mark_other_kill();
+    assert_eq!(h.message_count, 4);
+
+    h.drop_other_kills();
+    assert_eq!(h.message_count, 2);
+    assert_eq!(h.messages[0].text, post as usize);
+    assert_eq!(String::from_utf16(&h.messages[1].line[..h.messages[1].len]).unwrap(), "REX KILLED DROID");
+}
+#[test]
 fn visor_messages_wrap_long_names_without_scaling_or_tinting_desktop_text() {
     let mut h = model();
     h.fonts[0].height = 20.;
@@ -647,6 +669,19 @@ fn on_foot_only_the_primary_reticle_draws_and_takes_the_target_colour() {
     assert_eq!(h.batch.count, 2, "a vehicle seat shows both channels' reticles");
     assert_eq!(h.batch.tint[16..19], [RETICLE[0] as f32, RETICLE[1] as f32, RETICLE[2] as f32]);
 }
+#[test]
+fn a_spectator_notice_appends_to_the_camera_or_map_without_drawing_player_panels() {
+    let mut h = model();
+    h.fonts[0].glyphs.insert(b'6' as u16, Glyph { page: 1, advance: 8., bounds: [0., 0., 7., 12.], uv: [0., 0., 1., 1.] });
+    let _ = write!(h.stats_line, "66");
+    for map in [false, true] {
+        if map { h.spectator_map(); } else { h.batch.begin(); }
+        let before = h.batch.count;
+        h.spectator_notice();
+        assert_eq!(h.batch.count, before + 4);
+    }
+}
+
 #[test]
 fn the_stats_line_draws_with_the_hud_and_not_under_a_covering_overlay() {
     let mut h = model();

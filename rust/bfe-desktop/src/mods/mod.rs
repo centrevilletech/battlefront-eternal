@@ -1499,6 +1499,9 @@ impl ModContext {
         // The tools' reasons ride with their headline, one per line, so the screen and the
         // record can show why nothing could be prepared (the full list stays in the receipt).
         let detailed_error = |headline: String| -> String {
+            if progress.busy {
+                return headline;
+            }
             let mut all: Vec<String> = progress.problems.clone();
             if let Ok((_, _, receipt_problems, _)) = prepare::read_receipt(&output) {
                 for problem in receipt_problems {
@@ -1531,6 +1534,10 @@ impl ModContext {
         if let Err(err) = outcome {
             let (phase, label) = if err == CANCELLED_MSG {
                 (ModInstallPhase::Cancelled, "Cancelled")
+            } else if progress.busy {
+                // The other run can still finish this mod: a failure on its record would keep
+                // MODS from picking the finished files up.
+                (ModInstallPhase::Failed, "Preparation failed")
             } else {
                 record.problems.retain(|p| !p.starts_with(PREPARATION_FAILED));
                 record.problems.push(format!("{PREPARATION_FAILED}{err}"));
@@ -1989,6 +1996,7 @@ impl ModContext {
         if let Some(files) = catalogue_parts_beside(entry, path) {
             return self.install_package_files(entry, &files, cancel, &mut on_progress);
         }
+        not_the_main_zip(entry)?;
         if let Some(pinned) = entry.sha256.as_deref() {
             let (_, sha) = hash_file(path)?;
             if !sha.eq_ignore_ascii_case(pinned) {
@@ -2007,6 +2015,7 @@ impl ModContext {
     pub fn inspect_catalogue_file(&self, entry: &CatalogueEntry, path: &Path) -> Result<ModInspection, String> {
         let prepared = self.prepared_games();
         let Some(files) = catalogue_parts_beside(entry, path) else {
+            not_the_main_zip(entry)?;
             let (mut inspection, _) = inspect_mod_source(path, prepared)?;
             settle_game(&mut inspection, Some(entry.game), prepared);
             return Ok(inspection);
@@ -2304,6 +2313,14 @@ fn catalogue_parts_beside(entry: &CatalogueEntry, path: &Path) -> Option<Vec<Pac
     Some(files)
 }
 
+/// Refuses a file that is not `entry`'s when all its required parts come in one ZIP, so another
+/// mod never installs under its name.
+fn not_the_main_zip(entry: &CatalogueEntry) -> Result<(), String> {
+    entry.main_zip().map_or(Ok(()), |(main, _)| {
+        Err(format!("This doesn't match {}. In ADD A MOD, select the complete {main}, still zipped.", entry.name))
+    })
+}
+
 /// The release an install of a package's layers is of: the first one the given layers say (in
 /// the order given, the player's chosen download first), else the first one the installed
 /// layers kept with them say.
@@ -2349,17 +2366,46 @@ fn catalogue_layers(
             continue;
         }
         let first = hint.unwrap_or(1);
-        let found = match package::open_layers(path, first)? {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Diagnose the file that failed, which can be a neighbouring add-on.
+        // A name pattern alone must not turn an ordinary mod into this package.
+        let problem = |reason: String| {
+            let Some((main, _)) = entry.main_zip() else { return reason };
+            // A future numbered part can share the optional add-on's position.
+            let said = identify::read(path);
+            let addon = entry.part_known_as(name, said.title.as_deref(), said.archive.as_deref())
+                .and_then(|n| entry.parts.get(n as usize - 1)).filter(|p| p.optional);
+            if let Some(extra) = addon.and_then(|p| p.file_names.first()) {
+                format!("{name}: {reason} Replace this add-on with a complete {extra} beside {main}, then select the main ZIP.")
+            } else {
+                format!("{name}: {reason} In ADD A MOD, select the complete {main} by itself, still zipped.")
+            }
+        };
+        let found = match package::open_layers(path, first).map_err(problem)? {
             Some(found) => found,
+            None if entry.main_zip().is_some() => return Err(problem("No package installers or parts found.".into())),
             None => vec![package::plain_layer(path, first)?],
         };
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let download_listed = entry.listed_name(name, None, None);
         let taken: BTreeSet<u32> = layers.iter().map(|l| l.part.part).collect();
         let mut numbered = Vec::new();
         for mut layer in found {
             let own = own_number(&layer.part);
             let known = entry.part_known_as(&layer.part.file_name, Some(&layer.part.title), layer.part.archive.as_deref());
+            if entry.main_zip().is_some() {
+                // open_layers also opens ordinary nested archives. A matching outer name and
+                // "Part 1.zip" inside it are not evidence of a part of the listed package.
+                let part = &layer.part;
+                let described = layer.has_embedded_title || part.archive.is_some() || part.version.is_some();
+                let listed = (layer.is_installer() || described) && entry.part_of(&part.file_name).is_some();
+                let identified = entry.identify.as_ref().is_some_and(|id| {
+                    (layer.has_embedded_title && id.titles.iter().chain(&id.products).any(|t| identify::says_words(&part.title, t)))
+                        || part.archive.as_ref().is_some_and(|a| id.archives.iter().any(|n| n.eq_ignore_ascii_case(a)))
+                });
+                if !listed && !identified {
+                    return Err(problem(format!("{} is not a recognized part of {}.", part.file_name, entry.name)));
+                }
+            }
             layer.part.listed_as =
                 known.and_then(|n| entry.part_name(n)).map(str::to_string).or_else(|| own.is_none().then(|| download_listed.clone()).flatten());
             numbered.push((own.or(known).or(*hint), layer));
@@ -2421,6 +2467,13 @@ fn kept_parts(
         }
         let dir = mod_dir.join("parts").join(format!("{}-{}", installed.part, installed.order));
         if !dir.is_dir() {
+            let addon = entry.parts.iter().find(|p| p.optional && part.listed_as.as_ref() == Some(&p.name));
+            if let (Some((main, _)), Some(addon)) = (entry.main_zip(), addon.filter(|p| !p.file_names.is_empty())) {
+                return Err(format!(
+                    "Missing installed part {}. The main ZIP keeps installed add-ons. Put {} beside {main} and select the main ZIP again.",
+                    addon.name, addon.file_names[0]
+                ));
+            }
             return Err(format!("Missing installed part {}. Add it again with this update.", part.file_name));
         }
         kept.push(package::installed_layer(part, &dir)?);
@@ -2498,7 +2551,7 @@ fn parts_note(missing: &[String]) -> Option<String> {
         return None;
     }
     Some(format!(
-        "{PARTS_STILL_TO_ADD}{}. Add each one as it downloads, or choose PREPARE to play with the parts you have.",
+        "{PARTS_STILL_TO_ADD}{}. Choose PREPARE to try the parts you already have.",
         missing.join(", ")
     ))
 }
@@ -2530,12 +2583,17 @@ const PARTS_STILL_TO_ADD: &str = "Still to add from the mod's page: ";
 /// How a package's note starts while its parts come from different releases.
 const PARTS_FROM_RELEASES: &str = "Its parts come from different releases of the package";
 
+/// A generic request to add missing parts. A catalogue can give more specific instructions.
+pub fn is_missing_parts_note(entry: &str) -> bool {
+    entry.starts_with(PARTS_STILL_TO_ADD)
+}
+
 /// Whether `entry`, one of a record's `problems`, keeps the mod from playing as made: its
 /// preparation failed, or parts of its package are still to add or come from different
 /// releases. The others are notes on how it was read (programs never run, menus this engine
 /// draws itself, files no battle reads): shown with the mod, but nothing wrong with it.
 pub fn is_failure(entry: &str) -> bool {
-    [PREPARATION_FAILED, PARTS_STILL_TO_ADD, PARTS_FROM_RELEASES].iter().any(|start| entry.starts_with(start))
+    is_missing_parts_note(entry) || entry.starts_with(PREPARATION_FAILED) || entry.starts_with(PARTS_FROM_RELEASES)
 }
 
 /// The name a downloaded archive is saved under, from its address's extension.
@@ -3603,6 +3661,72 @@ mod tests {
     }
 
     #[test]
+    fn a_matching_download_name_cannot_turn_an_ordinary_nested_zip_into_a_remaster_part() {
+        let root = temp("unrelated-zip");
+        let ctx = context(&root, [true, true]);
+        let entry = bundled_catalogue().mods.into_iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        let unrelated = root.join("BF2_Remaster_Compatibility.zip");
+        zip(&unrelated, &[("side/aaa.lvl", b"invented")]);
+        let nested = fs::read(&unrelated).unwrap();
+        // Named after the Remaster, or holding a file that is: still mods of their own.
+        let own: [&[(&str, &[u8])]; 3] = [
+            &[("side/aaa.lvl", b"invented")],
+            &[("side/aaa.lvl", b"invented"), ("BF2 Remaster Configurator.exe", b"MZ")],
+            &[("Part 1.zip", &nested)],
+        ];
+        for files in own {
+            zip(&unrelated, files);
+            assert!(ctx.catalogue_part_entry(&unrelated).is_none());
+            assert_ne!(ctx.inspect_source(&unrelated).unwrap().suggested_id, entry.id);
+        }
+        // Picked while the Remaster is awaited, or under its exact file name, it is refused.
+        let refusal = ctx.inspect_catalogue_file(&entry, &unrelated).unwrap_err();
+        assert!(refusal.contains("doesn't match") && refusal.contains(&entry.file_names[0]), "{refusal}");
+        assert!(ctx.install_catalogue_file(&entry, &unrelated, &CancelToken::new(), |_| {}).is_err());
+        let exact = root.join(&entry.file_names[0]);
+        zip(&exact, &[("side/aaa.lvl", b"invented")]);
+        assert_eq!(ctx.catalogue_part_entry(&exact).unwrap().id, entry.id);
+        assert!(ctx.inspect_catalogue_file(&entry, &exact).unwrap_err().contains("No package installers"));
+        zip(&exact, &[("Part 1.zip", &nested)]);
+        assert!(ctx.inspect_catalogue_file(&entry, &exact).unwrap_err().contains("Part 1.zip is not a recognized part"));
+        assert!(ctx.list_installed().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_numbered_part_is_not_the_optional_addon_even_when_its_archive_is_damaged() {
+        use crate::mods::installer::tests::{part_bin, seven};
+        let root = temp("future-part");
+        let ctx = context(&root, [true, true]);
+        let entry = bundled_catalogue().mods.into_iter().find(|e| e.id == "swbf2-bf2-remaster-harrisonfog").unwrap();
+        let path = root.join("new.bin");
+        let archive = seven(&[("side/aaa.lvl", b"invented")]);
+        let title = "Battlefront 2 Remaster Part 4";
+        let outer = root.join("BF2_Remaster_Future.zip");
+        let inner = format!("{title}.bin");
+        // Identical display titles. Only the second one comes from a part's trailer.
+        zip(&outer, &[(&inner, &archive)]);
+        assert!(ctx.inspect_catalogue_file(&entry, &outer).is_err());
+        let titled = part_bin(&archive, &format!("Title={title}\n"), &[]);
+        zip(&outer, &[(&inner, &titled)]);
+        let seen = ctx.inspect_catalogue_file(&entry, &outer).unwrap();
+        assert_eq!(seen.parts[0].title, title);
+        assert_eq!(seen.parts[0].listed_as, None);
+        fs::remove_file(outer).unwrap();
+        fs::write(&path, titled).unwrap();
+        assert_eq!(ctx.inspect_catalogue_file(&entry, &path).unwrap().parts[0].title, title);
+        let info = "Archive=extra.7z\nTitle=Battlefront 2 Remaster Part 4\nVersion=150327\n";
+        fs::write(&path, part_bin(&archive, info, &[])).unwrap();
+        let seen = ctx.inspect_catalogue_file(&entry, &path).unwrap();
+        assert_eq!(seen.parts[0].listed_as, None);
+        fs::write(&path, part_bin(&archive[..10], info, &[])).unwrap();
+        assert_eq!(catalogue::match_download(&path, std::slice::from_ref(&entry)).unwrap().part, Some(4));
+        let refusal = ctx.inspect_catalogue_file(&entry, &path).unwrap_err();
+        assert!(refusal.contains(&entry.file_names[0]) && !refusal.contains("Umbara") && !refusal.contains("add-on"), "{refusal}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_complete_main_download_beats_a_loose_unversioned_neighbor_and_mixed_updates_are_flagged() {
         use crate::mods::installer::tests::{paquet, part_bin, seven};
         let root = temp("mixed-main");
@@ -3620,9 +3744,24 @@ mod tests {
             (name.as_str(), bytes.as_slice())
         }).collect();
         zip(&bundle, &entries);
+        // A fresh profile with just the one Featured download. The synthetic
+        // payload exercises inspection and installation without game files.
+        let clean = context(&root.join("clean"), [true, true]);
+        assert_eq!(clean.catalogue_part_entry(&bundle).unwrap().id, entry.id);
+        let seen = clean.inspect_catalogue_file(&entry, &bundle).unwrap();
+        assert_eq!(seen.parts.len(), 3);
+        assert!(!seen.warnings.iter().any(|w| is_failure(w)));
+        let base = clean.install_catalogue_file(&entry, &bundle, &CancelToken::new(), |_| {}).unwrap();
+        assert!(base.missing_parts.is_empty() && base.release_conflict().is_none());
+        assert_eq!(base.record.package_version.as_deref(), Some("231126"));
+        assert_eq!(base.record.parts.len(), 3);
         let dlc = downloads.join(&entry.parts[3].file_names[0]);
         let extra = seven(&[("addon/UMB/addme.script", LUA50), ("addon/UMB/data/_lvl_pc/umb/umb.lvl", b"ucfb")]);
         zip(&dlc, &[("BF2 Remaster DLC Installer - Umbara Update.exe", &paquet(&extra, "Battlefront 2 Remaster DLC", &[]))]);
+        let both = ctx.inspect_catalogue_file(&entry, &bundle).unwrap();
+        assert_eq!(both.parts.len(), 4);
+        assert_eq!(both.parts[3].listed_as.as_deref(), Some("Umbara DLC"));
+        assert!(!both.warnings.iter().any(|w| is_failure(w)));
         let older = downloads.join(&entry.parts[1].file_names[0]);
         fs::write(&older, paquet(&seven(&[("data/_lvl_pc/side/sides.lvl", b"old")]), "Battlefront 2 Remaster Part 2", &[])).unwrap();
         let full = ctx.install_catalogue_file(&entry, &dlc, &CancelToken::new(), |_| {}).unwrap();
@@ -3656,7 +3795,13 @@ mod tests {
         assert_eq!(fs::read(prior.join("keep")).unwrap(), b"prepared");
         fs::remove_dir_all(mixed.dir.join("parts/4-1")).unwrap();
         fs::remove_file(&dlc).unwrap();
-        assert!(ctx.inspect_catalogue_file(&entry, &bundle).unwrap_err().contains("Missing installed part"));
+        let missing = ctx.inspect_catalogue_file(&entry, &bundle).unwrap_err();
+        assert!(missing.contains("Missing installed part Umbara DLC") && missing.contains(&entry.parts[3].file_names[0]));
+        assert!(!missing.contains("by itself"), "{missing}");
+        fs::write(&dlc, b"unfinished").unwrap();
+        let damaged = ctx.inspect_catalogue_file(&entry, &bundle).unwrap_err();
+        assert!(damaged.contains(&entry.parts[3].file_names[0]) && damaged.contains("Replace this add-on"), "{damaged}");
+        assert!(!damaged.contains("by itself"));
 
         let partial = context(&root.join("partial"), [true, true]);
         let side = root.join(entries[1].0);
@@ -4733,6 +4878,37 @@ exit 1
             fs::read_dir(&ctx.mods_dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".staging-")),
             "no staging folder is left"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_zip_cut_short_asks_for_another_download() {
+        let root = temp("cut-zip");
+        let ctx = ModContext::new(&root, &root.join("library"));
+        let archive = root.join("quarry.zip");
+        zip(&archive, &[("QQ1/addme.script", LUA50), ("QQ1/data/_lvl_pc/qq1/qq1.lvl", b"ucfb")]);
+        let bytes = fs::read(&archive).unwrap();
+        fs::write(&archive, &bytes[..bytes.len() / 2]).unwrap();
+        assert_eq!(ctx.inspect_source(&archive).unwrap_err(), "This ZIP is damaged or incomplete: download it again.");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mod_another_run_still_prepares_says_so_and_records_no_failure() {
+        let root = temp("still-preparing");
+        let ctx = preparation_context(&root);
+        crate::test_programs::write(&root.join("res/toolchain/python/bin/python3"), br#"#!/bin/sh
+echo '@@{"event":"busy","message":"Another preparation is already running in /x"}'
+exit 3
+"#);
+        let archive = root.join("quarry.zip");
+        zip(&archive, &[("QQ1/addme.script", LUA50), ("QQ1/data/_lvl_pc/qq1/qq1.lvl", b"ucfb")]);
+        let kept = ctx.install_from_path(&archive, None, &CancelToken::new(), |_| {}).unwrap();
+        assert!(!kept.prepared_ready);
+        assert!(!kept.record.problems.iter().any(|p| p.starts_with(PREPARATION_FAILED)), "{:?}", kept.record.problems);
+        let error = ctx.prepare_mod(&kept.record.id, &CancelToken::new(), |_| {}).unwrap_err();
+        assert!(error.contains("still being prepared") && !error.contains("exit status"), "{error}");
         let _ = fs::remove_dir_all(&root);
     }
 

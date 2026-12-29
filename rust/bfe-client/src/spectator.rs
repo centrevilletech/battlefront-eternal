@@ -76,10 +76,14 @@ impl Spectator {
     pub fn map(&self) -> bool { self.mode == Mode::Map }
     pub fn release(&mut self) { self.held.fill(false); }
 
+    const MOVEMENT: [&'static str; 7] = ["KeyW", "KeyS", "KeyA", "KeyD", "Space", "KeyC", "ShiftLeft"];
+
+    pub(crate) fn owns_key(code: &str) -> bool {
+        Self::MOVEMENT.contains(&code) || matches!(code, "KeyF" | "KeyM" | "ArrowLeft" | "ArrowRight")
+    }
+
     pub fn key(&mut self, code: &str, down: bool, repeat: bool) {
-        if let Some(i) = ["KeyW", "KeyS", "KeyA", "KeyD", "Space", "KeyC", "ShiftLeft"]
-            .iter().position(|key| *key == code)
-        {
+        if let Some(i) = Self::MOVEMENT.iter().position(|key| *key == code) {
             self.held[i] = down;
         }
         if down && !repeat {
