@@ -125,9 +125,19 @@ pub fn join(family: Family, battle: &str, live: &[Live], records: &Records) -> V
         let Some(kind) = Kind::of_area(&l.area) else { continue };
         let Some(record) = records.get(kind, &l.subject) else { continue };
         let data = data::value(record, family, &l.area, &l.key);
-        // The original 2005 bolt flies straight even when its class specifies gravity.
-        // Keep the raw number in the row and compare the effective acceleration.
-        let straight_bolt = family == Family::Swbf2 && l.area == "ordnance" && l.key == "Gravity" && record.base == "bolt";
+        // Keep the authored number in the row and compare its effective value.
+        let effective = |value| match (family, l.area.as_str(), l.key.as_str()) {
+            (Family::Swbf2, "ordnance", "Gravity") if record.base == "bolt" => 0.0,
+            // A remote Space gun represents a complete circle in atan2's
+            // range. Check the ordered source pair before comparing each end.
+            (Family::Swbf2, "turret", "YawLimits min" | "YawLimits max")
+                if record.text("PilotType").is_some_and(|s| s.eq_ignore_ascii_case("remote"))
+                    && record.text("YawLimits").and_then(data::pair).is_some_and(|[lo, hi]| hi - lo >= 360.0) =>
+            {
+                if l.key == "YawLimits min" { -180.0 } else { 180.0 }
+            }
+            _ => value,
+        };
         let (verdict, live) = if l.rule == UNREAD {
             match data {
                 Some(d) if d != 0.0 => (Verdict::NotModelled, None),
@@ -135,7 +145,7 @@ pub fn join(family: Family, battle: &str, live: &[Live], records: &Records) -> V
             }
         } else {
             let verdict = match data {
-                Some(d) if plays_same(&l.key, if straight_bolt { 0.0 } else { d }, l.value) => Verdict::Equal,
+                Some(d) if plays_same(&l.key, effective(d), l.value) => Verdict::Equal,
                 Some(_) => Verdict::Differs,
                 None => Verdict::NoSource,
             };

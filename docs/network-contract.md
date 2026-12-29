@@ -56,7 +56,8 @@ update before joining.
 
 **Space turrets after Preview 503.** In `bfe-sim-66`, Battlefront II remote
 guns with a full turn of yaw can turn and fire past the rear in either
-direction. The host and the gunner's prediction both follow that turn.
+direction. A fast mouse sweep can ask for up to half a turn ahead of
+the barrel. The host and the gunner's prediction follow it at the gun's rate.
 Limited arcs, the wire layout and 2004 battles are unchanged.
 
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`

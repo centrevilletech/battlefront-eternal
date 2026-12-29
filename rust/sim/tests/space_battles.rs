@@ -78,6 +78,7 @@ fn remote_chair_turns_and_fires_through_the_rear_only_with_a_full_turn() {
     use bfe_sim::space::{
         combat::{SpaceOrdnancePool, SpaceRng},
         local::terminal::{advance_chair_aim, chair_aim_direction},
+        local::PilotControls,
         objects::{aim_turret_toward, build_space_attachments_and_doors, step_turret_fire},
     };
     use std::f64::consts::PI;
@@ -109,13 +110,16 @@ fn remote_chair_turns_and_fires_through_the_rear_only_with_a_full_turn() {
             let mut rng = SpaceRng::new(Wide::from_u32(3));
             // Ask for 0.04 rad. The barrel can move only 0.02 rad this tick.
             let (count, allocations) = count_allocs(|| {
-                advance_chair_aim(
-                    &mut aim, [sign * SPACE_FIXED_DT, 0.], sign,
+                let input = PilotControls {
+                    turret_look: [sign * SPACE_FIXED_DT, 0.], turret_turn: sign, ..Default::default()
+                };
+                let target = advance_chair_aim(
+                    &mut aim, gun.yaw, &input,
                     [gun.yaw_min, gun.yaw_max], [gun.pitch_min, gun.pitch_max],
                     [gun.turn_rate, gun.pitch_rate], SPACE_FIXED_DT,
                 );
-                let target = chair_aim_direction(aim, &matrix);
-                let (_, dir) = aim_turret_toward(&mut gun, &matrix, target, SPACE_FIXED_DT);
+                let direction = chair_aim_direction(target, &matrix);
+                let (_, dir) = aim_turret_toward(&mut gun, &matrix, direction, SPACE_FIXED_DT);
                 step_turret_fire(
                     &mut gun, &matrix, [0.; 3], dir, 1, None, None, None, false, true,
                     SPACE_FIXED_DT, &mut rng, &mut pool,

@@ -1965,6 +1965,13 @@ impl SpacePredictor {
         self.rot_offset = Quaternion::default();
 
         let mut aim = [chair_state.turret_yaw, chair_state.turret_pitch];
+        // A full-turn gun can still be following a mouse sweep at the
+        // correction tick. Replay that request separately from the barrel.
+        let wraps = chair_yaw_wraps(tmeta.yaw_limits);
+        let mut requested = aim;
+        if wraps {
+            requested[0] = chair_state.aim[0];
+        }
         let mut prev_aim = aim;
         let mut at_old_tick =
             (same_chair && compare_tick != 0 && ack_tick == compare_tick).then_some(aim);
@@ -2001,10 +2008,10 @@ impl SpacePredictor {
                 last_seq = seq;
             }
             prev_aim = aim;
-            advance_chair_aim(
-                &mut aim,
-                held.turret_look,
-                held.turret_turn,
+            aim = advance_chair_aim(
+                &mut requested,
+                prev_aim[0],
+                &held,
                 tmeta.yaw_limits,
                 tmeta.pitch_limits,
                 tmeta.rates,
@@ -2041,7 +2048,7 @@ impl SpacePredictor {
         // Interpolate through the rear like the local chair camera. Keep the
         // replay result canonical and move only the display's starting angle.
         let delta = aim[0] - prev_aim[0];
-        if chair_yaw_wraps(tmeta.yaw_limits) && delta.abs() > std::f64::consts::PI {
+        if wraps && delta.abs() > std::f64::consts::PI {
             prev_aim[0] += std::f64::consts::TAU.copysign(delta);
         }
         self.prev_chair_aim = prev_aim;
@@ -2621,6 +2628,69 @@ mod tests {
     }
 
     #[test]
+    fn fast_remote_chair_sweeps_keep_turning_and_replay_the_remaining_lead() {
+        use crate::generated_input::{ClientCommand, ClientLook};
+        use bfe_sim::space::{local::terminal::chair_aim_direction, objects::aim_turret_toward};
+        use std::f64::consts::{PI, TAU};
+
+        let command = ClientCommand { mouse_scale: 1., ..Default::default() };
+        for (sign, flick) in [(-1., false), (1., false), (-1., true), (1., true)] {
+            let (mut meta, collision) = test_meta();
+            let mut gun = meta.data.buildings[0].turret.clone().unwrap();
+            (gun.yaw_min, gun.yaw_max) = (-PI, PI);
+            let mut mount = meta.turrets_by_building[&7];
+            mount.yaw_limits = [gun.yaw_min, gun.yaw_max];
+            Arc::get_mut(&mut meta).unwrap().turrets_by_building.insert(7, mount);
+            let mut predictor = SpacePredictor::new(meta, collision, 0);
+            let mut request = [0.; 2];
+            let mut total = 0.;
+            let mut pending = Vec::new();
+            let mut held = PilotControls::default();
+            // Over three complete turns of fast mouse input, with and
+            // without a first flick over half a turn. Then let the gun settle.
+            for ack in (1u32..1201).step_by(12) {
+                let state = OwnChairState {
+                    chair_building: 6, turret_building: 7, aim: request,
+                    feet: [0.; 3], turret_yaw: gun.yaw, turret_pitch: gun.pitch,
+                    cooldown: 0., heat: 0., overheated: false, shots_fired: 0, target: None,
+                };
+                pending.clear();
+                for tick in ack + 1..=ack + 12 {
+                    let counts = match tick {
+                        2 if flick => 6000.,
+                        ..=1001 => 200.,
+                        _ => 0.,
+                    };
+                    let look = ClientLook { x: -sign * counts, y: 0. };
+                    let raw = crate::local::space::controls(&command, &look, &Default::default(), Default::default());
+                    pending.push((tick, tick, 1, raw));
+                    let target = advance_chair_aim(
+                        &mut request, gun.yaw, &quantize_pilot_controls(raw),
+                        mount.yaw_limits, mount.pitch_limits, mount.rates, STEP_DT,
+                    );
+                    let direction = chair_aim_direction(target, &mount.chair.matrix);
+                    aim_turret_toward(&mut gun, &mount.chair.matrix, direction, STEP_DT);
+                    let mut step = sign * (gun.yaw - gun.prev_yaw);
+                    if step.abs() > PI {
+                        step -= TAU.copysign(step);
+                    }
+                    if counts > 0. {
+                        assert!((step - gun.turn_rate * STEP_DT).abs() < 1e-12, "tick {tick}: {step}");
+                    }
+                    assert!(step >= -1e-12, "reversed on tick {tick}");
+                    total += step;
+                }
+                predictor.reconcile_chair(&state, 1, ack, ack, held, true, &pending);
+                assert!((predictor.cur_chair_aim[0] - gun.yaw).abs() < 1e-10, "ack {ack}");
+                held = pending.last().unwrap().3;
+            }
+            assert!(total > 3. * TAU);
+            assert!((request[0] - gun.yaw).abs() < 1e-10);
+            assert_eq!((predictor.corrections, predictor.snaps), (0, 0));
+        }
+    }
+
+    #[test]
     fn chair_turret_rtt_prediction_matches_server_exactly() {
         let (meta, collision) = test_meta();
         let mut predictor = SpacePredictor::new(meta.clone(), collision, 0);
@@ -2635,10 +2705,11 @@ mod tests {
             };
             history.push((tick, tick, 1u32, controls));
             let quantized = quantize_pilot_controls(controls);
+            let barrel_yaw = server_aim[0];
             advance_chair_aim(
                 &mut server_aim,
-                quantized.turret_look,
-                quantized.turret_turn,
+                barrel_yaw,
+                &quantized,
                 tmeta.yaw_limits,
                 tmeta.pitch_limits,
                 tmeta.rates,
