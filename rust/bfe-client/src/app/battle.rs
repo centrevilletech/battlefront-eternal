@@ -3583,6 +3583,14 @@ impl BattleController {
         self.rate_turret().then(|| self.scene.online.as_ref()?.turrets.gunner_share).flatten()
     }
 
+    /// The on-foot entry hint in an Instant Action space battle uses the mission's language.
+    pub(super) fn craft_entry_pattern(&self) -> Option<&str> {
+        if !self.scene.is_space || !matches!(self.authority, BattleAuthority::InstantAction { .. }) {
+            return None;
+        }
+        self.mission_screen.as_ref()?.screens.catalog.localized(bfe_battle_ui::battle2::ENTER_VEHICLE)
+    }
+
     pub(super) fn set_pad_captions(&mut self, captions: [&'static str; 3], hints: Vec<String>) {
         self.pad_takeoff = Some(captions[0]);
         self.scene.set_flight_hud_key(captions[0]);
