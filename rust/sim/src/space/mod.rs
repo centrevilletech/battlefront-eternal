@@ -2634,6 +2634,9 @@ impl SpaceBattlefield {
                 });
             }
             if let Some(pilot) = notice.dismounted_pilot {
+                if !notice.destroyed {
+                    self.pilots.relieve_pilot(world, &mut self.fighters[idx], &self.bounds, &self.profiles[profile_idx]);
+                }
                 if let Some(r) = crate::combat::owners::resolve(&world.sim.store, pilot.owner) {
                     let landed = self.fighters[idx].state == SpaceFlightState::Landed;
                     let exit = self.exit_point(&mut world.collision, idx, landed).unwrap_or_else(|| self.hull_top(idx));
@@ -3731,8 +3734,13 @@ pub(crate) fn step_world_in(world: &mut World, dt: f64) {
     space.prune_hidden_dead_crew(world);
     if f3::active_in(&world.units) {
         for fighter in &mut space.fighters {
+            let had_pilot = fighter.pilot.is_some();
             for seat in std::iter::once(&mut fighter.pilot).chain(fighter.gunners.iter_mut()) {
                 if seat.is_some_and(|p| !crate::combat::owners::alive(&world.sim.store, p.owner)) { *seat = None; }
+            }
+            if had_pilot && fighter.pilot.is_none() {
+                let profile = &space.profiles[fighter.profile_index];
+                space.pilots.relieve_pilot(world, fighter, &space.bounds, profile);
             }
         }
     }

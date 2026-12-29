@@ -2,7 +2,11 @@
 use super::{Connection, PilotControls};
 use crate::{
     gen::{F3UnitKey, Unit},
-    space::{building_core, objects::SpaceBuildingAttachment, SpaceBattlefield, SpaceTerminalSeat},
+    space::{
+        building_core,
+        objects::{chair_yaw_wraps, wrap_yaw, SpaceBuildingAttachment},
+        SpaceBattlefield, SpaceTerminalSeat,
+    },
     store::Ref,
     world::owner::World,
 };
@@ -106,16 +110,16 @@ impl Connection {
                 .and_then(|s| attachment(s, seat.receipt.turret))
             {
                 let t = gun.turret.as_ref().unwrap();
-                advance_chair_aim(
+                let target = advance_chair_aim(
                     &mut seat.aim,
-                    input.turret_look,
-                    input.turret_turn,
+                    t.yaw,
+                    &input,
                     [t.yaw_min, t.yaw_max],
                     [t.pitch_min, t.pitch_max],
                     [t.turn_rate, t.pitch_rate],
                     dt,
                 );
-                let direction = chair_aim_direction(seat.aim, &gun.matrix);
+                let direction = chair_aim_direction(target, &gun.matrix);
                 world.space_hold_terminal_lock(seat.receipt, input.flight.lock_target);
                 if world.space_control_terminal(seat.receipt, direction, input.flight.fire_primary)
                 {
@@ -153,21 +157,36 @@ impl Connection {
     }
 }
 
-/// A chair gun's aim after one tick of look movement and held turn, within
-/// the gun's yaw and pitch limits. Shared by the seat driver and the online
-/// client predictor.
+/// Update the operator's requested aim and return the target for this tick.
+/// For a full turn the request can lead the barrel by up to half a turn.
+/// Both the seat driver and online replay start from the live barrel yaw.
 pub fn advance_chair_aim(
     aim: &mut [f64; 2],
-    look: [f64; 2],
-    turn: f64,
+    barrel_yaw: f64,
+    input: &PilotControls,
     yaw: [f64; 2],
     pitch: [f64; 2],
     rate: [f64; 2],
     dt: f64,
-) {
-    // Limits read from a gun's class: a reversed pair must not stop the battle.
-    aim[0] = (aim[0] + rate[0] * (look[0] + turn * dt)).max(yaw[0]).min(yaw[1]);
-    aim[1] = (aim[1] + rate[1] * look[1]).max(pitch[0]).min(pitch[1]);
+) -> [f64; 2] {
+    let turn = rate[0] * (input.turret_look[0] + input.turret_turn * dt);
+    let step = rate[0] * dt;
+    let target_yaw = if chair_yaw_wraps(yaw) && turn.is_finite() && step >= 0.0 {
+        use std::f64::consts::PI;
+        // Add the signed input before wrapping. Even a single large flick
+        // must not turn into a shorter trip in the opposite direction.
+        let lead = (wrap_yaw(aim[0] - barrel_yaw) + turn).clamp(-PI, PI);
+        aim[0] = wrap_yaw(barrel_yaw + lead);
+        // Send just the next step through the world-direction conversion:
+        // at exactly half a turn the direction alone loses the sign.
+        wrap_yaw(barrel_yaw + lead.clamp(-step, step))
+    } else {
+        // A reversed pair read from a gun's class must not stop the battle.
+        aim[0] = (aim[0] + turn).max(yaw[0]).min(yaw[1]);
+        aim[0]
+    };
+    aim[1] = (aim[1] + rate[1] * input.turret_look[1]).max(pitch[0]).min(pitch[1]);
+    [target_yaw, aim[1]]
 }
 
 /// The world direction of a chair gun's aim, through the gun's placement.
@@ -190,7 +209,7 @@ mod tests {
             turret_turn: 1.,
             ..Default::default()
         };
-        advance_chair_aim(&mut aim, input.turret_look, input.turret_turn, [-2., 1.1], [-0.5, 0.9], [1., 1.], 0.25);
+        advance_chair_aim(&mut aim, 0.3, &input, [-2., 1.1], [-0.5, 0.9], [1., 1.], 0.25);
         assert_eq!(aim, [1.1, -0.5]);
     }
 }
