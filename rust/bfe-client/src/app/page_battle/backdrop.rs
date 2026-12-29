@@ -19,8 +19,13 @@ pub(super) struct Kept {
     target: Option<(glow::Framebuffer, glow::Renderbuffer, [i32; 2])>,
     valid: bool,
     reused: bool,
+    // The usual length of a frame that drew the battle.
     frame_ms: f64,
     slow: bool,
+    // Frames in a row the machine looked fast, and how many end a slow spell: twice as many each time
+    // it soon turned out slow after all, so the picture does not keep flipping between the two rates.
+    calm: u32,
+    trust: u32,
 }
 
 impl Kept {
@@ -31,12 +36,24 @@ impl Kept {
             return Backdrop::Clear;
         }
         let ms = dt * 1000.;
-        self.frame_ms = if self.frame_ms == 0. { ms } else { self.frame_ms + (ms - self.frame_ms) * 0.1 };
+        // A frame that showed the kept picture is short because it drew nothing: it says nothing of the machine.
+        if !self.reused {
+            self.frame_ms = if self.frame_ms == 0. { ms } else { self.frame_ms + (ms - self.frame_ms) * 0.1 };
+        }
         // Allow for jitter at 30 fps and resume full draws once we can hold it.
-        if self.frame_ms > 36. {
+        if !self.slow && self.frame_ms > 36. {
             self.slow = true;
-        } else if self.frame_ms < 34. {
-            self.slow = false;
+            self.calm = 0;
+            self.trust = (self.trust * 2).clamp(30, 1800);
+        } else if self.slow {
+            self.calm = if self.frame_ms < 34. { self.calm + 1 } else { 0 };
+            self.slow = self.calm < self.trust;
+        } else {
+            // Ten seconds at 60 without trouble: an old hitch counts no more.
+            self.calm = self.calm.saturating_add(1);
+            if self.calm > 600 {
+                self.trust = 0;
+            }
         }
         if self.slow && self.valid && !self.reused {
             self.reused = true;
@@ -131,10 +148,34 @@ mod tests {
             kept.choose(2, 0.06);
         }
         assert!(kept.slow());
-        for _ in 0..60 {
+        for _ in 0..150 {
             kept.choose(2, frame);
         }
         assert!(!kept.slow());
+    }
+
+    /// `length` gives a frame's time from whether it and the frame before it drew the battle.
+    fn flips(length: impl Fn(bool, bool) -> f64) -> usize {
+        let mut kept = Kept::default();
+        let (mut dt, mut before, mut flips) = (0.045, true, 0);
+        for _ in 0..3600 {
+            let was = kept.slow();
+            let drew = kept.choose(2, dt) == Backdrop::Draw;
+            kept.valid = kept.slow();
+            flips += usize::from(kept.slow() != was);
+            dt = length(drew, before);
+            before = drew;
+        }
+        flips
+    }
+
+    #[test]
+    fn a_slow_machine_does_not_flip_between_the_two_rates() {
+        // 45 ms with the battle, 5 ms without: alternate frames average 25 ms.
+        assert_eq!(flips(|drew, _| if drew { 0.045 } else { 0.005 }), 1);
+        // The same machine where the display queue evens the two out.
+        let even = flips(|drew, before| if drew && before { 0.045 } else { 0.025 });
+        assert!(even <= 15, "{even} changes in 3600 frames");
     }
 
     #[test]
