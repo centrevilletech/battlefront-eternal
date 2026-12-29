@@ -3,6 +3,7 @@
 //! rider sources together, preserving the authored bind and parent turns.
 use super::receiver::Receiver;
 use super::hull_effects::{Body, ClassFx, Frame, HullEffects};
+use crate::local::flight_view::OwnSpaceOverride;
 use crate::render_bridge::Bridge;
 use bfe_content_native::{placed::Placements, BattleContent};
 use bfe_presentation::{
@@ -14,6 +15,7 @@ use bfe_presentation::{
 };
 use bfe_render::instances as draw;
 use three::{Matrix4, Quaternion, Vector3};
+use std::sync::Arc;
 use bfe_sim::{seats::turrets::TurretSide, units::shapes::{arr, v3}};
 
 /// The sight on a fixed gun. The client takes a fresh copy when the gunner
@@ -50,9 +52,10 @@ impl Zoom {
                 1.
             };
         }
+        // The power grows by a share of itself, so it changes as fast at 8x as at 2x.
         if self.factor > 1. && closer != farther && self.rate > 0. {
-            let delta = self.rate * crate::host::STEP;
-            self.factor = (self.factor + if closer { delta } else { -delta }).clamp(self.min, self.max);
+            let share = self.rate * crate::host::STEP;
+            self.factor = (self.factor * if closer { 1. + share } else { 1. - share }).clamp(self.min, self.max);
         }
     }
 
@@ -75,6 +78,20 @@ impl Zoom {
         command.held &= !(right | left);
         flight.pad_axes[0] = (key + flight.pad_axes[0]).clamp(-1., 1.) / self.factor;
         flight.pad_axes[1] /= self.factor;
+    }
+
+    /// A ship gun's keys turn it by the tick: at sight speed they are the same
+    /// turn as movement of the mouse. The key that worked the sight is not the soldier's.
+    pub fn chair(self, command: &mut crate::generated_input::ClientCommand, look: &mut crate::generated_input::ClientLook) {
+        use crate::generated_input::{ClientAction, ClientHeld};
+        command.actions &= !(1 << ClientAction::Zoom as u8);
+        let (right, left) = (1 << ClientHeld::TurnRight as u8, 1 << ClientHeld::TurnLeft as u8);
+        if self.factor == 1. || command.held & (right | left) == 0 || command.mouse_scale <= 0. {
+            return;
+        }
+        let key = f64::from(command.held & right != 0) - f64::from(command.held & left != 0);
+        command.held &= !(right | left);
+        look.x += key * crate::host::STEP * 2048. / (command.mouse_scale * self.factor);
     }
 }
 
@@ -211,6 +228,12 @@ fn gunner_eye(camera: &[f64], input: &[f64]) -> ([f64; 3], [f64; 3]) {
     ([eye.x, eye.y, eye.z], [direction.x, direction.y, direction.z])
 }
 
+/// A gun whose weapon names no picture takes the game's plain scope.
+fn scope_picture(building: &bfe_content::Value) -> Arc<str> {
+    let name = building.get("weapon").and_then(|w| w.get("ScopeTexture")).and_then(bfe_content::Value::as_str);
+    name.filter(|name| !name.is_empty()).unwrap_or("weapon_scope").to_ascii_lowercase().into()
+}
+
 struct Turret {
     class_hash: u32,
     // Its place among the live buildings, which records name it by.
@@ -237,6 +260,8 @@ struct Turret {
     pub nine: bool,
     camera: Vec<f64>,
     zoom: Option<Zoom>,
+    /// The picture round its sight.
+    scope: Arc<str>,
     aim: super::seat_view::View,
     heard: AimHistory,
 }
@@ -245,6 +270,8 @@ pub struct Turrets {
     rows: Vec<Turret>,
     pub visible: usize,
     pub hidden: Option<usize>,
+    /// The hidden gun is out of sight altogether: its gunner looks through its sight.
+    pub sighted: bool,
     preview: Box<bfe_presentation::network::preview::Phase>,
     /// The aim of the turret the player mans as this frame shows it (the minimap's heading).
     pub gunner_yaw: Option<f64>,
@@ -621,6 +648,7 @@ impl Turrets {
                 nine,
                 camera,
                 zoom: Zoom::read(content.family, desc),
+                scope: scope_picture(desc),
                 aim: {
                     // A 2005 turret turns by its class speeds (seats::turrets::Slew), as the world does.
                     let mut aim = super::seat_view::View::new(&view);
@@ -632,7 +660,7 @@ impl Turrets {
                 heard: AimHistory::default(),
             });
         }
-        Ok(Self { owner, rows, visible: 0, hidden: None, preview: Box::default(), gunner_yaw: None, gunner_target: None, gunner_share: None })
+        Ok(Self { owner, rows, visible: 0, hidden: None, sighted: false, preview: Box::default(), gunner_yaw: None, gunner_target: None, gunner_share: None })
     }
     pub(crate) fn cockpit_class(&self, id: u32, generation: u32) -> Option<u32> {
         self.source(id as f64, generation as f64).map(|i| self.rows[i].class_hash)
@@ -686,7 +714,7 @@ impl Turrets {
         })
     }
     pub(super) fn frame(
-        &mut self, receiver: &Receiver, dt: f64,
+        &mut self, receiver: &Receiver, own: Option<&OwnSpaceOverride>, dt: f64,
         effects: &mut HullEffects, sight: &super::replicas::MountedSight<'_>,
     ) {
         let history = sight.input;
@@ -724,10 +752,14 @@ impl Turrets {
                 if let Some(health) = aim.health {
                     turret.health = f64::from(health);
                 }
-                let [yaw, pitch] = std::array::from_fn(|k| {
-                    let delta = aim.current[k] - aim.previous[k];
-                    aim.previous[k] + alpha * delta.sin().atan2(delta.cos())
-                });
+                let [yaw, pitch] = match own {
+                    // The gun the player works follows his aim, which is ahead of the snapshots.
+                    Some(OwnSpaceOverride::Chair { chair, turret_aim }) if chair.building == building => *turret_aim,
+                    _ => std::array::from_fn(|k| {
+                        let delta = aim.current[k] - aim.previous[k];
+                        aim.previous[k] + alpha * delta.sin().atan2(delta.cos())
+                    }),
+                };
                 let input = &mut self.owner.turret_input[i*t::STRIDE..][..t::STRIDE];
                 input[t::YAW] = yaw;
                 input[t::PITCH] = 0.;
@@ -805,8 +837,31 @@ impl Turrets {
         }
     }
     pub fn camera(&self, id: f64, generation: f64, x: &mut [f64]) -> Option<usize> {
-        use bfe_presentation::layout::camera_frame as f;
         let index = self.source(id, generation)?;
+        self.seat_camera(index, id, x);
+        Some(index)
+    }
+    /// The gun a chair works, where it is placed now, aimed as it is drawn.
+    pub fn chair_camera(&self, index: usize, x: &mut [f64]) {
+        use bfe_presentation::layout::camera_frame as f;
+        // Apart from the numbered records' ids.
+        self.seat_camera(index, -2. - index as f64, x);
+        let turret = &self.rows[index];
+        let at = turret.start + turret.root_node * n::STRIDE + n::WORLD;
+        x[f::TURRET_ROOT..f::TURRET_ROOT + 16].copy_from_slice(&self.owner.nodes[at..at + 16]);
+        // A gun hangs under a ship as well as standing on it: its aim is its mounting's.
+        let mut root = [0.; 16];
+        root.copy_from_slice(&self.owner.nodes[at..at + 16]);
+        let input = &self.owner.turret_input[index * t::STRIDE..];
+        let along = bfe_sim::space::local::terminal::chair_aim_direction([input[t::YAW], input[t::GUN_PITCH]], &root);
+        x[f::TURRET_CANONICAL_DIRECTION] = 1.;
+        x[f::TURRET_DIRECTION..f::TURRET_DIRECTION + 3].copy_from_slice(&along);
+    }
+    pub fn building(&self, building: usize) -> Option<usize> {
+        self.rows.iter().position(|t| t.building == Some(building))
+    }
+    fn seat_camera(&self, index: usize, id: f64, x: &mut [f64]) {
+        use bfe_presentation::layout::camera_frame as f;
         let turret = &self.rows[index];
         x[f::TURRET_ACTIVE] = 1.;
         x[f::TURRET_ID] = id;
@@ -828,10 +883,20 @@ impl Turrets {
         let input = &self.owner.turret_input[index * t::STRIDE..];
         x[f::TURRET_YAW] = input[t::YAW];
         x[f::TURRET_PITCH] = input[t::PITCH];
-        Some(index)
     }
-    pub fn turret_force_mode(&self, id: f64, generation: f64) -> u8 {
-        self.source(id, generation).map_or(0, |i| self.rows[i].aim.force_mode)
+    /// The view a gun's class forces and its class.
+    pub fn seat_view(&self, index: usize) -> (u8, u32) {
+        (self.rows[index].aim.force_mode, self.rows[index].class_hash)
+    }
+    pub fn scope(&self, index: usize) -> &Arc<str> {
+        &self.rows[index].scope
+    }
+    pub fn scope_names(&self) -> impl Iterator<Item = &str> {
+        self.rows.iter().filter(|t| t.zoom.is_some()).map(|t| &*t.scope)
+    }
+    /// The sight of the gun a chair works.
+    pub(super) fn chair_zoom(&self, index: usize, receiver: &Receiver) -> Option<Zoom> {
+        self.rows[index].zoom.filter(|_| receiver.own.alive && self.rows[index].shown)
     }
     pub(super) fn zoom(&self, index: usize, receiver: &Receiver) -> Option<Zoom> {
         let turret = &self.rows[index];
@@ -856,7 +921,7 @@ impl Turrets {
             .and_then(|index| self.rows.get(index))
             .filter(|t| t.shown)
             .map_or((0, 0), |t| {
-                let parts = t.parts.iter().filter(|p| p.enclosed).count();
+                let parts = t.parts.iter().filter(|p| self.sighted || p.enclosed).count();
                 (parts, parts * t.inverses.len())
             })
     }
@@ -883,7 +948,7 @@ impl Turrets {
                 continue;
             }
             for (part_index,part) in t.parts.iter().enumerate() {
-                if (self.hidden == Some(index) && part.enclosed) != hidden { continue; }
+                if (self.hidden == Some(index) && (self.sighted || part.enclosed)) != hidden { continue; }
                 let count = t.inverses.len();
                 if records == draw::MAX_RECORDS {
                     bridge.r.instances.overflow.note_record_drop(1);
@@ -949,6 +1014,40 @@ mod gunner_tests {
                 zoom.step(false, true, false);
                 assert_eq!(zoom.factor, expected);
             }
+        }
+    }
+
+    /// Every gun a player can work in the stock battles named magnifies through its own
+    /// scope, on the ground and aboard ship, but the mortar, which has no sight.
+    #[test]
+    #[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
+    fn prepared_player_guns_have_their_stock_sights() {
+        use bfe_content::{odf::{num, to_text}, Value};
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("prepared 2005 content folder"));
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let maps = std::env::var("BFE_TEST_MAPS").unwrap_or_else(|_| "end1:gcw:con,hot1:gcw:con,kas2:cw:con,spa1:gcw:ass,spa6:cw:ass".into());
+        for pick in maps.split(',') {
+            let [map, era, mode] = <[&str; 3]>::try_from(pick.split(':').collect::<Vec<_>>()).unwrap();
+            let query = format!("?map={map}&era={era}&mode={mode}&seed=1");
+            let content = crate::scene::Scene::online_content_swbf2(&root, map, &query, textures, None).unwrap();
+            let rows = content.content.battle.props.as_ref().and_then(|p| p.get("instances")).and_then(Value::as_array).unwrap();
+            let mut seen = std::collections::BTreeMap::new();
+            for desc in rows.iter().filter(|d| d.get("base").and_then(Value::as_str) == Some("armedbuilding")) {
+                let class = desc.get("class").and_then(Value::as_str).unwrap_or("");
+                let settings = desc.get("settings");
+                let pilot = to_text(settings.and_then(|s| s.get("PilotType")));
+                if pilot.eq_ignore_ascii_case("self") { continue; }
+                // A capital ship's own parts are armed buildings without a gun.
+                let Some(gun) = desc.get("weapon") else { continue };
+                let rate = num(gun.get("ZoomRate"), 0.);
+                let sight = super::Zoom::read(bfe_family::GameFamily::Swbf2, desc).map(|z| (z.min, z.max, z.rate));
+                assert_eq!(sight.is_some(), !class.contains("mortar") || class.contains("lasermortar"), "{map} {class}: {gun:?}");
+                assert!(sight.is_none_or(|(min, max, r)| min >= 2. && max > min && r == rate && r > 0.), "{map} {class} {sight:?}");
+                assert_eq!(&*super::scope_picture(desc), "weapon_scope4", "{map} {class}");
+                *seen.entry((class.to_owned(), pilot, format!("{sight:?}"))).or_insert(0) += 1;
+            }
+            eprintln!("{map}: {seen:#?}");
+            assert!(!seen.is_empty(), "{map} has a gun to work");
         }
     }
 

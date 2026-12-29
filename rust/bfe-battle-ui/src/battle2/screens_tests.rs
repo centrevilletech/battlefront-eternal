@@ -911,8 +911,10 @@ fn flight_rings_keep_their_spacing_and_aim_anchor_in_chase_view() {
     weapon.clip.as_mut().unwrap().value = Sample::steady(4.);
     weapon.refire = secondary.unwrap().refire;
 
-    for enhanced in [false, true] {
+    // The gun of a ship's chair has no flight of its own.
+    for (enhanced, flight) in [(false, Flight::Flying), (true, Flight::Flying), (false, Flight::None)] {
         screens.reticle.enhanced = enhanced;
+        v.vehicle.as_mut().unwrap().flight = flight;
         for size in [[1920., 1017.], [1920., 1080.]] {
             v.aim.position = Some([0.5, 0.5]);
             surface.batch.begin();
@@ -940,6 +942,12 @@ fn flight_rings_keep_their_spacing_and_aim_anchor_in_chase_view() {
             }
         }
     }
+    // A sight hides the rings.
+    surface.textures.insert("gun_sight".into(), 934);
+    v.aim.scope = Some("gun_sight");
+    surface.batch.begin();
+    screens.draw(&mut surface, &v, [1920., 1080.], 0.5);
+    assert!(!surface.batch.draws.iter().any(|d| (910..=913).contains(&d.texture)));
 }
 
 #[test]

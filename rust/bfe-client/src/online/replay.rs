@@ -688,6 +688,11 @@ impl Replay {
             _ => None,
         }
     }
+    /// The body that stands for building `index` now.
+    pub(crate) fn built_body(&self, index: usize) -> Option<u32> {
+        self.props.built_body(index)
+    }
+
     /// The client's prediction state, built straight through.
     pub fn new(content: &BattleContent) -> Result<Self, String> {
         crate::loading_work::finish(Self::admit(content))

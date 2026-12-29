@@ -725,7 +725,8 @@ pub(super) fn observed<R>(
             _ => AimRelation::None,
         },
         hit: observed.hit_marker,
-        scope: hud.active_scope(),
+        // A seat has only its own gun's sight.
+        scope: hud.active_scope().filter(|_| hud.gun_scope.is_some() || ground.is_none() && !receiver.space_mounted()),
     };
     let mut seat_rows: SmallVec<[SeatRow<'_>; MAX_SEATS]> = SmallVec::new();
     let mut loadouts: [Option<Loadout>; 2] = [None; 2];
