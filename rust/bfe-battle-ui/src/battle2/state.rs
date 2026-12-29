@@ -196,6 +196,11 @@ pub struct Body<'a> {
 pub struct MapPose {
     pub map: Point,
     pub yaw: Sample,
+    /// Half the map's extent along X and Z, in metres, where the small map has to turn by the
+    /// heading as it runs on the chart: a chart that is not square stretches it. None turns it
+    /// by `yaw` itself.
+    #[serde(default)]
+    pub reach: Option<[f32; 2]>,
 }
 
 #[derive(serde::Deserialize, Clone, Copy, Debug)]

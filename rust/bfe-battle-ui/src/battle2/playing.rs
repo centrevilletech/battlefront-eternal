@@ -1737,6 +1737,7 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
         v.body.map(|b| super::MapPose {
             map: b.map,
             yaw: b.yaw,
+            reach: None,
         })
     });
     // A fixed gun may have no heading. It still gets the full chart.
@@ -1759,12 +1760,22 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
     // the north-up map by (yaw - PI) puts the viewer's facing straight up and turns
     // the map counter-clockwise when the viewer turns right.
     let bearing = pose.map_or(0., |pose| f64::from(pose.yaw.angle_at(f)) - std::f64::consts::PI);
-    let heading = if large { 0. } else { bearing };
+    let uv = if large { UV } else { backdrop.map_or(UV, |art| art.uv) };
+    let span = [[uv[0], uv[2]], [uv[1], uv[3]]].map(|[a, b]| (b - a).abs().clamp(1e-5, 1.));
+    let heading = match pose.and_then(|pose| pose.reach) {
+        _ if large => 0.,
+        // A metre along X and one along Z are not equally long on this disc. What lies straight
+        // ahead is straight up once the map turns by the heading as the disc shows it.
+        Some(reach) => {
+            let (sin, cos) = (bearing + std::f64::consts::PI).sin_cos();
+            let [across, down] = [0, 1].map(|i| f64::from(reach[i]) * span[i]);
+            (sin * down).atan2(cos * across) - std::f64::consts::PI
+        }
+        None => bearing,
+    };
     let (sin, cos) = heading.sin_cos();
     let rotate = |dx: f64, dy: f64| [cos * dx - sin * dy, sin * dx + cos * dy];
     let local = rotate_z(translate(p.matrix, x, y, 0.), heading);
-    let uv = if large { UV } else { backdrop.map_or(UV, |art| art.uv) };
-    let span = [[uv[0], uv[2]], [uv[1], uv[3]]].map(|[a, b]| (b - a).abs().clamp(1e-5, 1.));
     let start = [center[0] - span[0] / 2., center[1] - span[1] / 2.];
     let end = [start[0] + span[0], start[1] + span[1]];
     // At a map edge leave the uncharted portion empty while keeping the circular mask fixed.

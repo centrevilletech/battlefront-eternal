@@ -794,7 +794,7 @@ pub(super) fn observed<R>(
         Vehicle {
             subject: Subject { id: g.hull.0, generation: g.hull.1 },
             seat: if g.seat == 0 { Seat::Pilot } else { Seat::Gunner },
-            map_pose: Some(MapPose { map: point(projection, at, at), yaw: Sample::steady(g.yaw as f32) }),
+            map_pose: Some(MapPose { map: point(projection, at, at), yaw: Sample::steady(g.yaw as f32), reach: None }),
             hull: gauge(g.health as f32, g.health as f32, 1.),
             speed: Gauge::default(),
             boost: g.boost.map(|v| gauge(v as f32, v as f32, 1.)),

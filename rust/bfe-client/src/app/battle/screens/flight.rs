@@ -1,6 +1,6 @@
 //! Mounted observations extend the same mission view used for soldier, deployment and result screens.
 use crate::{local::space::{instruments::{ContactName, Label, Mount, Weapon}, History, Pose}, scene::View};
-use bfe_battle_ui::battle2::{BattleView, Bearing, Caption, Contact, Flight, Gauge, Lock, MapPose, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
+use bfe_battle_ui::battle2::{BattleView, Bearing, Caption, Contact, Flight, Gauge, Lock, MapPose, Mode, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use three::{Matrix4, Vector3};
 
@@ -49,11 +49,19 @@ impl Cockpit<'_> {
         self.vehicle.is_some()
     }
 
+    /// Where the pilot is on the map. In a one-flag battle the small map turns by his heading as
+    /// it runs on this chart, so the scoring zone lies on its own side of him.
+    fn map_pose(&self, mode: Mode) -> Option<MapPose> {
+        let pose = self.vehicle?.map_pose?;
+        let reach = self.chart.filter(|_| mode == Mode::OneFlag).map(|chart| chart.half.map(|half| half as f32));
+        Some(MapPose { reach, ..pose })
+    }
+
     pub(super) fn view<'a>(&'a self, mission: BattleView<'a>) -> BattleView<'a> {
         match self.vehicle {
             Some(vehicle) => BattleView {
                 body: None,
-                vehicle: Some(vehicle),
+                vehicle: Some(Vehicle { map_pose: self.map_pose(mission.mode), ..vehicle }),
                 locked: self.locked.or(mission.locked),
                 contacts: &self.contacts,
                 systems: if self.systems.is_empty() { mission.systems } else { &self.systems },
@@ -132,6 +140,7 @@ impl FlightMap {
                         previous: heading(hull.previous),
                         current: heading(hull.current),
                     },
+                    reach: None,
                 });
             } else {
                 contacts.push(Contact {
@@ -412,6 +421,10 @@ mod tests {
         let own = pose.map.map(|s| s.at(1.));
         assert!(near(own, [0.5, 0.8]), "{own:?}");
         assert_eq!(pose.yaw.at(1.), 0., "he faces +Z");
+        // Only a one-flag battle's small map allows for the chart's shape.
+        let reach = |mode| cockpit.map_pose(mode).expect("the pilot's place").reach;
+        assert_eq!(reach(Mode::OneFlag), Some([1_000., 500.]));
+        for mode in [Mode::HeroAssault, Mode::SpaceAssault, Mode::Other] { assert_eq!(reach(mode), None); }
         let ahead = place(Some(&cockpit), [0., 0., 400.]);
         assert!(near(ahead, [0.5, 0.9]), "ahead of him, not behind: {ahead:?}");
         let aside = place(Some(&cockpit), [100., 0., 300.]);

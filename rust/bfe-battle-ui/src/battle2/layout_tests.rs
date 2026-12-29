@@ -2631,7 +2631,7 @@ fn every_seat_kind_and_on_foot_board_prompt_renders_across_all_three_themes() {
             hull: Gauge { value: Sample::steady(0.8), maximum: 1. },
             boost: Some(Gauge { value: Sample::steady(1.), maximum: 1. }),
             slots: [Some(slot("test_prong", Some(0.5), None)), Some(slot("test_spindle", None, Some(0.8)))],
-            map_pose: Some(MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(0.) }),
+            map_pose: Some(MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(0.), reach: None }),
             ..seat_view(&seats, Seat::Pilot, 590, 590)
         });
         surface.batch.begin();
@@ -2734,7 +2734,7 @@ fn seated_hud_pins_edges_on_wide_screens_like_the_soldier_hud() {
         hull: Gauge { value: Sample::steady(1.), maximum: 1. },
         boost: Some(Gauge { value: Sample::steady(1.), maximum: 1. }),
         slots: [None, None],
-        map_pose: Some(MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(0.) }),
+        map_pose: Some(MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(0.), reach: None }),
         ..seat_view(&seats, Seat::Pilot, 590, 590)
     });
     v.tooltip = Some((super::tips::slot::SWITCH_SEATS, 1.));
@@ -2996,6 +2996,83 @@ fn the_carriers_scoring_zone_rests_on_the_small_maps_rim() {
     assert!((near[0] - far[0]).abs() < 0.1 && (near[1] - far[1]).abs() < 0.1, "the rim, however far: {near:?} {far:?}");
     assert_eq!(place(0.5, true), place(0.5, false), "in range, where it lies");
     assert_ne!(place(0.5, true), Some(far));
+}
+
+// On a chart that is not square the small map turns by the heading as the disc shows it: a zone
+// straight ahead of the pilot is straight up, and one to a side is on that side, on every diagonal
+// and with the picture's own columns and rows cut unevenly too.
+#[test]
+fn the_small_map_of_a_chart_that_is_not_square_keeps_the_pilots_ahead_and_sides() {
+    let (_, mut surface) = flag_hud();
+    let half = [1_000_f32, 500.];
+    // Degrees to the right of straight up at which a zone stands, `at` metres from the pilot.
+    let mut shown = |cut: &str, reach: Option<[f32; 2]>, yaw: f32, at: [f32; 2]| {
+        let mut catalog = Catalog::default();
+        catalog.layout = Layout::read(
+            format!(r#"{{"file":"1playerhud","entries":[{{"name":"map","values":["player1map"],"children":[
+                {{"name":"position","values":[230,170]}},
+                {{"name":"BackdropSmall","values":["BackdropSmall"],"children":[{{"name":"MASK","values":["disc"]}},{{"name":"texcoords","values":[{cut}]}}]}}]}}]}}"#).as_bytes(),
+            br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+        ).unwrap();
+        let mut screens = Screens::new(catalog);
+        let mut mark = |at: [f32; 2]| {
+            let map = std::array::from_fn(|i| Sample::steady(0.5 + at[i] / (2. * half[i])));
+            let markers = [Marker { map, icon: "pennant_map", size: 0.5, color: [1.; 4], goal: true }];
+            let pose = MapPose { map: [Sample::steady(0.5); 2], yaw: Sample::steady(yaw), reach };
+            let vehicle = Vehicle { map_pose: Some(pose), ground: None, ..seat_view(&[], Seat::Pilot, 0, 0) };
+            let view = BattleView { mode: Mode::OneFlag, vehicle: Some(vehicle), markers: &markers, ..super::screens_tests::view() };
+            surface.batch.begin();
+            screens.draw(&mut surface, &view, [1024., 768.], 0.);
+            quads_of(&surface, 908)[0].0
+        };
+        let (own, zone) = (mark([0.; 2]), mark(at));
+        (zone[0] - own[0]).atan2(own[1] - zone[1]).to_degrees()
+    };
+    let even = "0.1,0.1,0.6,0.6";
+    // Turned by the bare heading, as a two-flag battle's map is: a zone dead ahead on the diagonal
+    // stands 18.4 degrees to the right, and one 5.2 degrees to the left stands 14 to the right.
+    let diagonal = std::f32::consts::FRAC_PI_4;
+    assert!((shown(even, None, diagonal, [100., 100.]) - 18.435).abs() < 0.1);
+    assert!((shown(even, None, diagonal, [120., 100.]) - 14.036).abs() < 0.1);
+    assert!(shown(even, Some(half), diagonal, [100., 100.]).abs() < 0.1);
+    assert!(shown(even, Some(half), diagonal, [120., 100.]) < -1., "to the left");
+    assert!(shown(even, Some(half), diagonal, [100., 120.]) > 1., "to the right");
+    for cut in [even, "0.1,0.1,0.6,0.35", "0.1,0.1,0.35,0.6"] {
+        for quarter in 0..8 {
+            let yaw = quarter as f32 * diagonal;
+            // A greater yaw lies to the left.
+            let toward = |left: f32| { let (sin, cos) = (yaw + left).sin_cos(); [60. * sin, 60. * cos] };
+            let ahead = shown(cut, Some(half), yaw, toward(0.));
+            assert!(ahead.abs() < 0.1, "{cut}, heading {quarter}: {ahead}");
+            for side in [0.09, 1., 2., 3.] {
+                let (left, right) = (shown(cut, Some(half), yaw, toward(side)), shown(cut, Some(half), yaw, toward(-side)));
+                assert!(left < -1. && right > 1., "{cut}, heading {quarter}, {side} to a side: {left} {right}");
+            }
+        }
+    }
+    // Where both axes have one scale the heading is the bare one.
+    for quarter in 0..8 {
+        let yaw = quarter as f32 * diagonal + 0.3;
+        let (plain, same) = (shown(even, None, yaw, [60., 20.]), shown(even, Some([800.; 2]), yaw, [60., 20.]));
+        assert!((plain - same).abs() < 0.1, "{plain} {same}");
+    }
+}
+
+// The full map keeps north up, and the pilot's pointer on it its own heading.
+#[test]
+fn a_chart_that_is_not_square_leaves_the_full_map_as_it_was() {
+    let (catalog, mut surface) = flag_hud();
+    let mut screens = Screens::new(catalog);
+    screens.toggle_map();
+    let mut drawn = |reach| {
+        let pose = MapPose { map: [Sample::steady(0.6); 2], yaw: Sample::steady(0.8), reach };
+        let vehicle = Vehicle { map_pose: Some(pose), ground: None, ..seat_view(&[], Seat::Pilot, 0, 0) };
+        let view = BattleView { mode: Mode::OneFlag, vehicle: Some(vehicle), ..super::screens_tests::view() };
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        surface.batch.position[..surface.batch.count * 12].to_vec()
+    };
+    assert_eq!(drawn(None), drawn(Some([1_000., 500.])));
 }
 
 #[test]
