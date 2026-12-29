@@ -389,6 +389,21 @@ def _fallback_basis(normal):
     return (tx, ty, tz), (ny * tz - nz * ty, nz * tx - nx * tz, nx * ty - ny * tx)
 
 
+def _face_missing_normals(vertices, tris):
+    """Some 2005 mod meshes hold NaN normals: give those vertices the normal of their own triangles."""
+    missing = {i for i, v in enumerate(vertices) if v["normal"] and not all(map(math.isfinite, v["normal"]))}
+    sums = {i: (0.0, 0.0, 0.0) for i in missing}
+    for corners in zip(*[iter(tris)] * 3) if missing else ():
+        a, b, c = (vertices[i]["pos"] for i in corners)
+        (ux, uy, uz), (vx, vy, vz) = ([p - q for p, q in zip(end, a)] for end in (b, c))
+        face = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        for i in missing.intersection(corners):
+            sums[i] = tuple(p + q for p, q in zip(sums[i], face))
+    for i, face in sums.items():
+        length = math.hypot(*face)
+        vertices[i]["normal"] = tuple(p / length for p in face) if length > 0 else (0.0, 1.0, 0.0)
+
+
 def parse_segment(data, body, end, box, swbf2=False):
     topology = TRI_LIST
     textures = {}
@@ -471,6 +486,8 @@ def parse_segment(data, body, end, box, swbf2=False):
         tris = tris[: len(tris) - (len(tris) % 3)]
     if len(tris) < 3:
         return None
+    if swbf2:
+        _face_missing_normals(vertices, tris)
     # Some add-ons name the shader without setting the corresponding bit.
     # RTYP can precede or follow MTRL.
     if not swbf2 and render.lower() == "detail":

@@ -79,7 +79,8 @@ RECEIPT = ".prepare-mod.json"
 # 7 includes missions offered by a replacement shell and the add-on's era and mode labels.
 # 10 resolves nested side archives and the classes a mission selects from its packages.
 # 11 keeps direct Entity armies and whole-file reads alongside named packages.
-RECEIPT_VERSION = 12
+# 13 prepares an unfinished mod's models again: some held normals that are not numbers.
+RECEIPT_VERSION = 13
 # The Shader Patch settings a mod ships, and the post effects prepared from them.
 SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
