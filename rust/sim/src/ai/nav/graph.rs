@@ -256,7 +256,9 @@ impl NavGraph {
                 }
             }
         }
-        Some(self.hubs[from].slots[(w & 7) as usize] as usize)
+        // A damaged table can point at an unused slot even when the first choice is valid.
+        let arc = self.hubs[from].slots[(w & 7) as usize];
+        (u32::from(arc) != UNUSED).then_some(arc as usize)
     }
 
     /// The uniform pick among the hub's other mask-compatible arcs

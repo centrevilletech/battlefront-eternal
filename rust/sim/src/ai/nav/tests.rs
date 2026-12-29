@@ -235,3 +235,17 @@ fn damaged_routes_fall_back_to_the_flat_distance_and_the_local_walk() {
         assert_eq!(helper.cursor.is_some(), walks, "{word:#x}");
     }
 }
+
+#[test]
+fn a_damaged_alternative_cannot_send_the_cursor_to_an_unused_arc() {
+    // The main route names slot 0. The alternate points at an unused slot.
+    let mut nav = decks((30 << 3 | 7) << 8 | (1 << 3));
+    nav.by_floor = true;
+    let below = Vec3::new(0.0, 0.0, 12.0);
+    let above = Vec3::new(0.0, 17.0, 0.0);
+    assert!(nav.walk_distance(below, above, 1).is_some());
+    let mut helper = super::goto::GroundGoto::new(nav.new_control());
+    let mut unit = super::units::NavUnit::new(1, super::units::kind::SOLDIER, below);
+    nav.ground_goto(&mut helper, &mut unit, &mut super::swbf2::tests::TestWorld::new(7), above, super::goto::GotoMode::Route);
+    assert_eq!(nav.graph.as_mut().unwrap().select(None, 2, 0, 1, &mut ClassicRandom::new(7.0)), None);
+}
