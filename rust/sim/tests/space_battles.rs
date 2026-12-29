@@ -104,6 +104,13 @@ fn remote_chair_turns_and_fires_through_the_rear_only_with_a_full_turn() {
         );
         for sign in [-1., 1.] {
             let mut gun = built.buildings[0].turret.clone().unwrap();
+            // The parity inventory must still see the authored endpoints, even
+            // when aiming can cross the rear heading in either direction.
+            if let Some(pair) = limits {
+                let (lo, hi) = pair.split_once(' ').unwrap();
+                assert!((gun.yaw_min.to_degrees() - lo.parse::<f64>().unwrap()).abs() < 1e-10);
+                assert!((gun.yaw_max.to_degrees() - hi.parse::<f64>().unwrap()).abs() < 1e-10);
+            }
             gun.yaw = sign * (PI - 0.01);
             let mut aim = [gun.yaw, 0.];
             let mut pool = SpaceOrdnancePool::new(1);

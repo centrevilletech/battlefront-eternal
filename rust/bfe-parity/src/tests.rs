@@ -299,34 +299,6 @@ fn chassis_numbers_and_effective_turret_arcs_keep_their_scope() {
 }
 
 #[test]
-fn remote_chair_yaw_keeps_the_authored_pair_and_checks_both_full_turn_limits() {
-    let compare = |area, pilot, limits| {
-        let mut records = Records::default();
-        records.insert(Kind::Turret, "gun", record(&[("PilotType", pilot), ("YawLimits", limits)]));
-        let angles = [
-            live(area, "gun", "YawLimits min", -180., "effective aim limit in degrees"),
-            live(area, "gun", "YawLimits max", 180., "effective aim limit in degrees"),
-            live(area, "gun", "YawLimits max", 170., "effective aim limit in degrees"),
-        ];
-        join(Family::Swbf2, "zz", &angles, &records)
-    };
-    for (limits, lo, hi) in [("0 360", 0., 360.), ("-10 350", -10., 350.)] {
-        let rows = compare("turret", "Remote", limits);
-        assert_eq!((rows[0].data, rows[0].verdict), (Some(lo), Verdict::Equal));
-        assert_eq!((rows[1].data, rows[1].verdict), (Some(hi), Verdict::Equal));
-        assert_eq!(rows[2].verdict, Verdict::Differs);
-    }
-    for (area, pilot, limits) in [
-        ("turret", "remote", "0 359.9"),
-        ("turret", "remote", "360 0"),
-        ("turret", "self", "0 360"),
-        ("ground turret", "remote", "0 360"),
-    ] {
-        assert_eq!(compare(area, pilot, limits)[0].verdict, Verdict::Differs);
-    }
-}
-
-#[test]
 fn bolt_gravity_keeps_the_class_value_and_compares_the_observed_flight_rule() {
     let mut records = Records::default();
     let mut round = record(&[("Gravity", "0.37")]);

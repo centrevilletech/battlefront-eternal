@@ -1065,15 +1065,6 @@ pub fn build_space_attachments_and_doors(
                 placed_or_class_prop(obj, &class, "YawLimits", ""),
                 PROVISIONAL_TURRET_YAW_LIMITS,
             );
-            // Compare before converting the endpoints separately: a full turn
-            // such as -10..350 can round just short of TAU. Use atan2's range.
-            let (yaw_min, yaw_max) = if pilot_type == SpaceTurretPilotType::Remote
-                && yaw_max_deg - yaw_min_deg >= 360.0
-            {
-                (-PI, PI)
-            } else {
-                (yaw_min_deg * PI / 180.0, yaw_max_deg * PI / 180.0)
-            };
             let (pitch_min, pitch_max) = turret_pitch_limits_rad(
                 placed_or_class_prop(obj, &class, "PitchLimits", ""),
                 placed_or_class_prop(obj, &class, "AimerPitchLimits", ""),
@@ -1099,8 +1090,8 @@ pub fn build_space_attachments_and_doors(
                 pitch: 0.0,
                 prev_yaw: 0.0,
                 prev_pitch: 0.0,
-                yaw_min,
-                yaw_max,
+                yaw_min: yaw_min_deg * PI / 180.0,
+                yaw_max: yaw_max_deg * PI / 180.0,
                 pitch_min,
                 pitch_max,
                 turn_rate: normalize_turret_rate_rad(turn_raw),
@@ -1413,7 +1404,10 @@ pub fn has_turret_los(
 
 /// A full turn has no yaw stop. Keep narrower and reversed pairs as authored.
 pub fn chair_yaw_wraps([lo, hi]: [f64; 2]) -> bool {
-    hi - lo >= std::f64::consts::TAU
+    // Keep both authored endpoints for inspection. Converting them separately
+    // to radians can round a full turn such as -10..350 just below TAU.
+    const TURN: f64 = std::f64::consts::TAU;
+    hi - lo >= TURN - 2.0 * f64::EPSILON * TURN
 }
 
 /// Keep full-turn chair and barrel angles in the same range as atan2.

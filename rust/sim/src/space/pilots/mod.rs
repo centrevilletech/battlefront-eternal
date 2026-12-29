@@ -3188,7 +3188,9 @@ fn gun_turns_to(space: &super::SpaceBattlefield, gun: usize, point: [f64; 3]) ->
     let rz = m[8] * d[0] + m[9] * d[1] + m[10] * d[2];
     let yaw = v8math::atan2(rx, rz);
     let pitch = v8math::atan2(ry, v8math::hypot(rx, rz));
-    (t.yaw_min..=t.yaw_max).contains(&yaw) && (t.pitch_min..=t.pitch_max).contains(&pitch)
+    let wraps = t.pilot_type == super::objects::SpaceTurretPilotType::Remote
+        && super::objects::chair_yaw_wraps([t.yaw_min, t.yaw_max]);
+    (wraps || (t.yaw_min..=t.yaw_max).contains(&yaw)) && (t.pitch_min..=t.pitch_max).contains(&pitch)
 }
 
 /// The released skill curves of `team` in this battle (medium when the bot
