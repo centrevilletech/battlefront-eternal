@@ -60,6 +60,7 @@ pub enum Binding {
     Lock,
     Squad,
     MapScoreboard,
+    Perspective,
     Accept,
     Decline,
     Unbound,
@@ -105,6 +106,7 @@ impl Binding {
             Self::Block => "Saber block",
             Self::Squad => "Squad command",
             Self::MapScoreboard => "Map (hold: scoreboard)",
+            Self::Perspective => "Change view",
             Self::Accept => "Accept offer",
             Self::Decline => "Decline offer",
             Self::Unbound => "Unassigned",
@@ -193,6 +195,7 @@ pub const SWBF2: &[Entry] = &[
     row(PadKey::Rs, &[FLY], Binding::Boost),
     row(PadKey::Up, &[FOOT, DRIVE, FLY], Binding::Squad),
     row(PadKey::Down, &[FOOT], Binding::Lock),
+    row(PadKey::Down, &[FLY], Binding::Perspective),
     row(PadKey::Left, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Accept),
     row(PadKey::Right, &[FOOT, HERO, DRIVE, FLY, GUN], Binding::Decline),
 ];
@@ -595,6 +598,10 @@ impl Controller {
                     view.map |= tap;
                     None
                 }
+                Binding::Perspective => {
+                    view.perspective |= tap;
+                    None
+                }
                 Binding::Accept => {
                     extra.accept |= tap;
                     None
@@ -903,7 +910,7 @@ mod tests {
                 ]),
                 (Swbf2, Starfighter) => list.extend([
                     Flight(FlightAction::Takeoff), Flight(FlightAction::Trick), Flight(FlightAction::Immelmann),
-                    Flight(FlightAction::TargetLock), Boost, Press(Action::NextPrimary), Press(Action::Zoom), Squad,
+                    Flight(FlightAction::TargetLock), Boost, Press(Action::NextPrimary), Press(Action::Zoom), Squad, Perspective,
                 ]),
                 (Swbf2, Turret) => list.extend([Lock, Press(Action::Zoom), Press(Action::NextPrimary)]),
             }

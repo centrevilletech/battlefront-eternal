@@ -391,6 +391,18 @@ mod tests {
     }
 
     #[test]
+    fn every_pilot_button_is_named_in_each_menu_language() {
+        let page = page(&Profile::default(), GameFamily::Swbf2, ControlContext::Starfighter.tab(), None, "", None);
+        assert!(page.buttons.iter().any(|b| b.action == "CHANGE VIEW"));
+        for catalogue in [include_str!("../catalogue-de.json"), include_str!("../catalogue-fr.json")] {
+            let entries: BTreeMap<String, String> = serde_json::from_str(catalogue).unwrap();
+            for button in &page.buttons {
+                assert!(entries.contains_key(&button.action), "{}", button.action);
+            }
+        }
+    }
+
+    #[test]
     fn movement_threshold_survives_restart_and_reset_preserves_both_games_layouts() {
         let dir = std::env::temp_dir().join(format!("bfe-pad-movement-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

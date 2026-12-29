@@ -4,9 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Show only your own kills and deaths in the kill feed, under Game Options.
-New: Enhanced bots in Battlefront (2004) find the way to command posts on other floors, such as Bespin: Cloud City (thanks TimeFreeze).
-Fixed: The Battlefront II Conversion Pack finishes preparing, and removing a large mod no longer freezes the game (thanks DregSmoker Dixie).
-Fixed: Naboo: Plains loads in seconds instead of a minute on servers, and joins are quicker.
-Fixed: The recon droid moves and fires as soon as you press (thanks En-REEEE-Kay). Remaster soldiers sprint with their own weapons (thanks Majestic Monstrosity).
-Fixed: In Battlefront II, heroes and soldiers no longer get stuck on Endor and Utapau, and fresh and upgraded copies can join each other again.
+New: Battlefront II turrets have their first-person sights and zoom, and pilots can switch to a first-person view (thanks Sheogorath).
+New: The EGM mod for Battlefront (2004) can be installed and prepared (thanks Draczik and Team EGM).
+New: Hosts can hold the bots until players have loaded in and chosen a class (thanks Levia).
+New: Controllers rumble with Battlefront II weapons and damage (thanks lxngered).
+Fixed: Very large mods no longer freeze the game at start, and their maps can be hosted (thanks DregSmoker Dixie).
+Fixed: In Battlefront II space battles, your turret shots follow your aim when you join a game, and the crosshair stays true in rolls and loops.
+Fixed: Battlefront (2004) maps show clear pictures in the map lists and on the loading screen (thanks Levia).
+Fixed: Battlefront II first-person arms keep up with the camera, vehicle icons turn on both maps, and units in mods with many maps keep their sounds.

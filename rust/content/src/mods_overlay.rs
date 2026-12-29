@@ -19,7 +19,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bfe_family::GameFamily;
@@ -41,6 +42,8 @@ pub const OVERLAY_CACHE_DIR: &str = ".overlay";
 pub const COMPOSED_OPTIONS_FILE: &str = "mod-options.json";
 
 const READY_MARKER: &str = ".overlay-ready";
+const MENU_KEY: &str = "menus1|";
+const MENU_CATALOGS: &str = ".menu-catalogs";
 const MOD_RECEIPT: &str = ".prepare-mod.json";
 const MOD_OPTIONS_RECEIPT: &str = ".prepare-mod-options.json";
 const OPTIONS_SUBDIR: &str = ".options";
@@ -115,6 +118,70 @@ struct OverlayReceipt {
     overlay_sizes: Option<Vec<Option<usize>>>,
 }
 
+/// Work on the mods' files that a menu waits for ([`watched`]): how many files it has been
+/// through, and whether to give it up.
+#[derive(Debug, Default)]
+pub struct ModWork {
+    stop: AtomicBool,
+    files: AtomicUsize,
+}
+
+impl ModWork {
+    /// Gives the work up at its next file. What it had not finished is as if never begun.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    /// Files checked and linked so far.
+    pub fn files(&self) -> usize {
+        self.files.load(Ordering::Relaxed)
+    }
+}
+
+struct Watched {
+    work: Arc<ModWork>,
+    /// The prepared folders this work has checked: one read of the menus asks for each several times.
+    checked: BTreeMap<PathBuf, Result<Option<u32>, String>>,
+}
+
+thread_local! {
+    static WATCHED: std::cell::RefCell<Option<Watched>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `job` on this thread as `work`: it counts its files there and ends early once told to
+/// stop, and each mod's prepared files are checked once however often it asks.
+pub fn watched<T>(work: &Arc<ModWork>, job: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Watched>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WATCHED.set(self.0.take());
+        }
+    }
+    let _restore = Restore(WATCHED.replace(Some(Watched { work: Arc::clone(work), checked: BTreeMap::new() })));
+    job()
+}
+
+/// Whether the work this thread runs ([`watched`]) was told to stop; never outside one.
+pub fn work_stopped() -> bool {
+    WATCHED.with_borrow(|watched| watched.as_ref().is_some_and(|w| w.work.is_stopped()))
+}
+
+/// One more file of the work this thread runs ([`watched`]); an error once it was told to stop.
+fn next_file() -> Result<(), String> {
+    WATCHED.with_borrow(|watched| match watched {
+        Some(w) if w.work.is_stopped() => Err("Stopped.".to_string()),
+        Some(w) => {
+            w.work.files.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        None => Ok(()),
+    })
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -123,14 +190,27 @@ thread_local! {
 /// Check the mod's own delta before any library files can hide a missing product.
 /// Older standalone roots without an installer record can still be walked.
 pub fn validate_prepared(record: &ModRecord, root: &Path) -> Result<(), String> {
-    #[cfg(test)]
-    CHECKS.set(CHECKS.get() + 1);
     validated_preparation_version(record, root).map(|_| ())
 }
 
 /// The mod tools' receipt version is separate from the base library generation.
 /// Return it with the checks so the manager can suggest a refresh without a second read.
 pub fn validated_preparation_version(record: &ModRecord, root: &Path) -> Result<Option<u32>, String> {
+    if let Some(known) = WATCHED.with_borrow(|watched| watched.as_ref()?.checked.get(root).cloned()) {
+        return known;
+    }
+    let result = check_preparation(record, root);
+    WATCHED.with_borrow_mut(|watched| {
+        if let Some(watched) = watched.as_mut().filter(|w| !w.work.is_stopped()) {
+            watched.checked.insert(root.to_path_buf(), result.clone());
+        }
+    });
+    result
+}
+
+fn check_preparation(record: &ModRecord, root: &Path) -> Result<Option<u32>, String> {
+    #[cfg(test)]
+    CHECKS.set(CHECKS.get() + 1);
     let dir = family_dir(root, record.game);
     let path = dir.join(MOD_RECEIPT);
     let managed = record.installed_at.is_some();
@@ -164,6 +244,7 @@ pub fn validated_preparation_version(record: &ModRecord, root: &Path) -> Result<
         return Err(format!("Incomplete file list for {}.", record.name));
     }
     for (index, rel) in files.iter().chain(&receipt.option_files).enumerate() {
+        next_file()?;
         if TOOL_INPUT_FILES.contains(&rel.as_str()) {
             continue;
         }
@@ -241,12 +322,24 @@ const PUBLISHING: &str = ".publishing-";
 /// its lock: made but not yet locked, or left but not yet published.
 const PASSING_GRACE: Duration = Duration::from_secs(60);
 
+/// The mods folder may live on another drive. Its cache must be a directory of
+/// its own, never a link into the library or another folder.
+fn cache_directory(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.is_dir(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Removes the cached roots in `.overlay/` under `mods_dir`, except those a battle holds
 /// ([`hold_overlay`]) and the folders a composition is being built in or moved away from: a server
 /// playing one goes on reading it while a mod is prepared or removed beside it. `now` is the
 /// caller's clock: the simulation's crates read none (docs/invariants.md rule 2).
 pub fn prune_overlay_cache(mods_dir: &Path, now: SystemTime) {
     let dir = mods_dir.join(OVERLAY_CACHE_DIR);
+    if !cache_directory(&dir) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
@@ -343,6 +436,11 @@ fn hold_composed(root: &Path, key: Option<&str>) -> Option<OverlayHold> {
     let instance = read_open(&lock)?;
     let marker = read_file(&root.join(READY_MARKER), 65_536).ok()?;
     let (composed, at_path) = split_marker(&marker)?;
+    if key.is_some_and(|key| key.starts_with(MENU_KEY))
+        && read_file(&root.join(MENU_CATALOGS), 1024).ok()?.as_slice() != menu_catalogs(root).as_bytes()
+    {
+        return None;
+    }
     (at_path == instance.as_slice() && key.is_none_or(|key| composed == key.as_bytes())).then_some(OverlayHold { _lock: lock })
 }
 
@@ -353,6 +451,9 @@ fn is_held(dir: &Path) -> bool {
 
 /// Whether the root at `root` is the composition of `key`.
 fn composed_as(root: &Path, key: &str) -> bool {
+    if key.starts_with(MENU_KEY) {
+        return hold_composed(root, Some(key)).is_some();
+    }
     read_file(&root.join(READY_MARKER), 65_536)
         .ok()
         .as_deref()
@@ -450,7 +551,7 @@ pub(crate) fn compose_root_held(
         return HeldRoot::unheld(base_root.to_path_buf());
     }
     let result = compose_root_checked(&mods_dir.join(OVERLAY_CACHE_DIR), true, base_root, family, map, layers);
-    if let Ok(mut errors) = OVERLAY_ERRORS.lock() {
+    if let Some(mut errors) = OVERLAY_ERRORS.lock().ok().filter(|_| !work_stopped()) {
         for layer in layers {
             if let Err(error) = &result {
                 let message = format!("Could not apply {} on {map}. {error} Using the game library.", layer.record.name);
@@ -537,6 +638,9 @@ fn compose_root_checked(
     map: &str,
     layers: &[OverlayLayer<'_>],
 ) -> Result<HeldRoot, String> {
+    if !cache_directory(cache_dir) {
+        return Err("The mod cache is not a folder.".into());
+    }
     let candidate = family_dir(base_root, family);
     let base_family = if candidate.is_dir() {
         candidate
@@ -546,7 +650,10 @@ fn compose_root_checked(
         return Ok(HeldRoot::unheld(base_root.to_path_buf()));
     };
     let clean_map = safe_map_slug(map);
-    let key = cache_key(&base_family, family, clean_map, layers);
+    let mut key = cache_key(&base_family, family, clean_map, layers);
+    if map.is_empty() {
+        key.insert_str(0, MENU_KEY);
+    }
     validate_base(&base_family, family, layers)?;
     let slug = format!("{}-{}-{:08x}{:08x}", family.as_str(), if clean_map.is_empty() { "shell" } else { clean_map }, fnv1a_32(key.as_bytes(), 0x811c_9dc5), fnv1a_32(key.as_bytes(), 0x050c_5d1f));
     // Another composer of the key may publish first, or a prune take a root between its being
@@ -559,7 +666,7 @@ fn compose_root_checked(
         let suffix = unique_suffix();
         let work = cache_dir.join(format!(".work-{slug}-{suffix}"));
         let _ = fs::remove_dir_all(&work);
-        if let Err(err) = build_ready(&work, &base_family, family, clean_map, layers, &key, &suffix) {
+        if let Err(err) = build_ready(&work, &base_family, family, clean_map, map.is_empty(), layers, &key, &suffix) {
             let _ = fs::remove_dir_all(&work);
             return Err(err);
         }
@@ -569,8 +676,10 @@ fn compose_root_checked(
             .and_then(|name| hold_composed(&cache_dir.join(&name), Some(key.as_str())).map(|hold| (name, hold)));
         end_publishing(cache_dir, &suffix, publishing);
         if let Some((name, hold)) = held {
-            if trim {
-                trim_cache(cache_dir, &name);
+            // A menu's work hands over what it read first ([`trim_overlay_cache`]).
+            if trim && !WATCHED.with_borrow(Option::is_some) {
+                let made = fs::metadata(cache_dir.join(&name)).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+                trim_cache(cache_dir, Some(&name), made);
             }
             return Ok(HeldRoot { root: cache_dir.join(name), hold: Some(hold) });
         }
@@ -622,11 +731,13 @@ fn validate_base(base_family: &Path, family: GameFamily, layers: &[OverlayLayer<
 /// in it is left open: Windows renames no folder with a file open in it, so its builder holds it
 /// once it is published ([`PUBLISHING`]); until then a prune or trim leaves it alone as a work
 /// folder younger than [`PASSING_GRACE`].
+#[allow(clippy::too_many_arguments)]
 fn build_ready(
     work: &Path,
     base_family: &Path,
     family: GameFamily,
     map: &str,
+    menus: bool,
     layers: &[OverlayLayer<'_>],
     key: &str,
     instance: &str,
@@ -641,7 +752,10 @@ fn build_ready(
     made.map_err(|e| format!("Failed creating {}: {e}", work.display()))?;
     let build_lock = fs::File::create(work.join(BUILD_LOCK)).map_err(|e| format!("Failed creating {}: {e}", work.display()))?;
     let _ = build_lock.lock();
-    build_overlay(work, base_family, family, map, layers)?;
+    build_overlay(work, base_family, family, map, menus, layers)?;
+    if menus {
+        write_new_file(&work.join(MENU_CATALOGS), menu_catalogs(work).as_bytes())?;
+    }
     write_new_file(&work.join(HOLD_FILE), instance.as_bytes())?;
     write_new_file(&work.join(READY_MARKER), format!("{key}\n{instance}").as_bytes())?;
     drop(build_lock);
@@ -701,11 +815,24 @@ struct LayerPlan {
     indexed_banks: BTreeSet<String>,
 }
 
+/// Whether the menus read `rel` of a root composed for them. Of the mods' maps they read what the
+/// maps and missions are, never the worlds: nearly every file of a mod with many maps is one of
+/// those. The 2005 game's menus play their sound from the library, so its samples stay out too.
+fn menus_read(family: GameFamily, rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    if lower.starts_with("maps/") {
+        return lower.ends_with(".json") && !lower.ends_with("/ktx2.json");
+    }
+    !(family == GameFamily::Swbf2 && lower.starts_with("audio/") && lower.ends_with(".bin"))
+}
+
+/// `menus`: the root is composed for the menus alone ([`menus_read`]).
 fn build_overlay(
     work: &Path,
     base_family: &Path,
     family: GameFamily,
     map: &str,
+    menus: bool,
     layers: &[OverlayLayer<'_>],
 ) -> Result<(), String> {
     let work_family = family_dir(work, family);
@@ -746,6 +873,9 @@ fn build_overlay(
         }
         let (mut base_files, mut layer_banks) =
             collect_layer_files(&overlay_family, Some(base_family), layer.cosmetic_only)?;
+        if menus {
+            base_files.retain(|rel| menus_read(family, rel));
+        }
         let offers_map = !map.is_empty() && layer.record.missions.iter().any(|m| m.map.eq_ignore_ascii_case(map));
         if layer.plays_map || (stock_map && offers_map) {
             // A mod with missions on the battle's map brings them and its maps' loading entries
@@ -786,7 +916,10 @@ fn build_overlay(
             if !sub_dir.is_dir() {
                 return Err(format!("Missing prepared option {rel_sub} in {}.", layer.record.name));
             }
-            let extra_files = collect_extra_overlay_files(&sub_dir, layer.cosmetic_only)?;
+            let mut extra_files = collect_extra_overlay_files(&sub_dir, layer.cosmetic_only)?;
+            if menus {
+                extra_files.retain(|rel| menus_read(family, rel));
+            }
             if !extra_files.is_empty() {
                 add_banks_from_files(&extra_files, &mut layer_banks);
                 extra_overlays.push((sub_dir, extra_files));
@@ -922,7 +1055,7 @@ fn build_overlay(
         })
         .cloned()
         .collect();
-    link_base(base_family, &work_family, family, map, &library_enhanced, &stream_owner)?;
+    link_base(base_family, &work_family, family, map, menus, &library_enhanced, &stream_owner)?;
     sound.link_shared_voices(&work_family)?;
 
     // On a map of the library the last layer making the map over plays its world: its manifests of
@@ -1019,7 +1152,8 @@ fn build_overlay(
 
     // What the mods changed against the library, for the Enhanced looks to step aside from
     // (mods_changes.rs).
-    ModChanges::compute(&work_family, base_family, &applied).write(&work_family)?;
+    ModChanges::compute(&work_family, base_family, applied.iter().take_while(|_| next_file().is_ok())).write(&work_family)?;
+    next_file()?;
     Ok(())
 }
 
@@ -1069,6 +1203,7 @@ impl ApplyFiles<'_> {
             if !self.map.is_empty() && is_other_map_file(rel, self.map) {
                 continue;
             }
+            next_file()?;
             let lower = rel.to_ascii_lowercase();
             // Each battle bank's Enhanced sound is put together item by item afterwards.
             if lower.starts_with("audio/enhanced/") || lower.starts_with("audio/voices/") {
@@ -1929,6 +2064,18 @@ pub(crate) fn fnv1a_32(bytes: &[u8], mut hash: u32) -> u32 {
     hash
 }
 
+/// A ready marker can survive damage to a catalog. Check the files that
+/// determine which games and missions the menus offer, without walking the worlds.
+fn menu_catalogs(root: &Path) -> String {
+    let second = family_dir(root, GameFamily::Swbf2);
+    [
+        root.join("common/common.json"),
+        root.join("common/shell/shell.json"),
+        second.join("common/shell/load2.json"),
+        second.join("missions.json"),
+    ].map(|path| file_stamp(&path)).join("|")
+}
+
 fn file_stamp(path: &Path) -> String {
     let Ok(meta) = fs::metadata(path) else {
         return "-".to_string();
@@ -1957,6 +2104,10 @@ fn asset_directories(root: &Path, map: &str) -> String {
     let mut stamps = vec![file_stamp(&root.join("missions.json"))];
     let mut files = Vec::new();
     while let Some(dir) = pending.pop() {
+        // Whatever is composed or looked for under a key cut short is given up as well.
+        if work_stopped() {
+            break;
+        }
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         files.clear();
         for entry in entries.flatten() {
@@ -2331,6 +2482,7 @@ fn link_base(
     work_family: &Path,
     family: GameFamily,
     map: &str,
+    menus: bool,
     enhanced_banks: &BTreeSet<String>,
     stream_owner: &BTreeMap<String, usize>,
 ) -> Result<(), String> {
@@ -2348,8 +2500,10 @@ fn link_base(
         &base,
         &dest,
         "",
+        family,
         top_filter,
         map,
+        menus,
         enhanced_banks,
         stream_owner,
         &mut enhanced_hardlink_ok,
@@ -2361,8 +2515,10 @@ fn link_base_dir(
     base: &Path,
     dest_root: &Path,
     rel: &str,
+    family: GameFamily,
     top_filter: &[&str],
     map: &str,
+    menus: bool,
     enhanced_banks: &BTreeSet<String>,
     stream_owner: &BTreeMap<String, usize>,
     enhanced_hardlink_ok: &mut bool,
@@ -2413,13 +2569,19 @@ fn link_base_dir(
                 base,
                 dest_root,
                 &child,
+                family,
                 top_filter,
                 map,
+                menus,
                 enhanced_banks,
                 stream_owner,
                 enhanced_hardlink_ok,
             )?;
         } else if kind.is_file() {
+            next_file()?;
+            if menus && !menus_read(family, &child) {
+                continue;
+            }
             // The translated lines match the library's stream, never a mod's
             // replacement index or payload. Keep other streams selectable.
             let voice = child.starts_with("audio/voices/");
@@ -3217,13 +3379,19 @@ fn mark_used(cache_dir: &Path, root: &Path) {
     }
 }
 
-fn trim_cache(cache_dir: &Path, keep_slug: &str) {
+/// Clears `.overlay/` under `mods_dir` of what stopped compositions left in it and of the roots used
+/// longest ago, as composing one does outside [`watched`] work. `now` is the caller's clock.
+pub fn trim_overlay_cache(mods_dir: &Path, now: SystemTime) {
+    trim_cache(&mods_dir.join(OVERLAY_CACHE_DIR), None, now);
+}
+
+fn trim_cache(cache_dir: &Path, keep: Option<&str>, reference: SystemTime) {
+    if !cache_directory(cache_dir) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(cache_dir) else {
         return;
     };
-    let reference = fs::metadata(cache_dir.join(keep_slug))
-        .and_then(|m| m.modified())
-        .unwrap_or(UNIX_EPOCH);
     let mut cached: Vec<(SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -3241,7 +3409,7 @@ fn trim_cache(cache_dir: &Path, keep_slug: &str) {
             }
             continue;
         }
-        if name == keep_slug {
+        if keep == Some(name.as_str()) {
             continue;
         }
         // A root a battle is played from stays while the battle holds it.
@@ -3249,6 +3417,7 @@ fn trim_cache(cache_dir: &Path, keep_slug: &str) {
             cached.push((used, path));
         }
     }
+    // One more is in use: the one kept, or the menus', which they hold.
     if cached.len() < MAX_CACHED_OVERLAYS {
         return;
     }

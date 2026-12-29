@@ -73,7 +73,7 @@ triggers; LS and RS a click of the left and right stick.
 | LS (click) | Sprint | Sprint | Boost | Zoom | Zoom |
 | RS (click) | Zoom | Zoom | Zoom | Thrusters (boost) | Zoom |
 | D-pad up | Squad order | | Squad order | Squad order | |
-| D-pad down | Target an enemy | | | | |
+| D-pad down | Target an enemy | | | Change view | |
 | D-pad left / right | Accept / decline a hero offer | same | same | same | same |
 
 ## Feel
@@ -108,6 +108,42 @@ confirm button, then use the D-pad to choose a row. To launch the
 session, select **Start Server** and confirm.
 You can also hold the confirm button and drag with the right stick to
 scroll a panel.
+
+## Vibration in Battlefront II
+
+Vibration works in Instant Action and online with audio muted and all mods
+disabled. It needs a controller and driver that support force feedback.
+Controllers without motors still work for input. The platform notes below
+cover macOS and Switch Pro limitations.
+
+On firing, each motor uses the weapon's own recoil settings where present.
+Missing settings use the weapon class. A strength or length of zero silences
+that motor. A weapon with charge feedback can build up vibration while you
+hold the trigger. Switching or cancelling stops the charge. Only a shot
+starts recoil. Incoming hits take priority over charge and recoil.
+
+In Space, a local cockpit uses its selected guns. Online Space launch
+reports lack a shooter ID, so those reports cannot trigger vibration.
+When a server shot identifies the weapon but omits the charge level,
+Eternal uses the weapon's base recoil settings.
+
+Eternal interprets the following ODF fields with either the `Light` or
+`Heavy` suffix. The units, fade and hold rules below describe Eternal's
+implementation. We haven't verified them against the original game.
+Strengths run from 0 to 1 and times are in seconds.
+
+- `RecoilStrength`, `RecoilDelay` and `RecoilLength` set the pulse. `RecoilDecay`
+  fades it linearly at the end of the pulse. A length of zero stays silent.
+  Shorter nonzero pulses get 65 milliseconds so the controller can respond.
+  The 0.6 second limit, including the delay, takes priority. The fade ends
+  with the pulse even when this limit cuts it short.
+- `ChargeDelay`, `ChargeRate` (strength per second) and `MaxChargeStrength`
+  control the buildup. A maximum alone ramps up to full charge. A rate alone
+  ramps up to 1. With neither, that motor stays silent during charging.
+  `TimeAtMaxCharge` has no suffix and limits how long each motor holds its
+  maximum. Without it, the hold lasts until charging ends.
+
+Thanks to lxngered for calling attention to controller feedback.
 
 ## Flydigi controllers on Windows
 

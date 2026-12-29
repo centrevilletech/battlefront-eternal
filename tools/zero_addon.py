@@ -114,6 +114,19 @@ def normalize_addon_path(path):
     return raw, None
 
 
+def library_classes(side, base=None):
+    """The exact class names a replacement keeps, in the order used by extraction and its checkpoint."""
+    if base is None:
+        base = os.environ.get("BFE_BASE_CONTENT", "").strip()
+    if not base:
+        return []
+    try:
+        units = json.loads((Path(base) / "sides" / side / "units.json").read_bytes())["units"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return sorted(units) if isinstance(units, dict) else []
+
+
 def is_mod_run():
     """Whether this run is preparing a mod (add-on maps, replacements, or both)."""
     return bool(mod_add_ons() or os.environ.get(MOD_REPLACES, "").strip())

@@ -66,6 +66,9 @@ pub fn lists(root: &Path, library: &Path) -> Option<Lists> {
     let mut lists = Lists::default();
     let files = MenuFiles::new(root, library);
     for row in rows {
+        if bfe_content::mods_overlay::work_stopped() {
+            return None;
+        }
         let Some(id) = playable_id(&row) else { continue };
         let entry = Entry::parse_complete(&id)?;
         let Ok(script) = selection(&entry).verify_manifest(&files, None) else { continue };

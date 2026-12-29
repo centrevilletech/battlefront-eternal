@@ -13,8 +13,13 @@ pub(super) fn load_prepared(root: &Path) {
 }
 
 pub(crate) fn caption(text: &str) -> &str {
-    static MENUS: OnceLock<[Dictionary; 2]> = OnceLock::new();
     let index = if catalog::french_text() { 0 } else if catalog::german_text() { 1 } else { return text };
+    translated(index, text)
+}
+
+/// `text` in French (`0`) or German (`1`), or as it came when neither dictionary has it.
+fn translated(index: usize, text: &str) -> &str {
+    static MENUS: OnceLock<[Dictionary; 2]> = OnceLock::new();
     let menus = MENUS.get_or_init(|| [
         serde_json::from_str(include_str!("catalogue-fr.json")).expect("French menu dictionary"),
         serde_json::from_str(include_str!("catalogue-de.json")).expect("German menu dictionary"),
@@ -117,6 +122,72 @@ mod tests {
                 "SHOWS ALL KILL MESSAGES OR ONLY YOUR OWN KILLS AND DEATHS. CHAT AND OBJECTIVES ALWAYS SHOW",
             ] {
                 assert!(map.get(key).is_some_and(|v| !v.is_empty()), "missing translation for {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_close_question_while_hosting_is_translated_with_each_answer_in_its_place() {
+        use bfe_desktop::host::{CloseChoice, ClosePrompt};
+        let prompt = ClosePrompt::new();
+        for (index, message, buttons) in [
+            (
+                0,
+                "Les autres joueurs peuvent continuer à jouer sur le serveur après la fermeture du jeu.",
+                ["Garder le serveur actif", "Arrêter et quitter", "Annuler"],
+            ),
+            (
+                1,
+                "Andere Spieler können auf dem Server weiterspielen, nachdem du das Spiel geschlossen hast.",
+                ["Server aktiv lassen", "Stoppen und beenden", "Abbrechen"],
+            ),
+        ] {
+            assert_eq!(translated(index, prompt.message), message);
+            assert_eq!(prompt.buttons.map(|label| translated(index, label)), buttons);
+            // A text with no entry stays in English.
+            assert_eq!(translated(index, "No such caption"), "No such caption");
+        }
+        // The answers are chosen by place, whatever their labels say.
+        assert_eq!(
+            [0, 1, 2].map(|place| prompt.choice_for_index(place)),
+            [CloseChoice::KeepRunning, CloseChoice::StopAndQuit, CloseChoice::Cancel]
+        );
+    }
+
+    #[test]
+    fn the_close_answers_fit_the_panel_and_take_about_the_room_of_the_english_ones() {
+        let face = |bytes: &[u8]| fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).unwrap();
+        let bold = face(include_bytes!("../../assets/fonts/saira-700.ttf"));
+        let heavy = face(include_bytes!("../../assets/fonts/saira-800-normal.ttf"));
+        let english = bfe_desktop::host::ClosePrompt::new().buttons;
+        for [width, height] in [[1024., 768.], [1280., 720.], [1920., 1080.], [2560., 1440.]] {
+            let (vw, vh): (f64, f64) = (width / 100., height / 100.);
+            // PopupBox (dialog.slint) inside its side padding, and its small buttons (theme.slint).
+            let inner = (48. * vw).clamp(480., 700.) - 6. * vw;
+            for (look, face, tracking) in [("eternal", &bold, 0.2), ("bf1", &bold, 0.16), ("bf2", &heavy, 0.02)] {
+                let bf2 = look == "bf2";
+                let size = if bf2 { (1.9 * vh).clamp(14., 19.) } else { (1.7 * vh).clamp(13., 18.) };
+                let button = |label: &str| {
+                    let text = bfe_ui::format_label(label, !bf2);
+                    let ems: f64 = text
+                        .chars()
+                        .map(|c| {
+                            assert_ne!(face.lookup_glyph_index(c), 0, "{text}: the font has no {c}");
+                            f64::from(face.metrics(c, 100.).advance_width) / 100. + tracking
+                        })
+                        .sum();
+                    ((ems + 2.8) * size).max((11. * vw).clamp(120., 200.))
+                };
+                let row = |labels: [&str; 3]| labels.map(button).iter().sum::<f64>();
+                for index in [0, 1] {
+                    let labels = english.map(|label| translated(index, label));
+                    for label in labels {
+                        let drawn = button(label);
+                        assert!(drawn <= inner, "{label}: {drawn} in {inner} ({look}, {width}x{height})");
+                    }
+                    let (drawn, room) = (row(labels), row(english));
+                    assert!(drawn <= room * 1.03, "{labels:?}: {drawn}, English {room} ({look}, {width}x{height})");
+                }
             }
         }
     }

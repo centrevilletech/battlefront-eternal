@@ -20,6 +20,7 @@ goes on where it was.
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import tempfile
@@ -35,7 +36,7 @@ from zero_mod_replace import (SCRATCH, bad_archives, step_error, build_virtual_g
                               extract_replaced_streams, load_replaces, merge_extra_strings, no_effect_notes, overlay_inventory,
                               prune_manifest_deltas, sound_affected_maps)
 from zero_paths import GAME, PUBLIC, atomic_write, child, resolve
-from zero_retry import replace, rmtree
+from zero_retry import replace, rmtree, unlink
 
 RECEIPT_VERSION = 4
 SHELL = ("common", "shell", "shell.json")
@@ -396,6 +397,54 @@ def check_battles(base, missions, problems):
             atomic_write(folder / "map.json", json.dumps(world).encode(), "map")
 
 
+def battle_notes(base, worlds, sides):
+    """Limits by map and mission, including library missions that use a replaced army."""
+    try:
+        names = {entry["id"]: entry.get("name") for root in (base, PUBLIC)
+                 for entry in json.loads(root.joinpath(*SHELL).read_bytes()).get("maps") or []}
+    except (OSError, ValueError, KeyError, AttributeError):
+        names = {}
+    notes = []
+    units = {}
+
+    def army(side):
+        if side not in units:
+            units[side] = library_units(PUBLIC if (PUBLIC / "sides" / side / "units.json").is_file() else base, side)
+        return units[side]
+
+    listed = {path.parent.name: path for root in (base, PUBLIC) for path in root.glob("maps/*/map.json")}
+    for map_id, path in sorted(listed.items()):
+        try:
+            world = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            continue
+        title = names.get(map_id) or map_id.upper()
+        if map_id in worlds:
+            spawns = world.get("spawns") or {}
+            empty = sorted({post["spawnPath"] for post in world.get("commandPosts") or []
+                            if spawns.get(post.get("spawnPath")) == []})
+            if empty:
+                notes.append(f"{title} skips empty paths for the first spawn ({', '.join(empty)}).")
+        for script, battle in sorted((world.get("missions") or {}).items()):
+            mission = battle.get("mission") or {}
+            if map_id in worlds:
+                pools = mission.get("pools") or {}
+                mines, pickups = pools.get("mine", 50), pools.get("powerupitem", 25)
+                if mines + pickups > 256:
+                    changes = [f"{kind} from {count} to 128"
+                               for kind, count in (("mines", mines), ("pickups", pickups)) if count > 128]
+                    notes.append(f"{title} ({script}) limits {' and '.join(changes)}.")
+            read = mission.get("sides") or []
+            if not set(read).intersection(sides):
+                continue
+            held = set().union(*map(army, read))
+            fielded = {name.lower() for team in ("1", "2")
+                       for name, _ in ((mission.get("teams") or {}).get(team) or {}).get("classes") or []}
+            if fielded - held:
+                notes.append(f"{title} ({script}) lacks these soldiers ({', '.join(sorted(fielded - held))}).")
+    return notes
+
+
 def _seed_common_metadata(public, base):
     """Seed bone and effect lists from the base library before running `extract.py --only common`
     so a standalone 2004 common replacement keeps all soldier/first-person clips and side effects."""
@@ -419,6 +468,24 @@ def _replaces_stamp(replaces):
     return rows
 
 
+def resume_key(replaces, maps, own, shared, worlds, audio_maps, sides, base):
+    """What a run's finished steps were made from: a stopped run goes on only from the same."""
+    from prepare import MAP_IMPORT_VERSION
+    # An army the mod replaces also keeps classes only the library's holds (extract.playable_units).
+    kept = {side: names for side in sorted(sides) if (names := zero_addon.library_classes(side, base))}
+    return hashlib.sha256(json.dumps([
+        RECEIPT_VERSION, MAP_IMPORT_VERSION,
+        sorted(os.environ.get(zero_addon.MOD_ADDONS, "").split(os.pathsep)),
+        _replaces_stamp(replaces),
+        sorted(maps),
+        sorted(own),
+        *([sorted(shared)] if shared else []),
+        sorted(worlds),
+        audio_maps,
+        *([kept] if kept else []),
+    ], sort_keys=True).encode()).hexdigest()
+
+
 def _extra_string_targets_with_locl(replaces):
     found = []
     for target, path in extra_string_archives(replaces):
@@ -438,8 +505,16 @@ def replacement_audio_maps(candidates, game, maps, replace_worlds):
             and zero_addon.map_archive(m, game).is_file()]
 
 
+def discard_interrupted_writes(root):
+    """A killed writer can leave an unpublished file beside its output. It is never a mod asset."""
+    for path in root.rglob("*.part"):
+        if (re.fullmatch(r"\.bfe-[a-z-]+-[0-9a-f]{32}\.part|.+\.\d+\.part", path.name)
+                and path.is_file()):
+            unlink(path, missing_ok=True)
+
+
 def prepare_mod(args):
-    from prepare import MAP_IMPORT_VERSION, Ran, addon_content_error, emit, remove_map, run_steps, run_tool, say, step, unusable, why
+    from prepare import Ran, addon_content_error, emit, plan_armies, remove_map, run_steps, run_tool, say, step, unusable, why
     from prepare_check import battles_of, mission_roots
     from zero_shell import archives, ia_maps
 
@@ -455,6 +530,7 @@ def prepare_mod(args):
     if not add_ons and not replaces:
         emit("error", message="The mod has no add-on folder or replacement files to prepare.")
         return 2
+    plan_armies(replaces)
 
     # The game and the mod only: the player's own installed add-ons stay out of the mod's run.
     mine = {add_on.folder for add_on in add_ons}
@@ -472,13 +548,15 @@ def prepare_mod(args):
     contributed_strings = _extra_string_targets_with_locl(replaces) if replaces else []
     problems = no_effect_notes(replaces, SWBF1, contributed_strings=contributed_strings) if replaces else []
 
-    bad = bad_archives(replaces, GAME)
+    bad = bad_archives(replaces, GAME, SWBF1)
     problems += bad.values()
 
     # A run that was stopped leaves its copy of the game's tree here, which would count as the mod's files.
     for left in PUBLIC.glob(f"{SCRATCH}*"):
         if left.is_dir() and not left.is_symlink():
             rmtree(left)
+    if receipt.get("family") == SWBF1:
+        discard_interrupted_writes(PUBLIC)
     scratch = Path(tempfile.mkdtemp(prefix=SCRATCH, dir=PUBLIC))
     try:
         if replaces:
@@ -554,16 +632,7 @@ def prepare_mod(args):
         affected = sound_affected_maps(replaces, base, sublevel_hashes) if plan and plan["sound"] else []
         audio_maps = replacement_audio_maps(affected, active_lvl_pc, maps, replace_worlds)
 
-        inputs = hashlib.sha256(json.dumps([
-            RECEIPT_VERSION, MAP_IMPORT_VERSION,
-            sorted(os.environ.get(zero_addon.MOD_ADDONS, "").split(os.pathsep)),
-            _replaces_stamp(replaces),
-            sorted(maps),
-            sorted(own),
-            *([sorted(shared)] if shared else []),
-            sorted(replace_worlds),
-            audio_maps,
-        ], sort_keys=True).encode()).hexdigest()
+        inputs = resume_key(replaces, maps, own, shared, replace_worlds, audio_maps, plan["sides"] if plan else [], base)
         done = set(receipt.get("done") or []) if receipt.get("inputs") == inputs else set()
         state = {"version": RECEIPT_VERSION, "inputs": inputs, "done": [], "complete": False, "family": SWBF1}
         failures = []
@@ -623,7 +692,8 @@ def prepare_mod(args):
                            lambda: run_mod_tool("zero_shell.py", "--catalog"))
             entries = map_entries(PUBLIC, all_map_ids) if "catalog" in done and all_map_ids else []
             if "catalog" not in done or (all_map_ids and not entries):
-                emit("plan", total=1, steps=[dict(key="catalog", phase="core", label=catalog[2], weight=1, available=True)])
+                # The rest is planned once the maps are known: this alone is not the whole.
+                emit("plan", more=True, total=1, steps=[dict(key="catalog", phase="core", label=catalog[2], weight=1, available=True)])
                 done.discard("catalog")
                 run([catalog])
                 entries = map_entries(PUBLIC, all_map_ids) if all_map_ids else []
@@ -735,6 +805,7 @@ def prepare_mod(args):
     if not failures:
         check_battles(base, missions, problems)
         lost = report_missing_maps(maps, missions, problems)
+        problems.extend(note for note in battle_notes(base, set(maps) | replace_worlds, replaced_sides) if note not in problems)
     complete = not failures and all(s[0] in finished or s[0] in skipped for s in steps)
     nothing = complete and bool(add_ons) and not replaces and not any(row["plays"] for row in missions)
     if nothing:

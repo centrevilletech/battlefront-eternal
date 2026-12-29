@@ -711,6 +711,17 @@ CHOOSE FOLDER.
 CONTENT** in the front-end menu, and from any preparation stop screen. It works
 with keyboard, mouse and controller in all three menu styles.
 
+If a battle cannot read its prepared files, try **Classic Only** in **Mods**
+first if you use mods. If that works, or the map comes from a mod, prepare
+the affected mods again. Otherwise open **Game Content** and choose **Repair
+Content** if it is offered. The check compares the names and sizes of the
+2005 files (only the main files of each 2004 step), so it can miss a file
+damaged without changing size. If it finds nothing and the battle still
+fails, prepare that game again from your original copy. If that does not help,
+include the latest entry from `battle-errors.log` in your report. It names
+the map, era and mode for Instant Action and gives the loader's reason. The
+in-game bug report includes the newest entries automatically.
+
 Opening **YOUR GAME CONTENT** inspects both prepared families on a background
 thread (`rust/bfe-desktop/src/reprepare.rs`):
 

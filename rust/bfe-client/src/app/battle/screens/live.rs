@@ -78,7 +78,7 @@ impl Live {
         let locale = bfe_render::hud_model2::catalog::message_locale().unwrap_or_default();
         let mut screens = Screens::new(bfe_render::hud_model2::catalog::Catalog::open_for_viewport(
             root, &locale, scene.size,
-        )?);
+        ).map_err(|error| format!("battle interface: {error}"))?);
         scene.loading_step().await;
         let classes = scene.online.as_ref().map_or(&[][..], |r| r.hud.class_meta.as_slice());
         let buildings = scene.online.as_ref().map_or(&[][..], |r| r.hud.building_classes.as_slice());
@@ -89,7 +89,7 @@ impl Live {
         })?;
         let solid = upload_rgba(bridge, 1, 1, &[255; 4])?;
         let catalog = &mut screens.catalog;
-        load_map_hud_catalog(root, map, catalog)?;
+        load_map_hud_catalog(root, map, catalog).map_err(|error| format!("map interface: {error}"))?;
         let mut art = ScreenArt::load_paced(catalog, fonts, solid, |path, resumed| {
             if resumed { bridge.r.core.state.reset(); }
             upload(bridge, path)
@@ -123,6 +123,7 @@ impl Live {
         let mut sides = std::collections::BTreeSet::from(["all", "cis", "imp", "rep", "tur"]);
         if let Some(replicas) = &scene.online {
             wanted.extend(replicas.hud.scope_names().filter(|name| picture_name(name)).take(4096));
+            wanted.extend(replicas.turrets.scope_names().filter(|name| picture_name(name)));
             sides.extend(classes.iter().map(|c| c.side.as_str()).filter(|side| picture_name(side)));
         }
         for scope in wanted.into_iter().filter(|name| !catalog.textures.contains_key(*name)).take(64) {

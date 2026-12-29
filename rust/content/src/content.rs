@@ -713,7 +713,8 @@ impl Content {
         }
         let collision = match b.swbf2.as_ref() {
             Some(swbf2) => swbf2.map_admission.collision.clone(),
-            None => MapCollision::load(&b.coll_buf, &b.coll_index_buf, &b.coll_poly_buf, &b.ground_buf, &b.ground_index_buf)?,
+            None => MapCollision::load(&b.coll_buf, &b.coll_index_buf, &b.coll_poly_buf, &b.ground_buf, &b.ground_index_buf)
+                .map_err(|e| format!("maps/{} collision: {e}", b.map))?,
         };
         // The vehicle pack's templates (vehicles.js 1971-2004).
         let mut vehicle_templates = Vec::new();
@@ -758,11 +759,12 @@ impl Content {
         if let Some(props) = &b.props {
             // 1229-1231: present with props_collision.bin; a missing
             // index or polygon file is `new Uint32Array(null)`, empty.
+            let named = |e: String| format!("maps/{} props collision: {e}", b.map);
             let triangles = match &b.props_coll_buf {
                 Some(p) => Some((
-                    floats(p)?,
-                    match &b.props_coll_index_buf { Some(i) => indices(i)?, None => Vec::new() },
-                    match &b.props_coll_poly_buf { Some(g) => indices(g)?, None => Vec::new() },
+                    floats(p).map_err(named)?,
+                    match &b.props_coll_index_buf { Some(i) => indices(i).map_err(named)?, None => Vec::new() },
+                    match &b.props_coll_poly_buf { Some(g) => indices(g).map_err(named)?, None => Vec::new() },
                 )),
                 None => None,
             };

@@ -143,7 +143,7 @@ impl HotPoseDriver {
     }
 }
 
-pub(super) fn admitted() -> Views {
+pub(in crate::online::first_person2) fn admitted() -> Views {
     let f = HotPoseDriver::synthetic();
     let rig = RigGpu {
         bones: f.bones,
@@ -206,6 +206,9 @@ pub(super) fn admitted() -> Views {
         poses: Poses::new(),
         rendered: false,
         last_flash: None,
+        predicted: false,
+        predicted_throw: None,
+        last_world_tick: None,
         motion_time: [0.3; 7],
     }
 }

@@ -136,6 +136,23 @@ fn pointer_only(action: &ModsAction) -> bool {
     matches!(action, ModsAction::Pointed(..) | ModsAction::RowPointed(..) | ModsAction::CardSelected(_))
 }
 
+/// What works while the installed mods' files are still checked: looking, and choosing which play.
+fn during_check(action: &ModsAction) -> bool {
+    pointer_only(action)
+        || matches!(
+            action,
+            ModsAction::Footer(0)
+                | ModsAction::Tab(_)
+                | ModsAction::Game(_)
+                | ModsAction::Classic
+                | ModsAction::RowSelected(_)
+                | ModsAction::RowToggled(_)
+                | ModsAction::RowMoved(..)
+                | ModsAction::OptionStepped(..)
+                | ModsAction::OptionsReset
+        )
+}
+
 /// The reports to apply: with a key or pad press since the last drain, the keys win and the
 /// pointer's highlight moves waiting with them are dropped (a key press acts on the highlight
 /// it was pressed on, never on one a pointer move queued just before it).
@@ -148,7 +165,7 @@ pub(super) fn drain(ui: &ModsUi, mgr: &mut ModsManager, keys_pressed: bool) -> O
     let pending: Vec<ModsAction> = ui.actions.borrow_mut().drain(..).collect();
     let mut outcome = Outcome::Stay;
     for action in applicable(pending, keys_pressed) {
-        if mgr.checking() && !matches!(action, ModsAction::Footer(0)) {
+        if mgr.checking() && !matches!(action, ModsAction::Footer(0)) || mgr.settling() && !during_check(&action) {
             continue;
         }
         // A sheet takes every click until it is answered.
@@ -529,7 +546,7 @@ pub(super) fn sync(root: &GameUi, ui: &mut ModsUi, mgr: &mut ModsManager) {
     let (waiting_title, waiting_text) = mgr.waiting_text().unwrap_or_default();
     set_text(model.get_waiting_title(), &waiting_title, |s| model.set_waiting_title(s));
     set_text(model.get_waiting_text(), &waiting_text, |s| model.set_waiting_text(s));
-    let (status, status_warn) = mgr.status.clone().unwrap_or_default();
+    let (status, status_warn) = mgr.status.clone().or_else(|| mgr.check_note().map(|note| (note, false))).unwrap_or_default();
     set_text(model.get_status(), &status, |s| model.set_status(s));
     model.set_status_warn(status_warn);
     let (middle, right) = mgr.footer_labels();
@@ -738,6 +755,9 @@ fn sync_detail(
                 "Its maps need preparing before they can be played: choose PREPARE below."
             };
             list.push(warn("NOT PREPARED", note.to_string()));
+        }
+        if let Some(needs) = Some(mgr.footer_labels().1).filter(|label| label.starts_with("PREPARE")).and_then(|_| mgr.prepare_needs(m)) {
+            list.push(fact(if m.needs_prepare() { "TO PREPARE" } else { "TO PREPARE AGAIN" }, needs));
         }
         let mut size = Vec::new();
         if r.archive_bytes > 0.0 {

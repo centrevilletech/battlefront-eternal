@@ -17,10 +17,10 @@ impl Live {
         &mut self,
         chat: &mut ChatController,
         now_ms: f64,
-        tick: u32,
-        fraction: f32,
+        (tick, fraction): (u32, f32),
         size: [i32; 2],
         band: Option<f64>,
+        paint_entry: bool,
     ) -> Option<Image> {
         // Very large mod fonts can use independent GPU pages. Keep the shared
         // text fallback when there is no CPU atlas or mission message layout.
@@ -28,7 +28,7 @@ impl Live {
             return None;
         }
         self.screens.catalog.layout.binding("MultilineText", "player1.message")?;
-        self.screens.set_chat_entry(join_chat(chat, tick, now_ms));
+        self.screens.set_chat_entry(join_chat(chat, tick, now_ms).filter(|_| paint_entry));
         let mut events = smallvec::SmallVec::new();
         view::list_chat(&mut events, &chat.log.messages);
         let batch = self.page_chat.batch.get_or_insert_with(Batch::new);

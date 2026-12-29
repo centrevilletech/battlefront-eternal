@@ -869,6 +869,7 @@ impl Replicas {
             .collect();
         sound.ahead = (guns.ahead.clone(), guns.ids.clone());
         let rumble_feed = crate::app::gamepad::rumble::events::BattleFeed::new(
+            family,
             &defs,
             guns.ahead.clone(),
             guns.ids.clone(),
@@ -1072,13 +1073,26 @@ impl Replicas {
         self.own_feet = None;
         self.hud.frame(bridge, receiver, prediction, dt);
         if let (Some(effects), Some(history)) = (&mut self.space_effects, &receiver.space) {
-            let own = prediction.space.as_ref().and_then(|s| s.override_pose.as_ref());
-            let (collision, world) = (&self.collision, self.world);
-            let mut probe = |from: [f64; 3]| {
-                let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx: 0., dy: -1., dz: 0. };
-                collision.borrow_mut().ray_hit(world, ray, super::combat::swbf2::space::DECK_REACH, -1).map(|(_, hit)| hit.distance)
+            let space = prediction.space.as_deref();
+            let own = space.and_then(|s| s.override_pose.as_ref());
+            // A ship gun's shot does not strike the gun itself.
+            let own_gun = match own {
+                Some(crate::local::flight_view::OwnSpaceOverride::Chair { chair, .. }) =>
+                    prediction.built_body(chair.building).and_then(|body| i32::try_from(body).ok()).unwrap_or(-1),
+                _ => -1,
             };
-            effects.frame(history, receiver.clock.shown, own, &mut probe, &mut self.combat);
+            let (collision, world) = (&self.collision, self.world);
+            let mut cast = |from: [f64; 3], along: [f64; 3], reach: f64, shot: bool| {
+                let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx: along[0], dy: along[1], dz: along[2] };
+                let mut collision = collision.borrow_mut();
+                let hit = if shot {
+                    collision.ray_hit_masked(world, ray, reach, own_gun, bfe_content::collision::mask::ORDNANCE)
+                } else {
+                    collision.ray_hit(world, ray, reach, -1)
+                };
+                hit.map(|(_, hit)| hit.distance)
+            };
+            effects.frame(history, receiver.clock.shown, own, space.map(|s| &s.gun), &mut cast, &mut self.combat);
         }
         self.combat.note_recon(&prediction.recon_shots);
         self.combat.frame(receiver, tick, dt);
@@ -1102,11 +1116,12 @@ impl Replicas {
                 first_person: self.mounted_first_person,
             };
             self.hulls.frame(receiver, tick, dt, &prediction.fleet, &mut self.combat.hull_fx, &sight);
-            self.turrets.frame(receiver, dt, &mut self.combat.hull_fx, &sight);
+            self.turrets.frame(receiver, prediction.space.as_ref().and_then(|s| s.override_pose.as_ref()), tick, dt, &mut self.combat.hull_fx, &sight);
         }
         // Mounted rounds need the *current* pose, including seat previews.
         // A missing rig leaves the authoritative launch in charge.
         let mut recoiled_slot = None;
+        let mut recoiled_turret = None;
         for shot in &prediction.shots {
             if let Some(recon) = shot.recon {
                 let (collision, world) = (&self.collision, self.world);
@@ -1138,6 +1153,15 @@ impl Replicas {
                 let weapon_id = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
                 if let Some(slot) = self.hulls.kick_predicted(gun, self.own.1, weapon_id, shot.button as usize, shot.tick, tick) {
                     recoiled_slot = Some(slot);
+                } else if let Some(turret) = self.turrets.kick_predicted(
+                    gun,
+                    receiver,
+                    weapon_id,
+                    shot.button as usize,
+                    shot.tick,
+                    tick,
+                ) {
+                    recoiled_turret = Some(turret);
                 }
                 ray
             } else {
@@ -1185,6 +1209,9 @@ impl Replicas {
         }
         if let Some(slot) = recoiled_slot {
             self.hulls.refresh_recoil(slot, tick);
+        }
+        if let Some(turret) = recoiled_turret {
+            self.turrets.refresh_recoil(turret, tick);
         }
         if let (Some(effects), Some(space_history)) = (&mut self.space_effects, &receiver.space) {
             effects.repose_beams(space_history, receiver.clock.shown, Some(&self.turrets), &mut *self.combat);

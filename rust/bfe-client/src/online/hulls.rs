@@ -43,7 +43,7 @@ fn camera_angles(quaternion: &three::Quaternion, flying: bool) -> three::Euler {
     angles.set_from_quaternion(quaternion, Some(order));
     angles
 }
-pub(super) fn hull_heading(row: &[f64]) -> f64 {
+pub(crate) fn hull_heading(row: &[f64]) -> f64 {
     // Vehicle records carry a quaternion, not the soldier yaw field.
     let q = &row[r::QUATERNION..r::QUATERNION + 4];
     let mut angles = three::Euler::default();
@@ -890,6 +890,13 @@ impl Hulls {
         Some(self.models[slot.model].class_hash)
     }
 
+    /// The seat whose view needs a cockpit model. A pilot over a ground map looks
+    /// straight out from the craft's eye without one, as in Space.
+    pub(crate) fn overlaid_seat(&self, key: (u32, u32), seat: usize) -> Option<(u32, usize)> {
+        let model = &self.models[self.slots[*self.bound.get(&key)?].model];
+        (seat != 0 || !model.flying).then_some((model.class_hash, seat))
+    }
+
     pub fn camera(&self, id: f64, generation: f64, seat: usize, x: &mut [f64]) -> Option<usize> {
         use bfe_presentation::layout::camera_frame as f;
         let slot = *self.bound.get(&(id as u32, generation as u32))?;
@@ -1442,39 +1449,10 @@ impl Hulls {
     }
 
     fn receive_shots(&mut self, receiver: &Receiver) {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct ShotEvent<'a> {
-            kind: &'a str,
-            #[serde(default)]
-            owner_id: u32,
-            #[serde(default)]
-            owner_generation: u32,
-            #[serde(default)]
-            mount_id: u32,
-            #[serde(default)]
-            mount_generation: u32,
-            #[serde(default)]
-            seat: usize,
-            #[serde(default)]
-            channel: usize,
-            #[serde(default)]
-            weapon_id: usize,
-            #[serde(default)]
-            position: Option<[f64; 3]>,
-            #[serde(default)]
-            repair: bool,
-        }
         for field in receiver.publications.iter() {
-            if field.row[r::KIND] != k::COMBAT as f64 || field.row[r::SCHEMA] != 8. {
-                continue;
-            }
-            let Ok(event) = serde_json::from_slice::<ShotEvent>(&field.bytes[..field.length]) else {
+            let Some(event) = super::mounted_feedback::MountedShot::read(field) else {
                 continue;
             };
-            if event.kind != "shot" || event.mount_id == 0 || event.repair {
-                continue;
-            }
             let own = event.owner_id as f64 == receiver.own.id
                 && event.owner_generation as f64 == receiver.own.generation;
             if own && self.mounted_feedback.claim(
@@ -2462,7 +2440,7 @@ mod cockpit_tests {
 }
 
 #[cfg(test)]
-mod recoil_tests {
+pub(super) mod recoil_tests {
     use super::*;
     use crate::online::hull_effects::HullEffects;
     use crate::online::hull_replay::Fleet;
@@ -2473,7 +2451,7 @@ mod recoil_tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    fn test_collision() -> (Rc<RefCell<Box<CollisionOwner>>>, u32) {
+    pub(in crate::online) fn test_collision() -> (Rc<RefCell<Box<CollisionOwner>>>, u32) {
         let mut owner = Box::new(CollisionOwner::new());
         let verts = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
         let idx = [0u32, 1, 2];
@@ -2636,7 +2614,12 @@ mod recoil_tests {
         row
     }
 
-    fn push_shot(receiver: &mut Receiver, serial: u32, tick: f64, payload: Value) {
+    pub(in crate::online) fn push_shot(
+        receiver: &mut Receiver,
+        serial: u32,
+        tick: f64,
+        payload: Value,
+    ) {
         let mut row = [0.; r::STRIDE];
         row[r::KIND] = k::COMBAT as f64;
         row[r::ID] = serial as f64;
@@ -2669,6 +2652,22 @@ mod recoil_tests {
         assert!((blend - 0.6).abs() < 1e-9);
         assert_eq!(walker, (20, 1));
         assert!(at.iter().zip([-1.5, 1., 0.]).all(|(a, b)| (a - b).abs() < 1e-9), "{at:?}");
+    }
+
+    #[test]
+    fn only_a_pilot_needs_no_cockpit_model_to_look_out() {
+        let (mut hulls, collision, world) = test_hulls(1);
+        let mut receiver = Receiver::new(Value::Null);
+        let fleet = Fleet::empty_for_test(&mut collision.borrow_mut(), world);
+        let history = History::default();
+        let sight = MountedSight::for_test(&history, &collision, world, 10, &[]);
+        receiver.set_test_row(0, vehicle_row(20, 1, [0.; 3], 0.));
+        hulls.frame(&receiver, 0., 1. / 60., &fleet, &mut HullEffects::default(), &sight);
+        for (flying, pilot) in [(false, Some((1, 0))), (true, None)] {
+            hulls.models[0].flying = flying;
+            assert_eq!(hulls.overlaid_seat((20, 1), 0), pilot);
+            assert_eq!(hulls.overlaid_seat((20, 1), 1), Some((1, 1)), "a gunner or passenger");
+        }
     }
 
     #[test]
