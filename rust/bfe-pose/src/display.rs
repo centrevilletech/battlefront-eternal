@@ -119,7 +119,10 @@ struct Layer {
     rate: f64,
 }
 
-/// Whether a jump, a fall or a prone transition cut into a weapon action.
+/// The reload slot in the soldier's weapon action table.
+pub const RELOAD: u32 = 0;
+
+/// Whether a jump, a fall or a prone transition cut into a reload.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cut {
     No,
@@ -510,7 +513,7 @@ impl Animator {
     }
     /// SoldierAnimator.weaponAction, with the selected clip already resolved.
     pub fn weapon_action(&mut self, action: u32, clip: usize, shooting: bool, whole: bool) {
-        if clip == NONE {
+        if clip == NONE || self.died {
             return;
         }
         let keep = self.weapon.map_or(0.0, |w| w.weight);
@@ -765,16 +768,18 @@ impl Animator {
             return;
         };
         let duration = clips[w.clip].duration;
-        let held = matches!(
+        let held = (w.action == RELOAD || w.blend < 0.5) && matches!(
             self.action,
             Action::Jump | Action::Fall | Action::LandSoft | Action::LandHard | Action::Transition
         );
         if held {
             // A shot, or an action already ending, is over with the jump.
-            w.stopping |= w.blend < 0.5 || w.time >= duration;
-            w.cut = Cut::Held;
+            w.stopping |= w.action != RELOAD || w.time >= duration;
+            if !w.stopping {
+                w.cut = Cut::Held;
+            }
         } else {
-            if w.cut == Cut::Held {
+            if w.cut == Cut::Held && !w.stopping {
                 w.cut = Cut::Replayed;
                 w.time = 0.0;
             }
@@ -1371,9 +1376,8 @@ mod tests {
         let clips = [clip(7), clip(61)];
         let tables = Tables {
             sets: [[0; 9]; 3], alert: [0; 9], transitions: [[NONE; 3]; 3], jump: 0, fall: 0, land_soft: 0, land_hard: 0,
-            dive: NONE, jet: 0, thrown: [[0; 4]; 2], fling: [0; 7], upper: vec![vec![0, 1]],
+            dive: NONE, jet: 0, thrown: [[0; 4]; 2], fling: [0; 7], upper: vec![vec![0, 1], vec![0, 1]],
         };
-        const RELOAD: u32 = 4;
         let mut rig = DisplayRig::new(&skel);
         let mut anim = Animator::new(&rig, clips.len());
         let mut run = |anim: &mut Animator, ticks: usize, air: u32| {
@@ -1399,7 +1403,7 @@ mod tests {
         assert!(run(&mut anim, 90, 0).is_some_and(|(_, weight)| weight == 1.0));
         assert!(run(&mut anim, 90, 0).is_none(), "and ends with its clip");
         // A shot is over with the jump, a jet carries a reload on, and on the ground a ready weapon ends it.
-        anim.weapon_action(1, 1, true, false);
+        anim.weapon_action(2, 1, true, false);
         run(&mut anim, 6, 0);
         assert!(run(&mut anim, 30, 1).is_none());
         run(&mut anim, 30, 0);
@@ -1408,6 +1412,27 @@ mod tests {
         assert!(run(&mut anim, 59, 4).is_some_and(|(time, weight)| (time - 1.0).abs() < 1e-9 && weight == 1.0));
         anim.end_weapon_action(Some(RELOAD));
         assert!(run(&mut anim, 31, 4).is_none());
+        for cancel in 0..3 {
+            anim.reset(0.);
+            anim.weapon_action(RELOAD, 1, false, false);
+            run(&mut anim, 30, 1);
+            match cancel {
+                0 => anim.set_bank(1),
+                1 => {
+                    anim.die(0);
+                    anim.weapon_action(RELOAD, 1, false, false);
+                }
+                _ => anim.end_weapon_action(None),
+            }
+            assert!(run(&mut anim, 30, 0).is_none());
+        }
+        // A charge has its own clock and never restarts as a reload.
+        anim.reset(0.);
+        anim.weapon_action(1, 1, false, false);
+        run(&mut anim, 30, 0);
+        run(&mut anim, 30, 1);
+        let (time, _) = run(&mut anim, 24, 0).unwrap();
+        assert!((time - 1.4).abs() < 1e-9, "charge clock: {time}");
     }
 
     // A 2004 soldier's shooting overlay blends in at its own short blend and

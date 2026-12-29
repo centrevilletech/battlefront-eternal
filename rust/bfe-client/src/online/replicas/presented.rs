@@ -1119,7 +1119,7 @@ impl Replicas {
         }
     }
     // One unit command for an actor, or None when this frame's batch is full.
-    fn command(&mut self, actor: usize, operation: u32) -> Option<&mut [f64]> {
+    pub(super) fn command(&mut self, actor: usize, operation: u32) -> Option<&mut [f64]> {
         let at = self.units.input[f::COMMANDS] as usize * command::STRIDE;
         if at + command::STRIDE > self.units.commands.len() {
             self.refused += 1;
