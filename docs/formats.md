@@ -310,7 +310,9 @@ These are trees of named values. A `DATA` chunk is the FNV hash of the name (u32
 
 ### Sky colors (2005)
 
-`domes/<map>/colors.json` holds the vertex colours of a 2005 map's sky models: `meshes` has one entry for each `sky` mesh of `map.json`, in its order, either rgba bytes for each vertex or null for a mesh that is plain white. Both renderers multiply the texture's colour and alpha by them; a cutout is still tested by its texture's alpha alone. The pack is an optional drawing-only one, like the haze: `map.json` and the content fingerprint do not change, so copies with and without it join each other. The menu's background run writes it for maps prepared before it existed, and those maps draw their sky textures alone until then. A pack whose mesh or vertex counts differ from the map's is left out.
+`domes/<map>/colors.json` holds the vertex colours of a 2005 map's sky models. Its `meshes` array follows the order of the `sky` meshes in `map.json`. Each entry contains RGBA bytes for each vertex or `null` for a plain white mesh. Both renderers multiply the texture's colour and alpha by the vertex values. Cutouts still test the texture's alpha alone.
+
+The menu adds the optional file to older stock preparations in the background. A mod writes its own file when it prepares its world. Without a matching file, the sky uses its textures alone. The server can skip this step. The map record and content fingerprint stay the same, so copies with and without the file can join each other.
 
 ### Sky flyers (`SkyObject`)
 

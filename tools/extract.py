@@ -2675,7 +2675,7 @@ def main():
                         help="optional JSON manifest from bfe-script-tool (swbf2; repeatable: one per mission of the map)")
     parser.add_argument("--sky-sub", help="optional sky sub-archive name in spa_sky.lvl (swbf2)")
     parser.add_argument("--with-scenery", action="store_true",
-                        help="write water, attachments, haze and energy with the 2005 map in one pass")
+                        help="write water, attachments, haze, sky colors and energy with the 2005 map in one pass")
     args = parser.parse_args()
     if zero_family.is_swbf2():
         from extract_swbf2 import run_extraction

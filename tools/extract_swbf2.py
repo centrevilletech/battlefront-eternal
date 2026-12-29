@@ -3230,7 +3230,10 @@ def _write_domes(name, dome_info, folded_models):
     for model, _ in dome_models(dome_info):
         for part in folded_models.get((model or "").lower()) or ():
             if part["indices"]:
-                row = [min(255, max(0, int(c * 255 + 0.5))) for color in part.get("colors") or () for c in color]
+                # When a model carries both streams the world reader puts baked light in
+                # colors and keeps the vertex tint separately. The sky uses the tint.
+                tint = part.get("tints") or (part.get("colors") if part.get("colorKind") == "tint" else ())
+                row = [min(255, max(0, int(c * 255 + 0.5))) for color in tint or () for c in color]
                 rows.append(row if any(c != 255 for c in row) else None)
     out = PUBLIC / "domes" / name
     out.mkdir(parents=True, exist_ok=True)

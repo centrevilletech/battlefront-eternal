@@ -296,6 +296,8 @@ fn a_sky_mesh_keeps_its_vertex_color_beside_its_motion() {
     let vertex = draw(&content).meshes[0].vertices[0];
     assert_eq!(vertex.weights0, [200, 100, 50, 25]);
     assert_eq!(vertex.color, [1., 0., 0., 0.], "the layer's height rule and scroll");
+    content.family = GameFamily::Swbf1;
+    assert_eq!(draw(&content).meshes[0].vertices[0].weights0, [255; 4], "2004 skies keep their texture alone");
 }
 
 #[test]

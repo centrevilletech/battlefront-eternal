@@ -1538,6 +1538,25 @@ class BackgroundRunTests(StopAndResumeTests):
         self.assertIn("attached:loom", receipt["done"])
         self.assertEqual((self.root / "attached/loom/props.json").read_bytes(), b'{"instances":[],"models":{}}')
 
+    def test_only_missing_sky_colors_are_added_to_an_older_library(self):
+        self.background()
+        old = self.receipt()
+        marker = "domes/loom/colors.json"
+        key = "domes:loom"
+        (self.root / marker).unlink()
+        old["done"].remove(key)
+        old["outputs"].pop(key)
+        old["outputs"]["*"] = [row for row in old["outputs"]["*"] if row[0] != marker]
+        (self.root / ".prepare-swbf2.json").write_text(json.dumps(old))
+        before = (self.root / "maps/loom/map.json").read_bytes()
+        ran, _ = self.background()
+        self.assertEqual(ran, [key])
+        receipt = self.receipt()
+        self.assert_still_complete(receipt)
+        self.assertIn([marker, (self.root / marker).stat().st_size], receipt["outputs"]["*"])
+        self.assertEqual((self.root / "maps/loom/map.json").read_bytes(), before)
+        self.assertEqual(self.background()[0], [])
+
     def test_a_tool_the_run_cannot_start_leaves_the_receipt_as_it_was(self):
         recorder = FileNotFoundError("BFE_SCRIPT_TOOL is not set or does not exist; "
                                      "reading 2005 mission scripts requires bfe-script-tool")

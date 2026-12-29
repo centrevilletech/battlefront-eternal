@@ -1083,6 +1083,15 @@ fn build_overlay(
                     || plan.extra_overlays.iter().any(|(root, files)| makes_map_over(root, files, base_family, map)))
         })
         .collect();
+    let world_layer = world.iter().rposition(|over| *over);
+    if family == GameFamily::Swbf2 && world_layer.is_some() {
+        // A replacement world prepared before sky colours existed must not inherit
+        // the library's colours, even if its sky has the same vertex count.
+        let pack = work_family.join("domes").join(map).join("colors.json");
+        if pack.is_file() {
+            fs::remove_file(pack).map_err(|e| format!("Failed clearing the replaced sky colours: {e}"))?;
+        }
+    }
     let mut applied: BTreeSet<String> = BTreeSet::new();
     let mut apply = ApplyFiles {
         work_family: &work_family,
@@ -1090,7 +1099,7 @@ fn build_overlay(
         map,
         stock_map,
         world: &world,
-        world_layer: world.iter().rposition(|over| *over),
+        world_layer,
         map_manifests: BTreeMap::new(),
         twin_lists: BTreeMap::new(),
         applied: &mut applied,
@@ -1227,6 +1236,9 @@ impl ApplyFiles<'_> {
                 return Err(format!("Missing prepared file {}.", src.display()));
             }
             let dest = self.work_family.join(rel);
+            if lower.starts_with("domes/") && self.world_layer.is_some_and(|owner| owner != index) {
+                continue;
+            }
             if self.stock_map && is_map_file(rel, self.map) {
                 // The world of a layer making the map over that a later one makes over again.
                 if self.world[index] && self.world_layer != Some(index) {
@@ -2109,10 +2121,11 @@ fn asset_directories(root: &Path, map: &str) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut pending = [
         "sides", "common", "firstperson", "audio", ".options", "skins",
-        "scripts", "attached", "energy", "haze", "domes", "pieces", "reticles", "water",
+        "scripts", "attached", "energy", "haze", "pieces", "reticles", "water",
     ].map(|name| root.join(name)).to_vec();
     if !map.is_empty() {
         pending.push(root.join("maps").join(map));
+        pending.push(root.join("domes").join(map));
     }
     let mut stamps = vec![file_stamp(&root.join("missions.json"))];
     let mut files = Vec::new();
@@ -2437,15 +2450,15 @@ fn is_cosmetic_path(rel: &str) -> bool {
     COSMETIC_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))
 }
 
-/// Whether `rel` is a file of the map `map` (`maps/<map>/...`).
+/// Whether `rel` belongs to the map `map` or its sky colours.
 fn is_map_file(rel: &str, map: &str) -> bool {
-    rel.strip_prefix("maps/")
+    rel.strip_prefix("maps/").or_else(|| rel.strip_prefix("domes/"))
         .and_then(|rest| rest.split_once('/'))
         .is_some_and(|(folder, _)| folder.eq_ignore_ascii_case(map))
 }
 
 fn is_other_map_file(rel: &str, map: &str) -> bool {
-    let Some(rest) = rel.strip_prefix("maps/") else {
+    let Some(rest) = rel.strip_prefix("maps/").or_else(|| rel.strip_prefix("domes/")) else {
         return false;
     };
     let folder = rest.split('/').next().unwrap_or("");
@@ -2567,7 +2580,7 @@ fn link_base_dir(
             if child == "maps" && map.is_empty() {
                 continue;
             }
-            if rel == "maps" && !name.eq_ignore_ascii_case(map) {
+            if matches!(rel, "maps" | "domes") && !name.eq_ignore_ascii_case(map) {
                 continue;
             }
             if child == "audio/enhanced" && (!*enhanced_hardlink_ok || enhanced_banks.is_empty()) {

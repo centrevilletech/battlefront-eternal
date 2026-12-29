@@ -116,7 +116,7 @@ pub(super) fn append(
                 [0., 0.]
             };
             for vertex in &mut mesh.vertices {
-                vertex.weights0 = vertex.color.map(|c| (c * 255.).round() as u8);
+                vertex.weights0 = if second { vertex.color.map(|c| (c * 255.).round() as u8) } else { [255; 4] };
                 vertex.color = [follow, height, u, v];
             }
             sky.push((layer, mesh));

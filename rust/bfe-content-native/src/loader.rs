@@ -339,17 +339,12 @@ impl Loader {
         let fish = content.battle.world.get("mission").and_then(|m| m.get("name")).and_then(Authored::as_str)
             .map(|name| mission_fish(&mut textures, &map_path, name)).unwrap_or_default();
         let mut world = Vec::new();
-        let records = metadata["meshes"].as_array().ok_or("map has no mesh table")?;
-        let skies = records.iter().filter(|r| truth(&r["sky"])).count();
-        let mut domes = crate::domes::read(|path| textures.read(path), &map_path, skies).into_iter();
-        for record in records {
-            let mut geometry = geometry_for(record)
+        for record in metadata["meshes"]
+            .as_array()
+            .ok_or("map has no mesh table")?
+        {
+            let geometry = geometry_for(record)
                 .map_err(|e| format!("world {} mesh {}: {e}", asset_label(&map_path), world.len()))?;
-            if truth(&record["sky"]) {
-                if let Some(colors) = domes.next().flatten() {
-                    crate::domes::tint(&mut geometry, colors);
-                }
-            }
             let texture = image(&mut textures, &map_table, record["texture"].as_str())?;
             let bump = image(&mut textures, &map_table, record["bump"].as_str())?;
             if let Some(layers) = record["layers"].as_array() {
@@ -424,6 +419,9 @@ impl Loader {
                     world.push(far);
                 }
             }
+        }
+        if self.family == GameFamily::Swbf2 {
+            crate::domes::apply(&textures, map_path.trim_start_matches("maps/"), &mut world);
         }
         // Visible-only packs are absent from the headless world's requirements:
         // common/side effects, prop extras, and ships in the far sky. They use

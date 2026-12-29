@@ -4,6 +4,8 @@
 //! fingerprint hashes, stay as prepared; a copy prepared before the pack existed draws the
 //! layers' textures alone.
 use crate::geometry::{Attribute, Geometry, Scalar};
+use crate::loader::{MaterialKind, Mesh};
+use crate::textures::Library;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -12,18 +14,38 @@ struct Pack {
     meshes: Vec<Option<Vec<u8>>>,
 }
 
-/// The colours of the map's `skies` sky meshes, or nothing when the pack is absent, damaged or
-/// made for another sky.
-pub(crate) fn read(
-    read: impl Fn(&str) -> Result<Vec<u8>, String>,
-    map_path: &str,
-    skies: usize,
-) -> Vec<Option<Vec<u8>>> {
-    let path = format!("domes/{}/colors.json", map_path.trim_start_matches("maps/"));
-    let Ok(bytes) = read(&path) else {
-        return Vec::new();
+/// Battles and static inspection build their world meshes separately. In either case only
+/// the sky meshes, in map order, have entries in this pack.
+pub(crate) fn apply(textures: &Library, map: &str, world: &mut [Mesh]) {
+    let skies: Vec<_> = world.iter_mut().filter(|m| m.material.kind == MaterialKind::Sky).collect();
+    if skies.is_empty() {
+        return;
+    }
+    // Compact JSON needs at most four characters per channel including its separator.
+    // Allow the wrapper and a null or array delimiters per mesh, before opening the file.
+    let limit = skies.iter().fold(64usize, |n, m| {
+        n.saturating_add(5).saturating_add(m.geometry.vertices.saturating_mul(16))
+    });
+    let path = format!("domes/{map}/colors.json");
+    let Ok(file) = textures.path(&path) else { return };
+    let Ok(bytes) = bfe_content::files::read_file(&file, limit.min(512 * 1024 * 1024) as u32) else {
+        return;
     };
-    match serde_json::from_slice::<Pack>(&bytes) {
+    let colors = read(&bytes, &path, skies.len());
+    if skies.iter().zip(&colors).any(|(mesh, row)| {
+        row.as_ref().is_some_and(|rgba| mesh.geometry.vertices.checked_mul(4) != Some(rgba.len()))
+    }) {
+        return;
+    }
+    for (mesh, row) in skies.into_iter().zip(colors) {
+        if let Some(rgba) = row {
+            tint(&mut mesh.geometry, rgba);
+        }
+    }
+}
+
+fn read(bytes: &[u8], path: &str, skies: usize) -> Vec<Option<Vec<u8>>> {
+    match serde_json::from_slice::<Pack>(bytes) {
         Ok(pack) if pack.meshes.len() == skies => pack.meshes,
         Ok(_) => {
             eprintln!("{path}: made for another sky, left out");
@@ -37,7 +59,7 @@ pub(crate) fn read(
 }
 
 /// Gives a sky mesh its colours. Those of other geometry are left out.
-pub(crate) fn tint(geometry: &mut Geometry, colors: Vec<u8>) {
+fn tint(geometry: &mut Geometry, colors: Vec<u8>) {
     if geometry.vertices.checked_mul(4) != Some(colors.len())
         || geometry.attributes.iter().any(|a| a.name == "color")
     {
@@ -61,16 +83,11 @@ mod tests {
 
     #[test]
     fn a_sky_mesh_takes_only_colors_made_for_it() {
-        let stored = |path: &str| match path {
-            "domes/orbit/colors.json" => Ok(br#"{"meshes":[null,[255,255,255,0,128,64,0,255]]}"#.to_vec()),
-            "domes/torn/colors.json" => Ok(b"{".to_vec()),
-            _ => Err("missing".to_string()),
-        };
-        let colors = read(stored, "maps/orbit", 2);
+        let bytes = br#"{"meshes":[null,[255,255,255,0,128,64,0,255]]}"#;
+        let colors = read(bytes, "orbit", 2);
         assert_eq!(colors, [None, Some(vec![255, 255, 255, 0, 128, 64, 0, 255])]);
-        assert!(read(stored, "maps/orbit", 3).is_empty(), "another sky's");
-        assert!(read(stored, "maps/torn", 1).is_empty());
-        assert!(read(stored, "maps/older", 1).is_empty());
+        assert!(read(bytes, "orbit", 3).is_empty(), "another sky's");
+        assert!(read(b"{", "torn", 1).is_empty());
 
         let positions = Attribute {
             name: "position".into(),

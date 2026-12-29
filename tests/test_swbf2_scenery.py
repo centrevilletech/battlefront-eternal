@@ -150,7 +150,8 @@ class SceneryTests(unittest.TestCase):
         # Clients compare the map record before a join: it stays as older copies hold it.
         self.assertEqual([m["attributes"] for m in record["meshes"] if m.get("sky")], [["position", "normal", "uv"]] * 2)
         colors = self.read("domes/bay/colors.json")
-        self.assertEqual(colors, {"meshes": [None, [0, 255, 0, 255] * 3]})
+        # This model has a red vertex tint and green baked lighting.
+        self.assertEqual(colors, {"meshes": [None, [255, 0, 0, 255] * 3]})
 
         # A copy prepared before gains them from its own step, without its map prepared again.
         before = (self.out / "maps/bay/map.json").read_bytes()
@@ -158,6 +159,15 @@ class SceneryTests(unittest.TestCase):
         self.prepare(data, only="domes")
         self.assertEqual(self.read("domes/bay/colors.json"), colors)
         self.assertEqual((self.out / "maps/bay/map.json").read_bytes(), before)
+
+    def test_sky_tint_keeps_each_channel_and_the_full_alpha_range(self):
+        dome = [("DomeModel", [], [("Geometry", ["clouds"], [])])]
+        rgba = [(7, 29, 255, a) for a in (0, 128, 255)]
+        colors = [[c / 255 for c in vertex] for vertex in rgba]
+        part = {"indices": [0, 1, 2], "colorKind": "tint", "colors": colors}
+        with mock.patch.object(exporter, "PUBLIC", self.out):
+            exporter._write_domes("bay", dome, {"clouds": [part, dict(part, colorKind="lit")]})
+        self.assertEqual(self.read("domes/bay/colors.json"), {"meshes": [[c for v in rgba for c in v], None]})
 
     def test_empty_replacement_suppresses_stock_packs(self):
         self.prepare(ucfb(world("bay")))
