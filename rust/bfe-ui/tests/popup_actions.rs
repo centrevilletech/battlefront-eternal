@@ -99,6 +99,7 @@ fn popup_actions_fit_the_panel_and_click_in_order_after_resize() {
     for (w, h, scale, look, count, french, stacked) in [
         (1920, 1080, 1., "eternal", 3, false, false),
         (480, 360, 1., "eternal", 3, false, true),
+        (480, 360, 1., "bf1", 3, false, true),
         (1280, 720, 1., "bf2", 3, false, false),
         (1920, 1080, 1.5, "bf1", 3, false, false),
         (960, 720, 2., "bf2", 3, true, true),
@@ -144,13 +145,24 @@ fn popup_actions_fit_the_panel_and_click_in_order_after_resize() {
                 .rposition(|p| p.b != 0)
                 .unwrap();
             let pad = (4. * scale) as usize;
+            // The software renderer ignores scale transforms. Allow for the
+            // 2005 button growing to 103% around its center on the GPU.
+            let focus_edge = |span: usize| {
+                if look == "bf2" {
+                    (3 * span).div_ceil(200)
+                } else {
+                    0
+                }
+            };
+            let inset_x = pad + focus_edge(b.right - b.left + 1);
+            let inset_y = pad + focus_edge(b.bottom - b.top + 1);
             assert!(
                 top > 0
                     && right < w - 1
-                    && b.left >= w - 1 - right + pad
-                    && b.right + pad <= right
-                    && b.top > top
-                    && b.bottom + pad < h - top,
+                    && b.left >= w - 1 - right + inset_x
+                    && b.right + inset_x <= right
+                    && b.top >= top + inset_y
+                    && b.bottom + inset_y < h - top,
                 "{case} action {index}: {b:?}, panel top {top}, right {right}"
             );
             if let Some(prev) = previous {
