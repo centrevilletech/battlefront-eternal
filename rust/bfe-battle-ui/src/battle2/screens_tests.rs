@@ -597,6 +597,52 @@ fn an_equipment_mesh_uses_its_projected_art_ahead_of_its_diffuse_bitmap() {
 }
 
 #[test]
+fn a_weapon_model_whose_centre_stands_above_its_origin_is_projected_at_its_depth() {
+    // The Auto Turret's shape in miniature: a model whose picture stands a
+    // whole model unit above the origin its MeshInfo places (here at
+    // (260, 530) at half scale), with its centre a fifth of a unit along the
+    // camera axis. At the backdrops' measured unit and projected at that
+    // depth around the plane's centre, its centre lands at (264.5, 448.8);
+    // a flat projection at a smaller unit leaves it low and to the left.
+    let layout=Layout::read(br#"{"file":"1playerhud","entries":[{"name":"text","values":["count"],"children":[{"name":"EventText","values":["player1.weapon1.totalAmmoBullets"]}]},
+        {"name":"group","values":["rack"],"children":[{"name":"position","values":[300,500]},
+            {"name":"Model3D","values":["player1weapon1backdrop"],"children":[{"name":"Mesh","values":["tray"]},{"name":"Scale","values":[0.25,0.25,0.25]}]},
+            {"name":"Model3D","values":["player1weapon1mesh"],"children":[{"name":"EventMesh","values":["player1.weapon1.mesh"]},
+                {"name":"MeshInfo","values":["pen"],"children":[{"name":"position","values":[-40,30]},{"name":"Scale","values":[0.5,0.5,0.5]}]}]}]}]}"#.as_slice(),br#"{"file":"hudtransforms","entries":[{"name":"TransformNameMesh","values":["badge"],"children":[{"name":"EventOutput","values":["player1.weapon1.mesh"]},{"name":"NameMesh","values":["Quill","pen"]}]}]}"#.as_slice()).unwrap();
+    let mut cat = Catalog::default();
+    cat.layout = layout;
+    cat.meshes.insert("pen".into(), "mesh.pen".into());
+    cat.bounds.insert("mesh.pen".into(), [-0.25, 0.75, 0.25, 1.25]);
+    cat.depths.insert("mesh.pen".into(), 0.2);
+    cat.bounds.insert("tray".into(), [-2., -0.5, 0.75, 0.5]);
+    let mut s = Screens::new(cat);
+    let mut surface = OwnedUiSurface::default();
+    surface.textures.extend([("mesh.pen".into(), 722), ("tray".into(), 720)]);
+    surface.assets.resize(723, Default::default());
+    surface.assets[722] = bfe_render::interface::Asset { texture: 722, width: 19., height: 7., ready: true };
+    let slot = Slot {
+        changed_at: None, kind: SlotKind::Weapon, name: Caption::Literal("Nib"), icon: "Quill",
+        rounds: Some(5), reserve: None, charge: None, ready_at: None, clip: None, heat: None,
+        overheated: false, refire: None,
+    };
+    let mut v = view();
+    v.body = Some(Body {
+        subject: Subject::default(), role: Role::Trooper, health: Gauge::default(),
+        stamina: Gauge::default(), exhausted: false, blocking: false,
+        map: [Sample::default(); 2], yaw: Sample::default(), slots: [Some(slot), None], reticle: "",
+    });
+    s.draw(&mut surface, &v, [1024., 768.], 0.);
+    let first = surface.batch.draws.iter().find(|d| d.texture == 722).unwrap().first / 6 * 12;
+    let quad = &surface.batch.position[first..first + 12];
+    let xs = [quad[0], quad[6]].map(|x| f64::from(x) + 512.);
+    let ys = [quad[1], quad[4]].map(|y| 384. - f64::from(y));
+    let centre = [(xs[0] + xs[1]) / 2., (ys[0] + ys[1]) / 2.];
+    assert!((centre[0] - 264.5).abs() < 0.6, "{centre:?}");
+    assert!((centre[1] - 448.8).abs() < 0.6, "{centre:?}");
+    assert!(((xs[1] - xs[0]).abs() - 39.3).abs() < 0.6, "{xs:?}");
+}
+
+#[test]
 fn radar_needs_an_observed_map_position() {
     let layout=Layout::read(br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[]}]}"#.as_slice(),br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
     let mut cat = Catalog::default();

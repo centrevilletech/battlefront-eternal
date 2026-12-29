@@ -8,10 +8,12 @@ use std::fmt::{Arguments, Write};
 
 pub const WHITE: Color = [0.95, 0.96, 0.98, 1.];
 
-/// One model unit of a HUD model, at a `Scale` of one, covers a fifth of the picture's height
-/// (measured on the 2005 game's frames: the infinity disc, the reticle and the weapon
-/// backdrop all agree).
-pub const MODEL_UNIT: f64 = 0.2 * PLANE[1];
+/// One model unit of a HUD model, at a `Scale` of one, covers 150 pixels at 720
+/// lines (measured on the 2005 game's frames: the weapon backdrops). Every HUD
+/// model goes through the same camera, so weapon models use the same unit: a
+/// smaller unit left a model whose centre stands far above its origin, such as
+/// the Auto Turret, short of its authored place beside its count.
+pub const MODEL_UNIT: f64 = 150. * PLANE[1] / 720.;
 
 /// The game's HUD text: plane units per font unit, and the extra advance after each glyph
 /// (measured on the 2005 game's frames at 720 lines: glyphs 1.08 times their font size with
@@ -367,13 +369,37 @@ impl<'a> Painter<'a> {
                 .find(|(name, _)| name.eq_ignore_ascii_case(key))
                 .map(|(_, extent)| extent)
         })?;
+        let depth = catalog.depths.get(key).copied().or_else(|| {
+            catalog
+                .depths
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(key))
+                .map(|(_, centre)| *centre)
+        }).unwrap_or(0.);
         let [kx, ky] = scale.map(|s| s.abs() * MODEL_UNIT);
-        Some([
+        let mut rect = [
             at[0] + left * kx,
             at[1] - top * ky,
             (right - left) * kx,
             (top - bottom) * ky,
-        ])
+        ];
+        if depth != 0. {
+            // The layout projects a mesh's origin at its authored depth with
+            // this camera; the model's own centre stands at its prepared
+            // depth on top of that, so project the whole picture at that
+            // depth around the plane's centre, before it is pinned.
+            let distance = PLANE[0] * 0.5 / (std::f64::consts::PI / 6.).tan();
+            let away = depth * ky;
+            if distance + away > distance * 0.1 {
+                let factor = distance / (distance + away);
+                for i in 0..2 {
+                    let centre = PLANE[i] * 0.5 + (rect[i] + rect[i + 2] * 0.5 - PLANE[i] * 0.5) * factor;
+                    rect[i + 2] *= factor;
+                    rect[i] = centre - rect[i + 2] * 0.5;
+                }
+            }
+        }
+        Some(rect)
     }
 
     /// Draw a model's picture at its true size (see [`Painter::model_rect`]).

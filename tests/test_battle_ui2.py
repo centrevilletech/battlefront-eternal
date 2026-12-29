@@ -27,7 +27,7 @@ class BattleInterfaceTests(unittest.TestCase):
             (root / "ingame.lvl").write_bytes(archive(view[8:], transforms[8:], mesh,
                                                        texture("second paint", 8, 4), texture("third_paint"),
                                                        texture("unused")))
-            with patch.object(ui, "_project_icon", return_value=(None, None)) as project:
+            with patch.object(ui, "_project_icon", return_value=(None, None, None)) as project:
                 catalog = ui.write_battle_interface(root, out)
             project.assert_called_once()
             diffuse = project.call_args.args[2]
@@ -217,15 +217,16 @@ class IconProjectionTests(unittest.TestCase):
             return 1, 1, bytes((72, 96, 108, 200))
 
         weapons = {"hud_grenade": None}
-        picture, bounds = ui._project_icon("hud_grenade", [part], diffuse, weapons, ui.MAX_TOTAL_PIXELS)
+        picture, bounds, centre_depth = ui._project_icon("hud_grenade", [part], diffuse, weapons, ui.MAX_TOTAL_PIXELS)
         self.assertEqual(bounds, [0, 0, 1, 1])
+        self.assertIsNone(centre_depth)
         self.assertGreater(picture[0], 128)
         self.assertEqual(max(picture[2][3::4]), 100)
         self.assertTrue(any(0 < a < 100 for a in picture[2][3::4]))
         original = ui.zero_hud_icon.raster([part], diffuse)
         self.assertEqual(ui._project_icon("hud_backdrop", [part], diffuse, weapons, ui.MAX_TOTAL_PIXELS),
-                         (original, bounds))
-        self.assertEqual(ui._project_icon("hud_grenade", [], diffuse, weapons, ui.MAX_TOTAL_PIXELS), (None, None))
+                         (original, bounds, None))
+        self.assertEqual(ui._project_icon("hud_grenade", [], diffuse, weapons, ui.MAX_TOTAL_PIXELS), (None, None, None))
 
     def test_weapon_leaves_room_for_later_non_equipment_models_in_a_large_mod(self):
         from test_extract_swbf2 import _make_modl_swbf2
@@ -264,6 +265,14 @@ class IconProjectionTests(unittest.TestCase):
         left, bottom, right, top = ui.zero_hud_icon.extent([barrel], (0.0, 90.0, 0.0))
         self.assertAlmostEqual(right - left, 4)
         self.assertAlmostEqual(top - bottom, 1)
+
+    def test_icon_depth_is_the_rotated_centre_the_camera_projects(self):
+        # A model standing four to six units above its origin, turned a
+        # quarter about x, has its centre five units along the shown frame's
+        # unseen axis: that is the depth its picture is projected at.
+        stand = dict(positions=[(0, 4, 0), (2, 6, 0), (0, 5, 2)], indices=[0, 1, 2])
+        self.assertAlmostEqual(ui.zero_hud_icon.depth([stand], (90.0, 0.0, 0.0)), 5.0)
+        self.assertIsNone(ui.zero_hud_icon.depth([], (90.0, 0.0, 0.0)))
 
     def test_bitmap_and_mesh_icons_share_the_catalog_limit(self):
         with tempfile.TemporaryDirectory() as tmp:

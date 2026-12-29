@@ -111,6 +111,37 @@ def extent(parts, rotation=None):
     return [low[x], low[y], high[x], high[y]]
 
 
+def depth(parts, rotation):
+    """Where a rotated model's visible centre stands along the axis its icon
+    does not show, in model units from its origin: the centre of its
+    triangles along that axis, each weighted by the area it covers in the
+    picture, so a thin part far along the axis does not pull it. The HUD
+    camera projects a model at this depth, so a model whose visible centre
+    stands above its origin (and, once turned, away from the camera) is
+    drawn nearer the picture's centre than a flat projection puts it. Only
+    a rotated model has a shown frame to measure this in."""
+    terms = _rotation_terms(rotation)
+    total = weighted = 0.
+    zs = []
+    for part in parts:
+        raw = part["positions"]
+        if any(len(p) != 3 or any(not math.isfinite(c) for c in p) for p in raw):
+            return None
+        points = [_rotate_xyz(p, terms) for p in raw]
+        zs.extend(p[2] for p in points)
+        ids = part.get("indices") or ()
+        for a, b, c in zip(ids[::3], ids[1::3], ids[2::3]):
+            pa, pb, pc = points[a], points[b], points[c]
+            area = abs((pb[0] - pa[0]) * (pc[1] - pa[1]) - (pc[0] - pa[0]) * (pb[1] - pa[1]))
+            total += area
+            weighted += area * (pa[2] + pb[2] + pc[2]) / 3
+    if not zs:
+        return None
+    if total > 0:
+        return weighted / total
+    return (min(zs) + max(zs)) / 2
+
+
 def raster(parts, texture, limit=128):
     """Preserve the visible plane, silhouette, diffuse sample and vertex alpha."""
     points = [p for part in parts for p in part["positions"]]
