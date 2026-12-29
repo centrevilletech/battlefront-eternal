@@ -6817,6 +6817,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_held_launcher_drops_its_lock_on_a_new_mark_or_reload_and_a_bots_guides_one_shot() {
+        let missile = SpaceWeaponSpec {
+            channel: 1, ordnance_kind: SpaceOrdnanceKind::Missile, launcher: true, lock_time: 0.25, lock_on_range: 1000.0,
+            shot_delay: 0.09, rounds_per_clip: 6, reload_time: 0.5, velocity: 240.0, turn_rate: 1.5, ..Default::default()
+        };
+        // The target of each missile fired from tick 20, the trigger held all the way.
+        let fired = |is_human: bool, remark: u32| {
+            let profile = SpaceFlightProfile { weapons: vec![SpaceWeaponSpec::default(), missile.clone()], ..Default::default() };
+            let places = [[0.0, 100.0, 0.0], [0.0, 100.0, 900.0], [200.0, 100.0, 900.0]];
+            let mut w = round_scene(profile, &[(1, places[0]), (2, places[1]), (2, places[2])], false, |_| vec![]);
+            let u = add_synthetic_soldier(&mut w, 1.0, [0.0, 900.0, 0.0]);
+            let owner = w.space_launch_owner(&w.space_unit_key(u).unwrap()).unwrap();
+            let (mut shots, mut seen) = (Vec::new(), 0);
+            for tick in 0..90 {
+                let f = &mut w.space_mut().unwrap().fighters;
+                f[0].pilot = Some(SpacePilotId { owner, team: 1, is_human, repair_capable: false });
+                f[0].pending_input = SpacePilotInput { lock_target: tick == 0 || tick == remark || !is_human, fire_secondary: tick >= 20, ..Default::default() };
+                for (f, at) in f.iter_mut().zip(places) { f.position = at; }
+                if tick == 20 { assert!(f[0].lock.locked); }
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+                let space = w.space().unwrap();
+                if space.fighters[0].weapons[1].shots_fired > seen {
+                    seen = space.fighters[0].weapons[1].shots_fired;
+                    let shot = space.ordnance.slots.iter().filter(|p| p.active).min_by(|a, b| a.age.total_cmp(&b.age)).unwrap();
+                    shots.push((shot.lock_kind == SpaceLockTargetKind::Fighter).then_some(shot.lock_target));
+                }
+            }
+            shots
+        };
+        let whole = fired(true, 0);
+        assert!(whole.len() > 6 && whole[..6].iter().all(|t| *t == Some(1)), "{whole:?}");
+        assert!(whole[6..].iter().all(Option::is_none), "a new clip needs a new lock: {whole:?}");
+        let marked = fired(true, 28);
+        assert!(marked[..2].iter().all(|t| *t == Some(1)) && marked[2..].iter().all(Option::is_none), "{marked:?}");
+        let bot = fired(false, 0);
+        assert!(bot[0] == Some(1) && bot[1].is_none(), "{bot:?}");
+    }
+
+    #[test]
     fn a_roll_throws_off_both_salvos_and_a_new_trigger_press_needs_a_new_lock() {
         let missile = SpaceWeaponSpec {
             channel: 1, ordnance_kind: SpaceOrdnanceKind::Missile, launcher: true, lock_time: 0.5, lock_on_range: 100.0,
