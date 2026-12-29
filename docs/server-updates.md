@@ -60,6 +60,11 @@ to `0` to keep the installed release while retaining automatic data repair.
 The launcher verifies the playlist, network contract and advancing server
 ticks before keeping the new version. If preparation or startup fails, it
 tries the last working server and library and retries later while empty.
+After three failed attempts it leaves that release alone for a day or until
+a newer one. Delete `bfe-managed/attempt.json` to try again sooner. After an
+interrupted attempt, the next start runs the working version first. If the
+rotation plays a game whose original files are missing, the launcher keeps
+its prepared data instead of rebuilding without it.
 Check the panel console and `bfe-managed/failed-prepare.log` for missing
 retail files or storage problems. A panel stop during preparation leaves
 the last working pair intact. The next start discards unfinished work.

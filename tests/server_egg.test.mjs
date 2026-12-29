@@ -254,8 +254,16 @@ test("reject bad downloads, restore after failed preparation or startup, then re
   await assert.rejects(egg.maintain(), /bad build/);
   assert.deepEqual(egg.running.pair, lastGood);
   assert.deepEqual(fs.readdirSync(egg.root).filter((file) => file.startsWith("library-")), [lastGood.library]);
+  // Three failed attempts set the release aside: no more outages, and no
+  // more downloads of it, until a newer one or the next day.
   ctx.failStart = null;
+  const restored = egg.running.child.pid, asked = ctx.requests;
+  assert.equal(await egg.maintain(), "current");
+  assert.equal(egg.running.child.pid, restored);
+  assert.equal(ctx.requests, asked + 1);
+  egg.attempt = { ...egg.attempt, at: Date.now() - 25 * 3600 * 1000 };
   assert.equal(await egg.maintain(), "updated");
+  assert.equal(egg.attempt, null);
   assert.deepEqual(egg.pairs.previous, lastGood);
   assert.equal(egg.pairs.current.version, ctx.feed.version);
   assert(fs.existsSync(egg.files(lastGood).data));
@@ -333,6 +341,47 @@ test("an interrupted preparation stops its workers and the foreground loop recov
   assert.equal(next.pairs.previous.version, "0.1.0-preview.1");
   next.stop();
   await active;
+});
+
+test("a start after a killed preparation runs the working server before trying again", async (t) => {
+  const ctx = fixture(t);
+  await ctx.egg.maintain();
+  const good = ctx.egg.pairs.current;
+  ctx.feed = release(2, 2);
+  const pause = path.join(ctx.retail, "pause");
+  fs.writeFileSync(pause, "");
+  const cut = ctx.egg.maintain().catch(() => {});
+  await until(() => fs.readdirSync(ctx.egg.root).some((name) => fs.existsSync(path.join(ctx.egg.root, name, "preparing"))));
+  const killed = ctx.egg.attempt;
+  assert.equal(killed.count, 1);
+  ctx.egg.stop();
+  await cut;
+  assert.equal(ctx.egg.attempt.count, 0, "a panel stop is not the release's failure");
+  ctx.egg.attempt = killed;
+  const next = ctx.boot();
+  assert.equal(await next.maintain(), "started");
+  assert.deepEqual(next.running.pair, good);
+  fs.unlinkSync(pause);
+  assert.equal(await next.maintain(), "updated");
+  assert.equal(next.pairs.current.version, ctx.feed.version);
+});
+
+test("a game whose retail files are gone keeps its prepared battles", async (t) => {
+  const ctx = fixture(t, "swbf1,swbf2");
+  const { egg } = ctx;
+  await egg.maintain();
+  const pair = egg.pairs.current, pid = egg.running.child.pid;
+  fs.writeFileSync(path.join(ctx.retail, "families"), "swbf1");
+  assert.equal(await egg.maintain(), "current");
+  ctx.feed = release(2, 2);
+  await assert.rejects(egg.maintain(), /Supply the owned installation/);
+  assert.equal(egg.running.child.pid, pid);
+  assert.deepEqual(egg.pairs.current, pair);
+  // Once the rotation no longer plays that game, its data can go.
+  const file = path.join(ctx.state, "config.json");
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), rotation: ["swbf1/nab2:rep:conquest"] }));
+  assert.equal(await egg.maintain(), "updated");
+  assert.equal(egg.pairs.current.families, "swbf1");
 });
 
 test("a broken cold start restores the previous healthy pair and keeps that choice across restarts", async (t) => {

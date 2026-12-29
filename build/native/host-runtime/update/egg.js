@@ -18,6 +18,9 @@ const exec = promisify(execFile);
 const log = (message) => console.log(`bfeserver-egg: ${message}`);
 const mkdir = (dir) => fs.mkdirSync(dir, { recursive: true });
 const interval = 5 * 60 * 1000;
+// Each attempt takes an empty server offline. A release that keeps failing
+// is left alone for a day, or until a newer one.
+const MAX_ATTEMPTS = 3, SET_ASIDE_MS = 24 * 3600 * 1000;
 
 function readPairs(file) {
   if (!fs.existsSync(file)) return {};
@@ -38,6 +41,14 @@ function preparedFamilies(data) {
   if (has(".prepare.json")) families.push("swbf1");
   if (has("swbf2/.content/.prepare-swbf2.json") || has(".prepare-swbf2.json")) families.push("swbf2");
   return families.join(",");
+}
+
+// The games a saved rotation plays (an entry without a prefix is the first).
+function playedFamilies(dir) {
+  try {
+    const { rotation } = JSON.parse(readTextFile(path.join(dir, "config.json")));
+    return new Set(rotation.map((entry) => (entry.startsWith("swbf2/") ? "swbf2" : "swbf1")));
+  } catch { return new Set(); }
 }
 
 // Never replace the operator's configuration. The panel's allocation also
@@ -84,6 +95,24 @@ export class Egg {
     // An upload or a mounted game folder can arrive after the panel starts.
     const fallback = fs.existsSync(path.join(this.home, "retail")) ? "retail" : "game";
     return path.resolve(this.home, this.env.BFE_RETAIL_DIR || fallback);
+  }
+
+  // Written before the working server stops, so an attempt that is killed
+  // still counts. The next start then runs the working pair first.
+  get attempt() {
+    try { return JSON.parse(readTextFile(path.join(this.root, "attempt.json"))); } catch { return null; }
+  }
+
+  set attempt(value) {
+    const file = path.join(this.root, "attempt.json");
+    if (!value) return fs.rmSync(file, { force: true });
+    fs.writeFileSync(file + ".tmp", JSON.stringify(value) + "\n");
+    fs.renameSync(file + ".tmp", file);
+  }
+
+  setAside(version) {
+    const attempt = this.attempt;
+    return attempt?.version === version && attempt.count >= MAX_ATTEMPTS && Math.abs(Date.now() - attempt.at) < SET_ASIDE_MS;
   }
 
   files(pair) {
@@ -161,7 +190,7 @@ export class Egg {
       if (!ended.signal.aborted) child.kill("SIGTERM");
       await exited;
       this.running = null;
-      throw error;
+      throw error.name === "AbortError" && ended.signal.aborted ? ended.signal.reason : error;
     }
   }
 
@@ -183,7 +212,9 @@ export class Egg {
       const fetchImpl = this.fetchImpl, signal = this.signal;
       try {
         const release = await fetchRelease({ channel: DEFAULTS.channel, keys: this.keys, fetch: fetchImpl, signal });
-        if (release && (!version || isNewer(release.version, version))) {
+        if (current && release && this.setAside(release.version) && isNewer(release.version, version)) {
+          log(`${release.version} failed ${MAX_ATTEMPTS} times. Keeping ${version} until a newer release or another try tomorrow.`);
+        } else if (release && (!version || isNewer(release.version, version))) {
           log(`Fetching ${release.version}`);
           const installed = await installServer({ root: this.root, release, platform: platformKey(), fetchImpl, signal });
           for (const name of [`${RUNTIME.update}/egg.js`, `${RUNTIME.server}/bfeserver`, "resources/tools/prepare_server.py"]) {
@@ -211,6 +242,14 @@ export class Egg {
         retail = null;
       }
     }
+    // Rebuilding without a game would silently drop its battles.
+    const held = `${current?.families ?? ""},${preparedFamilies(this.files(current ?? pair).data)}`;
+    const lost = [...playedFamilies(this.stateDir)].filter((name) => held.includes(name) && !families.includes(name));
+    if (retail && lost.length) {
+      log(`No ${lost} game files under ${retail}. Keeping the prepared data for that game.`);
+      families = ["swbf1", "swbf2"].filter((name) => held.includes(name)).join(",");
+      retail = null;
+    }
     pair.families = families;
     pair.key = wanted ? dataKey(wanted, families) : current?.key;
     configure(this.stateDir, families, this.env);
@@ -229,6 +268,10 @@ export class Egg {
         if (!retail) throw error;
         log(`Existing library did not pass the rotation check: ${error.message}`);
       }
+    }
+    if (current && this.setAside(version)) {
+      log(`Repairing the game data failed ${MAX_ATTEMPTS} times. Trying again tomorrow.`);
+      return this.running ? null : { pair: current, contract: await this.validate(current) };
     }
     if (!retail) throw Error(`Stale or missing data. Supply the owned installation under ${this.retail}.`);
     return { pair, retail };
@@ -292,21 +335,45 @@ export class Egg {
   async maintain() {
     const { current, previous } = this.pairs;
     if (this.running && !await this.idle(false)) return "busy";
+    const before = this.attempt;
+    if (!this.running && current && before) {
+      // The last attempt was cut off or failed. Players get the working
+      // server back now, and the next check tries again.
+      try {
+        await this.launch(current, await this.validate(current));
+        return "started";
+      } catch (error) {
+        if (this.signal.aborted) throw error;
+        log(`Could not start ${current.version}: ${error.message}`);
+      }
+    }
     let starting;
     try {
       const next = await this.candidate(current);
       if (!next) return "current";
+      const { pair } = next;
+      const replaces = current && (next.retail || pair.version !== current.version);
+      if (replaces) {
+        const count = before?.version === pair.version && before.count < MAX_ATTEMPTS ? before.count : 0;
+        this.attempt = { version: pair.version, count: count + 1, at: Date.now() };
+      }
       // Someone may have joined during the download. Only the native server
       // can close admission atomically with an empty connection list.
-      if (this.running && !await this.idle(true)) return "busy";
-      const { pair } = next;
+      let stopped = !this.running;
+      try { stopped ||= await this.idle(true); }
+      finally { if (!stopped && replaces) this.attempt = before; }
+      if (!stopped) return "busy";
       const contract = next.contract ?? await this.prepare(pair, next.retail);
       starting = pair;
       await this.launch(pair, contract);
       const changed = this.activate(pair, current);
+      if (replaces) this.attempt = null;
       await this.cleanup().catch((error) => log(`Cleanup deferred: ${error.message}`));
       return changed ? "updated" : "started";
     } catch (error) {
+      // A panel stop is not the release's failure.
+      const attempt = this.attempt;
+      if (this.signal.aborted && attempt && attempt.at !== before?.at) this.attempt = { ...attempt, count: attempt.count - 1 };
       if (!this.running && !this.signal.aborted) {
         for (const fallback of [current, previous].filter(Boolean)) {
           if (starting?.version === fallback.version && starting.library === fallback.library) continue;
