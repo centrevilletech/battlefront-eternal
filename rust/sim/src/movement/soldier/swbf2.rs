@@ -276,6 +276,16 @@ pub struct Actions {
     pub ai: bool,
 }
 
+pub(crate) fn has_sprint_or_roll_travel(forward: f64, right: f64) -> bool {
+    forward * forward + right * right >= 0.81
+}
+
+/// Whether the resolved movement has enough travel and points in a roll direction.
+/// The mover still checks footing, locks and stamina when the press arrives.
+pub fn stick_allows_roll(forward: f64, right: f64) -> bool {
+    has_sprint_or_roll_travel(forward, right) && (forward > 0.0 || right.abs() > -0.839 * forward)
+}
+
 /// A bot soldier's turn rate over MaxTurnSpeed.
 pub const SWBF2_AI_TURN: f64 = 4.0;
 
@@ -797,8 +807,7 @@ impl Mover {
             && state.unsupported_time.is_some_and(|t| t < SWBF2_UNSUPPORTED_GRACE);
         let f = clamp(input.forward, -1.0, 1.0);
         let s = clamp(input.right, -1.0, 1.0);
-        let directed = f * f + s * s >= 0.81;
-        let stick_roll = !land_cooling && actions.roll && directed && (f > 0.0 || s.abs() > -0.839 * f);
+        let stick_roll = !land_cooling && actions.roll && stick_allows_roll(f, s);
         let try_roll = on_foot && state.roll.is_none() && (controls.force_roll.is_some() || stick_roll);
         if try_roll && tuning.roll_speed_factor > 0.0 && tuning.roll_frames > 0
             && state.charge(tuning.energy_cost_roll, tuning) {
@@ -864,7 +873,8 @@ impl Mover {
             continuing
         } else {
             free && !land_cooling && !change_stance && !jumping && self.posture == Posture::Stand && actions.sprint
-                && !state.exhausted && tuning.sprint.forward > tuning.stand.forward && directed && f > 0.0
+                && !state.exhausted && tuning.sprint.forward > tuning.stand.forward
+                && has_sprint_or_roll_travel(f, s) && f > 0.0
                 && if continuing { s.abs() < 1.732 * f && forward > 0.2 }
                    else { s.abs() < 0.577 * f && forward > 0.9 * self.max_speed }
         };

@@ -537,12 +537,15 @@ impl Controller {
                         cmd.held |= 1 << Held::Space as u8;
                     }
                     if a == Action::Crouch && tap {
-                        // A tap with a push requests a roll. The soldier checks the
-                        // actual travel. A raised threshold still lets ignored pushes crouch.
+                        // A movement key alone can't turn a pad tap into a roll. If the
+                        // resolved movement can't roll, keep the crouch and its combo press.
                         let roll_cutoff = if threshold > DEFAULT_MOVEMENT_THRESHOLD { cutoff } else { 0. };
                         if second && travel.iter().any(|v| v.abs() > roll_cutoff) {
-                            extra.roll = true;
-                            continue;
+                            let [forward, right] = bfe_sim::client::infantry_movement(cmd.held, cmd.foot_axes);
+                            if bfe_sim::movement::soldier::swbf2::stick_allows_roll(forward, right) {
+                                extra.roll = true;
+                                continue;
+                            }
                         }
                         let tick = cmd.tick as u32;
                         if !second && self.stance_tap.is_some_and(|t| tick.wrapping_sub(t) <= 15) {
@@ -718,19 +721,75 @@ mod tests {
     }
 
     #[test]
-    fn side_dive_and_roll_leave_the_underlying_stick_held() {
+    fn a_half_push_keeps_jump_and_crouch_and_leaves_the_stick_held() {
+        use bfe_sim::combat::combo::ComboButton;
         for (game, button) in [(Swbf1, PadKey::South), (Swbf2, PadKey::East)] {
             let mut input = BattleInput::default();
             input.controller.occupy(game, Infantry);
             input.controller.axes[0] = 0.5;
             input.pad_button(button, true);
+            input.pad_button(button, false);
             let ((cmd, ..), extra) = input.sample_battle(1, 1, true, 1., 1., false);
-            assert_eq!(extra.roll, game == Swbf2);
+            assert!(!extra.roll);
             assert_eq!(cmd.actions & (1 << Action::Jump as u8) != 0, game == Swbf1);
+            assert_eq!(cmd.actions & (1 << Action::Crouch as u8) != 0, game == Swbf2);
+            assert_eq!(extra.melee_pressed & ComboButton::Crouch.bit() != 0, game == Swbf2);
             assert_ne!(cmd.held & (1 << Held::Right as u8), 0);
-            let ((next, ..), _) = input.sample_battle(2, 1, true, 1., 1., false);
+            let ((next, ..), next_extra) = input.sample_battle(2, 1, true, 1., 1., false);
+            assert_eq!((next.actions, next_extra.melee_pressed, next_extra.roll), (0, 0, false));
             assert_eq!(cmd.foot_axes, next.foot_axes);
             assert!(next.foot_axes[1] > 0. && next.foot_axes[1] < 0.5);
+        }
+    }
+
+    #[test]
+    fn crouch_tap_needs_roll_travel_and_direction_on_foot() {
+        use bfe_sim::combat::combo::ComboButton;
+        for seat in [Infantry, ControlContext::Jedi] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(Swbf2, seat);
+            // The adjacent pad readings bracketing 90% travel after the default
+            // 26.2% movement cutoff. The literal rounds down to the lower f32.
+            for (x, y, roll) in [
+                (0.9262_f32, 0., false),
+                (0.9262_f32.next_up(), 0., true),
+                (0., -1., true),
+                (0., 1., false),
+                (-0.8, 0.6, true),
+            ] {
+                input.controller.axes = [x, y, 0., 0.];
+                input.pad_button(PadKey::East, true);
+                input.pad_button(PadKey::East, false);
+                let ((cmd, ..), extra) = input.sample_battle(1, 1, true, 1., 1., false);
+                assert_eq!(extra.roll, roll, "{seat:?} {x} {y}");
+                assert_eq!(cmd.actions & (1 << Action::Crouch as u8) != 0, !roll);
+                assert_eq!(extra.melee_pressed & ComboButton::Crouch.bit() != 0, !roll);
+            }
+        }
+    }
+
+    #[test]
+    fn a_neutral_stick_keeps_keyboard_movement_and_dedicated_roll_separate_from_crouch() {
+        use winit::keyboard::KeyCode;
+        let mut input = BattleInput::default();
+        input.set_profile(Swbf2, &bfe_interface::Settings::new());
+        input.controller.occupy(Swbf2, Infantry);
+        input.key(KeyCode::KeyW, true);
+        input.pad_button(PadKey::East, true);
+        input.pad_button(PadKey::East, false);
+        let ((cmd, ..), extra) = input.sample_battle(1, 1, true, 1., 1., false);
+        assert_ne!(cmd.held & bfe_sim::client::FORWARD, 0);
+        assert_ne!(cmd.actions & (1 << Action::Crouch as u8), 0);
+        assert!(!extra.roll && !extra.roll_held);
+
+        input.key(KeyCode::KeyW, false);
+        input.controller.axes[0] = 0.5;
+        input.key(KeyCode::AltLeft, true);
+        for tick in [2, 3] {
+            let ((cmd, ..), extra) = input.sample_battle(tick, 1, true, 1., 1., false);
+            assert_eq!((extra.roll, extra.roll_held), (tick == 2, true));
+            assert_eq!(cmd.actions & (1 << Action::Crouch as u8), 0);
+            assert!(cmd.foot_axes[1] > 0. && cmd.foot_axes[1] < 0.5);
         }
     }
 
@@ -747,16 +806,16 @@ mod tests {
             (cmd.held, extra.sprint, extra.roll, cmd.actions & (1 << Action::Crouch as u8) != 0)
         };
         let forward = 1 << Held::Forward as u8;
-        // 18% dead zone plus 10% of the remaining travel. A light push used to allow a roll.
-        assert_eq!(sample(&mut input, -0.261), (0, false, true, false));
-        assert_eq!(sample(&mut input, -0.263), (forward, true, true, false));
+        // 18% dead zone plus 10% of the remaining travel. Crossing it enables movement.
+        assert_eq!(sample(&mut input, -0.261), (0, false, false, true));
+        assert_eq!(sample(&mut input, -0.263), (forward, true, false, true));
         input.controller.tuning.dead_zone = 25;
         input.controller.tuning.movement_threshold = 50;
         assert_eq!(sample(&mut input, -0.625), (0, false, false, true));
-        assert_eq!(sample(&mut input, -0.626), (forward, true, true, false));
+        assert_eq!(sample(&mut input, -0.626), (forward, true, false, true));
         input.controller.tuning.movement_threshold = 0;
         assert_eq!(sample(&mut input, -0.25), (0, false, false, true));
-        assert_eq!(sample(&mut input, -0.251), (forward, true, true, false));
+        assert_eq!(sample(&mut input, -0.251), (forward, true, false, true));
     }
 
     #[test]

@@ -22,6 +22,7 @@ use crate::{
         soldier::{
             swbf2::{
                 classes::{self, control_speed, pairs},
+                has_sprint_or_roll_travel, stick_allows_roll,
                 Actions, MovementOverride, Roll, State, Step, Tumble, TumblePhase, Tuning, TurnScales,
             },
         },
@@ -932,9 +933,7 @@ impl TurnPredictor {
         let on_foot = !locked && self.grounded && self.air.is_none();
         let f = v8math::max(-1.0, v8math::min(1.0, eff_forward));
         let s = v8math::max(-1.0, v8math::min(1.0, eff_right));
-        let directed = f * f + s * s >= 0.81;
-        let stick_roll =
-            !land_cooling && eff_actions.roll && directed && (f > 0.0 || v8math::abs(s) > -0.839 * f);
+        let stick_roll = !land_cooling && eff_actions.roll && stick_allows_roll(f, s);
         let try_roll = on_foot && self.movement.roll.is_none() && (force_roll || stick_roll);
         if try_roll
             && eff_tuning.roll_speed_factor > 0.0
@@ -1009,7 +1008,7 @@ impl TurnPredictor {
                 && eff_actions.sprint
                 && !self.movement.exhausted
                 && eff_tuning.sprint.forward > eff_tuning.stand.forward
-                && directed
+                && has_sprint_or_roll_travel(f, s)
                 && f > 0.0
                 && if continuing {
                     v8math::abs(s) < 1.732 * f && along > 0.2

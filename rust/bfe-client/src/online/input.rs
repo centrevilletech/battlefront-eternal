@@ -3899,13 +3899,109 @@ mod tests {
     }
 
 
-    #[test]
-    fn swbf2_drawn_turn_rate_matches_simulated_across_all_states_and_tumble_at_60_and_144_hz() {
+    fn make_flat_world() -> (usize, bfe_sim::collision::State) {
         use bfe_content::{
             bvh::{build, Positions},
             collision::{triangle_bounds, MapCollision, TriangleGrid},
         };
         use bfe_sim::collision::CollisionOwner;
+        let floor = vec![
+            -200.0f32, 0.0, -200.0, 200.0, 0.0, -200.0, 200.0, 0.0, 200.0, -200.0, 0.0, 200.0,
+        ];
+        let building = vec![
+            -6.0f32, -100.0, -6.0, 6.0, -100.0, -6.0, 6.0, -100.0, 6.0, -6.0, -100.0, 6.0,
+        ];
+        let indices = vec![0u32, 2, 1, 0, 3, 2];
+        let buildings = build(Positions::F32(&building), &indices);
+        let terrain = build(Positions::F32(&floor), &indices);
+        let map = MapCollision {
+            tri_bounds: triangle_bounds(&building, &indices),
+            grid: Some(TriangleGrid::new(&floor, &indices).expect("fixture terrain")),
+            positions: building.into(),
+            indices: indices.clone().into(),
+            polygons: vec![0, 1].into(),
+            masks: Vec::new().into(),
+            has_terrain: true,
+            terrain_positions: floor.into(),
+            terrain_indices: indices.into(),
+            kill_y: -200.0,
+        };
+        let mut col = CollisionOwner::new();
+        let world = bfe_content::install::install(&mut col, &map, &buildings, Some(&terrain))
+            .unwrap()
+            .world as usize;
+        bfe_sim::collision::broad::prepare(&mut col.state, world);
+        (world, col.state)
+    }
+
+    #[test]
+    fn a_half_push_and_crouch_tap_leave_the_2005_soldier_crouched() {
+        use crate::input::{controller::PadKey, BattleInput};
+        use bfe_family::GameFamily::Swbf2;
+        use bfe_interface::hotkeys::ControlContext;
+        use bfe_sim::combat::combo::ComboButton;
+        use bfe_sim::movement::soldier::{swbf2, Input, Posture};
+        use bfe_sim::movement::MovementOwner;
+        use bfe_sim::units::infantry::Controls;
+
+        let mut input = BattleInput::default();
+        input.set_profile(Swbf2, &bfe_interface::Settings::new());
+        input.controller.occupy(Swbf2, ControlContext::Infantry);
+        input.controller.axes[0] = 0.5;
+        input.pad_button(PadKey::East, true);
+        input.pad_button(PadKey::East, false);
+
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = Swbf2;
+        receiver.enable_local_infantry_view();
+        receiver.welcomed = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        receiver.own.alive = true;
+        let mut sender = Sender::default();
+        sender.local_lateness(0);
+        sender.local_next_tick(1.);
+
+        let (world, mut collision) = make_flat_world();
+        let mut movement = MovementOwner::new();
+        movement.select_family(Swbf2).unwrap();
+        let id = movement.new_mover(world, |m| m.grounded = true);
+        let tuning = test_swbf2_tuning(Default::default());
+        let mut state = swbf2::State::new(&tuning);
+        for tick in 1..=2 {
+            let ((cmd, look, flight, _), extra) = input.sample_battle(tick, 1, true, 1., 1., false);
+            let controls = Controls {
+                roll: extra.roll || extra.roll_held,
+                melee_pressed: extra.melee_pressed,
+                ..Default::default()
+            };
+            sender.tick_with_infantry(&cmd, &look, &flight, Some(controls), &receiver, 0., 0.);
+            let sample = sender.infantry_pending[tick as usize - 1];
+            assert_eq!([sample.forward, sample.right], cmd.foot_axes);
+            assert!(sample.right > 0. && sample.right < 0.5);
+            assert_eq!(sample.crouch, tick == 1);
+            assert_eq!(sample.controls.melee_pressed & ComboButton::Crouch.bit() != 0, tick == 1);
+            assert!(!sample.controls.roll);
+            let step = swbf2::Step {
+                actions: swbf2::Actions { roll: sample.controls.roll, ..Default::default() },
+                tuning: &tuning,
+                state: &mut state,
+                override_: None,
+            };
+            let motion = Input {
+                forward: sample.forward,
+                right: sample.right,
+                crouch: sample.crouch,
+                ..Default::default()
+            };
+            movement.advance_profiled(&mut collision, id, &motion, 1. / 60., Some(step)).unwrap();
+            assert_eq!(movement.mover(id).posture, Posture::Crouch);
+            assert!(state.roll.is_none());
+        }
+    }
+
+    #[test]
+    fn swbf2_drawn_turn_rate_matches_simulated_across_all_states_and_tumble_at_60_and_144_hz() {
         use bfe_sim::movement::soldier::{
             swbf2::{Actions, State as Swbf2State, Step, Tumble, TumblePhase, TurnScales},
             Air as MoveAir, Input as MoveInput, Posture as MovePosture, V3,
@@ -3925,36 +4021,6 @@ mod tests {
         let max_turn = 6.0;
         let rate = max_turn / 2048.0;
         let sim_dt = 1.0 / 60.0;
-
-        let make_flat_world = || {
-            let floor = vec![
-                -200.0f32, 0.0, -200.0, 200.0, 0.0, -200.0, 200.0, 0.0, 200.0, -200.0, 0.0, 200.0,
-            ];
-            let building = vec![
-                -6.0f32, -100.0, -6.0, 6.0, -100.0, -6.0, 6.0, -100.0, 6.0, -6.0, -100.0, 6.0,
-            ];
-            let indices = vec![0u32, 2, 1, 0, 3, 2];
-            let buildings = build(Positions::F32(&building), &indices);
-            let terrain = build(Positions::F32(&floor), &indices);
-            let map = MapCollision {
-                tri_bounds: triangle_bounds(&building, &indices),
-                grid: Some(TriangleGrid::new(&floor, &indices).expect("fixture terrain")),
-                positions: building.into(),
-                indices: indices.clone().into(),
-                polygons: vec![0, 1].into(),
-                masks: Vec::new().into(),
-                has_terrain: true,
-                terrain_positions: floor.into(),
-                terrain_indices: indices.into(),
-                kill_y: -200.0,
-            };
-            let mut col = CollisionOwner::new();
-            let world = bfe_content::install::install(&mut col, &map, &buildings, Some(&terrain))
-                .unwrap()
-                .world as usize;
-            bfe_sim::collision::broad::prepare(&mut col.state, world);
-            (world, col.state)
-        };
 
         let to_gen_posture = |p: MovePosture| match p {
             MovePosture::Stand => Posture::Stand,

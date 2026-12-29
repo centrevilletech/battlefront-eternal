@@ -957,8 +957,10 @@ presses use the last movement sample. In 2005, sprint and roll require at
 least 90% travel after the dead zone and movement threshold. Starting a sprint
 also requires forward speed above 90% of the class's normal maximum. The stick
 direction determines the roll. In 2004, Jump needs more than 90% sideways
-travel for a side dive. A controller requests a roll once per press. Holding the
-keyboard Roll key keeps requesting one, even if stamina is too low to roll.
+travel for a side dive. In 2005, a controller Crouch tap requests one roll if
+the stick is engaged and the resolved movement passes the roll travel and
+direction checks. Otherwise the tap sends Crouch, including its combo press.
+Holding the keyboard Roll key keeps requesting a roll, even with low stamina.
 Droidekas keep digital steering. The first two axes and gamepad buttons have
 no effect on foot. In a pilot's seat, and at a 2005 gun, the stick turns
 by its speed, and a gun's sight sends its turn keys the same way.
