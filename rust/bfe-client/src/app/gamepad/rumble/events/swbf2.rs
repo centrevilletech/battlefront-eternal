@@ -473,3 +473,145 @@ fn charge_and_pending_delays_clear_on_silence_disconnect_and_watchdog_without_al
     });
     assert_eq!(calls, 0);
 }
+
+#[test]
+fn leaving_a_vehicle_stops_active_and_delayed_recoil_and_ignores_late_mounted_shots() {
+    let mut f = feed(
+        GameFamily::Swbf2,
+        r#"{
+        "RecoilStrengthHeavy":1,"RecoilDelayHeavy":0.2,"RecoilLengthHeavy":0.4,
+        "RecoilStrengthLight":0.5,"RecoilLengthLight":0.5
+    }"#,
+    );
+    let mut mixer = RumbleMixer::default();
+    let mut sink = Sink::default();
+    f.note_mount_state(true);
+    f.fire(1, true, 0);
+    assert_eq!(
+        play(&mut f, &mut mixer, &mut sink),
+        Motors {
+            strong: 0,
+            weak: 32768
+        }
+    );
+    // Exiting the vehicle immediately clears both the running light pulse and
+    // the pending delayed heavy pulse.
+    f.note_mount_state(false);
+    assert_eq!(play(&mut f, &mut mixer, &mut sink), Motors::ZERO);
+    mixer.step(0.25, &mut sink);
+    assert_eq!(sink.0, Motors::ZERO);
+    assert_eq!(mixer.active_count(), 0);
+
+    // A late mounted shot confirmation arriving after exiting must not rumble on foot.
+    let late: WireEvent = serde_json::from_str(
+        r#"{"kind":"shot","ownerId":7,"ownerGeneration":1,"mountId":5,"mountGeneration":3,"seat":0,"weaponId":1}"#,
+    )
+    .unwrap();
+    f.observe_wire_shot(&late, (7, 1), false, 60., false);
+    assert!(f.queue.is_empty());
+    // While still mounted, the same unpredicted shot does rumble once.
+    f.note_mount_state(true);
+    f.observe_wire_shot(&late, (7, 1), true, 60., false);
+    assert_eq!(f.queue.len(), 1);
+}
+
+#[test]
+fn spectator_and_other_players_never_rumble_and_spectating_emits_no_death_pulse() {
+    let mut f = feed(
+        GameFamily::Swbf2,
+        r#"{"RecoilStrengthHeavy":1,"RecoilLengthHeavy":0.5,"ChargeRateLight":2}"#,
+    );
+    let mut rcv = Receiver::new(serde_json::Value::Null);
+    let hud = Hud::test_repair_hud(vec![0., 100.], vec![], vec![], 0);
+    let mut mixer = RumbleMixer::default();
+    let mut sink = Sink::default();
+
+    rcv.own.alive = true;
+    rcv.own.id = 7.;
+    rcv.own.class = 1;
+    rcv.own.generation = 1.;
+    rcv.own.health = 100.;
+    assert_eq!(f.observe_life(&rcv, &hud, 0.), Some((7, 1)));
+
+    // Another player's shot or another generation never queues rumble.
+    let other_player: WireEvent =
+        serde_json::from_str(r#"{"kind":"shot","ownerId":8,"ownerGeneration":1,"weaponId":1}"#)
+            .unwrap();
+    let other_gen: WireEvent =
+        serde_json::from_str(r#"{"kind":"shot","ownerId":7,"ownerGeneration":2,"weaponId":1}"#)
+            .unwrap();
+    f.observe_wire_shot(&other_player, (7, 1), false, 10., false);
+    f.observe_wire_shot(&other_gen, (7, 1), false, 10., false);
+    assert!(f.queue.is_empty());
+
+    // Start an active recoil and charge, then switch into spectator mode.
+    observe(&mut f, &[state(1, 0.5)], 0., 0.);
+    f.fire(1, false, 0);
+    assert_eq!(
+        play(&mut f, &mut mixer, &mut sink),
+        Motors {
+            strong: u16::MAX,
+            weak: u16::MAX
+        }
+    );
+    rcv.spectator = true;
+    assert_eq!(f.observe_life(&rcv, &hud, 0.), None);
+    assert!(f.queue.is_empty(), "entering spectator must not emit a Death pulse");
+    assert_eq!(play(&mut f, &mut mixer, &mut sink), Motors::ZERO);
+    assert_eq!(mixer.active_count(), 0);
+}
+
+#[test]
+fn huge_finite_mod_numbers_clamp_and_rapid_fire_does_not_saturate() {
+    let mut huge = feed(
+        GameFamily::Swbf2,
+        r#"{
+        "RecoilStrengthHeavy":1e300,"RecoilLengthHeavy":1e300,
+        "RecoilStrengthLight":"1e40","RecoilLengthLight":"1e40",
+        "ChargeRateHeavy":1e300,"MaxChargeStrengthHeavy":1e300
+    }"#,
+    );
+    let mut mixer = RumbleMixer::default();
+    let mut sink = Sink::default();
+    huge.fire(1, false, 0);
+    assert_eq!(
+        play(&mut huge, &mut mixer, &mut sink),
+        Motors {
+            strong: u16::MAX,
+            weak: u16::MAX
+        }
+    );
+    mixer.step(MAX_PULSE_SECS, &mut sink);
+    assert_eq!(sink.0, Motors::ZERO);
+    observe(&mut huge, &[state(1, 0.25)], 0., 0.);
+    assert_eq!(
+        huge.charge,
+        Motors {
+            strong: u16::MAX,
+            weak: 0
+        }
+    );
+
+    // Rapid fire at 0.3 strength must stay at 0.3 (never add/saturate) and end cleanly.
+    let mut rapid = feed(
+        GameFamily::Swbf2,
+        r#"{"RecoilStrengthHeavy":0.3,"RecoilLengthHeavy":0.1,"RecoilStrengthLight":0.2,"RecoilLengthLight":0.1}"#,
+    );
+    let expected = Motors {
+        strong: (0.3 * f32::from(u16::MAX)).round() as u16,
+        weak: (0.2 * f32::from(u16::MAX)).round() as u16,
+    };
+    let mut rapid_mixer = RumbleMixer::default();
+    let mut rapid_sink = Sink::default();
+    for tick in 0..24 {
+        rapid.fire(1, false, 0);
+        assert_eq!(play(&mut rapid, &mut rapid_mixer, &mut rapid_sink), expected);
+        assert!(rapid_mixer.active_count() <= MAX_PULSES);
+        if tick < 23 {
+            rapid_mixer.advance(0.05);
+        }
+    }
+    rapid_mixer.step(0.15, &mut rapid_sink);
+    assert_eq!(rapid_sink.0, Motors::ZERO);
+    assert_eq!(rapid_mixer.active_count(), 0);
+}

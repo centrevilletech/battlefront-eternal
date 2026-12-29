@@ -73,8 +73,8 @@ fn field(record: &Value, name: &str) -> Option<f32> {
         }
     }
     let v = value?;
-    let n = v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())? as f32;
-    (n.is_finite() && n >= 0.).then_some(n)
+    let n = v.as_f64().or_else(|| v.as_str()?.trim().parse::<f64>().ok())?;
+    (n.is_finite() && n >= 0.).then_some(n.min(f64::from(f32::MAX)) as f32)
 }
 
 impl Weapon {

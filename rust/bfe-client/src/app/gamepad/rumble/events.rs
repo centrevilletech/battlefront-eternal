@@ -439,7 +439,8 @@ pub(crate) struct BattleFeed {
     space_weapons: Vec<(u32, usize)>,
     charging: [Charge; 2],
     charge: Motors,
-    new_life: bool,
+    clear_mixer: bool,
+    prev_mount_active: bool,
     explosions: Vec<ExplosionProfile>,
     ahead: Vec<bool>,
     gun_ids: Vec<usize>,
@@ -524,7 +525,8 @@ impl BattleFeed {
             space_weapons,
             charging: Default::default(),
             charge: Motors::ZERO,
-            new_life: false,
+            clear_mixer: false,
+            prev_mount_active: false,
             explosions,
             ahead,
             gun_ids,
@@ -562,7 +564,7 @@ impl BattleFeed {
     ) {
         let swbf2 = self.family == GameFamily::Swbf2;
         if swbf2 {
-            if std::mem::take(&mut self.new_life) {
+            if std::mem::take(&mut self.clear_mixer) {
                 mixer.clear_pulses();
             }
             mixer.set_charge(std::mem::take(&mut self.charge));
@@ -682,6 +684,32 @@ impl BattleFeed {
         }
     }
 
+    fn note_mount_state(&mut self, mounted_now: bool) {
+        if self.prev_mount_active && !mounted_now && self.family == GameFamily::Swbf2 {
+            self.charging = Default::default();
+            self.charge = Motors::ZERO;
+            self.clear_mixer = true;
+        }
+        self.prev_mount_active = mounted_now;
+    }
+
+    fn observe_wire_shot(
+        &mut self,
+        event: &WireEvent<'_>,
+        life: (u32, u32),
+        mounted: bool,
+        tick: f64,
+        replaying: bool,
+    ) {
+        if event.owner_id != life.0 || event.owner_generation != life.1 {
+            return;
+        }
+        if self.family == GameFamily::Swbf2 && event.mount_id != 0 && !mounted {
+            return;
+        }
+        self.confirmed_fire(event, tick, replaying);
+    }
+
     fn confirmed_fire(&mut self, event: &WireEvent<'_>, tick: f64, replaying: bool) {
         // A prediction may have ended before the server confirms the shot.
         // Match the 2005 infantry shot we actually played across that change.
@@ -712,6 +740,7 @@ impl BattleFeed {
         self.prev_health = None;
         self.prev_shield = None;
         self.prev_mount = None;
+        self.prev_mount_active = false;
         self.prev_mount_health = None;
         self.prev_mount_vel = None;
         self.was_airborne = false;
@@ -748,6 +777,9 @@ impl BattleFeed {
             self.hero_power_seq = 0;
             self.space_tick = None;
             self.queue.clear();
+            if self.family == GameFamily::Swbf2 {
+                self.clear_mixer = true;
+            }
         }
         let dt_s = if dt.is_finite() && dt > 0.0 {
             dt.min(0.25) as f32
@@ -756,6 +788,16 @@ impl BattleFeed {
         };
         self.crash_cooldown_s = (self.crash_cooldown_s - dt_s).max(0.0);
         self.power_hold_cooldown_s = (self.power_hold_cooldown_s - dt_s).max(0.0);
+
+        if receiver.spectator {
+            self.discard();
+            self.reset_life();
+            self.advance_cursors_only(receiver);
+            if self.family == GameFamily::Swbf2 {
+                self.clear_mixer = true;
+            }
+            return None;
+        }
 
         if !receiver.own.alive {
             if self.was_alive && !hud.game_over && !hud.over {
@@ -772,13 +814,14 @@ impl BattleFeed {
         if fresh_life {
             if self.family == GameFamily::Swbf2 {
                 self.discard();
-                self.new_life = true;
+                self.clear_mixer = true;
             }
             self.life = Some(life);
             self.was_alive = true;
             self.prev_health = Some(receiver.own.health);
             self.prev_shield = receiver.own.shield;
             self.prev_mount = receiver.own.mount.map(|(id, gen, _)| (id, gen));
+            self.prev_mount_active = false;
             self.prev_mount_health = None;
             self.prev_mount_vel = None;
             self.was_airborne = false;
@@ -887,6 +930,7 @@ impl BattleFeed {
             .map_or(receiver.own.position, |b| b.position);
         let mut own_pos = self.observe_mount(receiver, hud, body_pos);
         let mut in_space_craft = false;
+        let mut in_space_chair = false;
 
         if self.family == GameFamily::Swbf2 {
             self.charge = Charge::observe(
@@ -907,6 +951,7 @@ impl BattleFeed {
         // 3. Space cockpit shots, hull hits, crashes, and ship destructions (2005 Space).
         if let Some(history) = receiver.space.as_ref() {
             if let Some((frame, _)) = history.sample(receiver.clock.shown) {
+                in_space_chair = frame.chair.is_some();
                 if let Some((cockpit, hull)) = own_fighter(frame) {
                     in_space_craft = true;
                     own_pos = hull.current.position;
@@ -946,7 +991,9 @@ impl BattleFeed {
                 }
 
                 for new in history.after(self.space_tick, frame.tick) {
-                    self.space_shots(new);
+                    if in_space_craft || in_space_chair {
+                        self.space_shots(new);
+                    }
                     for death in &new.deaths {
                         let dist = distance3(own_pos, death.position);
                         let intensity = explosion_intensity(dist, 140.0, 1.0);
@@ -958,6 +1005,8 @@ impl BattleFeed {
                 }
             }
         }
+
+        self.note_mount_state(receiver.own.mount.is_some() || in_space_craft || in_space_chair);
 
         // 4. Landing from a fall (on foot only).
         if receiver.own.mount.is_none() && !in_space_craft {
@@ -1076,8 +1125,14 @@ impl BattleFeed {
                 continue;
             };
             match ev.kind {
-                "shot" if ev.owner_id == life.0 && ev.owner_generation == life.1 => {
-                    self.confirmed_fire(&ev, field.row[r::TICK], replaying);
+                "shot" => {
+                    self.observe_wire_shot(
+                        &ev,
+                        life,
+                        receiver.own.mount.is_some(),
+                        field.row[r::TICK],
+                        replaying,
+                    );
                 }
                 "contact" if receiver.contacts.is_none() => {
                     let own_attacker = ev.owner_id == life.0 && ev.owner_generation == life.1;
