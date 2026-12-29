@@ -178,19 +178,22 @@ pub fn tuning(
         last(key).map(|v| v.parse::<f64>().map_err(|_| format!("invalid infantry property {key}"))).transpose()
     };
     let or = |key: &str, default: f64| given(key).map(|v| v.unwrap_or(default));
-    // Each write can change the other limit, including a threshold
-    // inherited from a parent whose child removes the energy bar.
+    // Each row can change the other limit, including a threshold inherited
+    // from a parent whose child removes the energy bar. The game takes a
+    // negative number as zero. A last row that is no number refuses.
+    given("EnergyBar")?;
+    given("EnergyMinSprint")?;
     let mut energy_capacity = DEFAULT_ENERGY_BAR;
     let mut energy_min_sprint = DEFAULT_ENERGY_MIN_SPRINT;
     for (key, value) in pairs(record) {
-        let limit = || value.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.)
-            .ok_or_else(|| format!("invalid infantry property {key}"));
+        let Ok(number) = value.parse::<f64>() else { continue };
+        let limit = if number > 0. { number } else { 0. };
         if key.eq_ignore_ascii_case("EnergyBar") {
-            energy_capacity = limit()?;
-            energy_min_sprint = energy_min_sprint.min(energy_capacity);
+            energy_capacity = limit;
+            energy_min_sprint = v8math::min(energy_min_sprint, limit);
         } else if key.eq_ignore_ascii_case("EnergyMinSprint") {
-            energy_min_sprint = limit()?;
-            energy_capacity = energy_capacity.max(energy_min_sprint);
+            energy_min_sprint = limit;
+            energy_capacity = v8math::max(energy_capacity, limit);
         }
     }
     let speed = |mode: &str| control_speed(record, mode);
@@ -436,6 +439,15 @@ mod tests {
         assert_eq!(limits(&rows), (5., 0.));
         rows.push(("energyminsprint", "9"));
         assert_eq!(limits(&rows), (9., 9.));
+        // A replaced row that is no number changes nothing; a negative one is
+        // zero; a last one that is no number, or is endless, refuses.
+        rows.extend([("EnergyBar", "none"), ("EnergyBar", "50"), ("EnergyMinSprint", "-3")]);
+        assert_eq!(limits(&rows), (50., 0.));
+        for value in ["none", "", "inf", "1e999"] {
+            let mut last = rows.clone();
+            last.push(("EnergyBar", value));
+            assert!(tuning(&record(&last), 0, 1., 1.).is_err(), "{value}");
+        }
     }
 
     // Rows apply in order; a row of a posture replaces the numbers it gives

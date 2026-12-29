@@ -456,14 +456,20 @@ fn optional_object_strict<'a>(
 }
 
 /// The compact table keeps the last path of a given name. If that left
-/// a post with no points, look up the first definition in the owning
-/// layer's ordered paths, as the game does.
-fn post_spawn_points(name: &str, points: &Value, source: &Object, label: &str) -> Result<Value, String> {
+/// a post with no points, look up the first definition in the ordered paths,
+/// as the game does, in any letter case. `sources` holds the owning layer,
+/// then the base world: a layer's post may name a path only the base has.
+fn post_spawn_points(name: &str, points: &Value, sources: [&Object; 2], label: &str) -> Result<Value, String> {
     if !matches!(points.as_array(), Some([])) {
         return Ok(points.clone());
     }
-    let paths = optional_array_strict(source, "paths", label)?;
-    let first = paths.iter().find(|path| path.get("name").and_then(Value::as_str) == Some(name));
+    let mut first = None;
+    for source in sources {
+        if first.is_none() {
+            first = optional_array_strict(source, "paths", label)?.iter()
+                .find(|path| path.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        }
+    }
     let Some(nodes) = first.and_then(|p| p.get("nodes")).and_then(Value::as_array) else {
         return Ok(points.clone());
     };
@@ -2091,7 +2097,7 @@ impl MapAdmission {
                         .filter_map(|layer| layers_obj?.get(layer)?.as_object())
                         .find(|layer| layer.get("spawns").is_some_and(|sp| sp.get(key).is_some()))
                         .unwrap_or(map_obj);
-                    only_cp.set(Rc::from(key.as_str()), post_spawn_points(key, val, source, &map_json_path)?);
+                    only_cp.set(Rc::from(key.as_str()), post_spawn_points(key, val, [source, map_obj], &map_json_path)?);
                 }
             }
             validate_spawns_strict(&only_cp, &format!("{map_json_path}.spawns"))?;
@@ -3109,13 +3115,18 @@ mod tests {
         assert_eq!(red[0].at(3).unwrap().as_f64(), Some(std::f64::consts::PI));
         assert_eq!(red[1].at(0).unwrap().as_f64(), Some(4.));
 
-        // An active layer can clear the base path. Never recover across
-        // layers, or admit a malformed point through the ordered list.
-        let cleared = duplicate.replace(r#""missions":{"space":{"layers":[]}}"#,
-            r#""missions":{"space":{"layers":["overlay"]}},"layers":{"overlay":{"spawns":{"red":[]}}}"#);
-        f.insert("maps/m1/map.json", cleared.into_bytes());
-        let battle = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).unwrap();
-        assert!(battle.spawns.get("red").unwrap().as_array().unwrap().is_empty());
+        // The game matches path names in any letter case. A layer's post can
+        // name a path only the base world has, and a layer's own empty path
+        // stays empty. A malformed point is never admitted.
+        let layered = |paths: &str| duplicate.replace(r#""name":"red","nodes":[
+                {"#, r#""name":"RED","nodes":[
+                {"#).replace(r#""missions":{"space":{"layers":[]}}"#,
+            &format!(r#""missions":{{"space":{{"layers":["overlay"]}}}},"layers":{{"overlay":{{"spawns":{{"red":[]}}{paths}}}}}"#));
+        for (paths, count) in [("", 2), (r#","paths":[{"name":"red","nodes":[]}]"#, 0)] {
+            f.insert("maps/m1/map.json", layered(paths).into_bytes());
+            let battle = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).unwrap();
+            assert_eq!(battle.spawns.get("red").unwrap().as_array().unwrap().len(), count, "{paths}");
+        }
         f.insert("maps/m1/map.json", duplicate.replace("[1,2,3]", "[1,null,3]").into_bytes());
         let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).err().unwrap();
         assert!(err.contains("expected finite number"), "{err}");
