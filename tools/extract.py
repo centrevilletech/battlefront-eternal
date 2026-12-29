@@ -32,7 +32,7 @@ import zero_language
 from portable_math import cos, sin
 from ucfb import child, chunks, cstr_at, iter_archives
 from xform import IDENTITY, mat4, mul, transform_dir, transform_point
-from zero_anim import FIRST_PERSON, FIRST_PERSON_BANK, write_anims
+from zero_anim import FIRST_PERSON, FIRST_PERSON_BANK, write_anims, write_rider_clips
 from zero_hash import crc, fnv1a
 from zero_atmosphere import atmosphere_textures, parse_atmosphere
 from zero_config import configs, section, value
@@ -2489,6 +2489,8 @@ def extract_common(skeleton, shared, wanted_effects, fp_skeleton=None, maps=None
     wanted_effects = set(wanted_effects) | gathered | live_effects(map_paths, shared) | weather_effects(map_paths)
     clips = write_anims(common, bones, out) if bones else {}
     print(f"  clips {len(clips)} for {len(bones)} bones", flush=True)
+    if bones:
+        write_rider_clips(common, bones, out)
     if fp_bones:
         fp_clips = write_anims(common, fp_bones, out, banks=(FIRST_PERSON_BANK,), names={crc(n): n for n in FIRST_PERSON}, file="anims_fp")
         print(f"  first-person clips {len(fp_clips)}", flush=True)

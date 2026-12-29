@@ -265,7 +265,7 @@ def write_anims(data, skeleton, out_dir, banks=BANKS, names=None, file="anims"):
     default the soldier banks, matched against the soldier clip names."""
     bone_index = {crc(name): i for i, name in enumerate(skeleton)}
     root = bone_index.get(crc("DummyRoot"))
-    names = names or clip_names()
+    names = clip_names() if names is None else names
     clips = {}
     floats = array.array("f")
     for body, end in nodes(data, b"zaa_"):
@@ -298,3 +298,18 @@ def write_anims(data, skeleton, out_dir, banks=BANKS, names=None, file="anims"):
     write_text_lf(out_dir / f"{file}.json", json.dumps(meta))
     (out_dir / f"{file}.bin").write_bytes(floats.tobytes())
     return clips
+
+
+def write_rider_clips(data, skeleton, out_dir):
+    """The soldier banks' clips no name of ours matches, by CRC, into
+    riders.json and riders.bin. A vehicle's seat names its rider's own clip
+    (the snowspeeder's pilot and gunner, the gunship's passenger), so the
+    drawing binds these to the seats of its battle. They stay out of anims.*,
+    which the simulation reads and online play compares."""
+    known = clip_names()
+    names = {}
+    for body, end in nodes(data, b"zaa_"):
+        if node_name(data, body, end) in BANKS:
+            bin_c = child(data, body, end, b"BIN_")
+            names.update({clip[0]: f"{clip[0]:08x}" for clip in parse_bank(data[bin_c[0]:bin_c[1]])[0] if clip[0] not in known})
+    return write_anims(data, skeleton, out_dir, names=names, file="riders")
