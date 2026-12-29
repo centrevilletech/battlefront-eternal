@@ -29,6 +29,11 @@ impl Default for Fit {
     }
 }
 
+/// A 2004 walker as this frame draws it: which one, and where its body bone (`bone_root`) stands on it.
+pub(crate) type Body = ((u32, u32), [f64; 3]);
+/// The share of the body's travel in its steps that the walker's cockpit takes.
+const STEP_SHARE: f64 = 0.2;
+
 /// Half the width and height of the picture both games drew, for each metre ahead: 4:3 at 48 degrees across.
 const DRAWN_FOR: [f64; 2] = [0.445, 0.334];
 /// How far past the window's edge a view that lags the camera's turn must reach.
@@ -69,12 +74,14 @@ pub(crate) struct Cockpits<T> {
     pub(crate) models: Vec<T>,
     seat: Option<Seat>,
     turn: Quaternion,
+    /// The body the seat was first looked out of on, and where it stood then.
+    rest: Option<(Seat, Body)>,
     pub(crate) world: Matrix4,
 }
 
 impl<T> Default for Cockpits<T> {
     fn default() -> Self {
-        Self { seats: HashMap::new(), models: Vec::new(), seat: None, turn: Quaternion::default(), world: Matrix4::default() }
+        Self { seats: HashMap::new(), models: Vec::new(), seat: None, turn: Quaternion::default(), rest: None, world: Matrix4::default() }
     }
 }
 
@@ -93,7 +100,7 @@ impl<T> Cockpits<T> {
 
     /// The same seats with their models made ready to draw, in the same order.
     pub(crate) fn with_models<U>(self, models: Vec<U>) -> Cockpits<U> {
-        Cockpits { seats: self.seats, models, seat: None, turn: self.turn, world: self.world }
+        Cockpits { seats: self.seats, models, seat: None, turn: self.turn, rest: None, world: self.world }
     }
 
     pub(crate) fn has(&self, seat: Seat) -> bool {
@@ -119,6 +126,22 @@ impl<T> Cockpits<T> {
         let mut place = Matrix4::default();
         place.make_translation(fit.place[0], fit.place[1], fit.place[2]);
         self.world.multiply(&place);
+    }
+
+    /// Moves the placed model with a walker's steps, by its body's travel since the seat was first looked out of.
+    /// As in the 2004 game that travel is taken along the map's axes, whichever way the walker faces.
+    pub(crate) fn step(&mut self, body: Option<Body>) {
+        let (Some(seat), Some((walker, at))) = (self.seat, body) else { return };
+        let rest = match self.rest {
+            Some((of, (same, rest))) if of == seat && same == walker => rest,
+            _ => {
+                self.rest = Some((seat, (walker, at)));
+                at
+            }
+        };
+        for axis in 0..3 {
+            self.world.elements[12 + axis] += (at[axis] - rest[axis]) * STEP_SHARE;
+        }
     }
 
     pub(crate) fn current(&self) -> Option<&T> {
@@ -199,6 +222,24 @@ mod tests {
             views.select(Some((10, 1)), &turned(1.2), 0.59, 1. / 60.);
         }
         assert!((yaw(&views.world) - 1.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_walkers_cockpit_moves_by_a_fifth_of_its_bodys_travel_and_rests_where_it_was_boarded() {
+        let mut views = cockpits();
+        let mut shown = |seat, walker, at: [f64; 3]| {
+            views.select(seat, &turned(0.), 0.59, 0.1);
+            views.step(Some(((walker, 1), at)));
+            [0, 1, 2].map(|axis| views.world.elements[12 + axis] - [5., 4.5, 5.5][axis])
+        };
+        let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+        let seat = Some((10, 0));
+        assert!(near(shown(seat, 7, [0.1, 5., 0.5]), [0.; 3]), "standing as boarded");
+        assert!(near(shown(seat, 7, [0.6, 5.5, 0.25]), [0.1, 0.1, -0.05]), "a step to one side");
+        assert!(near(shown(seat, 7, [-0.4, 5., 0.5]), [-0.1, 0., 0.]), "and to the other");
+        shown(None, 7, [0.6, 5., 0.5]);
+        assert!(near(shown(seat, 7, [0.6, 5., 0.5]), [0.1, 0., 0.]), "a look from outside keeps its rest");
+        assert!(near(shown(seat, 8, [0.6, 5., 0.5]), [0.; 3]), "another walker has its own");
     }
 
     #[test]
