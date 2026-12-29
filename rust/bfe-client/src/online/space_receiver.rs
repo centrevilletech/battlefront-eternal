@@ -28,6 +28,7 @@ use bfe_sim::{
         local::{
             advance_gunner_aim, advance_pilot_stick, terminal::advance_chair_aim, PilotControls,
         },
+        objects::chair_yaw_wraps,
         observations::{Contact, Round},
         world_anim::SpaceWorldAnims,
         SpaceClientData, SpaceDoorSnapshot,
@@ -2037,6 +2038,12 @@ impl SpacePredictor {
         self.active_chair = Some((chair_state.turret_building, tmeta.chair));
         self.last_replayed_seq = last_seq;
         self.last_replayed_tick = end_tick;
+        // Interpolate through the rear like the local chair camera. Keep the
+        // replay result canonical and move only the display's starting angle.
+        let delta = aim[0] - prev_aim[0];
+        if chair_yaw_wraps(tmeta.yaw_limits) && delta.abs() > std::f64::consts::PI {
+            prev_aim[0] += std::f64::consts::TAU.copysign(delta);
+        }
         self.prev_chair_aim = prev_aim;
         self.cur_chair_aim = aim;
     }
@@ -2569,6 +2576,48 @@ mod tests {
         correct(&mut predictor, &f, 5);
         assert_eq!(predictor.snaps, 1);
         assert_eq!(predictor.pos_offset, [0.0; 3]);
+    }
+
+    #[test]
+    fn remote_chair_prediction_and_camera_cross_the_rear_both_ways() {
+        use std::f64::consts::PI;
+
+        for sign in [-1., 1.] {
+            let (mut meta, collision) = test_meta();
+            let gun = Arc::get_mut(&mut meta).unwrap().turrets_by_building.get_mut(&7).unwrap();
+            gun.yaw_limits = [-PI, PI];
+            let half_step = sign * gun.rates[0] * STEP_DT * 0.5;
+            let start = sign * PI - half_step;
+            let mut predictor = SpacePredictor::new(meta, collision, 0);
+            let mut state = OwnChairState {
+                chair_building: 6,
+                turret_building: 7,
+                aim: [start, 0.],
+                feet: [0.; 3],
+                turret_yaw: start,
+                turret_pitch: 0.,
+                cooldown: 0.,
+                heat: 0.,
+                overheated: false,
+                shots_fired: 0,
+                target: None,
+            };
+            let held = PilotControls { turret_turn: sign, ..Default::default() };
+            predictor.reconcile_chair(&state, 1, 10, 10, held, true, &[(11, 11, 1, held)]);
+            assert!((predictor.cur_chair_aim[0] + start).abs() < 1e-12);
+            predictor.present(0.5, STEP_DT);
+            let Some(OwnSpaceOverride::Chair { turret_aim, .. }) = predictor.override_pose else {
+                panic!("missing predicted chair");
+            };
+            assert!((turret_aim[0].abs() - PI).abs() < 1e-12);
+
+            // The server confirms the crossing while the next turn is pending.
+            state.aim[0] = -start;
+            state.turret_yaw = -start;
+            predictor.reconcile_chair(&state, 1, 11, 11, held, true, &[(12, 12, 1, held)]);
+            assert!((predictor.cur_chair_aim[0] + start - 2. * half_step).abs() < 1e-12);
+            assert_eq!((predictor.corrections, predictor.snaps), (0, 0));
+        }
     }
 
     #[test]

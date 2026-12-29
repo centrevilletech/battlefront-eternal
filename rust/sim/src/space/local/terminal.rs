@@ -2,7 +2,11 @@
 use super::{Connection, PilotControls};
 use crate::{
     gen::{F3UnitKey, Unit},
-    space::{building_core, objects::SpaceBuildingAttachment, SpaceBattlefield, SpaceTerminalSeat},
+    space::{
+        building_core,
+        objects::{chair_yaw_wraps, wrap_yaw, SpaceBuildingAttachment},
+        SpaceBattlefield, SpaceTerminalSeat,
+    },
     store::Ref,
     world::owner::World,
 };
@@ -166,7 +170,12 @@ pub fn advance_chair_aim(
     dt: f64,
 ) {
     // Limits read from a gun's class: a reversed pair must not stop the battle.
-    aim[0] = (aim[0] + rate[0] * (look[0] + turn * dt)).max(yaw[0]).min(yaw[1]);
+    let requested = aim[0] + rate[0] * (look[0] + turn * dt);
+    aim[0] = if requested.is_finite() && chair_yaw_wraps(yaw) {
+        wrap_yaw(requested)
+    } else {
+        requested.max(yaw[0]).min(yaw[1])
+    };
     aim[1] = (aim[1] + rate[1] * look[1]).max(pitch[0]).min(pitch[1]);
 }
 

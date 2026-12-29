@@ -73,6 +73,71 @@ fn count_allocs_tracks_this_thread_and_ignores_other_threads() {
 }
 
 #[test]
+fn remote_chair_turns_and_fires_through_the_rear_only_with_a_full_turn() {
+    use bfe_content::map::PlacedObject;
+    use bfe_sim::space::{
+        combat::{SpaceOrdnancePool, SpaceRng},
+        local::terminal::{advance_chair_aim, chair_aim_direction},
+        objects::{aim_turret_toward, build_space_attachments_and_doors, step_turret_fire},
+    };
+    use std::f64::consts::PI;
+
+    let classes = bfe_content::json::parse(r#"{
+        "entc":{"mount":{"base":"armedbuilding","properties":[
+            ["PilotType","remote"],["WeaponName","laser"],["TurnRate","1.2"]]}},
+        "wpnc":{"laser":{"base":"cannon"}}
+    }"#).unwrap();
+    // The mounting faces +X, so crossing its rear changes the sign of world Z.
+    let matrix = [0., 0., -1., 0., 0., 1., 0., 0., 1., 0., 0., 0., 0., 0., 0., 1.];
+    for limits in [None, Some("-180 180"), Some("0 360"), Some("-10 350"), Some("-179.9 179.9")] {
+        let mount = PlacedObject {
+            index: 0, layer: None, name: "gun".into(), class: "mount".into(),
+            base: "armedbuilding".into(), model: None, door_animation: None,
+            destroyed_model: None, unbuilt_model: None, matrix, position: [0.; 3],
+            team: 1, radius: None, collision: None, destroyed_collision: None,
+            unbuilt_collision: None, visible: true, settings: Value::Null, raw: Value::Null,
+            properties: limits.into_iter().map(|s| ("YawLimits".into(), s.into())).collect(),
+        };
+        let built = build_space_attachments_and_doors(
+            &[mount], &[(0, 0, [None; 3])], Some(&classes), None, &[], &[], &CollisionOwner::new(),
+        );
+        for sign in [-1., 1.] {
+            let mut gun = built.buildings[0].turret.clone().unwrap();
+            gun.yaw = sign * (PI - 0.01);
+            let mut aim = [gun.yaw, 0.];
+            let mut pool = SpaceOrdnancePool::new(1);
+            let mut rng = SpaceRng::new(Wide::from_u32(3));
+            // Ask for 0.04 rad. The barrel can move only 0.02 rad this tick.
+            let (count, allocations) = count_allocs(|| {
+                advance_chair_aim(
+                    &mut aim, [sign * SPACE_FIXED_DT, 0.], sign,
+                    [gun.yaw_min, gun.yaw_max], [gun.pitch_min, gun.pitch_max],
+                    [gun.turn_rate, gun.pitch_rate], SPACE_FIXED_DT,
+                );
+                let target = chair_aim_direction(aim, &matrix);
+                let (_, dir) = aim_turret_toward(&mut gun, &matrix, target, SPACE_FIXED_DT);
+                step_turret_fire(
+                    &mut gun, &matrix, [0.; 3], dir, 1, None, None, None, false, true,
+                    SPACE_FIXED_DT, &mut rng, &mut pool,
+                ).0
+            });
+            assert_eq!(allocations, 0);
+            assert_eq!(count, 1);
+            let limited = limits == Some("-179.9 179.9");
+            let stop = sign * 179.9 * PI / 180.;
+            let requested = if limited { stop } else { -sign * (PI - 0.03) };
+            let actual = if limited { stop } else { -sign * (PI - 0.01) };
+            assert!((aim[0] - requested).abs() < 1e-12, "{limits:?} {sign}");
+            assert!((gun.yaw - actual).abs() < 1e-12, "{limits:?} {sign}");
+            let [vx, vy, vz] = pool.slots[0].velocity;
+            assert!((vx / gun.weapon.velocity - v8math::cos(actual)).abs() < 1e-12);
+            assert_eq!(vy, 0.);
+            assert!((vz / gun.weapon.velocity + v8math::sin(actual)).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires a prepared Space Assault map"]
 fn first_space_tick_after_fighter_admission_allocates_nothing() {
     use bfe_content::{files::DirFiles, GameFamily};

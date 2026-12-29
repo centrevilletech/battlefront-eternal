@@ -1065,6 +1065,15 @@ pub fn build_space_attachments_and_doors(
                 placed_or_class_prop(obj, &class, "YawLimits", ""),
                 PROVISIONAL_TURRET_YAW_LIMITS,
             );
+            // Compare before converting the endpoints separately: a full turn
+            // such as -10..350 can round just short of TAU. Use atan2's range.
+            let (yaw_min, yaw_max) = if pilot_type == SpaceTurretPilotType::Remote
+                && yaw_max_deg - yaw_min_deg >= 360.0
+            {
+                (-PI, PI)
+            } else {
+                (yaw_min_deg * PI / 180.0, yaw_max_deg * PI / 180.0)
+            };
             let (pitch_min, pitch_max) = turret_pitch_limits_rad(
                 placed_or_class_prop(obj, &class, "PitchLimits", ""),
                 placed_or_class_prop(obj, &class, "AimerPitchLimits", ""),
@@ -1090,8 +1099,8 @@ pub fn build_space_attachments_and_doors(
                 pitch: 0.0,
                 prev_yaw: 0.0,
                 prev_pitch: 0.0,
-                yaw_min: yaw_min_deg * PI / 180.0,
-                yaw_max: yaw_max_deg * PI / 180.0,
+                yaw_min,
+                yaw_max,
                 pitch_min,
                 pitch_max,
                 turn_rate: normalize_turret_rate_rad(turn_raw),
@@ -1402,6 +1411,20 @@ pub fn has_turret_los(
     }
 }
 
+/// A full turn has no yaw stop. Keep narrower and reversed pairs as authored.
+pub fn chair_yaw_wraps([lo, hi]: [f64; 2]) -> bool {
+    hi - lo >= std::f64::consts::TAU
+}
+
+/// Keep full-turn chair and barrel angles in the same range as atan2.
+pub(super) fn wrap_yaw(yaw: f64) -> f64 {
+    if yaw.abs() > PI {
+        (yaw + PI).rem_euclid(std::f64::consts::TAU) - PI
+    } else {
+        yaw
+    }
+}
+
 /// Slews a turret's `(yaw, pitch)` toward world direction `world_dir` relative
 /// to the turret's base matrix `matrix`, respecting yaw/pitch limits and turn
 /// rates. Saves `prev_yaw`/`prev_pitch` for interpolation. Returns
@@ -1420,10 +1443,16 @@ pub fn aim_turret_toward(
     let ry = matrix[4] * world_dir[0] + matrix[5] * world_dir[1] + matrix[6] * world_dir[2];
     let rz = matrix[8] * world_dir[0] + matrix[9] * world_dir[1] + matrix[10] * world_dir[2];
     let horiz = v8math::hypot(rx, rz);
-    let desired_yaw = v8math::min(
-        turret.yaw_max,
-        v8math::max(turret.yaw_min, v8math::atan2(rx, rz)),
-    );
+    let wraps = turret.pilot_type == SpaceTurretPilotType::Remote
+        && chair_yaw_wraps([turret.yaw_min, turret.yaw_max]);
+    let limit_yaw = |yaw| {
+        if wraps {
+            wrap_yaw(yaw)
+        } else {
+            v8math::min(turret.yaw_max, v8math::max(turret.yaw_min, yaw))
+        }
+    };
+    let desired_yaw = limit_yaw(v8math::atan2(rx, rz));
     let desired_pitch = v8math::min(
         turret.pitch_max,
         v8math::max(turret.pitch_min, v8math::atan2(ry, v8math::max(1e-6, horiz))),
@@ -1438,10 +1467,7 @@ pub fn aim_turret_toward(
     }
     let max_yaw = turret.turn_rate * dt;
     let step_yaw = v8math::min(max_yaw, v8math::max(-max_yaw, dyaw));
-    turret.yaw = v8math::min(
-        turret.yaw_max,
-        v8math::max(turret.yaw_min, turret.yaw + step_yaw),
-    );
+    turret.yaw = limit_yaw(turret.yaw + step_yaw);
 
     let dpitch = desired_pitch - turret.pitch;
     let max_pitch = turret.pitch_rate * dt;
