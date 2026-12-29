@@ -447,6 +447,13 @@ def sound_file(path, root=None):
     return data_file(path, root, GAME) or sound_archive(path.split(";", 1)[0].split("\\")[-1])
 
 
+def bank_span(contents, sub, size):
+    """The bytes a bank request contributes, for both loading and naming the bank."""
+    if sub:
+        return contents["sublevels"].get(fnv1a(sub))
+    return (0, size) if contents["banks"] or contents["configs"] else None
+
+
 def write_bank(path, pcm):
     """A battle can continue reading its complete bank while preparation replaces it. A bank that is there
     with these very bytes stays as it is, with its time: a map prepared again (an update of the maps) writes
@@ -902,20 +909,17 @@ def write_audio(map_name, mission_name, mission_calls, sides, map_data, side_arc
     for bank_req in mission["banks"]:
         norm_req, _ = normalize_addon_path(bank_req)
         file_part, _, req_sub = norm_req.replace("\\", "/").split("/")[-1].partition(";")
-        if file_part.lower() == "tat.lvl":
-            loads_tat = True
         path = sound_file(bank_req, root)
         if not readable_archive(path):
             continue
         bdata = read_archive(path)
         contents = archive_contents(bdata)
-        if req_sub:
-            span = contents["sublevels"].get(fnv1a(req_sub))
-            if span is None:
-                continue
-            resolved_levels.append((req_sub, bdata, sublevel_contents(bdata, span), norm_req.lower().startswith("dc:")))
-        elif contents["banks"] or contents["configs"]:
-            resolved_levels.append(("", bdata, contents, norm_req.lower().startswith("dc:")))
+        span = bank_span(contents, req_sub, len(bdata))
+        if span is None:
+            continue
+        loads_tat |= file_part.lower() == "tat.lvl"
+        level = sublevel_contents(bdata, span) if req_sub else contents
+        resolved_levels.append((req_sub, bdata, level, norm_req.lower().startswith("dc:")))
     if not resolved_levels:
         file, _, sub = mission["banks"][0].split("\\")[-1].partition(";")
         print(f"  audio: no sub-level {sub} in {file}", flush=True)

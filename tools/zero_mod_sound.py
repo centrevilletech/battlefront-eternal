@@ -63,18 +63,15 @@ def _requests(banks, root):
     """What a mission's bank requests name, in order: [(request, its sub-level's bytes, None for a
     file of the game)]. Requests that find nothing are left out."""
     from zero_addon import normalize_addon_path, readable_archive
-    from zero_hash import fnv1a
     from zero_paths import read_archive
-    from zero_sound import archive_contents, sound_file
+    from zero_sound import archive_contents, bank_span, sound_file
 
     def level(request):
         path = sound_file(request, root)
         if not readable_archive(path):
             return None
         data, name = read_archive(path), request.partition(";")[2]
-        if not name:
-            return memoryview(data)
-        span = archive_contents(data)["sublevels"].get(fnv1a(name))
+        span = bank_span(archive_contents(data), name, len(data))
         return memoryview(data)[span[0]:span[1]] if span else None
 
     found = []

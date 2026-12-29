@@ -211,7 +211,10 @@ class InstallTests(SharedSoundCase):
         self.assertEqual(len(set(banks.values())), 4)
 
     def test_an_unchanged_bank_is_left_to_the_library_and_to_an_earlier_sound_mod(self):
-        root = self.install(MAPS, self.tmp / "out")
+        # A stream-only file contributes no samples or configs to the bank.
+        mission = ("qq1", "alpha", [STOCK, "dc:sound\\tunes.lvl"], 7)
+        with mock.patch.dict(MISSIONS, {"qq1c_con": mission}):
+            root = self.install(MAPS, self.tmp / "out")
         self.assertTrue((root / "audio/isle1cw/bank.bin").is_file())
         zero_mod2.drop_library_copies(root, self.world.library)
         self.assertEqual(sorted(p.name for p in (root / "audio/isle1cw").iterdir()),
@@ -228,6 +231,23 @@ class InstallTests(SharedSoundCase):
         self.assertEqual(zero_mod2.overlay_inventory(sound)[1], ["isle1cw"])
         self.assertEqual(fire((root, sound, self.world.library), "nab1c_con", "nab1_unit"), 70)
         self.assert_heard(root, sound, self.world.library, stock=70)
+
+    def test_only_a_resolved_level_brings_in_companion_music(self):
+        addon = self.tmp / "interface"
+        touch(addon / "_LVL_PREMUNGE/TatMusicFix.lvl", archive("tat_music_fix", {"tune": 2}, {2: None}))
+        touch(self.world.game / "sound/tat.lvl", archive("present", {"step": 2}, {2: None}))
+        mission = ("qq1", "alpha", [STOCK, "sound\\tat.lvl;missing"], 7)
+        with mock.patch.dict(os.environ, {"BFE_INTERFACE_ADDON_DIR": str(addon)}), \
+                mock.patch.dict(MISSIONS, {"qq1c_con": mission}):
+            first = self.install(["qq1", "qq5"], self.tmp / "first")
+            last = self.install(["qq5", "qq1"], self.tmp / "last")
+            self.assertEqual(contents(first), contents(last))
+            good = ("qq1", "alpha", [STOCK, "sound\\tat.lvl;present"], 7)
+            self.world.write("qq1c_con", self.tmp / "good", mission=good)
+        tune = zero_sound.hexname(fnv1a("tune"))
+        for root, expected in [(last, False), (self.tmp / "good", True)]:
+            bank = next((root / "audio").glob("*/sound.json"))
+            self.assertEqual(any(o.get("Name") == tune for o in json.loads(bank.read_bytes())["objects"]), expected)
 
     def test_a_replaced_common_bank_keeps_every_bank_s_name(self):
         """A sound choice's banks (tools/zero_mod_options.py) are found under the default's index."""
