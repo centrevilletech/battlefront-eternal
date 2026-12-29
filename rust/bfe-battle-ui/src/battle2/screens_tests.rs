@@ -1669,6 +1669,83 @@ fn a_burst_of_kills_leaves_the_chat_in_place_for_its_whole_time() {
 }
 
 #[test]
+fn the_longer_duration_keeps_player_chat_and_no_kill_notice_or_announcement() {
+    let (mut screens, mut surface) = chat_hud();
+    let mut events = busy(32);
+    // A server announcement, then a notice, on the kills' last tick.
+    events.push(said(200, 136, Message::Chat { sender: None, text: "soon" }));
+    events.push(said(201, 136, Message::Notice(Caption::Literal("Stone"))));
+    for size in [[1280., 720.], [1024., 768.], [3440., 1440.]] {
+        let mut at = |long: bool, tick: u32| {
+            screens.long_chat = long;
+            surface.batch.begin();
+            screens.draw(&mut surface, &BattleView { mode: Mode::Other, tick, events: &events, ..view() }, size, 0.);
+            [962, 961, 964, 963].map(|page| (inked(&surface, page), lettered(&surface, page).map_or(0., |l| l.2[3])))
+        };
+        // A new line fades in as fast as ever and nothing moves while the usual time lasts.
+        for tick in [101, 108, 140, 600, 999] {
+            assert_eq!(at(true, tick), at(false, tick), "{size:?} at {tick}");
+        }
+        // At the usual time's end the chat stays, whole and solid, under seven kills and the notice.
+        let [before, ..] = at(false, 999);
+        assert_eq!(at(false, 1030)[0].0 .2, 0);
+        let [chat, kills, ..] = at(true, 1003);
+        assert_eq!((chat, kills.0 .2), (before, 7), "{size:?}");
+        // The kills, the announcement and the notice leave when they always did.
+        let [chat, kills, server, notice] = at(true, 1140);
+        assert_eq!((chat.0 .2, chat.1), (5, 1.));
+        assert_eq!([kills, server, notice].map(|line| line.0 .2), [0; 3]);
+        // The chat goes thirty seconds after it came, with the usual fade.
+        assert_eq!(at(true, 1899)[0].0 .2, 5);
+        assert!((at(true, 1908)[0].1 - 7. / 15.).abs() < 1e-3);
+        assert_eq!(at(true, 1920)[0].0 .2, 0);
+    }
+}
+
+#[test]
+fn the_longer_duration_holds_every_row_of_a_wrapped_message() {
+    let (mut screens, mut surface) = chat_hud();
+    let whole = format!("{}Stone", "maple ".repeat(39));
+    let events = [said(0, 100, Message::Chat { sender: Some("Aspen"), text: &whole })];
+    for enhanced in [false, true] {
+        screens.reticle.enhanced = enhanced;
+        let mut at = |long: bool, tick: u32| {
+            screens.long_chat = long;
+            surface.batch.begin();
+            screens.draw(&mut surface, &BattleView { mode: Mode::Other, tick, events: &events, ..view() }, [1024., 768.], 0.);
+            // The sender's first letter and the last word's.
+            [964, 963].map(|page| inked(&surface, page))
+        };
+        let full = at(false, 999);
+        assert_eq!(full.map(|letter| letter.2), [1, 1]);
+        assert!(full[0].1 > full[1].0, "{enhanced}: the message wraps");
+        // Both ends stand where they were, to the last tick.
+        assert_eq!(at(true, 1899), full, "{enhanced}");
+        assert_eq!(at(false, 1030).map(|letter| letter.2), [0; 2]);
+        assert_eq!(at(true, 1920).map(|letter| letter.2), [0; 2]);
+    }
+}
+
+#[test]
+fn classic_keeps_its_shared_list_with_the_longer_duration() {
+    let (mut screens, mut surface) = chat_hud();
+    screens.reticle.enhanced = false;
+    screens.long_chat = true;
+    let events = busy(32);
+    let mut at = |events: &[Event<'_>], tick: u32| {
+        surface.batch.begin();
+        screens.draw(&mut surface, &BattleView { mode: Mode::Other, tick, events, ..view() }, [1024., 768.], 0.);
+        [961, 962].map(|page| inked(&surface, page).2)
+    };
+    // A burst still pushes chat off the eight rows while the kills last, as in the game.
+    assert_eq!(at(&events[..8], 400), [3, 5]);
+    assert_eq!(at(&events, 400), [8, 0]);
+    // The rows the kills leave show the player's lines until their longer time is over.
+    assert_eq!(at(&events, 1140), [0, 5]);
+    assert_eq!(at(&events, 1140 + 900), [0, 0]);
+}
+
+#[test]
 fn a_long_message_shows_its_last_word_or_says_that_it_goes_on() {
     let (mut screens, mut surface) = chat_hud();
     surface.fonts[1].glyphs.get_mut(&u16::from(b'.')).unwrap().page = 965;

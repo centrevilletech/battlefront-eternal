@@ -220,11 +220,13 @@ end also the online and credits rows and STEAM & DISCORD,
 
 - **GAME OPTIONS:** VIEWPOINT (in a battle: `viewpoint`), FRIENDLY FIRE,
   INSTANT ACTION HEROES, DIFFICULTY, BATTLE AI, BATTLE SIZE,
-  GAMEPLAY TOOLTIPS, KILL FEED, STATS LINE, SIMULATION RATE, RESET TO DEFAULTS.
+  GAMEPLAY TOOLTIPS, KILL FEED, CHAT DURATION, STATS LINE, SIMULATION RATE, RESET TO DEFAULTS.
   Turning GAMEPLAY TOOLTIPS off (`gameplayTips`, on by default) hides both games' control
   hints in battle ([hud.md](hud.md)) and applies at once. Setting KILL FEED
   (`killFeed`, ALL by default) to MY KILLS AND DEATHS shows only the local
   player's kills and deaths in both games ([hud.md](hud.md)) and applies at once.
+  CHAT DURATION (`chatDuration`, STANDARD by default) at 30 SECONDS keeps global and
+  team chat on screen longer in both games and applies at once ([Chat](#chat)).
 - **VIDEO OPTIONS:** the quality preset (its note names the GPU, and warns
   when the graphics driver draws in software), FULLSCREEN, MONITOR, RESOLUTION,
   frame limit, adaptive resolution, render scale (0.25 to 2, with the size of
@@ -454,9 +456,10 @@ RESET TO DEFAULTS); the pause menu's rows, questions, YES and NO.
 `rust/bfe-battle-ui` (`chat`) handles text entry and a bounded feed. T opens
 global chat (yellow), Y team chat (green), Enter sends, and Escape cancels.
 Text entry clears and disables gameplay input. Messages are drawn as text,
-limited to 240 characters, with eight recent lines. With chat closed, a
-global or team line stays for fifteen seconds, as in the Battlefront II message
-list, and a server announcement for twelve. Open chat shows the kept history. On the Battlefront (2004) scoreboard
+limited to 240 characters, with eight recent lines and a twelve-second
+visibility period (fifteen in the Battlefront II message list). CHAT DURATION
+in GAME OPTIONS can keep global and team lines for 30 seconds in both; server
+announcements keep the usual time. Open chat shows the kept history. On the Battlefront (2004) scoreboard
 the feed moves to the strip above the tabs ([scoreboard.md](scoreboard.md)).
 
 Offline, a sent message echoes locally. In an online battle it goes to the

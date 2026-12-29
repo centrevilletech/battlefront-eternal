@@ -107,13 +107,17 @@ mod tests {
     }
 
     #[test]
-    fn kill_feed_captions_are_translated_in_both_catalogues() {
+    fn kill_feed_and_chat_duration_captions_are_translated_in_both_catalogues() {
         for raw in [include_str!("catalogue-de.json"), include_str!("catalogue-fr.json")] {
             let map: Dictionary = serde_json::from_str(raw).unwrap();
             for key in [
                 "ALL",
                 "KILL FEED",
                 "MY KILLS AND DEATHS",
+                "CHAT DURATION",
+                "STANDARD",
+                "30 SECONDS",
+                "HOW LONG PLAYER CHAT STAYS WITH CHAT CLOSED. KILLS, NOTICES AND SERVER MESSAGES KEEP THEIR TIME",
                 "SHOWS ALL KILL MESSAGES OR ONLY YOUR OWN KILLS AND DEATHS. CHAT AND OBJECTIVES ALWAYS SHOW",
             ] {
                 assert!(map.get(key).is_some_and(|v| !v.is_empty()), "missing translation for {key}");
