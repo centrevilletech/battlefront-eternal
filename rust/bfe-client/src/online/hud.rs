@@ -541,6 +541,18 @@ impl Aim {
         }
         Some([x, y])
     }
+
+    /// `anchor`, and the direction from the eye through the reticle drawn there. A
+    /// reticle kept on the centre line is not over the point aimed at.
+    pub(crate) fn displayed(self, view: &crate::scene::View, enhanced: bool) -> Option<([f64; 2], [f64; 3])> {
+        let [x, y] = self.anchor(view, enhanced)?;
+        let mut eye = Matrix4::default();
+        eye.elements.copy_from_slice(&view.values[16..32]);
+        eye.invert();
+        let mut ray = three::Vector3::new((2. * x - 1.) / view.values[0], (1. - 2. * y) / view.values[5], -1.);
+        ray.transform_direction(&eye);
+        Some(([x, y], [ray.x, ray.y, ray.z]))
+    }
 }
 /// The two health bars can change owners independently of the camera or seat number.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -607,6 +619,8 @@ pub struct Hud {
     pub(crate) sight: crate::graphics::eye_hud::Sight,
     pub reticle_at: [f64; 2],
     pub reticle_visible: bool,
+    /// The way the eye looks through the drawn reticle, for the Space target panel.
+    reticle_ray: Option<[f64; 3]>,
     pub reticle_relation: f64,
     pub hover_target: Option<super::hud_target::Hovered>,
     /// The target a hand or ground vehicle weapon takes or holds a lock on, where it is drawn.
@@ -1639,6 +1653,7 @@ impl Prepared {
             sight: Default::default(),
             reticle_at: [0.5, 0.5],
             reticle_visible: true,
+            reticle_ray: None,
             reticle_relation: 4.,
             hover_target: None,
             lock_target: None,
@@ -2716,8 +2731,10 @@ impl Hud {
         self.sight = crate::graphics::eye_hud::Sight { aim: point.map(|p| p.point), lock: None };
         x[H::RETICLE_X] = 0.5;
         x[H::RETICLE_Y] = 0.5;
+        self.reticle_ray = None;
         if let Some(point) = point {
-            if let Some([ax, ay]) = point.anchor(view, self.enhanced_reticle) {
+            if let Some(([ax, ay], through)) = point.displayed(view, self.enhanced_reticle) {
+                self.reticle_ray = Some(through);
                 x[H::RETICLE_X] = ax;
                 x[H::RETICLE_Y] = ay;
             } else {
@@ -2822,9 +2839,14 @@ impl Hud {
         let meta = &replay.space.as_ref()?.meta;
         let ships = shown_craft(receiver, Some(meta));
         let ignore = replay.sight_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
+        // The panel names what the drawn reticle covers, which for a detached Classic
+        // pilot is not where the nose points.
+        let through = self.reticle_ray?;
+        let aim = std::array::from_fn(|i| eye[i] + 1024. * through[i]);
         // Mounted rays start at the camera. Only the panel's near cutoff
         // follows the displayed seat, leaving the weapon and cover rays intact.
-        let sight = Sight { eye, aim: self.sight.aim?, weapon_origin: chase_origin.unwrap_or(ray.0), far };
+        let ray = if ray.0 == eye { (eye, through) } else { ray };
+        let sight = Sight { eye, aim, weapon_origin: chase_origin.unwrap_or(ray.0), far };
         let hit = aimed_surface(&mut replay.collision.borrow_mut(), replay.world, ignore, &meta.data.bounds, sight, &ships)?;
         match hit {
             Surface::Craft(slot, generation) => {
@@ -4176,6 +4198,7 @@ mod heading_tests {
             sight: Default::default(),
             reticle_at: [0., 0.],
             reticle_visible: false,
+            reticle_ray: None,
             reticle_relation: 0.,
             hover_target: None,
             lock_target: None,

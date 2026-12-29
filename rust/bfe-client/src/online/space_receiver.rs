@@ -2113,7 +2113,7 @@ impl SpacePredictor {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bfe_sim::space::local::DoubleTapDetector;
     use bfe_sim::space::{
@@ -2127,7 +2127,7 @@ mod tests {
     use bfe_sim::wire::space::write_own_pilot;
     use std::{cell::RefCell, rc::Rc};
 
-    fn test_meta() -> (Arc<SpaceClientMeta>, Collision) {
+    pub(crate) fn test_meta() -> (Arc<SpaceClientMeta>, Collision) {
         let mut profile = SpaceFlightProfile::default();
         profile.class_name = "test_fighter".into();
         profile.max_health = 1000.0;
