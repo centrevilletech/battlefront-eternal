@@ -190,6 +190,56 @@ fn on_page(client: &SteppedClient) -> Option<(usize, u8)> {
         .then_some(view.local_character?)
 }
 
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn human_only_heroes_wait_for_the_second_team_and_each_joined_player_sees_only_their_offer() {
+    let root = prepared_root();
+    let entry = std::env::var("BFE_PLAYED_HERO").unwrap_or("swbf2/kas2:cw:con".into());
+    let config = ServerConfig::from_json_value(&serde_json::json!({"modeRules": {
+        "heroes": 1, "heroUnlock": 1, "heroSeconds": 1, "heroAssign": 2, "heroHumansOnly": 1, "heroReturn": 0
+    }})).unwrap();
+    let query = bfe_server::config::query_for_rotation(&entry, "classic").unwrap();
+    let query = bfe_server::config::with_ai_settings(&query, &config);
+    let host = NativeWorldHost::load_battle(&root, GameFamily::Swbf2, &query, 1, bfe_test_gate::OPEN).unwrap();
+    let mut battle = SteppedBattle { host, now: 1000., clients: Vec::new(), taping: Default::default() };
+    let mut panels = [Plain::default(), Plain::default()];
+    let own_offer = |client: &SteppedClient| {
+        let view = client.receiver.mission_view.as_deref()?;
+        let (place, team) = view.local_character?;
+        let offer = view.hero_offers.first()?;
+        assert_eq!(view.hero_offers.len(), 1);
+        assert_eq!(offer.place, place);
+        assert!(!offer.taken && !offer.class.is_empty() && offer.seconds > 0.);
+        Some(usize::from(team))
+    };
+    let mut teams = Vec::new();
+    for id in ["first", "second"] {
+        let i = battle.join(&root, &entry, "classic", id, false, true, 0., false);
+        battle.clients[i].sender.auto_spawn = false;
+        let team = (0..600).find_map(|_| {
+            tick(&mut battle, &mut panels);
+            own_offer(&battle.clients[i])
+        }).expect("the joined player's page shows the offer");
+        teams.push(team);
+        let sides = battle.host.context.owned(|w| w.probe_hero_teams()).unwrap();
+        assert!(sides[team].0.is_some());
+        if i == 0 {
+            assert_eq!(sides[3 - team], (None, None, false), "the other team's bots leave its hero free");
+        }
+    }
+    assert_ne!(teams[0], teams[1]);
+    assert_eq!(own_offer(&battle.clients[0]), Some(teams[0]));
+    assert!(battle.host.handle_record("second", bfe_sim::wire::revisions::HERO_DECLINE, 1, &serde_json::json!({}), battle.now));
+    battle.host.remove_player("first");
+    battle.clients.remove(0);
+    panels.swap(0, 1);
+    for _ in 0..60 {
+        tick(&mut battle, &mut panels);
+    }
+    assert_eq!(battle.host.context.owned(|w| w.probe_hero_teams()).unwrap(), [(None, None, false); 3]);
+    assert!(battle.clients[0].receiver.mission_view.as_deref().unwrap().hero_offers.is_empty());
+}
+
 /// Two players joined on team 1 of a battle whose hero unlocks after three seconds; each stays on his page. Every
 /// way a hero pick is refused, said on the page and taken back to an ordinary class:
 /// - the hero offered to his teammate: the teammate's own pick is refused (`HeroEnd::Teammate`);

@@ -168,6 +168,7 @@ pub(crate) fn hero_settings(rule: &bfe_shell::screens::match_pages::HeroRule) ->
     HeroSettings {
         unlock: if rule.by_points { HeroUnlock::Points(rule.points) } else { HeroUnlock::Seconds(rule.seconds) },
         assign: match rule.assign { 1 => HeroAssign::Worst, 2 => HeroAssign::Random, _ => HeroAssign::Best },
+        humans_only: rule.humans_only,
         respawn: rule.respawn,
     }
 }
