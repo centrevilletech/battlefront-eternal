@@ -137,9 +137,8 @@ pub struct ClientPrediction {
     /// The player holds Endurance's bonus (his published tally): his energy comes back as the
     /// authority's does, 1.5 times as fast.
     swbf2_endurance: bool,
-    /// His class's stealth field, if it has one, and whether his published
-    /// record has it on.
-    swbf2_stealth: Option<(CloakDef, bool)>,
+    /// His class's stealth field, if it has one.
+    swbf2_stealth: Option<CloakDef>,
     /// That field as replayed so far: restored with each correction, then
     /// stepped as the authority steps it.
     swbf2_stealth_clock: FieldClock,
@@ -187,10 +186,9 @@ impl ClientPrediction {
     pub fn set_swbf2_endurance(&mut self, held: bool) {
         self.swbf2_endurance = held;
     }
-    /// The stealth field of the player's class and whether his published record
-    /// has it on, read at the next correction. What is left of its start and how
-    /// long it has been put away come with the correction itself, on its device.
-    pub fn set_swbf2_stealth(&mut self, field: Option<(CloakDef, bool)>) {
+    /// The stealth field of the player's class, after `configure_swbf2`. Whether
+    /// it is on and how far along come with each correction, on its device.
+    pub fn set_swbf2_stealth(&mut self, field: Option<CloakDef>) {
         self.swbf2_stealth = field;
     }
     /// Install (or clear) the active 2005 class's melee [`crate::combat::combo::ComboMachine`]
@@ -704,8 +702,7 @@ impl ClientPrediction {
             // The authority's waiting presses at that tick, beside its weapons.
             self.arsenal.pending = waiting;
             // And his stealth field.
-            self.swbf2_stealth_clock = self.swbf2_stealth.map_or_else(FieldClock::default,
-                |(_, on)| FieldClock::restore(on, &self.arsenal.weapons, &self.arsenal.defs));
+            self.swbf2_stealth_clock = FieldClock::restore(&self.arsenal.weapons, &self.arsenal.defs);
             self.tick = frame.authority_tick; self.held = frame.held;
             self.sequence = 0.0;
         }
@@ -930,7 +927,7 @@ impl ClientPrediction {
             // His stealth field after his weapons, as the authority's pass runs
             // after his combat: this tick's press, then whether another primary
             // has been in hand too long, then the stamina it uses.
-            if let Some((def, _)) = self.swbf2_stealth {
+            if let Some(def) = self.swbf2_stealth {
                 let (_, state) = self.swbf2.as_mut().expect("swbf2 prediction state");
                 let clock = &mut self.swbf2_stealth_clock;
                 if tumbling || choked {

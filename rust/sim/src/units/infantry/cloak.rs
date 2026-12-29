@@ -183,26 +183,31 @@ pub(crate) struct FieldClock {
 }
 
 impl FieldClock {
-    /// Leaves the clock's two times on the field's own device, whose row the
-    /// soldier's own correction carries exactly. They take the place of its
-    /// salvo wait and its next shot-pattern entry, which only a weapon that
-    /// fires reads or writes. A press of an ability never reaches the arsenal,
-    /// and neither word is drawn or published to other players. The field's
-    /// public record tells neither time: a hit looks like a start, and a field
-    /// put away like one in hand.
+    /// The shot-pattern number of a field that is on and in hand.
+    const IN_HAND: f64 = -1.0;
+
+    /// Leaves the whole clock on the field's own device, whose row the
+    /// soldier's own correction carries exactly: what is left of its start as
+    /// the salvo wait, and as the next shot-pattern entry 0 while it is off,
+    /// [`Self::IN_HAND`] while it is on and in hand, and otherwise the seconds
+    /// it has been put away (always more than 0). Only a weapon that fires reads
+    /// or writes those two numbers. A press of an ability never reaches the
+    /// arsenal, and neither number is drawn or published to other players.
     pub(crate) fn publish(self, weapons: &mut [Weapon], defs: &WeaponDefs) {
         if let Some(device) = weapons.iter_mut().find(|w| super::stealth_field(defs.class(w.def))) {
-            (device.salvo_wait, device.pattern) = (self.start_left, self.away_for);
+            device.salvo_wait = self.start_left;
+            device.pattern = if !self.active { 0.0 } else if self.away_for > 0.0 { self.away_for } else { Self::IN_HAND };
         }
     }
 
-    /// The clock a correction restores: `on` from the published record, the
-    /// times from the device as [`FieldClock::publish`] left them.
-    pub(crate) fn restore(on: bool, weapons: &[Weapon], defs: &WeaponDefs) -> Self {
+    /// The clock a correction restores, as [`Self::publish`] left it. Whether
+    /// the field is on comes from here too, never from its public record: that
+    /// travels with the world, which can be of an earlier or a later tick.
+    pub(crate) fn restore(weapons: &[Weapon], defs: &WeaponDefs) -> Self {
         match weapons.iter().find(|w| super::stealth_field(defs.class(w.def))) {
-            Some(device) if on || device.salvo_wait > 0.0 =>
-                Self { active: true, start_left: device.salvo_wait, away_for: device.pattern },
-            _ => Self { active: on, ..Self::default() },
+            Some(device) if device.pattern != 0.0 =>
+                Self { active: true, start_left: device.salvo_wait, away_for: js_max(0.0, device.pattern) },
+            _ => Self::default(),
         }
     }
 
@@ -1226,54 +1231,59 @@ mod tests {
         world.sim.store.unit.get_mut(unit).unwrap().combat.weapons = weapons;
     }
 
-    /// The owner's correction reads what is left of the start, and how long the
-    /// field has been put away, from the device's own row.
+    /// The owner's correction reads whether the field is on, what is left of its
+    /// start and how long it has been put away from the device's own row.
     #[test]
-    fn live_pass_shows_the_fields_times_on_the_device_and_nowhere_else() {
+    fn live_pass_shows_the_fields_clock_on_the_device_and_nowhere_else() {
         let def = CloakDef::from_class(&stock_bothan_class()).unwrap();
         let (mut world, unit, _) = live_spy(def, Tuning { energy_capacity: 160.0, ..test_tuning() });
         arm_live_spy(&mut world, unit);
         world.sim.store.unit.get_mut(unit).unwrap().combat.selected = [1., 0.];
         let toggle = |world: &mut World| world.units.infantry.as_mut().unwrap().request_cloak_toggle(unit.slot, 1.0);
         let cloak = |world: &World| world.units.infantry.as_ref().unwrap().lives[unit.slot as usize].as_ref().unwrap().cloak;
-        // The device's times are the life's own, and no other weapon has any.
-        let times = |world: &World| {
-            let times: Vec<[f64; 2]> = world.sim.store.unit.get(unit).unwrap().combat.weapons.iter().map(|w| [w.salvo_wait, w.pattern]).collect();
-            assert_eq!(times, [[0.; 2], [cloak(world).start_left, cloak(world).away_for], [0.; 2], [0.; 2]]);
-            times[1]
+        // The device's two numbers: the start left, then 0 off, -1 in hand or
+        // the seconds put away. No other weapon has any.
+        let shown = |world: &World| {
+            let rows: Vec<[f64; 2]> = world.sim.store.unit.get(unit).unwrap().combat.weapons.iter().map(|w| [w.salvo_wait, w.pattern]).collect();
+            assert_eq!([rows[0], rows[2], rows[3]], [[0.; 2]; 3]);
+            rows[1]
         };
-        let shown = |world: &World| times(world)[0];
+        live_tick(&mut world, unit);
+        assert_eq!(shown(&world), [0.0, 0.0], "off");
         toggle(&mut world);
         for n in 1..=18 {
             live_tick(&mut world, unit);
-            assert!((shown(&world) - (0.3 - f64::from(n - 1) / 60.0)).abs() < 1e-9, "tick {n}");
+            let [start, away] = shown(&world);
+            assert!((start - (0.3 - f64::from(n - 1) / 60.0)).abs() < 1e-9 && away == -1.0, "tick {n}: {start}, {away}");
         }
         for _ in 0..40 {
             live_tick(&mut world, unit);
-            assert_eq!(shown(&world), 0.0);
+            assert_eq!(shown(&world), [0.0, -1.0], "up and in hand");
         }
         // A hit shows him with the field on, as a start does, but no start runs.
         world.sim.store.unit.get_mut(unit).unwrap().combat.health -= 40.0;
         live_tick(&mut world, unit);
-        assert_eq!((cloak(&world).active, cloak(&world).level, shown(&world)), (true, 0.0, 0.0));
+        assert_eq!((cloak(&world).active, cloak(&world).level, shown(&world)), (true, 0.0, [0.0, -1.0]));
         // Off, then on again while still fading: seen fading, and starting.
         for _ in 0..40 { live_tick(&mut world, unit); }
         toggle(&mut world);
         for _ in 0..5 { live_tick(&mut world, unit); }
+        assert!(cloak(&world).stealthed);
+        assert_eq!(shown(&world), [0.0, 0.0], "off, whatever still shows");
         toggle(&mut world);
         live_tick(&mut world, unit);
-        assert!(cloak(&world).active && cloak(&world).stealthed && (shown(&world) - 0.3).abs() < 1e-9);
+        assert!(cloak(&world).active && cloak(&world).stealthed && (shown(&world)[0] - 0.3).abs() < 1e-9);
         // Put away in the middle of that start, both times run.
         world.sim.store.unit.get_mut(unit).unwrap().combat.selected = [0., 0.];
         for n in 1..=3 {
             live_tick(&mut world, unit);
-            let [start, away] = times(&world);
+            let [start, away] = shown(&world);
             assert!((start - (0.3 - f64::from(n) / 60.0)).abs() < 1e-9 && (away - f64::from(n) / 60.0).abs() < 1e-9, "tick {n}: {start}, {away}");
         }
         // A power cast after this pass ends the field on the same tick.
         let key = LifeKey::of(unit, world.sim.store.unit.get(unit).unwrap());
         break_life_in(&mut world, unit, key);
-        assert_eq!((cloak(&world).active, times(&world)), (false, [0.0; 2]));
+        assert_eq!((cloak(&world).active, shown(&world)), (false, [0.0; 2]));
     }
 
     #[test]

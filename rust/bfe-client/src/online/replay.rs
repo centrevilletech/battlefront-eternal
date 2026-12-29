@@ -1499,6 +1499,7 @@ impl Replay {
                 Some(tuning) => {
                     self.owner.configure_actor_for_family(&[0.], bfe_family::GameFamily::Swbf2)?;
                     self.owner.configure_swbf2(tuning)?;
+                    self.owner.set_swbf2_stealth(self.swbf2_stealth.get(r.own.class).copied().flatten());
                     let machine = self
                         .swbf2_melee_machines
                         .get(r.own.class)
@@ -1514,11 +1515,6 @@ impl Replay {
         // as the authority's.
         let bonus = r.mission.as_ref().zip(r.roster.local).map_or(0, |(mission, slot)| mission.bonus_of(slot));
         self.owner.set_swbf2_endurance(bonus & 1 << 6 != 0);
-        let stealth = self.swbf2_stealth.get(r.own.class).copied().flatten().map(|def| {
-            let record = r.swbf2_cloak((r.own.id as u32, r.own.generation as u32));
-            (def, record.is_some_and(|(_, _, active)| active))
-        });
-        self.owner.set_swbf2_stealth(stealth);
         Ok(true)
     }
 }

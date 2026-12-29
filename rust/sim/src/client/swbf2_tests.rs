@@ -549,9 +549,13 @@ mod thrown {
     }
 
     impl Spy {
-        fn prediction(&self) -> ClientPrediction { two_primaries(self.tuning) }
+        fn prediction(&self) -> ClientPrediction {
+            let mut prediction = two_primaries(self.tuning);
+            prediction.set_swbf2_stealth(Some(self.def));
+            prediction
+        }
         /// Replays the correction of tick `from` up to `to`: what it carries is the soldier's bytes, his weapons' rows
-        /// through the real codec, the weapon in hand and the published switch, and nothing else of the field.
+        /// through the real codec and the weapon in hand, and nothing else of the field.
         fn replay(&self, prediction: &mut ClientPrediction, from: usize, to: usize) -> f64 {
             let (world, mut collision) = floor();
             let defs = &prediction.arsenal.defs;
@@ -563,7 +567,6 @@ mod thrown {
                 let initial = crate::gen::Weapon::create(weapon.def, defs, true);
                 *weapon = crate::prediction::corrections::restore_arsenal_weapon(&wire.weapon.value, &initial).unwrap();
             }
-            prediction.set_swbf2_stealth(Some((self.def, self.fields[from].active)));
             replay_with(prediction, &mut collision, world, &self.history, from, to, self.script, &arsenal_words_of(&weapons, self.held[from]));
             let state = prediction.swbf2_state().unwrap();
             assert_eq!(prediction.arsenal.selected[0], self.held[to], "the primary in hand at {to} from {from}");
@@ -685,6 +688,41 @@ mod thrown {
         }
     }
 
+    // The world travels apart from his own correction, so the last public record he has can be of another tick. Whichever
+    // way it is wrong about the field, the correction alone says whether it is on.
+    #[test]
+    fn a_public_record_of_another_tick_neither_restarts_nor_ends_the_stealth_field() {
+        let away = spy(220., put_away_presses);
+        // The record of 177 has the field on, the correction of 180 has it ended: he recovers from then on, and the
+        // press at 183 starts it.
+        assert!(away.fields[177].active && !away.fields[180].active);
+        let ended = away.history[180].state.energy;
+        let recovered = away.replay(&mut away.prediction(), 180, 181);
+        assert!((recovered - ended - 0.125).abs() < 1e-9, "{ended} to {recovered}");
+        let mut prediction = away.prediction();
+        away.replay(&mut prediction, 180, 183);
+        assert!(prediction.swbf2_stealth_clock.active && (prediction.swbf2_stealth_clock.start_left - 0.3).abs() < 1e-9);
+        // The record of 79 has it off, the correction of 98 has it just up, no start left and in hand: it drains on, and
+        // the switch at 120 still ends it at 180.
+        assert!(!away.fields[79].active && away.fields[98].active && away.fields[98].start_left == 0. && away.fields[98].away_for == 0.);
+        let up = away.history[98].state.energy;
+        let drained = away.replay(&mut away.prediction(), 98, 104);
+        assert!((up - drained - 1.8).abs() < 1e-9, "{up} to {drained}");
+        away.replay(&mut away.prediction(), 98, 180);
+        // The same with a press: the record of 25 is of a cancelled start, the correction of 85 of a field that is up,
+        // and the press at 90 switches it off.
+        let pressed = spy(160., stealth_presses);
+        assert!(!pressed.fields[25].active && pressed.fields[85].active);
+        let mut prediction = pressed.prediction();
+        pressed.replay(&mut prediction, 85, 90);
+        assert!(!prediction.swbf2_stealth_clock.active);
+        // A record of a field that is up, and the correction of the press that switched it off.
+        assert!(pressed.fields[89].active && !pressed.fields[90].active);
+        let off = pressed.history[90].state.energy;
+        let recovered = pressed.replay(&mut pressed.prediction(), 90, 95);
+        assert!((recovered - off - 0.625).abs() < 1e-9, "{off} to {recovered}");
+    }
+
     // Every switch above, the one in the middle of a start and the one taken back in time included, crossed by
     // corrections of any age.
     #[test]
@@ -699,8 +737,8 @@ mod thrown {
         spy.replay_until(300);
     }
 
-    // Frames that replay on from the same correction keep the clock they reached: the record's switch, still off at
-    // that tick, does not reset it.
+    // Frames that replay on from the same correction keep the clock they reached: the correction, of a tick before the
+    // press, does not reset it.
     #[test]
     fn a_frame_that_continues_a_replay_keeps_the_stealth_clock_it_reached() {
         let spy = spy(160., stealth_presses);
