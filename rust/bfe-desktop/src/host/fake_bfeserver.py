@@ -10,6 +10,8 @@ import time
 # and what /admin "status" answers meanwhile ("stopping" from bfeserver; "running" from earlier releases).
 STOP_LINGER = 0.0
 STOPPING_STATUS = "running"
+LOADING_POLLS = 0
+FAULT = None
 
 state_dir = os.environ["BFE_STATE_DIR"]
 admin_port = int(os.environ["PORT"])
@@ -29,6 +31,12 @@ commands = []
 class AdminHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
+    def do_GET(self):
+        payload = json.dumps({"error": FAULT}).encode("utf-8")
+        self.send_response(503 if FAULT else 200)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
     def do_POST(self):
         if self.path != "/admin":
             self.send_response(404)
@@ -45,8 +53,9 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
         commands.append(body)
         print(f"admin_action:{action}", flush=True)
         if action == "status":
+            status = "loading" if len(commands) <= LOADING_POLLS else "fault" if FAULT else "running"
             resp = {
-                "status": STOPPING_STATUS if stop_event.is_set() else "running",
+                "status": STOPPING_STATUS if stop_event.is_set() else status,
                 "tick": 120,
                 "pid": os.getpid(),
                 "startedAt": started_at,
