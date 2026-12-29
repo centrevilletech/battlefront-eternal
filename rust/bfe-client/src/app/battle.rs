@@ -1943,6 +1943,20 @@ fn advance_instant_action_request(
     next
 }
 
+fn take_local_stick<'a>(
+    stick: &mut crate::input::controller::StickTurn, receiver: &Receiver, before_poll: [f64; 3],
+    looks: impl Iterator<Item = (&'a mut ClientLook, Option<[f64; 2]>)>, alpha: f64,
+) {
+    // One poll can skip straight from a living soldier to his replacement.
+    let on_foot = crate::online::input::local_on_foot(receiver);
+    if !on_foot || before_poll != [receiver.epoch, receiver.own.id, receiver.own.generation] {
+        *stick = Default::default();
+    }
+    if on_foot {
+        stick.take(looks, alpha);
+    }
+}
+
 /// The local player's own view for one frame, from the looks the commands have taken and the loose rest.
 fn present_local_view(receiver: &Receiver, sender: &mut Sender, replay: &mut Replay, dt: f64) {
     sender.preview(receiver);
@@ -4358,6 +4372,7 @@ impl BattleController {
                 let seeking=if let Some(playback)=&mut self.playback {
                     playback.poll_seek(world,receiver,&mut self.seek_receiver,now_ms)?
                 } else {false};
+                let life = [receiver.epoch, receiver.own.id, receiver.own.generation];
                 if !seeking {self.scene.infantry.poll(world, receiver, *now_ms)?;}
 
                 if self.frames == 60 {
@@ -4370,13 +4385,10 @@ impl BattleController {
                 receiver.clock.advance(playout_dt).map_err(str::to_string)?;
 
                 camera.set_flight_mode(receiver.uses_flight_controls());
-                if crate::online::input::local_on_foot(receiver) {
-                    // The fraction `drawn_alpha` gives any frame that sends a command.
-                    let drawn = self.stopped_alpha.unwrap_or(alpha_interp);
-                    self.stick_turn.take(step_cmds.iter_mut().flatten().map(|(_, look, _, _, mouse, _)| (look, *mouse)), drawn);
-                } else {
-                    self.stick_turn = Default::default();
-                }
+                // The fraction `drawn_alpha` gives any frame that sends a command.
+                let drawn = self.stopped_alpha.unwrap_or(alpha_interp);
+                let looks = step_cmds.iter_mut().flatten().map(|(_, look, _, _, mouse, _)| (look, *mouse));
+                take_local_stick(&mut self.stick_turn, receiver, life, looks, drawn);
                 let mut held_now = 0;
                 for (mut cmd, look, flight, actions, _, extra) in step_cmds.into_iter().flatten() {
                     if actions.perspective && camera.toggle_perspective() && receiver.uses_flight_controls() {
@@ -7118,6 +7130,38 @@ mod local_own_shot_tests {
         assert_eq!(drawn_alpha(&mut held, false, 0.9, &mut accumulator), 0.25);
         assert_eq!(accumulator, 0.25 * STEP);
         assert_eq!(drawn_alpha(&mut held, false, 0.5, &mut accumulator), 0.5);
+    }
+
+    #[test]
+    fn unfinished_stick_turn_stays_with_the_same_soldier() {
+        use crate::generated_input::ClientLook;
+        use crate::input::controller::StickTurn;
+        use crate::online::receiver::{Own, Receiver};
+
+        let mut r = Receiver::new(serde_json::Value::Null);
+        r.control_family = GameFamily::Swbf2;
+        r.enable_local_infantry_view();
+        r.own = Own { id: 3., generation: 1., alive: true, ..Default::default() };
+        let mut stick = StickTurn::default();
+        let mut look = ClientLook { x: 24., y: 0. };
+        let life = [r.epoch, r.own.id, r.own.generation];
+        super::take_local_stick(&mut stick, &r, life, std::iter::once((&mut look, Some([0.; 2]))), 0.25);
+        assert_eq!(look.x, 6.);
+        assert_eq!(stick.loose(0.5), [6., 0.]);
+
+        // A single poll can deliver both death and respawn between two draws.
+        r.own.generation += 1.;
+        let mut mouse = ClientLook { x: 2., y: 0. };
+        super::take_local_stick(&mut stick, &r, life, std::iter::once((&mut mouse, None)), 0.5);
+        assert_eq!(mouse.x, 2.);
+        assert_eq!(stick.loose(1.), [0.; 2]);
+
+        let life = [r.epoch, r.own.id, r.own.generation];
+        super::take_local_stick(&mut stick, &r, life, std::iter::once((&mut look, Some([0.; 2]))), 0.5);
+        assert_eq!(stick.loose(1.), [3., 0.]);
+        r.own.mount = Some((4, 1, 0));
+        super::take_local_stick(&mut stick, &r, life, std::iter::empty(), 0.75);
+        assert_eq!(stick.loose(1.), [0.; 2]);
     }
 
     #[test]
