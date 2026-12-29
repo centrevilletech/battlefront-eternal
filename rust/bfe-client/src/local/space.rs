@@ -202,6 +202,8 @@ pub(crate) struct Hull {
     pub boost_speed: f64,
     pub thrusting: bool,
     pub piloted: bool,
+    /// The unit slot of the soldier at the controls.
+    pub pilot_unit: Option<u32>,
     pub mobile_spawn: bool,
     pub trick: bfe_sim::space::flight::SpaceTrick,
     pub velocity: [f64; 3],
@@ -749,6 +751,7 @@ impl Frame {
                     SpaceFlightState::TakingOff | SpaceFlightState::Flying | SpaceFlightState::Landing
                 ),
                 piloted: f.pilot.is_some(),
+                pilot_unit: f.pilot.and_then(|p| world.space_owner_facts(p.owner)).map(|facts| facts.slot),
                 trick: f.trick,
                 velocity: f.velocity,
                 state: f.state,
