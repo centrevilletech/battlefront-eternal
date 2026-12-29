@@ -332,6 +332,21 @@ impl Default for GroundBindings {
 }
 
 impl GroundBindings {
+    fn movement_only(&self, trigger: InputTrigger) -> bool {
+        self.directions().iter().any(|(slot, _)| slot_matches(slot, trigger))
+            && !slot_matches(&self.fire_primary, trigger) && !slot_matches(&self.fire_secondary, trigger)
+            && !slot_matches(&self.turn_plus, trigger) && !slot_matches(&self.turn_minus, trigger)
+    }
+
+    fn directions(&self) -> [(&TriggerSlot, Held); 4] {
+        [
+            (&self.forward_plus, Held::Forward),
+            (&self.forward_minus, Held::Backward),
+            (&self.right_plus, Held::Right),
+            (&self.right_minus, Held::Left),
+        ]
+    }
+
     /// Applies user overrides (`keyBindings`) on top of [`Self::default`].
     pub fn from_overrides(own: &BTreeMap<String, Vec<String>>) -> Self {
         let def = Self::default();
@@ -449,6 +464,7 @@ pub struct Input {
     keys: KeyState,
     mouse_buttons: [bool; 5],
     actions: u32,
+    directions: u32,
     look: [f64; 2],
     // Lifetime admitted displacement survives sampling and overlay clears.
     // The pause snapshot can compare real device counts with displayed turn.
@@ -473,6 +489,7 @@ impl Default for Input {
             keys: KeyState::default(),
             mouse_buttons: [false; 5],
             actions: 0,
+            directions: 0,
             look: [0.0; 2],
             pointer_total: [0.; 2],
             mouse_scale: 1.,
@@ -541,6 +558,7 @@ impl Input {
         self.keys.0.fill(false);
         self.mouse_buttons.fill(false);
         self.actions = 0;
+        self.directions = 0;
         self.look = [0.0; 2];
         self.fire = [0; 2];
         self.flight_actions = 0;
@@ -623,6 +641,14 @@ impl Input {
                 self.view_actions.perspective = true;
             }
         } else {
+            // Only a physical button can go down and back up between samples.
+            if self.trigger_down(trig) {
+                for (slot, flag) in self.ground.directions() {
+                    if slot_matches(slot, trig) {
+                        self.directions |= 1 << flag as u8;
+                    }
+                }
+            }
             if slot_matches(&self.ground.jump, trig) {
                 self.action(Action::Jump);
             }
@@ -809,6 +835,10 @@ impl Input {
         }
     }
 
+    pub(crate) fn limit_pitch(&mut self, [a, b]: [f64; 2]) {
+        self.look[1] = self.look[1].clamp(a.min(b), a.max(b));
+    }
+
     // uses a separate scheme over the same physical keys.
     // Publish its generated record beside the infantry command, so the World
     // chooses its current seat mode without asking the window for key names.
@@ -968,6 +998,10 @@ impl Input {
                 held |= 1 << flag as u8;
             }
         }
+        let taps = std::mem::take(&mut self.directions);
+        if !self.flight_mode {
+            held |= taps;
+        }
         self.sequence = self.sequence.wrapping_add(1);
         let command = ClientCommand {
             tick: tick as f64,
@@ -1060,7 +1094,11 @@ impl TurnAssist {
         let top = Self::top(mouse_scale, share);
         let x = if look.x.is_finite() { look.x } else { 0. };
         let scale = if mouse_scale.is_finite() && mouse_scale > 0. { mouse_scale.min(2.) } else { 1. };
-        self.recent[self.at] = x * scale;
+        // A single frame can carry a whole flick. Count at most half
+        // a sweep per tick toward starting the assist, without reducing
+        // the actual displacement sent to the turret.
+        let half = Self::RUN_ON_COUNTS * self.recent.len() as f64 * 0.5;
+        self.recent[self.at] = (x * scale).clamp(-half, half);
         self.at = (self.at + 1) % self.recent.len();
         let sweep = self.recent.iter().sum::<f64>() / self.recent.len() as f64;
         if sweep.abs() >= Self::RUN_ON_COUNTS && x * sweep > 0. {
@@ -1087,6 +1125,19 @@ pub use battle::{BattleCommands, BattleInput, Swbf2Actions};
 mod turn_assist_tests {
     use super::*;
     use bfe_pose::slew::{ask, tick, Limits, Rule, State};
+
+    #[test]
+    fn one_short_flick_cannot_start_a_sustained_turn() {
+        let mut assist = TurnAssist::default();
+        let mut look = ClientLook { x: 240., y: 0. };
+        let gun = Some((true, 0.5));
+        assist.step(&mut look, 1., gun);
+        for _ in 0..60 {
+            look.x = 0.;
+            assist.step(&mut look, 1., gun);
+        }
+        assert_eq!(look.x, 0., "a second after a single movement");
+    }
 
     /// A free turret turning at 85 degrees a second with a mouse gain of 3.8 rad/s (as our
     /// Mygeeto particle cannon measured in a real client), the gunner's counts of each tick shaped

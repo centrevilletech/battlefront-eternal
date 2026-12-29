@@ -1170,6 +1170,10 @@ impl LiveSpawnPort {
         }
     }
 
+    fn sync_team_permission(&mut self, receiver: &Receiver) {
+        self.human.can_switch_teams = receiver.welcomed && receiver.team_select;
+    }
+
     /// Synchronizes reinforcement counts, command post ownership, and the local
     /// player's life phase from the latest HUD publication state.
     ///
@@ -1686,6 +1690,10 @@ fn trace_input(cmd: &ClientCommand, flight: &ClientFlightCommand, look: &ClientL
 
 fn swbf2_context(receiver: &Receiver, classes: &[HudClassMeta]) -> ControlContext {
     let own = &receiver.own;
+    // The gunner flies a guided rocket until it hits or expires.
+    if receiver.space.as_ref().and_then(|s| s.latest()?.own_rocket).is_some() {
+        return ControlContext::Starfighter;
+    }
     // An online Space seat or chair (the own body the server sends) first;
     // a local Space battle's chair and seats follow below.
     if receiver.in_space_chair() || receiver.in_space_gunner() {
@@ -2637,6 +2645,9 @@ impl BattleController {
         }
         for (team,objectives) in spawn_port.teams.iter_mut().zip(&scene.spawn_objectives) {team.objectives.clone_from(objectives);}
         spawn_port.post_vehicles=std::mem::take(&mut scene.spawn_vehicles);
+        if is_online {
+            spawn_port.sync_team_permission(authority.receiver());
+        }
         if family == GameFamily::Swbf1 {
             spawn_ctrl.open(&mut spawn_port, OpenReason::Start, height);
             eprintln!("spawn screen shown: initial class and post selection");
@@ -3892,10 +3903,21 @@ impl BattleController {
         self.sync_swbf2_sprint();
         self.input_tick = self.input_tick.wrapping_add(1);
         // The transport revision can consume the resolved 2005 actions at this boundary.
-        let (mut commands, actions) = self.input.sample_battle(
-            self.input_tick, generation, active_gameplay,
-            self.aspect, settings.interface.mouse_scale(), settings.player.shell.invert_y,
-        );
+        let scale = settings.interface.mouse_scale();
+        let invert = settings.player.shell.invert_y;
+        let (mut commands, actions) = if self.spawn_ctrl.is_open() && !self.pause_menu.is_open && !self.chat.is_open() && !self.any_board_open() {
+            self.input.sample_deployment(self.input_tick, generation, self.aspect, scale, invert)
+        } else {
+            self.input.sample_battle(self.input_tick, generation, active_gameplay, self.aspect, scale, invert)
+        };
+        // Online corrections name the gunner's seat but not the rocket
+        // it controls. Keep the turret bindings and pass the boost hold
+        // alongside them for the server to apply to that seat's rocket.
+        if active_gameplay && self.authority.receiver().in_space_gunner()
+            && self.input.context() == Some(ControlContext::Turret)
+        {
+            self.input.gunner_boost(&mut commands.2);
+        }
         // A 2005 turret turned by its class speeds: the gunner's Mouse Turn Assist shapes the
         // mouse the gunner sends (their own input; the battle turns the turret as for any mouse).
         // Only while the battle has the input: chat, the pause menu, the scoreboard or another
@@ -4952,6 +4974,7 @@ impl BattleController {
             }
             BattleAuthority::Online { client, .. } => {
                 if !fed {
+                    self.spawn_port.sync_team_permission(&client.receiver);
                     self.spawn_port.sync_from_hud(
                         &replicas.hud.teams,
                         &replicas.hud.post_meta,
@@ -5636,6 +5659,12 @@ impl BattleController {
             }
         }
 
+        if self.spawn_ctrl.is_open() && !self.any_board_open() {
+            if let Some(key) = dom_code_to_keycode(code) {
+                self.input.deployment_button(InputTrigger::Key(key), down);
+            }
+        }
+
         // 4. Spawn screen input when open (not while it is put away for the wave: then no key acts on it).
         if self.overlay_route().spawn_visible() {
             let fh = self.scene.bridge.hud_model.fonts[0].height;
@@ -5839,6 +5868,7 @@ impl BattleController {
         }
         // An open board takes the click before the spawn page (a board over the wave's wait).
         if self.spawn_ctrl.is_open() && !self.overlay_route().board_takes_pointer() {
+            self.input.deployment_button(InputTrigger::Mouse(button), down);
             // Put away for the wave: no click acts on the hidden page (and none fires).
             if self.spawn_waiting_hidden() {return;}
             if self.page_battle.spawn && self.page_battle.button(self.page_cursor(),button,down) {return;}
@@ -6275,6 +6305,53 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(joined.endpoint.path().map(|p| p.port()), Some(port));
+    }
+
+    #[test]
+    fn the_spawn_screen_waits_for_permission_to_switch_teams() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let mut port = LiveSpawnPort::from_hud_meta(&[], &[], &std::collections::HashMap::new(), "");
+        assert!(port.human.can_switch_teams, "local battle");
+        for (welcomed, allowed) in [(false, true), (true, false), (true, true)] {
+            receiver.welcomed = welcomed;
+            receiver.team_select = allowed;
+            port.sync_team_permission(&receiver);
+            assert_eq!(port.human.can_switch_teams, welcomed && allowed);
+        }
+    }
+
+    #[test]
+    fn a_space_gunner_can_boost_a_steered_round() {
+        use crate::input::BattleInput;
+        use crate::local::space::{self, Frame, History};
+        use winit::keyboard::KeyCode;
+
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.space = Some(History::new(Default::default()));
+        let mut frame = Frame { tick: 1, mount: Some(3), mount_seat: 1,
+            own_rocket: Some([[0.; 3]; 3]), ..Frame::default() };
+        receiver.space.as_mut().unwrap().publish(&mut frame);
+        let mut input = BattleInput::default();
+        input.set_profile(bfe_family::GameFamily::Swbf2, &bfe_interface::Settings::new());
+        input.set_context(swbf2_context(&receiver, &[]));
+        input.key(KeyCode::ShiftLeft, true);
+        let ((cmd, look, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
+        assert!(space::controls(&cmd, &look, &flight, Default::default()).flight.boost);
+
+        input.key(KeyCode::ShiftLeft, false);
+        input.controller.occupy(GameFamily::Swbf2, ControlContext::Starfighter);
+        input.pad_button(crate::input::controller::PadKey::Rs, true);
+        let ((cmd, look, flight, _), _) = input.sample_battle(2, 1, true, 1., 1., false);
+        assert!(space::controls(&cmd, &look, &flight, Default::default()).flight.boost);
+        input.controller.occupy(GameFamily::Swbf2, ControlContext::Turret);
+        input.set_context(ControlContext::Turret);
+        for down in [true, false] {
+            input.key(KeyCode::ShiftLeft, down);
+            let ((cmd, look, mut flight, _), _) = input.sample_battle(3, 1, true, 1., 1., false);
+            input.gunner_boost(&mut flight);
+            assert_eq!(space::controls(&cmd, &look, &flight, Default::default()).flight.boost, down);
+            assert_eq!(flight.actions, 0);
+        }
     }
 
     #[test]

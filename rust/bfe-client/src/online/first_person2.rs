@@ -990,22 +990,19 @@ fn is_jedi_or_forced_third(record: &Source) -> bool {
     {
         return true;
     }
+    let mut force_mode = record.get("ForceMode").or_else(|| record.get("9d1f5707"));
     if let Some(props) = record.get("properties").and_then(Source::as_array) {
-        let mut force_mode = None;
         for row in props {
             if let Some([k, v]) = row.as_array() {
                 if k.as_str().is_some_and(|s| {
                     s.eq_ignore_ascii_case("ForceMode") || s.eq_ignore_ascii_case("9d1f5707")
                 }) {
-                    force_mode = v.as_str();
+                    force_mode = Some(v);
                 }
             }
         }
-        if force_mode.and_then(|s| s.parse::<f64>().ok()) == Some(1.0) {
-            return true;
-        }
     }
-    false
+    force_mode.and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse().ok())) == Some(1.)
 }
 
 fn parse_camera_motions(manifest: &Value) -> Result<[MotionKeys; 7], String> {
@@ -4406,6 +4403,16 @@ mod tests {
                 "expected continuous sub-tick motion at {hz} Hz, saw {changes} changes"
             );
         }
+    }
+
+    #[test]
+    fn the_same_perspective_rule_accepts_a_number_and_a_string() {
+        let rule = |text| is_jedi_or_forced_third(&bfe_content::json::parse(text).unwrap());
+        assert!(rule(r#"{"properties":[["ForceMode","1"]]}"#));
+        assert!(rule(r#"{"properties":[["ForceMode",1]]}"#));
+        assert!(rule(r#"{"ForceMode":1}"#));
+        assert!(rule(r#"{"properties":[["9d1f5707",1]]}"#));
+        assert!(!rule(r#"{"properties":[["ForceMode",1],["ForceMode","2"]]}"#));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! The battle behind the screen spawn screen. The 2004 look's hologram room hides it completely, so it is not
-//! drawn. In the other looks it is darkened behind the screen; on a machine that cannot hold 45 frames a
+//! The battle behind the spawn screen. The 2004 look's hologram room hides it completely, so it is not
+//! drawn. In the other looks it is darkened behind the screen; on a machine that cannot hold 30 frames a
 //! second the battle and the stage over it (body, hologram) are drawn every other frame and that frame kept
 //! and shown in between, so the screen's chrome (pointer, picks) keeps twice the rate.
 use glow::HasContext;
@@ -32,10 +32,10 @@ impl Kept {
         }
         let ms = dt * 1000.;
         self.frame_ms = if self.frame_ms == 0. { ms } else { self.frame_ms + (ms - self.frame_ms) * 0.1 };
-        // Slow below 45 fps, fast again above 70 (the halved world itself lifts the rate).
-        if self.frame_ms > 22. {
+        // Allow for jitter at 30 fps and resume full draws once we can hold it.
+        if self.frame_ms > 36. {
             self.slow = true;
-        } else if self.frame_ms < 14. {
+        } else if self.frame_ms < 34. {
             self.slow = false;
         }
         if self.slow && self.valid && !self.reused {
@@ -120,6 +120,23 @@ unsafe fn blit(gl: &glow::Context, from: glow::Framebuffer, to: glow::Framebuffe
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_machine_keeping_up_at_thirty_shows_each_new_picture() {
+        let mut kept = Kept::default();
+        let frame = 1. / 30.;
+        assert_eq!(kept.choose(2, frame), Backdrop::Draw);
+        kept.valid = true;
+        assert_eq!(kept.choose(2, frame), Backdrop::Draw);
+        for _ in 0..20 {
+            kept.choose(2, 0.06);
+        }
+        assert!(kept.slow());
+        for _ in 0..60 {
+            kept.choose(2, frame);
+        }
+        assert!(!kept.slow());
+    }
+
     #[test]
     fn a_slow_machine_draws_the_world_every_other_frame_and_the_room_never() {
         let mut kept = Kept::default();

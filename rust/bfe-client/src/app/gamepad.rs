@@ -1076,6 +1076,14 @@ impl StandaloneWindowApp {
                     return;
                 }
                 battle.input.controller.occupy(game, seat);
+                if battle.authority.receiver().in_space_gunner() {
+                    use bfe_interface::hotkeys::ControlContext::Starfighter;
+                    use crate::input::controller::{binding, Binding};
+                    let flight = self.pad.profile.logical(game, Starfighter, key);
+                    if binding(game, Starfighter, flight) == Binding::Boost {
+                        battle.input.controller.gunner_boost = down;
+                    }
+                }
                 let mapped = self.pad.profile.logical(game, seat, key);
                 battle.input.pad_button(mapped, down);
             }
