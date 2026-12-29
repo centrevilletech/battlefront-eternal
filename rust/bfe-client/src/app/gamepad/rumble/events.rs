@@ -794,7 +794,7 @@ impl BattleFeed {
         // 5. Predicted own shots (matches Sound::frame deduplication against schema 8).
         let replaying = replay.shots_ahead();
         for shot in &replay.shots {
-            if shot.suppressed.get() { continue; }
+            if shot.suppressed.get() || shot.recon.is_some() { continue; }
             let weapon_id = self.gun_ids.get(shot.weapon).copied().unwrap_or(0);
             if self.ahead.get(weapon_id) == Some(&true) && self.queue.len() < MAX_CUES {
                 if let Some(seat) = shot.mount_key() {

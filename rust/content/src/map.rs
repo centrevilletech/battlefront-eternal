@@ -289,9 +289,8 @@ fn auxiliary_control_zone(post: &Value) -> bool {
             .all(|key| post.get(key).is_none_or(Value::is_null))
 }
 
-/// A 2005 post has two independent timers. Its class gives the defaults
-/// and a placed instance may override either one.
-fn post_times(post: &mut Object, tables: [Option<&Object>; 2]) {
+/// The class supplies a 2005 post's defaults. Its placement can override each setting.
+fn post_settings(post: &mut Object, tables: [Option<&Object>; 2]) {
     let class = post.get("class").and_then(Value::as_str).and_then(|name| {
         tables.into_iter().flatten().find_map(|classes| {
             classes.get(name).or_else(|| classes.entries().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))
@@ -304,11 +303,12 @@ fn post_times(post: &mut Object, tables: [Option<&Object>; 2]) {
             "CaptureTime" => "captureTime",
             "NeutralizeTime" => "neutralizeTime",
             "SwitchClassRadius" => "switchClassRadius",
+            "MapScale" => "mapScale",
             _ => continue,
         };
-        if let Ok(time) = raw.trim().parse::<f64>() {
-            if time.is_finite() && time >= 0.0 {
-                post.set(Rc::from(field), Value::Number(time));
+        if let Ok(value) = raw.trim().parse::<f64>() {
+            if value.is_finite() && value >= 0.0 {
+                post.set(Rc::from(field), Value::Number(value));
             }
         }
     }
@@ -1974,7 +1974,7 @@ impl MapAdmission {
                 .as_object()
                 .ok_or_else(|| format!("{map_json_path}.commandPosts[{cp_idx}]: expected JSON object"))?
                 .clone();
-            post_times(&mut cp_obj, [class_defs, map_classes.as_ref().and_then(|m| m.get("entc")).and_then(Value::as_object)]);
+            post_settings(&mut cp_obj, [class_defs, map_classes.as_ref().and_then(|m| m.get("entc")).and_then(Value::as_object)]);
             let cp_name = cp_obj.get("name").and_then(Value::as_str).unwrap_or("(unnamed)").to_string();
             if let Some(m) = cp_obj.get("matrix").filter(|v| !v.is_null()) {
                 read_matrix16_strict(
@@ -2309,12 +2309,23 @@ mod tests {
     }
 
     #[test]
+    fn a_posts_map_scale_comes_from_its_class_then_its_placement() {
+        let classes = json::parse(r#"{"zone":{"properties":[["MapScale","0"]]}}"#).unwrap();
+        for (scale, expected) in [("invalid", 0.), ("-1", 0.), ("NaN", 0.), ("2.5", 2.5)] {
+            let desc = json::parse(&format!(r#"{{"class":"ZONE","properties":[["mapscale","{scale}"]]}}"#)).unwrap();
+            let mut post = desc.as_object().unwrap().clone();
+            post_settings(&mut post, [classes.as_object(), None]);
+            assert_eq!(post.get("mapScale").and_then(Value::as_f64), Some(expected));
+        }
+    }
+
+    #[test]
     fn a_post_inherits_both_timers_and_can_override_one_at_placement() {
         let classes = json::parse(r#"{"wide":{"properties":[["CaptureTime","7.5"],["NeutralizeTime","21"]]}}"#).unwrap();
         let placed = json::parse(r#"{"class":"WIDE","properties":[["capturetime","4.25"]]}"#).unwrap();
         let mut post = placed.as_object().unwrap().clone();
         let other_classes = Object::new();
-        post_times(&mut post, [Some(&other_classes), classes.as_object()]);
+        post_settings(&mut post, [Some(&other_classes), classes.as_object()]);
         assert_eq!(post.get("captureTime").and_then(Value::as_f64), Some(4.25));
         assert_eq!(post.get("neutralizeTime").and_then(Value::as_f64), Some(21.0));
     }

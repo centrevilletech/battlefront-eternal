@@ -317,8 +317,8 @@ struct PollSink<'a, F: FnMut(&str) -> bool> {
     now_ms: f64,
     content: &'a str,
     fingerprint: &'a str,
-    /// The running 2004 battle's play digest and its parts (`fingerprint::play::hello_field`);
-    /// None for a 2005 match, or when it could not be computed.
+    /// The running 2004 battle's play digest and its parts (`fingerprint::play::hello_field`), or what
+    /// a 2005 match's copy tells of itself (`fingerprint::compare::describe`); None when neither is known.
     play: Option<&'a Value>,
     /// The active 2005 match; None while a 2004 battle runs.
     descriptor: Option<&'a Descriptor>,
@@ -497,6 +497,8 @@ impl<F: FnMut(&str) -> bool> ServerSink for PollSink<'_, F> {
         if let (Some(descriptor), Some(object)) = (self.descriptor, hello.as_object_mut()) {
             object.insert("content".into(), Value::from(self.fingerprint));
             object.insert("battle".into(), descriptor.json());
+            // A client whose digest differs reads here which side must act, and on what.
+            if let Some(data) = self.play { object.insert("data".into(), data.clone()); }
         }
         hello
     }
@@ -709,7 +711,8 @@ pub struct UdpGameServer {
     /// `bfe-content-sha256-...` digest verified during `on_admit`.
     pub fingerprint: String,
     /// The running 2004 battle's play digest and parts: a client of this version whose released
-    /// digest differs (another language's copy) is admitted when this matches. None for a 2005 match.
+    /// digest differs (another language's copy) is admitted when this matches. For a 2005 match, what the
+    /// signed answer tells of the server's copy (`fingerprint::compare::describe`).
     pub play: Option<Value>,
     /// The mod whose map the running battle is on, as a player is told it (name, version,
     /// authors); a player of this version whose data differs is refused with it named.
@@ -2355,13 +2358,17 @@ mod admission_tests {
         let longest = Descriptor { mode: "m".repeat(32), map: format!("swbf2/{}", "k".repeat(32)), token: "f".repeat(32),
             records: Table::of(&table) };
         let label = "l".repeat(4_000);
+        let mut files = bfe_content::files::MemFiles::default();
+        files.insert("maps/yard/map.json", br#"{"family":"swbf2","missions":{"yard_c":{"sides":["blue"]}}}"#.to_vec());
+        let (_, mut data) = bfe_content_native::fingerprint::compare::describe(&files, "?map=yard&mission=yard_c&side=blue").unwrap();
+        data["prepared"] = u32::MAX.into();
         let mut sink = PollSink { existing: None, room: &mut Default::default(), ordinary_players: 0, access: &Default::default(), socket: &socket, relays: &mut relays, bindings: &mut bindings, now_ms: 0., content: &label,
-            fingerprint: FINGERPRINT, play: None, descriptor: Some(&longest), max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
+            fingerprint: FINGERPRINT, play: Some(&data), descriptor: Some(&longest), max_players: 8, active_spectators: 0, world_spectators: false, active_players: 0, password: None, battle_mod: None, is_banned: &mut no,
             admitted: Vec::new(), messages: Vec::new(), message_budget: HashMap::new(), paths: Vec::new(), closed: Vec::new() };
         let answer = sink.on_hello();
         let length = serde_json::to_vec(&answer).unwrap().len();
         println!("largest 2005 answer {length} bytes, limit {}", limits::MAX_HELLO);
-        assert!(answer["content"] == FINGERPRINT && length <= 700, "{length}");
+        assert!(answer["content"] == FINGERPRINT && answer["data"] == data && length <= limits::MAX_HELLO - 100, "{length}");
         let (server_id, client_id) = (Identity::from_seed([5; 32]), Identity::from_seed([6; 32]));
         let mut server = ServerHandshakes::new(server_id.clone(), RetryTokens::from_secret([7; 32], 10_000.));
         let hello = serde_json::to_vec(&json!({"protocol": bfe_transport::layout::network_contract::PROTOCOL})).unwrap();

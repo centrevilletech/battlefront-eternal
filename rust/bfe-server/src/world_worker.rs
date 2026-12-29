@@ -1328,6 +1328,8 @@ pub struct NativeWorldHost {
     pub registry_descriptor: Value,
     /// `bfe-content-sha256-...` digest for the active mission query.
     pub fingerprint: String,
+    /// What a 2005 battle's copy tells of itself (`fingerprint::compare::describe`).
+    pub content_data: Option<Value>,
     mission: Option<MissionLaunch>,
     /// The position box the admitted world's snapshots use; none unadmitted.
     pub wire_bounds: Option<bfe_sim::wire::PositionBounds>,
@@ -1472,6 +1474,7 @@ struct HostAdmission {
     world: Result<bfe_sim::world::admit::Admitted, bfe_sim::abi::context::Error>,
     defs: Defs,
     fingerprint: String,
+    content_data: Option<Value>,
     descriptor: Value,
     registry: bfe_content::Value,
     mission: Option<MissionLaunch>,
@@ -1560,13 +1563,16 @@ impl NativeWorldHost {
                 .ok_or("invalid Battlefront II battle selection")?;
             bfe_content_native::missions::hosted(root, &files, &entry)?
         } else { false };
-        let fp = fingerprint::hash_for_family(&files, family, query)?;
+        let (fp, content_data) = match family {
+            GameFamily::Swbf1 => (fingerprint::hash(&files, query)?, None),
+            GameFamily::Swbf2 => fingerprint::compare::describe(&files, query).map(|(fp, data)| (fp, Some(data)))?,
+        };
         let script = match family {
             GameFamily::Swbf1 => None,
             GameFamily::Swbf2 => swbf2_mission(&files, &map, query)?,
         };
         if scripted {
-            let host = Self::load_scripted(&files, root, query, epoch, admit_options, script.as_deref(), fp, gate)?;
+            let host = Self::load_scripted(&files, root, query, epoch, admit_options, script.as_deref(), (fp, content_data), gate)?;
             files.check_budget()?;
             return Ok(host);
         }
@@ -1578,7 +1584,7 @@ impl NativeWorldHost {
             family => context.world_network_admit_for_family(&files, family, &admit_options, script.as_deref()),
         };
         files.check_budget()?;
-        Self::start_admitted(root,query,map,epoch,context,HostAdmission {options:admit_options,world,defs,fingerprint:fp,
+        Self::start_admitted(root,query,map,epoch,context,HostAdmission {options:admit_options,world,defs,fingerprint:fp,content_data,
             descriptor:registry_descriptor,registry:registry_content,mission:None,gate})
     }
 
@@ -1588,7 +1594,7 @@ impl NativeWorldHost {
     /// the mission the authority runs. It has no rotation of its own: the
     /// service schedules the next battle, and a restart loads this one again.
     #[allow(clippy::too_many_arguments)]
-    fn load_scripted(files: &DirFiles, root: &Path, query: &str, epoch: u32, options: AdmitOptions, script: Option<&str>, fp: String, gate: bfe_family::Gate) -> Result<Self, String> {
+    fn load_scripted(files: &DirFiles, root: &Path, query: &str, epoch: u32, options: AdmitOptions, script: Option<&str>, (fp, content_data): (String, Option<Value>), gate: bfe_family::Gate) -> Result<Self, String> {
         let fields = bfe_content::mission::Query::parse(query);
         let era = match fields.get("era") {
             "" => bfe_content::mission::era_of_side(&options.side).unwrap_or("cw"),
@@ -1655,7 +1661,7 @@ impl NativeWorldHost {
             building_sources: resources.building_sources,
         };
         Self::start_admitted(root, query, options.map.clone(), epoch, context, HostAdmission {
-            options, world: Ok(world), defs: resources.definitions, fingerprint: fp,
+            options, world: Ok(world), defs: resources.definitions, fingerprint: fp, content_data,
             descriptor, registry: resources.registry, mission: Some(mission), gate,
         })
     }
@@ -1681,7 +1687,7 @@ impl NativeWorldHost {
                     rotation: None, building_sources: vec![] };
                 let error = bfe_sim::abi::context::Error::new(bfe_sim::abi::context::ErrorKind::MissionSetup, ROTATION_STOPPED);
                 let mut parked = Self::start_admitted(root, "", last.selection.map.clone(), epoch, Context::new(), HostAdmission {
-                    options: last.options.clone(), world: Err(error), defs: Defs::default(), fingerprint: String::new(),
+                    options: last.options.clone(), world: Err(error), defs: Defs::default(), fingerprint: String::new(), content_data: None,
                     descriptor: Value::Null, registry: bfe_content::Value::Null, mission: Some(mission), gate: bfe_family::Gate::BUILT,
                 })?;
                 parked.ended = true;
@@ -1702,12 +1708,12 @@ impl NativeWorldHost {
             .ok_or_else(|| Error::host("invalid Battlefront II battle selection"))?;
         bfe_content_native::missions::hosted(root, &files, &entry).map_err(Error::host)?;
         let (world, resources) = context.world_network_mission_content(&files, options, selection, *preferences)?;
-        let fingerprint = fingerprint::hash_for_family(&files, selection.family, &resources.query).map_err(Error::host)?;
+        let (fingerprint, content_data) = fingerprint::compare::describe(&files, &resources.query).map_err(Error::host)?;
         let descriptor = world.registry.clone();
         let mission = MissionLaunch { selection: selection.clone(),
             startup: MissionStartup::Checking, rotation: None, building_sources: resources.building_sources };
         Self::start_admitted(root, &resources.query, selection.map.clone(), epoch, context, HostAdmission {
-            options: options.clone(), world: Ok(world), defs: resources.definitions, fingerprint,
+            options: options.clone(), world: Ok(world), defs: resources.definitions, fingerprint, content_data: Some(content_data),
             descriptor, registry: resources.registry, mission: Some(mission), gate: bfe_family::Gate::BUILT,
         }).map_err(Error::host)
     }
@@ -1748,7 +1754,7 @@ impl NativeWorldHost {
     }
 
     fn start_admitted(root:&Path, query:&str, map:String, epoch:u32, mut context:Context, admission:HostAdmission) -> Result<Self,String> {
-        let HostAdmission {options:admit_options,world:admission,defs,fingerprint:fp,descriptor:mut registry_descriptor,registry:registry_content,mission,gate}=admission;
+        let HostAdmission {options:admit_options,world:admission,defs,fingerprint:fp,content_data,descriptor:mut registry_descriptor,registry:registry_content,mission,gate}=admission;
         let family = mission.as_ref().map_or(admit_options.family, |m| m.selection.family);
         let mut world_admitted = false;
         let mut wire_bounds = None;
@@ -1878,6 +1884,7 @@ impl NativeWorldHost {
             defs,
             registry_descriptor,
             fingerprint: fp,
+            content_data,
             mission,
             wire_bounds,
             query: query.to_string(),

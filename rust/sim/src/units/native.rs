@@ -123,21 +123,34 @@ pub fn cast_static_masked_in(world_ctx: &mut crate::world::owner::World, world: 
     // while the craft show soldiers the bodies he walks against. Classic keeps them on those.
     if category == bfe_content::collision::mask::ORDNANCE && !static_only && world_ctx.space.as_deref().is_some_and(|s| s.drawn_hulls) {
         return crate::space::hulls_meet(world_ctx, crate::space::flight::HullMeets::Shots, |w| {
-            cast_shown_in(w, world, origin, direction, far, static_only, category)
+            cast_shown_in(w, world, origin, direction, far, CastBodies::All, category)
         });
     }
-    cast_shown_in(world_ctx, world, origin, direction, far, static_only, category)
+    let bodies = if static_only { CastBodies::Fixed } else { CastBodies::All };
+    cast_shown_in(world_ctx, world, origin, direction, far, bodies, category)
 }
 
-fn cast_shown_in(world_ctx: &mut crate::world::owner::World, world: usize, origin: &Vector3, direction: &Vector3, far: f64, static_only: bool, category: u8) -> Option<CastHit> {
+enum CastBodies { Fixed, Scenery, All }
+
+/// Ground a soldier can walk on now, including animated bridges but excluding vehicle hulls.
+pub(crate) fn scenery_below(world_ctx: &mut crate::world::owner::World, world: usize, origin: &Vector3, far: f64) -> Option<CastHit> {
+    cast_shown_in(world_ctx, world, origin, &Vector3::new(0., -1., 0.), far, CastBodies::Scenery, bfe_content::collision::mask::SOLDIER)
+}
+
+fn cast_shown_in(world_ctx: &mut crate::world::owner::World, world: usize, origin: &Vector3, direction: &Vector3, far: f64, bodies: CastBodies, category: u8) -> Option<CastHit> {
     let s = &mut world_ctx.collision.state;
     let ray = collision::Ray { ox: origin.x, oy: origin.y, oz: origin.z, dx: direction.x, dy: direction.y, dz: direction.z };
     let candidates = &mut world_ctx.collision.candidates;
     let enabled = &mut world_ctx.collision.enabled;
-    let count = broad::world_candidates_near_into(s, world, &ray, far, -1, static_only, false, candidates);
+    let count = broad::world_candidates_near_into(s, world, &ray, far, -1, matches!(bodies, CastBodies::Fixed), false, candidates);
     let flags = world_ctx.movement.flags_mut();
     for (i, flag) in enabled.iter_mut().enumerate().take(count) {
-        *flag = flags[candidates[i] as usize];
+        let place = candidates[i] as usize;
+        *flag = flags[place];
+        if matches!(bodies, CastBodies::Scenery) {
+            let body = &s.bodies[s.worlds[world].order[place] as usize];
+            if body.moving && !body.prop { *flag = 0; }
+        }
     }
     let (code, hit) = collision::world_cast_ray_masked(s, world, &ray, far, v8math::hypot(direction.x, direction.z), &candidates[..count], &enabled[..count], category);
     if code == MISS {

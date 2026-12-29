@@ -1363,6 +1363,29 @@ mod tests {
     }
 
     #[test]
+    fn kill_feed_switches_between_all_and_own_in_the_menu_and_both_battles() {
+        for family in [None, Some(GameFamily::Swbf1), Some(GameFamily::Swbf2)] {
+            let ctx = OptionsContext { in_battle: family.is_some(), battle_family: family, ..Default::default() };
+            let mut ctrl = OptionsController::new(Settings::new(), ctx);
+            ctrl.open_page("game");
+            let row = |ctrl: &OptionsController| {
+                let Some(Widget::Options(opts)) = ctrl.stack.top().unwrap().widget("rows") else { panic!() };
+                opts.items.iter().find(|item| item.id == "killFeed").unwrap().clone()
+            };
+            let shown = row(&ctrl);
+            assert_eq!((shown.label.as_str(), shown.value_text.as_str()), ("KILL FEED", "ALL"));
+            assert!(shown.note.contains("CHAT AND OBJECTIVES"));
+            for (dir, mode, text) in [(1, "own", "MY KILLS AND DEATHS"), (1, "all", "ALL"), (-1, "own", "MY KILLS AND DEATHS")] {
+                ctrl.apply_event(MenuInputEvent::StepOption { key: "killFeed".into(), dir });
+                assert_eq!(ctrl.settings.get_string("killFeed"), mode);
+                assert_eq!(row(&ctrl).value_text, text);
+            }
+            reset_page("game", &mut ctrl.settings);
+            assert_eq!(ctrl.settings.get_string("killFeed"), "all");
+        }
+    }
+
+    #[test]
     fn picture_sliders_work_in_the_menu_and_both_battles() {
         for family in [None, Some(GameFamily::Swbf1), Some(GameFamily::Swbf2)] {
             let ctx = OptionsContext { in_battle: family.is_some(), battle_family: family, ..Default::default() };
@@ -1879,10 +1902,10 @@ mod tests {
         let top = ctrl.stack.top().ok_or("missing options-game top")?;
         assert_eq!(top.id, "options-game");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            // 9 game options + 1 RESET TO DEFAULTS row = 10 rows
-            assert_eq!(opts.items.len(), 10);
+            // 10 game options + 1 RESET TO DEFAULTS row = 11 rows
+            assert_eq!(opts.items.len(), 11);
             assert_eq!(opts.items[0].id, "flightFirstPerson");
-            assert_eq!(opts.items[9].id, "reset");
+            assert_eq!(opts.items[10].id, "reset");
         } else {
             return Err("expected Options widget on gamePage".into());
         }

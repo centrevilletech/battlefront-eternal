@@ -39,11 +39,15 @@ pub(crate) fn test_cast_count() -> usize {
     TEST_CASTS.with(std::cell::Cell::get)
 }
 
-fn cast(world: &mut World, p: Vec3, d: [f64; 3], far: f64) -> Option<crate::units::world::CastHit> {
+fn count_ray(world: &mut World) {
     #[cfg(test)]
     TEST_CASTS.with(|c| c.set(c.get() + 1));
     world.ai.sync_rays();
     world.ai.rays = world.ai.rays.saturating_add(1);
+}
+
+fn cast(world: &mut World, p: Vec3, d: [f64; 3], far: f64) -> Option<crate::units::world::CastHit> {
+    count_ray(world);
     let id = crate::units::f3::collision_world_in(&world.units);
     crate::units::native::cast_static_in(
         world,
@@ -69,6 +73,13 @@ fn rays_left(world: &World) -> usize {
 
 /// How far below a goal its floor is looked for.
 pub(super) const COLUMN_DEPTH: f64 = 1024.;
+
+pub(super) fn leg_floor(world: &mut World, p: Vec3) -> Option<Vec3> {
+    count_ray(world);
+    let id = crate::units::f3::collision_world_in(&world.units);
+    let hit = crate::units::native::scenery_below(world, id, &Vector3::new(p.x, p.y + 0.5, p.z), 8.5)?;
+    (hit.normal.y > GROUND_NORMAL).then_some(Vec3::new(p.x, hit.point.y, p.z))
+}
 
 pub(super) fn support(world: &mut World, p: Vec3, above: f64, below: f64) -> Option<Vec3> {
     let hit = cast(
@@ -2003,6 +2014,32 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    #[test]
+    fn a_route_can_cross_a_raised_platform_but_not_a_vehicle_or_a_lowered_platform() {
+        use crate::space::tests::{add_synthetic_box, make_synthetic_f3_world};
+        let (mut world, scene) = make_synthetic_f3_world();
+        let (_, id) = add_synthetic_box(&mut world, scene, [-4., -0.2, -4.], [4., 0., 4.], true);
+        let set_height = |world: &mut World, y: f64, prop: bool| {
+            let body = &mut world.collision.state.bodies[id as usize];
+            body.moving = true;
+            body.prop = prop;
+            body.matrix = three::Matrix4::default().elements;
+            body.matrix[13] = y;
+            body.inverse = three::Matrix4::default().elements;
+            body.inverse[13] = -y;
+            body.bounds = [-4., y - 0.2, -4., 4., y, 4.];
+        };
+        let sample = Vec3::new(1., 11.5, 1.);
+        set_height(&mut world, 10., true);
+        let before = test_cast_count();
+        assert_eq!(leg_floor(&mut world, sample).map(|p| p.y), Some(10.));
+        assert_eq!(test_cast_count() - before, 1);
+        set_height(&mut world, 3., true);
+        assert!(leg_floor(&mut world, sample).is_none());
+        set_height(&mut world, 10., false);
+        assert!(leg_floor(&mut world, sample).is_none());
     }
 
     #[test]

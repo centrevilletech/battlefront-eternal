@@ -164,6 +164,7 @@ impl EventBindings {
                 table.flashes.insert(
                     *id,
                     super::Flash {
+                        deployed: false,
                         muzzle: super::rounds::Muzzle::read(pack, path),
                         groups: super::flash(groups, path),
                     },
@@ -406,7 +407,7 @@ impl Combat {
         let mut accepted = false;
         if let Some(mesh) = super::rounds::MeshFlash::at_barrel(&bolt, muzzle) {
             if fx.barrel_flashes.len() < fx.barrel_flashes.capacity() {
-                fx.barrel_flashes.push(((u32::MAX, u32::MAX), 0, mesh));
+                fx.barrel_flashes.push((None, mesh));
                 accepted = true;
             } else {
                 fx.refused = fx.refused.saturating_add(1);

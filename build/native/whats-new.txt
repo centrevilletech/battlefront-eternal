@@ -4,11 +4,9 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Utilities keys for screenshots, pause and stats in Control Options. F12 saves a picture without pausing. Built by Dylan (nalyDzzz).
-New: Servers show their ping through a relay or a closed port too, and more of them can be joined once their host updates.
-New: Fish swim again at Kashyyyk Docks and Yavin 4 Temple in Battlefront (2004), and blasts in the water float dead ones up.
-New: Mac setup helps you download either classic Battlefront from Steam.
-Fixed: Your soldier answers the keys sooner in Battlefront II Instant Action, and vehicle guns kick back when they fire.
-Fixed: Your walker's bolts stay visible for their whole flight, and bolts and sabers keep their color over sand. Color by Dylan (nalyDzzz), thanks davidshort3266.
-Fixed: Battlefront II space battles play their hangar announcements and online weapon sounds, and engines stop when a vehicle is destroyed.
-Fixed: The Bothan Spy's cloak flickers as in the original game and hides him from bots (thanks ArthurClayKingOfTheBritons).
+New: Show only your own kills and deaths in the kill feed, under Game Options.
+New: Enhanced bots in Battlefront (2004) find the way to command posts on other floors, such as Bespin: Cloud City (thanks TimeFreeze).
+Fixed: The Battlefront II Conversion Pack finishes preparing, and removing a large mod no longer freezes the game (thanks DregSmoker Dixie).
+Fixed: Naboo: Plains loads in seconds instead of a minute on servers, and joins are quicker.
+Fixed: The recon droid moves and fires as soon as you press (thanks En-REEEE-Kay). Remaster soldiers sprint with their own weapons (thanks Majestic Monstrosity).
+Fixed: In Battlefront II, heroes and soldiers no longer get stuck on Endor and Utapau, and fresh and upgraded copies can join each other again.

@@ -7,6 +7,9 @@
 use crate::value::{Object, Value};
 use std::rc::Rc;
 
+mod text;
+pub use text::{canonical, without_placements};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct JsonError {
     pub at: usize,
@@ -95,7 +98,8 @@ impl<'a> Parser<'a> {
         self.i - start
     }
 
-    fn number(&mut self) -> Result<Value, JsonError> {
+    // A number's own text.
+    fn number_text(&mut self) -> Result<&'a str, JsonError> {
         let start = self.i;
         if self.b[self.i] == b'-' {
             self.i += 1;
@@ -122,9 +126,13 @@ impl<'a> Parser<'a> {
                 return Err(self.error("exponent part is missing a number"));
             }
         }
+        Ok(&self.text[start..self.i])
+    }
+
+    fn number(&mut self) -> Result<Value, JsonError> {
         // The grammar above is a subset of Rust's float syntax; its parse
         // rounds to nearest, ties to even, as V8's does.
-        let value = self.text[start..self.i].parse::<f64>().map_err(|_| self.error("bad number"))?;
+        let value = self.number_text()?.parse::<f64>().map_err(|_| self.error("bad number"))?;
         Ok(Value::Number(value))
     }
 

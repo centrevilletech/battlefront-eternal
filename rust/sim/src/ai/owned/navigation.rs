@@ -1742,6 +1742,9 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
     fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
         super::walk::support(self.w, p, 0.5, 8.)
     }
+    fn leg_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::leg_floor(self.w, p)
+    }
     fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
         super::walk::wall_toward(self.w, from, to, within)
     }
@@ -1902,6 +1905,9 @@ impl Swbf2GotoWorld for World<'_> {
     fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
         super::walk::support(self.w, p, 0.5, 8.)
     }
+    fn leg_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::leg_floor(self.w, p)
+    }
     fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
         super::walk::wall_toward(self.w, from, to, within)
     }
@@ -2035,5 +2041,5 @@ fn write_seat_intent(
 #[test]
 fn classic_navigation_storage() {
     assert_eq!(std::mem::size_of::<HelperRow>(), 416);
-    assert_eq!(std::mem::size_of::<Nav>(), 1176);
+    assert_eq!(std::mem::size_of::<Nav>(), 1184);
 }

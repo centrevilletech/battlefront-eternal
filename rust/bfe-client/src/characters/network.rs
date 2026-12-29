@@ -241,6 +241,7 @@ impl ShotReplay<'_> {
         predicted_body: bool,
     ) {
         for shot in self.rounds {
+            if shot.recon.is_some() { continue; }
             let Some(&id) = self.ids.get(shot.weapon) else { continue };
             if self.predicts(id) {
                 // Online the player is on the replay's clock. In a local
@@ -1552,7 +1553,7 @@ mod tests {
             suppressed: Default::default(),
             weapon: 0, button: 0, tick: 14., level: 0, spread: [0.; 2], position: [0.; 3],
             origin: Default::default(), direction: Default::default(),
-            aim: [0.; 2], fire: [0.; 2], posture: 0, air: false, walker: false, gun: 0., vehicle: None,
+            aim: [0.; 2], fire: [0.; 2], posture: 0, air: false, walker: false, gun: 0., vehicle: None, recon: None,
         };
         (class, row, shot)
     }

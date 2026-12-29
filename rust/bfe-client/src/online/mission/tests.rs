@@ -589,4 +589,14 @@ fn a_refused_turret_throw_shows_a_hud_notice_for_the_thrower_only() {
     assert_eq!(mission.notices.len(), 1, "the thrower sees one HUD notice");
     let Notice::Message { team: None, key } = mission.notices[0].value else { panic!("expected message notice") };
     assert!(key.as_str().to_ascii_lowercase().contains("turret"), "notice names the turret cap: {}", key.as_str());
+    // On a full list it takes the place of a bot's kill, not of his own older one.
+    mission.notices.clear();
+    mission.local_slot = Some(0);
+    let actor = |slot| Participant { slot, human: slot == 0, class: None };
+    for slot in 0..NOTICES {
+        mission.queue(NoticeAt { sequence: slot as u32, until: 400, value: Notice::Kill { killer: Some(actor(slot)), victim: actor(NOTICES), weapon: Label::new() } });
+    }
+    push(&mut receiver, r#"{"kind":"deployRefused","ownerId":7,"ownerGeneration":2,"label":"turret"}"#);
+    mission.deploy_refused_notices(&receiver, 100);
+    assert_eq!((mission.notices.len(), mission.notices[0].sequence, mission.notices[1].sequence), (NOTICES, 0, 2));
 }

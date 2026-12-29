@@ -562,7 +562,7 @@ impl Content {
                 .common_anim_banks
                 .get("banks")
                 .and_then(Value::as_object)
-                .map(|o| o.keys().filter(|k| k.starts_with("human_")).map(str::to_string).collect())
+                .map(|o| o.keys().filter(|k| crate::clips::human_partition(k)).map(str::to_string).collect())
                 .unwrap_or_default();
             let mut side_floats: HashMap<&str, (&Value, Rc<[f32]>)> = HashMap::new();
             for (sname, meta, bin) in &swbf2.side_anim_banks {

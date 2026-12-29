@@ -2107,7 +2107,7 @@ impl BattleController {
         }
         let files = DirFiles::new(content_dir, bfe_family::GameFamily::Swbf1);
         let bytes = files
-            .read(&format!("maps/{map_id}/map.json"))
+            .read_played(&format!("maps/{map_id}/map.json"))
             .ok_or("missing map mission metadata")?;
         let source = bfe_content::json::parse_bytes(&bytes).map_err(|e| e.to_string())?;
         let policy = initial_policy(&source, &era);
@@ -3330,7 +3330,9 @@ impl BattleController {
         // A soldier taken off for the hero or a change of unit fades away with the unit effects.
         self.scene.arrivals_enhanced = settings.interface.get_string("destructionEffects") == "enhanced";
         // The effect looks the client reads the same two settings for.
+        let own_kills_only = settings.interface.get_string("killFeed") == "own";
         if let Some(online) = &mut self.scene.online {
+            online.hud.set_own_kills_only(own_kills_only);
             let enhanced = |name: &str| settings.interface.get_string(name) != "classic";
             let volume = |name: &str| {
                 let v = settings.interface.get_f64(name);
@@ -3360,6 +3362,9 @@ impl BattleController {
                 rockets: settings.interface.get_string("rocketEffects") == "enhanced",
                 reticle: enhanced("reticleEffects"),
             });
+        }
+        if own_kills_only {
+            self.scene.bridge.hud_model.drop_other_kills();
         }
         let family = self.authority.family();
         self.input.set_profile(family, &settings.interface);
@@ -4177,6 +4182,7 @@ impl BattleController {
         // welcome-snapshot presentation warm-up completes before steady counting starts.
         // The cameras are admitted with the scene, after the settings were first read.
         if let Some(online) = &mut self.scene.online {
+            online.first_person.pause_steps = self.pause_menu.is_open || self.playback.as_ref().is_some_and(|p| p.paused);
             online.cameras.death_classic = self.death_classic;
             online.cameras.lens = self.lens;
             online.cameras.weapon_scales = self.weapon_scales;
@@ -6346,7 +6352,7 @@ mod tests {
     // list's first post when that is the enemy's.
     #[test]
     fn a_spawn_naming_no_post_deploys_at_a_post_of_the_players_team() {
-        let meta = |id, name: &str, team| HudPostMeta { map_number: None, id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0., spawnable: true };
+        let meta = |id, name: &str, team| HudPostMeta { map_number: None, mapped: true, id, name: name.into(), display_name: String::new(), position: [0.; 3], team, active: true, switch_radius: 0., spawnable: true };
         let metas = [meta(1, "east_yard", 2), meta(2, "west_yard", 1), meta(3, "dock", 2), meta(4, "mill", 1)];
         let mut port = LiveSpawnPort::from_hud_meta(&[], &metas, &std::collections::HashMap::new(), "cw");
         let request = |port: &mut LiveSpawnPort, post: &str| {
@@ -6376,7 +6382,7 @@ mod tests {
             weapon_ids: vec![],
         }];
         let metas = [HudPostMeta {
-            map_number: None,
+            map_number: None, mapped: true,
             id: 2,
             name: "west_yard".into(),
             display_name: "West Yard".into(),
@@ -6470,7 +6476,7 @@ mod tests {
     #[test]
     fn mobile_spawn_choice_follows_live_position_and_authority_eligibility() {
         let mut meta = HudPostMeta {
-            map_number: None,
+            map_number: None, mapped: true,
             id: 22, name: "transport-14".into(), display_name: "AT-AT".into(),
             position: [158., -6., 119.], team: 1, active: false, switch_radius: 0., spawnable: true,
         };

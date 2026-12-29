@@ -119,7 +119,9 @@ fn admit_posts(port: &mut LiveSpawnPort, placed: &[HudPostMeta]) {
     port.posts.clear();
     port.post_ids.clear();
     port.post_vehicles.clear();
-    for meta in placed.iter().filter(|p| p.spawnable) {
+    // Some modes deploy players exclusively at invisible zones. Keep those
+    // choices, but omit hidden auxiliary spawns from the player's map.
+    for meta in placed.iter().filter(|p| p.spawnable && (p.mapped || p.team <= 2)) {
         port.posts.push(SpawnPostEntry {
             name: meta.name.clone(),
             display_name: meta.display_name.clone(),
@@ -139,7 +141,11 @@ fn mission_posts(
     port: &mut LiveSpawnPort, team: u8, hidden: bool, (placed, vehicles): (&[HudPostMeta], &[HudPostMeta]),
     posts: &[SpacePost], hulls: &[Hull], catalog: &Catalog,
 ) {
-    for (post, meta) in port.posts.iter_mut().zip(placed.iter().filter(|p| p.spawnable)) {
+    // Placed pins stay in admission order. Follow their IDs through gaps,
+    // even if a zone has changed teams since admission.
+    let mut remaining = placed.iter();
+    for (post, id) in port.posts.iter_mut().zip(&port.post_ids).take(port.mission.placed_posts) {
+        let Some(meta) = remaining.find(|meta| meta.id == *id) else { break };
         post.owner = meta.team;
         post.eligible = meta.active && !hidden;
     }
@@ -151,6 +157,9 @@ fn mission_posts(
     }
     let listed = port.spawn_eligibility.listed_posts(team);
     let mut pin = |id: usize, name: &str, label: &str, position| {
+        if port.post_ids[..port.mission.placed_posts].contains(&id) {
+            return;
+        }
         if port.post_ids.get(index) == Some(&id) {
             let post = &mut port.posts[index];
             post.position = position;
@@ -173,8 +182,10 @@ fn mission_posts(
         }
         index += 1;
     };
-    // A script may give a previously pathless post a spawn path during play.
-    let scripted = placed.iter().filter(|p| !p.spawnable && listed.is_some_and(|ids| ids.contains(&(p.id as u16))));
+    // The authority can make a pathless post or a hidden auxiliary spawn
+    // available to players during play.
+    let scripted = placed.iter().filter(|p| (!p.spawnable || !p.mapped)
+        && listed.is_some_and(|ids| ids.contains(&(p.id as u16))));
     // A captured walker keeps its original hull team. The server's list
     // tracks the controlling team, even while the hull snapshot is unchanged.
     let walkers = vehicles.iter().filter(|p| listed.map_or(p.team == team, |ids| ids.contains(&(p.id as u16))));
@@ -364,10 +375,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_hidden_zone_with_a_path_never_displaces_an_unnumbered_post() {
+        let zone = HudPostMeta {
+            map_number: None, mapped: false, id: 1, name: "camp".into(), display_name: "Camp".into(),
+            position: [1., 2., 3.], team: 3, active: true, switch_radius: 0., spawnable: true,
+        };
+        let post = HudPostMeta { mapped: true, id: 2, name: "gate".into(), team: 2, ..zone.clone() };
+        let home = HudPostMeta { id: 3, name: "home".into(), team: 1, ..zone.clone() };
+        let mut placed = [zone, post, home];
+        let mut port = LiveSpawnPort::from_hud_meta(&[], &placed, &Default::default(), "cw");
+        admit_posts(&mut port, &placed);
+        assert_eq!(port.post_ids, [2, 3]);
+        placed[0].team = 2;
+        placed[1].team = 1;
+        mission_posts(&mut port, 1, false, (&placed, &[]), &[], &[], &Catalog::default());
+        assert_eq!(port.posts[0].owner, 1);
+        assert_eq!(port.post_ids, [2, 3]);
+
+        port.spawn_eligibility = HudOwnSummary { valid: true, team: 2, post_count: 1, ..Default::default() };
+        port.spawn_eligibility.posts[0] = 1;
+        mission_posts(&mut port, 2, false, (&placed, &[]), &[], &[], &Catalog::default());
+        assert_eq!(port.post_ids, [2, 3, 1]);
+    }
+
+    #[test]
     fn a_control_zone_without_an_infantry_path_is_not_a_preview_or_default_spawn() {
         use bfe_battle_ui::spawn::{SpawnPort, SpawnRequest};
         let zone = HudPostMeta {
-            map_number: None, id: 7, name: "probe-zone".into(), display_name: "Landing".into(),
+            map_number: None, mapped: true, id: 7, name: "probe-zone".into(), display_name: "Landing".into(),
             position: [251., -45., 83.], team: 1, active: true, switch_radius: 0., spawnable: false,
         };
         let walkers = [HudPostMeta {
@@ -402,7 +437,7 @@ mod tests {
     fn walker_pins_track_live_pads_through_controller_steps_clicks_and_deployment() {
         use bfe_battle_ui::spawn::{OpenReason, SpawnHitTarget, SpawnPort, SpawnScreenController};
         let meta = |id, name: &str, label: &str, x| HudPostMeta {
-            map_number: None, id, name: name.into(), display_name: label.into(),
+            map_number: None, mapped: true, id, name: name.into(), display_name: label.into(),
             position: [x, 0., 120.], team: 1, active: true, switch_radius: 0., spawnable: true,
         };
         let placed = [meta(3, "camp", "Camp", 0.)];

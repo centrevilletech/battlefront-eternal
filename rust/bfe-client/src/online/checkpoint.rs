@@ -291,6 +291,22 @@ impl Mounted {
     }
 }
 
+/// A launch names its owner and round, but not the gun. When the exact
+/// same definition also leaves a soldier's or mounted gun, leave it to
+/// that gun's usual presentation, even after the pilot has handed back.
+pub(super) fn recon_round(defs: &Defs, gun: &Value) -> Option<usize> {
+    let round = gun.get("ordnance")?;
+    let id = defs.registry.definitions().position(|(_, d)| d.same(round))? + 1;
+    let shared = |weapon: &Value| {
+        let charges = weapon.get("charges").and_then(Value::as_array).unwrap_or_default();
+        std::iter::once(weapon).chain(charges).any(|w| w.get("ordnance").is_some_and(|o| o.same(round)))
+    };
+    if defs.weapons.iter().any(|w| shared(&w.record)) || mounted_weapon_defs(defs).into_iter().any(shared) {
+        return None;
+    }
+    Some(id)
+}
+
 /// Every mounted weapon's authored definition in the order `Mounted::new`
 /// ids them: a vehicle's seats in order (vehicles the wire cannot name take
 /// no id), then the armed buildings. The battle's weapon list continues at
@@ -483,6 +499,30 @@ mod mounted_display_tests {
         assert_eq!(restored_repair_in(&arsenal.rows, &facts, true, [history.firing(1.), history.secondary_held(1.)]), Some(3));
         history.push(&command(0), &ClientLook::default(), &ClientFlightCommand::default(), 99., 1., 99.);
         assert_eq!(restored_repair_in(&arsenal.rows, &facts, true, [history.firing(1.), history.secondary_held(1.)]), None);
+    }
+
+    #[test]
+    fn recon_rounds_leave_shared_soldier_and_mounted_launches_alone() {
+        use bfe_content::defs::{PropDef, WeaponDef};
+        let mut defs = Defs::default();
+        let gun = || bfe_content::json::parse(r#"{"ordnance":{"class":"bolt"}}"#).unwrap();
+        let (rifle, turret, droid) = (gun(), gun(), gun());
+        for weapon in [&rifle, &turret, &droid] {
+            defs.registry.combat.push((String::new(), weapon.get("ordnance").unwrap().clone()));
+        }
+        defs.weapons.push(WeaponDef {
+            owner: 0, slot: 0, class: None, base: None, geometry: None, muzzle: None, item: None,
+            record: rifle.clone(), registry_id: Some(1),
+        });
+        let mut building = bfe_content::Object::new();
+        building.set(std::rc::Rc::from("weapon"), turret.clone());
+        defs.props.push(PropDef {
+            index: 0, class: None, base: Some(defs.names.intern("armedbuilding")), model: None,
+            record: Value::Object(std::rc::Rc::new(building)), bodies: None, weapon_id: None,
+        });
+        assert_eq!(recon_round(&defs, &rifle), None);
+        assert_eq!(recon_round(&defs, &turret), None);
+        assert_eq!(recon_round(&defs, &droid), Some(3), "same class, separate wire id");
     }
 
     #[test]
