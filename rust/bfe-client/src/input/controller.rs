@@ -638,13 +638,6 @@ impl Controller {
                 }
             }
         }
-        // The 2004 side dive and 2005 roll take a full directional press.
-        // Keep that gesture on its press tick, including at light travel.
-        let dive = !second && cmd.actions & (1 << Action::Jump as u8) != 0
-            && travel[0].abs() > cutoff;
-        if on_foot && (dive || extra.roll) {
-            cmd.foot_axes = [0.; 2];
-        }
     }
 }
 
@@ -697,7 +690,28 @@ mod tests {
     }
 
     #[test]
-    fn side_dive_and_roll_keep_the_direction_press_for_one_tick() {
+    fn foot_stick_sprint_uses_full_travel_and_releasing_it_restores_the_push() {
+        use bfe_sim::units::infantry::Controls;
+        for y in [-0.263, -0.5, -0.9] {
+            let mut input = BattleInput::default();
+            input.controller.occupy(Swbf2, Infantry);
+            input.controller.axes[1] = y;
+            for (tick, sprint) in [(1, true), (2, false)] {
+                input.pad_button(PadKey::Ls, sprint);
+                let ((mut cmd, ..), extra) = input.sample_battle(tick, 1, true, 1., 1., false);
+                assert_eq!(extra.sprint, sprint);
+                let controls = Controls { sprint: extra.sprint, ..Default::default() };
+                let movement = bfe_sim::client::infantry_movement(cmd.held, cmd.foot_axes, &controls);
+                extra.put(&mut cmd);
+                assert_eq!(cmd.held & bfe_sim::client::SPRINT != 0, sprint);
+                assert!(cmd.foot_axes[0] > 0. && cmd.foot_axes[0] < 0.9);
+                assert_eq!(movement, if sprint { [1., 0.] } else { cmd.foot_axes });
+            }
+        }
+    }
+
+    #[test]
+    fn side_dive_and_roll_leave_the_underlying_stick_held() {
         for (game, button) in [(Swbf1, PadKey::South), (Swbf2, PadKey::East)] {
             let mut input = BattleInput::default();
             input.controller.occupy(game, Infantry);
@@ -706,8 +720,9 @@ mod tests {
             let ((cmd, ..), extra) = input.sample_battle(1, 1, true, 1., 1., false);
             assert_eq!(extra.roll, game == Swbf2);
             assert_eq!(cmd.actions & (1 << Action::Jump as u8) != 0, game == Swbf1);
-            assert_eq!(bfe_sim::client::foot_movement(cmd.held, cmd.foot_axes), [0., 1.]);
+            assert_ne!(cmd.held & (1 << Held::Right as u8), 0);
             let ((next, ..), _) = input.sample_battle(2, 1, true, 1., 1., false);
+            assert_eq!(cmd.foot_axes, next.foot_axes);
             assert!(next.foot_axes[1] > 0. && next.foot_axes[1] < 0.5);
         }
     }

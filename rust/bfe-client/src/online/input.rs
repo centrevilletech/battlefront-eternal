@@ -274,8 +274,8 @@ struct CorrectedVelocity {
 struct PendingInfantry {
     sequence: f64,
     tick: f64,
-    forward: f64,
-    right: f64,
+    held: u32,
+    foot_axes: [f64; 2],
     jump: bool,
     crouch: bool,
     controls: bfe_sim::units::infantry::Controls,
@@ -293,13 +293,29 @@ struct HeldInfantry {
     right: f64,
     controls: bfe_sim::units::infantry::Controls,
 }
-fn held_only(controls: bfe_sim::units::infantry::Controls) -> bfe_sim::units::infantry::Controls {
-    bfe_sim::units::infantry::Controls {
-        sprint: controls.sprint,
-        block: controls.block,
-        hold_to_block: controls.hold_to_block,
-        melee_held: controls.melee_held,
-        ..Default::default()
+impl PendingInfantry {
+    /// A slow frame can give several commands one tick. The latest one
+    /// supplies its stick and holds, and the earlier presses still count.
+    fn carry_presses(&mut self, earlier: &Self) {
+        self.jump |= earlier.jump;
+        self.crouch |= earlier.crouch;
+        self.controls.roll |= earlier.controls.roll;
+        self.controls.block_pressed |= earlier.controls.block_pressed;
+        self.controls.lock_pressed |= earlier.controls.lock_pressed;
+        self.controls.melee_pressed |= earlier.controls.melee_pressed;
+        self.controls.offhand_pressed |= earlier.controls.offhand_pressed;
+    }
+
+    fn held_only(&self) -> HeldInfantry {
+        let controls = bfe_sim::units::infantry::Controls {
+            sprint: self.controls.sprint,
+            block: self.controls.block,
+            hold_to_block: self.controls.hold_to_block,
+            melee_held: self.controls.melee_held,
+            ..Default::default()
+        };
+        let [forward, right] = bfe_sim::client::infantry_movement(self.held, self.foot_axes, &controls);
+        HeldInfantry { forward, right, controls }
     }
 }
 fn wrap_delta(delta: f64) -> f64 {
@@ -665,11 +681,7 @@ impl Sender {
         {
             let acked = self.infantry_pending[self.infantry_at as usize];
             self.infantry_acked_mouse_yaw += acked.mouse_yaw;
-            self.last_acked_infantry = HeldInfantry {
-                forward: acked.forward,
-                right: acked.right,
-                controls: held_only(acked.controls),
-            };
+            self.last_acked_infantry = acked.held_only();
             self.infantry_at = (self.infantry_at + 1) % 128;
             self.infantry_count -= 1;
         }
@@ -933,12 +945,11 @@ impl Sender {
                 self.infantry_count -= 1;
             }
             let to = ((self.infantry_at + self.infantry_count) % 128) as usize;
-            let [forward, right] = bfe_sim::client::foot_movement(c.held, c.foot_axes);
             self.infantry_pending[to] = PendingInfantry {
                 sequence: state.sequence,
                 tick: state.tick,
-                forward,
-                right,
+                held: c.held,
+                foot_axes: c.foot_axes,
                 jump: c.actions & (1 << 0) != 0,
                 crouch: c.actions & (1 << 1) != 0,
                 controls: infantry.unwrap_or_default(),
@@ -1479,28 +1490,41 @@ impl Sender {
                 let mut cur_tick = receiver.latest;
                 let mut prev = self.last_acked_infantry;
                 let mut pending_mouse_yaw = 0.;
-                for i in 0..self.infantry_count {
-                    let idx = ((self.infantry_at + i) % 128) as usize;
-                    let p = self.infantry_pending[idx];
+                let mut i = 0;
+                while i < self.infantry_count {
+                    let mut idx = ((self.infantry_at + i) % 128) as usize;
+                    let mut p = self.infantry_pending[idx];
                     let gap = ((p.tick - cur_tick - 1.).round().max(0.) as usize).min(8);
                     for _ in 0..gap {
                         pred.step(model, prev.forward, prev.right, false, false, prev.controls, body.aim_yaw, 1. / 60.);
                     }
                     let scale = pred.scale(model);
                     body.lock = pred.lock;
-                    let yaw_before = body.aim_yaw;
-                    if p.x != 0. || p.y != 0. {
-                        body.look_raw_scaled(p.x / p.zoom, p.y / p.zoom, p.scale, p.invert, scale);
+                    // Keep each look and its receipt, but step the soldier
+                    // only once for all the commands stamped for this tick.
+                    loop {
+                        let yaw_before = body.aim_yaw;
+                        if p.x != 0. || p.y != 0. {
+                            body.look_raw_scaled(p.x / p.zoom, p.y / p.zoom, p.scale, p.invert, scale);
+                        }
+                        let dy = wrap_delta(body.aim_yaw - yaw_before);
+                        self.infantry_pending[idx].mouse_yaw = dy;
+                        pending_mouse_yaw += dy;
+                        i += 1;
+                        if i == self.infantry_count { break; }
+                        idx = ((self.infantry_at + i) % 128) as usize;
+                        let mut next = self.infantry_pending[idx];
+                        if next.tick != p.tick { break; }
+                        next.carry_presses(&p);
+                        p = next;
                     }
-                    let dy = wrap_delta(body.aim_yaw - yaw_before);
-                    self.infantry_pending[idx].mouse_yaw = dy;
-                    pending_mouse_yaw += dy;
-                    pred.step(model, p.forward, p.right, p.jump, p.crouch, p.controls, body.aim_yaw, 1. / 60.);
-                    prev = HeldInfantry {
-                        forward: p.forward,
-                        right: p.right,
-                        controls: held_only(p.controls),
+                    prev = p.held_only();
+                    let [forward, right] = if p.controls.roll {
+                        bfe_sim::client::infantry_movement(p.held, p.foot_axes, &p.controls)
+                    } else {
+                        [prev.forward, prev.right]
                     };
+                    pred.step(model, forward, right, p.jump, p.crouch, p.controls, body.aim_yaw, 1. / 60.);
                     cur_tick = p.tick.max(cur_tick + 1.);
                 }
                 let current_scale = pred.scale(model);
@@ -2688,6 +2712,24 @@ mod tests {
         receiver.own.air = 0;
         let mut auth_pred = TurnPredictor::from_sample(Posture::Stand, None, [0.; 3], 0., &sample(false, false));
         receiver.infantry = Some(sample(false, false));
+        // A tap and a light side push on one stamp. Both looks use the
+        // standing turn speed. Only the next tick sees the roll's speed.
+        sender.infantry_pending[0] = PendingInfantry {
+            tick: 1., x: 2., zoom: 1., scale: 1.,
+            controls: Controls { roll: true, ..Default::default() },
+            ..Default::default()
+        };
+        sender.infantry_pending[1] = PendingInfantry {
+            tick: 1., x: 3., zoom: 1., scale: 1.,
+            held: bfe_sim::client::RIGHT, foot_axes: [0.01, 0.35],
+            ..Default::default()
+        };
+        sender.infantry_count = 2;
+        sender.preview(&receiver);
+        assert!((-sender.yaw - rate * 5.).abs() < 1e-12);
+        assert!((-sender.per_count - rate * scales.roll).abs() < 1e-12);
+        sender.infantry_count = 0;
+        sender.preview(&receiver);
         let mut auth = Soldier { max_turn, pitch_limits: [-0.8, 1.1], ..Default::default() };
         let mut queue: std::collections::VecDeque<(u32, f64, bool)> = Default::default();
         let mut loose_x = 0.;

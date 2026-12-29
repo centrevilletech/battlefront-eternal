@@ -948,11 +948,14 @@ feeds decoded `PilotControls` through the same shared Space pilot and terminal
 seat driver (`rust/sim/src/space/local.rs`) connected to both local Instant
 Action and network players.
 
-**Stick movement and turns** (both games, no new record). On foot the last
+**Stick movement and turns** (both games, no new record). For a soldier the last
 two gamepad axes in a command's view give travel to the right and back. With a
 movement key held, the server and prediction use that vector up to unit length.
-A zero vector keeps the digital input. The first two axes and gamepad buttons
-have no effect on foot. In a pilot's seat, and at a 2005 gun, the stick turns
+A zero vector keeps the digital input. A forward sprint request uses full
+travel along the stick. A 2004 side dive or a 2005 roll uses the directional
+keys on the tick that takes the press, even when it takes several commands.
+Droidekas keep digital steering. The first two axes and gamepad buttons have
+no effect on foot. In a pilot's seat, and at a 2005 gun, the stick turns
 by its speed, and a gun's sight sends its turn keys the same way.
 A command that starts, changes or ends such movement or a turn goes on its own
 tick, and in two packets beside the newest one. A packet has room for eight
