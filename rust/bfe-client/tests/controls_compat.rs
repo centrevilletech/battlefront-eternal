@@ -140,10 +140,12 @@ fn sample(input: &mut Input, tick: u32, active: bool, stream: &mut String) {
     cmd.put(&mut ground, &mut heap);
     look.put(&mut motion, &mut heap);
     flight.put(&mut pilot, &mut heap);
-    // The released stream ends at secondary_id. Keyboard and mouse
-    // events must also leave both appended stick axes at rest.
-    let (released, axes) = ground.split_at(ClientCommand::FOOT_AXES);
+    // Check the current row before comparing the released layout. The
+    // look follows the command, which used to end before the stick axes.
+    assert_eq!(ground[ClientCommand::LOOK_AT], ClientCommand::WORDS as f64);
+    let (released, axes) = ground.split_at_mut(ClientCommand::FOOT_AXES);
     assert_eq!(axes, [0., 0.]);
+    released[ClientCommand::LOOK_AT] = released.len() as f64;
     for word in released.iter().chain(&motion).chain(&pilot).chain(&heap) {
         write!(stream, "{word} ").unwrap();
     }
