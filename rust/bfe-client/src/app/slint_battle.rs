@@ -384,11 +384,18 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
     let shown = !battle.hud_lists_chat;
     let open = shown && battle.chat.is_open();
     let deploy = bm.get_spawn_chat();
+    let waiting = bm.get_wait_chat();
     let pixel = battle.page_size[0] as f32 / battle.size[0].max(1) as f32;
     let ink = if shown && (open || !battle.chat.log.messages.is_empty()) {
-        let width = if deploy { Some(bm.get_spawn_chat_width()) } else { band.map(|rect| rect[2]) };
-        // The HUD draft spans the whole window. In the preview column use the scrolling field.
-        battle.menu_chat(width.map(|w| f64::from(w / pixel)), !deploy)
+        let width = if deploy {
+            Some(bm.get_spawn_chat_width())
+        } else if waiting {
+            Some(bm.get_wait_chat_width())
+        } else {
+            band.map(|rect| rect[2])
+        };
+        // The HUD draft spans the whole window. In the preview column or wait band use the scrolling field.
+        battle.menu_chat(width.map(|w| f64::from(w / pixel)), !(deploy || waiting))
     } else {
         None
     };
@@ -402,7 +409,7 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
         bm.set_chat_ink_height(0.);
         bm.set_chat_ink(slint::Image::default());
     }
-    let field = fallback || deploy;
+    let field = fallback || deploy || waiting;
     if field && open && (!lists.chat_caret.running() || bm.get_chat_draft().as_str() != battle.chat.draft) {
         bm.set_chat_caret_visible(true);
         let weak = root.as_weak();

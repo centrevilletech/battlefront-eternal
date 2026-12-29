@@ -77,10 +77,16 @@ export global BattleModel {
     in-out property <length> chat-band-height;
     // The title spans the middle column between the roster and map. In a small window
     // with no usable middle column the gap to the left of the team emblem is wider.
-    out property <bool> spawn-chat: Stats2Model.active && self.spawn-visible && self.page-spawn-look
+    out property <bool> spawn-chat: self.spawn-visible && self.page-spawn-look
         && !self.scoreboard-visible && !self.pause-open;
+    // Waiting over the battle without Select Soldier (holding a spawn pick for the wave,
+    // or waiting for Min Players / bot hold before Select Soldier opens).
+    out property <bool> wait-chat: !self.spawn-visible && !self.scoreboard-visible
+        && !self.classic-score-visible && !self.pause-open
+        && (self.spawn-waiting || self.battle-notice != "");
     out property <length> chat-corner: self.title-w < 180 ? max(0px, (self.team-one.logo-x - self.team-one.logo-size / 2) * 1px - 4px) : 0px;
     out property <length> spawn-chat-width: max(self.title-w * 1px, self.chat-corner);
+    out property <length> wait-chat-width: min(650px, 94 * Theme.vw);
     // The end display's fade darkens the chat box with the rest of the screen.
     in-out property <float> chat-opacity: 1.0;
     in-out property <bool> page-spawn-look: false;
@@ -1324,7 +1330,8 @@ component MissionChat inherits Image {
 
 component BattleChat inherits Rectangle {
     in property <length> room: 100 * Theme.vh;
-    property <length> size: BattleModel.spawn-chat ? clamp(2 * Theme.vh, 12px, 20px) : clamp(1.5 * Theme.vw, 14px, 22px);
+    in property <bool> compact: false;
+    property <length> size: root.compact ? clamp(2 * Theme.vh, 12px, 20px) : clamp(1.5 * Theme.vw, 14px, 22px);
     property <length> history: max(1px, root.room - (BattleModel.chat-open ? root.size * 1.6 + 8px + 2 * Theme.bfe-panel-border.width : 0px));
     width: min(650px, 85 * Theme.vw);
     height: content.preferred-height;
@@ -1334,7 +1341,7 @@ component BattleChat inherits Rectangle {
         padding: 0px;
         // Keep every painted row, including the sender. Only scale down when the full
         // image would run out of room above the draft (small windows or large mod fonts).
-        if BattleModel.spawn-chat && BattleModel.chat-ink-width > 0px: Rectangle {
+        if root.compact && BattleModel.chat-ink-width > 0px: Rectangle {
             height: min(root.history, BattleModel.chat-ink-height);
             MissionChat {
                 x: 0px;
@@ -1351,15 +1358,53 @@ component BattleChat inherits Rectangle {
             font-size: root.size;
             letter-spacing: root.size * 0.02;
             wrap: word-wrap;
-            max-lines: BattleModel.spawn-chat ? max(1, floor(root.history / (root.size * 1.6))) : 320;
-            overflow: BattleModel.spawn-chat ? elide : clip;
+            max-lines: root.compact ? max(1, floor(root.history / (root.size * 1.6))) : 320;
+            overflow: root.compact ? elide : clip;
             min-height: root.size * 1.6;
             vertical-alignment: center;
         }
         if BattleModel.chat-open: ChatEntry {
             size: root.size;
-            compact: BattleModel.spawn-chat;
+            compact: root.compact;
         }
+    }
+}
+
+// Themed notice panel for the server's waiting line (Min Players to Start or bot hold countdown).
+component BattleNoticePanel inherits Surface {
+    in property <string> text;
+    in property <length> room: 360px;
+    property <length> font-size: clamp(1.7 * Theme.vh, 12px, 18px);
+    property <length> pad-x: clamp(2.2 * Theme.vh, 16px, 24px);
+    property <length> pad-y: clamp(1.2 * Theme.vh, 8px, 14px);
+    chamfer: min(Theme.bfe-panel-clip, 12px);
+    natural := Text {
+        visible: false;
+        x: 0px;
+        y: 0px;
+        width: self.preferred-width;
+        height: self.preferred-height;
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+        font-weight: 700;
+        letter-spacing: self.font-size * 0.1;
+    }
+    width: min(root.room, max(min(root.room, 160px), natural.preferred-width + 2 * root.pad-x));
+    height: body.preferred-height + 2 * root.pad-y;
+    body := Text {
+        x: root.pad-x;
+        y: root.pad-y;
+        width: max(1px, parent.width - 2 * root.pad-x);
+        text: root.text;
+        font-family: Theme.font-family;
+        font-size: root.font-size;
+        font-weight: 700;
+        letter-spacing: self.font-size * 0.1;
+        color: Theme.bfe-text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
     }
 }
 
@@ -1386,7 +1431,13 @@ export component BattleScreen inherits Rectangle {
 
     background: transparent;
 
-    property <bool> banded: BattleModel.chat-in-band || BattleModel.spawn-chat;
+    property <bool> banded: BattleModel.chat-in-band || BattleModel.spawn-chat || BattleModel.wait-chat;
+    property <bool> notice-visible: BattleModel.battle-notice != "" && !BattleModel.pause-open
+        && !BattleModel.scoreboard-visible && !BattleModel.classic-score-visible;
+    property <bool> wave-active: ((BattleModel.spawn-visible && BattleModel.page-spawn-look) || BattleModel.spawn-waiting)
+        && !BattleModel.scoreboard-visible && !BattleModel.pause-open;
+    property <bool> spawn-corner: BattleModel.chat-corner > BattleModel.title-w * 1px;
+    property <bool> notice-in-column: BattleModel.spawn-chat && !root.spawn-corner && BattleModel.title-w >= 140;
     if BattleModel.chat-ink-width > 0px && !root.banded: MissionChat {
         x: parent.width * 0.03;
         y: parent.height * 0.2;
@@ -1424,10 +1475,9 @@ export component BattleScreen inherits Rectangle {
 
     // Chosen in a server's battle: the seconds to his team's spawn wave, centred as the 2005 game's ready screen
     // counts them, skinned by the THEME, moving in Enhanced; over the page, or alone over the battle once the page
-    // is put away for the wave (with the themes' panel and the key that brings the page back). It takes no input.
-    if ((BattleModel.spawn-visible && BattleModel.page-spawn-look) || BattleModel.spawn-waiting)
-        && !BattleModel.scoreboard-visible
-        && !BattleModel.pause-open : Rectangle {
+    // is put away for the wave (with the themes' panel and the key that brings the page back). Also holds the
+    // server's bot-hold / waiting notice panel and coordinates chat above both so nothing overlaps. It takes no input.
+    if root.wave-active || root.notice-visible : Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
@@ -1435,36 +1485,78 @@ export component BattleScreen inherits Rectangle {
         // Chat starts below the turn hint. The figure itself starts below the team header,
         // including the victory countdown. Never move the text up into either to make space.
         feed := Rectangle {
-            property <bool> corner: BattleModel.chat-corner > BattleModel.title-w * 1px;
+            property <bool> corner: root.spawn-corner;
             visible: BattleModel.spawn-chat && (BattleModel.chat-open || BattleModel.chat-lines.length > 0 || BattleModel.chat-ink-width > 0px);
             x: self.corner ? 2px : BattleModel.title-x * 1px;
             y: self.corner ? 2px : (BattleModel.figure-y + 0.03 * BattleModel.figure-h) * 1px + 30px;
             width: BattleModel.spawn-chat-width;
+            property <length> wave-reserve: BattleModel.deploy-due-text == "" ? 0px : 21 * Theme.vh;
+            property <length> notice-reserve: root.notice-visible && root.notice-in-column ? notice-box.height + 2 * Theme.vh : 0px;
             property <length> limit: self.corner ? BattleModel.roster-y * 1px - 2px
-                : BattleModel.title-y * 1px - (BattleModel.deploy-due-text == "" ? 0px : 21 * Theme.vh);
+                : BattleModel.title-y * 1px - self.wave-reserve - self.notice-reserve;
             property <length> room: max(0px, self.limit - self.y);
             height: min(log.height, self.room);
             clip: true;
             opacity: BattleModel.chat-opacity;
             log := BattleChat {
                 room: parent.room;
+                compact: true;
                 x: 0px;
                 y: parent.height - self.height;
                 width: parent.width;
                 background: Theme.bfe-dim;
             }
         }
-        SpawnWaveCount {
+        // Waiting over the battle after Spawn (or before Select Soldier opens): keep chat at top-left
+        // above the countdown or bot-hold panel when they share horizontal space, preserving the newest
+        // messages and typing entry.
+        wait-feed := Rectangle {
+            visible: BattleModel.wait-chat && (BattleModel.chat-open || BattleModel.chat-lines.length > 0 || BattleModel.chat-ink-width > 0px);
+            x: 3 * Theme.vw;
+            y: 3 * Theme.vh;
+            width: BattleModel.wait-chat-width;
+            property <bool> wave-shown: root.wave-active && BattleModel.deploy-due-text != "";
+            property <length> panel-left: self.wave-shown ? (parent.width - wave.panel-width) / 2
+                : (root.notice-visible ? notice-box.x : parent.width);
+            property <bool> hits-panel: self.x + self.width > self.panel-left - 12px;
+            property <length> panel-reserve: !self.hits-panel ? 3 * Theme.vh
+                : self.wave-shown ? wave.panel-height + 5 * Theme.vh
+                : root.notice-visible ? notice-box.height + 5 * Theme.vh : 3 * Theme.vh;
+            property <length> room: max(0px, parent.height - self.y - self.panel-reserve);
+            height: min(wait-log.height, self.room);
+            clip: true;
+            opacity: BattleModel.chat-opacity;
+            wait-log := BattleChat {
+                room: parent.room;
+                compact: true;
+                x: 0px;
+                y: parent.height - self.height;
+                width: parent.width;
+                background: Theme.bfe-dim;
+            }
+        }
+        wave := SpawnWaveCount {
+            visible: root.wave-active;
+            property <bool> in-column: BattleModel.spawn-visible && BattleModel.page-spawn-look
+                && !root.spawn-corner && BattleModel.title-w >= 140;
             // Keep the clock centred unless the log reaches it. Then use the space between
             // the log and class caption. The clock panel needs 6.6vh above and 6.4vh below
             // its dial; 7vh each side also clears the caption and the ring burst.
             property <length> top: feed.visible && !feed.corner ? feed.y + feed.height : 0px;
             property <length> slot: clamp(BattleModel.title-y * 1px - self.top, 21 * Theme.vh, 35 * Theme.vh);
-            property <bool> compact: self.top > 32.5 * Theme.vh;
+            property <bool> compact: BattleModel.spawn-visible && self.top > 32.5 * Theme.vh;
+            // Alone over the battle: shift the panel below wait-feed when they overlap horizontally.
+            property <length> wait-panel-top: (parent.height - self.size) / 2 - 6.6 * Theme.vh;
+            property <length> wait-min-top: wait-feed.visible && wait-feed.hits-panel ? wait-feed.y + wait-feed.height + 2 * Theme.vh : 0px;
+            property <length> wait-max-shift: max(0px, parent.height - 3 * Theme.vh - (self.wait-panel-top + self.panel-height));
+            property <length> wait-shift: BattleModel.spawn-waiting && !BattleModel.spawn-visible
+                ? min(self.wait-max-shift, max(0px, self.wait-min-top - self.wait-panel-top)) : 0px;
             x: 0px;
-            y: self.compact ? self.top + self.slot / 2 - parent.height / 2 : 0px;
+            y: self.compact ? self.top + self.slot / 2 - parent.height / 2 : self.wait-shift;
             width: parent.width;
             height: parent.height;
+            center-x: self.in-column ? BattleModel.title-x * 1px + BattleModel.title-w * 0.5px : parent.width / 2;
+            column-width: self.in-column ? BattleModel.title-w * 1px : 0px;
             size: self.compact ? self.slot - 14 * Theme.vh : 21 * Theme.vh;
             count: BattleModel.deploy-due-text;
             caption: BattleModel.deploy-due-caption;
@@ -1473,6 +1565,25 @@ export component BattleScreen inherits Rectangle {
             motion: BattleModel.deploy-due-motion;
             alone: BattleModel.spawn-waiting;
             panel-opacity: BattleModel.spawn-waiting ? 1 - BattleModel.spawn-page-opacity : 0;
+        }
+        notice-box := BattleNoticePanel {
+            visible: root.notice-visible;
+            text: BattleModel.battle-notice;
+            room: root.notice-in-column ? BattleModel.title-w * 1px : max(180px, parent.width - 2 * Theme.bfe-gutter);
+            x: root.notice-in-column
+                ? BattleModel.title-x * 1px + (BattleModel.title-w * 1px - self.width) / 2
+                : (parent.width - self.width) / 2;
+            property <length> centered-y: (parent.height - self.height) / 2;
+            property <length> col-max-y: BattleModel.title-y * 1px
+                - (BattleModel.deploy-due-text == "" ? 0px : 21 * Theme.vh) - self.height - 0.8 * Theme.vh;
+            property <length> col-min-y: feed.visible
+                ? feed.y + feed.height + 1.2 * Theme.vh : BattleModel.figure-y * 1px + 1 * Theme.vh;
+            property <bool> hits-wait: wait-feed.visible && (wait-feed.x + wait-feed.width > self.x - 12px);
+            property <length> free-min-y: self.hits-wait ? wait-feed.y + wait-feed.height + 2 * Theme.vh : 0px;
+            property <length> free-max-y: parent.height - 3 * Theme.vh - self.height;
+            y: root.notice-in-column
+                ? min(self.col-max-y, max(self.col-min-y, self.centered-y))
+                : min(self.free-max-y, max(self.free-min-y, self.centered-y));
         }
     }
 
@@ -1560,14 +1671,6 @@ export component BattleScreen inherits Rectangle {
             vertical-alignment: center;
             horizontal-alignment: center;
         }
-    }
-
-    if BattleModel.battle-notice != "" && !BattleModel.pause-open : PageText {
-        x: 0px;
-        y: (parent.height - self.height) * 0.5;
-        width: parent.width;
-        role: TextRole.prompt;
-        text: BattleModel.battle-notice;
     }
 
     if BattleModel.pause-open || BattleModel.waiting-prompt-visible || Motion.leaving-drawing == "pause" : BattlePauseScreen {
