@@ -3430,6 +3430,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn another_removal_clears_leftovers_but_keeps_a_reinstall() {
+        let dir = temp_profile("retry-reinstall");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        for id in ["ridge", "cove"] {
+            install_record(&ctx, &record(id, id, GameFamily::Swbf2, &[]));
+            ctx.set_enabled(id, true).unwrap();
+        }
+        let mut manager = ModsManager::new(ctx.clone(), [true, true]);
+        let old = ctx.mods_dir.join(".removing-cove-0123456789abcdef");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("old.lvl"), b"left").unwrap();
+        let row = manager.shown_rows().iter().position(|m| m.record.id == "ridge").unwrap();
+        manager.ask_remove(row);
+        manager.sheet_choose(0);
+        finish_cleanup(&mut manager);
+        assert!(!old.exists(), "{:?}", manager.status);
+        assert!(ctx.mods_dir.join("cove/source").is_dir());
+        assert_eq!(ctx.load_state().unwrap().default.enabled, ["cove"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn finish_cleanup(manager: &mut ModsManager) {
         let start = std::time::Instant::now();
         let mut slowest = std::time::Duration::ZERO;
