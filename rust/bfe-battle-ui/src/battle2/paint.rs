@@ -1,17 +1,16 @@
 use super::Caption;
 use crate::BattleUiSurface;
 use bfe_render::{
-    hud_model2::{catalog::Catalog, Widget, PLANE},
+    hud_model2::{catalog::Catalog, weapon_centre, Widget, PLANE},
     interface::{anchor, rotate_z, translate, Anchor, Batch, Color, Font, Instrument, Matrix, QUADS, UV},
 };
 use std::fmt::{Arguments, Write};
 
 pub const WHITE: Color = [0.95, 0.96, 0.98, 1.];
 
-/// One model unit of a HUD model, at a `Scale` of one, covers a fifth of the picture's height
-/// (measured on the 2005 game's frames: the infinity disc, the reticle and the weapon
-/// backdrop all agree).
-pub const MODEL_UNIT: f64 = 0.2 * PLANE[1];
+/// One model unit of a HUD model, at a `Scale` of one, covers 100 units of the 2005 game's
+/// 640 by 480 HUD: 150 pixels at 720 lines, as its weapon backdrops measure.
+pub const MODEL_UNIT: f64 = 100. * PLANE[1] / 480.;
 
 /// The game's HUD text: plane units per font unit, and the extra advance after each glyph
 /// (measured on the 2005 game's frames at 720 lines: glyphs 1.08 times their font size with
@@ -381,6 +380,10 @@ impl<'a> Painter<'a> {
         let Some(rect) = self.model_rect(mesh, at, scale) else {
             return false;
         };
+        self.model_picture(mesh, rect, color)
+    }
+
+    fn model_picture(&mut self, mesh: &str, rect: [f64; 4], color: Color) -> bool {
         let texture = self.mesh_art(mesh);
         if texture == 0 {
             return false;
@@ -399,6 +402,33 @@ impl<'a> Painter<'a> {
         };
         self.image(rect, texture, uv, color, 0);
         true
+    }
+
+    /// Draw a weapon's picture where its placement stands: nearer the middle of the plane the
+    /// further its centre lies behind its origin, as the game's HUD camera shows it.
+    pub fn weapon(&mut self, art: &str, w: &Widget, scale: [f64; 2], color: Color) -> bool {
+        let Some([x, y, width, height]) = self.model_rect(art, w.at, scale) else {
+            return false;
+        };
+        let units = scale.map(|s| s.abs() * MODEL_UNIT);
+        let flat = [x + width * 0.5, y + height * 0.5];
+        let [across, down, near] = w
+            .facing
+            .and_then(|facing| weapon_centre(facing, [(flat[0] - w.at[0]) / units[0], (w.at[1] - flat[1]) / units[1]]))
+            .map(|[right, up, near]| [w.at[0] + right * units[0], w.at[1] - up * units[1], near * units[1]])
+            .filter(|centre| centre.iter().all(|v| v.is_finite()))
+            .unwrap_or([flat[0], flat[1], 0.]);
+        // The camera sees 60 degrees across the plane.
+        let distance = PLANE[0] * 0.5 * 3f64.sqrt();
+        let factor = distance / (distance - near.clamp(-distance, distance * 0.5));
+        let place = |centre: f64, size: f64, middle: f64| middle + (centre - middle) * factor - size * factor * 0.5;
+        let rect = [
+            place(across, width, PLANE[0] * 0.5),
+            place(down, height, PLANE[1] * 0.5),
+            width * factor,
+            height * factor,
+        ];
+        self.model_picture(art, rect, color)
     }
 
     pub fn mesh_art(&self, name: &str) -> u32 {

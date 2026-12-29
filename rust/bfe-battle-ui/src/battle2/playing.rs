@@ -1185,18 +1185,15 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
         let layout = &p.catalog.layout;
         // Larger `ZOrder` lies further back: backdrop, weapon, count, infinity.
         if let Some(w) = layout.named(backdrop) {
-            // Both equipment backings measure 150 pixels per model unit at 720 lines,
-            // before the widget's scale. Their origin stays fixed beside the ammo text.
-            let scale = w.scale.map(|axis| axis * (160. / super::paint::MODEL_UNIT));
             p.place(w.pin);
-            p.model(&w.mesh, w.at, scale, w.color);
+            p.model(&w.mesh, w.at, w.scale, w.color);
         }
         let age = slot.changed_at.filter(|&start| start <= tick).map(|start| age_ticks(start, tick, f));
         let art = layout.mesh(mesh, slot.icon);
         if let Some(w) = layout.mesh_info(model, art) {
             let (scale, color) = equip_model(age, w.scale, w.color);
             p.place(w.pin);
-            p.model(art, w.at, scale, color);
+            p.weapon(art, w, scale, color);
         }
         if let Some(count) = slot.rounds {
             if let Some(w) = layout.binding("text", ammo) {
