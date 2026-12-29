@@ -375,6 +375,9 @@ pub struct ModeRules {
     pub hero_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hero_assign: Option<u32>,
+    /// 1 reserves hero awards for humans. Omit while off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hero_humans_only: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hero_return: Option<u32>,
 }

@@ -434,6 +434,13 @@ command post alone: one soldier who neutralizes an enemy post and then captures 
 either moment, earns 5, as the stock game's scoreboard shows. A hero's points do not grow. Other takes (a neutral
 post, several soldiers, help) and the kill bonuses for special cases are not counted yet.
 
+**Human players only** follows **Assign To** on the Hero page in Instant Action and multiplayer hosting.
+It starts off. When on, only humans on that team count toward the points threshold and the Best Player,
+Worst Player or Random Player choice. A timer can unlock a hero on a team of bots. The hero waits for a
+player to join. A decline or timeout passes the offer to another eligible player, and the hero stays
+unclaimed if nobody is eligible. This also keeps scripted AI from taking the team's hero. Hero Assault's
+ordinary class choices are unchanged. Thanks to Levia for suggesting this option in #390.
+
 A post's name reaches its building when it has one; that building answers with the post's owner as its team.
 
 ## What is planned (not yet implemented)

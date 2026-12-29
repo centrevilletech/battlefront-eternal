@@ -167,6 +167,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn human_only_heroes_survive_a_saved_mixed_rotation_and_apply_only_to_2005_battles() {
+        let config = ServerConfig::from_json_value(&serde_json::json!({
+            "data": "unused-hero-rotation-data",
+            "rotation": ["swbf2/yard:cw:con", "swbf1/hill:rep:conquest", "swbf2/ridge:gcw:ctf"],
+            "modeRules": {"heroes": 1, "heroAssign": 2, "heroHumansOnly": 1}
+        })).unwrap();
+        let mut config = ServerConfig::from_json_value(&config.to_json_value()).unwrap();
+        config.gate = bfe_test_gate::OPEN;
+        let now = Instant::now();
+        let mut rotation = Rotation::default();
+        for (advance, index) in [(false, 0), (true, 1), (true, 2), (true, 0)] {
+            rotation.schedule(&config, advance, now).unwrap();
+            let next = rotation.take_ready(now + Duration::from_secs(60)).unwrap();
+            assert_eq!(next.config.rotation[0], config.rotation[index]);
+            assert_eq!(next.query.contains("&heroHumansOnly=1"), index != 1);
+            assert_eq!(next.query.contains("&heroAssign=2"), index != 1);
+        }
+    }
+
+    #[test]
     fn completed_round_announces_the_exact_next_match_before_admission() {
         let config = ServerConfig {
             rotation: vec![

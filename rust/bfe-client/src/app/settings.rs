@@ -1185,10 +1185,13 @@ mod tests {
 
     #[test]
     fn the_host_screen_settings_are_kept_and_a_malformed_copy_is_dropped_alone() {
+        use bfe_shell::screens::match_pages::{hero_rule, set};
         let paths = test_paths();
         let mut store = AppSettingsStore::load(paths.clone());
         let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
         app.host_config.server_name = "Kept".into();
+        set(&mut app.host_config.settings, "heroHumansOnly", 0);
+        set(&mut app.ia_setup.settings, "heroHumansOnly", 0);
         app.host_config.playlist = vec![bfe_shell::launch::PlaylistEntry::with_family_and_mode(
             bfe_family::GameFamily::Swbf2,
             "dune7",
@@ -1200,6 +1203,8 @@ mod tests {
         let mut fresh = ShellApp::new(bfe_shell::data::ShellData::default(), None);
         reopened.apply_to_shell_app(&mut fresh);
         assert_eq!(fresh.host_config, app.host_config);
+        assert!(hero_rule(&fresh.host_config.settings).humans_only);
+        assert!(hero_rule(&fresh.ia_setup.settings).humans_only);
 
         fs::write(&paths.player_settings_file, br#"{"profileName":"Amber","nativeSettingsVersion":2,"host":{"serverName":7}}"#).unwrap();
         let odd = AppSettingsStore::load(paths.clone());

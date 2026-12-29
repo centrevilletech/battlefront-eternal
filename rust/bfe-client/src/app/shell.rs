@@ -191,6 +191,7 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
             hero_points: Some(hero.points),
             hero_seconds: Some(hero.seconds),
             hero_assign: Some(u32::from(hero.assign)),
+            hero_humans_only: hero.humans_only.then_some(1),
             hero_return: Some(hero.respawn.unwrap_or(0)),
         },
         // The game's start values (0, On) write nothing, so the server's config stays as it was.
@@ -4198,6 +4199,27 @@ mod multiplayer_form_tests {
         let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| panic!("crashed while joining {own:?} from {:?}", app.host_config)));
         let message = crashed.err().and_then(|payload| payload.downcast::<String>().ok()).expect("a panic message");
         assert!(message.contains("crashed while joining") && !message.contains(TYPED));
+    }
+
+    #[test]
+    fn the_human_only_hero_setting_reaches_local_battles_and_the_host_config() {
+        use bfe_shell::screens::match_pages::{hero_rule, set};
+        use std::path::Path;
+        let mut cfg = HostConfig::default();
+        let rules = |cfg: &HostConfig| {
+            let options = host_options_from_shell(cfg);
+            options.to_server_config_json(Path::new("engine"), Path::new("content"), 18451, "")["modeRules"].clone()
+        };
+        assert!(!crate::app::battle::hero_settings(&hero_rule(&cfg.settings)).humans_only);
+        assert!(rules(&cfg).get("heroHumansOnly").is_none());
+        set(&mut cfg.settings, "heroHumansOnly", 0);
+        set(&mut cfg.settings, "heroAssign", 1);
+        let local = crate::app::battle::hero_settings(&hero_rule(&cfg.settings));
+        assert!(local.humans_only);
+        assert_eq!(local.assign, bfe_sim::battle::rules::hero_award::HeroAssign::Worst);
+        let hosted = rules(&cfg);
+        assert_eq!(hosted["heroHumansOnly"], 1);
+        assert_eq!(hosted["heroAssign"], 1);
     }
 
     #[test]

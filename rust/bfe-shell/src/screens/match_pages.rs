@@ -91,6 +91,7 @@ pub const CONTROLS: &[Control] = &[
     Control { id: "heroAtPoints", page: Page::Hero, label: "Points", kind: Kind::Slider { min: 1, max: 100, step: 1, zero: None }, start: 10, wired: true, help: "Points a player needs to unlock the hero (with Unlock Hero on Points)." },
     Control { id: "heroAtTime", page: Page::Hero, label: "Timer", kind: Kind::Slider { min: 0, max: 120, step: 5, zero: None }, start: 60, wired: true, help: "Seconds of battle before the hero unlocks (with Unlock Hero on Timer)." },
     Control { id: "heroAssign", page: Page::Hero, label: "Assign To", kind: Kind::Choice(&["Best Player", "Worst Player", "Random Player"]), start: 0, wired: true, help: "Which player becomes the hero." },
+    Control { id: "heroHumansOnly", page: Page::Hero, label: "Human players only", kind: Kind::Choice(ON_OFF), start: 1, wired: true, help: "Keep the hero available until a human on the team can take it." },
     Control { id: "heroReturn", page: Page::Hero, label: "Hero Respawn", kind: Kind::Slider { min: 0, max: 300, step: 10, zero: Some("Never") }, start: 90, wired: true, help: "Seconds before the hero can return." },
     Control { id: "conAiUnits", page: Page::Conquest, label: "AI Units Per Team", kind: Kind::Slider { min: 0, max: 32, step: 1, zero: Some("No AI") }, start: 16, wired: true, help: "AI units on each team in Conquest; the Global count until you change it here." },
     Control { id: "conReinforcements", page: Page::Conquest, label: "Reinforcements", kind: Kind::Slider { min: 10, max: 500, step: 10, zero: None }, start: 100, wired: true, help: "Each team's reinforcements, as a percentage of what the battle itself gives (100: its own count)." },
@@ -135,6 +136,7 @@ pub struct HeroRule {
     pub seconds: u32,
     /// 0 the best player, 1 the worst, 2 a random one.
     pub assign: u8,
+    pub humans_only: bool,
     /// Seconds before a fallen hero's team has one again; none: never.
     pub respawn: Option<u32>,
 }
@@ -149,6 +151,7 @@ pub fn hero_rule(values: &Values) -> HeroRule {
         points: value(values, "heroAtPoints").max(0) as u32,
         seconds: value(values, "heroAtTime").max(0) as u32,
         assign: value(values, "heroAssign").clamp(0, 2) as u8,
+        humans_only: value(values, "heroHumansOnly") == 0,
         respawn: (respawn > 0).then_some(respawn as u32),
     }
 }
@@ -202,11 +205,13 @@ mod tests {
     #[test]
     fn the_hero_page_is_the_awards_rule() {
         let mut values = Values::new();
-        assert_eq!(hero_rule(&values), HeroRule { on: true, by_points: true, points: 10, seconds: 60, assign: 0, respawn: Some(90) });
-        for (id, v) in [("heroes", 1), ("heroUnlockBy", 1), ("heroAtTime", 45), ("heroAssign", 2), ("heroReturn", 0)] {
+        assert_eq!(hero_rule(&values), HeroRule { on: true, by_points: true, points: 10, seconds: 60, assign: 0, humans_only: false, respawn: Some(90) });
+        assert_eq!(shown(&values, "heroHumansOnly"), "Off");
+        for (id, v) in [("heroes", 1), ("heroUnlockBy", 1), ("heroAtTime", 45), ("heroAssign", 2), ("heroHumansOnly", 0), ("heroReturn", 0)] {
             set(&mut values, id, v);
         }
-        assert_eq!(hero_rule(&values), HeroRule { on: false, by_points: false, points: 10, seconds: 45, assign: 2, respawn: None });
+        assert_eq!(shown(&values, "heroHumansOnly"), "On");
+        assert_eq!(hero_rule(&values), HeroRule { on: false, by_points: false, points: 10, seconds: 45, assign: 2, humans_only: true, respawn: None });
         assert!(controls(Page::Hero).all(|c| c.wired), "every Hero row is honoured now");
     }
 
@@ -214,8 +219,8 @@ mod tests {
     fn every_page_has_its_controls_in_the_games_order_and_instant_action_has_no_host_page() {
         assert_eq!(controls(Page::Global).map(|c| c.label).collect::<Vec<_>>(), ["AI Units Per Team", "AI Difficulty Level", "Map Playlist", "AI"]);
         assert_eq!(controls(Page::Host).count(), 10);
-        // The game's five rows, the unlock value as Points and as Timer (the game swaps the one row).
-        assert_eq!(controls(Page::Hero).map(|c| c.label).collect::<Vec<_>>(), ["Heroes", "Unlock Hero", "Points", "Timer", "Assign To", "Hero Respawn"]);
+        assert_eq!(controls(Page::Hero).map(|c| c.label).collect::<Vec<_>>(),
+            ["Heroes", "Unlock Hero", "Points", "Timer", "Assign To", "Human players only", "Hero Respawn"]);
         assert!(!Page::of(false).contains(&Page::Host) && Page::of(true).contains(&Page::Host));
         let ids: std::collections::BTreeSet<&str> = CONTROLS.iter().map(|c| c.id).collect();
         assert_eq!(ids.len(), CONTROLS.len(), "ids are unique");

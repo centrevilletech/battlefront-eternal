@@ -131,7 +131,7 @@ fn native_human_kill_player_kills_a_protected_local_player() {
 // and the award swap path both kill a protected player.
 #[test]
 fn hero_award_offer_and_swap_land_while_protected() {
-    use crate::battle::rules::hero_award::{self, HeroAssign, HeroAward, HeroSettings, HeroUnlock};
+    use crate::battle::rules::hero_award::{self, HeroAward, HeroSettings, HeroUnlock};
     let (mut w, _, vc, victim) = protected_player(10);
     let rifle = w.sim.strings.intern_str("inf_rifle");
     let hero_class = w.sim.strings.intern_str("inf_hero");
@@ -150,7 +150,7 @@ fn hero_award_offer_and_swap_land_while_protected() {
         },
     ];
     let mut award = HeroAward::new(
-        HeroSettings { unlock: HeroUnlock::Seconds(0), assign: HeroAssign::Best, respawn: Some(90) },
+        HeroSettings { unlock: HeroUnlock::Seconds(0), ..Default::default() },
         1,
     );
     award.add_points(vc, 10);
@@ -193,7 +193,7 @@ fn hero_award_offer_and_swap_land_while_protected() {
         },
     ];
     let mut award2 = HeroAward::new(
-        HeroSettings { unlock: HeroUnlock::Seconds(0), assign: HeroAssign::Best, respawn: Some(90) },
+        HeroSettings { unlock: HeroUnlock::Seconds(0), ..Default::default() },
         1,
     );
     award2.add_points(bc, 10);
