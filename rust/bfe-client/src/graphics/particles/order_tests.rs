@@ -107,6 +107,7 @@ fn moving_analytic_smoke_splits_enhanced_capsules_before_and_after_distortion() 
     assert!(frame.order.split().1.is_empty());
     input[fx::IN_DRAWS] = 1.;
     frame.publish(&input, &data);
+    frame.pack([1., 0., 0.]);
     assert!(!frame.order.includes(0));
 }
 
@@ -134,15 +135,194 @@ fn scattered_smoke_still_draws_in_two_runs_around_one_bolt() {
         .split()
         .0
         .chunk_by(|a, b| a.draw == b.draw && a.slot + 1 == b.slot);
-    assert_eq!(runs.map(<[_]>::len).collect::<Vec<_>>(), [3, 1, 3]);
+    assert_eq!(runs.map(<[_]>::len).collect::<Vec<_>>(), [1, 3, 1, 3]);
     let depths: Vec<_> = frame.sprites.iter().map(|s| s.position[2]).collect();
     assert_eq!(depths, [-7., -9., -6., -1., -4., -2., -5., -8.]);
-    assert!(!frame.order.includes(2)); // unrelated additive flash
+    assert!(frame.order.includes(2)); // flash retains its place before smoke
+
+    // All smoke now clears the bolt. The second view uses contiguous
+    // buffer slots even though the main view permuted every other birth.
+    data[6][0] = 1.;
+    frame.publish(&input, data.as_flattened());
+    frame.pack([0., 0., 1.]);
+    frame.order.sort([1., 0., 0.]);
+    let runs = frame
+        .order
+        .split()
+        .0
+        .chunk_by(|a, b| a.draw == b.draw && a.slot + 1 == b.slot);
+    assert_eq!(runs.map(<[_]>::len).collect::<Vec<_>>(), [1, 6, 1]);
     for row in &mut data[..6] {
         row[10] = 2.; // flat shadows only
     }
     frame.publish(&input, data.as_flattened());
+    frame.pack([0., 0., 1.]);
     assert!(!frame.order.includes(1));
+}
+
+#[test]
+fn a_bolt_preserves_dust_flash_smoke_order_and_additive_alone_does_not_group() {
+    let mut frame = Frame::new(false, &[0.; 256]);
+    frame.register(0, recipe(false, false));
+    frame.register(
+        1,
+        Recipe {
+            analytic: true,
+            ..recipe(false, true)
+        },
+    );
+    frame.register(2, recipe(false, false));
+    frame.register(3, recipe(true, true));
+    let mut input = [0.; fx::INPUT_LEN];
+    input[fx::IN_OWNERS] = 1.;
+    input[fx::OWNER_AT + 2] = 1.;
+    batch(&mut input, 0, 12, 1, 1);
+    batch(&mut input, 1, 33, 1, 2);
+    batch(&mut input, 2, 51, 1, 3);
+    batch(&mut input, 3, 72, 1, 4);
+    let mut data = [0.; 93];
+    data[14] = -4.;
+    data[35] = -5.;
+    data[53] = -6.;
+    for z in [-2., -9.] {
+        data[74] = z;
+        frame.publish(&input, &data);
+        frame.pack([0., 0., 1.]);
+        assert_eq!(frame.order.anchor(), 0);
+        let expected = [(0, 0), (1, 0), (2, 0)];
+        let start = usize::from(z < -6.);
+        assert_eq!(&sequence(&frame.order)[start..start + 3], &expected);
+    }
+    frame.register(0, recipe(false, true));
+    frame.register(2, recipe(false, true));
+    frame.publish(&input, &data);
+    frame.pack([0., 0., 1.]);
+    assert!(sequence(&frame.order).is_empty());
+}
+
+#[test]
+fn only_airborne_analytic_tracks_can_occlude_a_bolt() {
+    let mut tracks = [0.; 512];
+    tracks[4] = 2.; // ground decal, even though row[13] is zero
+    let mut frame = Frame::new(true, &tracks);
+    frame.register(
+        0,
+        Recipe {
+            analytic: true,
+            ..recipe(false, false)
+        },
+    );
+    frame.register_tracers(1);
+    let mut input = [0.; fx::INPUT_LEN];
+    input[fx::IN_OWNERS] = 1.;
+    input[fx::OWNER_AT + 2] = 1.;
+    batch(&mut input, 0, 12, 2, 1);
+    batch(&mut input, 1, 48, 1, 2);
+    let mut data = [0.; 63];
+    data[14] = -1.;
+    data[32] = -2.;
+    data[50] = -3.;
+    frame.publish(&input, &data);
+    frame.pack([0., 0., 1.]);
+    assert!(!frame.order.includes(1));
+    data[30 + 17] = 1.; // second row now uses the smoke track
+    frame.publish(&input, &data);
+    frame.pack([0., 0., 1.]);
+    assert_eq!(sequence(&frame.order), [(0, 0), (1, 0), (0, 1)]);
+    data[30 + 13] = 4.; // sky layer
+    frame.publish(&input, &data);
+    frame.pack([0., 0., 1.]);
+    assert!(!frame.order.includes(1));
+}
+
+#[test]
+fn sniper_bolts_and_lines_cross_smoke_without_moving_vapour_or_sparks() {
+    let mut frame = Frame::new(true, &[]);
+    frame.register(0, recipe(false, false));
+    frame.register_sniper(1);
+    frame.register_tracers(2);
+    let mut input = [0.; fx::INPUT_LEN];
+    batch(&mut input, 0, 0, 1, 1);
+    batch(&mut input, 1, 21, 5, 2);
+    batch(&mut input, 2, 112, 1, 3);
+    let mut data = [0.; 127];
+    data[2] = -5.;
+    data[114] = -4.;
+    for (row, (z, kind, fade)) in data[21..111].chunks_exact_mut(18).zip([
+        (-8., 2., 0.5), // head
+        (-8., 0., 0.5), // line
+        (-8., 1., 0.5), // vapour
+        (-3., 2., 1.2), // near head
+        (-8., 2., 0.),  // spark
+    ]) {
+        row[2] = z;
+        row[12] = kind;
+        row[15] = fade;
+    }
+    // With and without the separate Enhanced blaster batch.
+    for count in [3., 2.] {
+        input[fx::IN_DRAWS] = count;
+        frame.publish(&input, &data);
+        frame.pack([0., 0., 1.]);
+        assert!(frame.order.includes_sniper());
+        assert_eq!(sequence(&frame.order), [(1, 0), (1, 1), (0, 0)]);
+        let front = frame.order.split().1;
+        assert_eq!(front.len(), if count == 3. { 4 } else { 3 });
+        assert_eq!(
+            front[..3].iter().map(|r| r.slot).collect::<Vec<_>>(),
+            [2, 3, 4]
+        );
+        frame.order.sort([0., 0., -1.]);
+        assert_eq!(sequence(&frame.order)[0], (1, 3));
+        assert_eq!(
+            frame
+                .order
+                .split()
+                .1
+                .iter()
+                .map(|r| r.slot)
+                .collect::<Vec<_>>(),
+            [0, 1, 2, 4]
+        );
+    }
+    for row in data[21..111].chunks_exact_mut(18) {
+        row[12] = 1.;
+    }
+    frame.publish(&input, &data);
+    frame.pack([0., 0., 1.]);
+    assert!(!frame.order.includes_sniper());
+}
+
+#[test]
+fn offscreen_bolts_do_not_split_smoke_but_remain_available_to_another_view() {
+    use bfe_render::math::Frustum;
+    let mut frame = Frame::new(true, &[]);
+    frame.register(0, recipe(false, false));
+    frame.register(1, recipe(true, true));
+    let mut input = [0.; fx::INPUT_LEN];
+    batch(&mut input, 0, 0, 3, 1);
+    batch(&mut input, 1, 63, 2, 2);
+    let mut data = [[0.; 21]; 5];
+    for (row, z) in data.iter_mut().zip([-2., -4., -6., -3., -5.]) {
+        row[2] = z;
+    }
+    data[3][0] = 20.;
+    data[4][0] = 20.;
+    let mut frustum = Frustum::default();
+    frustum.planes[0].n[0] = -1.;
+    frustum.planes[0].c = 10.;
+    frame.publish(&input, data.as_flattened());
+    frame.order.sort_view([0., 0., 1.], 0., &frustum, 0.);
+    assert!(!frame.order.includes(0));
+    let mut eye = Order::new(&[], 5);
+    eye.copy_frame(&frame.order);
+    eye.sort([0., 0., 1.]);
+    assert_eq!(sequence(&eye), [(0, 2), (1, 1), (0, 1), (1, 0), (0, 0)]);
+    // A head beyond the plane can still have an in-view tail.
+    data[4][9] = 11.;
+    frame.publish(&input, data.as_flattened());
+    frame.order.sort_view([0., 0., 1.], 0., &frustum, 0.);
+    assert_eq!(sequence(&frame.order), [(0, 2), (1, 1), (0, 0), (0, 1)]);
 }
 
 #[test]
@@ -162,6 +342,13 @@ fn full_mission_pool_keeps_material_runs_without_allocating_or_spending_draw_rec
     let mut draw = || {
         frame.publish(&input, data.as_flattened());
         frame.pack([0., 0., 1.]);
+        // In this worst case every row has a separate run. Only the
+        // first run of each packed material starts an OpenGL upload.
+        let mut uploads = [0; 2];
+        for run in frame.order.split().0.chunk_by(|a, b| a.draw == b.draw) {
+            uploads[run[0].draw as usize] += usize::from(run[0].slot == 0);
+        }
+        assert_eq!(uploads, [1, 1]);
         eye.copy_frame(&frame.order);
         eye.sort([0., 0., -1.]);
         let (rows, front) = eye.split();

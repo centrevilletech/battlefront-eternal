@@ -266,25 +266,26 @@ impl Resident {
         &self,
         pass: &mut RenderPass<'_>,
         pipes: &Pipelines,
-        wide: bool,
-        depth: &BindGroup,
+        layers: &world::Layers<'_>,
         camera: &[f32; 244],
+        frustum: &bfe_render::math::Frustum,
     ) -> usize {
         if self.draws.is_empty() {
             return 0;
         }
         pass.set_vertex_buffer(0, self.instances.slice(..));
-        pass.set_bind_group(1, depth, &[]);
+        pass.set_bind_group(1, layers.depth, &[]);
         let mut order = self.order.borrow_mut();
-        order.sort([camera[18], camera[22], camera[26]]);
+        let angle = 2. / (camera[5].abs() * camera[67]).max(1.);
+        order.sort_view([camera[18], camera[22], camera[26]], camera[30], frustum, angle);
         let mut count = 0;
         for (record, add, group, instances) in &self.draws {
             if order.includes(*record) {
                 if *record == order.anchor() {
-                    count += self.draw_rows(pass, pipes, wide, order.split().0);
+                    count += self.draw_rows(pass, pipes, layers, order.split().0);
                 }
             } else {
-                pass.set_pipeline(&pipes.variants[usize::from(wide)][usize::from(*add)]);
+                pass.set_pipeline(&pipes.variants[usize::from(layers.wide)][usize::from(*add)]);
                 pass.set_bind_group(2, group, &[]);
                 pass.set_bind_group(3, &self.animation, &[]);
                 pass.draw(0..6, instances.clone());
@@ -300,12 +301,19 @@ impl Resident {
         &self,
         pass: &mut RenderPass<'_>,
         pipes: &Pipelines,
-        wide: bool,
+        layers: &world::Layers<'_>,
         rows: &[fx::particle_order::Row],
     ) -> usize {
         let mut count = 0;
+        let wide = layers.wide;
         for run in rows.chunk_by(|a, b| a.draw == b.draw && a.slot + 1 == b.slot) {
             let first = run[0];
+            if first.kind == Kind::Sniper {
+                let start = u32::from(first.slot);
+                count += layers.draw_streaks(pass, Some(start..start + run.len() as u32));
+                pass.set_vertex_buffer(0, self.instances.slice(..));
+                continue;
+            }
             let base = if first.kind == Kind::Capsule {
                 pass.set_pipeline(&pipes.tracers[usize::from(wide)]);
                 self.tracers.start
@@ -323,24 +331,27 @@ impl Resident {
         count
     }
 
+    pub fn orders_sniper(&self) -> bool {
+        self.order.borrow().includes_sniper()
+    }
+
     pub fn draw_tracers(
         &self,
         pass: &mut RenderPass<'_>,
         pipes: &Pipelines,
-        wide: bool,
-        depth: &BindGroup,
+        layers: &world::Layers<'_>,
     ) -> usize {
-        if self.tracers.is_empty() {
+        if self.tracers.is_empty() && !self.orders_sniper() {
             return 0;
         }
         pass.set_vertex_buffer(0, self.instances.slice(..));
-        pass.set_bind_group(1, depth, &[]);
+        pass.set_bind_group(1, layers.depth, &[]);
         let order = self.order.borrow();
         let (sprites, front) = order.split();
         if !sprites.is_empty() {
-            return self.draw_rows(pass, pipes, wide, front);
+            return self.draw_rows(pass, pipes, layers, front);
         }
-        pass.set_pipeline(&pipes.tracers[usize::from(wide)]);
+        pass.set_pipeline(&pipes.tracers[usize::from(layers.wide)]);
         pass.draw(0..6, self.tracers.clone());
         1
     }

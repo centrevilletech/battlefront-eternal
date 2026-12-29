@@ -425,7 +425,7 @@ impl Images {
                     wide: false,
                 };
                 draws += layers.before_fountains(&mut pass);
-                draws += layers.before_distortion(&mut pass, &values);
+                draws += layers.before_distortion(&mut pass, &values, &frustum);
                 draws +=
                     world
                         .atmosphere

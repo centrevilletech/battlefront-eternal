@@ -833,6 +833,9 @@ fn smoke_covers_only_the_far_bolt_in_either_batch_order() {
     let enhanced = ctx.bridge.effect_batch(
         bfe_render::effect_layout::BLASTER as u32, 0, false, -1, 2, -1, &[],
     ).unwrap();
+    let sniper = ctx.bridge.effect_batch(
+        bfe_render::effect_layout::SNIPER_STREAKS as u32, 0, false, -1, 2, -1, &[],
+    ).unwrap();
     let r = &mut ctx.bridge.r;
     r.effects.particle_order = Order::new(&[], 3);
     r.effects.particle_order.register(smoke, Kind::Sprite);
@@ -851,8 +854,17 @@ fn smoke_covers_only_the_far_bolt_in_either_batch_order() {
         0.2, 0.4, 0., 1., 0.4, 0.8, 0., 1.,
         0.002,
     ]);
-    for (bolt, red) in [(core, 128), (glow, 179), (enhanced, 0)] {
-        let (kind, offset) = if bolt == enhanced { (Kind::Capsule, 63.) } else { (Kind::Bolt, 21.) };
+    r.effects.data[92..129].copy_from_slice(&[
+        1.5, 0., -4., 2.5, 0., -4., 1., 0., 0., 2.,
+        0.2, 0.4, 2., 0., 0., 0.5, 1., 0.,
+        -5., 0., -8., -3., 0., -8., 1., 0., 0., 2.,
+        0.4, 0.8, 2., 0., 0., 0.5, 1., 0.,
+        0.002,
+    ]);
+    for (bolt, kind, offset, red) in [
+        (core, Kind::Bolt, 21., 128), (glow, Kind::Bolt, 21., 179),
+        (enhanced, Kind::Capsule, 63., 0), (sniper, Kind::Sniper, 92., 0),
+    ] {
         r.effects.particle_order.register(bolt, kind);
         for (a, b) in [(1., 2.), (2., 1.)] {
             r.effects.draw_into(&mut r.core, bolt as usize, ctx.target_tex, SIZE, SIZE, 0, 0, 2);
@@ -860,18 +872,22 @@ fn smoke_covers_only_the_far_bolt_in_either_batch_order() {
                 let row = &mut r.effects.input[render::DRAW_AT + i * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
                 row.fill(0.);
                 row[..6].copy_from_slice(&[render::KIND_BATCH as f64, handle as f64, count, 0., at, 2.]);
-                row[render::DRAW_KEY + 1] = if handle == enhanced { 11. } else { 10. };
+                row[render::DRAW_KEY + 1] = if handle == enhanced || handle == sniper { 11. } else { 10. };
                 row[render::DRAW_KEY + 5] = id;
             }
             let view = View { camera: r.core.camera(), view_projection: [0.; 16] };
             let mut list = bfe_render::transparent::List::reserved();
             Source::emit(&mut r.effects, &mut r.core, &view, 0, &mut list.items);
+            let (behind, front) = r.effects.particle_order.split();
+            let slots: Vec<_> = behind.iter().chain(front).filter(|r| r.draw == 1)
+                .map(|r| (r.index, r.slot)).collect();
+            assert_eq!(slots, [(1, 0), (0, 1)]);
             list.order(&[], 0);
             draw_segment(&mut r.core, &view, list.segment(0), &mut [&mut r.effects]);
             let pixels = read_rgba(&r.core.gl);
             assert_eq!(pixel_at(&pixels, 16, 32), [0, 0, 0, 255]);
             let near = pixel_at(&pixels, 48, 32)[0];
-            if bolt == enhanced {
+            if bolt == enhanced || bolt == sniper {
                 assert!(near > 100, "near capsule: {near}");
             } else {
                 assert_near_u8(near, red, 1, "near bolt");

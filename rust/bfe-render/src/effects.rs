@@ -123,6 +123,7 @@ struct FixedValue<L> {value:MaterialValue,location:Option<L>,cache:usize,data:Ve
 struct Batch<C: HasContext> {
     corner: u32,
     locations: Vec<u32>,
+    first_instance: usize,
     program: usize,
     texture: Option<C::Texture>,
     blend: Blend,
@@ -583,6 +584,7 @@ impl<C: HasContext> EffectsPass<C> {
         self.batches.push(Batch {
             corner,
             locations: attributes.chunks_exact(2).map(|a| a[0]).collect(),
+            first_instance: 0,
             program: program as usize, texture: if texture < 0 { None } else { core.textures.get(texture as usize).copied() }, blend: b,
             vao, vbo, retained:vec![], capacity: 0, fixed_instances:false,bounded:false,multiplier:1,constants:vec![],sizes, stride, owner: if owner < 0 { None } else { Some(owner as usize) }, slots,
             camera_slots: ["projectionMatrix", "modelViewMatrix"].map(|name| p.uniforms.iter().find(|u| u.0 == name).and_then(|u| u.1.clone())),
@@ -1277,6 +1279,42 @@ impl<C: HasContext> EffectsPass<C> {
         self.draw_batch_rows(core, e, &[]);
     }
 
+    // Gather each material once, before any of this view's runs draw.
+    // Batch values (including pixelAngle) stay after the original planes.
+    fn pack_particles(&mut self) {
+        let draws = self.input[DRAW_AT..].as_chunks::<DRAW_STRIDE>().0;
+        let mut valid = true;
+        self.particle_order.pack(|row, slot| {
+            let draw = &draws[row.draw as usize];
+            let count = draw[2] as usize;
+            let Some(b) = self.batches.get_mut(draw[1] as usize) else {
+                valid = false;
+                return false;
+            };
+            if count > b.capacity || b.stride != row.kind.stride() {
+                valid = false;
+                return false;
+            }
+            let data = &self.data[draw[4] as usize..];
+            let out = &mut b.retained[slot as usize * b.stride..][..b.stride];
+            let i = row.index as usize;
+            if b.interleaved {
+                out.copy_from_slice(&data[i * b.stride..][..b.stride]);
+            } else {
+                let mut offset = 0;
+                for &size in &b.sizes {
+                    let start = offset * count + i * size;
+                    out[offset..offset + size].copy_from_slice(&data[start..][..size]);
+                    offset += size;
+                }
+            }
+            true
+        });
+        if !valid {
+            self.particle_order.clear();
+        }
+    }
+
     fn draw_batch_rows<M: MultiDraw>(&mut self, core: &mut Core<C, M>, e: [usize; 5], rows: &[particle_order::Row]) {
         let [bi, count, from, at, capacity] = e;
         let Some(b) = self.batches.get_mut(bi) else { return };
@@ -1287,14 +1325,10 @@ impl<C: HasContext> EffectsPass<C> {
         let (count,from)=(span.count,span.from);
         self.clipped=self.clipped.saturating_add(requested.saturating_sub(if b.fixed_instances{count/b.multiplier.max(1)}else{count}) as u64);
         if count==0{return;}
-        let count = if rows.is_empty() {
-            count
-        } else {
-            if from != 0 || rows.len() > count || rows.iter().any(|r| r.index as usize >= count) {
-                return;
-            }
-            rows.len()
-        };
+        let first = rows.first().map_or(0, |r| r.slot as usize);
+        if !rows.is_empty() && (from != 0 || first + rows.len() > count) {
+            return;
+        }
         let gl = &core.gl;
         let (state, stats) = (&mut core.state, &mut core.stats);
         unsafe {
@@ -1306,31 +1340,16 @@ impl<C: HasContext> EffectsPass<C> {
                 b.retained.resize(b.capacity*b.stride,0.);
                 stats.gl_calls += 1;
             }
-            if !b.fixed_instances && from < count && b.stride > 0 {
+            if first == 0 && !b.fixed_instances && from < count && b.stride > 0 {
                 let n = count - from;
                 let upload = &mut b.retained[from * b.stride..count * b.stride];
-                if !rows.is_empty() {
-                    // Gather the run into the admitted buffer. In particular,
-                    // capsule planes and their trailing pixelAngle still
-                    // use the whole publication's stride and value offset.
-                    for (out, row) in upload.chunks_exact_mut(b.stride).zip(rows) {
-                        let i = row.index as usize;
-                        if b.interleaved {
-                            out.copy_from_slice(&self.data[at + i * b.stride..][..b.stride]);
-                        } else {
-                            let mut offset = 0;
-                            for &size in &b.sizes {
-                                let start = at + offset * span.source + i * size;
-                                out[offset..offset + size].copy_from_slice(&self.data[start..][..size]);
-                                offset += size;
-                            }
-                        }
+                if rows.is_empty() {
+                    if b.interleaved {
+                        upload.copy_from_slice(&self.data[at..at+n*b.stride]);
+                    } else {
+                        interleave(&mut self.staging, &self.data, at, n, span.source, &b.sizes, b.stride);
+                        upload.copy_from_slice(&self.staging);
                     }
-                } else if b.interleaved {
-                    upload.copy_from_slice(&self.data[at..at+n*b.stride]);
-                } else {
-                    interleave(&mut self.staging, &self.data, at, n, span.source, &b.sizes, b.stride);
-                    upload.copy_from_slice(&self.staging);
                 }
                 gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, (from * b.stride * 4) as i32, bytes(upload));
                 stats.gl_calls += 1;
@@ -1394,6 +1413,18 @@ impl<C: HasContext> EffectsPass<C> {
             state.depth_write(gl, stats, write);
             blending(gl, state, stats, &b.blend);
             gl.bind_vertex_array(Some(b.vao));
+            // GLES has no portable base-instance draw. Move only the
+            // instance attributes, restoring zero for an ordinary batch.
+            if first != b.first_instance {
+                let mut offset = first * b.stride;
+                for (&location, &size) in b.locations.iter().zip(&b.sizes) {
+                    gl.vertex_attrib_pointer_f32(location, size as i32, glow::FLOAT, false, (b.stride * 4) as i32, (offset * 4) as i32);
+                    offset += size;
+                    stats.gl_calls += 1;
+                }
+                b.first_instance = first;
+            }
+            let count = if rows.is_empty() { count } else { rows.len() };
             gl.draw_elements_instanced(glow::TRIANGLES, b.index_count, glow::UNSIGNED_SHORT, 0, count as i32);
             core.profile.draw(b.index_count.max(0) as u64,count as u64,1);
             stats.gl_calls += 2;
@@ -1607,7 +1638,8 @@ impl<C: HasContext, M: MultiDraw> Source<C, M> for EffectsPass<C> {
         self.upload_owners(core);
         self.particle_order.collect(&self.input, &self.data);
         let v = &view.camera.view;
-        self.particle_order.sort([v[2] as f32, v[6] as f32, v[10] as f32]);
+        self.particle_order.sort_view([v[2] as f32, v[6] as f32, v[10] as f32], v[14] as f32, &view.camera.frustum, 0.);
+        self.pack_particles();
         // Keep the two scene-copy boundaries and the bounded transparent
         // list. Each placeholder draws its runs from the same publication.
         let (sprites, front) = self.particle_order.split();

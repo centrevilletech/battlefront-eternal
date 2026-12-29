@@ -60,7 +60,7 @@ source images and attachments, then replays draw registrations using stable ids.
 | Texture filtering | Anisotropy was already wired to loaded textures. The difference is strongest at grazing angles and can be obscured by the original blur. | Verified real pixel differences with a mipmapped oblique texture; clamp the effective setting and label the base mode as trilinear. |
 | Bloom | Soft focus only mixed a reduced-size frame back into the image. It did not bloom highlights. | Separate soft-threshold extraction and separable blur at quarter width/height, combined without changing exposure or color space. |
 | Particle/wall cuts | Depth testing sliced flat sprites sharply at opaque surfaces. Double-sided batches also drew twice. | Snapshot opaque depth once before particles and fade billboards/streaks as they approach it. Keep depth testing and flat decals intact. Each instance draws once. |
-| Smoke and blaster bolts | The first use of a Classic material decided which effect covered the other. Enhanced bolts always drew after smoke. | Both renderers compare each bolt head with the current smoke positions along the view axis. Split material batches where a bolt passes behind smoke, keeping the Classic glow and core together. A long streak crossing a cloud uses its head for the whole streak. |
+| Particle smoke and blaster bolts | The first use of a Classic material decided which effect covered the other. Enhanced bolts always drew after particle smoke. | Both renderers compare Classic, Enhanced and sniper bolt heads with CPU and analytic smoke sprites along the view axis. Each streak uses its head for the whole length. The Classic glow and core stay together. Separate Enhanced destruction smoke, jetpack smoke, rolling dust and sniper vapour retain their own layers. |
 | 2005 effect models | Every model particle took a random orientation at birth and glowed additive through both faces, so the shield generator's glass tank tumbled and washed out to a milky white. | A 2005 model particle stands as its effect is turned (plus its start rotation and spin about its up axis), and one whose material blends by alpha lays its texture over the scene by that alpha. Lightning balls and other additive models keep the glow; 2004 effect models keep the random turn and the additive glow. |
 | 2005 particle colour keys | A particle spawned in hue, saturation and value turned to red, green and blue at birth, and its colour keys then moved red, green and blue: a grey smoke whose value key brightens it turned blue, a darkening one yellow or salmon, and landmine dirt violet. | In a 2005 battle such a particle keeps hue, saturation and value until it is drawn, its keys move those three, and those emitters are presented on the CPU (the analytic track moves red, green and blue). 2004 effects are unchanged. |
 | Frame overhead | Unused depth resolves, two-triangle fullscreen passes, and unconditional far-scene texture reads. | Disable unused resolves, use fullscreen triangles, and sample the far image only within the dissolve. Reject hidden far fragments before texture reads. |
@@ -94,8 +94,9 @@ guarantee perfectly continuous subpixel motion at every distance or setting.
   targets: on OpenGL ES 3.0 and 3.1 without them, or once a driver refuses one
   of its images, the haze is left out for the battle. A frame
   with no haze particle in view runs none of it.
-- Particles use one draw per batch instead of two. This reduces submission and
-  vertex work; actual frame-time savings depend on the workload and GPU.
+- Particle batches draw both faces in one pass. Where visible bolts cross
+  smoke, a material can require several draw ranges. OpenGL uploads that
+  material once per view. WebGPU shares the frame upload across views.
 - All enabled AA modes finish with one FXAA fullscreen pass; the 2x/4x/8x
   modes also multisample geometry. FXAA-only uses no MSAA buffers. Supported
   sample counts vary by GPU; diagnostics reports both samples and `postAA`.

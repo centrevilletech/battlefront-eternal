@@ -474,17 +474,29 @@ fn smoke_covers_only_the_far_bolt_in_either_batch_order() {
         row[..8].copy_from_slice(&[x, 0., z, red, 0., 0., 1., size]);
         row[19..].fill(1.);
     }
-    for (swbf2, enhanced) in [(false, false), (true, false), (true, true)] {
+    for (swbf2, enhanced, sniper) in [
+        (false, false, false), (true, false, false), (true, true, false), (true, true, true),
+    ] {
         let (mut world, mut actors, _) = actor_scene();
         let mut sprites = Frame::new(swbf2, &[]);
         sprites.register(0, Recipe { image: 0, analytic: false, bolt: false, additive: false });
-        if enhanced {
+        if sniper {
+            sprites.register_sniper(1);
+            data.as_flattened_mut()[21..58].copy_from_slice(&[
+                0.3, 0., 0.3, 0.7, 0., 0.3, 1., 0., 0., 2.,
+                0.1, 0.2, 2., 0., 0., 0.5, 1., 0.,
+                -0.7, 0., 0.6, -0.3, 0., 0.6, 1., 0., 0., 2.,
+                0.1, 0.2, 2., 0., 0., 0.5, 1., 0.,
+                0.002,
+            ]);
+        } else if enhanced {
             sprites.register_tracers(1);
-            data.as_flattened_mut()[21..49].copy_from_slice(&[
+            data.as_flattened_mut()[21..50].copy_from_slice(&[
                 0.3, 0., 0.3, -0.7, 0., 0.6,
                 0.7, 0., 0.3, -0.3, 0., 0.6,
                 1., 0., 0., 1., 1., 0., 0., 1.,
                 0.1, 0.2, 0., 1., 0.1, 0.2, 0., 1.,
+                0.002,
             ]);
         } else {
             sprites.register(1, Recipe { image: 0, analytic: false, bolt: true, additive: swbf2 });
@@ -498,9 +510,12 @@ fn smoke_covers_only_the_far_bolt_in_either_batch_order() {
                 row[..6].copy_from_slice(&[fx::KIND_BATCH as f64, i as f64, count, 0., at, count]);
                 row[fx::DRAW_KEY + 5] = order;
             }
+            if sniper {
+                world.set_sniper(Some([1, 2]), &rows, data.as_flattened());
+            }
             let sprites = world.particles.as_mut().unwrap();
             sprites.publish(&rows, data.as_flattened());
-            sprites.pack([0., 0., -1.]);
+            sprites.pack_view(&view);
             let resident = world.prepare(&device, &queue, &pipeline, &mut actors).unwrap();
             pipeline.draw(&device, &queue, resident, &view, &target);
             let pixels = read_pixels(&device, &queue, &target.color);

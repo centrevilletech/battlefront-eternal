@@ -1304,6 +1304,11 @@ impl Combat {
         // SniperTrace's two instanced draws: capsules (bolts, tracer lines,
         // vapour, sparks), then flares.
         let streaks = bridge.effect_batch(bfe_render::effect_layout::SNIPER_STREAKS as u32, 0, shadow_cascades > 0, -1, sn::STREAKS as u32, -1, &[])?;
+        if let Some(frame) = &mut particles.modern {
+            frame.register_sniper(streaks);
+        } else {
+            bridge.r.effects.particle_order.register(streaks, bfe_render::effects::particle_order::Kind::Sniper);
+        }
         let flares = bridge.effect_batch(bfe_render::effect_layout::SNIPER_FLARES as u32, 0, shadow_cascades > 0, -1, sn::FLARES as u32, -1, &[])?;
         let streaks_at = particles.words;
         particles.words += STREAK_FLOATS + FLARE_FLOATS;

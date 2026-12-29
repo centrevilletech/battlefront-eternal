@@ -79,9 +79,8 @@ impl Frame {
     }
 
     pub(crate) fn register(&mut self, handle: u32, recipe: Recipe) {
-        if let Some(kind) = Kind::sprite(recipe.analytic, recipe.bolt, recipe.additive) {
-            self.order.register(handle, kind);
-        }
+        let kind = Kind::sprite(recipe.analytic, recipe.bolt, recipe.additive);
+        self.order.register(handle, kind);
         let index = handle as usize;
         if index >= self.materials.len() {
             self.materials.resize(index + 1, None);
@@ -103,6 +102,10 @@ impl Frame {
     pub(crate) fn register_tracers(&mut self, handle: u32) {
         self.tracer_handle = Some(handle as usize);
         self.order.register(handle, Kind::Capsule);
+    }
+
+    pub(crate) fn register_sniper(&mut self, handle: u32) {
+        self.order.register(handle, Kind::Sniper);
     }
 
     // Enhanced light streaks publish four planes instead of interleaved
@@ -219,10 +222,26 @@ impl Frame {
         self.draws.sort_unstable_by_key(|d| (d.order, d.batch));
     }
 
-    /// Scattered births on either side of one bolt should still take
-    /// only two smoke draws. Permute each material in place before upload.
+    #[cfg(test)]
     pub(super) fn pack(&mut self, axis: [f32; 3]) {
         self.order.sort(axis);
+        self.pack_sorted();
+    }
+
+    pub(super) fn pack_view(&mut self, view: &crate::scene::View) {
+        use bfe_render::math::{self, Frustum};
+        let projection = std::array::from_fn(|i| view.values[i]);
+        let matrix = std::array::from_fn(|i| view.values[16 + i]);
+        let frustum = Frustum::from_matrix(&math::mul(&projection, &matrix));
+        self.order.sort_view(
+            [2, 6, 10].map(|i| matrix[i] as f32), matrix[14] as f32, &frustum, 0.,
+        );
+        self.pack_sorted();
+    }
+
+    /// Scattered births on either side of one bolt should still take
+    /// only two smoke draws. Permute each material in place before upload.
+    fn pack_sorted(&mut self) {
         if self.order.split().0.is_empty() {
             return;
         }
@@ -233,12 +252,16 @@ impl Frame {
         self.destinations.clear();
         self.destinations.extend(0..self.sprites.len() as u32);
         self.order.pack(|row, slot| {
+            if row.kind == Kind::Sniper {
+                return false; // the separate sniper upload stays in owner order
+            }
             let base = if row.kind == Kind::Capsule {
                 self.tracers.start
             } else {
                 starts[row.draw as usize]
             };
             self.destinations[(base + u32::from(row.slot)) as usize] = base + u32::from(slot);
+            true
         });
         for i in 0..self.destinations.len() {
             while self.destinations[i] as usize != i {

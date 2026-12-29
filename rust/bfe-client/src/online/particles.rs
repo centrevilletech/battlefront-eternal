@@ -56,10 +56,11 @@ const CAPACITY: usize = 1024;
 const MISSION_CAPACITY: usize = 4096;
 // The larger (2004) effect pool, one drop-shadow batch and at most a core
 // plus two glow strips for each local or replicated round. An Enhanced
-// capsule replaces those three strips.
+// capsule replaces those three strips. Sniper streaks have their own pool.
 pub(crate) const SORT_ROWS: usize = {
     use bfe_presentation::ordnance_layout::ordnance_limits as limits;
     16384 + MISSION_CAPACITY + 3 * (limits::RECORDS + limits::NET_SLOTS)
+        + bfe_presentation::sniper_layout::sniper_limits::STREAKS
 };
 // The 2004 game's drop shadow under a soldier: a blurred standing figure, head at the image's top row.
 const DROP_SHADOW_TEXTURE: &str = "player_shadow";
@@ -395,7 +396,8 @@ impl Prepared {
             batches.push(Batch { target: BatchTarget::Effect(handle), analytic: recipe.analytic, at, stride, capacity, count: 0, order: 0 });
             if let Some(frame) = &mut modern {
                 frame.register(handle, recipe);
-            } else if let Some(kind) = render::particle_order::Kind::sprite(recipe.analytic, recipe.bolt, recipe.additive) {
+            } else {
+                let kind = render::particle_order::Kind::sprite(recipe.analytic, recipe.bolt, recipe.additive);
                 bridge.r.effects.particle_order.register(handle, kind);
             }
         }
