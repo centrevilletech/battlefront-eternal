@@ -498,7 +498,10 @@ impl Cameras {
             // The poses are still the last body's, and its roll is not this one's.
             self.roll = Default::default();
         } else if let Some(views) = views.filter(|_| lease.is_none()) {
-            (x[f::DIVE], roll) = self.roll.frame(views.side_roll(receiver.clock.shown));
+            let shown = prediction
+                .swbf2_predicted_ticks()
+                .map_or(receiver.clock.shown, |(_, s)| s);
+            (x[f::DIVE], roll) = self.roll.frame(views.side_roll(shown));
         }
         if let Some(walker) = &prediction.walker {
             x[f::FEET..f::FEET + 3].copy_from_slice(&walker.position);
