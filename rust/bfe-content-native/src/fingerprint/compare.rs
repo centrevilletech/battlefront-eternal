@@ -35,7 +35,7 @@ fn part(row: &str) -> &'static str {
 }
 
 fn generation(value: &Value) -> Option<u32> {
-    value.as_u64().and_then(|generation| u32::try_from(generation).ok())
+    value.as_u64().and_then(|generation| u32::try_from(generation).ok()).filter(|&n| n > 0)
 }
 
 /// A battle's digest ([`super::hash_for_family`]'s) and what its copy tells of itself beside it:
@@ -147,11 +147,14 @@ mod tests {
         let told = |prepared: Value, armies: &str| serde_json::json!({"prepared": prepared, "parts": {"armies": armies}});
         let ours = told(26.into(), "00112233aabb");
         let act = |server: &Value| difference(&ours, server, Some(26)).map(|difference| difference.act);
-        for prepared in [Value::Null, "25".into(), 4_000_000_000_u32.into(), (-1).into()] {
+        for prepared in [Value::Null, 0.into(), "25".into(), 4_000_000_000_u32.into(), (-1).into()] {
             assert_eq!(act(&told(prepared, "ffeeddccbbaa")), Some(Act::Unclear));
         }
         assert_eq!(difference(&told(Value::Null, "00112233aabb"), &told(26.into(), "ffeeddccbbaa"), Some(26)).unwrap().act, Act::Unclear);
         assert_eq!(difference(&told(22.into(), "00112233aabb"), &told(26.into(), "ffeeddccbbaa"), None).unwrap().act, Act::Unclear);
+        let (_, unnumbered) = describe(&copy(0, 300), "?map=arena&mission=arena_c").unwrap();
+        assert!(unnumbered.get("prepared").is_none());
+        assert_eq!(difference(&unnumbered, &told(26.into(), "ffeeddccbbaa"), Some(26)).unwrap().act, Act::Unclear);
         for part in ["", "ffeeddccbba", "FFEEDDCCBBAA", "a part of text"] {
             assert_eq!(act(&told(22.into(), part)), None);
         }
