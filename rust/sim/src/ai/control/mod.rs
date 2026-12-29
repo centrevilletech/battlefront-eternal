@@ -3537,10 +3537,12 @@ impl Core {
         let range_weapon = selected.unwrap_or(weapon);
         let range = self.combat_query(w, ci, |w| w.weapons_effective_range(ci, range_weapon));
         let locked = current.is_some_and(|current| w.repair_matches(target,current));
-        if station && !locked && self.walk_failed(ci) {
+        let close = distance < range * range && (locked || distance < 25.0);
+        // A short step can fail at a ledge while the cutter is already in range.
+        // Give it the usual time to acquire its lock before abandoning this job.
+        if station && !close && !locked && self.walk_failed(ci) {
             return self.give_up(&*w, ci, target, ammo);
         }
-        let close = distance < range * range && (locked || distance < 25.0);
         // Reservation touch.
         let owner_ref = EntRef { unit, generation: w.unit_scalars(unit).generation };
         self.reserve_repair(owner_ref, job.target, ammo, now);

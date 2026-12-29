@@ -134,6 +134,43 @@ fn far_station_health(arena: &Arena) -> f64 {
 }
 
 #[test]
+fn a_pilot_can_reach_a_station_inside_a_hub_despite_a_nearer_isolated_centre() {
+    let pilot = rifle(1.0, 0.0, 0.0, 0.0);
+    let station = BuildingSpec { name: "station", team: 1.0, pos: [0.0, 0.0, 14.0], health: 100.0, targetable: false };
+    let goals = vec![deathmatch(1, 100.0), Op::Health { name: station.name, value: 50.0 }];
+    let supply = crate::gen::PbSupply { position: station.pos, radius: 8.0, delay: 0.1, health: 10.0, ..Default::default() };
+    // Each island has a walking link, but only the first disc contains both ends.
+    let hubs = [(pilot.pos, 20.0), ([0.0, 0.0, -30.0], 2.0), ([0.0, 0.0, 20.0], 2.0), ([0.0, 0.0, 30.0], 2.0)];
+    let plan = swbf2_plan_json(&hubs, &[(0, 1), (2, 3)]);
+    let rules = ArenaRules::Station { goals, enhanced: true, server: true, supply, plan, second: None };
+    let mut arena = Arena::build_with_wall(&[pilot], Some(station), 9999, rules, false);
+    arena.activate();
+    for _ in 0..600 {
+        arena.step_one();
+        if station_frame(&arena).health == 100.0 && arena.unit_pos(0)[2] > 5.0 { return; }
+    }
+    panic!("the pilot never reached and repaired the station");
+}
+
+#[test]
+fn a_failed_short_step_does_not_cancel_a_station_already_in_cutter_range() {
+    let mut arena = station_arena(&[rifle(1.0, 0.0, 0.0, std::f64::consts::PI)], true, true, 1.0, 50.0, true);
+    let mut injected = false;
+    for _ in 0..300 {
+        if repairing(&arena, 0) && arena.w.sim.store.unit.get(arena.units[0]).unwrap().combat.repair_target.is_none() {
+            if let Some(agent) = arena.controller_mut(0).agent.as_mut() {
+                agent.helper.obs.failed = true;
+                injected = true;
+            }
+        }
+        arena.step_one();
+        if station_frame(&arena).health == 100.0 { break; }
+    }
+    assert!(injected);
+    assert_eq!(station_frame(&arena).health, 100.0);
+}
+
+#[test]
 fn a_pilot_skips_a_nearer_wreck_on_a_disconnected_route_or_another_deck() {
     for (height, connected) in [(0.0, false), (16.0, true)] {
         let mut arena = station_walk_arena(height, connected, false, 0.0);

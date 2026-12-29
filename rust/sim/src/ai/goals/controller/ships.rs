@@ -148,11 +148,13 @@ fn deck_hub(graph: &Swbf2Graph, at: Vec3) -> Option<usize> {
         .filter(|&hub| horizontal(graph.hubs[hub].pos(), at) <= HUB_REACH + graph.hubs[hub].radius)
 }
 
-/// Check the same walking links as a ship system before claiming a droid.
+/// Require a nearby deck and use the walker's own hub and corridor attachments.
+/// The nearest hub centre can belong to an isolated disc outside the walk.
 pub(in crate::ai) fn station_reachable(graph: &Swbf2Graph, from: Vec3, to: Vec3) -> bool {
     if (from.y - to.y).abs() > DECK_REACH { return false; }
-    let (Some(start), Some(end)) = (nearest_soldier_hub(graph, from), deck_hub(graph, to)) else { return false };
-    graph.hub_route_distance(start, end, super::super::reach::SOLDIER_MASK, false).reachable
+    let mask = super::super::reach::SOLDIER_MASK;
+    graph.hubs.iter().any(|hub| hub.valid && hub.mask & mask != 0 && horizontal(hub.pos(), to) <= HUB_REACH + hub.radius)
+        && graph.best_hub_route_2d(from, to, mask, false).is_some()
 }
 
 /// Only a pilot still roaming on foot may leave that walk for a station.
