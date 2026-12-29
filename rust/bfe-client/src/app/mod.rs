@@ -1305,6 +1305,12 @@ impl StandaloneWindowApp {
             Self::pause_optional_work(&mut self.additions, &mut self.later);
             return;
         }
+        if let Some(folder) = self.shell.as_ref().and_then(|shell| shell.late_look()) {
+            eprintln!("mods: reloading the menu with their look");
+            self.menu_after_add = true;
+            self.state = AppState::StartupLoader(StartupContentState::Ready(folder));
+            return;
+        }
         // Files added since the content was prepared come first: seconds of work, under the
         // preparation's lock like the optional work.
         if let Some(folder) = content.as_ref().filter(|_| self.later.is_none() && self.later_reload.is_none()) {
@@ -3937,6 +3943,10 @@ impl StandaloneWindowApp {
                         StartupContentState::Ready(dir) if update_view.is_none() => Some(dir.clone()),
                         _ => None,
                     };
+                    // The mods are read off this thread, and the menus wait for them only briefly.
+                    let ready_dir = ready_dir.filter(|dir| {
+                        self.shell.as_mut().is_none_or(|shell| shell.mods_ready(dir, &self.settings))
+                    });
                     let presented = Instant::now();
                     if let Some((fb, sz)) = blit_info {
                         self.blit_framebuffer_to_window(fb, sz)?;

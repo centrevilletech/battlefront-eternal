@@ -167,6 +167,8 @@ export component GameUi inherits Window {
     in property <string> version-text: "";
     // The updater's line under the version line on the main menu (app/updates.rs).
     in property <string> mod-wait: "";
+    // The wait can end by playing without the mods.
+    in property <bool> mod-wait-skip: false;
     in property <string> update-text: "";
     // Moving between screens (motion.slint): the screen being left stays drawn while it leaves,
     // with what it showed when the move began (each screen has its own rows, and only the screen
@@ -245,6 +247,7 @@ export component GameUi inherits Window {
     callback row-selected(int);
     callback row-activated(int);
     callback back-activated();
+    callback mods-skipped();
     callback theme-changed(int);
     callback profile-edited(string);
     callback profile-saved(string);
@@ -374,7 +377,7 @@ export component GameUi inherits Window {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
         }
 
-        // Back is the only action until the current list is available.
+        // Until the current list is available the player can go back or play without mods.
         if root.shell-visible && !root.gameplay && root.mod-wait != "": Rectangle {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             BackdropMovies {
@@ -388,6 +391,8 @@ export component GameUi inherits Window {
                 layout: ScreenLayout.wide;
                 left-highlighted: true;
                 left-activated => { root.back-activated(); }
+                right-label: root.mod-wait-skip ? Theme.localized("CLASSIC ONLY") : "";
+                right-activated => { root.mods-skipped(); }
                 Text {
                     width: frame.body-width; height: frame.body-height;
                     text: root.mod-wait;
