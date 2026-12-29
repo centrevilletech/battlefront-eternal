@@ -1899,17 +1899,21 @@ impl Characters {
             })
         }
     }
-    pub(crate) fn flag_carrier_head(&mut self, id: (u32, u32), in_space: bool) -> Option<[f64; 3]> {
-        // A hidden pilot's soldier record can stay at boarding while the craft
-        // moves. Use the published flag position until the pilot gets out.
-        if in_space && self.hidden_crew.contains(&id) {
-            return None;
-        }
+    pub(crate) fn flag_carrier_head(&mut self, id: (u32, u32), last_seated: Option<u32>) -> Option<[f64; 3]> {
         let &i = self.leases.get(&id)?;
-        if self.slots[i].id != Some(id) {
+        let slot = &self.slots[i];
+        if slot.id != Some(id) {
             return None;
         }
-        let m_idx = self.slots[i].model;
+        // The seat map can clear before the displayed pose has left the
+        // frozen network sample. Wait for an on-foot sample of this life.
+        if last_seated.is_some_and(|tick| {
+            let shown = clock_of(self.ahead, self.shown, slot.id);
+            slot.actor.state_at(shown).tick <= tick
+        }) {
+            return None;
+        }
+        let m_idx = slot.model;
         let head = self.models[m_idx]
             .class
             .animation
@@ -3144,13 +3148,24 @@ mod thrown_tests {
     }
 
     #[test]
-    fn space_flag_indicator_follows_the_craft_while_the_pilots_body_is_hidden() {
+    fn space_flag_indicator_uses_network_seats_until_the_exit_pose_is_shown() {
+        use crate::local::space::{Counts, History};
         use crate::online::flags::Flags;
+        use crate::online::space_receiver::{OnlineSpace, SpaceClientMeta};
         use bfe_sim::battle::ctf::FlagSight;
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::space::{bounds::SpaceBounds, SpaceClientData};
+        use bfe_sim::wire::{buffered::Encoder, space, PositionBounds};
+
         let (mut chars, unit) = flag_carrier();
+        let mut flags = Flags::empty();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.registry, receiver.welcomed) = (true, true);
+        receiver.space = Some(History::new(Counts { fighters: 1, ..Default::default() }));
         let mut flag = FlagSight {
             team: 0,
-            position: [5., 0., -2.],
+            position: [8., 1., -2.],
             carrier: Some((3, 1)),
             dropped: false,
             home_in: None,
@@ -3158,29 +3173,90 @@ mod thrown_tests {
             map_scale: None,
             geometry: None,
         };
-        let marker = |chars: &mut Characters, flag: &FlagSight| Flags::indicator_world(chars, Some(unit), true, flag);
-        let boarding = marker(&mut chars, &flag);
-        assert_eq!(boarding, [5., 2.25, -2.]);
+        let marker = |flags: &mut Flags, receiver: &Receiver, chars: &mut Characters, flag: &FlagSight| {
+            flags.indicator_world(0, receiver, chars, flag.carrier.map(|_| unit), flag)
+        };
+        // Instant Action hides enclosed pilots but still samples their live bodies.
         chars.hidden_crew.push(unit);
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [5., 2.25, -2.]);
+        chars.hidden_crew.clear();
+
+        let data = SpaceClientData {
+            bounds: SpaceBounds::from_world_json(&bfe_content::Value::Null),
+            world_anims: Default::default(),
+            profiles: vec![Default::default()],
+            pads: vec![],
+            fighter_pad_indices: vec![0],
+            fighter_slots: 1,
+            buildings: vec![],
+            turret_buildings: vec![],
+            doors: vec![],
+            weapon_hashes: vec![],
+        };
+        receiver.space_online = Some(Box::new(OnlineSpace::new(
+            SpaceClientMeta::from_client_data(data, None), PositionBounds::LEGACY,
+        )));
+        let seats = |receiver: &mut Receiver, tick, entries: &[space::SeatEntry]| {
+            let mut payload = space::REVISION.to_le_bytes().to_vec();
+            space::write_seats(entries, &mut payload).unwrap();
+            let field = WireField {
+                id: f64::from(space::SEATS_FIELD_ID),
+                schema: f64::from(space::FIGHTER_SCHEMA),
+                generation: 1.,
+                payload,
+            };
+            let snapshot = WireSnapshot { tick, epoch: 1., slots: vec![], world: vec![field] };
+            let mut encoder = Encoder::new(8);
+            for part in encoder.encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+                receiver.message(false, part, tick * 1000. / 60.);
+            }
+            assert_eq!(receiver.error(), None);
+            assert_eq!(receiver.swbf2_summary_tick(), tick);
+        };
+        let pilot = space::SeatEntry { unit_slot: unit.0 as u16, is_chair: false, seat: 0, mount_index: 0 };
+        seats(&mut receiver, 6., &[space::SeatEntry { is_chair: true, ..pilot }]);
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [5., 2.25, -2.]);
+        seats(&mut receiver, 9., &[pilot]);
+        assert!(receiver.is_space_seated(unit.0));
         flag.position = [80., 20., 40.];
-        assert_eq!(marker(&mut chars, &flag), [80., 22.35, 40.]);
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [80., 22.35, 40.]);
+        seats(&mut receiver, 12., &[space::SeatEntry { seat: 1, ..pilot }]);
         flag.position = [90., 0., 50.];
-        let (landed, calls) = bfe_test_alloc::measure_thread(|| marker(&mut chars, &flag));
+        let (landed, calls) = bfe_test_alloc::measure_thread(|| marker(&mut flags, &receiver, &mut chars, &flag));
         assert_eq!(calls, 0);
         assert_eq!(landed, [90., 2.35, 50.]);
-        assert_eq!(Flags::indicator_world(&mut chars, Some(unit), false, &flag), boarding);
 
-        // Leaving the craft restores the head anchor. A previous life hidden
-        // in the same slot must not suppress this one.
-        chars.hidden_crew.clear();
-        chars.hidden_crew.push((unit.0, 0));
+        // The seat field can arrive first. A long move cuts the animation
+        // history as soon as the soldier's position record arrives.
+        seats(&mut receiver, 15., &[]);
+        assert!(!receiver.is_space_seated(unit.0));
         flag.position = [94., 0., 50.];
-        chars.publish(unit, 0, State { position: flag.position, tick: 5, ..State::default() });
-        chars.shown = 5.;
-        assert_eq!(marker(&mut chars, &flag), [94., 2.25, 50.]);
+        chars.shown = 13.;
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.35, 50.]);
+        chars.publish(unit, 0, State { position: flag.position, tick: 15, discontinuity: true, ..State::default() });
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.25, 50.]);
+
+        // A short exit interpolates. Keep the marker off the old sample
+        // until the display clock reaches the exit, but only for this life.
+        seats(&mut receiver, 18., &[pilot]);
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.35, 50.]);
+        seats(&mut receiver, 21., &[]);
+        flag.position = [96., 0., 50.];
+        chars.publish(unit, 0, State { position: flag.position, tick: 21, ..State::default() });
+        chars.shown = 18.;
+        assert_eq!(chars.feet_world(unit), Some([95., 0., 50.]));
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 2.35, 50.]);
+        chars.shown = 21.;
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 2.25, 50.]);
+        seats(&mut receiver, 24., &[pilot]);
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 2.35, 50.]);
+        seats(&mut receiver, 27., &[]);
+        let next = (unit.0, unit.1 + 1);
+        chars.publish(next, 0, State { position: [97., 0., 50.], tick: 24, ..State::default() });
+        assert_eq!(flags.indicator_world(0, &receiver, &mut chars, Some(next), &flag), [97., 2.25, 50.]);
         flag.carrier = None;
         flag.dropped = true;
-        assert_eq!(Flags::indicator_world(&mut chars, None, true, &flag), [94., 0.95, 50.]);
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 0.95, 50.]);
     }
 
     #[test]

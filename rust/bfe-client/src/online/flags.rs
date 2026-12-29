@@ -128,6 +128,13 @@ struct DrawnFlag {
     rows: Vec<[f64; draw::REC_STRIDE]>,
 }
 
+#[derive(Clone, Copy)]
+struct SeatedCarrier {
+    epoch: f64,
+    unit: (u32, u32),
+    tick: u32,
+}
+
 /// Live 2005 flag presentation state. Empty (no-op) on 2004 battles.
 pub struct Flags {
     active: bool,
@@ -142,6 +149,7 @@ pub struct Flags {
     tint_bytes: Vec<u8>,
     drawn: Vec<DrawnFlag>,
     anchors: Vec<[f32; 3]>,
+    seated: [Option<SeatedCarrier>; MAX_FLAGS],
 }
 
 #[derive(Deserialize)]
@@ -672,6 +680,7 @@ impl Flags {
             tint_bytes: Vec::new(),
             drawn: Vec::new(),
             anchors: Vec::new(),
+            seated: [None; MAX_FLAGS],
         }
     }
 
@@ -866,6 +875,7 @@ impl Flags {
             tint_bytes: vec![255u8; max_vertices * 4],
             drawn: Vec::with_capacity(MAX_FLAGS),
             anchors: Vec::with_capacity(MAX_FLAGS),
+            seated: [None; MAX_FLAGS],
         })
     }
 
@@ -944,7 +954,7 @@ impl Flags {
             let carrier = flag.carrier.and_then(|(slot, _)| {
                 Self::find_carrier_unit(receiver, character_slots, hud, slot)
             });
-            let anchor = Self::indicator_world(characters, carrier, receiver.space.is_some(), flag);
+            let anchor = self.indicator_world(slot_idx, receiver, characters, carrier, flag);
             self.anchors.push(anchor);
             let carried = flag.carrier.is_some();
             let raw_geom = flag.geometry.as_deref().unwrap_or("");
@@ -1202,14 +1212,33 @@ impl Flags {
     /// World-space anchor for the 2D HUD on-screen flag indicator above a carrier's head
     /// (or above a dropped flag), using live character head poses when available.
     pub(crate) fn indicator_world(
+        &mut self,
+        slot: usize,
+        receiver: &Receiver,
         characters: &mut Characters,
         carrier: Option<(u32, u32)>,
-        in_space: bool,
         flag: &FlagSight,
     ) -> [f32; 3] {
+        let seated = &mut self.seated[slot];
         if flag.carrier.is_some() {
-            if let Some(head) = carrier.and_then(|id| characters.flag_carrier_head(id, in_space)) {
-                return head.map(|axis| axis as f32);
+            if let Some(unit) = carrier {
+                // Network snapshots freeze a seated soldier at boarding. Local
+                // pilots keep a live pose, even when their cockpit hides them.
+                if receiver.is_space_seated(unit.0) {
+                    *seated = Some(SeatedCarrier {
+                        epoch: receiver.epoch,
+                        unit,
+                        tick: receiver.swbf2_summary_tick() as u32,
+                    });
+                } else {
+                    let after = seated
+                        .filter(|s| s.epoch == receiver.epoch && s.unit == unit)
+                        .map(|s| s.tick);
+                    if let Some(head) = characters.flag_carrier_head(unit, after) {
+                        *seated = None;
+                        return head.map(|axis| axis as f32);
+                    }
+                }
             }
             return [
                 flag.position[0] as f32,
@@ -1217,6 +1246,7 @@ impl Flags {
                 flag.position[2] as f32,
             ];
         }
+        *seated = None;
         [
             flag.position[0] as f32,
             (flag.position[1] + 0.95) as f32,
