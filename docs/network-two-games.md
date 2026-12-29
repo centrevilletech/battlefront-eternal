@@ -202,7 +202,12 @@ hexadecimal digits (the same token the match announcement and the sit-out
 records carry), `records` the table. `fingerprint` is the match's verified
 content digest, `bfe-content-sha256-` and 64 lowercase hexadecimal digits,
 and so is `content` in a 2005 match's answer: an operator's content label
-never enters it. The client hello keeps `protocol`, `profile`, `simulation`,
+never enters it. The answer may carry one more key, `data`: what the server's
+copy tells of itself, `{"prepared": <generation>, "parts": {...}}`, with 12
+hexadecimal digits for each of `maps`, `armies`, `vehicles`, `bots`, `shared`
+and `rules`. The server omits `prepared` if it cannot read a positive
+generation number. The `data` field never decides a role, and a client that
+does not know it ignores it. The client hello keeps `protocol`, `profile`, `simulation`,
 `content` (the client's own digest for that map, or null without it) and
 `name` (control characters removed, at most 32 characters), and adds
 `battle` with the same first four keys and `supports`, the client's offer.
@@ -231,6 +236,17 @@ The server's admission of a 2005 match runs in this order:
    Any other client sits the battle out: `missing-content` without a digest,
    `content-mismatch` with another one. An operator's configured content
    label never stands in for the digest.
+
+A client sitting out for another digest compares `data` with its own
+(`fingerprint::compare`) and names the parts that differ. It calls a copy out
+of date only when that copy's generation is below the one this version
+prepares: the player's, the host's or both. An older copy is the first thing to
+update, not proof of the cause. When neither is known to be old it asks about
+mods if the mod rules differ, and otherwise says that nothing tells whose copy
+changed. A generation or part that is missing or malformed counts as unknown.
+The screen opens YOUR GAME CONTENT, which lists what this copy can do, only
+when this copy may need something. Without `data`, or when no part differs, it
+shows the general text.
 
 The client checks the signed answer before any of the match's messages is
 read. It holds at most 64 messages and 256 KiB meanwhile, each reliable
@@ -381,13 +397,19 @@ version refusal, whatever else the rotation holds.
 
 ## Content digest
 
+A 2004 battle's digest is the released one.
+
 A 2005 battle's digest is `fingerprint::hash_for_family` with the 2005
 family, computed once over the 2005 content folder for the battle's content
 query, on the server and on a joining client alike. It covers what the
 battle's gameplay consumes as the approved loader reads it: the map's
 gameplay data, collision and masks, classes and animation banks, the
 selected mission and its lookup order, the mission scripts, and each side's
-classes, weapons and bot data. A 2004 battle's digest is the released one.
+classes, weapons and bot data. The 2005 digest leaves out what only draws
+or names things in the shared file and, since Preview 503, the number of
+the font reader that wrote it. A recording made before that may name the
+earlier digest, so playback accepts either (`fingerprint::plays_recorded`).
+A 2005 join accepts only the current one.
 
 A 2005 battle's soldier classes take their movement numbers from the content
 the digest covers: each class record's properties in its side's `units.json`

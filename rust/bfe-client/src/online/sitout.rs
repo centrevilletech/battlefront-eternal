@@ -3,6 +3,7 @@
 //! which needs no action of the player's. The app draws it; this module
 //! decides it, so a test can drive the same steps.
 use super::{lobby::Reason, lobby_client::LobbyClient, rotation::Probe};
+use bfe_content_native::fingerprint::compare::{Act, Difference};
 use bfe_family::GameFamily;
 
 /// How long after the next battle was due the client waits for it, and how
@@ -77,6 +78,8 @@ pub struct SitOut {
     /// The server's mods the battle needs, each as the player holds it (docs/mods-internals.md
     /// "Online"): the screen names those the player lacks.
     pub needs: Vec<NeededMod>,
+    /// How the player's copy differs from the server's, when both told (2005 battles).
+    pub difference: Option<Difference>,
     probe: Option<Probe>,
     // When the join turned out to be for a match the server no longer runs.
     changed_at: Option<f64>,
@@ -84,7 +87,7 @@ pub struct SitOut {
 
 impl SitOut {
     pub fn new(client: LobbyClient, target: String, query: String, why: Why) -> Self {
-        Self { recording:None,client, target, query, why, needs: Vec::new(), probe: None, changed_at: None }
+        Self { recording:None,client, target, query, why, needs: Vec::new(), difference: None, probe: None, changed_at: None }
     }
 
     /// Whether the battle needs a mod of the server's the player does not hold ready: the
@@ -103,6 +106,7 @@ impl SitOut {
                 self.client.lobby.notice.as_ref().map(|n| n.reason),
                 self.client.lobby.next.is_some(),
                 &self.needs,
+                self.difference.as_ref(),
             )
         })
     }
@@ -178,8 +182,15 @@ impl SitOut {
         );
         match (lacking(&self.needs).next(), self.why) {
             (Some(needed), Why::NoMap | Why::OtherData) => mod_message(&needed.name, self.client.lobby.next.is_some()),
+            _ if self.is_content_mismatch() && !self.offers_content() => say(elsewhere(self.difference.as_ref())),
             _ => line,
         }
+    }
+
+    /// Whether the screen offers YOUR GAME CONTENT (Enter, C, a click or the controller's confirm):
+    /// on a mismatch, unless only the host or the mods can be at fault.
+    pub fn offers_content(&self) -> bool {
+        self.is_content_mismatch() && acts_here(self.difference.as_ref())
     }
 
     /// True when this sit-out is due to a stock game content fingerprint mismatch
@@ -200,6 +211,9 @@ impl SitOut {
             GameFamily::Swbf1 => "Battlefront (2004)",
             GameFamily::Swbf2 => "Battlefront II (2005)",
         };
+        if let Some(difference) = &self.difference {
+            return difference_notice(difference);
+        }
         format!(
             "Your copy of {game} was prepared differently from this server's. Check or repair your content below, prepare again from your game copy, or import a matching content pack."
         )
@@ -232,12 +246,69 @@ fn lacking(needs: &[NeededMod]) -> impl Iterator<Item = &NeededMod> {
     needs.iter().filter(|needed| needed.held != Held::Ready)
 }
 
+/// `text` in the menu's language.
+fn say(text: &str) -> String {
+    crate::app::text_language::caption(text).to_owned()
+}
+
+fn acts_here(difference: Option<&Difference>) -> bool {
+    !difference.is_some_and(|difference| matches!(difference.act, Act::Host | Act::Mods))
+}
+
+/// The sit-out line when nothing on this player's side is offered.
+fn elsewhere(difference: Option<&Difference>) -> &'static str {
+    match difference.map(|difference| difference.act) {
+        Some(Act::Mods) => "SITTING OUT: mods or mod options differ from the host's.",
+        _ => "SITTING OUT: the host's Battlefront II data is outdated.",
+    }
+}
+
+const UPDATE_THEIRS: &str = "Ask the host to update theirs: GAME CONTENT in the main menu, or a dedicated server's preparation tool.";
+const STILL: &str = "If the two still differ, compare your game files and mods.";
+
+/// The panel's title, and what each side can do: this player's step on the content page, then the
+/// rest. That page lists only what this copy can do, so no step here names one of its buttons.
+fn advice(act: Act) -> (&'static str, Option<&'static str>, &'static [&'static str]) {
+    match act {
+        Act::Player => ("Your Battlefront II data is out of date", Some("Press Enter to see how to update it, then join again."), &[STILL]),
+        Act::Host => ("The host's Battlefront II data is out of date", None, &[UPDATE_THEIRS, STILL]),
+        Act::Both => ("Your Battlefront II data and the host's are out of date", Some("Press Enter to see how to update yours."), &[UPDATE_THEIRS, STILL]),
+        Act::Mods => ("Your mods or their options differ from the host's", None, &["Compare with the host which mods are on, and their options."]),
+        Act::Unclear => (
+            "Your Battlefront II data differs from the host's",
+            Some("Press Enter to check yours."),
+            &["Ask the host to check theirs, and compare your game files and mods. Nothing tells whose copy changed."],
+        ),
+    }
+}
+
+fn differing(difference: &Difference) -> String {
+    let parts: Vec<String> = difference.parts.iter().map(|part| say(part)).collect();
+    say("What differs: {parts}.").replace("{parts}", &parts.join(", "))
+}
+
+/// The same advice once the screen is left, where no key opens the content page.
+fn difference_notice(difference: &Difference) -> String {
+    let (title, _, rest) = advice(difference.act);
+    let rest: Vec<String> = rest.iter().map(|text| say(text)).collect();
+    format!("{}. {} {}", say(title), differing(difference), rest.join(" "))
+}
+
+fn difference_panel(difference: &Difference) -> Panel {
+    let (title, here, rest) = advice(difference.act);
+    let steps: Vec<String> = here.iter().chain(rest).map(|text| say(text)).collect();
+    let wait = say("Or wait here: you join the server's next battle you can play.");
+    let leave = say(LEAVE);
+    let keys = if acts_here(Some(difference)) { format!("{}      {leave}", say("ENTER  My content")) } else { leave };
+    Panel { title: say(title), text: format!("{}\n{}\n{wait}", differing(difference), steps.join(" ")), keys }
+}
+
 const LEAVE: &str = "ESC  Back to servers";
 
 /// The sit-out panel: the mods the battle needs and how the player holds each, with the
 /// server's mods a key away; else the game data that differs, with the content check a key
 /// away; else why the battle cannot be played here. Each says when the player joins again.
-fn panel_for(game: GameFamily, why: Why, reason: Option<Reason>, announced: bool, needs: &[NeededMod]) -> Panel {
+fn panel_for(game: GameFamily, why: Why, reason: Option<Reason>, announced: bool, needs: &[NeededMod], difference: Option<&Difference>) -> Panel {
     let data = match game { GameFamily::Swbf1 => game.title(), GameFamily::Swbf2 => "Battlefront II" };
     let lacking: Vec<&NeededMod> = lacking(needs).collect();
     if matches!(why, Why::NoMap | Why::OtherData) && !lacking.is_empty() {
@@ -276,6 +347,9 @@ fn panel_for(game: GameFamily, why: Why, reason: Option<Reason>, announced: bool
     }
     let mismatch = matches!(why, Why::OtherData)
         || matches!((why, reason), (Why::NoMap, Some(Reason::ContentMismatch)));
+    if let Some(difference) = difference.filter(|_| mismatch) {
+        return difference_panel(difference);
+    }
     if mismatch {
         return Panel {
             title: format!("Your {data} game data is not this server's"),
@@ -361,14 +435,14 @@ mod tests {
     fn a_sit_out_for_lacking_mods_names_each_with_how_it_is_held_and_offers_them() {
         let needed = |name: &str, held| NeededMod { id: name.to_lowercase(), name: name.into(), held, coming: None };
         let one = [needed("Invented Pack", Held::No)];
-        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &one);
+        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &one, None);
         assert_eq!(panel.title, "This battle needs the mod Invented Pack");
         assert!(panel.text.starts_with("Invented Pack: not installed\n"), "{}", panel.text);
         assert!(panel.text.contains("how to get it, then join"), "{}", panel.text);
         assert!(panel.keys.contains("ENTER  Get mods") && panel.keys.contains("ESC  Back to servers"));
 
         let several = [needed("Pack A", Held::Ready), needed("Pack B", Held::OtherVersion), needed("Pack C", Held::NotPrepared)];
-        let panel = panel_for(GameFamily::Swbf2, Why::NoMap, None, true, &several);
+        let panel = panel_for(GameFamily::Swbf2, Why::NoMap, None, true, &several, None);
         assert_eq!(panel.title, "This battle needs 2 mods you do not have ready");
         let rows: Vec<&str> = panel.text.lines().take(3).collect();
         assert_eq!(rows, ["Pack A: ready", "Pack B: you have another version", "Pack C: installed, not prepared yet"]);
@@ -377,16 +451,16 @@ mod tests {
         // A mod the featured list holds for a later client says what it waits on; when every
         // lacking mod waits, Enter only shows the server's mods.
         let coming = NeededMod { coming: Some("the latest Battlefront Eternal update".into()), ..needed("Invented Pack", Held::No) };
-        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, std::slice::from_ref(&coming));
+        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, std::slice::from_ref(&coming), None);
         assert!(panel.text.starts_with("Invented Pack: not installed. Coming: needs the latest Battlefront Eternal update\n"), "{}", panel.text);
         assert!(panel.text.contains("Battlefront Eternal cannot load it yet") && !panel.text.contains("how to get"), "{}", panel.text);
         assert!(panel.keys.starts_with("ENTER  Server's mods"), "{}", panel.keys);
-        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &[coming, needed("Pack B", Held::No)]);
+        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &[coming, needed("Pack B", Held::No)], None);
         assert!(panel.text.contains("how to get them, then join") && panel.keys.starts_with("ENTER  Get mods"), "{}", panel.text);
 
         // Every mod held ready: the data differs otherwise, and the panel says so.
         let held = [needed("Pack A", Held::Ready)];
-        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &held);
+        let panel = panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &held, None);
         assert_eq!(panel.title, "Your Battlefront II game data is not this server's");
         assert!(panel.keys.starts_with("ENTER  Fix content"), "{}", panel.keys);
     }
@@ -397,10 +471,58 @@ mod tests {
     fn every_stock_sit_out_says_why_in_words() {
         for game in [GameFamily::Swbf1, GameFamily::Swbf2] {
             for (why, reason) in [(Why::OtherData, None), (Why::NoMap, Some(Reason::ContentMismatch)), (Why::NoMap, None), (Why::Unavailable, None)] {
-                let panel = panel_for(game, why, reason, false, &[]);
+                let panel = panel_for(game, why, reason, false, &[], None);
                 assert!(!panel.title.is_empty() && !panel.text.is_empty(), "{why:?}");
                 assert!(panel.keys.ends_with("ESC  Back to servers"), "{why:?}: {}", panel.keys);
                 assert_eq!(panel.keys.starts_with("ENTER  Fix content"), why == Why::OtherData || reason.is_some(), "{why:?}");
+            }
+        }
+    }
+
+    // Each finding names what differs, says only what is known, and offers this copy's content page
+    // only where this copy may need something. No finding promises a repair button or clears anyone.
+    #[test]
+    fn a_difference_offers_only_what_can_be_done_from_here() {
+        let difference = |act| Difference { act, parts: vec!["maps", "vehicles"] };
+        let panel = |act| panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &[], Some(&difference(act)));
+        for act in [Act::Player, Act::Host, Act::Both, Act::Mods, Act::Unclear] {
+            let (panel, notice) = (panel(act), difference_notice(&difference(act)));
+            let offered = matches!(act, Act::Player | Act::Both | Act::Unclear);
+            assert!(panel.text.starts_with("What differs: maps, vehicles.\n") && panel.text.contains("Or wait here"), "{}", panel.text);
+            assert_eq!((panel.keys.starts_with("ENTER"), panel.text.contains("Press Enter"), acts_here(Some(&difference(act)))), (offered, offered, offered));
+            assert!(panel.keys.ends_with(LEAVE));
+            assert!(notice.starts_with(&panel.title) && !notice.contains("Enter"), "{notice}");
+            for claim in ["REPAIR", "PREPARE", "nothing to do", "Neither copy"] {
+                assert!(!panel.text.contains(claim) && !notice.contains(claim), "{act:?}: {claim}");
+            }
+            assert_eq!(panel.text.contains("Ask the host to update"), matches!(act, Act::Host | Act::Both));
+        }
+        assert!(acts_here(None), "a server that tells nothing keeps the general offer");
+        assert!(panel(Act::Unclear).text.contains("Nothing tells whose copy changed"));
+        // A missing mod is still the first thing to put right.
+        let needed = NeededMod { id: "a".into(), name: "Invented Pack".into(), held: Held::No, coming: None };
+        assert!(panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &[needed], Some(&difference(Act::Host))).title.contains("Invented Pack"));
+    }
+
+    #[test]
+    fn a_difference_is_told_in_every_menu_language() {
+        use bfe_content_native::fingerprint::compare;
+        let mut texts = vec!["What differs: {parts}.", "Or wait here: you join the server's next battle you can play.", "ENTER  My content", LEAVE];
+        texts.extend(compare::part_words());
+        let mut lines = Vec::new();
+        for act in [Act::Player, Act::Host, Act::Both, Act::Mods, Act::Unclear] {
+            let (title, here, rest) = advice(act);
+            texts.extend(std::iter::once(title).chain(here).chain(rest.iter().copied()));
+            lines.push(elsewhere(Some(&Difference { act, parts: vec!["maps"] })));
+        }
+        for catalogue in [include_str!("../app/catalogue-fr.json"), include_str!("../app/catalogue-de.json")] {
+            let words: std::collections::HashMap<String, String> = serde_json::from_str(catalogue).unwrap();
+            for text in texts.iter().chain(&lines) {
+                let told = words.get(*text).unwrap_or_else(|| panic!("no translation of {text}"));
+                assert_eq!(told.contains("{parts}"), text.contains("{parts}"));
+            }
+            for line in &lines {
+                assert!(line.chars().count() <= 58 && words[*line].chars().count() <= 58, "{}", words[*line]);
             }
         }
     }

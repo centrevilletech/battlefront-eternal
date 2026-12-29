@@ -58,7 +58,7 @@ mod battle_fault;
 mod content_additions;
 mod optional_later;
 mod sound_stage;
-mod text_language;
+pub(crate) mod text_language;
 mod slint_options;
 mod slint_mp;
 mod slint_mods;
@@ -2801,7 +2801,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                     AppState::SitOut { session, .. }
                         if down
                             && button == MouseButton::Left
-                            && session.is_content_mismatch() =>
+                            && session.offers_content() =>
                     {
                         let note = session.mismatch_notice();
                         self.leave_sit_out_to_content(note);
@@ -2952,7 +2952,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                             self.leave_sit_out_to_mods(launch);
                         } else if down
                             && !event.repeat
-                            && session.is_content_mismatch()
+                            && session.offers_content()
                             && matches!(
                                 event.physical_key,
                                 PhysicalKey::Code(KeyCode::KeyC | KeyCode::Enter)
