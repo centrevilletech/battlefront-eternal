@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-67`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-68`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -51,7 +51,7 @@ everything protocol 4 adds for the 2005 game is in
 
 ## Simulation revisions
 
-**Infantry rockets after Preview 504.** In `bfe-sim-67`, Enhanced soldiers
+**Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire
 if cover blocks the shot or the estimated blast could reach them or a
