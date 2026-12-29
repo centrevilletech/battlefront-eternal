@@ -3359,8 +3359,17 @@ impl ShellHost {
                 .active_rows()
                 .get(self.app.selected_row_index(prev_screen))
                 .is_some_and(|row| row.id == "refresh");
-        self.app
-            .handle_key(key, false, false, false, &mut self.browser);
+        // Shift+Tab, and a pad's left shoulder, step the Direct Connection dialog backwards.
+        let stepped = shift
+            && key == "Tab"
+            && prev_screen == ScreenId::DirectConnect
+            && self.app.popup.is_none()
+            && !self.app.profile.editing
+            && self.app.direct_key(key, true);
+        if !stepped {
+            self.app
+                .handle_key(key, false, false, false, &mut self.browser);
+        }
         self.sync_mods(settings);
         // The key that lifts the title gate is consumed: the main menu opens with SINGLEPLAYER
         // highlighted and acts on the next key only.

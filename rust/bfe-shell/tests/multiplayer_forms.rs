@@ -256,6 +256,97 @@ fn direct_connect_uses_address_and_port_and_brackets_ipv6() {
     }
 }
 
+#[test]
+fn direct_connection_reaches_every_control_with_keys_and_keeps_its_place_after_an_error() {
+    let mut browser = bfe_online::browser::ServerBrowser::default();
+    let mut app = app();
+    app.back();
+    app.push_screen(ScreenId::DirectConnect);
+    app.direct_connect_draft = "127.0.0.1".into();
+    let mut press = |app: &mut ShellApp, key: &str| app.handle_key(key, false, false, false, &mut browser);
+
+    // Address, port, CONNECT, WATCH, CANCEL and round again, both ways.
+    for expected in [1, 2, 3, 4, 0] {
+        assert!(press(&mut app, "Tab"));
+        assert_eq!(app.direct_field, expected);
+    }
+    for expected in [4, 3, 2, 1, 0] {
+        assert!(app.direct_key("Tab", true));
+        assert_eq!(app.direct_field, expected);
+    }
+
+    // Typing goes to the port once it is focused, and nowhere from a button.
+    press(&mut app, "Tab");
+    app.direct_port_draft.clear();
+    for digit in ["1", "9", "4", "7", "1"] {
+        press(&mut app, digit);
+    }
+    assert_eq!((app.direct_connect_draft.as_str(), app.direct_port_draft.as_str()), ("127.0.0.1", "19471"));
+    press(&mut app, "Tab");
+    assert!(!press(&mut app, "7") && !press(&mut app, "Backspace"));
+    assert_eq!(app.direct_port_draft, "19471");
+
+    // The arrows stay on the buttons, and Up returns to the port.
+    for (key, expected) in [("ArrowLeft", 2), ("ArrowRight", 3), ("ArrowRight", 4), ("ArrowRight", 4), ("ArrowUp", 1)] {
+        assert!(press(&mut app, key));
+        assert_eq!(app.direct_field, expected, "{key}");
+    }
+
+    // A refused port says so. Dismissing the message comes back to the same button.
+    app.direct_port_draft = "0".into();
+    app.direct_field = 3;
+    press(&mut app, "Enter");
+    assert_eq!(app.current_screen(), ScreenId::Popup);
+    press(&mut app, "Enter");
+    assert_eq!((app.current_screen(), app.direct_field), (ScreenId::DirectConnect, 3));
+    assert!(app.take_action().is_none());
+
+    // WATCH joins to watch, on the port that was typed.
+    app.direct_port_draft = "19471".into();
+    press(&mut app, "Enter");
+    let Some(ShellAction::LaunchMultiplayer(launch)) = app.take_action() else {
+        panic!("direct launch")
+    };
+    assert_eq!((launch.port, launch.spectate), (Some(19471), true));
+
+    // CANCEL goes back without joining, and the dialog opens on its address again.
+    app.push_screen(ScreenId::DirectConnect);
+    assert_eq!(app.direct_field, 0);
+    app.direct_field = 4;
+    press(&mut app, "Enter");
+    assert_eq!(app.current_screen(), ScreenId::Multiplayer);
+    assert!(app.take_action().is_none());
+    app.push_screen(ScreenId::DirectConnect);
+    assert_eq!(app.direct_field, 0);
+}
+
+// A port that is not one is refused as it stands: never cut down to one that is.
+#[test]
+fn direct_connect_tries_the_typed_port_or_refuses_it() {
+    for (address, port) in [
+        ("127.0.0.1", "184517"),
+        ("127.0.0.1", "18a451"),
+        ("127.0.0.1", "18:451"),
+        ("::1", "18]451"),
+        ("127.0.0.1", "65536"),
+        ("127.0.0.1", "0"),
+        ("127.0.0.1", ""),
+    ] {
+        let mut app = app();
+        app.back();
+        app.push_screen(ScreenId::DirectConnect);
+        app.direct_connect_draft = address.into();
+        app.direct_port_edited(port);
+        app.submit_direct(false);
+        assert!(app.take_action().is_none(), "{port}");
+        let Some(bfe_shell::screens::PopupState::Notice { message }) = &app.popup else {
+            panic!("{port}: no message")
+        };
+        assert_eq!(message, "PORT MUST BE 1 TO 65535", "{port}");
+        assert_eq!((app.direct_connect_draft.as_str(), app.direct_port_draft.as_str()), (address, port));
+    }
+}
+
 // The host screen offers only battles of a game this build can play, so a 2005
 // map that shares a 2004 map's id is never hosted as the 2004 map.
 #[test]

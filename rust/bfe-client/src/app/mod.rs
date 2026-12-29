@@ -2601,6 +2601,15 @@ impl ApplicationHandler for StandaloneWindowApp {
             return;
         }
         self.sync_slint_setup();
+        if matches!(self.state, AppState::Shell)
+            && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_) | WindowEvent::MouseInput { .. })
+        {
+            if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
+                if slint_mp::direct_changed(&ui.root, &shell.app) {
+                    ui.sync_shell(shell, true);
+                }
+            }
+        }
         let consumed = self.slint_ui.as_mut()
             .is_some_and(|ui| ui.event(&event, self.pointer_locked));
         let transition = if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {

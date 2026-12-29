@@ -843,6 +843,44 @@ impl ShellApp {
         true
     }
 
+    /// The Direct Connection dialog's own keys, from a keyboard or a pad: Tab steps through its
+    /// controls (0 address, 1 port, 2 CONNECT, 3 WATCH, 4 CANCEL), the arrows move along the
+    /// buttons and up to the port, and Enter does what the highlighted control says. False for
+    /// a key that is not the dialog's, such as a typed character.
+    pub fn direct_key(&mut self, key: &str, shift: bool) -> bool {
+        const PORT: usize = 1;
+        const CONNECT: usize = 2;
+        const WATCH: usize = 3;
+        const CANCEL: usize = 4;
+        let at = self.direct_field;
+        let on_button = at >= CONNECT;
+        let next = match key {
+            "Escape" => {
+                self.back();
+                return true;
+            }
+            "Enter" | " " if on_button || key == "Enter" => {
+                match at {
+                    WATCH => self.submit_direct(true),
+                    CANCEL => self.back(),
+                    // Return in either box connects too.
+                    _ => self.submit_direct(false),
+                }
+                return true;
+            }
+            "Tab" => (at + if shift { CANCEL } else { 1 }) % (CANCEL + 1),
+            "ArrowLeft" if on_button => (at - 1).max(CONNECT),
+            "ArrowRight" if on_button => (at + 1).min(CANCEL),
+            "ArrowUp" if on_button => PORT,
+            _ => return false,
+        };
+        if next != at {
+            self.direct_field = next;
+            self.sound_queue.push("shell_select_change");
+        }
+        true
+    }
+
     /// The review action can always reopen a dismissed notice without accepting it.
     pub fn online_notice() -> PopupState {
         Self::online_notice_for(&bfe_online::resolve_master_url())
@@ -1241,19 +1279,20 @@ impl ShellApp {
         }
     }
 
+    /// The port box was edited. The text is kept as typed: the port the box shows is the port
+    /// that is tried, or refused.
+    pub fn direct_port_edited(&mut self, text: &str) {
+        self.direct_port_draft = text.to_string();
+        self.direct_field = 1;
+    }
+
     /// Submit the address and choose a role before opening the authenticated connection.
     pub fn submit_direct(&mut self, watch: bool) {
-        let address = self
-            .direct_connect_draft
-            .trim()
-            .trim_start_matches('[')
-            .trim_end_matches(']');
-        let target = if address.contains(':') {
-            format!("[{address}]:{}", self.direct_port_draft)
-        } else {
-            format!("{address}:{}", self.direct_port_draft)
-        };
-        match direct_connect_entry(&target) {
+        // Both boxes are read exactly as they are shown: nothing is dropped from either.
+        let entry = parse_direct_target(&self.direct_connect_draft, &self.direct_port_draft)
+            .map_err(|e| e.to_string())
+            .and_then(|target| direct_connect_entry(&target.host_port_string()));
+        match entry {
             Ok(server) => {
                 self.stack.pop();
                 self.rebuild_cached_rows();
@@ -1496,13 +1535,16 @@ impl ShellApp {
             }
         }
 
-        // 3. On `DirectConnect`, route `Enter`, `Escape`, `Backspace`, and
-        //    printable address characters to `self.direct_connect_draft`.
+        // 3. On `DirectConnect`, its own keys go to `direct_key`; `Backspace` and
+        //    printable characters edit the address or the port, whichever is focused.
         if self.current_screen() == ScreenId::DirectConnect {
+            if self.direct_key(key, false) {
+                return true;
+            }
+            if self.direct_field > 1 {
+                return false;
+            }
             match key {
-                "Tab" => self.direct_field = (self.direct_field + 1) % 2,
-                "Enter" => self.accept(browser),
-                "Escape" => self.back(),
                 "Backspace" => {
                     if self.direct_field == 0 {
                         self.direct_connect_draft.pop();
