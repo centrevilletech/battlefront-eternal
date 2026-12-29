@@ -645,38 +645,31 @@ impl Pad {
         focused: bool,
     ) {
         let overlay = battle.is_overlay_open() || battle.options_open;
-        let own_alive = battle.authority.receiver().own.alive;
+        let receiver = battle.authority.receiver();
+        let own_alive = receiver.own.alive;
+        let watching = rumble_watching(battle);
         let Some(online) = battle.scene.online.as_mut() else {
             return;
         };
         let game_over = online.hud.game_over || online.hud.over;
         let gain = self.profile.tuning.vibration.gain();
-        let active_battle = focused && self.active && gain > 0.0 && !overlay && !game_over;
+        let active_battle =
+            focused && self.active && gain > 0.0 && !overlay && !game_over && !watching;
 
         if own_alive {
             self.death_tail_s = 0.0;
         }
         if !active_battle {
-            for _ in online.rumble_feed.drain() {}
+            online.rumble_feed.discard();
             self.rumble.set_gain(0.0);
             self.silence();
             return;
         }
 
         self.rumble.set_gain(gain);
-        let mut saw_death = false;
-        for cue in online.rumble_feed.drain() {
-            let Some((motors, duration)) = rumble::events::pulse_for_cue(cue) else {
-                continue;
-            };
-            if matches!(cue, rumble::events::BattleCue::Death) {
-                self.rumble.replace_with(motors, duration);
-                self.death_tail_s = duration + 0.02;
-                saw_death = true;
-            } else if own_alive && !saw_death && self.death_tail_s <= 0.0 {
-                self.rumble.push(motors, duration);
-            }
-        }
+        online
+            .rumble_feed
+            .drain_into(&mut self.rumble, own_alive, &mut self.death_tail_s);
         if own_alive || self.death_tail_s > 0.0 {
             if let Some(devices) = self.devices.as_mut() {
                 self.rumble.sync(devices);
@@ -692,6 +685,13 @@ impl Pad {
             devices.shutdown();
         }
     }
+}
+
+/// Spectators and replay viewers (including while seeking) never receive rumble.
+fn rumble_watching(battle: &super::battle::BattleController) -> bool {
+    battle.scene.spectator.is_some()
+        || battle.playback.is_some()
+        || battle.authority.receiver().spectator
 }
 
 /// The key a battle menu took for `key`'s press, taken back for its release.
@@ -874,6 +874,7 @@ impl StandaloneWindowApp {
                 AppState::Battle(b)
                     if !b.is_overlay_open()
                         && !b.options_open
+                        && !rumble_watching(b)
                         && (b.authority.receiver().own.alive || self.pad.death_tail_s > 0.0)
                         && !b.scene.online.as_ref().is_some_and(|r| r.hud.game_over || r.hud.over)
             )

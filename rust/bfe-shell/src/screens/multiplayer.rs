@@ -1272,6 +1272,14 @@ impl ShellApp {
     /// games the host has (both games alternating when he has both).
     pub fn open_host_dialog(&mut self) {
         self.host_form = HostForm::default();
+        if !self.mod_maps_pending {
+            self.prepare_host_playlist();
+        }
+        self.sound_queue.push("shell_menu_enter");
+        self.push_screen(ScreenId::HostDialog);
+    }
+
+    pub(super) fn prepare_host_playlist(&mut self) {
         // A saved form from before the Max Players setting existed gets the first-host count too.
         self.host_config.settings.entry("maxPlayers".to_string()).or_insert(FIRST_HOST_MAX_PLAYERS);
         let (swbf1, swbf2) = self.host_offers();
@@ -1287,8 +1295,6 @@ impl ShellApp {
         if swbf1.is_empty() && !swbf2.is_empty() {
             self.host_form.picker.family = GameFamily::Swbf2;
         }
-        self.sound_queue.push("shell_menu_enter");
-        self.push_screen(ScreenId::HostDialog);
     }
 
     /// Ensures the player has a custom profile (`name != "PLAYER 1"`) before

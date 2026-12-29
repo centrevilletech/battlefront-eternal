@@ -6,6 +6,7 @@
 //! backstop (never `Repeat::Infinitely`) so the motors still stop if the main
 //! loop stalls.
 pub(crate) mod events;
+mod weapon;
 use gilrs::{
     ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks},
     GamepadId, Gilrs,
@@ -68,8 +69,17 @@ pub(super) trait RumbleSink {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum Source {
+    Steady(Motors),
+    Hit(Motors),
+    Fire(Motors),
+    Recoil(weapon::Recoil, f32),
+    Charge(Motors),
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Pulse {
-    motors: Motors,
+    source: Source,
     remaining_s: f32,
 }
 
@@ -109,7 +119,23 @@ impl RumbleMixer {
     /// Enqueues a bounded rumble pulse. Non-finite, zero-length, or zero-strength
     /// requests are ignored; durations above [`MAX_PULSE_SECS`] are clamped.
     pub fn push(&mut self, motors: Motors, duration_secs: f32) {
-        if self.gain <= 0.0 || !duration_secs.is_finite() || duration_secs <= 0.0 || motors.is_zero() {
+        if !motors.is_zero() {
+            self.enqueue(Source::Steady(motors), duration_secs);
+        }
+    }
+
+    // A charge is a current observation, never a tail of queued pulses.
+    // A missed update also expires under the ordinary pulse watchdog.
+    fn set_charge(&mut self, motors: Motors) {
+        self.pulses
+            .retain(|p| !matches!(p.source, Source::Charge(_)));
+        if !motors.is_zero() {
+            self.enqueue(Source::Charge(motors), MAX_PULSE_SECS);
+        }
+    }
+
+    fn enqueue(&mut self, source: Source, duration_secs: f32) {
+        if self.gain <= 0.0 || !duration_secs.is_finite() || duration_secs <= 0.0 {
             return;
         }
         let remaining_s = duration_secs.min(MAX_PULSE_SECS);
@@ -118,27 +144,36 @@ impl RumbleMixer {
                 .pulses
                 .iter()
                 .enumerate()
+                .filter(|(_, p)| {
+                    matches!(source, Source::Hit(_)) || !matches!(p.source, Source::Hit(_))
+                })
                 .min_by(|(_, a), (_, b)| a.remaining_s.total_cmp(&b.remaining_s))
             {
                 self.pulses[idx] = Pulse {
-                    motors,
+                    source,
                     remaining_s,
                 };
+            } else {
+                return;
             }
         } else {
             self.pulses.push(Pulse {
-                motors,
+                source,
                 remaining_s,
             });
         }
         self.watchdog_s = self.watchdog_s.max(remaining_s).min(MAX_PULSE_SECS);
     }
 
+    fn clear_pulses(&mut self) {
+        self.pulses.clear();
+        self.watchdog_s = 0.0;
+    }
+
     /// Replaces any running pulses with one bounded pulse (used for death so prior
     /// cues stop immediately and one firm pulse plays before silence).
     pub fn replace_with(&mut self, motors: Motors, duration_secs: f32) {
-        self.pulses.clear();
-        self.watchdog_s = 0.0;
+        self.clear_pulses();
         self.push(motors, duration_secs);
     }
 
@@ -149,6 +184,9 @@ impl RumbleMixer {
         }
         for pulse in &mut self.pulses {
             pulse.remaining_s -= dt_secs;
+            if let Source::Recoil(_, elapsed) = &mut pulse.source {
+                *elapsed += dt_secs;
+            }
         }
         self.pulses.retain(|p| p.remaining_s > 0.0);
         self.watchdog_s = (self.watchdog_s - dt_secs).max(0.0);
@@ -161,14 +199,26 @@ impl RumbleMixer {
     /// silence to `sink`.
     pub fn sync(&mut self, sink: &mut dyn RumbleSink) {
         let desired = if self.gain <= 0.0 || self.watchdog_s <= 0.0 || self.pulses.is_empty() {
-            self.pulses.clear();
-            self.watchdog_s = 0.0;
+            self.clear_pulses();
             Motors::ZERO
         } else {
-            self.pulses
-                .iter()
-                .fold(Motors::ZERO, |acc, p| acc.max(p.motors))
-                .scaled(self.gain)
+            // A strong authored buzz must not mask an incoming hit. Its
+            // envelope continues to age while the hit has priority.
+            let mut steady = Motors::ZERO;
+            let mut weapon = Motors::ZERO;
+            let mut hit = false;
+            for pulse in &self.pulses {
+                match pulse.source {
+                    Source::Steady(m) => steady = steady.max(m),
+                    Source::Hit(m) => {
+                        hit = true;
+                        steady = steady.max(m);
+                    }
+                    Source::Recoil(curve, elapsed) => weapon = weapon.max(curve.sample(elapsed)),
+                    Source::Charge(m) | Source::Fire(m) => weapon = weapon.max(m),
+                }
+            }
+            (if hit { steady } else { steady.max(weapon) }).scaled(self.gain)
         };
 
         if desired.is_zero() {
@@ -195,8 +245,7 @@ impl RumbleMixer {
 
     /// Clears all pending pulses and forces the motors to zero if they were running.
     pub fn silence(&mut self, sink: &mut dyn RumbleSink) {
-        self.pulses.clear();
-        self.watchdog_s = 0.0;
+        self.clear_pulses();
         self.since_write_s = 0.0;
         if !self.last_written.is_zero() || self.needs_zero {
             sink.write(Motors::ZERO);
@@ -207,8 +256,7 @@ impl RumbleMixer {
 
     /// Resets local state after the physical device was disconnected or replaced.
     pub fn reset(&mut self) {
-        self.pulses.clear();
-        self.watchdog_s = 0.0;
+        self.clear_pulses();
         self.since_write_s = 0.0;
         self.last_written = Motors::ZERO;
         self.needs_zero = false;

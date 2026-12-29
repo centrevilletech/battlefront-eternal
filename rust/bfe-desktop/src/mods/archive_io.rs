@@ -437,7 +437,7 @@ pub(crate) fn read_7z_header<R: Read + Seek>(source: &mut R) -> Result<Archive, 
 }
 
 /// The dictionary size an LZMA2 coder's property byte gives (as the format defines it).
-fn lzma2_dictionary(props: &[u8]) -> Option<usize> {
+pub(crate) fn lzma2_dictionary(props: &[u8]) -> Option<usize> {
     let bits = u32::from(*props.first()?);
     match bits {
         0..=39 => usize::try_from((2 | (bits & 1)) << (bits / 2 + 11)).ok(),
@@ -470,6 +470,13 @@ fn block_memory_kb(archive: &Archive, index: usize) -> Result<usize, String> {
         limit_kb = limit_kb.max(dictionary / 1024 + 16 * 1024);
         needed = needed.saturating_add(if whole { dictionary } else { dictionary.min(output) });
     }
+    spare_memory(needed)?;
+    Ok(limit_kb)
+}
+
+/// Refuses to unpack what needs more than 4 GB of memory, or more than this computer can
+/// spare right now, in plain words.
+pub(crate) fn spare_memory(needed: usize) -> Result<(), String> {
     if needed > MAX_UNPACK_MEMORY {
         return Err(format!(
             "This archive needs about {} of memory to unpack, more than Battlefront Eternal allows (4 GB).",
@@ -485,7 +492,7 @@ fn block_memory_kb(archive: &Archive, index: usize) -> Result<usize, String> {
         ));
     }
     drop(probe);
-    Ok(limit_kb)
+    Ok(())
 }
 
 /// Decodes a 7z archive one block at a time on one thread, handing `each` every file with
@@ -911,7 +918,7 @@ fn write_7z_files<R: Read + Seek>(
 
 /// Copies one archive entry's bytes (`expected` of them) from `data` into `out`, checking
 /// `cancel` every 64 KiB and the size at the end, then flushes `out`.
-fn copy_checked(
+pub(crate) fn copy_checked(
     data: &mut dyn Read,
     mut out: impl Write,
     expected: f64,

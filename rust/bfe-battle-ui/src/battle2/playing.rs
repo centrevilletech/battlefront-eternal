@@ -42,13 +42,15 @@ pub(super) fn draw(
     // Like the world beneath them, names disappear behind the scope surround.
     names(p, v, show_reticle && v.aim.visible);
     let first = p.surface.batch_mut().count;
-    let scoped = v.vehicle.is_none() && v.aim.scope.is_some_and(|name| scope_overlay(p, name));
+    let scoped = v.aim.scope.is_some_and(|name| scope_overlay(p, name));
     p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
     // Above the scope's opaque surround, below the reticle and instruments.
     hurt(p, v, f, &mut memory.hurt);
     flag_world_marks(p, v);
     let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
-    let mut flight_rings = ([0., 0.], CENTRE);
+    // A scope hides the rings, as does a pilot's aim outside the view.
+    let hidden_pilot = flying && !v.aim.visible && v.vehicle.is_some_and(|seat| seat.seat == super::Seat::Pilot);
+    let mut flight_rings = (!scoped && !hidden_pilot).then_some(([0., 0.], CENTRE));
     if show_reticle && v.aim.visible {
         // The reticle follows the projected aim, which is a point of the whole window.
         p.place(CENTRE);
@@ -92,12 +94,12 @@ pub(super) fn draw(
             }
         }
         // A ground hull's seat keeps its weapon's rings on its reticle, where its aim projects.
-        if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some()) {
+        if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some() && !scoped) {
             weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat, None);
-        } else if flying {
-            // The chase camera looks below the nose. Keep the projected aim for the
-            // craft's rings, which draw after its equipment and use the same stereo pivot.
-            flight_rings = (offset, pivot);
+        } else if let Some(rings) = &mut flight_rings {
+            // The chase camera of a craft or a ship's gun looks beside its aim. Keep the projected
+            // aim for the rings, which draw after its equipment and use the same stereo pivot.
+            *rings = (offset, pivot);
         }
         p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }

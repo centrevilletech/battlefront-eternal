@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-28T15:30:00Z",
+  "updated_at": "2026-12-28T21:00:00Z",
   "mods": [
     {
       "id": "swbf2-bf2-remaster-harrisonfog",
@@ -559,6 +559,68 @@
         "Download the 2.0 Update ZIP from the mod's page and add the ZIP directly in Mods.",
         "Replaces stock files, so it is a replacement pack that must stay off for Classic and for unmodded servers",
         "The project has been on hiatus since 31 Mar 2025"
+      ]
+    },
+    {
+      "id": "swbf1-enhanced-gameplay-graphics-mod",
+      "game": "swbf1",
+      "name": "EGM: Enhanced Gameplay & Graphics Mod",
+      "version": "3.2 (20 Jan 2024)",
+      "authors": [
+        "Team EGM (Antstafer, Abkarino, Bexdrey)"
+      ],
+      "kinds": [
+        "total-conversion",
+        "map",
+        "side",
+        "sound"
+      ],
+      "page_url": "https://www.moddb.com/mods/antstafers-enhanced-gameplay-mod",
+      "download_urls": [],
+      "sha256": null,
+      "size_bytes": 0,
+      "md5": "4faef60eef7f31a7109ce41c52bd3e61",
+      "listed_size_bytes": 5250936633,
+      "file_names": [
+        "EGM-_Release_v3.2.3.7z",
+        "EGM-_Release_v3.2_No_Blaster_Impact_SFX.7z",
+        "EGM- Release v3.2.7z",
+        "EGM- Release v3.2 No Blaster Impact SFX.7z"
+      ],
+      "identify": {
+        "file_names": [
+          "EGM-v3.2.exe",
+          "EGM V3.2*.7z"
+        ]
+      },
+      "archive_format": "7z",
+      "support": "later",
+      "support_note": "the latest Battlefront Eternal update",
+      "supported_from_level": 4,
+      "licence": "The mod's licence reserves all rights: no copying without credit and a link to Team EGM, and no uploading any part of it without their permission. It asks for a legitimate copy of the game.",
+      "picture_url": "https://media.moddb.com/images/mods/1/49/48613/preview_image_moddb.jpg",
+      "description": "Team EGM's overhaul of the 2004 game: rebuilt soldiers and vehicles, 17 Enhanced maps beside the original ones, deadlier weapons and new sounds. Choose the standard edition or the one without blaster impact sounds.",
+      "adds": [
+        "17 Enhanced maps with more detail and longer views, listed beside the originals",
+        "New soldier, weapon and vehicle models for all four armies",
+        "Faster bolts and more damage",
+        "New weapon, vehicle and battle sounds"
+      ],
+      "tested_with": null,
+      "test_status": "not-yet",
+      "gaps": [
+        "Get it from its page: ModDB mirror page with a short lived token. Add the 7z as downloaded. Its installer and launcher are never run.",
+        "Two editions: the standard one and one without blaster impact sounds. Add one of them; adding the other replaces it. The mod's details name the file it came from.",
+        "All 17 added maps and the original ones ran battles between computer players on our test server. The mod has not been played on screen yet.",
+        "Preparing takes one to three hours and about 37 GB of free space beside the download. The largest maps need about 4 GB of memory each, and a computer with little free memory prepares one at a time. You can stop and continue later.",
+        "The mod sets more mines and pickups than a battle can hold. Up to 128 of each are in play at once.",
+        "A few of its spawn paths have no points. Those are skipped.",
+        "Battles field up to 32 soldiers a side, even where the mod asks for more",
+        "On its largest maps soldiers enter in waves 30 to 90 seconds apart, as the mod sets",
+        "The launcher's own features are not part of Battlefront Eternal: its memory and model fixes, larger squads, the free camera and plugins",
+        "Jabba's Palace has no basic Rebel soldier in Galactic Civil War: the mod leaves that soldier out",
+        "Galactic Conquest and the campaign are not fully supported, per the author",
+        "Replaces stock files, so it must stay off for Classic and for unmodded servers"
       ]
     },
     {

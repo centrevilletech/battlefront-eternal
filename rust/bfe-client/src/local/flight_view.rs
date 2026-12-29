@@ -696,7 +696,9 @@ impl ChaseSolver {
             } else {
                 sec.track_offset
             };
-            (nose, false, offset)
+            // While detached, the nose can move sideways in the picture as
+            // the craft rolls upright or steers out of a loop.
+            (nose, self.detach > 0.0, offset)
         } else {
             self.detach = 0.0;
             let aim = gunner_aim.map(norm).unwrap_or(nose);
@@ -1010,7 +1012,6 @@ impl CraftRig {
 
 pub(crate) struct Fleet {
     craft: Vec<Craft>,
-    gun_eyes: std::collections::BTreeMap<u32, [f64; 3]>,
     drawn: Vec<Drawn>,
     /// The drawn crafts' posed bone matrices in the world, this frame.
     bone_matrices: Vec<Matrix4>,
@@ -1156,20 +1157,7 @@ impl Fleet {
                 rocket: rocket_camera(unit_def),
             });
         }
-        let gun_eyes = pack
-            .classes
-            .values()
-            .filter_map(|c| {
-                let eye = c
-                    .points
-                    .iter()
-                    .find(|p| p.property.eq_ignore_ascii_case("EyePointOffset"))?;
-                let point = eye.model_position()?;
-                Some((audio_control::swbf2::zero_hash(&c.name), point))
-            })
-            .collect();
         Ok(Some(Self {
-            gun_eyes,
             craft,
             drawn: Vec::new(),
             bone_matrices: Vec::new(),
@@ -1274,52 +1262,23 @@ impl Fleet {
                 camera.position[2] + 1024.0 * dir.z,
             ],
             project_x,
+            detached_pilot: self.chase.aim.is_some() && self.chase.detach > 0. && project_x,
         })
     }
 
-    /// The camera at a chair gun aimed at `aim` (yaw, pitch), its gun placed
-    /// as `frame` places it, or as the chair was found.
-    fn apply_chair_camera(&mut self, chair: Chair, aim: [f64; 2], frame: Option<&Frame>, alpha: f64, camera: &mut MapCamera) {
-        let base = Matrix4 {
-            elements: frame
-                .and_then(|f| f.placement(chair.instance, alpha))
-                .unwrap_or(chair.matrix),
-        };
-        let eye = self
-            .gun_eyes
-            .get(&chair.class)
-            .copied()
-            .unwrap_or(chair.center);
-        let mut pivot = Vector3::new(eye[0], eye[1], eye[2]);
-        pivot.apply_matrix4(&base);
-        let mut facing = base;
-        let mut rot = Matrix4::default();
-        facing
-            .multiply(rot.make_rotation_y(aim[0]))
-            .multiply(rot.make_rotation_x(-aim[1]))
-            .set_position_v3(&pivot);
-        // The chair's reticle: the camera looks along the gun, so the gun's forward
-        // axis is the aim the HUD projects (as a piloted craft's chase aim is).
-        let [fx, fy, fz] = [facing.elements[8], facing.elements[9], facing.elements[10]];
-        let length = (fx * fx + fy * fy + fz * fz).sqrt();
-        if length > 1e-9 {
-            self.chair_aim = Some(Vector3::new(fx / length, fy / length, fz / length));
+    /// The reticle of a chair's gun aimed at `aim` (yaw, pitch), its gun placed as
+    /// `frame` places it, or as the chair was found. The gunner's camera has set
+    /// the view, as it does for a gun on the ground.
+    fn aim_chair(&mut self, chair: Chair, aim: [f64; 2], frame: &Frame, alpha: f64, camera: &MapCamera) {
+        let base = frame.placement(chair.instance, alpha).unwrap_or(chair.matrix);
+        let along = bfe_sim::space::local::terminal::chair_aim_direction(aim, &base);
+        let mut along = Vector3::new(along[0], along[1], along[2]);
+        if along.length() > 1e-9 {
+            self.chair_aim = Some(*along.normalize());
         }
-        let mut position = if camera.effective_first_person() {
+        if camera.effective_first_person() {
             self.cockpit = Some((chair.class, 0));
-            Vector3::default()
-        } else {
-            Vector3::new(0., chair.radius * 0.75, -chair.radius * 2.2)
-        };
-        position.apply_matrix4(&facing);
-        facing
-            .multiply(rot.make_rotation_y(std::f64::consts::PI))
-            .set_position_v3(&position);
-        let mut view = *camera.snapshot();
-        view.values[16..32].copy_from_slice(&facing.invert().elements);
-        use bfe_render::cameras::layout::shader_frame::EYE;
-        view.values[EYE..EYE + 3].copy_from_slice(&[position.x, position.y, position.z]);
-        camera.drawn_view(view);
+        }
     }
 
     /// Draws the sampled frame's craft and sets the view. Online,
@@ -1343,17 +1302,10 @@ impl Fleet {
             self.foot_view = false;
             return;
         };
-        let chair = match own_override {
-            Some(OwnSpaceOverride::Chair { chair, .. }) => Some(*chair),
-            _ => frame.chair,
-        };
-        if let (Some(chair), Some(views)) = (chair, views) {
-            camera.forced_view = views.cockpit_mode((chair.class, 0), camera.forced_view);
-        }
         if let Some(OwnSpaceOverride::Chair { chair, turret_aim }) = own_override {
             // Online: the predicted chair gun's aim.
             self.chase.reset();
-            self.apply_chair_camera(*chair, *turret_aim, Some(frame), alpha, camera);
+            self.aim_chair(*chair, *turret_aim, frame, alpha, camera);
         } else if let Some(chair) = frame.chair {
             self.chase.reset();
             if let Ok(i) = frame
@@ -1365,7 +1317,7 @@ impl Fleet {
                     let step = aim.current[axis] - aim.previous[axis];
                     aim.previous[axis] + step.sin().atan2(step.cos()) * alpha
                 };
-                self.apply_chair_camera(chair, [angle(0), angle(1)], Some(frame), alpha, camera);
+                self.aim_chair(chair, [angle(0), angle(1)], frame, alpha, camera);
             }
         }
         let mut mounted_found = false;
@@ -1515,7 +1467,8 @@ impl Fleet {
                         .force_mode
                 };
                 let seat = (craft.class, frame.mount_seat as usize);
-                if let Some(views) = views {
+                // Pilots can look out from the craft's eye with or without a cockpit model.
+                if let Some(views) = views.filter(|_| frame.mount_seat != 0) {
                     camera.forced_view = views.cockpit_mode(seat, camera.forced_view);
                 }
                 let out = self.chase.step(
@@ -1588,7 +1541,6 @@ impl Fleet {
         let camera = parse_craft_camera(Some(def), [0.0; 3], [0.0; 3]);
         Self {
             craft: vec![Craft { class, model, rig: None, camera, rocket: None }],
-            gun_eyes: Default::default(),
             drawn: Vec::new(),
             bone_matrices: Vec::new(),
             props: Vec::new(),
@@ -1640,6 +1592,62 @@ pub(crate) fn mounted(frame: &Frame) -> Option<&Hull> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn pilot_view_switches_without_a_cockpit_model() {
+        use crate::local::space::Pose;
+        use bfe_content::install::CollisionKernel;
+        use std::{cell::RefCell, rc::Rc};
+
+        let mut collision = Box::new(bfe_sim::collision::CollisionOwner::new());
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&[]), &[]);
+        let positions = collision.positions(&[]);
+        let tree = collision.tree(positions, &[], &bvh);
+        let world = collision.world_new(tree, -1, -1);
+        let views = crate::online::first_person2::Views::without_cockpits();
+        let mut fleet = Fleet::of_one(7, &synthetic_fighter_def(), Rc::new(RefCell::new(collision)), world);
+        let pose = Pose { rotation: [0., 0., 0., 1.], ..Default::default() };
+        let pilot = Hull { id: 1, class: 7, previous: pose, current: pose, ..Default::default() };
+        let other = Pose { position: [20., 0., 0.], ..pose };
+        let wingman = Hull { id: 2, previous: other, current: other, ..pilot };
+        let mut frame = Frame { mount: Some(1), hulls: vec![pilot, wingman], ..Default::default() };
+        let mut history = History::new(Default::default());
+        history.publish(&mut frame);
+        let mut matrix = Matrix4::default();
+        matrix.make_translation(10., 0., 0.);
+        let predicted = OwnSpaceOverride::Pilot {
+            fighter_id: 1, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: None,
+        };
+        for (own, x) in [(None, 0.), (Some(&predicted), 10.)] {
+            let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+            camera.set_flight_mode(true);
+            let mut draw = |camera: &mut MapCamera, count| {
+                fleet.sample(&history, 0., camera, 1. / 60., own, Some(&views));
+                assert_eq!(fleet.drawn.len(), count);
+                assert_eq!(fleet.drawn.last().unwrap().matrix.elements[12], 20.);
+                fleet.pilot_aim(camera).unwrap().point
+            };
+            draw(&mut camera, 2);
+            assert!(camera.toggle_perspective());
+            let aim = draw(&mut camera, 1);
+            assert_eq!(camera.position, [x, 1.2, -1.5]);
+            assert_eq!(aim, [x, 1.2, 1022.5]);
+            assert!(camera.toggle_perspective());
+            draw(&mut camera, 2);
+        }
+        let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
+        camera.first_person = true;
+        fleet.craft[0].camera.seats[0].force_mode = 1;
+        for seat in [0, 1, 0] {
+            history.latest_mut().unwrap().mount_seat = seat;
+            fleet.sample(&history, 0., &mut camera, 1. / 60., None, Some(&views));
+            assert_eq!(camera.effective_first_person(), seat == 0);
+            assert_eq!(fleet.cockpit, (seat == 0).then_some((7, 0)));
+        }
+        fleet.craft[0].camera.body.force_mode = 1;
+        fleet.sample(&history, 0., &mut camera, 1. / 60., None, Some(&views));
+        assert!(!camera.effective_first_person() && !camera.toggle_perspective());
+    }
 
     /// The chase camera in open flight for one prepared class, at three frame
     /// steps: level at MidSpeed, a full-rate turn, a roll and BoostSpeed. Reads

@@ -80,7 +80,8 @@ RECEIPT = ".prepare-mod.json"
 # 10 resolves nested side archives and the classes a mission selects from its packages.
 # 11 keeps direct Entity armies and whole-file reads alongside named packages.
 # 13 prepares an unfinished mod's models again: some held normals that are not numbers.
-RECEIPT_VERSION = 13
+# 14 gives each set of sound archives a bank of its own.
+RECEIPT_VERSION = 14
 # The Shader Patch settings a mod ships, and the post effects prepared from them.
 SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
@@ -1400,9 +1401,11 @@ def menu_missions(rows, finished, locl, unavailable=()):
     return list(missions.values())
 
 
-def install(work, root):
-    """Move what one step wrote into the mod's folder, its sound index merged with the others'."""
+def install(work, root, key="", written=()):
+    """Move what one step wrote into the mod's folder, its sound index merged with the others'. Maps
+    prepared side by side can write one stream: `written` has the files of the steps before it."""
     from zero_outputs2 import SOUND_INDEX, merge_sound_index
+    zero_mod_sound.keep_streams(work, root, key, written)
     installed = []
     for path in sorted(p for p in work.rglob("*") if p.is_file()):
         rel = path.relative_to(work).as_posix()
@@ -1571,7 +1574,7 @@ def prepare_mod(args):
 
     plan = classify_replaces(replaces, interface_addon=interface_addon) if replaces else None
     contributed_strings = _extra_string_targets_with_locl(replaces, interface_addon=interface_addon) if replaces else []
-    bad = bad_archives(replaces, GAME)
+    bad = bad_archives(replaces, GAME, SWBF2)
     problems = [*bad.values()]
     if replaces:
         problems.extend(no_effect_notes(
@@ -1932,6 +1935,9 @@ def prepare_mod(args):
         steps = []
 
         skipped = set()
+        # The step whose files are being moved into the mod's folder. It stays here when that fails
+        # part way: what is there is then no step's, and nothing may be added to it or kept.
+        torn = []
 
         class Skipped(Ran):
             """Unblock dependent steps without caching a failed add-on product."""
@@ -1941,12 +1947,19 @@ def prepare_mod(args):
                 kind, _, name = STEP.item[0].partition(":")
                 if kind == "effects" and f"map:{name}" in skipped:
                     return Skipped(True)
+                with install_lock:  # held while files are moved: a name seen here is a failure's
+                    if torn:
+                        return Ran(False, [f"Stopped after the files of {torn[0]} could not be put in place."])
                 work = Path(tempfile.mkdtemp(prefix="products-", dir=PUBLIC / ".locks"))
                 try:
                     result = action(work)
                     if result:
                         with install_lock:
-                            products.append([STEP.item[0], install(work, PUBLIC)])
+                            if torn:
+                                raise ValueError(f"Stopped after the files of {torn[0]} could not be put in place.")
+                            torn.append(STEP.item[0])
+                            products.append([STEP.item[0], install(work, PUBLIC, STEP.item[0], products)])
+                            torn.clear()
                     elif optional and addon_content_error(result):
                         return Skipped(True, [why(result)])
                     return result
@@ -2196,6 +2209,7 @@ def prepare_mod(args):
                 return
             if key == "sound:enhanced" and not result and not failures:
                 rmtree(PUBLIC / "audio/enhanced", ignore_errors=True)
+                torn.clear()  # its files were all in that folder
                 problems.append(f"Could not enhance the mod's audio. Using original sound. {why(result)}")
                 say(problems[-1])
                 result = Ran(True, [])
@@ -2204,10 +2218,14 @@ def prepare_mod(args):
                 done.add(key)
                 state["done"] = sorted(done)
                 with install_lock:
-                    state["products"] = [row for row in products if row[0] in done]
+                    state["products"] = None if torn else [row for row in products if row[0] in done]
                 save(receipt_path, {**state, "missions": [], "problems": problems, "family": SWBF2})
             else:
                 failures.append({"id": key, "label": label, "error": error})
+                if torn:
+                    # Without a list of its files the next run starts the folder again.
+                    state["products"] = None
+                    save(receipt_path, {**state, "missions": [], "problems": problems, "family": SWBF2})
                 problems[:] = [note for note in problems if not error.startswith(note)]  # said once
             emit("step", key=key, status="done" if result else "failed", phase=phase, label=label, weight=weight,
                  seconds=round(time.time() - started, 1), error=error)
