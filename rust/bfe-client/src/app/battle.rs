@@ -1170,6 +1170,10 @@ impl LiveSpawnPort {
         }
     }
 
+    fn sync_team_permission(&mut self, receiver: &Receiver) {
+        self.human.can_switch_teams = receiver.welcomed && receiver.team_select;
+    }
+
     /// Synchronizes reinforcement counts, command post ownership, and the local
     /// player's life phase from the latest HUD publication state.
     ///
@@ -2637,6 +2641,9 @@ impl BattleController {
         }
         for (team,objectives) in spawn_port.teams.iter_mut().zip(&scene.spawn_objectives) {team.objectives.clone_from(objectives);}
         spawn_port.post_vehicles=std::mem::take(&mut scene.spawn_vehicles);
+        if is_online {
+            spawn_port.sync_team_permission(authority.receiver());
+        }
         if family == GameFamily::Swbf1 {
             spawn_ctrl.open(&mut spawn_port, OpenReason::Start, height);
             eprintln!("spawn screen shown: initial class and post selection");
@@ -4952,6 +4959,7 @@ impl BattleController {
             }
             BattleAuthority::Online { client, .. } => {
                 if !fed {
+                    self.spawn_port.sync_team_permission(&client.receiver);
                     self.spawn_port.sync_from_hud(
                         &replicas.hud.teams,
                         &replicas.hud.post_meta,
@@ -6275,6 +6283,19 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(joined.endpoint.path().map(|p| p.port()), Some(port));
+    }
+
+    #[test]
+    fn the_spawn_screen_waits_for_permission_to_switch_teams() {
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let mut port = LiveSpawnPort::from_hud_meta(&[], &[], &std::collections::HashMap::new(), "");
+        assert!(port.human.can_switch_teams, "local battle");
+        for (welcomed, allowed) in [(false, true), (true, false), (true, true)] {
+            receiver.welcomed = welcomed;
+            receiver.team_select = allowed;
+            port.sync_team_permission(&receiver);
+            assert_eq!(port.human.can_switch_teams, welcomed && allowed);
+        }
     }
 
     #[test]
