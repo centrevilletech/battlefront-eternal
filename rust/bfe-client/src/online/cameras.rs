@@ -670,7 +670,7 @@ impl Cameras {
         let a = &self.owner.input;
         let kind = self.owner.output[o::MODE] as u32;
         if kind == mode::REMOTE {
-            return self.remote_aim.map(|point| super::hud::Aim { point, project_x: false });
+            return self.remote_aim.map(|point| super::hud::Aim { point, project_x: false, detached_pilot: false });
         }
         if kind == mode::VEHICLE {
             let pilot = a[f::VEHICLE_FLYING] != 0. && a[f::VEHICLE_SEAT] == 0.;
@@ -692,6 +692,7 @@ impl Cameras {
                     camera.position[k] + 1024. * [direction.x, direction.y, direction.z][k]
                 }),
                 project_x: !pilot,
+                detached_pilot: false,
             });
         }
         if kind != mode::TURRET {
@@ -743,6 +744,7 @@ impl Cameras {
         Some(super::hud::Aim {
             point: std::array::from_fn(|k| camera.position[k] + 1024. * direction[k]),
             project_x: false,
+            detached_pilot: false,
         })
     }
 }

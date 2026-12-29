@@ -2455,7 +2455,9 @@ mod tests {
         let mut profile = meta.data.profiles[0].clone();
         // A straight gun without spread, aim assist or wingtip convergence.
         profile.weapons = vec![SpaceWeaponSpec::default()];
-        for (flip, size) in [(2, [5120, 2160]), (1, [5120, 2160]), (2, [1920, 1080]), (1, [1920, 1080])] {
+        for (flip, roll, size) in [[1440, 1080], [1920, 1080], [5120, 2160], [5120, 1440]]
+            .into_iter().flat_map(|size| [(2, 0), (1, 0), (0, -1), (0, 1)].map(|(flip, roll)| (flip, roll, size)))
+        {
             let class = meta.profile_hashes[0];
             let mut fleet = Fleet::of_one(class, &synthetic_fighter_def(), collision.clone(), 0);
             let mut camera = crate::scene::MapCamera::new([0.; 3], size).unwrap();
@@ -2471,11 +2473,13 @@ mod tests {
             let mut rng = SpaceRng::new(bfe_wide::Wide::from_u32(7));
             let mut rounds = SpaceOrdnancePool::new(1);
             let mut off_centre = false;
+            let mut detached = false;
             for tick in 1..=360 {
                 let previous = pose_of_fighter(&ship);
                 ship.pending_input = SpacePilotInput {
                     fire_primary: true,
                     trick_flip: if tick == 180 { flip } else { 0 },
+                    trick_roll: if tick == 180 { roll } else { 0 },
                     stick_x: if flip == 1 && tick > 180 && ship.trick == SpaceTrick::None { 0.6 } else { 0. },
                     ..Default::default()
                 };
@@ -2497,6 +2501,7 @@ mod tests {
                 });
                 if tick > 1 { assert_eq!(allocations, 0); }
 
+                detached |= aim.detached_pilot;
                 rounds.slots[0].active = false;
                 let nose = ship.forward();
                 let target = std::array::from_fn(|i| ship.position[i] + nose[i] * bfe_sim::space::PROVISIONAL_RETICLE_RANGE);
@@ -2512,21 +2517,18 @@ mod tests {
                 if bolt.z >= 0. || (bolt.x * values[0]).abs() > -bolt.z || (bolt.y * values[5]).abs() > -bolt.z {
                     continue;
                 }
-                let [x, y, z] = aim.point;
-                let mut sight = Vector3::new(x, y, z);
-                sight.apply_matrix4(&view);
-                let pixels = |v: Vector3| [
-                    0.5 * f64::from(size[0]) * values[0] * v.x / -v.z,
-                    0.5 * f64::from(size[1]) * values[5] * v.y / v.z,
-                ];
-                let [dx, dy] = pixels(bolt);
-                let [x, y] = pixels(sight);
-                let x = if aim.project_x { x } else { 0. };
+                let dx = 0.5 * f64::from(size[0]) * values[0] * bolt.x / -bolt.z;
+                let dy = 0.5 * f64::from(size[1]) * values[5] * bolt.y / bolt.z;
+                let [ax, ay] = aim.anchor(camera.snapshot(), true).unwrap();
+                assert_eq!(aim.anchor(camera.snapshot(), false), Some([0.5, ay]));
+                let x = (ax - 0.5) * f64::from(size[0]);
+                let y = (ay - 0.5) * f64::from(size[1]);
                 assert!((x - dx).abs() < 0.01 && (y - dy).abs() < 0.01,
                     "{size:?} flip {flip} tick {tick}: sight ({x}, {y}), bolt ({dx}, {dy})");
                 off_centre |= dx.abs() > 1.;
             }
-            assert!(off_centre, "expected a visible shot away from the middle during flip {flip}");
+            assert!(detached, "expected a detached chase during flip {flip}, roll {roll}");
+            assert!(roll != 0 || off_centre, "expected a visible shot away from the middle during flip {flip}");
         }
     }
 

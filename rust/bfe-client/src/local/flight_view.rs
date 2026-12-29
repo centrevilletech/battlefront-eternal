@@ -1276,6 +1276,7 @@ impl Fleet {
                 camera.position[2] + 1024.0 * dir.z,
             ],
             project_x,
+            detached_pilot: self.chase.aim.is_some() && self.chase.detach > 0. && project_x,
         })
     }
 
