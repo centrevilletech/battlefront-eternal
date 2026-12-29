@@ -2803,11 +2803,11 @@ impl BattleController {
         Ok(())
     }
 
-    pub(super) fn menu_chat(&mut self, band: Option<f64>) -> Option<slint::Image> {
+    pub(super) fn menu_chat(&mut self, band: Option<f64>, paint_entry: bool) -> Option<slint::Image> {
         let screen = self.mission_screen.as_mut()?;
         let tick = self.authority.receiver().mission_view.as_deref()?.tick;
         let fraction = (self.input_accumulator / STEP).clamp(0., 1.) as f32;
-        screen.menu_chat(&mut self.chat, self.elapsed_s * 1000., tick, fraction, self.size, band)
+        screen.menu_chat(&mut self.chat, self.elapsed_s * 1000., (tick, fraction), self.size, band, paint_entry)
     }
 
     /// A 2005 mission's team icons stand on the launcher's stage as its emblems.

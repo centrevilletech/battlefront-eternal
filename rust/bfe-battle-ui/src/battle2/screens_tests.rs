@@ -1616,6 +1616,40 @@ fn menu_chat_uses_the_same_glyphs_positions_tints_and_expiry_as_live_play() {
     }
 }
 
+#[test]
+fn wrapped_deploy_chat_keeps_the_sender_and_last_word_until_the_live_line_expires() {
+    let (mut screens, mut surface) = chat_hud();
+    let events = [said(0, 100, Message::Chat {
+        sender: Some("Cedar"),
+        text: "wait for the rest of the squad to cross the ridge at Sundown",
+    })];
+    let until = events[0].until_tick;
+    for size in [[1280., 720.], [1280., 800.], [2560., 1440.]] {
+        let width = size[0] * 0.36;
+        for enhanced in [false, true] {
+            screens.reticle.enhanced = enhanced;
+            for tick in [120, until - 1, until + 30] {
+                surface.batch.begin();
+                screens.draw_page_chat(&mut surface, size, &events, tick, 0., Some(width));
+                let [first, last] = [962, 963].map(|page| lettered(&surface, page));
+                if tick < until {
+                    let (first, last) = (first.unwrap(), last.unwrap());
+                    assert!(last.0 < first.1, "last word should wrap below the sender");
+                    assert_eq!(first.2, last.2);
+                } else {
+                    assert!(first.is_none() && last.is_none());
+                }
+                surface.batch.begin();
+                let v = BattleView { tick, events: &events, ..view() };
+                screens.draw(&mut surface, &v, size, 0.);
+                for (page, menu) in [(962, first), (963, last)] {
+                    assert_eq!(lettered(&surface, page).map(|g| g.2), menu.map(|g| g.2));
+                }
+            }
+        }
+    }
+}
+
 /// The clip-space top and bottom of all glyphs drawn from `page`, and how many there are.
 fn inked(surface: &OwnedUiSurface, page: u32) -> (f32, f32, usize) {
     let mut found = (f32::MIN, f32::MAX, 0);
