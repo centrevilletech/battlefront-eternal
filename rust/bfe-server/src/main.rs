@@ -151,6 +151,25 @@ impl OperatorControl for ServiceControl {
         Ok(())
     }
 
+    fn idle_for_update(&self, stop: bool) -> bool {
+        let Ok(local) = self.local.lock() else { return false };
+        let Some(server) = local.as_ref() else { return false };
+        if self.status() != "running" || self.rotating.load(Ordering::Acquire)
+            || !server.ready.load(Ordering::Acquire) || server.finished.load(Ordering::Acquire)
+            || server.worker_stopped()
+        {
+            return false;
+        }
+        let Ok(mut udp) = server.udp.lock() else { return false };
+        if !udp.idle_for_update(stop) {
+            return false;
+        }
+        if stop {
+            self.stop();
+        }
+        true
+    }
+
     /// Triggers graceful server shutdown (`shutdown()`). From here `/admin` and `/healthz` report
     /// `"stopping"` until the operator endpoint closes, last: a host that started this server must not
     /// take it for one still running while it unregisters and closes its sessions.

@@ -582,6 +582,50 @@ class DistributionTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'must use host display library'):
                 checks.check_host_display_libraries(root)
 
+    def check_egg_bootstrap(self, root, package):
+        """Install the real packager's .deb from a temporary, signed, file-only mirror."""
+        home, keys, latest = root / 'panel volume', root / 'keys', root / 'downloads/latest'
+        home.mkdir()
+        keys.mkdir(mode=0o700)
+        latest.mkdir(parents=True)
+        env = {'HOME': str(home), 'PATH': os.environ['PATH'], 'GNUPGHOME': str(keys)}
+        deb = latest / 'battlefront-eternal_0.1.0~preview.10_amd64.deb'
+        shutil.copyfile(package, deb)
+        sums = latest / 'SHA256SUMS'
+        sums.write_text(f'{hashlib.sha256(deb.read_bytes()).hexdigest()}  {deb.name}\n')
+
+        def gpg(*args):
+            return subprocess.check_output(['gpg', '--batch', *args], env=env, text=True, stderr=subprocess.PIPE)
+
+        gpg('--passphrase', '', '--quick-generate-key', 'Egg test <egg@example.invalid>', 'ed25519', 'sign', '1d')
+        key = next(line.split(':')[9] for line in gpg('--with-colons', '--list-keys').splitlines() if line.startswith('fpr:'))
+        gpg('--armor', '--output', str(keys / 'battlefront-eternal.asc'), '--export', key)
+        gpg('--armor', '--detach-sign', str(sums))
+
+        script = (Path(__file__).parents[1] / 'build/native/eggs/install.sh').read_text()
+        script = script.replace('cd /mnt/server', 'cd "$HOME"').replace('curl -', 'curl --proto =file -')
+        script = script.replace('https://get.battlefronteternal.com', root.as_uri())
+        launcher = home / 'bfe-managed/launcher.js'
+
+        def attempt(success):
+            result = subprocess.run(['bash', '-ec', script], cwd=home, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+            self.assertEqual(launcher.exists(), success)
+
+        attempt(False)  # A valid signature by a different publisher.
+        pin = next(line for line in script.splitlines() if line.startswith('fingerprint='))
+        script = script.replace(pin, 'fingerprint=' + key)
+        deb.write_bytes(b'corrupt')
+        attempt(False)
+        shutil.copyfile(package, deb)
+        attempt(True)
+        seed = home / 'bfe-managed/versions/0.1.0-preview.10'
+        self.assertEqual(launcher.resolve(), seed / 'resources/host-runtime/update/egg.js')
+        self.assertTrue(json.loads((seed / '.bfe-install.json').read_text())['seed'])
+        self.assertTrue(os.access(seed / 'resources/host-runtime/server/bfeserver', os.X_OK))
+        self.assertTrue((seed / 'resources/tools/prepare_server.py').is_file())
+        self.assertTrue((seed / 'resources/toolchain/python/bin/python3').is_file())
+
     @RELEASE_TOOLS
     def test_native_packaging_and_package_checks_end_to_end(self):
         """Exercise build/native/{stage,package-linux,server-archive,update-payload,check-packages}.py."""
@@ -650,12 +694,17 @@ class DistributionTest(unittest.TestCase):
             # bfeserver beside it, the checks their updater asks for and that updater.
             runtime = staged / 'resources/host-runtime'
             for name in ('server/src/main.js', 'engine/src/runtime/network-contract.js',
-                         'engine/src/runtime/content-hash.js', 'update/server.js', 'update/package.json'):
+                         'engine/src/runtime/content-hash.js', 'update/server.js', 'update/egg.js', 'update/package.json'):
                 self.assertTrue((runtime / name).is_file(), name)
             self.assertEqual((runtime / 'server/bfeserver').read_bytes(), (staged / 'bfeserver').read_bytes())
             self.assertEqual((runtime / 'server/bfeserver').stat().st_mode & 0o777, 0o755)
             tree = json.loads((staged / 'resources/bfe-tree.json').read_text())
-            self.assertIn('resources/host-runtime/server/src/main.js', {f['path'] for f in tree['files']})
+            runtime_paths = {f['path'] for f in tree['files']}
+            self.assertIn('resources/host-runtime/server/src/main.js', runtime_paths)
+            self.assertIn('resources/host-runtime/update/egg.js', runtime_paths)
+            if (shutil.which('curl') and shutil.which('gpgv') and shutil.which('dpkg')
+                    and subprocess.check_output(['dpkg', '--print-architecture']).strip() == b'amd64'):
+                self.check_egg_bootstrap(root, packages / 'Battlefront-Eternal-0.1.0-preview.10-linux-amd64.deb')
             import tarfile
             with tarfile.open(packages / 'battlefront-eternal-server_0.1.0-preview.10_linux-amd64.tar.xz') as archive:
                 names = set(archive.getnames())
