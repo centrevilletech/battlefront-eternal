@@ -3,9 +3,13 @@
 //! Reads authoritative and predicted presentation facts alongside `Sound::frame`
 //! (without gating on audio output, so rumble works even with `--no-audio`) and
 //! maps each cue to a short, bounded strong/weak motor pulse.
-use super::Motors;
+use super::{
+    weapon::{Charge, Recoil, Weapon},
+    Motors, RumbleMixer, Source,
+};
+use crate::local::space::{self, instruments::Mount};
 use crate::online::{hud::Hud, receiver::Receiver, replay::Replay};
-use bfe_content::{defs::Defs, odf, Value};
+use bfe_content::{defs::Defs, odf, GameFamily, Value};
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_sim::{
     combat::powers::PowerEventKind,
@@ -40,6 +44,7 @@ pub(crate) enum WeaponRumble {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum BattleCue {
     Fire(WeaponRumble),
+    Recoil(Recoil),
     SaberHit,
     SaberBlock,
     ForcePower { heavy: bool },
@@ -69,6 +74,7 @@ fn lerp_secs(lo: f32, hi: f32, t: f32) -> f32 {
 /// server tick so play and stop never collapse into one tick) and at most `0.28 s`.
 pub(crate) fn pulse_for_cue(cue: BattleCue) -> Option<(Motors, f32)> {
     match cue {
+        BattleCue::Recoil(_) => None, // sampled per motor by the mixer
         BattleCue::Fire(weapon) => match weapon {
             WeaponRumble::Silent | WeaponRumble::Melee => None,
             WeaponRumble::Tool => Some((Motors { strong: 0x0000, weak: 0x1800 }, 0.065)),
@@ -370,6 +376,17 @@ fn speed3(v: [f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
+fn own_fighter(frame: &space::Frame) -> Option<(space::instruments::Cockpit, &space::Hull)> {
+    let cockpit = frame
+        .cockpit
+        .filter(|c| matches!(c.mount, Mount::Fighter(_)))?;
+    let hull = frame
+        .hulls
+        .iter()
+        .find(|h| h.id == cockpit.slot && h.generation == cockpit.generation)?;
+    Some((cockpit, hull))
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireEvent<'a> {
@@ -417,7 +434,12 @@ impl WireEvent<'_> {
 /// saber clashes, and deaths for gamepad rumble.
 pub(crate) struct BattleFeed {
     mounted_feedback: crate::online::mounted_feedback::MountedFeedback,
-    weapons: Vec<WeaponRumble>,
+    family: GameFamily,
+    weapons: Vec<Weapon>,
+    space_weapons: Vec<(u32, usize)>,
+    charging: [Charge; 2],
+    charge: Motors,
+    new_life: bool,
     explosions: Vec<ExplosionProfile>,
     ahead: Vec<bool>,
     gun_ids: Vec<usize>,
@@ -441,12 +463,21 @@ pub(crate) struct BattleFeed {
 }
 
 impl BattleFeed {
-    pub(crate) fn new(defs: &Defs, ahead: Vec<bool>, gun_ids: Vec<usize>) -> Self {
-        let mut weapons = vec![WeaponRumble::Blaster; defs.registry.weapons.len() + 1];
+    pub(crate) fn new(
+        family: GameFamily,
+        defs: &Defs,
+        ahead: Vec<bool>,
+        gun_ids: Vec<usize>,
+    ) -> Self {
+        let mut weapons =
+            vec![Weapon::fallback(WeaponRumble::Blaster); defs.registry.weapons.len() + 1];
+        let load = |record: &Value, vehicle| {
+            Weapon::load(family, record, classify_weapon(record, vehicle))
+        };
         for weapon in &defs.weapons {
             if let Some(id) = weapon.registry_id.map(usize::from) {
                 if let Some(slot) = weapons.get_mut(id) {
-                    *slot = classify_weapon(&weapon.record, false);
+                    *slot = load(&weapon.record, false);
                 }
             }
         }
@@ -456,7 +487,7 @@ impl BattleFeed {
                     if let Some(id) = id.map(usize::from) {
                         if let Some(slot) = weapons.get_mut(id) {
                             let def = record.get("def").unwrap_or(record);
-                            *slot = classify_weapon(def, true);
+                            *slot = load(def, true);
                         }
                     }
                 }
@@ -466,9 +497,21 @@ impl BattleFeed {
             if let Some(id) = prop.weapon_id.map(usize::from) {
                 if let Some(slot) = weapons.get_mut(id) {
                     let def = prop.record.get("weapon").unwrap_or(&prop.record);
-                    *slot = classify_weapon(def, true);
+                    *slot = load(def, true);
                 }
             }
+        }
+        // Local Space publishes a class hash in place of a registry id.
+        let mut space_weapons = Vec::new();
+        if family == GameFamily::Swbf2 {
+            space_weapons.extend(
+                defs.registry
+                    .weapons
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (audio_control::swbf2::zero_hash(name), i + 1)),
+            );
+            space_weapons.sort_unstable();
         }
         let mut explosions = vec![ExplosionProfile::default(); defs.registry.combat.len() + 1];
         for (i, (_, def)) in defs.registry.combat.iter().enumerate() {
@@ -476,7 +519,12 @@ impl BattleFeed {
         }
         Self {
             mounted_feedback: Default::default(),
+            family,
             weapons,
+            space_weapons,
+            charging: Default::default(),
+            charge: Motors::ZERO,
+            new_life: false,
             explosions,
             ahead,
             gun_ids,
@@ -500,8 +548,48 @@ impl BattleFeed {
         }
     }
 
-    pub(crate) fn drain(&mut self) -> std::vec::Drain<'_, BattleCue> {
-        self.queue.drain(..)
+    pub(crate) fn discard(&mut self) {
+        self.queue.clear();
+        self.charging = Default::default();
+        self.charge = Motors::ZERO;
+    }
+
+    pub(in crate::app::gamepad) fn drain_into(
+        &mut self,
+        mixer: &mut RumbleMixer,
+        alive: bool,
+        death_tail_s: &mut f32,
+    ) {
+        let swbf2 = self.family == GameFamily::Swbf2;
+        if swbf2 {
+            if std::mem::take(&mut self.new_life) {
+                mixer.clear_pulses();
+            }
+            mixer.set_charge(std::mem::take(&mut self.charge));
+        }
+        for cue in self.queue.drain(..) {
+            if !matches!(cue, BattleCue::Death) && (!alive || *death_tail_s > 0.) {
+                continue;
+            }
+            if let BattleCue::Recoil(curve) = cue {
+                mixer.enqueue(Source::Recoil(curve, 0.), curve.duration());
+                continue;
+            }
+            let Some((motors, duration)) = pulse_for_cue(cue) else {
+                continue;
+            };
+            match cue {
+                BattleCue::Death => {
+                    mixer.replace_with(motors, duration);
+                    *death_tail_s = duration + 0.02;
+                }
+                BattleCue::Damage { .. } | BattleCue::ShieldHit { .. } if swbf2 => {
+                    mixer.enqueue(Source::Hit(motors), duration);
+                }
+                BattleCue::Fire(_) if swbf2 => mixer.enqueue(Source::Fire(motors), duration),
+                _ => mixer.push(motors, duration),
+            }
+        }
     }
 
     fn push(&mut self, cue: BattleCue) {
@@ -510,21 +598,116 @@ impl BattleFeed {
         }
     }
 
-    fn weapon_kind(&self, weapon_id: usize, mounted: bool) -> WeaponRumble {
+    fn fire(&mut self, weapon_id: usize, mounted: bool, level: usize) {
         if weapon_id > 0 {
-            if let Some(&kind) = self.weapons.get(weapon_id) {
-                return kind;
+            if let Some(weapon) = self.weapons.get(weapon_id) {
+                self.push(weapon.fire(level));
+                return;
             }
         }
-        if mounted {
+        self.push(BattleCue::Fire(if mounted {
             WeaponRumble::VehicleLight
         } else {
             WeaponRumble::Blaster
+        }));
+    }
+
+    fn predicted_fire(
+        &mut self,
+        shot: &crate::online::replay::Shot,
+        generation: u32,
+        mounted: bool,
+    ) {
+        if shot.suppressed.get() || shot.recon.is_some() {
+            return;
+        }
+        let weapon_id = self.gun_ids.get(shot.weapon).copied().unwrap_or(0);
+        if self.ahead.get(weapon_id) != Some(&true) || self.queue.len() >= MAX_CUES {
+            return;
+        }
+        // The host emits a zero mount for infantry, including thrown weapons.
+        let seat = shot
+            .mount_key()
+            .or((self.family == GameFamily::Swbf2).then_some((0, 0, 0)));
+        if let Some(seat) = seat {
+            self.mounted_feedback.remember(
+                generation,
+                seat,
+                weapon_id,
+                shot.button as usize,
+                shot.tick,
+            );
+        }
+        self.fire(weapon_id, mounted, shot.level);
+    }
+
+    fn space_fire(&mut self, hash: u32, class: WeaponRumble) {
+        let cue = self
+            .space_weapons
+            .binary_search_by_key(&hash, |entry| entry.0)
+            .ok()
+            .and_then(|i| self.weapons.get(self.space_weapons[i].1))
+            .map_or(BattleCue::Fire(class), |weapon| weapon.fire_for(0, class));
+        self.push(cue);
+    }
+
+    fn space_shots(&mut self, frame: &space::Frame) {
+        // The online launch list has no shooter identity. Only trust fired
+        // flags from the current seat's weapons, never another gunner's.
+        if let Some((cockpit, hull)) = own_fighter(frame) {
+            let count = usize::from(hull.weapon_count).min(hull.weapons.len());
+            for (channel, gun) in cockpit.weapons.into_iter().enumerate() {
+                let Some(gun) = gun.filter(|w| w.index < count) else {
+                    continue;
+                };
+                let weapon = hull.weapons[gun.index];
+                if weapon.fired {
+                    let kind = if channel == 1 {
+                        WeaponRumble::VehicleHeavy
+                    } else {
+                        WeaponRumble::VehicleLight
+                    };
+                    self.space_fire(weapon.class, kind);
+                }
+            }
+        }
+        if let Some(chair) = frame.chair {
+            if let Some(turret) = frame
+                .turrets
+                .iter()
+                .find(|t| t.building == chair.building && t.fired)
+            {
+                self.space_fire(turret.weapon, WeaponRumble::VehicleHeavy);
+            }
+        }
+    }
+
+    fn confirmed_fire(&mut self, event: &WireEvent<'_>, tick: f64, replaying: bool) {
+        // A prediction may have ended before the server confirms the shot.
+        // Match the 2005 infantry shot we actually played across that change.
+        if self.family == GameFamily::Swbf2
+            && event.mount_id == 0
+            && !event.repair
+            && self.mounted_feedback.claim(
+                event.owner_generation,
+                (0, 0, 0),
+                event.weapon_id,
+                event.channel,
+                tick,
+            )
+        {
+            return;
+        }
+        if !event.already_fired(&mut self.mounted_feedback, tick, replaying, &self.ahead) {
+            // Schema 8 names the weapon, but carries no charge tier.
+            self.fire(event.weapon_id, event.mount_id != 0, 0);
         }
     }
 
     fn reset_life(&mut self) {
         self.mounted_feedback = Default::default();
+        self.charging = Default::default();
+        self.charge = Motors::ZERO;
         self.was_alive = false;
         self.prev_health = None;
         self.prev_shield = None;
@@ -554,7 +737,7 @@ impl BattleFeed {
         }
     }
 
-    pub(crate) fn frame(&mut self, receiver: &Receiver, replay: &Replay, hud: &Hud, dt: f64) {
+    fn observe_life(&mut self, receiver: &Receiver, hud: &Hud, dt: f64) -> Option<(u32, u32)> {
         if self.epoch != receiver.epoch {
             self.epoch = receiver.epoch;
             self.life = None;
@@ -581,12 +764,16 @@ impl BattleFeed {
             }
             self.reset_life();
             self.advance_cursors_only(receiver);
-            return;
+            return None;
         }
 
         let life = (receiver.own.id as u32, receiver.own.generation as u32);
         let fresh_life = !self.was_alive || self.life != Some(life);
         if fresh_life {
+            if self.family == GameFamily::Swbf2 {
+                self.discard();
+                self.new_life = true;
+            }
             self.life = Some(life);
             self.was_alive = true;
             self.prev_health = Some(receiver.own.health);
@@ -604,7 +791,14 @@ impl BattleFeed {
             if let Some(prev) = self.prev_health {
                 let loss = prev - receiver.own.health;
                 if loss >= 1.0 && receiver.own.health.is_finite() {
-                    let max_hp = hud.class_health(receiver.own.class).max(1.0);
+                    let max_hp = if self.family == GameFamily::Swbf2 {
+                        receiver
+                            .swbf2_max_health(life.0, life.1)
+                            .unwrap_or_else(|| hud.class_health(receiver.own.class))
+                    } else {
+                        hud.class_health(receiver.own.class)
+                    }
+                    .max(1.0);
                     let fraction = (loss / max_hp).clamp(0.05, 1.0) as f32;
                     self.push(BattleCue::Damage {
                         fraction,
@@ -624,14 +818,16 @@ impl BattleFeed {
         self.prev_health = Some(receiver.own.health);
         self.prev_shield = receiver.own.shield;
 
-        // 2. Mounted ground/flyer vehicle damage, crash impact, and position.
-        let mut own_pos = replay
-            .body
-            .as_ref()
-            .map_or(receiver.own.position, |b| b.position);
-        let mut in_space_craft = false;
+        Some(life)
+    }
 
-        if let Some((vid, vgen, _)) = receiver.own.mount {
+    // 2. Mounted ground/flyer vehicle damage, crash impact, and position.
+    fn observe_mount(&mut self, receiver: &Receiver, hud: &Hud, mut own_pos: [f64; 3]) -> [f64; 3] {
+        if let Some((vid, vgen, _)) = receiver
+            .own
+            .mount
+            .filter(|_| self.family == GameFamily::Swbf1 || receiver.own.mount_kind == k::VEHICLE)
+        {
             let row = receiver.active().find(|row| {
                 row[r::KIND] == k::VEHICLE as f64
                     && row[r::ID] as u32 == vid
@@ -678,79 +874,79 @@ impl BattleFeed {
             self.prev_mount_health = None;
             self.prev_mount_vel = None;
         }
+        own_pos
+    }
+
+    pub(crate) fn frame(&mut self, receiver: &Receiver, replay: &Replay, hud: &Hud, dt: f64) {
+        let Some(life) = self.observe_life(receiver, hud, dt) else {
+            return;
+        };
+        let body_pos = replay
+            .body
+            .as_ref()
+            .map_or(receiver.own.position, |b| b.position);
+        let mut own_pos = self.observe_mount(receiver, hud, body_pos);
+        let mut in_space_craft = false;
+
+        if self.family == GameFamily::Swbf2 {
+            self.charge = Charge::observe(
+                &mut self.charging,
+                &self.weapons,
+                &self.gun_ids,
+                replay.selected(),
+                replay.weapons(),
+                |def| hud.weapon_channel(def),
+                if dt.is_finite() {
+                    dt.max(0.) as f32
+                } else {
+                    0.
+                },
+            );
+        }
 
         // 3. Space cockpit shots, hull hits, crashes, and ship destructions (2005 Space).
         if let Some(history) = receiver.space.as_ref() {
             if let Some((frame, _)) = history.sample(receiver.clock.shown) {
-                if let Some(cockpit) = frame.cockpit {
-                    if let Some(hull) = frame.hulls.iter().find(|h| h.id == cockpit.slot) {
-                        in_space_craft = true;
-                        own_pos = hull.current.position;
-                        if let Some((prev_slot, prev_gen, prev_h, prev_v)) = self.prev_space_hull {
-                            if prev_slot == cockpit.slot && prev_gen == cockpit.generation {
-                                let loss = prev_h - cockpit.hull;
-                                if loss >= 2.0 && cockpit.hull.is_finite() {
-                                    let fraction =
-                                        (loss / cockpit.hull_max.max(100.0)).clamp(0.08, 1.0);
-                                    self.push(BattleCue::Damage {
-                                        fraction,
-                                        vehicle: true,
-                                    });
-                                }
-                                let dv = distance3(hull.velocity, prev_v);
-                                let prev_speed = speed3(prev_v);
-                                let cur_speed = speed3(hull.velocity);
-                                if (14.0..=180.0).contains(&dv)
-                                    && prev_speed >= 12.0
-                                    && cur_speed < prev_speed * 0.80
-                                    && self.crash_cooldown_s <= 0.0
-                                {
-                                    let severity = ((dv - 14.0) / 36.0).clamp(0.18, 1.0) as f32;
-                                    self.push(BattleCue::VehicleCrash { severity });
-                                    self.crash_cooldown_s = CRASH_COOLDOWN_SECS;
-                                }
+                if let Some((cockpit, hull)) = own_fighter(frame) {
+                    in_space_craft = true;
+                    own_pos = hull.current.position;
+                    if let Some((prev_slot, prev_gen, prev_h, prev_v)) = self.prev_space_hull {
+                        if prev_slot == cockpit.slot && prev_gen == cockpit.generation {
+                            let loss = prev_h - cockpit.hull;
+                            if loss >= 2.0 && cockpit.hull.is_finite() {
+                                let fraction =
+                                    (loss / cockpit.hull_max.max(100.0)).clamp(0.08, 1.0);
+                                self.push(BattleCue::Damage {
+                                    fraction,
+                                    vehicle: true,
+                                });
+                            }
+                            let dv = distance3(hull.velocity, prev_v);
+                            let prev_speed = speed3(prev_v);
+                            let cur_speed = speed3(hull.velocity);
+                            if (14.0..=180.0).contains(&dv)
+                                && prev_speed >= 12.0
+                                && cur_speed < prev_speed * 0.80
+                                && self.crash_cooldown_s <= 0.0
+                            {
+                                let severity = ((dv - 14.0) / 36.0).clamp(0.18, 1.0) as f32;
+                                self.push(BattleCue::VehicleCrash { severity });
+                                self.crash_cooldown_s = CRASH_COOLDOWN_SECS;
                             }
                         }
-                        self.prev_space_hull = Some((
-                            cockpit.slot,
-                            cockpit.generation,
-                            cockpit.hull,
-                            hull.velocity,
-                        ));
-                    } else {
-                        self.prev_space_hull = None;
                     }
+                    self.prev_space_hull = Some((
+                        cockpit.slot,
+                        cockpit.generation,
+                        cockpit.hull,
+                        hull.velocity,
+                    ));
                 } else {
                     self.prev_space_hull = None;
                 }
 
                 for new in history.after(self.space_tick, frame.tick) {
-                    if let Some(cockpit) = new.cockpit {
-                        if let Some(hull) = new.hulls.iter().find(|h| h.id == cockpit.slot) {
-                            let count = usize::from(hull.weapon_count).min(hull.weapons.len());
-                            for wi in 0..count {
-                                if hull.weapons[wi].fired {
-                                    let secondary =
-                                        cockpit.weapons[1].is_some_and(|w| w.index == wi);
-                                    let kind = if secondary {
-                                        WeaponRumble::VehicleHeavy
-                                    } else {
-                                        WeaponRumble::VehicleLight
-                                    };
-                                    self.push(BattleCue::Fire(kind));
-                                }
-                            }
-                        }
-                    }
-                    if let Some(chair) = new.chair {
-                        if new
-                            .turrets
-                            .iter()
-                            .any(|t| t.building == chair.building && t.fired)
-                        {
-                            self.push(BattleCue::Fire(WeaponRumble::VehicleHeavy));
-                        }
-                    }
+                    self.space_shots(new);
                     for death in &new.deaths {
                         let dist = distance3(own_pos, death.position);
                         let intensity = explosion_intensity(dist, 140.0, 1.0);
@@ -794,15 +990,7 @@ impl BattleFeed {
         // 5. Predicted own shots (matches Sound::frame deduplication against schema 8).
         let replaying = replay.shots_ahead();
         for shot in &replay.shots {
-            if shot.suppressed.get() || shot.recon.is_some() { continue; }
-            let weapon_id = self.gun_ids.get(shot.weapon).copied().unwrap_or(0);
-            if self.ahead.get(weapon_id) == Some(&true) && self.queue.len() < MAX_CUES {
-                if let Some(seat) = shot.mount_key() {
-                    self.mounted_feedback.remember(life.1, seat, weapon_id, shot.button as usize, shot.tick);
-                }
-                let kind = self.weapon_kind(weapon_id, receiver.own.mount.is_some());
-                self.push(BattleCue::Fire(kind));
-            }
+            self.predicted_fire(shot, life.1, receiver.own.mount.is_some());
         }
 
         // 6. Local 2005 lightsaber contacts.
@@ -889,11 +1077,7 @@ impl BattleFeed {
             };
             match ev.kind {
                 "shot" if ev.owner_id == life.0 && ev.owner_generation == life.1 => {
-                    if ev.already_fired(&mut self.mounted_feedback, field.row[r::TICK], replaying, &self.ahead) {
-                        continue;
-                    }
-                    let kind = self.weapon_kind(ev.weapon_id, ev.mount_id != 0);
-                    self.push(BattleCue::Fire(kind));
+                    self.confirmed_fire(&ev, field.row[r::TICK], replaying);
                 }
                 "contact" if receiver.contacts.is_none() => {
                     let own_attacker = ev.owner_id == life.0 && ev.owner_generation == life.1;
@@ -924,6 +1108,9 @@ impl BattleFeed {
         }
     }
 }
+
+#[cfg(test)]
+mod swbf2;
 
 #[cfg(test)]
 mod tests {

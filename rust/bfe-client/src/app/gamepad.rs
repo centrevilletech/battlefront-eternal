@@ -657,26 +657,16 @@ impl Pad {
             self.death_tail_s = 0.0;
         }
         if !active_battle {
-            for _ in online.rumble_feed.drain() {}
+            online.rumble_feed.discard();
             self.rumble.set_gain(0.0);
             self.silence();
             return;
         }
 
         self.rumble.set_gain(gain);
-        let mut saw_death = false;
-        for cue in online.rumble_feed.drain() {
-            let Some((motors, duration)) = rumble::events::pulse_for_cue(cue) else {
-                continue;
-            };
-            if matches!(cue, rumble::events::BattleCue::Death) {
-                self.rumble.replace_with(motors, duration);
-                self.death_tail_s = duration + 0.02;
-                saw_death = true;
-            } else if own_alive && !saw_death && self.death_tail_s <= 0.0 {
-                self.rumble.push(motors, duration);
-            }
-        }
+        online
+            .rumble_feed
+            .drain_into(&mut self.rumble, own_alive, &mut self.death_tail_s);
         if own_alive || self.death_tail_s > 0.0 {
             if let Some(devices) = self.devices.as_mut() {
                 self.rumble.sync(devices);

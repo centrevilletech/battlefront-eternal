@@ -109,6 +109,38 @@ session, select **Start Server** and confirm.
 You can also hold the confirm button and drag with the right stick to
 scroll a panel.
 
+## Vibration in Battlefront II
+
+Vibration works in Instant Action and online with audio muted and all mods
+disabled. It needs a controller and driver that support force feedback.
+Controllers without motors still work for input. The platform notes below
+cover macOS and Switch Pro limitations.
+
+On firing, each motor uses the weapon's own recoil settings where present.
+Missing settings use the weapon class. A strength or length of zero silences
+that motor. A weapon with charge feedback can build up vibration while you
+hold the trigger. Switching or cancelling stops the charge. Only a shot
+starts recoil. Incoming hits take priority over charge and recoil.
+
+In Space, a local cockpit uses its selected guns. Online Space launch
+reports lack a shooter ID, so those reports cannot trigger vibration.
+When a server shot identifies the weapon but omits the charge level,
+Eternal uses the weapon's base recoil settings.
+
+For weapon authors, Eternal reads the following ODF fields with either the
+`Light` or `Heavy` suffix. Strengths run from 0 to 1 and times are in seconds.
+
+- `RecoilStrength`, `RecoilDelay` and `RecoilLength` set the pulse. `RecoilDecay`
+  fades it linearly over the last part of its length. Each motor stops within
+  0.6 seconds of the shot, including its delay.
+- `ChargeDelay`, `ChargeRate` (strength per second) and `MaxChargeStrength`
+  control the buildup. A maximum alone ramps up to full charge. A rate alone
+  ramps up to 1. With neither, that motor stays silent during charging.
+  `TimeAtMaxCharge` has no suffix and limits how long each motor holds its
+  maximum. Without it, the hold lasts until charging ends.
+
+Thanks to lxngered for calling attention to controller feedback.
+
 ## Flydigi controllers on Windows
 
 For a Vader 5 Pro or Apex 5, select **PC (XInput)** mode and connect the controller by USB or
