@@ -49,6 +49,10 @@ pub(in crate::ai::nav) struct TestWorld {
     /// The drop check samples as the walk's does (no ray on a walk up to 1.5 m, then every 1.5 m short of the
     /// end), each sample a drop off the deck or over a pit.
     walk_drops: bool,
+    ledge: Option<f64>,
+    carrier: bool,
+    landing: Option<f64>,
+    pursuit: bool,
 }
 
 impl TestWorld {
@@ -70,6 +74,10 @@ impl TestWorld {
             pits: Vec::new(),
             deck: None,
             walk_drops: false,
+            ledge: None,
+            carrier: false,
+            landing: None,
+            pursuit: false,
         }
     }
 
@@ -185,6 +193,9 @@ impl Swbf2GotoWorld for TestWorld {
         self.over_pit(from, to) || (self.deck.is_some() && !self.on_deck(to.x, to.z))
     }
     fn foot(&mut self, p: Vec3) -> Option<Vec3> {
+        if let Some(y) = self.landing.filter(|_| p.x >= 5.0) {
+            return (p.x >= 8.0 && self.on_deck(p.x, p.z)).then_some(Vec3::new(p.x, y, p.z));
+        }
         if self.deck.is_some() {
             return self.on_deck(p.x, p.z).then_some(Vec3::new(p.x, 0., p.z));
         }
@@ -192,7 +203,22 @@ impl Swbf2GotoWorld for TestWorld {
             (-0.32..=1.25).contains(&p.y).then_some(Vec3::new(p.x, 0., p.z))
         } else { Some(p) }
     }
+    fn enemy_has_flag(&self, _unit: &NavUnit) -> bool {
+        self.pursuit
+    }
+    fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
+        self.carrier
+    }
+    fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        if let Some(height) = self.ledge {
+            return self.on_deck(p.x, p.z).then_some(Vec3::new(p.x, if p.x > 1.0 { height } else { 0.0 }, p.z));
+        }
+        self.step_floor(p)
+    }
     fn step_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        if self.landing.is_some() && p.x > 5.0 {
+            return (p.x < 6.0).then_some(Vec3::new(p.x, 0.55, p.z));
+        }
         self.foot(p)
     }
     fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
@@ -4037,6 +4063,30 @@ fn a_one_way_arc_takes_no_point_and_a_jump_arc_only_as_the_nearest() {
 }
 
 #[test]
+fn a_pressed_flag_carrier_jumps_onto_a_raised_floor_but_never_over_a_pit() {
+    let jumps = |carrier: bool, height, pit| {
+        let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(71);
+        world.carrier = carrier;
+        world.ledge = Some(height);
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Route);
+        if pit { world.pits.push([3.5, -1., 5.5, 1.]); }
+        (0..30).any(|_| {
+            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1., 0., 0.));
+            world.time += 1. / 60.;
+            nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world).jump
+        })
+    };
+    assert!(jumps(true, 0.6, false));
+    assert!(!jumps(true, 0.6, true));
+    assert!(!jumps(true, 0.3, false));
+    assert!(!jumps(false, 0.6, false));
+}
+
+#[test]
 fn a_soldier_pressed_against_a_parapet_steps_back_and_around_and_reports_wall_normal() {
     let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
     let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
@@ -4678,6 +4728,51 @@ fn a_younger_waiting_walk_with_rays_to_spare_does_not_start_ahead_of_older_ones(
     let started: Vec<usize> = walks.iter().filter(|w| w.1.cursor.is_some()).map(|w| w.0).collect();
     assert_eq!(started, [walks[0].0], "only the oldest");
     assert!(walks[5].1.cursor.is_none() && nav.swbf2_ground_waiting(&walks[5].1));
+}
+
+#[test]
+fn a_downward_jump_aims_for_the_middle_of_the_landing() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":2},{"position":[14,0,0],"radius":4},{"position":[60,0,0],"radius":3}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1,"oneWay":true,"jump":true},{"start":1,"end":2,"filterFlags":1}]
+    }}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(31);
+    world.landing = Some(-8.);
+    world.pursuit = true;
+    let mut unit = make_soldier(1, Vec3::default(), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(60., -8., 0.), GotoMode::Route);
+    unit.position.x = 4.;
+    let intent = nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world);
+    assert!(intent.jump);
+    let leg = nav.swbf2.as_ref().unwrap().legs[h.control].unwrap();
+    assert_eq!(leg.end, Vec3::new(14., -8., 0.));
+    assert_eq!(intent.jet_direction.flatten(), Some(Vec3::new(1., 0., 0.)));
+}
+
+#[test]
+fn a_one_way_jump_over_a_low_rail_requires_a_landing_on_the_lower_deck() {
+    let launch = |level, pit, pursuit| {
+        let data = json::parse_bytes(br#"{"schema":2,"plan":{
+            "hubs":[{"position":[0,0,0],"radius":2},{"position":[14,0,0],"radius":2}],
+            "arcs":[{"start":0,"end":1,"filterFlags":1,"oneWay":true,"jump":true}]
+        }}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(31);
+        world.landing = Some(level);
+        world.pursuit = pursuit;
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(14., 0., 0.), GotoMode::Route);
+        unit.position.x = 4.;
+        if pit { world.pits.push([9., -5., 11., 5.]); }
+        nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world).jump
+    };
+    assert!(launch(-8., false, true));
+    assert!(!launch(-8., false, false));
+    assert!(!launch(-8., true, true));
+    assert!(!launch(-30., false, true));
 }
 
 #[test]

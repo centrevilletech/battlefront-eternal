@@ -143,7 +143,15 @@ What each kind does:
   them, as Deathmatch.
 - **Flags.** Flag offense bots pick up lying flags, carry them and escort
   friendly carriers (`rust/sim/src/ai/goals/controller.rs`, `FlagView` and
-  `see_flags` fed from `battle::ctf::Ctf`). A flag defense defends, as the
+  `see_flags` fed from `battle::ctf::Ctf`). On the ground, bots too far
+  away to escort a teammate patrol the flag's home region when it has one.
+  Enhanced bots first walk into the defense area so a failed approach
+  cannot start a patrol far from the stand.
+  They go for the flag again as soon as it drops or returns. In Enhanced, a ground
+  flag carrier blocked by a low ledge tries to jump onto it if the floor
+  stays raised across the landing. When a planning barrier blocks the
+  route to a distant enemy carrier, pursuers keep their detour for up to
+  four seconds. A flag defense defends, as the
   game's defend order does, either the flag itself wherever it is (at home,
   lying, or carried) or the flag's home region (its stand): the game draws a
   number at each new soldier and an odd one defends the flag, so about half
