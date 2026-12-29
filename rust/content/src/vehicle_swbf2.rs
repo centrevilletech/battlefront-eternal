@@ -1865,7 +1865,7 @@ mod tests {
             recoil: 0.4,
         };
         assert!(kicking_barrels(&class, "zed_main").is_empty());
-        assert_eq!(kicking_barrels(&class, "ZED_Second"), [second.clone()]);
+        assert_eq!(kicking_barrels(&class, "ZED_Second"), std::slice::from_ref(&second));
         assert!(kicking_barrels(&class, "").is_empty());
         // An aimer above both weapons could be either's, so it is neither's.
         class.splice(
