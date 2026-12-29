@@ -376,10 +376,11 @@ has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away; a failed preparation
 keeps the install and its reason, and a cancelled first install leaves nothing.
 
-Battlefront II generation 26 keeps the sounds of mod maps that open different
-sound archives under one name apart. It keeps every stock step from generation 25. Existing compatible mods
-keep playing. To recover missing unit sounds in an already prepared mod,
-choose **Prepare Again** for that mod.
+Battlefront II generation 26 separates banks when mod maps use the same
+name for different sound archives. It keeps every stock step from generation
+25. Existing compatible mods keep playing. For older packs with several
+missions or add-ons, the mod manager suggests **Prepare Again** if any units
+have missing sounds. This rebuilds the pack from its source files.
 
 Battlefront II generation 24 corrects the weapon pictures on the battle
 display. Nothing a map borrows changed, so mods prepared with generation 23
