@@ -543,8 +543,8 @@ pub struct Replay {
     /// A 2005 battle's class tuning by class id, read from this client's
     /// copy of the matched content by the rule the server's admission uses.
     pub swbf2_classes: Vec<Option<bfe_sim::movement::soldier::swbf2::Tuning>>,
-    /// Stamina per second for each class with a 2005 invisibility field.
-    swbf2_cloak_drain: Vec<Option<f64>>,
+    /// The 2005 stealth field of each class that has one.
+    swbf2_stealth: Vec<Option<bfe_sim::units::infantry::CloakDef>>,
     /// Per-class 2005 melee combo machines for own-hero prediction.
     swbf2_melee_machines: Vec<Option<bfe_sim::combat::combo::ComboMachine>>,
     /// Retained per-frame scratch copying pending 2005 controls without allocating.
@@ -774,11 +774,11 @@ impl Replay {
         let mounted = Box::new(super::checkpoint::Mounted::new(&defs, &mut owner, None, &buildings)?);
         owner.reserve_native(4096, 32);
         // A 2005 battle's soldier classes, by the rule its admission reads them.
-        let mut swbf2_cloak_drain = Vec::new();
+        let mut swbf2_stealth = Vec::new();
         let (mut swbf2_classes, mut swbf2_melee_machines, mut swbf2_refused) = (Vec::new(), Vec::new(), None);
         if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
             swbf2_classes = vec![None; defs.registry.classes.len() + 1];
-            swbf2_cloak_drain = vec![None; swbf2_classes.len()];
+            swbf2_stealth = vec![None; swbf2_classes.len()];
             swbf2_melee_machines = vec![None; defs.registry.classes.len() + 1];
             for c in super::checkpoint::player_classes(&defs) {
                 match bfe_sim::movement::soldier::swbf2::classes::of_class(&content.content, &defs, c) {
@@ -786,7 +786,7 @@ impl Replay {
                         if let Some(id) = c.registry_id {
                             if let Some(slot) = swbf2_classes.get_mut(id as usize) {
                                 *slot = Some(tuning);
-                                swbf2_cloak_drain[id as usize] = bfe_sim::units::infantry::cloak_drain(&c.record);
+                                swbf2_stealth[id as usize] = bfe_sim::units::infantry::cloak_def(&c.record);
                             }
                             let side = defs.names.text(c.side);
                             if let (Some(slot), Ok(Some(machine))) = (
@@ -832,7 +832,7 @@ impl Replay {
             owner,
             classes,
             swbf2_classes,
-            swbf2_cloak_drain,
+            swbf2_stealth,
             swbf2_melee_machines,
             swbf2_cmd_controls: Vec::with_capacity(COMMANDS),
             swbf2_refused,
@@ -1530,6 +1530,7 @@ impl Replay {
                 Some(tuning) => {
                     self.owner.configure_actor_for_family(&[0.], bfe_family::GameFamily::Swbf2)?;
                     self.owner.configure_swbf2(tuning)?;
+                    self.owner.set_swbf2_stealth(self.swbf2_stealth.get(r.own.class).copied().flatten());
                     let machine = self
                         .swbf2_melee_machines
                         .get(r.own.class)
@@ -1545,10 +1546,6 @@ impl Replay {
         // as the authority's.
         let bonus = r.mission.as_ref().zip(r.roster.local).map_or(0, |(mission, slot)| mission.bonus_of(slot));
         self.owner.set_swbf2_endurance(bonus & 1 << 6 != 0);
-        let drain = self.swbf2_cloak_drain.get(r.own.class).copied().flatten().filter(|_| {
-            r.swbf2_cloak((r.own.id as u32, r.own.generation as u32)).is_some_and(|(_, _, active)| active)
-        });
-        self.owner.set_swbf2_cloak_drain(drain);
         Ok(true)
     }
 }

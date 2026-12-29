@@ -52,10 +52,12 @@ Placed classes the engine draws without a model of their own, which the extracto
 | `maps/<map>/terrain_collision.bin`, `terrain_collision_index.bin` | The terrain under the city, kept apart because soldiers test it as a height field |
 | `sides/<side>/units.json` | Each playable unit's ODF properties (speeds, camera sections, FOVs, jetpack), its body and arms model names, and the side's textures |
 | `sides/<side>/actors/<model>.json`, `.bin`, `_index.bin` | Each unit's skinned body (bind pose, one bone weight; rigid parts such as a jetpack bound whole to their node) |
+| `sides/<side>/addons/<model>.json`, `.bin`, `_index.bin`, `.draw`, `_anims.json`, `_anims.bin` | What a unit wears on a bone (Dooku's and Vader's capes): its model, all its bone weights and its own clips. Optional and only drawn |
 | `sides/<side>/units.json` `weapons` | Each unit's loadout: each slot's weapon class, its ordnance (and charge levels), and their explosions; a dispenser's item, a remote weapon's droid with its own weapons |
 | `sides/<side>/units.json` `items` | The mines and power-ups the side's dispensers throw and its soldiers drop |
 | `sides/<side>/weapons.json`, `weapons.bin`, `weapons_index.bin` | Held weapon and flying ordnance models, droid chunks, items, and recon droids, and each weapon's fire point |
 | `common/anims.json`, `common/anims.bin` | Decoded soldier clips, per bone `[qx qy qz qw tx ty tz]` per frame |
+| `common/riders.json`, `common/riders.bin` | The soldier banks' other clips in the same layout, named by CRC. The client binds the ones its battle's vehicle seats name (`PilotAnimation`, `Pilot9Pose`). Only drawn: the simulation and the content fingerprint read neither |
 | `common/effects.json`, `fxmodels.bin`, `fxmodels_index.bin` | The particle effects the weapons use, decoded, and the meshes they and the muzzle flash draw |
 | `maps/<map>/props.json`, `props.bin`, `props_index.bin` | Recharge droids and turrets: each class's rig (bones, parts in their bone's space, and the model's bounds), its build pad, wreck and hologram, and each placed one's class settings, explosion and weapon |
 | `maps/<map>/props_collision.bin`, `_index.bin`, `_poly.bin` | Each live object's collision as built and as a wreck, as triangle ranges, so it can come and go |

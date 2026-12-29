@@ -24,6 +24,7 @@ import re
 import shutil
 import struct
 import sys
+import tempfile
 from pathlib import Path
 
 import zero_addon
@@ -32,7 +33,7 @@ import zero_language
 from portable_math import cos, sin
 from ucfb import child, chunks, cstr_at, iter_archives
 from xform import IDENTITY, mat4, mul, transform_dir, transform_point
-from zero_anim import FIRST_PERSON, FIRST_PERSON_BANK, write_anims
+from zero_anim import FIRST_PERSON, FIRST_PERSON_BANK, write_anims, write_rider_clips
 from zero_hash import crc, fnv1a
 from zero_atmosphere import atmosphere_textures, parse_atmosphere
 from zero_config import configs, section, value
@@ -1851,6 +1852,65 @@ def write_actor(models, skeletons, model_name, out, swbf2=False):
     return actor
 
 
+def write_cape(data, models, skeletons, unit_class, out):
+    """What a unit wears on a bone of its body (GeometryAddon: Count Dooku's
+    and Darth Vader's capes): a skinned model of its own in `out`, with every
+    bone weight in <model>.draw and its own two clips in <model>_anims. Only
+    drawn, so in files of its own that nothing else reads. Returns the
+    textures it uses."""
+    wanted = (unit_class.get("GeometryAddon") or "").strip().lower()
+    if not wanted:
+        return set()
+    model_name = next((name for name in models if name.lower() == wanted), None)
+    if not model_name:
+        return set()
+    cape = write_actor(models, skeletons, model_name, out)
+    if not cape:
+        return set()
+    from zero_actor_draw import write_attributes
+    from zero_anim import write_cape_anims
+    names = skeletons[model_name]["names"]
+    write_attributes(out, model_name, models[model_name], len(names), (out / f"{model_name}.bin").read_bytes())
+    bank = (unit_class.get("AnimationAddon") or "").strip()
+    clips = write_cape_anims(data, names, [b["parent"] for b in cape["bones"]], out, bank, CAPE_CLIPS, f"{model_name}_anims")
+    print(f"  worn {model_name}: clips {sorted(clips)}", flush=True)
+    return {p["texture"] for p in cape["parts"]}
+
+
+def add_actor_drawings():
+    """Upgrade an existing 2004 library without replacing its units, clips or receipt.
+    Only read sides that name an accessory. Publish the rider pair last so leaving
+    the menu halfway through tries the upgrade again."""
+    common = PUBLIC / "common"
+    bones = merged_bones(common / "anims.json", [])
+    if not bones:
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        stage = Path(folder)
+        for path in sorted((PUBLIC / "sides").glob("*/units.json")):
+            try:
+                units = json.loads(path.read_bytes())["units"].values()
+                worn = [unit for unit in units if unit.get("GeometryAddon")]
+                if not worn:
+                    continue
+                data = read_archive(side_archive(path.parent.name))
+                models, skeletons = {}, {}
+                collect_models(data, models, skeletons)
+                out = stage / path.parent.name / "addons"
+                for unit in worn:
+                    write_cape(data, models, skeletons, unit, out)
+            except UNREADABLE + (AttributeError,) as error:
+                print(f"  {path.parent.name}: cape unavailable ({error})", flush=True)
+                continue
+            for part in out.glob("*"):
+                target = path.parent / "addons" / part.name
+                target.parent.mkdir(exist_ok=True)
+                atomic_write(target, part.read_bytes(), "cape")
+        write_rider_clips(read_archive(common_archive()), bones, stage)
+        for name in ("riders.bin", "riders.json"):
+            atomic_write(common / name, (stage / name).read_bytes(), "riders")
+
+
 def fire_point(skeleton, name):
     """A hardpoint's position in its model's space."""
     if not skeleton:
@@ -2055,6 +2115,10 @@ def extract_side(side, units, shared):
         elif set(skeletons.get(model_name, {}).get("names", [])) != set(skeleton["names"]):
             print(f"  {unit}: its skeleton has other bones than the side's first unit's; clips match by name", flush=True)
         used |= {p["texture"] for p in actor["parts"]}
+        try:
+            used |= write_cape(data, models, skeletons, unit_class, out / "addons")
+        except UNREADABLE as error:
+            print(f"  {unit}: cape unavailable ({error})", flush=True)
         used |= {unit_class[k] for k in ("OverrideTexture", "OverrideTexture2", "HealthTexture") if unit_class.get(k)}
 
         # The loadout: each slot's weapon, its ordnance, and their explosions.
@@ -2243,6 +2307,8 @@ WALKER_CLIPS = (
     "idle", "turnl", "turnr", "death01", "idle_to_leftfoot", "walk_leftfoot_rightfoot", "walk_rightfoot_leftfoot",
     "leftfoot_to_idle", "rightfoot_to_idle", "fold", "roll", "unfold",
 )
+# A cape's clips, named bare in its bank.
+CAPE_CLIPS = ("idle", "runforward")
 WALKER_DEATH_BLASTS = ("explosion", "med_explosion", "small_explosion")
 
 
@@ -2489,6 +2555,8 @@ def extract_common(skeleton, shared, wanted_effects, fp_skeleton=None, maps=None
     wanted_effects = set(wanted_effects) | gathered | live_effects(map_paths, shared) | weather_effects(map_paths)
     clips = write_anims(common, bones, out) if bones else {}
     print(f"  clips {len(clips)} for {len(bones)} bones", flush=True)
+    if bones:
+        write_rider_clips(common, bones, out)
     if fp_bones:
         fp_clips = write_anims(common, fp_bones, out, banks=(FIRST_PERSON_BANK,), names={crc(n): n for n in FIRST_PERSON}, file="anims_fp")
         print(f"  first-person clips {len(fp_clips)}", flush=True)
