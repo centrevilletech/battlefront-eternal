@@ -382,8 +382,8 @@ pub struct Controller {
     pub(super) fire_presses: [u32; 2],
     stance_tap: Option<u32>,
     full_ticks: u16,
-    /// The last on-foot look came entirely from the stick. Mouse counts are immediate.
-    pub(crate) stick_look: bool,
+    /// Mouse counts in this command before the on-foot stick and assist were added.
+    pub(crate) mouse_before_stick: Option<[f64; 2]>,
     /// The seat is a 2005 turret on a server that turns it by its class speeds: the look stick
     /// is a speed (sent as the pad's axes), not mouse movement the turret would bank.
     pub rate_turret: bool,
@@ -396,7 +396,7 @@ impl Controller {
         self.axes = [0.; 4];
         self.stance_tap = None;
         self.full_ticks = 0;
-        self.stick_look = false;
+        self.mouse_before_stick = None;
         self.seat = None;
         self.assist = assist::Assist::default();
         self.fire_presses = [0; 2];
@@ -438,7 +438,7 @@ impl Controller {
     }
 
     pub fn sample(&mut self, commands: &mut BattleCommands, extra: &mut Swbf2Actions) {
-        self.stick_look = false;
+        self.mouse_before_stick = None;
         let Some((game, seat)) = self.seat else {
             return;
         };
@@ -482,11 +482,13 @@ impl Controller {
                 let counts = 24. * gain * accel * (1. - self.assist.slowdown);
                 let mouse_sign = if cmd.invert == Some(true) { -1. } else { 1. };
                 let scale = if cmd.mouse_scale.is_finite() && cmd.mouse_scale > 0. { cmd.mouse_scale.min(2.) } else { 1. };
-                self.stick_look = second && matches!(seat, ControlContext::Infantry | ControlContext::Jedi)
-                    && look.x == 0. && look.y == 0. && aim != [0.; 2];
+                let mouse = [look.x, look.y];
                 look.x += (aim[0] * counts + self.assist.follow[0]) / scale;
                 look.y +=
                     (aim[1] * counts * invert + self.assist.follow[1]) * mouse_sign / scale;
+                if second && matches!(seat, ControlContext::Infantry | ControlContext::Jedi) && mouse != [look.x, look.y] {
+                    self.mouse_before_stick = Some(mouse);
+                }
             }
             for (on, flag) in [
                 (travel[1] < -cutoff, Held::Forward),

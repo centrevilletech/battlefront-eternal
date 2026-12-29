@@ -1940,6 +1940,22 @@ fn advance_instant_action_request(
     next
 }
 
+fn present_local_view(receiver: &Receiver, sender: &mut Sender, replay: &mut Replay, dt: f64) {
+    if receiver.infantry_view.is_some() {
+        sender.preview_local(receiver, dt);
+        replay.present_local(receiver, sender, dt);
+        sender.note_replayed_zoom(replay.predicted_zoom());
+    } else {
+        sender.preview(receiver);
+        sender.ease_walker_turn(receiver, dt);
+        replay.frame(receiver, sender);
+        sender.note_replayed_state(replay.body.as_ref().and_then(|_| replay.swbf2_state()));
+        sender.note_replayed_melee(replay.body.as_ref().and_then(|_| replay.swbf2_melee()).map(|m| m.turn_factor));
+        sender.note_replayed_zoom(replay.predicted_zoom());
+        replay.present(sender.history.loose.alpha, dt, &sender.history.loose, &receiver.own);
+    }
+}
+
 /// The input clock runs on while a local world is stopped, but no command moves the predicted player
 /// past his last tick. Hold the drawn fraction, and carry on from it, so he does not sway between two ticks.
 fn drawn_alpha(held: &mut Option<f64>, stopped: bool, alpha: f64, accumulator: &mut f64) -> f64 {
@@ -3881,7 +3897,7 @@ impl BattleController {
         generation: u32,
         active_gameplay: bool,
         settings: &AppSettingsStore,
-    ) -> (ClientCommand, ClientLook, ClientFlightCommand, ViewActions, crate::input::Swbf2Actions) {
+    ) -> (ClientCommand, ClientLook, ClientFlightCommand, ViewActions, Option<[f64; 2]>, crate::input::Swbf2Actions) {
         self.sync_swbf2_context();
         #[cfg(feature = "host-stills")]
         stills_aim::step(self, settings);
@@ -3912,7 +3928,8 @@ impl BattleController {
             }
         }
         let (command, look, flight, view) = commands;
-        (command, look, flight, view, actions)
+        let mouse = if active_gameplay { self.input.controller.mouse_before_stick } else { None };
+        (command, look, flight, view, mouse, actions)
     }
 
     fn controller_assist(&self) -> Option<(crate::input::controller::assist::Assist, u32)> {
@@ -4235,6 +4252,7 @@ impl BattleController {
             ClientLook,
             ClientFlightCommand,
             ViewActions,
+            Option<[f64; 2]>,
             crate::input::Swbf2Actions,
         )>; MAX_FRAME_STEPS] = std::array::from_fn(|_| None);
         let assist = (active_gameplay && steps > 0).then(|| self.controller_assist()).flatten();
@@ -4256,7 +4274,7 @@ impl BattleController {
                 online.cameras.turret_look(&mut loose);
             }
         }
-        for (_, _, _, actions, _) in step_cmds.iter().flatten() {
+        for (_, _, _, actions, ..) in step_cmds.iter().flatten() {
             if actions.map {
                 if let Some(screen) = &mut self.mission_screen {
                     screen.screens.toggle_map();
@@ -4339,7 +4357,7 @@ impl BattleController {
 
                 camera.set_flight_mode(receiver.uses_flight_controls());
                 let mut held_now = 0;
-                for (mut cmd, look, flight, actions, extra) in step_cmds.into_iter().flatten() {
+                for (mut cmd, look, flight, actions, mouse, extra) in step_cmds.into_iter().flatten() {
                     if actions.perspective && camera.toggle_perspective() && receiver.uses_flight_controls() {
                         settings.keep_toggle("flightFirstPerson", camera.first_person);
                     }
@@ -4369,7 +4387,7 @@ impl BattleController {
                         hold_to_block: settings.player.swbf2_hold_to_block.unwrap_or(false),
                     });
                     sender.local_next_tick(world.latest_tick() + 1.);
-                    sender.tick_with_infantry(&cmd, &look, &flight, infantry_controls, receiver, 0.0, *now_ms);
+                    sender.tick_local(&cmd, &look, &flight, infantry_controls, mouse, receiver, *now_ms);
                     // The world takes each command at the tick the sender stamped
                     // it for and acknowledges its sequence; prediction replays the
                     // same stamps, so the two agree.
@@ -4411,19 +4429,7 @@ impl BattleController {
 
                 let mut own = receiver.own;
                 sender.set_loose(&loose, mouse_scale, invert_mouse, alpha_interp);
-                if receiver.infantry_view.is_some() {
-                    sender.preview_local(receiver, dt, active_gameplay && self.input.controller.stick_look);
-                    replay.present_local(receiver, sender, dt);
-                    sender.note_replayed_zoom(replay.predicted_zoom());
-                } else {
-                    sender.preview(receiver);
-                    sender.ease_walker_turn(receiver, dt);
-                    replay.frame(receiver, sender);
-                    sender.note_replayed_state(replay.body.as_ref().and_then(|_| replay.swbf2_state()));
-                    sender.note_replayed_melee(replay.body.as_ref().and_then(|_| replay.swbf2_melee()).map(|m| m.turn_factor));
-                    sender.note_replayed_zoom(replay.predicted_zoom());
-                    replay.present(alpha_interp, dt, &sender.history.loose, &receiver.own);
-                }
+                present_local_view(receiver, sender, replay, dt);
                 own.zoom = replay.display_zoom(&receiver.own);
                 crate::app::trace_own_aim(receiver, sender, replay);
                 if let Some(hull) = &replay.fleet.state {
@@ -4469,7 +4475,7 @@ impl BattleController {
                 if client.sits_out() {
                     return Ok(Some(BattleTransition::SitOutOnline));
                 }
-                for (mut cmd, look, flight, actions, extra) in step_cmds.into_iter().flatten() {
+                for (mut cmd, look, flight, actions, _, extra) in step_cmds.into_iter().flatten() {
                     if client.receiver.control_family == GameFamily::Swbf2 {
                         extra.put(&mut cmd);
                         client.sender.soldier = extra.soldier(settings.player.swbf2_hold_to_block.unwrap_or(false));
@@ -7073,6 +7079,98 @@ mod local_own_shot_tests {
         assert_eq!(drawn_alpha(&mut held, false, 0.9, &mut accumulator), 0.25);
         assert_eq!(accumulator, 0.25 * STEP);
         assert_eq!(drawn_alpha(&mut held, false, 0.5, &mut accumulator), 0.5);
+    }
+
+    #[test]
+    fn local_stick_look_follows_a_moving_body_across_wrap_pause_and_respawn() {
+        use crate::input::BattleInput;
+        use crate::online::{input::{ClassTurn, Sender}, receiver::{Own, Receiver}, replay::Replay};
+        use bfe_interface::hotkeys::ControlContext::Infantry;
+        use std::f64::consts::{PI, TAU};
+
+        let dir = std::env::temp_dir().join(format!("bfe-client-stick-view-{}", std::process::id()));
+        let folder = GameFamily::Swbf2.content_dir(&dir);
+        super::invented::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = Replay::new(&content).unwrap();
+        let mut r = Receiver::new(serde_json::Value::Null);
+        r.control_family = GameFamily::Swbf2;
+        r.enable_local_infantry_view();
+        r.welcomed = true;
+        r.complete = true;
+        r.corrections = 1;
+        r.latest = 14.;
+        let turn = -2. / 2048.;
+        let start = -PI - turn / 2.;
+        r.own = Own { id: 3., generation: 1., alive: true, tick: 14., yaw: start, zoom: 1., ..Default::default() };
+        for tick in 10..=14 {
+            r.own.position[0] = f64::from(tick - 10);
+            r.infantry_view.as_mut().unwrap().publish(&Own { tick: f64::from(tick), ..r.own });
+        }
+        let mut sender = Sender::new(&[ClassTurn::classic(2., [-0.5, 0.5])]);
+        sender.local_lateness(0);
+        sender.feedback(&mut r);
+        let mut input = BattleInput::default();
+        input.controller.occupy(GameFamily::Swbf2, Infantry);
+        input.controller.axes[0] = 0.6;
+        input.controller.assist.follow = [1., 0.];
+        let mut draw = |r: &Receiver, sender: &mut Sender, alpha: f64, dt: f64| {
+            sender.set_loose(&Default::default(), 1., false, alpha);
+            super::present_local_view(r, sender, &mut replay, dt);
+            let mut own = r.own;
+            replay.follow(r, sender, &mut own, dt);
+            (replay.view[0], own.position[0])
+        };
+
+        // A centred look stick follows a target while strafing. The third
+        // draw spans two commands. Only the newest one should be fractional.
+        let mut previous = 0.;
+        for time in [0.25_f64, 0.625, 2.125, 2.75] {
+            while sender.command_sequence() <= time {
+                let tick = sender.command_sequence() as u32 + 1;
+                let ((cmd, look, flight, _), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+                assert_eq!(look.x, 1.);
+                sender.local_next_tick(r.latest + 1.);
+                sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+            }
+            r.clock.shown = 10. + time;
+            let (yaw, x) = draw(&r, &mut sender, time.fract(), (time - previous) * super::STEP);
+            assert!((x - time).abs() < 1e-12);
+            let error = yaw - (start + turn * time);
+            assert!(error.sin().atan2(error.cos()).abs() < 1e-12, "{time}: {yaw}");
+            if previous == 0. {
+                // The correction represents the same facing on the other side of the seam.
+                r.own.yaw = start + turn + TAU;
+                r.corrected_sequence = sender.command_sequence();
+                sender.feedback(&mut r);
+            }
+            previous = time;
+        }
+        input.release_controller();
+        let mut held = None;
+        let mut accumulator = 0.;
+        for alpha in [0.75, 0.1, 0.9] {
+            let fraction = super::drawn_alpha(&mut held, true, alpha, &mut accumulator);
+            let (yaw, _) = draw(&r, &mut sender, fraction, 1. / 120.);
+            assert!((yaw - (start + turn * 2.75 + TAU)).abs() < 1e-12);
+        }
+        let ((cmd, look, flight, _), _) = input.sample_battle(4, 1, false, 1., 1., false);
+        sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+        assert!((draw(&r, &mut sender, 0., 0.).0 - (start + turn * 3. + TAU)).abs() < 1e-12);
+
+        input.controller.occupy(GameFamily::Swbf2, Infantry);
+        input.controller.axes[2] = 0.8;
+        let ((cmd, look, flight, _), _) = input.sample_battle(5, 1, true, 1., 1., false);
+        sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+        r.own.alive = false;
+        r.infantry_view.as_mut().unwrap().publish(&r.own);
+        assert_eq!(draw(&r, &mut sender, 0.25, 0.).0, sender.fire_aim.unwrap()[0]);
+        r.own = Own { generation: 2., alive: true, tick: 20., yaw: 0.4, ..r.own };
+        r.infantry_view.as_mut().unwrap().publish(&r.own);
+        sender.feedback(&mut r);
+        assert_eq!(draw(&r, &mut sender, 0.5, 0.).0, 0.4);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

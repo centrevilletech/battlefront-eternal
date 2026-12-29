@@ -38,6 +38,10 @@ fn flydigi_in_any_slot_can_answer_before_a_silent_raw_device() {
 
 #[test]
 fn an_idle_second_slot_cannot_interrupt_a_slow_look() {
+    use crate::input::BattleInput;
+    use bfe_family::GameFamily::Swbf2;
+    use bfe_interface::hotkeys::ControlContext::Infantry;
+
     let now = Instant::now();
     let mut slots = Slots::default();
     let mut out = VecDeque::new();
@@ -51,12 +55,25 @@ fn an_idle_second_slot_cannot_interrupt_a_slow_look() {
         ids: Some(VADER),
         state: reading(0, [0; 2], [0, 0, 10000, 0]),
     });
-    for _ in 0..8 {
+    let mut input = BattleInput::default();
+    input.controller.occupy(Swbf2, Infantry);
+    let mut counts = None;
+    for tick in 1..=8 {
         slots.update(1, slow, true, now, &mut out);
         slots.update(0, idle, true, now, &mut out);
+        for event in out.drain(..) {
+            match event {
+                Stick(i, value) => input.controller.axes[i] = value,
+                Button(Key::South, false) => (),
+                _ => panic!("unexpected event from idle pad"),
+            }
+        }
+        let ((_, look, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+        assert!(look.x > 0. && look.x < 1.);
+        assert_eq!(look.x, *counts.get_or_insert(look.x));
+        assert_eq!(input.controller.mouse_before_stick, Some([0.; 2]));
     }
     assert_eq!(slots.active, Some(1));
-    assert_eq!(out, [Button(Key::South, false), Stick(2, 10000. / 32767.)]);
 }
 
 #[test]
