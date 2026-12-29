@@ -7,6 +7,7 @@ use crate::local::space::{Aim, Frame, History, Hull};
 use crate::local::flight_view::OwnSpaceOverride;
 use crate::online::{
     combat::Combat,
+    ship_gun::{Placed, ShipGun},
     turrets::{TurretMuzzle, Turrets},
 };
 use audio_control::swbf2::zero_hash;
@@ -19,7 +20,7 @@ use bfe_sim::space::{
     combat::EmittingBody,
     observations::{Contact, Round},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use three::{Quaternion, Vector3};
 
 struct Weapon {
@@ -101,12 +102,26 @@ pub(crate) struct SpaceEffects {
     last_hull_tick: Option<u32>,
     trails: Vec<Trail>,
     beam_anchors: Vec<BeamAnchor>,
+    /// The last shot shown of the player's own ship gun, and which of them the
+    /// server's recent rounds are.
+    own_shown: u32,
+    own_rounds: VecDeque<(u32, u32)>,
     last: Option<u32>,
     counts: Counts,
     /// The rocketEffects setting, as the combat frame last said.
     enhanced: bool,
     trace: Option<std::io::BufWriter<std::fs::File>>,
 }
+
+/// Metres from a point along a direction to the first surface within a reach, or to
+/// the first that stops a shot.
+pub(crate) type Cast<'a> = &'a mut dyn FnMut([f64; 3], [f64; 3], f64, bool) -> Option<f64>;
+
+/// Beyond any ship gun's range.
+const OWN_SHOT_REACH: f64 = 3000.;
+
+/// The serial bit of a round of the player's own ship gun: the server's end below it.
+const OWN_SHOT: u32 = 40;
 
 /// A finished round clips a live beam or fast bolt only when it struck something.
 /// A missed instant beam retires on launch without advancing past its origin.
@@ -594,6 +609,8 @@ impl SpaceEffects {
             last_hull_tick: None,
             trails: Vec::with_capacity(limit * 4),
             beam_anchors: Vec::with_capacity(limit),
+            own_shown: 0,
+            own_rounds: VecDeque::with_capacity(64),
             last: None,
             counts: Counts::default(),
             enhanced: false,
@@ -701,71 +718,113 @@ impl SpaceEffects {
         }
     }
 
-    fn events(&mut self, frame: &Frame, sink: &mut impl SpaceShotSink) {
+    /// Shows a round leaving its barrel at `tick`: its bolt or flash, and its tracer.
+    fn launch(&mut self, frame: &Frame, r: &Round, tick: f64, sink: &mut impl SpaceShotSink) {
+        let Some(w) = self.weapons.get(&r.weapon) else { return };
+        let (linear, tracer, flash, has_rocket) =
+            (w.linear, w.tracer.filter(|_| r.tracer), w.flash, !w.trails.is_empty() || w.mount.is_some());
+        let shot = |round, serial| Shot {
+            round,
+            serial,
+            tick,
+            position: r.origin,
+            direction: r.initial_velocity,
+            contact: None,
+        };
+        let serial = (1 << 62) | r.serial;
+        let words = [serial as u32, (serial >> 32) as u32];
+        if let Some(round) = linear {
+            if sink.observe_shot(shot(round, serial)) {
+                self.counts.bolts = self.counts.bolts.saturating_add(1);
+                self.track_beam(frame, r, words, sink);
+            }
+        } else {
+            if has_rocket {
+                self.counts.rockets = self.counts.rockets.saturating_add(1);
+            }
+            if let Some(group) = flash {
+                sink.observe_burst(Burst { serial, group, tick, position: r.origin, normal: None });
+            }
+        }
+        if let Some(tracer) = tracer {
+            let serial = serial | (1 << 61);
+            if sink.observe_shot(shot(tracer, serial)) {
+                self.counts.tracers = self.counts.tracers.saturating_add(1);
+                self.track_beam(frame, r, [words[0], words[1] | 1 << 29], sink);
+            }
+        }
+    }
+
+    /// Shows the shots of the player's own ship gun as he fires them, each up to
+    /// the first solid thing `cast` finds on its way.
+    fn own_shots(&mut self, frame: &Frame, shown: f64, own: &Placed<'_>, cast: Cast<'_>, sink: &mut impl SpaceShotSink) {
+        for (shot, origin, velocity) in own.since(self.own_shown) {
+            self.own_shown = shot.serial;
+            // A modelled round flies only as the server moves it.
+            if !self.weapons.get(&shot.weapon).is_some_and(|w| w.linear.is_some()) {
+                continue;
+            }
+            let mut round = Round {
+                serial: shot.serial.into(),
+                weapon: shot.weapon,
+                tracer: shot.tracer,
+                barrel: Some(shot.barrel),
+                emitter: Some(EmittingBody::Building { index: own.chair.building, life: 0. }),
+                origin,
+                initial_velocity: velocity,
+                ..Default::default()
+            };
+            round.serial |= 1 << OWN_SHOT;
+            self.launch(frame, &round, shown, sink);
+            let speed = dot3(velocity, velocity).sqrt();
+            let along = normalize_or_z(velocity);
+            if let Some(far) = cast(origin, along, OWN_SHOT_REACH, true) {
+                let at = Some(std::array::from_fn(|k| origin[k] + along[k] * far));
+                let serial = (1 << 62) | round.serial;
+                for bit in [0, 1 << 29] {
+                    sink.finish_live([serial as u32, (serial >> 32) as u32 | bit], shown + far / speed.max(1.) * 60., at);
+                }
+            }
+        }
+    }
+
+    fn events(&mut self, frame: &Frame, own: Option<&Placed<'_>>, sink: &mut impl SpaceShotSink) {
         // An online frame stands for every tick since the one before it.
         let win_start = frame.prev_tick.unwrap_or_else(|| frame.tick.saturating_sub(1));
         for (_, r) in &frame.rounds {
             let Some(w) = self.weapons.get(&r.weapon) else {
                 continue;
             };
-            let serial = (1 << 62) | r.serial;
+            let mut fresh = r.born > win_start && r.born <= frame.tick;
+            let mut number = r.serial;
+            // The player's own ship gun has shown this shot already.
+            if let Some(shown) = own.filter(|_| fresh && w.linear.is_some()).and_then(|gun| gun.answered(r.weapon, [r.born; 2], r.origin)) {
+                fresh = false;
+                if self.own_rounds.len() == self.own_rounds.capacity() {
+                    self.own_rounds.pop_front();
+                }
+                self.own_rounds.push_back((r.serial as u32, shown));
+            }
+            if let Some((_, shown)) = self.own_rounds.iter().rev().find(|(answer, _)| *answer == r.serial as u32) {
+                number = (*shown).into();
+                number |= 1 << OWN_SHOT;
+            }
+            let serial = (1 << 62) | number;
             let tracer_serial = serial | (1 << 61);
             let serial_words = [serial as u32, (serial >> 32) as u32];
             let tracer_words = [tracer_serial as u32, (tracer_serial >> 32) as u32];
             let launch = r.born.saturating_sub(1) as f64;
-            let (linear, tracer, flash, has_rocket, weapon_explosion, expire_explosion, impact_hit) = (
+            let (linear, tracer, weapon_explosion, expire_explosion, impact_hit) = (
                 w.linear,
                 w.tracer,
-                w.flash,
-                !w.trails.is_empty() || w.mount.is_some(),
                 w.explosion,
                 w.expire_explosion,
                 r.contact.map(|hit| (hit, w.strike(&hit))),
             );
             // Enhanced rockets: the explosion's extras over its own.
             let extra = w.enhanced_blast.filter(|_| self.enhanced);
-            if r.born > win_start && r.born <= frame.tick {
-                if let Some(round) = linear {
-                    if sink.observe_shot(Shot {
-                        round,
-                        serial,
-                        tick: launch,
-                        position: r.origin,
-                        direction: r.initial_velocity,
-                        contact: None,
-                    }) {
-                        self.counts.bolts = self.counts.bolts.saturating_add(1);
-                        self.track_beam(frame, r, serial_words, sink);
-                    }
-                } else {
-                    if has_rocket {
-                        self.counts.rockets = self.counts.rockets.saturating_add(1);
-                    }
-                    if let Some(group) = flash {
-                        sink.observe_burst(Burst {
-                            serial,
-                            group,
-                            tick: launch,
-                            position: r.origin,
-                            normal: None,
-                        });
-                    }
-                }
-                if r.tracer {
-                    if let Some(tracer) = tracer {
-                        if sink.observe_shot(Shot {
-                            round: tracer,
-                            serial: tracer_serial,
-                            tick: launch,
-                            position: r.origin,
-                            direction: r.initial_velocity,
-                            contact: None,
-                        }) {
-                            self.counts.tracers = self.counts.tracers.saturating_add(1);
-                            self.track_beam(frame, r, tracer_words, sink);
-                        }
-                    }
-                }
+            if fresh {
+                self.launch(frame, r, launch, sink);
             }
             let hit = finish_position(r);
             let hit_tick = r.tick.min(frame.tick) as f64;
@@ -908,9 +967,10 @@ impl SpaceEffects {
         });
     }
 
-    /// `probe`: metres from a point straight down to the battle's surface, within
-    /// [`DECK_REACH`], for the Enhanced deck effect.
-    pub(crate) fn frame(&mut self, history: &History, shown: f64, own: Option<&OwnSpaceOverride>, probe: &mut dyn FnMut([f64; 3]) -> Option<f64>, combat: &mut Combat) {
+    /// `cast`: metres from a point along a direction to the battle's surface, within a
+    /// reach: straight down for the Enhanced deck effect ([`DECK_REACH`]), and along the
+    /// shots of `gun`, the player's own ship gun.
+    pub(crate) fn frame(&mut self, history: &History, shown: f64, own: Option<&OwnSpaceOverride>, gun: Option<&ShipGun>, cast: Cast<'_>, combat: &mut Combat) {
         let Some((frame, alpha)) = history.sample(shown) else {
             return;
         };
@@ -920,10 +980,14 @@ impl SpaceEffects {
             self.fleet_step(fixed, fx);
             self.last_hull_tick = Some(fixed.tick);
         }
-        self.fleet_draw(frame, alpha, shown, own, probe, fx);
+        self.fleet_draw(frame, alpha, shown, own, &mut |from| cast(from, [0., -1., 0.], DECK_REACH, false), fx);
+        let gun = gun.and_then(|gun| gun.placed(own, frame, alpha));
+        if let Some(gun) = &gun {
+            self.own_shots(frame, shown, gun, cast, combat);
+        }
         let previous = self.last;
         for new in history.after(previous, frame.tick) {
-            self.events(new, combat);
+            self.events(new, gun.as_ref(), combat);
             self.last = Some(new.tick);
         }
         if self.last != previous {
@@ -1071,6 +1135,8 @@ impl SpaceEffects {
                 last_hull_tick: None,
                 trails: Vec::new(),
                 beam_anchors: Vec::with_capacity(capacity),
+                own_shown: 0,
+                own_rounds: VecDeque::with_capacity(64),
                 last: None,
                 counts: Counts::default(),
                 enhanced: false,
@@ -1226,7 +1292,7 @@ impl SpaceBeamHarness {
             ));
         }
 
-        self.effects.events(&self.frame, &mut self.sink);
+        self.effects.events(&self.frame, None, &mut self.sink);
         let shown_yaw = short_arc_lerp(prev_angle, angle, 0.5);
         let muzzle_basis = turret_aim_basis(IDENTITY_BASIS, shown_yaw, 0.1);
         let muzzle_lookup = |building: usize, barrel: Option<usize>| -> Option<TurretMuzzle> {
@@ -1501,7 +1567,7 @@ mod tests {
                 ..Default::default()
             },
         ));
-        effects.events(&frame, &mut sink);
+        effects.events(&frame, None, &mut sink);
         let draws = sink.rounds.take_beams(40.);
         assert_eq!(draws.len(), 2);
         assert_eq!(draws[0].position, [12., 4., -8.]);
@@ -1509,6 +1575,44 @@ mod tests {
         assert_eq!(draws[1].position, [20., 4., -8.]);
         assert_eq!(draws[1].end, [20., 4., 52.]);
         sink.rounds.return_beams(draws);
+    }
+
+    /// The player's own ship gun shows its shot when he fires. The server's copy, some
+    /// ticks later, only says how far it got; another gun's shot is still shown.
+    #[test]
+    fn a_shot_of_the_players_ship_gun_is_shown_once_from_his_barrel() {
+        use crate::{local::space::Chair, online::ship_gun::Shot};
+        let weapon = 0x2233_4455;
+        let (mut effects, mut sink) = SpaceEffects::harness_for_beam(weapon, 150., 1., 16);
+        let shots = VecDeque::from([Shot { serial: 1, tick: 52, weapon, barrel: 0, tracer: false, origin: [1., 0., 8.], velocity: [0., 0., 1200.] }]);
+        let mut base = three::Matrix4::default();
+        base.elements[12] = 100.;
+        let chair = Chair { instance: 7, building: 7, class: 1, matrix: base.elements, center: [0.; 3], radius: 3. };
+        let own = Placed { shots: &shots, chair, base };
+        let mut frame = Frame::default();
+        for shown in [40., 41.] {
+            effects.own_shots(&frame, shown, &own, &mut |_, _, _, shot| shot.then_some(50.), &mut sink);
+        }
+        let ends = |sink: &mut RoundsSink, tick| {
+            let draws = sink.rounds.take_beams(tick);
+            let ends: Vec<_> = draws.iter().map(|d| (d.position, d.end)).collect();
+            sink.rounds.return_beams(draws);
+            ends
+        };
+        assert_eq!(ends(&mut sink, 41.), [([101., 0., 8.], [101., 0., 58.])]);
+
+        let round = |serial, x: f64, active| Round {
+            serial, weapon, active, born: 52, tick: 52,
+            origin: [x, 0., 8.], position: [x, 0., if active { 8. } else { 38. }],
+            initial_velocity: [0., 0., 1200.],
+            contact: (!active).then(Default::default),
+            ..Default::default()
+        };
+        frame.tick = 52;
+        frame.rounds = vec![(0, round(11, 101., true)), (1, round(11, 101., false)), (2, round(12, 200., true))];
+        frame.rounds[1].1.born = 0;
+        effects.events(&frame, Some(&own), &mut sink);
+        assert_eq!(ends(&mut sink, 52.), [([101., 0., 8.], [101., 0., 38.]), ([200., 0., 8.], [200., 0., 158.])]);
     }
 
     #[test]
@@ -1559,7 +1663,7 @@ mod tests {
                 ..Default::default()
             },
         ));
-        effects.events(&frame, &mut sink);
+        effects.events(&frame, None, &mut sink);
 
         // Next frame: move `nearby` opposite while `owner` translates and yaws 90 deg (+Z -> +X).
         let mut turned = Quaternion::default();
@@ -1631,7 +1735,7 @@ mod tests {
                 ..Default::default()
             },
         ));
-        effects.events(&frame, &mut sink);
+        effects.events(&frame, None, &mut sink);
 
         // Next frame: the chair yaws 90 deg (+Z -> +X) and pitches up 0.25 rad while moving on a carrier.
         let yaw = std::f64::consts::FRAC_PI_2;
@@ -1699,7 +1803,7 @@ mod tests {
             contact: None,
             ..Default::default()
         }));
-        effects.events(&launch, &mut sink);
+        effects.events(&launch, None, &mut sink);
         history.publish(&mut launch);
         // Tick 31: the craft has flown 6 m along x and yawed a quarter turn.
         let mut turned = Quaternion::default();
@@ -1749,7 +1853,7 @@ mod tests {
             blast: true,
             ..Default::default()
         }));
-        effects.events(&frame, &mut sink);
+        effects.events(&frame, None, &mut sink);
         assert_eq!((effects.counts.blasts, effects.counts.impacts), (1, 0));
         // Online airburst: ImpactSnap arrives with blast=true, no shield/rigid/normal.
         frame.tick = 61;
@@ -1765,7 +1869,7 @@ mod tests {
             blast: true,
             ..Default::default()
         }));
-        effects.events(&frame, &mut sink);
+        effects.events(&frame, None, &mut sink);
         assert_eq!((effects.counts.blasts, effects.counts.impacts), (2, 0));
     }
 

@@ -994,7 +994,12 @@ Space matches). Two carriers:
   `PilotControls` tick by tick on the server's 60 Hz schedule (`ack_tick + 1`
   through the newest stamped command, merging same-tick commands and repeating
   held controls across gaps) through the same flight, chair, and attitude
-  extrapolation math, feeding the same cockpit builder used locally. Steady
+  extrapolation math, feeding the same cockpit builder used locally. A gun
+  worked from a chair runs the server's own aim and fire steps on those
+  controls (`rust/bfe-client/src/online/ship_gun.rs`): the drawn barrel turns
+  after the player's aim at the gun's speed, his shot, its flash and its sound
+  leave that barrel at once, and the server's copy of the same shot is not
+  shown again. What a shot hits is the server's to say. Steady
   Space field validation, decoding, snapshot publication, and prediction run
   with zero heap allocations into pre-reserved buffers.
 

@@ -3,6 +3,7 @@
 //! rider sources together, preserving the authored bind and parent turns.
 use super::receiver::Receiver;
 use super::hull_effects::{Body, ClassFx, Frame, HullEffects};
+use crate::local::flight_view::OwnSpaceOverride;
 use crate::render_bridge::Bridge;
 use bfe_content_native::{placed::Placements, BattleContent};
 use bfe_presentation::{
@@ -686,7 +687,7 @@ impl Turrets {
         })
     }
     pub(super) fn frame(
-        &mut self, receiver: &Receiver, dt: f64,
+        &mut self, receiver: &Receiver, own: Option<&OwnSpaceOverride>, dt: f64,
         effects: &mut HullEffects, sight: &super::replicas::MountedSight<'_>,
     ) {
         let history = sight.input;
@@ -724,10 +725,14 @@ impl Turrets {
                 if let Some(health) = aim.health {
                     turret.health = f64::from(health);
                 }
-                let [yaw, pitch] = std::array::from_fn(|k| {
-                    let delta = aim.current[k] - aim.previous[k];
-                    aim.previous[k] + alpha * delta.sin().atan2(delta.cos())
-                });
+                let [yaw, pitch] = match own {
+                    // The gun the player works follows his aim, which is ahead of the snapshots.
+                    Some(OwnSpaceOverride::Chair { chair, turret_aim }) if chair.building == building => *turret_aim,
+                    _ => std::array::from_fn(|k| {
+                        let delta = aim.current[k] - aim.previous[k];
+                        aim.previous[k] + alpha * delta.sin().atan2(delta.cos())
+                    }),
+                };
                 let input = &mut self.owner.turret_input[i*t::STRIDE..][..t::STRIDE];
                 input[t::YAW] = yaw;
                 input[t::PITCH] = 0.;

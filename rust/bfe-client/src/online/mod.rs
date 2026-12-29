@@ -20,6 +20,7 @@ pub mod selection;
 pub mod sitout;
 pub mod replay;
 pub mod replicas;
+pub(crate) mod ship_gun;
 pub mod space_receiver;
 pub mod space_hulls;
 pub mod unit_light;
