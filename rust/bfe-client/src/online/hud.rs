@@ -614,7 +614,7 @@ pub struct Hud {
     /// The enemy a 2005 player has marked, on foot or in a seat, whether or not a launcher
     /// works on it (`lock_target` is the launcher's).
     pub marked: Option<super::hud_target::Marked>,
-    pub(crate) aimed_building: Option<usize>,
+    pub(crate) aimed_space: Option<SpaceHit>,
     feed: super::hud_feed::Feed,
     team_names: [String; 8],
     // The reticle's target: each admitted weapon's reticle facts, the two
@@ -1643,7 +1643,7 @@ impl Prepared {
             hover_target: None,
             lock_target: None,
             marked: None,
-            aimed_building: None,
+            aimed_space: None,
             feed: super::hud_feed::Feed::new(self.feed),
             team_names: self.team_names,
             post_changes: Vec::new(),
@@ -2813,22 +2813,52 @@ impl Hud {
         resolve_scope_texture(&weapon.scope_name, weapon.sniper_scope)
     }
 
+    /// Refresh the panel every draw. Craft can cross the sight between corrections.
+    /// Keep this separate from the weapon search, which also feeds controller assist.
+    pub(crate) fn space_hit(&self, receiver: &Receiver, replay: &Replay, eye: [f64; 3], far: f64,
+        ray: Option<([f64; 3], [f64; 3])>, chase_origin: Option<[f64; 3]>) -> Option<SpaceHit> {
+        use super::space_hulls::{aimed_surface, shown_craft, Sight, Surface};
+        let ray = ray.filter(|_| receiver.own.alive && self.reticle_visible && receiver.space.is_some())?;
+        let meta = &replay.space.as_ref()?.meta;
+        let ships = shown_craft(receiver, Some(meta));
+        let ignore = replay.sight_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
+        // Mounted rays start at the camera. Only the panel's near cutoff
+        // follows the displayed seat, leaving the weapon and cover rays intact.
+        let sight = Sight { eye, aim: self.sight.aim?, weapon_origin: chase_origin.unwrap_or(ray.0), far };
+        let hit = aimed_surface(&mut replay.collision.borrow_mut(), replay.world, ignore, &meta.data.bounds, sight, &ships)?;
+        match hit {
+            Surface::Craft(slot, generation) => {
+                let ship = ships.iter().find(|s| s.key() == (slot, generation))?;
+                let profile = meta.profile_hashes.iter().position(|&class| class == ship.hull.class)?;
+                Some(SpaceHit::Craft { slot, generation, profile })
+            }
+            Surface::Body(body) => replay.aimed_building(receiver, ray, far, body).map(SpaceHit::Building),
+        }
+    }
+
     /// Current health of a building seen in Space, including a frigate which has no
     /// turret record. Registered systems can have a mission-assigned health scale. While a
     /// system's shield is up the panel gives the shield instead, as the 2005 game does.
-    pub(crate) fn building_target(&self, frame: &crate::local::space::Frame, building: usize) -> Option<BuildingTarget> {
-        let (team, health, max, shield) = match frame.system(building) {
-            Some(system) if system.alive => {
-                let up = system.shield > 0. && system.max_shield > 0. && system.max_shield.is_finite();
-                (system.team, system.health, system.max_health, up.then_some((system.shield.min(system.max_shield), system.max_shield)))
+    pub(crate) fn building_target(&self, frame: &crate::local::space::Frame, building: usize,
+        mission: Option<&bfe_sim::wire::mission::System<'_>>) -> Option<BuildingTarget> {
+        let (team, health, max, shield) = match (frame.system(building), mission) {
+            (Some(system), _) if system.alive =>
+                (system.team, system.health, system.max_health, Some((system.shield, system.max_shield))),
+            // Joined clients receive critical systems with the mission, outside the flight frame.
+            (None, Some(system)) if system.alive => {
+                let [health, max] = system.health?;
+                let shield = system.shield.map(|[now, max]| (f64::from(now), f64::from(max)));
+                (system.team, f64::from(health), f64::from(max), shield)
             }
-            Some(_) => return None,
-            None => (self.building_classes.get(building)?.1, self.feed.building_health(building)?, self.buildings.get(building)?.0, None),
+            (None, None) => (self.building_classes.get(building)?.1, self.feed.building_health(building)?, self.buildings.get(building)?.0, None),
+            _ => return None,
         };
         let id = super::hud_feed::BUILDING_STATE_ID.checked_add(u32::try_from(building).ok()?)?;
         if !(health.is_finite() && health > 0. && max.is_finite() && max > 0.) {
             return None;
         }
+        let shield = shield.filter(|(now, max)| now.is_finite() && *now > 0. && max.is_finite() && *max > 0.)
+            .map(|(now, max)| (now.min(max), max));
         let (value, maximum) = shield.unwrap_or((health, max));
         Some(BuildingTarget { id, team, value: value as f32, maximum: maximum as f32, shielded: shield.is_some() })
     }
@@ -2918,6 +2948,12 @@ impl Hud {
     pub(crate) fn test_repair_lock(&self, receiver: &Receiver) -> Option<super::hud_feed::RepairLock> {
         self.feed.repair(receiver)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SpaceHit {
+    Craft { slot: u32, generation: u32, profile: usize },
+    Building(usize),
 }
 
 /// What the target panel shows of a building in Space: its identity and team, and its health,
@@ -4077,20 +4113,20 @@ mod heading_tests {
         hud.buildings = vec![(700., 0)];
         hud.building_classes = vec![("relay".to_owned(), 2)];
         let mut frame = Frame::default();
-        assert!(hud.building_target(&frame, 0).is_none());
+        assert!(hud.building_target(&frame, 0, None).is_none());
         frame.systems.push(System {
             building: 0, generation: 4, team: 1, alive: true, health: 12., max_health: 24.,
             shield: 0., max_shield: 0.,
         });
         let id = super::super::hud_feed::BUILDING_STATE_ID;
-        assert_eq!(hud.building_target(&frame, 0), Some(super::BuildingTarget { id, team: 1, value: 12., maximum: 24., shielded: false }));
+        assert_eq!(hud.building_target(&frame, 0, None), Some(super::BuildingTarget { id, team: 1, value: 12., maximum: 24., shielded: false }));
         // With its shield up the panel gives the shield, not the hull.
         (frame.systems[0].shield, frame.systems[0].max_shield) = (5., 40.);
-        assert_eq!(hud.building_target(&frame, 0), Some(super::BuildingTarget { id, team: 1, value: 5., maximum: 40., shielded: true }));
+        assert_eq!(hud.building_target(&frame, 0, None), Some(super::BuildingTarget { id, team: 1, value: 5., maximum: 40., shielded: true }));
         frame.systems[0].shield = 0.;
-        assert!(!hud.building_target(&frame, 0).unwrap().shielded);
+        assert!(!hud.building_target(&frame, 0, None).unwrap().shielded);
         frame.systems[0].alive = false;
-        assert!(hud.building_target(&frame, 0).is_none());
+        assert!(hud.building_target(&frame, 0, None).is_none());
     }
 
     pub(super) fn empty_hud() -> super::Hud {
@@ -4144,7 +4180,7 @@ mod heading_tests {
             hover_target: None,
             lock_target: None,
             marked: None,
-            aimed_building: None,
+            aimed_space: None,
             feed: super::super::hud_feed::Feed::new(super::super::hud_feed::Tables::default()),
             team_names: Default::default(),
             post_changes: Vec::new(),

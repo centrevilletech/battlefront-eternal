@@ -664,10 +664,12 @@ impl Live {
                 }
                 self.tips_tick = Some(state.tick);
                 let tooltip = self.tips.strip();
-                // A target the reticle has just left keeps its panel while that fades.
-                let fading = self.target_memory.observe(v.target.as_ref(), state.tick, fraction);
+                let space = (v.phase == Phase::Playing && v.target.is_none() && hud.aimed_space.is_some())
+                    .then(|| view::space_target(hud, receiver, &state.systems, &self.names, &self.screens.catalog))
+                    .flatten();
+                let target = self.target_memory.panel(v.target, space, state.tick, fraction);
                 let aim = self.demo.apply(v.aim, state.tick);
-                let shown = bfe_battle_ui::battle2::BattleView { target: fading.or(v.target), tooltip, aim, ..*v };
+                let shown = bfe_battle_ui::battle2::BattleView { target, tooltip, aim, ..*v };
                 self.art
                     .draw(&mut self.screens, batch, &shown, size.map(f64::from), fraction, Some(&mut self.sharp))
             },

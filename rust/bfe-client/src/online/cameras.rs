@@ -383,11 +383,7 @@ impl Cameras {
             _ => 0,
         };
         // The ship gun worked from a chair.
-        let chair = receiver.space.as_ref().and_then(|space| match prediction.space.as_ref().and_then(|s| s.override_pose.as_ref()) {
-            Some(crate::local::flight_view::OwnSpaceOverride::Chair { chair, .. }) => Some(chair.building),
-            Some(_) => None,
-            None => Some(space.sample(receiver.clock.shown)?.0.chair?.building),
-        });
+        let chair = prediction.chair(receiver);
         let chair_gun = chair.and_then(|building| turrets.as_deref()?.building(building));
         if let (Some(gun), Some(turrets)) = (chair_gun, turrets.as_deref()) {
             let (force, class) = turrets.seat_view(gun);
@@ -724,6 +720,25 @@ impl Cameras {
             feet, input[f::POSTURE] as u8, scale,
             camera.position, &snapshot.values[..16], &snapshot.values[16..32],
         )
+    }
+
+    /// The displayed ground seat, emplacement or ship gun when a Space battle uses
+    /// the ordinary vehicle or turret camera. The camera can trail well behind this point.
+    pub(crate) fn mounted_chase_origin(&self) -> Option<[f64; 3]> {
+        use bfe_presentation::layout::camera_mode as mode;
+        let a = &self.owner.input;
+        if a[f::FIRST_PERSON] != 0. || self.owner.output[o::STATUS] != 0. {
+            return None;
+        }
+        let (root, pivot) = match self.owner.output[o::MODE] as u32 {
+            mode::VEHICLE if a[f::VEHICLE_SEAT] == 0. => return Some(std::array::from_fn(|i| a[f::VEHICLE_POSITION + i])),
+            mode::VEHICLE => (f::VEHICLE_HULL, f::SEAT_PIVOT),
+            mode::TURRET => (f::TURRET_ROOT, f::TURRET_PIVOT),
+            _ => return None,
+        };
+        Some(bfe_sim::collision::apply_matrix4(
+            &std::array::from_fn(|i| a[root + i]), std::array::from_fn(|i| a[pivot + i]),
+        ))
     }
 
     // PlayerCombat.updateHud projects a mounted direction from the displayed
@@ -1105,6 +1120,27 @@ mod mounted_tests {
         c.owner.input[f::VEHICLE_EYE + 1] = 2.;
         c.owner.frame::<V8, _>(&mut world);
         assert!(!c.in_cockpit(), "open seat above the hull");
+    }
+
+    #[test]
+    fn space_hover_uses_the_displayed_vehicle_and_emplacement_pivots() {
+        use bfe_presentation::layout::camera_mode as mode;
+        let mut cameras = cameras();
+        cameras.owner.output[o::MODE] = mode::VEHICLE as f64;
+        cameras.owner.input[f::VEHICLE_POSITION..f::VEHICLE_POSITION + 3].copy_from_slice(&[2., 3., 4.]);
+        assert_eq!(cameras.mounted_chase_origin(), Some([2., 3., 4.]));
+        let mut root = Matrix4::default();
+        root.set_position_v3(&Vector3::new(2., 3., 4.));
+        cameras.owner.input[f::VEHICLE_SEAT] = 1.;
+        cameras.owner.input[f::VEHICLE_HULL..f::VEHICLE_HULL + 16].copy_from_slice(&root.elements);
+        cameras.owner.input[f::SEAT_PIVOT + 2] = 2.;
+        assert_eq!(cameras.mounted_chase_origin(), Some([2., 3., 6.]));
+        cameras.owner.output[o::MODE] = mode::TURRET as f64;
+        cameras.owner.input[f::TURRET_ROOT..f::TURRET_ROOT + 16].copy_from_slice(&root.elements);
+        cameras.owner.input[f::TURRET_PIVOT + 1] = 1.;
+        assert_eq!(cameras.mounted_chase_origin(), Some([2., 4., 4.]));
+        cameras.owner.input[f::FIRST_PERSON] = 1.;
+        assert_eq!(cameras.mounted_chase_origin(), None);
     }
 
     #[test]
