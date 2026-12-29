@@ -79,6 +79,7 @@ pub struct History {
     // The keys of the newest command the authority has applied, and its life.
     // Replay holds them through ticks that have no pending command of their own.
     held: u32,
+    foot_axes: [f64; 2],
     held_generation: f64,
     // The same for a flyer's controls (throttle, brake, roll, boost).
     flight_held: u32,
@@ -106,6 +107,7 @@ impl Default for History {
             count: 0,
             refused: 0,
             held: 0,
+            foot_axes: [0.; 2],
             held_generation: -1.,
             flight_held: 0,
             held_pilot: bfe_sim::space::local::PilotControls::default(),
@@ -122,6 +124,7 @@ impl History {
         self.at = 0;
         self.count = 0;
         self.held = 0;
+        self.foot_axes = [0.; 2];
         self.held_generation = -1.;
         self.flight_held = 0;
         self.held_pilot = bfe_sim::space::local::PilotControls::default();
@@ -133,6 +136,7 @@ impl History {
     pub fn acknowledge(&mut self, sequence: f64) {
         while self.count != 0 && self.rows[self.at].sequence <= sequence {
             self.held = self.rows[self.at].held;
+            self.foot_axes = self.rows[self.at].foot_axes;
             if self.held_generation != self.rows[self.at].generation {
                 self.held_pilot = bfe_sim::space::local::PilotControls::default();
                 self.held_swbf2_controls = bfe_sim::units::infantry::Controls::default();
@@ -168,6 +172,9 @@ impl History {
     // replaces them. Another life starts with none.
     pub fn held(&self, generation: f64) -> u32 {
         if self.held_generation == generation { self.held } else { 0 }
+    }
+    fn foot_axes(&self, generation: f64) -> [f64; 2] {
+        if self.held_generation == generation { self.foot_axes } else { [0.; 2] }
     }
     pub fn flight_held(&self, generation: f64) -> u32 {
         if self.held_generation == generation { self.flight_held } else { 0 }
@@ -1421,6 +1428,7 @@ impl Replay {
             commands_at,
             commands_count,
             held: sender.history.held(r.own.generation),
+            foot_axes: sender.history.foot_axes(r.own.generation),
             check_tick: self.shown_tick,
             mouse_scale: 1.,
             ..Default::default()
@@ -1710,17 +1718,20 @@ mod control_settings_tests {
 
     #[test]
     fn replay_holds_the_keys_of_the_last_applied_command() {
-        let forward = ClientCommand { held: 1, ..Default::default() };
+        let forward = ClientCommand { held: 1, foot_axes: [0.5, 0.03], ..Default::default() };
         let mut history = History::default();
         history.push(&forward, &ClientLook::default(), &ClientFlightCommand::default(), 10., 4., 1.);
         history.push(&ClientCommand::default(), &ClientLook::default(), &ClientFlightCommand::default(), 13., 4., 2.);
         // The world has applied the first: ticks 11 and 12 replay with its key down.
         history.acknowledge(1.);
         assert_eq!(history.held(4.), 1);
+        assert_eq!(history.foot_axes(4.), forward.foot_axes);
         // Another life starts with nothing held.
         assert_eq!(history.held(5.), 0);
+        assert_eq!(history.foot_axes(5.), [0.; 2]);
         history.acknowledge(2.);
         assert_eq!(history.held(4.), 0);
+        assert_eq!(history.foot_axes(4.), [0.; 2]);
     }
 }
 

@@ -932,7 +932,7 @@ impl TurnPredictor {
         let on_foot = !locked && self.grounded && self.air.is_none();
         let f = v8math::max(-1.0, v8math::min(1.0, eff_forward));
         let s = v8math::max(-1.0, v8math::min(1.0, eff_right));
-        let directed = f * f + s * s >= 0.81;
+        let directed = crate::movement::soldier::swbf2::strong_input(f, s);
         let stick_roll =
             !land_cooling && eff_actions.roll && directed && (f > 0.0 || v8math::abs(s) > -0.839 * f);
         let try_roll = on_foot && self.movement.roll.is_none() && (force_roll || stick_roll);

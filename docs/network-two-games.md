@@ -948,15 +948,22 @@ feeds decoded `PilotControls` through the same shared Space pilot and terminal
 seat driver (`rust/sim/src/space/local.rs`) connected to both local Instant
 Action and network players.
 
-**A stick turn in a seat** (both games, no record). In a pilot's seat, and at a
-2005 gun, the stick turns by its speed, and a gun's sight sends its turn keys
-the same way. A command that starts, changes or ends such a turn goes on its own
+**Stick movement and turns** (both games, no new record). For a soldier the last
+two gamepad axes in a command's view give travel to the right and back. With a
+movement key held, the server and prediction use that vector up to unit length.
+A zero vector keeps the digital input. The soldier checks the bounded
+stick direction and strength for sprint, roll and side dive after commands
+for the tick have been combined. A controller requests a roll once per press.
+Holding the keyboard Roll key keeps requesting one, even if stamina is too low to roll.
+Droidekas keep digital steering. The first two axes and gamepad buttons have
+no effect on foot. In a pilot's seat, and at a 2005 gun, the stick turns
+by its speed, and a gun's sight sends its turn keys the same way.
+A command that starts, changes or ends such movement or a turn goes on its own
 tick, and in two packets beside the newest one. A packet has room for eight
 commands: those never sent yet come before the ones it repeats. Each command
 names the view context with its own axes, and equal contexts are written once. A
-held speed keeps the ordinary rate of one packet every second tick. On foot, and
-in a seat where only keys or the mouse turn, none of this applies. In a ship
-battle the pilot record above carries each command's stick.
+held speed keeps the ordinary rate of one packet every second tick. In a ship
+battle the pilot record above carries each pilot command's stick.
 
 A key change waiting for its receipt is repeated only in the seat it was made
 in. The server counts a stick off its centre as activity, as it does a held key.

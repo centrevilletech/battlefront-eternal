@@ -29,6 +29,35 @@ pub struct Command {
     pub gamepad: Option<([f64; 4], u32)>,
 }
 
+/// A stick refines the held movement command. Never add it to the keys or
+/// revive movement after the mailbox clears its holds on a new life.
+pub(crate) fn foot_movement(keys: [f64; 2], stick: [f64; 2]) -> [f64; 2] {
+    if keys == [0.; 2] || stick == [0.; 2] || stick.iter().any(|v| !v.is_finite() || v.abs() > 1.) {
+        return keys;
+    }
+    // Only overlong inputs need normalization. js_hypot2 scales by the
+    // largest component first. Even subnormal pushes keep their magnitude.
+    let length = jsrt::js_hypot2(stick[0], stick[1]);
+    if length > 1. {
+        stick.map(|axis| axis / length)
+    } else {
+        stick
+    }
+}
+
+/// As in flight, the last pair is travel (right, down). The first pair
+/// and button mask grant no look, fire or aim assistance on foot.
+fn apply_foot_stick(w: &World, unit: Ref<Unit>, command: &Command, remote: bool, intent: &mut Intent) {
+    let Some(([_, _, right, down], _)) = command.gamepad else { return };
+    let Some(body) = w.sim.store.unit.get(unit) else { return };
+    // A droideka steers on the strafe keys. A small sideways deviation
+    // while rolling forward must not turn it.
+    if command.flight || remote || !matches!(body.soldier, UnitBody::Soldier(_)) || seat_of(w, unit).is_some() {
+        return;
+    }
+    [intent.forward, intent.right] = foot_movement([intent.forward, intent.right], [-down, right]);
+}
+
 /// `(game.ai?.playerCommand)`: squad orders need an AI battle at all.
 fn ai_present(w: &World) -> bool { w.ai.battle().is_some() }
 
@@ -240,6 +269,7 @@ fn released_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Un
     // whole, a body divides them by its zoom (lookRaw).
     let scale = v8math::min(command.mouse_scale.unwrap_or(mouse_scale), 2.0);
     let remotes_active = crate::recon::module::active_in(w, unit) == Some(true);
+    apply_foot_stick(w, unit, command, remotes_active, &mut intent);
     let context = crate::recon::module::context_in(w, unit);
     for look in looks {
         let x = v8math::max(-10000.0, v8math::min(10000.0, look[0]));
@@ -438,6 +468,7 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
     intent.down = Some(f64::from(p.controls.has(names.control_left)));
     let scale = v8math::min(command.mouse_scale.unwrap_or(mouse_scale), 2.0);
     let remotes_active = crate::recon::module::active_in(w, unit) == Some(true);
+    apply_foot_stick(w, unit, command, remotes_active, &mut intent);
     let context = crate::recon::module::context_in(w, unit);
     for look in looks {
         let x = v8math::max(-10000.0, v8math::min(10000.0, look[0]));

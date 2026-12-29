@@ -23,6 +23,8 @@ const TICKS: usize = 205;
 mod guard_table;
 // His own datagrams on their way to him through the codec and a session.
 mod record_way;
+// Both games use this fixture's flat ground and invented soldier class.
+mod foot_stick;
 
 // Invented class numbers chosen to exercise ramps, drains and rolls quickly.
 pub(super) fn tuning() -> Tuning {

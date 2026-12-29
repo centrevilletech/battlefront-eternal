@@ -70,6 +70,12 @@ changes these results:
 - A Battlefront (2004) mod battle that asks for more unit types, weapons or
   objects than the stock game holds now starts. Stock battles play as before.
 
+**Controller movement on foot.** In `bfe-sim-67` both games use the direction
+and amount of left stick travel on foot. The server and client prediction use
+the travel axes in the existing command view. Protocol 5 and the correction
+formats are unchanged. Instant Action recordings include the movement sample
+and require the matching simulation revision.
+
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
 changes these results:
 - In Enhanced Battlefront (2004), bots choose command posts by walking distance
