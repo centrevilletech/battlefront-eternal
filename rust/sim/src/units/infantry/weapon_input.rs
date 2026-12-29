@@ -14,7 +14,7 @@ pub(crate) fn special_action(class: &WeaponClass) -> bool {
 }
 
 /// A 2005 stealth field, by its authored base.
-fn stealth_field(class: &WeaponClass) -> bool {
+pub(crate) fn stealth_field(class: &WeaponClass) -> bool {
     class.base().obj.get("base").str().is_some_and(|base| base.eq_ignore_ascii_case("invisibility"))
 }
 

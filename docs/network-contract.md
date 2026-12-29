@@ -61,10 +61,15 @@ stealth field ends and what it costs, all in Battlefront II:
   switches off and fades. Taking the field back in hand before then keeps it on.
 - Firing a gun or throwing the time bomb does not by itself end the field.
 - Damage drops his invisibility to nothing, and it starts to come back at once.
-- The field drains no stamina while it starts, the first 0.3 seconds. The
-  one-time cost of switching it on is still paid at the press.
+- The field uses no stamina while it starts, the first 0.3 seconds. The
+  one-time cost of switching it on is paid once, when the start is over. A
+  start that is cut short costs nothing, and neither does one that ends with
+  too little stamina to pay: the field then stays off.
 
-The wire layout is unchanged, and 2004 battles play as before.
+The player's own correction carries the time left of a start in the salvo wait
+of the stealth field's weapon row, which was always zero before. His prediction
+steps on from that. The wire layout is unchanged, and 2004 battles play as
+before.
 
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
 changes these results:

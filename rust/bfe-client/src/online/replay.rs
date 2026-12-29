@@ -536,8 +536,8 @@ pub struct Replay {
     /// A 2005 battle's class tuning by class id, read from this client's
     /// copy of the matched content by the rule the server's admission uses.
     pub swbf2_classes: Vec<Option<bfe_sim::movement::soldier::swbf2::Tuning>>,
-    /// Stamina per second for each class with a 2005 invisibility field.
-    swbf2_cloak_drain: Vec<Option<f64>>,
+    /// The 2005 stealth field of each class that has one.
+    swbf2_stealth: Vec<Option<bfe_sim::units::infantry::CloakDef>>,
     /// Per-class 2005 melee combo machines for own-hero prediction.
     swbf2_melee_machines: Vec<Option<bfe_sim::combat::combo::ComboMachine>>,
     /// Retained per-frame scratch copying pending 2005 controls without allocating.
@@ -762,11 +762,11 @@ impl Replay {
         let mounted = Box::new(super::checkpoint::Mounted::new(&defs, &mut owner, None, &buildings)?);
         owner.reserve_native(4096, 32);
         // A 2005 battle's soldier classes, by the rule its admission reads them.
-        let mut swbf2_cloak_drain = Vec::new();
+        let mut swbf2_stealth = Vec::new();
         let (mut swbf2_classes, mut swbf2_melee_machines, mut swbf2_refused) = (Vec::new(), Vec::new(), None);
         if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
             swbf2_classes = vec![None; defs.registry.classes.len() + 1];
-            swbf2_cloak_drain = vec![None; swbf2_classes.len()];
+            swbf2_stealth = vec![None; swbf2_classes.len()];
             swbf2_melee_machines = vec![None; defs.registry.classes.len() + 1];
             for c in super::checkpoint::player_classes(&defs) {
                 match bfe_sim::movement::soldier::swbf2::classes::of_class(&content.content, &defs, c) {
@@ -774,7 +774,7 @@ impl Replay {
                         if let Some(id) = c.registry_id {
                             if let Some(slot) = swbf2_classes.get_mut(id as usize) {
                                 *slot = Some(tuning);
-                                swbf2_cloak_drain[id as usize] = bfe_sim::units::infantry::cloak_drain(&c.record);
+                                swbf2_stealth[id as usize] = bfe_sim::units::infantry::cloak_def(&c.record);
                             }
                             let side = defs.names.text(c.side);
                             if let (Some(slot), Ok(Some(machine))) = (
@@ -820,7 +820,7 @@ impl Replay {
             owner,
             classes,
             swbf2_classes,
-            swbf2_cloak_drain,
+            swbf2_stealth,
             swbf2_melee_machines,
             swbf2_cmd_controls: Vec::with_capacity(COMMANDS),
             swbf2_refused,
@@ -1514,20 +1514,13 @@ impl Replay {
         // as the authority's.
         let bonus = r.mission.as_ref().zip(r.roster.local).map_or(0, |(mission, slot)| mission.bonus_of(slot));
         self.owner.set_swbf2_endurance(bonus & 1 << 6 != 0);
-        let drain = self.swbf2_cloak_drain.get(r.own.class).copied().flatten();
-        let field = r.swbf2_cloak((r.own.id as u32, r.own.generation as u32));
-        self.owner.set_swbf2_cloak_drain(stealth_drain(drain, field));
+        let stealth = self.swbf2_stealth.get(r.own.class).copied().flatten().map(|def| {
+            let record = r.swbf2_cloak((r.own.id as u32, r.own.generation as u32));
+            (def, record.is_some_and(|(_, _, active)| active))
+        });
+        self.owner.set_swbf2_stealth(stealth);
         Ok(true)
     }
-}
-
-/// What the player's 2005 stealth field takes from his stamina each second,
-/// from its class's rate and its published `(level, stealthed, active)`. A
-/// field that is on but not showing yet is still starting: it drains nothing
-/// and holds his stamina still, as on the authority.
-fn stealth_drain(rate: Option<f64>, field: Option<(f64, bool, bool)>) -> Option<f64> {
-    let (rate, (_, showing, active)) = (rate?, field?);
-    active.then_some(if showing { rate } else { 0. })
 }
 
 /// The zoom the drawn body's loose look is divided by. The next tick's replay divides the same
@@ -1575,22 +1568,6 @@ pub(super) fn restored_repair_in(rows: &[bfe_sim::gen::Weapon], facts: &[(bool, 
 #[cfg(test)]
 #[path = "../../../bfe-server/tests/common/mod.rs"]
 pub(crate) mod invented_content;
-
-#[cfg(test)]
-mod stealth_drain_tests {
-    use super::stealth_drain;
-
-    #[test]
-    fn a_starting_stealth_field_drains_nothing_until_it_shows() {
-        // On and not showing yet: his stamina holds still.
-        assert_eq!(stealth_drain(Some(18.), Some((0., false, true))), Some(0.));
-        assert_eq!(stealth_drain(Some(18.), Some((0.4, true, true))), Some(18.));
-        // Switched off and fading, no field at all, or a class without one.
-        assert_eq!(stealth_drain(Some(18.), Some((0.4, true, false))), None);
-        assert_eq!(stealth_drain(Some(18.), None), None);
-        assert_eq!(stealth_drain(None, Some((0., false, true))), None);
-    }
-}
 
 #[cfg(test)]
 mod restored_repair_tests {

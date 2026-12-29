@@ -321,6 +321,7 @@ mod thrown {
     use crate::client::{look_scale, ClientPrediction};
     use crate::gen::{ClientCommand, ClientFrame, ClientLook};
     use crate::movement::soldier::swbf2::{Tumble, TumblePhase};
+    use crate::units::infantry::{cloak::CloakState, CloakDef};
 
     const THROW_AT: usize = 20;
     const LOOK: f64 = 6.0;
@@ -351,6 +352,12 @@ mod thrown {
 
     // The authority: the look of the tick, turned by the row of the state the tick begins in, then the step.
     fn authority(tuning: &Tuning, throw: Option<V3>, script: Script) -> Vec<Tick> {
+        authority_then(tuning, throw, script, |_, _, _| {})
+    }
+
+    // `authority`, with `after` run on every tick once its movement step is done: the tick, the energy it began with
+    // and the state it leaves.
+    fn authority_then(tuning: &Tuning, throw: Option<V3>, script: Script, mut after: impl FnMut(usize, f64, &mut State)) -> Vec<Tick> {
         let (world, mut collision) = floor();
         let mut movement = MovementOwner::new();
         movement.select_family(GameFamily::Swbf2).unwrap();
@@ -368,8 +375,10 @@ mod thrown {
             soldier.look_raw_scaled(LOOK, 0.0, 1.0, false, turn);
             let (held, pressed) = script(tick);
             let (input, actions) = input_of(held, pressed);
+            let energy = state.energy;
             tick_soldier_in(&mut movement, &mut collision, &mut soldier, &input, DT, world as usize, -1,
                 Some(Step { actions, tuning, state: &mut state, override_: None })).unwrap();
+            after(tick, energy, &mut state);
             out.push(Tick { bytes: own_bytes(&soldier, &state), soldier: soldier.clone(), state });
         }
         out
@@ -496,47 +505,130 @@ mod thrown {
         }
     }
 
-    #[test]
-    fn an_active_cloak_drains_energy_between_corrections_instead_of_recovering() {
-        let tuning = tuning();
-        let mut history = authority(&tuning, None, idle);
-        for (tick, base) in history.iter_mut().take(13).enumerate() {
-            base.state.energy = 30. - 18. * DT * tick as f64;
-            base.bytes = own_bytes(&base.soldier, &base.state);
-        }
-        let (world, mut collision) = floor();
-        let mut prediction = ClientPrediction::default();
-        prediction.configure_actor_for_family(&[0.], GameFamily::Swbf2).unwrap();
-        prediction.configure_swbf2(tuning).unwrap();
-        prediction.set_swbf2_cloak_drain(Some(18.));
-        for (from, to) in [(0, 6), (0, 9), (3, 12), (6, 18)] {
-            replay(&mut prediction, &mut collision, world, &history, from, to, idle);
-            let expected = 30. - 18. * DT * to as f64;
-            assert!((prediction.swbf2_state().unwrap().energy - expected).abs() < 1e-9);
-        }
-        prediction.set_swbf2_cloak_drain(None);
-        replay(&mut prediction, &mut collision, world, &history, 12, 21, idle);
-        assert!(prediction.swbf2_state().unwrap().energy > history[12].state.energy);
+    /// A soldier with a stealth field as the authority steps him: his movement, then the battle's own field step, each
+    /// primary press of `script` toggling it and one hit landing at `HIT`.
+    struct Spy { tuning: Tuning, def: CloakDef, script: Script, history: Vec<Tick>, fields: Vec<CloakState> }
+    const HIT: usize = 60;
+    const STEALTH_RUN: usize = 170;
+
+    fn spy(energy_capacity: f64, script: Script) -> Spy {
+        let record = bfe_content::json::parse(r#"{"weapons":[{"base":"invisibility","channel":0,"InitialSalvoDelay":"0.3",
+            "InitialEnergyDrain":"40","EnergyDrain":"18","InvisibilityIncRate":"0.6","InvisibilityDecRate":"0.9"}]}"#).unwrap();
+        let def = crate::units::infantry::cloak_def(&record).unwrap();
+        let tuning = Tuning { energy_capacity, ..tuning() };
+        let (mut field, mut fields) = (CloakState::new(), Vec::new());
+        let history = authority_then(&tuning, None, script, |tick, energy, state| {
+            field.toggle_requested = script(tick).1 & (1 << crate::gen::ClientAction::FirePrimary as u8) != 0;
+            field.step(&def, DT, 0., true, if tick < HIT { 300. } else { 260. }, false, energy, state, &tuning);
+            fields.push(field);
+        });
+        Spy { tuning, def, script, history, fields }
     }
 
+    impl Spy {
+        fn prediction(&self) -> ClientPrediction {
+            use crate::combat::defs::Js;
+            armed(self.tuning, &[("base", Js::Str("invisibility".into())), ("channel", Js::Num(0.)), ("TriggerSingle", Js::Num(1.))])
+        }
+        /// Replays the correction of tick `from` up to `to`: what it carries is the soldier's bytes, the device's row
+        /// and the published switch, and nothing else of the field.
+        fn replay(&self, prediction: &mut ClientPrediction, from: usize, to: usize) -> f64 {
+            let (world, mut collision) = floor();
+            let mut device = crate::gen::Weapon::create(crate::store::DefId(0), &prediction.arsenal.defs, true);
+            device.salvo_wait = self.fields[from].start_left;
+            prediction.set_swbf2_stealth(Some((self.def, self.fields[from].active)));
+            replay_with(prediction, &mut collision, world, &self.history, from, to, self.script, &arsenal_words(&device));
+            let (state, clock, field) = (prediction.swbf2_state().unwrap(), prediction.swbf2_stealth_clock, &self.fields[to]);
+            assert_eq!((state.energy, state.exhausted), (self.history[to].state.energy, self.history[to].state.exhausted), "stamina at {to} from {from}");
+            assert_eq!((clock.active, clock.start_left), (field.active, field.start_left), "the field at {to} from {from}");
+            state.energy
+        }
+        /// Corrections of every age up to a third of a second, at every tick of the run.
+        fn replay_all(&self) {
+            let mut prediction = self.prediction();
+            for to in 0..STEALTH_RUN {
+                for delay in [0, 3, 6, 12, 20] {
+                    if to >= delay { self.replay(&mut prediction, to - delay, to); }
+                }
+            }
+        }
+    }
+
+    // On at 10 and off at 20, still starting. On at 26, so up from 44. Off at 90 and on again at 96, still fading: up
+    // again from 114.
+    fn stealth_presses(tick: usize) -> (u32, u32) {
+        (0, if [10, 20, 26, 90, 96].contains(&tick) { 1 << crate::gen::ClientAction::FirePrimary as u8 } else { 0 })
+    }
+
+    // A hit leaves the record a starting field has: on, and nothing hidden. The field still drains.
     #[test]
-    fn a_starting_cloak_holds_energy_still_between_corrections() {
-        let tuning = tuning();
-        let mut history = authority(&tuning, None, idle);
-        for base in history.iter_mut().take(13) {
-            base.state.energy = 30.;
-            base.bytes = own_bytes(&base.soldier, &base.state);
+    fn a_correction_at_a_hit_keeps_draining_the_stealth_field() {
+        let spy = spy(160., stealth_presses);
+        let hit = &spy.fields[HIT];
+        assert!(spy.fields[HIT - 1].stealthed && hit.active && !hit.stealthed && hit.level == 0. && hit.start_left == 0.);
+        let start = spy.history[HIT].state.energy;
+        for ticks in 1..=12 {
+            let energy = spy.replay(&mut spy.prediction(), HIT, HIT + ticks);
+            assert!((start - energy - 0.3 * ticks as f64).abs() < 1e-9, "{ticks} ticks on: {start} to {energy}");
         }
-        let (world, mut collision) = floor();
-        let mut prediction = ClientPrediction::default();
-        prediction.configure_actor_for_family(&[0.], GameFamily::Swbf2).unwrap();
-        prediction.configure_swbf2(tuning).unwrap();
-        // On, but not showing yet: neither the drain nor ordinary recovery.
-        prediction.set_swbf2_cloak_drain(Some(0.));
-        for (from, to) in [(0, 6), (3, 12), (6, 18)] {
-            replay(&mut prediction, &mut collision, world, &history, from, to, idle);
-            assert!((prediction.swbf2_state().unwrap().energy - 30.).abs() < 1e-9);
+    }
+
+    // A field started again while the last one fades has the record of a field that is up: on, and partly hidden.
+    // Nothing is spent until its start is over, then the one-time cost, once.
+    #[test]
+    fn a_correction_in_a_restart_during_the_fade_spends_nothing_until_the_start_is_over() {
+        let spy = spy(160., stealth_presses);
+        for from in [96, 100, 106] {
+            let field = &spy.fields[from];
+            assert!(field.active && field.stealthed && field.level > 0. && field.start_left > 0., "tick {from}");
+            let start = spy.history[from].state.energy;
+            for to in from + 1..114 {
+                assert_eq!(spy.replay(&mut spy.prediction(), from, to), start, "{from} to {to}");
+            }
+            for to in 114..120 {
+                let energy = spy.replay(&mut spy.prediction(), from, to);
+                assert!((start - energy - 40. - 0.3 * (to - 113) as f64).abs() < 1e-9, "{from} to {to}: {start} to {energy}");
+            }
         }
+    }
+
+    // Every press, cancelled start, payment, hit and fade above, crossed by corrections of any age, with stamina to
+    // spare and with a second use that runs it out.
+    #[test]
+    fn the_replay_of_a_stealth_field_reaches_the_authoritys_stamina_from_any_correction() {
+        let rich = spy(160., stealth_presses);
+        assert!(rich.fields[19].active && !rich.fields[20].active && rich.history[25].state.energy == 160.);
+        assert!(rich.fields[STEALTH_RUN - 1].active);
+        rich.replay_all();
+        let poor = spy(100., stealth_presses);
+        assert!(poor.fields[130].active && !poor.fields[140].active && poor.history[140].state.exhausted);
+        poor.replay_all();
+    }
+
+    // The roll at 15 leaves too little for the start of 10 to pay with at 28: it ends and takes nothing. The press at 70
+    // is refused and the one at 120 has a whole start.
+    #[test]
+    fn a_stealth_start_a_roll_leaves_unpaid_ends_in_the_replay_too() {
+        fn roll_in_the_start(tick: usize) -> (u32, u32) {
+            use crate::gen::ClientAction;
+            let press = if [10, 70, 120].contains(&tick) { 1 << ClientAction::FirePrimary as u8 } else { 0 };
+            (crate::client::FORWARD, press | if tick == 15 { 1 << ClientAction::Roll as u8 } else { 0 })
+        }
+        let spy = spy(45., roll_in_the_start);
+        assert!(spy.fields[27].active && !spy.fields[28].active && !spy.history[28].state.exhausted);
+        assert!(spy.history[28].state.energy >= spy.history[27].state.energy);
+        assert!(!spy.fields[70].active && spy.fields[137].start_left > 0. && spy.fields[138].active && spy.fields[138].start_left == 0.);
+        spy.replay_all();
+    }
+
+    // Frames that replay on from the same correction keep the clock they reached: the record's switch, still off at
+    // that tick, does not reset it.
+    #[test]
+    fn a_frame_that_continues_a_replay_keeps_the_stealth_clock_it_reached() {
+        let spy = spy(160., stealth_presses);
+        assert!(!spy.fields[22].active);
+        let mut prediction = spy.prediction();
+        for to in [24, 30, 43, 44, 58] { spy.replay(&mut prediction, 22, to); }
     }
 
     // A soldier who walks, sprints, rolls, jumps and strafes turns by his class's row for each of those,
