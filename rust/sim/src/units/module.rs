@@ -710,11 +710,7 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
             }
             result
         });
-        let (stepped, spent, fired_any) = (
-            scratch.weapons_stepped,
-            scratch.presses_spent,
-            !scratch.shots.is_empty(),
-        );
+        let (stepped, spent) = (scratch.weapons_stepped, scratch.presses_spent);
         self.scratch = scratch;
         if infantry { unit.intent.buttons = buttons; }
         // A player's press that nothing spent this tick (his weapon still
@@ -734,7 +730,10 @@ impl UnitsWorld for ModuleWorld<'_, '_> {
                 i.request_cloak_toggle(id, unit.generation);
             }
         }
-        if fired_any || spent[0] || spent[1] || throw {
+        // A shot, a grenade or a mine leaves the stealth field on: what ends it
+        // is the switch to that gun (`cloak::CloakState::step`). A thrown blade
+        // still breaks it here, as a cast power does in the powers pass.
+        if throw {
             if let Some(i) = self.w.units.infantry.as_mut() {
                 i.request_cloak_break(id, unit.generation);
             }

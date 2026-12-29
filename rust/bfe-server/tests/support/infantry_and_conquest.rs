@@ -275,11 +275,12 @@ fn a_bothan_burst_hits_a_nearby_soldier_at_chest_height() {
     assert!(b.soldier(place).unwrap().ammo[0].1 < 0.01, "the burst spent its clip");
 }
 
-/// A stationary Spy fades out on the other player's screen, spends energy,
-/// then becomes visible again when he attacks. Read the actual shared fields.
+/// A stationary Spy fades out on the other player's screen and spends energy.
+/// Taking his other primary ends the field a second later, and firing it does
+/// not end it sooner. Read the actual shared fields.
 #[test]
 #[ignore = "requires prepared Battlefront II content (BFE_SWBF2_PREPARED)"]
-fn a_bothan_cloak_is_published_to_the_enemy_until_the_spy_attacks() {
+fn a_bothan_cloak_is_published_to_the_enemy_until_a_second_after_the_spy_switches() {
     use bfe_transport::layout::SWBF2_INPUT_ACTIONS;
     let mut b = Battle::on("?map=tat2&era=gcw&mode=con&side=all&seed=3&ai=off&heroes=0", 2);
     let (place, class) = b.deploy_beside(|name| name == "all_inf_officer").expect("Rebel officer");
@@ -318,16 +319,19 @@ fn a_bothan_cloak_is_published_to_the_enemy_until_the_spy_attacks() {
     // The field comes up at 0.6 per second. Give it time to reach full strength.
     let visible = observe(&mut b, 132);
     let left = b.body(place).energy.unwrap().0;
-    // 40 at activation and 18 per second, including the initial delay.
-    assert!((79.0..=81.0).contains(&(initial - left)), "cloak cost: {initial} -> {left}, fields {visible:?}");
+    // 40 at activation, then 18 per second once the 0.3 second start is over.
+    assert!((73.6..=75.6).contains(&(initial - left)), "cloak cost: {initial} -> {left}, fields {visible:?}");
     let rows = visible.expect("the enemy receives a cloak field");
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].1, rows[0].2, rows[0].3), (spy.generation as u32, 255, 3));
-    // Select the other primary and fire. Switching alone should not reveal the Spy.
+    // Select the other primary and fire. The field outlasts the switch by its
+    // one second, and the shot inside that second leaves it on.
     b.tick(who, vec![(0, vec![next])]);
     assert!(observe(&mut b, 25).is_some_and(|rows| rows.len() == 1 && rows[0].3 == 3));
     tap_primary(&mut b, who, spy.yaw);
-    let clear = observe(&mut b, 40);
+    assert!(observe(&mut b, 20).is_some_and(|rows| rows.len() == 1 && rows[0].3 == 3), "firing alone ends nothing");
+    // The rest of that second, then the fade at 0.9 per second.
+    let clear = observe(&mut b, 100);
     assert_eq!(clear, Some(Vec::new()), "the enemy must see the Spy again");
     assert!(b.soldier(place).unwrap().ammo[0].1 < 1., "the Spy fired the Incinerator");
 }

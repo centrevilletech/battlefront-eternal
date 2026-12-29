@@ -1514,12 +1514,20 @@ impl Replay {
         // as the authority's.
         let bonus = r.mission.as_ref().zip(r.roster.local).map_or(0, |(mission, slot)| mission.bonus_of(slot));
         self.owner.set_swbf2_endurance(bonus & 1 << 6 != 0);
-        let drain = self.swbf2_cloak_drain.get(r.own.class).copied().flatten().filter(|_| {
-            r.swbf2_cloak((r.own.id as u32, r.own.generation as u32)).is_some_and(|(_, _, active)| active)
-        });
-        self.owner.set_swbf2_cloak_drain(drain);
+        let drain = self.swbf2_cloak_drain.get(r.own.class).copied().flatten();
+        let field = r.swbf2_cloak((r.own.id as u32, r.own.generation as u32));
+        self.owner.set_swbf2_cloak_drain(stealth_drain(drain, field));
         Ok(true)
     }
+}
+
+/// What the player's 2005 stealth field takes from his stamina each second,
+/// from its class's rate and its published `(level, stealthed, active)`. A
+/// field that is on but not showing yet is still starting: it drains nothing
+/// and holds his stamina still, as on the authority.
+fn stealth_drain(rate: Option<f64>, field: Option<(f64, bool, bool)>) -> Option<f64> {
+    let (rate, (_, showing, active)) = (rate?, field?);
+    active.then_some(if showing { rate } else { 0. })
 }
 
 /// The zoom the drawn body's loose look is divided by. The next tick's replay divides the same
@@ -1567,6 +1575,22 @@ pub(super) fn restored_repair_in(rows: &[bfe_sim::gen::Weapon], facts: &[(bool, 
 #[cfg(test)]
 #[path = "../../../bfe-server/tests/common/mod.rs"]
 pub(crate) mod invented_content;
+
+#[cfg(test)]
+mod stealth_drain_tests {
+    use super::stealth_drain;
+
+    #[test]
+    fn a_starting_stealth_field_drains_nothing_until_it_shows() {
+        // On and not showing yet: his stamina holds still.
+        assert_eq!(stealth_drain(Some(18.), Some((0., false, true))), Some(0.));
+        assert_eq!(stealth_drain(Some(18.), Some((0.4, true, true))), Some(18.));
+        // Switched off and fading, no field at all, or a class without one.
+        assert_eq!(stealth_drain(Some(18.), Some((0.4, true, false))), None);
+        assert_eq!(stealth_drain(Some(18.), None), None);
+        assert_eq!(stealth_drain(None, Some((0., false, true))), None);
+    }
+}
 
 #[cfg(test)]
 mod restored_repair_tests {

@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-65`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-66`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,18 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**The Bothan Spy after Preview 503.** Revision `bfe-sim-66` changes how his
+stealth field ends and what it costs, all in Battlefront II:
+- Taking another primary weapon leaves the field on for the time its class
+  gives in `InvisibilityPersistTime`, one second for the stock field. Then it
+  switches off and fades. Taking the field back in hand before then keeps it on.
+- Firing a gun or throwing the time bomb does not by itself end the field.
+- Damage drops his invisibility to nothing, and it starts to come back at once.
+- The field drains no stamina while it starts, the first 0.3 seconds. The
+  one-time cost of switching it on is still paid at the press.
+
+The wire layout is unchanged, and 2004 battles play as before.
 
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
 changes these results:

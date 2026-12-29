@@ -519,6 +519,26 @@ mod thrown {
         assert!(prediction.swbf2_state().unwrap().energy > history[12].state.energy);
     }
 
+    #[test]
+    fn a_starting_cloak_holds_energy_still_between_corrections() {
+        let tuning = tuning();
+        let mut history = authority(&tuning, None, idle);
+        for base in history.iter_mut().take(13) {
+            base.state.energy = 30.;
+            base.bytes = own_bytes(&base.soldier, &base.state);
+        }
+        let (world, mut collision) = floor();
+        let mut prediction = ClientPrediction::default();
+        prediction.configure_actor_for_family(&[0.], GameFamily::Swbf2).unwrap();
+        prediction.configure_swbf2(tuning).unwrap();
+        // On, but not showing yet: neither the drain nor ordinary recovery.
+        prediction.set_swbf2_cloak_drain(Some(0.));
+        for (from, to) in [(0, 6), (3, 12), (6, 18)] {
+            replay(&mut prediction, &mut collision, world, &history, from, to, idle);
+            assert!((prediction.swbf2_state().unwrap().energy - 30.).abs() < 1e-9);
+        }
+    }
+
     // A soldier who walks, sprints, rolls, jumps and strafes turns by his class's row for each of those,
     // and the replay from a correction of any age reaches the authority's bits through all of them.
     #[test]
