@@ -4432,6 +4432,10 @@ impl StandaloneWindowApp {
                         eprintln!(
                             "battle loading: timeline and admission complete; entering battle"
                         );
+                        // A restart or map change can skip the shell entirely.
+                        if let Some(ui) = &mut self.slint_ui {
+                            ui.start_battle();
+                        }
                         self.state = AppState::Battle(battle);
                         // What loading decoded and built on the CPU side and then dropped.
                         release_freed_memory();
