@@ -86,7 +86,7 @@ pub fn object_life(life: f64) -> u32 {
     life as u32
 }
 
-fn names(lock: &SpaceLockState, c: &LockCandidate) -> bool {
+pub(super) fn names(lock: &SpaceLockState, c: &LockCandidate) -> bool {
     lock.kind == c.kind && lock.target_index == c.index && lock.target_generation == c.generation
 }
 

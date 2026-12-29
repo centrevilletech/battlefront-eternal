@@ -1502,16 +1502,22 @@ impl SpaceBattlefield {
             let (spec, prev) = (&specs[i], f.weapon_locks[i]);
             let (selected, held) = f.weapon_trigger(specs, i);
             let (seat, rt) = (usize::from(spec.seat), f.weapons[i]);
-            let ready = rt.reload_timer <= 0.0 && !rt.overheated && rt.clock.done();
+            let loaded = rt.reload_timer <= 0.0 && !rt.overheated;
+            let ready = loaded && rt.clock.done();
+            let view = views.get(seat).and_then(Option::as_ref);
+            let target = view.and_then(|_| f.seat_targets[seat].find(candidates));
+            // An automatic launcher stays in its firing state through the
+            // shot delay and repeats on the same lock while the trigger is down.
+            // A new mark must never inherit that lock.
+            let repeating = loaded && (held || !rt.clock.done()) && target.is_some_and(|c| targeting::names(&prev, c));
             let lock = &mut f.weapon_locks[i];
             if !enabled || !selected {
                 *lock = Default::default();
-            } else if !(prev.spent && prev.locked && rt.clock.salvos > 0) {
+            } else if !(prev.spent && prev.locked && (rt.clock.salvos > 0 || repeating)) {
                 if prev.spent {
                     *lock = Default::default();
                 }
-                if let Some(view) = views.get(seat).and_then(Option::as_ref) {
-                    let target = f.seat_targets[seat].find(candidates);
+                if let Some(view) = view {
                     targeting::step_player_lock(lock, i as u8, target, view, spec, ready, dt, collision, coll_world);
                 } else if ready {
                     let aim = if seat == 0 { nose } else { f.seat_input(spec.seat).aim.unwrap_or(nose) };
@@ -6780,7 +6786,38 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_players_lock_guides_one_shot_of_missiles_that_a_roll_throws_off() {
+    fn a_held_launcher_guides_successive_shots_at_the_same_moving_craft() {
+        let missile = SpaceWeaponSpec {
+            channel: 1, ordnance_kind: SpaceOrdnanceKind::Missile, launcher: true, lock_time: 0.25,
+            shot_delay: 0.09, velocity: 240.0, turn_rate: 1.5, ..Default::default()
+        };
+        let profile = SpaceFlightProfile { weapons: vec![SpaceWeaponSpec::default(), missile], ..Default::default() };
+        let mut w = round_scene(profile, &[(1, [0.0, 100.0, 0.0]), (2, [50.0, 100.0, 400.0])], false, |_| vec![]);
+        let u = add_synthetic_soldier(&mut w, 1.0, [0.0, 900.0, 0.0]);
+        let owner = w.space_launch_owner(&w.space_unit_key(u).unwrap()).unwrap();
+        for tick in 0..40 {
+            let f = &mut w.space_mut().unwrap().fighters;
+            f[0].pilot = Some(SpacePilotId { owner, team: 1, is_human: true, repair_capable: false });
+            f[0].pending_input = SpacePilotInput { lock_target: tick == 0, fire_secondary: tick >= 20, ..Default::default() };
+            f[1].position[0] += 0.5;
+            if tick == 20 { assert!(f[0].lock.locked); }
+            assert!(w.space_step_tick(SPACE_FIXED_DT));
+        }
+        let space = w.space().unwrap();
+        assert_eq!(space.ordnance.active_count(), 4);
+        for p in space.ordnance.slots.iter().filter(|p| p.active) {
+            assert_eq!((p.lock_kind, p.lock_target, p.lock_generation), (SpaceLockTargetKind::Fighter, 1, 1));
+            assert!(p.velocity[0] > 0.0, "each missile turns toward the crossing craft");
+        }
+        w.space_mut().unwrap().fighters[1].generation += 1;
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        let space = w.space().unwrap();
+        assert!(!space.fighters[0].lock.locked);
+        assert!(space.ordnance.slots.iter().all(|p| p.lock_kind == SpaceLockTargetKind::None));
+    }
+
+    #[test]
+    fn a_roll_throws_off_both_salvos_and_a_new_trigger_press_needs_a_new_lock() {
         let missile = SpaceWeaponSpec {
             channel: 1, ordnance_kind: SpaceOrdnanceKind::Missile, launcher: true, lock_time: 0.5, lock_on_range: 100.0,
             shot_delay: 0.5, salvo_count: 2, salvo_delay: 0.1, salvo_delay_max: 0.1, rounds_per_clip: 6, reload_time: 4.0,
@@ -6814,8 +6851,9 @@ pub(crate) mod tests {
             .filter(|p| p.active && p.lock_kind == SpaceLockTargetKind::Fighter && p.lock_target == 1).count();
         for _ in 0..12 { tick(&mut w, false, true); }
         assert_eq!(homing(&w), 2, "both salvos of the shot are guided");
-        // The trigger held into the next shot fires before a new lock is built.
-        for _ in 0..30 { tick(&mut w, false, true); }
+        // Let the shot end, then press again before a new lock is built.
+        for _ in 0..27 { tick(&mut w, false, false); }
+        for _ in 0..3 { tick(&mut w, false, true); }
         let f = &w.space().unwrap().fighters[0];
         assert!(f.weapons[1].shots_fired > 4 && !f.lock.locked);
         assert_eq!((homing(&w), f.lock.target_index), (2, 1), "the target stays");
