@@ -4,6 +4,7 @@
 //! on a worker thread by the bink-decoder crate. Nothing is converted or copied.
 pub mod archive;
 pub mod library;
+pub mod still;
 pub mod swbf2_audio;
 
 pub use library::{MovieLibrary, Source};

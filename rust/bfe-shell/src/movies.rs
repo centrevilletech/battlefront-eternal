@@ -2,7 +2,7 @@
 //! owns a worker, and renderers borrow its latest I420 frame without copying it.
 use crate::data::{MovieClip, ScreenMovie};
 use bfe_video::Movie;
-pub use bfe_video::{Frame, MovieLibrary, Source};
+pub use bfe_video::{still::{still, Still}, Frame, MovieLibrary, Source};
 
 pub const MAX_LAYERS: usize = 4;
 pub struct Layer {
