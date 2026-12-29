@@ -6,7 +6,7 @@
 //! player, the worst, or anyone, a human before any bot by default. With Human players only, bots neither
 //! unlock nor receive the hero. If everyone passes, the team can be asked again after the configured
 //! respawn delay, unless it is Never. A fallen hero's team has one again after the respawn
-//! seconds, or never (then the hero must unlock anew). A bot chosen is taken from its body at once and comes back
+//! seconds, or never. A bot chosen is taken from its body at once and comes back
 //! as the hero; a human chosen is offered the hero, which they take by coming back as the hero (any other class
 //! declines it), and an offer still open after thirty seconds passes to the next choice.
 use crate::battle::rules::awards::Credit;
@@ -43,7 +43,7 @@ pub struct HeroSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub humans_only: bool,
     /// Seconds before a fallen hero returns. Human-only teams also wait this long to retry
-    /// an offer everyone passed on. None disables retries and requires a new unlock after death.
+    /// an offer everyone passed on. None disables retries and automatic returns after death.
     pub respawn: Option<u32>,
 }
 
@@ -392,11 +392,10 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
             (false, _, true) | (_, false, true) => {
                 state.holder = None;
                 state.fielded = false;
+                // Keep the initial unlock spent. Only a respawn delay or an explicit
+                // mission unlock can make the next offer due after a death.
                 state.fell_at = Some(tick);
                 state.declined.clear();
-                if settings.respawn.is_none() {
-                    state.unlocked = false;
-                }
                 if !human {
                     set_class(w, holder, 0.0);
                 }
@@ -854,6 +853,45 @@ mod tests {
         for _ in 0..ticks {
             advance(w);
             assert_eq!(w.probe_hero_teams()[1], (None, None, false));
+        }
+    }
+
+    #[test]
+    fn a_fallen_hero_is_not_offered_again_when_return_is_never() {
+        for unlock in [HeroUnlock::Points(10), HeroUnlock::Seconds(1)] {
+            for humans_only in [false, true] {
+                let mut w = hero_battle(HeroSettings { unlock, humans_only, respawn: None, ..Default::default() });
+                let first = join(&mut w, 1, true, 10);
+                let second = join(&mut w, 2, humans_only, 10);
+                w.battle.hero_award.as_mut().unwrap().tick = TICKS_PER_SECOND;
+                advance(&mut w);
+                assert!(w.accept_hero_offer(0));
+                if humans_only {
+                    assert!(w.accept_hero_offer(1));
+                    set_class(&mut w, second, 1.);
+                }
+                set_class(&mut w, first, 1.);
+                for who in [first, second] {
+                    let body = w.sim.store.unit.insert(Unit { alive: true, ..Default::default() });
+                    w.sim.store.character.get_mut(who).unwrap().unit = Some(body);
+                }
+                advance(&mut w);
+                assert_eq!(&w.probe_hero_teams()[1..], &[(None, Some(0), true), (None, Some(1), true)]);
+
+                w.sim.store.character.get_mut(first).unwrap().unit = None;
+                advance(&mut w);
+                let mut offers = Vec::new();
+                w.hero_offers(&mut offers);
+                assert!(offers.is_empty(), "no new offer on the death tick for {unlock:?}");
+                assert_eq!(w.probe_hero_teams()[2], (None, Some(1), true));
+                w.sim.store.character.get_mut(second).unwrap().unit = None;
+                advance(&mut w);
+                assert_eq!(w.probe_hero_teams(), [(None, None, false); 3]);
+                join(&mut w, 2, true, 20);
+                w.battle.hero_award.as_mut().unwrap().tick += 3601 * TICKS_PER_SECOND;
+                advance(&mut w);
+                assert_eq!(w.probe_hero_teams(), [(None, None, false); 3]);
+            }
         }
     }
 
