@@ -1077,7 +1077,7 @@ mod tests {
         let catalog = bfe_render::hud_model2::catalog::Catalog::default();
         let mut names = Names::new("", &[], &[], &catalog);
         names.buildings = vec!["Beam Turret".to_owned(), "Hull".to_owned()];
-        let mut hud = Hud::test_repair_hud(vec![], vec![], vec![(3000., 4), (999_999., 0)], 0);
+        let mut hud = Hud::test_repair_hud(vec![], vec![], vec![(3000., 0), (999_999., 4)], 0);
         let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
         let mut history = History::new(Counts::default());
         history.publish(&mut Frame::reserved(Counts::default()));
@@ -1095,7 +1095,7 @@ mod tests {
         assert_eq!(read(&mut receiver, 0, 3000.), Some((2, 3000., 3000., false)), "undamaged");
         assert_eq!(read(&mut receiver, 0, 450.), Some((2, 450., 3000., false)));
         assert_eq!(read(&mut receiver, 0, 0.), None, "destroyed");
-        assert_eq!(read(&mut receiver, 1, 999_999.), None, "a ship's hull has no health to show");
+        assert_eq!(read(&mut receiver, 1, 65_535.), None, "a ship's hull is stronger than its record can say");
     }
 
     #[test]

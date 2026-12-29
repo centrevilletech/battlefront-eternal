@@ -2909,9 +2909,9 @@ impl Hud {
     }
 
     /// Health of a gun seen in Space, which its own record gives and no building state does.
-    /// The parts of a ship's hull are armed buildings too: they name no health picture.
+    /// That record stops at 65535, so what is stronger, a capital ship's hull, has no true value there.
     pub(crate) fn gun_target(&self, receiver: &Receiver, building: usize) -> Option<BuildingTarget> {
-        let (max, _) = self.buildings.get(building).copied().filter(|&(max, icon)| icon != 0 && max.is_finite() && max > 0.)?;
+        let (max, _) = self.buildings.get(building).copied().filter(|&(max, _)| max > 0. && max <= f64::from(u16::MAX))?;
         let row = receiver.active().find(|row| row[r::KIND] == k::TURRET as f64 && row[r::BUILDING] == building as f64)?;
         let health = Some(row[r::HEALTH]).filter(|health| health.is_finite() && *health > 0.)?;
         let id = super::hud_feed::BUILDING_STATE_ID.checked_add(u32::try_from(building).ok()?)?;
