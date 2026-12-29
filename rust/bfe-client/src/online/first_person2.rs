@@ -1766,7 +1766,11 @@ impl Controller {
         }
         self.action = NONE;
         self.tossing = false;
-        // The step chooses the clip: a reload under way keeps its own, unbroken.
+        // The step chooses the clip: a reload under way keeps its own, unbroken, and a roll
+        // straight out of another plays its clip again.
+        if self.slot == SLOT_JUMP_LAND {
+            self.clip = NONE;
+        }
         self.forced_slot = SLOT_JUMP_LAND;
         self.forced_left = seconds;
     }
@@ -4993,6 +4997,35 @@ mod tests {
                 time = view.controller.time;
             }
         }
+    }
+
+    /// A held roll goes straight from one roll into the next: each plays the arms' clip.
+    #[test]
+    fn back_to_back_side_rolls_each_start_the_arms_clip() {
+        let mut view = fixture::admitted();
+        view.motion_time = [55. / 60.; 7];
+        let mut receiver = Receiver::new(json!({}));
+        receiver.own = super::super::receiver::Own {
+            id: 6., generation: 3., class: 1, alive: true, tick: 40., ..Default::default()
+        };
+        receiver.own_fact[r::WEAPON] = 5.;
+        let rows = [bfe_sim::gen::Weapon { def: bfe_sim::store::DefId(1), throw_time: -1., ..Default::default() }];
+        let mut starts = Vec::new();
+        let mut time = f64::INFINITY;
+        for tick in 45..=200u32 {
+            let roll = (tick >= 50).then(|| bfe_sim::movement::soldier::swbf2::Roll {
+                direction: RollDirection::Left,
+                elapsed: f64::from((tick - 50) % 50) / 60.,
+            });
+            let steps = [step_pose(f64::from(tick), [0.; 3], 0, roll)];
+            view.observe_predicted_steps(&receiver, &steps, &rows, [0.; 2], None, true, &[], None);
+            if tick >= 50 {
+                assert_eq!(view.controller.slot, SLOT_JUMP_LAND, "tick {tick}");
+                if view.controller.time < time { starts.push(tick); }
+                time = view.controller.time;
+            }
+        }
+        assert_eq!(starts, [50, 100, 150, 200]);
     }
 
     /// A mine's throw starts with the prediction, plays once, and neither its release nor the
