@@ -13,6 +13,7 @@ use crate::gen::{ClientMode, ClientActorKind, Air, ClientAction as Action, Clien
 use crate::movement::soldier::V3;
 use crate::movement::soldier::swbf2::{body as swbf2_body, Actions as Swbf2Actions, State as Swbf2State, Step as Swbf2Step, Tuning as Swbf2Tuning};
 use crate::prediction::{actors, corrections, weapons};
+use crate::units::infantry::{cloak::FieldClock, stealth_field_put_away, CloakDef};
 use three::clamp;
 
 pub mod hulls;
@@ -162,8 +163,12 @@ pub struct ClientPrediction {
     /// The player holds Endurance's bonus (his published tally): his energy comes back as the
     /// authority's does, 1.5 times as fast.
     swbf2_endurance: bool,
-    swbf2_cloak_drain: Option<f64>,
     swbf2_steps: Vec<Swbf2StepPose>,
+    /// His class's stealth field, if it has one.
+    swbf2_stealth: Option<CloakDef>,
+    /// That field as replayed so far: restored with each correction, then
+    /// stepped as the authority steps it.
+    swbf2_stealth_clock: FieldClock,
 }
 
 impl ClientPrediction {
@@ -180,7 +185,7 @@ impl ClientPrediction {
         self.configured = true; self.life = None;
         if let Some(h) = &mut self.hull { h.reset(); }
         self.swbf2 = None;
-        self.swbf2_cloak_drain = None;
+        self.swbf2_stealth = None;
         self.swbf2_melee = None;
         self.swbf2_authority = None;
         self.swbf2_frame_held_controls = Default::default();
@@ -195,7 +200,7 @@ impl ClientPrediction {
         if self.kind != SOLDIER || self.actor.family() != bfe_family::GameFamily::Swbf2 { return Err(INVALID); }
         tuning.validate().map_err(|e| e.message())?;
         self.swbf2 = Some((tuning, Swbf2State::new(&tuning)));
-        self.swbf2_cloak_drain = None;
+        self.swbf2_stealth = None;
         self.swbf2_melee = None;
         self.swbf2_authority = None;
         self.swbf2_frame_held_controls = Default::default();
@@ -210,10 +215,10 @@ impl ClientPrediction {
     pub fn set_swbf2_endurance(&mut self, held: bool) {
         self.swbf2_endurance = held;
     }
-    /// Continuous cost of the active cloak on this life. The last correction
-    /// already includes any up-front charge for switching the device on.
-    pub fn set_swbf2_cloak_drain(&mut self, rate: Option<f64>) {
-        self.swbf2_cloak_drain = rate.filter(|r| r.is_finite() && *r >= 0.);
+    /// The stealth field of the player's class, after `configure_swbf2`. Whether
+    /// it is on and how far along come with each correction, on its device.
+    pub fn set_swbf2_stealth(&mut self, field: Option<CloakDef>) {
+        self.swbf2_stealth = field;
     }
     /// Install (or clear) the active 2005 class's melee [`crate::combat::combo::ComboMachine`]
     /// so own-hero swings, lunges, stick locks, and jump slams are predicted through the
@@ -763,6 +768,9 @@ impl ClientPrediction {
             self.arsenal.run(WEAPON_RESTORE)?;
             // The authority's waiting presses at that tick, beside its weapons.
             self.arsenal.pending = waiting;
+            if self.swbf2_stealth.is_some() {
+                self.swbf2_stealth_clock = FieldClock::restore(&self.arsenal.weapons, &self.arsenal.defs);
+            }
             self.tick = frame.authority_tick; self.held = frame.held;
             self.foot_axes = frame.foot_axes;
             self.sequence = 0.0;
@@ -896,7 +904,6 @@ impl ClientPrediction {
             // run through the exact same movement and combo step as the authority.
             let (tuning, state) = self.swbf2.as_mut().expect("swbf2 prediction state");
             let tuning = &tuning.with_endurance(self.swbf2_endurance);
-            let energy_before = state.energy;
             if let UnitBody::Soldier(s) = &self.actor.unit.soldier {
                 state.end_windows_the_body_left(crate::units::soldier::body_facts(s));
             }
@@ -979,11 +986,6 @@ impl ClientPrediction {
                 }
                 permission
             };
-            if let Some(rate) = self.swbf2_cloak_drain {
-                if tumbling || choked || !crate::units::infantry::cloak::drain_energy(state, energy_before, rate, 1. / 60., tuning) {
-                    self.swbf2_cloak_drain = None;
-                }
-            }
             // A 2005 soldier's completed movement tick decides whether his
             // firearms may fire in it, as on the authority.
             let fire_refused = !can_fire;
@@ -995,6 +997,22 @@ impl ClientPrediction {
             if !action(actions, Action::FireSecondary) { counts[1] = 0; }
             self.arsenal.online_tick = self.online_spread.then_some(tick);
             self.swbf2_step_weapons(frame, actions, forward, right, counts, ids, fire_refused, reload_refused)?;
+            // His stealth field after his weapons, as the authority's pass runs
+            // after his combat: this tick's press, then whether another primary
+            // has been in hand too long, then the stamina it uses.
+            if let Some(def) = self.swbf2_stealth {
+                let (_, state) = self.swbf2.as_mut().expect("swbf2 prediction state");
+                let clock = &mut self.swbf2_stealth_clock;
+                if tumbling || choked {
+                    *clock = FieldClock::default();
+                } else {
+                    let pressed = self.arsenal.stealth_pressed;
+                    let overheated = pressed && self.arsenal.stealth_device().is_some_and(|w| w.overheated);
+                    let away = clock.active && stealth_field_put_away(&self.arsenal.weapons, self.arsenal.selected, &self.arsenal.defs);
+                    clock.tick(&def, 1. / 60., pressed, overheated, away, state, tuning);
+                }
+                clock.publish(&mut self.arsenal.weapons, &self.arsenal.defs);
+            }
             if tick > self.presented {
                 for shot in &self.arsenal.shots {
                     let w = &self.arsenal.weapons[shot.weapon as usize];
@@ -1061,6 +1079,9 @@ impl ClientPrediction {
             let mut packed = [0u8; 4]; packed[..bytes.len()].copy_from_slice(bytes);
             self.output.push(u32::from_le_bytes(packed) as f64);
         }
+        // The field runs after the arsenal writes its rows. Include its final
+        // clock in the predicted weapon just as in the next correction.
+        if self.swbf2_stealth.is_some() { self.arsenal.write(); }
         result.weapons_at = self.output.len() as u32;
         self.output.extend_from_slice(&self.arsenal.output);
         result.weapons_words = self.arsenal.output.len() as u32;
