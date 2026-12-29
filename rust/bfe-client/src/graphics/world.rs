@@ -7,6 +7,7 @@ mod cables;
 mod destruction;
 mod distortion;
 mod effects;
+pub(super) use effects::Layers;
 mod far;
 mod flare;
 mod foliage;

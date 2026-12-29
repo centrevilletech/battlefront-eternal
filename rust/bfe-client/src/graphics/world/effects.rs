@@ -48,6 +48,7 @@ impl World {
         &mut self,
         online: Option<&Replicas>,
         bridge: &Bridge,
+        view: &super::View,
         window: [i32; 2],
     ) -> Result<(), String> {
         let input = &bridge.r.effects.input;
@@ -95,6 +96,7 @@ impl World {
         }
         if let Some(frame) = &mut self.particles {
             frame.publish(input, data);
+            frame.pack_view(view);
         }
         Ok(())
     }
@@ -119,7 +121,7 @@ impl Resident {
 
 /// Split at each visible scene copy. With no jets or distortion the
 /// entire transparent list remains a single render pass.
-pub(super) struct Layers<'a> {
+pub(in crate::graphics) struct Layers<'a> {
     pub world: &'a Resident,
     pub pipes: &'a Pipeline,
     pub depth: &'a BindGroup,
@@ -127,6 +129,16 @@ pub(super) struct Layers<'a> {
 }
 
 impl Layers<'_> {
+    pub(in crate::graphics) fn draw_streaks(
+        &self,
+        pass: &mut RenderPass<'_>,
+        range: Option<std::ops::Range<u32>>,
+    ) -> usize {
+        self.world.sniper.as_ref().map_or(0, |sniper| {
+            sniper.draw_streaks(pass, &self.pipes.sniper, self.wide, self.depth, range)
+        })
+    }
+
     pub fn before_fountains(&self, pass: &mut RenderPass<'_>) -> usize {
         let Self {
             world,
@@ -141,7 +153,7 @@ impl Layers<'_> {
         draws
     }
 
-    pub fn before_distortion(&self, pass: &mut RenderPass<'_>) -> usize {
+    pub fn before_distortion(&self, pass: &mut RenderPass<'_>, camera: &[f32; 244]) -> usize {
         let Self {
             world,
             pipes,
@@ -162,7 +174,7 @@ impl Layers<'_> {
             .atmosphere
             .draw_trails(pass, &pipes.atmosphere, wide, depth);
         if let Some(particles) = &world.particles {
-            draws += particles.draw_sprites(pass, &pipes.particles, wide, depth);
+            draws += particles.draw_sprites(pass, &pipes.particles, self, camera);
         }
         if let Some(jets) = &world.jetpacks {
             draws += jets.draw(pass, &pipes.jetpacks, wide, depth, jetpacks::Layer::Flame);
@@ -184,10 +196,10 @@ impl Layers<'_> {
         } = *self;
         let mut draws = 0;
         if let Some(particles) = &world.particles {
-            draws += particles.draw_tracers(pass, &pipes.particles, wide, depth);
+            draws += particles.draw_tracers(pass, &pipes.particles, self);
         }
-        if let Some(sniper) = &world.sniper {
-            draws += sniper.draw_streaks(pass, &pipes.sniper, wide, depth);
+        if !world.particles.as_ref().is_some_and(|p| p.orders_sniper()) {
+            draws += self.draw_streaks(pass, None);
         }
         if let Some(jets) = &world.jetpacks {
             draws += jets.draw(pass, &pipes.jetpacks, wide, depth, jetpacks::Layer::Fire);
