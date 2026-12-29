@@ -2655,6 +2655,115 @@ mod tests {
     }
 
     #[test]
+    fn remote_chair_prediction_and_camera_cross_the_rear_both_ways() {
+        use std::f64::consts::PI;
+
+        for sign in [-1., 1.] {
+            let (mut meta, collision) = test_meta();
+            let gun = Arc::get_mut(&mut meta).unwrap().data.buildings[0].turret.as_mut().unwrap();
+            (gun.yaw_min, gun.yaw_max) = (-PI, PI);
+            let half_step = sign * gun.turn_rate * STEP_DT * 0.5;
+            let start = sign * PI - half_step;
+            let mut predictor = SpacePredictor::new(meta, collision, 0);
+            let mut state = OwnChairState {
+                chair_building: 6,
+                turret_building: 7,
+                aim: [start, 0.],
+                feet: [0.; 3],
+                turret_yaw: start,
+                turret_pitch: 0.,
+                cooldown: 0.,
+                heat: 0.,
+                overheated: false,
+                shots_fired: 0,
+                target: None,
+            };
+            let held = PilotControls { turret_turn: sign, ..Default::default() };
+            predictor.reconcile_chair(&state, 1, 10, 10, held, true, &[(11, 11, 1, held)]);
+            assert!((predictor.cur_chair_aim[0] + start).abs() < 1e-12);
+            predictor.present(0.5, STEP_DT);
+            let Some(OwnSpaceOverride::Chair { turret_aim, .. }) = predictor.override_pose else {
+                panic!("missing predicted chair");
+            };
+            assert!((turret_aim[0].abs() - PI).abs() < 1e-12);
+
+            // The server confirms the crossing while the next turn is pending.
+            state.aim[0] = -start;
+            state.turret_yaw = -start;
+            predictor.reconcile_chair(&state, 1, 11, 11, held, true, &[(12, 12, 1, held)]);
+            assert!((predictor.cur_chair_aim[0] + start - 2. * half_step).abs() < 1e-12);
+            assert_eq!((predictor.corrections, predictor.snaps), (0, 0));
+        }
+    }
+
+    #[test]
+    fn fast_remote_chair_sweeps_keep_turning_and_replay_the_remaining_lead() {
+        use crate::generated_input::{ClientCommand, ClientLook};
+        use bfe_sim::space::{local::terminal::{advance_chair_aim, chair_aim_direction}, objects::aim_turret_toward};
+        use std::f64::consts::{PI, TAU};
+
+        let command = ClientCommand { mouse_scale: 1., ..Default::default() };
+        for (sign, flick) in [(-1., false), (1., false), (-1., true), (1., true)] {
+            let (mut meta, collision) = test_meta();
+            let building = &mut Arc::get_mut(&mut meta).unwrap().data.buildings[0];
+            let matrix = building.matrix;
+            let class = building.turret.as_mut().unwrap();
+            (class.yaw_min, class.yaw_max) = (-PI, PI);
+            let mut gun = class.clone();
+            let mut predictor = SpacePredictor::new(meta, collision, 0);
+            let mut request = [0.; 2];
+            let mut total = 0.;
+            let mut pending = Vec::new();
+            let mut held = PilotControls::default();
+            // Over three complete turns of fast mouse input, with and
+            // without a first flick over half a turn. Then let the gun settle.
+            for ack in (1u32..1201).step_by(12) {
+                let state = OwnChairState {
+                    chair_building: 6, turret_building: 7, aim: request,
+                    feet: [0.; 3], turret_yaw: gun.yaw, turret_pitch: gun.pitch,
+                    cooldown: 0., heat: 0., overheated: false, shots_fired: 0, target: None,
+                };
+                pending.clear();
+                for tick in ack + 1..=ack + 12 {
+                    let counts = match tick {
+                        2 if flick => 6000.,
+                        ..=1001 => 200.,
+                        _ => 0.,
+                    };
+                    let look = ClientLook { x: -sign * counts, y: 0. };
+                    let raw = crate::local::space::controls(&command, &look, &Default::default(), Default::default());
+                    pending.push((tick, tick, 1, raw));
+                    let target = advance_chair_aim(
+                        &mut request, gun.yaw, &quantize_pilot_controls(raw),
+                        [gun.yaw_min, gun.yaw_max], [gun.pitch_min, gun.pitch_max],
+                        [gun.turn_rate, gun.pitch_rate], STEP_DT,
+                    );
+                    if tick == 2 && flick {
+                        assert!((request[0].abs() - PI).abs() < 1e-12);
+                    }
+                    let direction = chair_aim_direction(target, &matrix);
+                    aim_turret_toward(&mut gun, &matrix, direction, STEP_DT);
+                    let mut step = sign * (gun.yaw - gun.prev_yaw);
+                    if step.abs() > PI {
+                        step -= TAU.copysign(step);
+                    }
+                    if counts > 0. {
+                        assert!((step - gun.turn_rate * STEP_DT).abs() < 1e-12, "tick {tick}: {step}");
+                    }
+                    assert!(step >= -1e-12, "reversed on tick {tick}");
+                    total += step;
+                }
+                predictor.reconcile_chair(&state, 1, ack, ack, held, true, &pending);
+                assert!((predictor.cur_chair_aim[0] - gun.yaw).abs() < 1e-10, "ack {ack}");
+                held = pending.last().unwrap().3;
+            }
+            assert!(total > 3. * TAU);
+            assert!((request[0] - gun.yaw).abs() < 1e-10);
+            assert_eq!((predictor.corrections, predictor.snaps), (0, 0));
+        }
+    }
+
+    #[test]
     fn a_late_overheat_stops_predicted_fire() {
         let (mut meta, collision) = test_meta();
         Arc::get_mut(&mut meta).unwrap().data.buildings[0].turret.as_mut().unwrap().weapon.heat_per_shot = 0.2;
@@ -2703,34 +2812,53 @@ mod tests {
     /// server makes of the same commands, at the tick he gives them.
     #[test]
     fn a_joined_gunners_view_and_shots_are_the_servers_gun() {
-        check_joined_gunner(false);
+        check_joined_gunner(false, None);
     }
 
     #[test]
     fn joined_gunner_with_lost_and_late_snapshots() {
-        check_joined_gunner(true);
+        check_joined_gunner(true, None);
     }
 
-    fn check_joined_gunner(loss: bool) {
+    #[test]
+    fn joined_gunner_fires_across_the_rear_with_lost_and_late_snapshots() {
+        for sign in [-1., 1.] {
+            check_joined_gunner(true, Some(sign));
+        }
+    }
+
+    fn check_joined_gunner(loss: bool, sweep: Option<f64>) {
         use bfe_sim::space::{combat::{SpaceOrdnancePool, SpaceRng}, objects::{aim_turret_toward, step_turret_fire}};
         use bfe_sim::space::local::terminal::{advance_chair_aim, chair_aim_direction};
         let (mut meta, collision) = test_meta();
         let class = Arc::get_mut(&mut meta).unwrap().data.buildings[0].turret.as_mut().unwrap();
         (class.muzzle_offsets, class.weapon.heat_per_shot) = (vec![[-1., 1., 4.], [1., 1., 4.]], 0.15);
+        if let Some(sign) = sweep {
+            (class.yaw_min, class.yaw_max) = (0., std::f64::consts::TAU);
+            class.yaw = sign * (std::f64::consts::PI - 0.45);
+        }
         let mut predictor = SpacePredictor::new(meta.clone(), collision, 0);
         let building = &meta.data.buildings[0];
         let mut gun = building.turret.clone().unwrap();
         let (mut rng, mut pool) = (SpaceRng::new(Default::default()), SpaceOrdnancePool::new(8));
-        let mut wish = [0.0, 0.0];
+        let mut wish = [gun.yaw, gun.pitch];
         let (mut history, mut queue, mut fired, mut aims) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for tick in 1..=90u32 {
-            let mut controls = PilotControls { turret_look: [if tick % 30 < 6 { 0.09 } else { -0.012 }, -0.005], ..Default::default() };
+            // A single flick during fire leaves the barrel following the
+            // request across the rear through several server corrections.
+            let look = match sweep {
+                Some(sign) if tick == 15 => sign * 3.,
+                Some(_) => 0.,
+                None if tick % 30 < 6 => 0.09,
+                None => -0.012,
+            };
+            let mut controls = PilotControls { turret_look: [look, -0.005], ..Default::default() };
             controls.flight.fire_primary = tick % 40 > 9;
             history.push((tick, tick, 1u32, controls));
             let c = quantize_pilot_controls(controls);
-            advance_chair_aim(&mut wish, c.turret_look, c.turret_turn, [gun.yaw_min, gun.yaw_max],
+            let target = advance_chair_aim(&mut wish, gun.yaw, &c, [gun.yaw_min, gun.yaw_max],
                 [gun.pitch_min, gun.pitch_max], [gun.turn_rate, gun.pitch_rate], STEP_DT);
-            let (_, along) = aim_turret_toward(&mut gun, &building.matrix, chair_aim_direction(wish, &building.matrix), STEP_DT);
+            let (_, along) = aim_turret_toward(&mut gun, &building.matrix, chair_aim_direction(target, &building.matrix), STEP_DT);
             step_turret_fire(&mut gun, &building.matrix, building.center, along, 1, None, None, None, false,
                 c.flight.fire_primary, STEP_DT, &mut rng, &mut pool);
             for round in pool.slots.iter_mut().filter(|r| r.active) {
@@ -2774,6 +2902,10 @@ mod tests {
         let shown: Vec<_> = placed.since(0).filter(|(shot, ..)| shot.tick > 13).collect();
         fired.retain(|(tick, ..)| *tick > 13);
         assert!(fired.len() > 5, "{fired:?}");
+        if let Some(sign) = sweep {
+            assert!(fired.first().unwrap().2[0] * sign > 0.);
+            assert!(fired.last().unwrap().2[0] * sign < 0.);
+        }
         assert_eq!(shown.iter().map(|(shot, ..)| shot.tick).collect::<Vec<_>>(), fired.iter().map(|f| f.0).collect::<Vec<_>>());
         let mut reports = crate::online::ship_gun::Reports::default();
         for ((shot, origin, velocity), (tick, at, along)) in shown.iter().zip(&fired) {
