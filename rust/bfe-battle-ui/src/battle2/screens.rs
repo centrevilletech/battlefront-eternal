@@ -16,6 +16,10 @@ pub struct Screens {
     /// Translated keyboard hints, rebuilt when the player changes bindings.
     pub keyboard_hints: Vec<String>,
     pub change_unit_hint: String,
+    /// What the carrier of a one-flag battle's flag is told to do ([`super::FLAG_GOAL`] or
+    /// [`super::FLAG_GOAL_SPACE`]), and that in the player's language.
+    pub flag_goal: &'static str,
+    pub flag_goal_hint: String,
     /// The gameplayTips setting: whether the tooltip strip shows its control hints.
     pub tooltips: bool,
     /// The chatDuration setting: whether the players' chat lines stay longer than the list's
@@ -52,6 +56,8 @@ impl Screens {
             pad_hints: Vec::new(),
             keyboard_hints: Vec::new(),
             change_unit_hint: String::new(),
+            flag_goal: super::FLAG_GOAL,
+            flag_goal_hint: super::FLAG_GOAL.into(),
             tooltips: true,
             long_chat: false,
             end: None,
@@ -106,6 +112,19 @@ impl Screens {
         self.draw_entry(&mut p);
     }
 
+    /// Before each frame, drawn or not: whether the player carries a neutral flag whose scoring zone
+    /// is known. His instruction starts afresh with each flag he takes, also behind a scoreboard,
+    /// and keeps its time while the battle's screen is not drawn.
+    pub fn observe_flag_goal(&mut self, carrying: bool) {
+        self.playing.goal.observe(carrying);
+    }
+
+    /// How many of `steps` battle ticks the control hints advance by: none while a new flag carrier's
+    /// instruction has the strip, so a hint keeps the time it has left.
+    pub fn hint_steps(&self, view: &BattleView<'_>, steps: u32) -> u32 {
+        if self.playing.goal.pending(view) { 0 } else { steps }
+    }
+
     fn draw_entry(&self, p: &mut Painter<'_>) {
         if let Some((team, cursor)) = self.entry {
             p.instrument(bfe_render::interface::Instrument::Chat, |p| {
@@ -151,6 +170,7 @@ impl Screens {
                     &self.hero_keys,
                     if self.pad_hints.is_empty() { &self.keyboard_hints } else { &self.pad_hints },
                     if self.pad_hints.is_empty() { &self.change_unit_hint } else { "" },
+                    &self.flag_goal_hint,
                     &mut self.playing,
                     &mut self.reticle,
                     self.long_chat,

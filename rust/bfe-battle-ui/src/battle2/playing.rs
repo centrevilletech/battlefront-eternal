@@ -16,10 +16,16 @@ pub(super) fn draw(
     hero_keys: &[String; 2],
     hints: &[String],
     change_unit: &str,
+    flag_goal: &str,
     memory: &mut Memory,
     style: &mut ReticleStyle,
     long_chat: bool,
 ) {
+    // A new flag carrier's instruction waits for a prompt on the strip, and a control hint waits
+    // for it. With the full map open a boarding prompt holds the strip too.
+    let hinted = matches!(v.enter_prompt, Some(Caption::Key(super::ENTER_VEHICLE | super::ENTER_TURRET)));
+    let prompted = v.enter_prompt.is_some() && (memory.large_map || (v.vehicle.is_none() && v.body.is_some() && !hinted));
+    let goal = memory.goal.advance(v, f, prompted);
     // Bound labels attached to instruments before admitting optional lists into the frame.
     p.glyph_limit = 32;
     if memory.large_map {
@@ -29,6 +35,8 @@ pub(super) fn draw(
         p.instrument(Instrument::TacticalMap, |p| tactical_map(p, v, f));
         if let Some(prompt) = v.enter_prompt {
             p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt, hints, change_unit));
+        } else if let Some(goal) = goal {
+            p.instrument(Instrument::Prompt, |p| super::space::instruction(p, flag_goal, goal));
         } else if let Some((slot, opacity)) = v.tooltip {
             p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, hints));
         }
@@ -47,8 +55,8 @@ pub(super) fn draw(
     p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
     // Above the scope's opaque surround, below the reticle and instruments.
     hurt(p, v, f, &mut memory.hurt);
-    flag_world_marks(p, v);
     let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
+    flag_world_marks(p, v, flying);
     // A scope hides the rings, as does a pilot's aim outside the view.
     let hidden_pilot = flying && !v.aim.visible && v.vehicle.is_some_and(|seat| seat.seat == super::Seat::Pilot);
     let mut flight_rings = (!scoped && !hidden_pilot).then_some(([0., 0.], CENTRE));
@@ -143,7 +151,6 @@ pub(super) fn draw(
         p.instrument(Instrument::Jetpack, |p| jetpack(p, v, f, &mut memory.jet));
         equipment(p, &body.slots, v.tick, f);
         // Boarding a vehicle or turret is a control hint; another boarding text stands alone.
-        let hinted = matches!(v.enter_prompt, Some(Caption::Key(super::ENTER_VEHICLE | super::ENTER_TURRET)));
         if let Some(prompt) = v.enter_prompt.filter(|_| !hinted) {
             p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt, hints, change_unit));
         }
@@ -159,7 +166,9 @@ pub(super) fn draw(
     p.instrument(Instrument::Capture, |p| capture(p, v, f));
     // The change of unit at a post holds the strip while he may (a control hint waits).
     let changing = matches!(v.enter_prompt, Some(Caption::Key(super::CHANGE_UNIT)));
-    if let Some((slot, opacity)) = v.tooltip.filter(|_| !changing) {
+    if let Some(goal) = goal {
+        p.instrument(Instrument::Prompt, |p| super::space::instruction(p, flag_goal, goal));
+    } else if let Some((slot, opacity)) = v.tooltip.filter(|_| !changing && !memory.goal.pending(v)) {
         p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, hints));
     }
     p.instrument(Instrument::Stats, |p| stats(p, v, f, &mut memory.stats));
@@ -228,10 +237,88 @@ fn names(p: &mut Painter<'_>, v: &BattleView<'_>, show_reticle: bool) {
     }
 }
 
+/// What the carrier of a one-flag battle's flag is told to do (our own wording).
+pub const FLAG_GOAL: &str = "Take the flag to the enemy base";
+/// The same in a space battle, whose scoring zones lie in open space beside the ships.
+pub const FLAG_GOAL_SPACE: &str = "Take the flag to the marked zone";
+
+/// The colour of a neutral flag's marks: where it lies, and its carrier's scoring zone.
+const GOAL: Color = [1.0, 0.85, 0.25, 0.95];
+
+/// The carrier's instruction: it shows for a while once he has the flag and a zone to take it to,
+/// once each time. Only the time it is on the strip counts.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct GoalNotice {
+    /// Seconds it has shown, and the battle time of the last frame.
+    shown: f64,
+    last: Option<f64>,
+    /// The playing screen was drawn since the player was last observed.
+    drawn: bool,
+}
+
+impl GoalNotice {
+    /// Seconds it shows, its fade in and its fade out.
+    const SHOWN: f64 = 8.;
+    const RISE: f64 = 0.25;
+    const FALL: f64 = 0.5;
+
+    /// Whether the player still has some of it to read.
+    pub(super) fn pending(&self, v: &BattleView<'_>) -> bool {
+        v.phase == super::Phase::Playing && v.flags.iter().any(|flag| flag.goal) && self.shown < Self::SHOWN
+    }
+
+    /// Before each frame, drawn or not. Without the flag it starts over, and time in which the
+    /// playing screen was not drawn does not count.
+    pub(super) fn observe(&mut self, carrying: bool) {
+        let drawn = std::mem::take(&mut self.drawn);
+        if !carrying {
+            *self = Self::default();
+        } else if !drawn {
+            self.last = None;
+        }
+    }
+
+    /// Its opacity this frame, while it has the strip. It waits while a prompt does (`prompted`).
+    fn advance(&mut self, v: &BattleView<'_>, f: f32, prompted: bool) -> Option<f32> {
+        if !v.flags.iter().any(|flag| flag.goal) {
+            *self = Self::default();
+            return None;
+        }
+        let now = (f64::from(v.tick) + f64::from(if f.is_finite() { f.clamp(0., 1.) } else { 0. })) / 60.;
+        // Nor does a long gap between two frames count in full.
+        let step = self.last.map_or(0., |last| (now - last).clamp(0., 0.5));
+        self.last = Some(now);
+        self.drawn = true;
+        if prompted || !self.pending(v) {
+            return None;
+        }
+        self.shown += step;
+        self.pending(v).then(|| (self.shown / Self::RISE).min((Self::SHOWN - self.shown) / Self::FALL).clamp(0., 1.) as f32)
+    }
+}
+
+/// Room between the middles of two marks at the edge of the screen, on the plane.
+const EDGE_ROOM: f64 = 72.;
+
+/// Where the pointer to the scoring zone stands: at the edge (`at`), or further in on the same line
+/// where a locked target's own mark is in its way.
+fn pointer_place(p: &Painter<'_>, v: &BattleView<'_>, at: [f64; 2], flying: bool) -> [f64; 2] {
+    let lock = v.locked.as_ref().filter(|t| !(t.person && t.range >= PERSON_MARKS)).and_then(|t| t.bearing);
+    let Some(lock) = lock.map(|b| b.arrow(flying).unwrap_or(b.at.map(f64::from))) else { return at };
+    let place = |at: [f64; 2]| p.viewport_point(at.map(|v| (v + 1.) / 2.));
+    let gap = |at: [f64; 2]| {
+        let (a, b) = (place(at), place(lock));
+        (a[0] - b[0]).hypot(a[1] - b[1])
+    };
+    let inner = at.map(|v| v * 7. / 9.);
+    if gap(at) < EDGE_ROOM && gap(inner) > gap(at) { inner } else { at }
+}
+
 /// On-screen world flag indicators: the downward triangle (`hud_target_flag_onscreen`) above
 /// another carrier's head in the carrier's team color, and the return countdown above a
-/// dropped flag in the flag's team color.
-fn flag_world_marks(p: &mut Painter<'_>, v: &BattleView<'_>) {
+/// dropped flag in the flag's team color. For the player who carries a neutral flag the triangle
+/// marks his scoring zone, or points to it from the edge of the screen.
+fn flag_world_marks(p: &mut Painter<'_>, v: &BattleView<'_>, flying: bool) {
     if v.flags.is_empty() {
         return;
     }
@@ -246,24 +333,40 @@ fn flag_world_marks(p: &mut Painter<'_>, v: &BattleView<'_>) {
     };
     for (i, flag) in v.flags.iter().enumerate() {
         let first = p.surface.batch_mut().count;
-        let Some(screen) = flag.screen else {
-            continue;
-        };
-        let at = p.viewport_point([f64::from(screen[0]), f64::from(screen[1])]);
         let t = ((f64::from(flag.screen_distance) - 15.0) / 65.0).clamp(0.0, 1.0);
         let scale = 1.0 - 0.5 * t;
         let w = 34.0 * scale;
         let h = 40.0 * scale;
+        if let Some(bearing) = flag.bearing.filter(|_| flag.goal) {
+            let edge = bearing.arrow(flying).map(|at| pointer_place(p, v, at, flying));
+            let [x, y] = edge.unwrap_or(bearing.at.map(f64::from));
+            let [px, py] = p.viewport_point([(x + 1.) / 2., (y + 1.) / 2.]);
+            if edge.is_some() {
+                // The picture points down; turned, it points outwards.
+                let local = rotate_z(translate(p.matrix, px, py, 0.), x.atan2(-y) + std::f64::consts::PI);
+                let art = p.art("hud_target_flag_onscreen");
+                if art != 0 {
+                    p.projected_image(local, [-w * 0.5, -h * 0.5, w * 0.5, h * 0.5], art, UV, GOAL, 0);
+                }
+            } else {
+                p.icon([px - w * 0.5, py - h, w, h], "hud_target_flag_onscreen", GOAL);
+            }
+            continue;
+        }
+        let Some(screen) = flag.screen else {
+            continue;
+        };
+        let at = p.viewport_point([f64::from(screen[0]), f64::from(screen[1])]);
         if let Some(carrier_team) = flag.carrier_team {
-            if flag.carried_by_player {
+            if flag.carried_by_player && !flag.goal {
                 continue;
             }
-            let mut color = team_color(carrier_team == v.team);
+            let mut color = if flag.goal { GOAL } else { team_color(carrier_team == v.team) };
             color[3] = 0.9;
             p.icon([at[0] - w * 0.5, at[1] - h, w, h], "hud_target_flag_onscreen", color);
         } else if flag.dropped {
             let mut color = if flag.team == 0 {
-                [1.0, 0.85, 0.25, 0.95]
+                GOAL
             } else {
                 team_color(flag.team == v.team)
             };
@@ -592,6 +695,7 @@ pub(super) struct Memory {
     pub(super) flashes: super::space::Flashes,
     pub(super) leaving: Leaving,
     pub(super) flag_marks: FlagMarks,
+    pub(super) goal: GoalNotice,
     panel: TargetPanel,
     /// The pulse of the lock panel's up or down arrow.
     heading: Pulse,
@@ -1636,6 +1740,7 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
         v.body.map(|b| super::MapPose {
             map: b.map,
             yaw: b.yaw,
+            reach: None,
         })
     });
     // A fixed gun may have no heading. It still gets the full chart.
@@ -1658,12 +1763,22 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
     // the north-up map by (yaw - PI) puts the viewer's facing straight up and turns
     // the map counter-clockwise when the viewer turns right.
     let bearing = pose.map_or(0., |pose| f64::from(pose.yaw.angle_at(f)) - std::f64::consts::PI);
+    let uv = if large { UV } else { backdrop.map_or(UV, |art| art.uv) };
+    let mut span = [[uv[0], uv[2]], [uv[1], uv[3]]].map(|[a, b]| (b - a).abs().clamp(1e-5, 1.));
+    if let Some(reach) = pose.and_then(|pose| pose.reach).filter(|_| !large) {
+        // A stretched disc can put a goal behind the pilot when it is still ahead.
+        // Use equal metres along both axes. Crop the longer extent so neither
+        // axis reveals contacts beyond the original window.
+        let [x, z] = reach.map(f64::from);
+        if x.is_finite() && z.is_finite() && x > 0. && z > 0. {
+            let radius = (x * span[0]).min(z * span[1]);
+            span = [radius / x, radius / z];
+        }
+    }
     let heading = if large { 0. } else { bearing };
     let (sin, cos) = heading.sin_cos();
     let rotate = |dx: f64, dy: f64| [cos * dx - sin * dy, sin * dx + cos * dy];
     let local = rotate_z(translate(p.matrix, x, y, 0.), heading);
-    let uv = if large { UV } else { backdrop.map_or(UV, |art| art.uv) };
-    let span = [[uv[0], uv[2]], [uv[1], uv[3]]].map(|[a, b]| (b - a).abs().clamp(1e-5, 1.));
     let start = [center[0] - span[0] / 2., center[1] - span[1] / 2.];
     let end = [start[0] + span[0], start[1] + span[1]];
     // At a map edge leave the uncharted portion empty while keeping the circular mask fixed.
@@ -1773,13 +1888,19 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
         }
     }
     // The mission script's markers, sized as the script set them (the plane's 10 units at
-    // size 1, INFERRED), in their own colour. Out of range they are not shown.
+    // size 1, INFERRED), in their own colour. Out of range they are not shown, but for the zone
+    // the player is taking a flag to, which rests on the rim.
     for marker in v.markers.iter().filter(|m| !m.icon.is_empty()) {
         let uv = point(marker.map, f);
-        let dx = (uv[0] - center[0]) * 2. / span[0];
-        let dy = (uv[1] - center[1]) * 2. / span[1];
-        if dx.hypot(dy) * r > r - 5. {
-            continue;
+        let mut dx = (uv[0] - center[0]) * 2. / span[0];
+        let mut dy = (uv[1] - center[1]) * 2. / span[1];
+        let reach = dx.hypot(dy) * r;
+        if reach > r - 5. {
+            if !marker.goal {
+                continue;
+            }
+            dx *= (r - 5.) / reach;
+            dy *= (r - 5.) / reach;
         }
         let [dx, dy] = rotate(r * dx, r * dy);
         let half = 5. * f64::from(marker.size);

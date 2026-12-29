@@ -300,7 +300,8 @@ impl Root {
                 MarkerOn::Region(r) => ctf.and_then(|c| c.regions.get(*r as usize)).map(|r| r.centre),
             };
             if let Some(position) = position {
-                out.push(MarkerSight { position, icon: m.icon.clone(), size: m.size, team: m.team, color: m.color.clone() });
+                out.push(MarkerSight { position, icon: m.icon.clone(), size: m.size, team: m.team, color: m.color.clone(),
+                    region: matches!(m.on, MarkerOn::Region(_)) });
             }
         }
     }

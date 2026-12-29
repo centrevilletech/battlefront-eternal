@@ -712,5 +712,7 @@
   "Other players can keep playing after you close the app.": "Les autres joueurs peuvent continuer à jouer sur le serveur après la fermeture du jeu.",
   "Keep server running": "Garder le serveur actif",
   "Stop server and quit": "Arrêter et quitter",
-  "Cancel": "Annuler"
+  "Cancel": "Annuler",
+  "Take the flag to the enemy base": "Apportez le drapeau à la base ennemie",
+  "Take the flag to the marked zone": "Apportez le drapeau à la zone marquée"
 }

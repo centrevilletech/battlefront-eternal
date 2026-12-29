@@ -172,6 +172,15 @@ impl Frame {
         Some((at.map(|v| v as f32), self.distance(point)))
     }
 
+    /// The scoring zone's mark, in the place of the flag the player carries. It
+    /// can be beyond the map's far plane.
+    pub(crate) fn zone(&mut self, point: [f64; 3]) -> Option<([f32; 2], f64)> {
+        let pair = self.lenses.each_ref().map(|lens| lens.visible(point, false));
+        self.flags.push(pair);
+        let at = pair[0].or(pair[1])?;
+        Some((at.map(|v| v as f32), self.distance(point.map(|v| v as f32))))
+    }
+
     pub(super) fn name_at(&self, index: usize, eye: usize) -> Option<Screen> {
         self.names.get(index)?[eye]
     }

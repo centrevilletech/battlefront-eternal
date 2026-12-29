@@ -4630,6 +4630,7 @@ fn producer_overflow_counts_every_missed_event_and_expires_the_native_timer_once
 pub(super) mod acceptance;
 mod medals;
 mod memory;
+mod one_flag;
 mod soldier_fault;
 
 // A timer the script shows keeps the ticks it has left when it is stopped, which is
@@ -4647,6 +4648,18 @@ fn a_shown_timer_reports_the_ticks_it_has_left_running_or_stopped() {
     for remaining in [0., -3., f64::NAN] {
         assert_eq!(ShownTimer::of(&timer(remaining, false), None).left, 0, "{remaining}");
     }
+}
+
+// The scoring zones the battle publishes: each one's team and centre.
+fn zones_on_the_wire(w: &Root) -> Vec<(u8, [f32; 3])> {
+    use crate::wire::mission::{read_marker, Bank, MARKER_SCHEMA};
+    let mut bank = Bank::default();
+    bank.sample(w, 1);
+    bank.offers().iter().filter(|o| o.schema == MARKER_SCHEMA).map(|o| {
+        let marker = read_marker(&o.payload[2..]).unwrap();
+        assert_eq!(o.id, u32::from(marker.team));
+        (marker.team, marker.position)
+    }).collect()
 }
 
 // The flag fields the battle publishes, read back as a client reads them, say
@@ -4703,6 +4716,30 @@ fn a_banner_script_takes_delivers_drops_and_sends_home_its_banner_through_the_fl
         ("pennant_icon".into(), [-30.0, 0.0, 0.0], 6.0, 1, "YELLOW".into()),
         ("gate_icon".into(), [30.0, 0.0, 0.0], 12.0, 0, "RED".into()),
     ], "the banner's marker where it lies and the gate's at its centre, scale times 0.3");
+    assert_eq!(markers.iter().map(|m| m.region).collect::<Vec<_>>(), [false, true]);
+    // Only a one-flag battle sends where a team scores, and only when the script marks one region for it.
+    let zones = |w: &mut Root, gameplay, marks: &[(u32, i32)]| {
+        use super::state::{MapMarker, MarkerOn};
+        let rules = w.event_rules_mut().unwrap();
+        let played = std::mem::replace(&mut rules.ctf_mut().unwrap().gameplay, gameplay);
+        let host = rules.mission_mut().unwrap().host_mut();
+        let own = host.map_markers.clone();
+        let gate = own.last().unwrap().clone();
+        host.map_markers.extend(marks.iter().map(|&(region, team)| MapMarker { on: MarkerOn::Region(region), team, ..gate.clone() }));
+        // The script's own mark of the gate is everybody's: it stands aside for this list.
+        host.map_markers.retain(|m| marks.is_empty() || m.team != 0);
+        let sent = zones_on_the_wire(w);
+        let rules = w.event_rules_mut().unwrap();
+        rules.ctf_mut().unwrap().gameplay = played;
+        rules.mission_mut().unwrap().host_mut().map_markers = own;
+        sent
+    };
+    use crate::battle::ctf::Gameplay::{OneFlag, TwoFlag};
+    let (north, south) = ([30.0f32, 0.0, 0.0], [-30.0f32, 0.0, 0.0]);
+    assert!(zones(&mut w, OneFlag, &[]).is_empty(), "the gate marked for everybody is no team's zone, nor is the banner");
+    assert_eq!(zones(&mut w, OneFlag, &[(1, 2), (0, 1)]), [(1, north), (2, south)]);
+    assert_eq!(zones(&mut w, OneFlag, &[(0, 1), (1, 2), (1, 1)]), [(2, south)], "two regions for team 1");
+    assert!(zones(&mut w, TwoFlag, &[(0, 1), (1, 2)]).is_empty(), "a two-flag battle's fields are as they were");
     run(&mut w, 2);
     assert_eq!(tally(&w), (0, 0), "its own team may not take the banner");
     // The script hears what the flags did on the tick after.
