@@ -80,9 +80,15 @@ struct Queries {
     collision: Collision,
     world: u32,
     ignored: i32,
+    /// Nothing holds the camera in: a ship's gun stands on its own hull, which would pull
+    /// the view behind it into the gun.
+    open: bool,
 }
 impl Cast for Queries {
     fn cast(&mut self, origin: Vector3, direction: Vector3, far: f64, _: bool) -> Option<f64> {
+        if self.open {
+            return None;
+        }
         let ray = bfe_sim::collision::Ray { ox: origin.x, oy: origin.y, oz: origin.z, dx: direction.x, dy: direction.y, dz: direction.z };
         self.collision.borrow_mut().ray_hit_masked(self.world, ray, far, self.ignored, bfe_content::collision::mask::SOLDIER).map(|(_, h)| h.distance)
     }
@@ -656,7 +662,8 @@ impl Cameras {
         self.owner.set_authored_pilot_chase(true);
         self.owner.set_lens(self.lens);
         self.arms_scale = if self.eye_view && !self.weapon_scales { self.lens.scale(Group::Foot) } else { 1. };
-        let mut queries = Queries { collision: self.collision.clone(), world: self.world, ignored };
+        let open = chair_gun.is_some() && receiver.own.alive;
+        let mut queries = Queries { collision: self.collision.clone(), world: self.world, ignored, open };
         self.owner.frame::<V8, _>(&mut queries);
         if self.owner.output[o::STATUS] == 0. {
             camera.accept_camera(&self.owner.output);
@@ -1046,7 +1053,7 @@ mod mounted_tests {
         assert!(!cameras.name_visible(&view, [0., 0., 2.1], None), "even cover 10 cm from the soldier counts");
         assert!(cameras.name_visible(&view, [0., 0., 3.], Some(body)), "a label over the hull itself");
         assert!(!cameras.name_visible(&view, [0., 0., 3.], Some(body + 1)), "another hull is in the way");
-        let mut queries = Queries { collision: cameras.collision, world: cameras.world, ignored: -1 };
+        let mut queries = Queries { collision: cameras.collision, world: cameras.world, ignored: -1, open: false };
         let from = Vector3::new(0., 0., 0.);
         let ahead = Vector3::new(0., 0., 1.);
         assert_eq!(queries.cast(from, ahead, 30., false), Some(2.));
@@ -1054,12 +1061,14 @@ mod mounted_tests {
         assert_eq!(queries.cast(from, ahead, 30., false), Some(20.));
         queries.ignored = -1;
         assert_eq!(queries.cast(from, ahead, 30., false), Some(2.));
+        queries.open = true;
+        assert_eq!(queries.cast(from, ahead, 30., false), None, "a ship gun's camera keeps its place by the hull");
     }
 
     #[test]
     fn cockpit_visibility_tracks_the_active_view_across_seats_and_camera_changes() {
         let mut c = cameras();
-        let mut world = Queries { collision: c.collision.clone(), world: c.world, ignored: -1 };
+        let mut world = Queries { collision: c.collision.clone(), world: c.world, ignored: -1, open: false };
         let x = &mut c.owner.input;
         x[f::VERSION] = VERSION as f64;
         x[f::DT] = 1. / 60.;

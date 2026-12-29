@@ -525,7 +525,7 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 24] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 25] = [
     "utilityBindings",
     "monitor",
     "enhanceModAudio",
@@ -550,6 +550,7 @@ pub const UNWRITTEN_AT_DEFAULT: [&str; 24] = [
     "audioLanguage",
     "gameplayTips",
     "killFeed",
+    "chatDuration",
 ];
 
 /// Resolves the effective logical UI scale factor from physical window dimensions,
@@ -594,7 +595,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 87] = [
+pub const DEFAULTS: [SettingDefault; 88] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -727,6 +728,8 @@ pub const DEFAULTS: [SettingDefault; 87] = [
     SettingDefault::b("gameplayTips", true),
     // Both games' kill feed filter (`"all"` or `"own"`).
     SettingDefault::s("killFeed", "all"),
+    // How long both games keep player chat on screen (`"standard"` or `"long"`).
+    SettingDefault::s("chatDuration", "standard"),
     // 41. Top-right FPS and frame-timing stats line visibility.
     SettingDefault::b("showStats", true),
     // Profile name (`PROFILE MANAGEMENT`) and front-end visual theme (`"bf1"`, `"bf2"`, `"eternal"`).
@@ -1221,6 +1224,11 @@ impl Settings {
                 *mode = SettingValue::from("all");
             }
         }
+        if let Some(duration) = settings.values.get_mut("chatDuration") {
+            if !matches!(duration.as_str(), Some("standard" | "long")) {
+                *duration = SettingValue::from("standard");
+            }
+        }
         // `physicsRate` is fixed at 60 Hz.
         settings
             .values
@@ -1313,6 +1321,7 @@ impl Settings {
                     // Resetting the game page touches every row, even on an old profile.
                     if key == "gameplayTips" && v.as_bool() == Some(true)
                         || key == "killFeed" && v.as_str() == Some("all")
+                        || key == "chatDuration" && v.as_str() == Some("standard")
                     {
                         continue;
                     }
@@ -1463,7 +1472,7 @@ impl Settings {
         // An older partial profile only saves this session's changes.
         // Keep these preferences across later edits.
         if matches!(key, "fullscreen" | "monitor" | "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
-            | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio" | "gameplayTips" | "killFeed") {
+            | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio" | "gameplayTips" | "killFeed" | "chatDuration") {
             self.complete = true;
         }
 
@@ -1708,6 +1717,29 @@ mod tests {
         assert_eq!(odd_type.get_string("killFeed"), "all");
         let odd_val = Settings::from_json_str(r#"{"complete":true,"values":{"killFeed":"bots"}}"#);
         assert_eq!(odd_val.get_string("killFeed"), "all");
+    }
+
+    #[test]
+    fn chat_duration_defaults_to_standard_and_is_written_only_when_long() {
+        let bytes = |s: &Settings| serde_json::to_string(&s.to_desktop_snapshot()).unwrap();
+        assert_eq!(Settings::new().get_string("chatDuration"), "standard");
+        let mut s = Settings::from_json_str(r#"{"complete":true,"values":{"showStats":false}}"#);
+        assert_eq!(s.get_string("chatDuration"), "standard");
+        let before = bytes(&s);
+        assert!(!before.contains("chatDuration"));
+        s.set("chatDuration", "long");
+        let mut back = Settings::from_json_str(&bytes(&s));
+        assert_eq!(back.get_string("chatDuration"), "long");
+        back.set("chatDuration", "standard");
+        assert_eq!(bytes(&back), before);
+        let mut partial = Settings::from_json_str(r#"{"complete":false,"values":{}}"#);
+        partial.reset_keys(["chatDuration", "showStats"]);
+        assert!(!partial.to_desktop_snapshot().values.contains_key("chatDuration"));
+        // An unknown or wrong-typed value keeps the default.
+        for odd in ["true", r#""forever""#] {
+            let s = Settings::from_json_str(&format!(r#"{{"complete":true,"values":{{"chatDuration":{odd}}}}}"#));
+            assert_eq!(s.get_string("chatDuration"), "standard");
+        }
     }
 
     #[test]
@@ -1963,7 +1995,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 87);
+        assert_eq!(DEFAULTS.len(), 88);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

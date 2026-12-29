@@ -378,6 +378,11 @@ Unmodded servers and players without mods behave exactly as before: protocol
 5 is unchanged, unmodded servers send no new fields and older clients and
 servers keep working.
 
+- **Host Server** uses the mods you have enabled and prepared, in the same
+  order as Instant Action. You can mix original and mod missions in one
+  playlist. Classic Only turns off mods for hosting too. If a battle is
+  missing files at start, use **Remove** on the selected entry and start
+  again to host the remaining battles.
 - **Server browser:** servers running mods display a **MODS** badge, and a
   Mods filter (**ALL SERVERS** / **NO MODS** / **WITH MODS**) appears when
   any listed server runs mods.
