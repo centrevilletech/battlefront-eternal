@@ -3352,6 +3352,10 @@ fn a_gunner_stays_put_on_deck_and_during_landing_or_takeoff() {
         let f = &mut w.space_mut().unwrap().fighters[0];
         f.state = state;
         if state == SpaceFlightState::Landed {
+            let space = w.space_mut().unwrap();
+            space.fighters[0].position[1] = space.profiles[0].rest_height();
+            let coll = space.collision_world;
+            add_synthetic_box(&mut w, coll, [-20., -1., -20.], [20., 0., 20.], true);
             let pilot = w.space_seat_for_unit(&keys[1]).unwrap();
             w.space_leave_seat(pilot).unwrap();
         } else {
@@ -3396,6 +3400,7 @@ fn a_gunner_takes_the_stick_on_ejection_inside_a_landing_zone() {
 #[test]
 fn a_ship_destroyed_with_its_crew_gets_no_relief_pilot() {
     let (mut w, keys) = crewed_by_a_person([0., 300., 0.], false);
+    crate::units::f3::reserve_native_slots_in(&mut w, 8);
     let mut space = w.space.take().unwrap();
     let hit = crate::space::SpaceDamagePacket {
         raw_damage: space.fighters[0].max_health * 2., scales: [1.; 5], shield_scale: 1.,
