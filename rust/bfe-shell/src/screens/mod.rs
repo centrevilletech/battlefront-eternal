@@ -877,6 +877,16 @@ impl ShellApp {
         }
     }
 
+    /// Return to the menu a battle left, including when it could not start.
+    /// Replace an existing copy so Back leaves the menu in one press.
+    /// Enter it normally to refresh the Instant Action picker.
+    pub fn return_to_battle_menu(&mut self, screen: ScreenId) {
+        if let Some(at) = self.stack.iter().rposition(|&page| page == screen) {
+            self.stack.truncate(at);
+        }
+        self.push_screen(screen);
+    }
+
     /// Pushes `screen` onto the navigation stack and updates [`ShellMedia`].
     pub fn push_screen(&mut self, screen: ScreenId) {
         let prev_media = self
@@ -1219,6 +1229,38 @@ mod tests {
             mod_name: None,
             mod_authors: Vec::new(),
         }
+    }
+
+    #[test]
+    fn returning_to_the_battle_menu_does_not_stack_extra_pages() {
+        let mut app = ShellApp::new(test_shell_data(), None);
+        app.unlock_gate();
+        // A direct join has no multiplayer menu in its history.
+        app.return_to_battle_menu(ScreenId::Multiplayer);
+        for _ in 0..2 {
+            app.push_screen(ScreenId::MultiplayerList(MultiplayerKind::Online));
+            app.return_to_battle_menu(ScreenId::Multiplayer);
+            assert_eq!(app.current_screen(), ScreenId::Multiplayer);
+        }
+        app.popup = Some(PopupState::Notice { message: "Join refused".into() });
+        app.back();
+        assert_eq!(app.current_screen(), ScreenId::Multiplayer);
+        app.back();
+        assert_eq!(app.current_screen(), ScreenId::Main);
+    }
+
+    #[test]
+    fn returning_to_the_battle_menu_settles_the_local_picker() {
+        let mut app = ShellApp::new(test_shell_data(), None);
+        app.unlock_gate();
+        app.push_screen(ScreenId::Singleplayer);
+        app.push_screen(ScreenId::InstantAction);
+        // A launch can fail after the selected map is no longer available.
+        app.ia_setup.picker.map = app.ia_maps().len();
+        app.return_to_battle_menu(ScreenId::InstantAction);
+        assert!(app.ia_setup.picker.map < app.ia_maps().len());
+        app.back();
+        assert_eq!(app.current_screen(), ScreenId::Singleplayer);
     }
 
     // Instant Action's game picker offers exactly the games the player has

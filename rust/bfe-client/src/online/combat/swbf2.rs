@@ -64,6 +64,7 @@ struct PendingLaunch {
     generation: u32,
     owner: (u32, u32),
     weapon: usize,
+    start: f64,
     end: f64,
     source: FlashSource,
 }
@@ -424,33 +425,6 @@ impl MissionEffects {
         &mut self.barrel_flashes
     }
 
-    fn flash_of(&self, source: FlashSource) -> &Flash {
-        match source {
-            FlashSource::Weapon(w) => &self.weapon_flash[w].0,
-            FlashSource::Round(r) => &self.round_flash[r],
-        }
-    }
-
-    fn emit_launch(
-        &mut self,
-        launch: PendingLaunch,
-        id: u32,
-        at: [f64; 3],
-        direction: [f64; 3],
-        flight: f64,
-        effects: &mut Spawner,
-    ) {
-        let mut out = LaunchOut {
-            weapon_flash: &self.weapon_flash,
-            round_flash: &self.round_flash,
-            barrel_flashes: &mut self.barrel_flashes,
-            stopping: &mut self.stopping,
-            bursts: &mut self.bursts,
-            refused: &mut self.refused,
-        };
-        emit_launch_in(&mut out, launch, id, at, direction, flight, effects);
-    }
-
     /// Emit muzzle flash meshes and `MuzzleFlashEffect` bursts once bolts have been
     /// aimed against the frame's posed 1P/3P weapon barrels, before `effects.frame()`.
     /// When `suppress_own_flash` names the local scoped shooter, skip spawning a flash
@@ -634,6 +608,15 @@ impl MissionEffects {
         // leave from separate points and each keeps its own flash.
         self.owners.retain(|(_, stamp, _, _)| *stamp >= tick - 60.);
         self.barrel_flashes.retain(|(_, flash)| tick < flash.ends());
+        let own = (receiver.own.id as u32, receiver.own.generation as u32);
+        let mut out = LaunchOut {
+            weapon_flash: &self.weapon_flash,
+            round_flash: &self.round_flash,
+            barrel_flashes: &mut self.barrel_flashes,
+            stopping: &mut self.stopping,
+            bursts: &mut self.bursts,
+            refused: &mut self.refused,
+        };
         for (i, b) in bolts.iter().enumerate() {
             if !b.active || b.flight > tick || self.launches[i] == Some((b.id, b.generation)) {
                 continue;
@@ -647,7 +630,7 @@ impl MissionEffects {
                 continue;
             }
             if self.owners.len() == self.owners.capacity() {
-                self.refused = self.refused.saturating_add(1);
+                *out.refused = out.refused.saturating_add(1);
                 continue;
             }
             self.owners.push((owner, b.flight, b.definition, b.position));
@@ -667,7 +650,7 @@ impl MissionEffects {
             } else {
                 continue;
             };
-            let end = b.flight + self.flash_of(source).muzzle.ticks;
+            let end = b.flight + out.flash(source).muzzle.ticks;
             if end <= tick {
                 continue;
             }
@@ -677,17 +660,11 @@ impl MissionEffects {
                 generation: b.generation,
                 owner,
                 weapon,
+                start: tick,
                 end,
                 source,
             };
-            if b.aimed {
-                let at = std::array::from_fn(|j| b.position[j] + b.offset[j]);
-                self.emit_launch(launch, b.id, at, b.direction, b.flight, effects);
-            } else if self.pending_launches.len() < self.pending_launches.capacity() {
-                self.pending_launches.push(launch);
-            } else {
-                self.refused = self.refused.saturating_add(1);
-            }
+            stage_launch_in(&mut self.pending_launches, &mut out, launch, b, own, effects);
         }
         self.stopping.retain(|&(_, handle, release)| {
             if release <= tick {
@@ -783,6 +760,15 @@ struct LaunchOut<'a> {
     refused: &'a mut u32,
 }
 
+impl<'a> LaunchOut<'a> {
+    fn flash(&self, source: FlashSource) -> &'a Flash {
+        match source {
+            FlashSource::Weapon(w) => &self.weapon_flash[w].0,
+            FlashSource::Round(r) => &self.round_flash[r],
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn observe_predicted_mounted_in(
     owners: &mut Vec<SalvoFlash>,
@@ -815,28 +801,51 @@ fn observe_predicted_mounted_in(
         generation: 0,
         owner,
         weapon: 0,
+        start: tick,
         end,
         source: FlashSource::Round(definition),
     };
     let before = out.barrel_flashes.len() + out.stopping.len();
-    emit_launch_in(out, launch, 0, position, direction, tick, effects);
+    emit_launch_in(out, launch, position, direction, effects);
     out.barrel_flashes.len() + out.stopping.len() > before
+}
+
+fn stage_launch_in(
+    pending: &mut Vec<PendingLaunch>,
+    out: &mut LaunchOut<'_>,
+    mut launch: PendingLaunch,
+    bolt: &Bolt,
+    own: (u32, u32),
+    effects: &mut Spawner,
+) {
+    // A round received ahead of the display clock can already have a
+    // muzzle offset when it comes due. The local gun must still wait for
+    // this frame's camera to decide whether the scope hides its flash.
+    if bolt.aimed {
+        // Save the flash age before the first draw adjusts the flight tick.
+        launch.start = bolt.flight;
+        if launch.owner != own || out.flash(launch.source).deployed {
+            let at = std::array::from_fn(|j| bolt.position[j] + bolt.offset[j]);
+            emit_launch_in(out, launch, at, bolt.direction, effects);
+            return;
+        }
+    }
+    if pending.len() < pending.capacity() {
+        pending.push(launch);
+    } else {
+        *out.refused = out.refused.saturating_add(1);
+    }
 }
 
 fn emit_launch_in(
     out: &mut LaunchOut<'_>,
     launch: PendingLaunch,
-    id: u32,
     at: [f64; 3],
     direction: [f64; 3],
-    flight: f64,
     effects: &mut Spawner,
 ) {
-    let flash = match launch.source {
-        FlashSource::Weapon(w) => &out.weapon_flash[w].0,
-        FlashSource::Round(r) => &out.round_flash[r],
-    };
-    if let Some(mesh) = rounds::MeshFlash::at_point(at, direction, flight, flash.muzzle) {
+    let flash = out.flash(launch.source);
+    if let Some(mesh) = rounds::MeshFlash::at_point(at, direction, launch.start, flash.muzzle) {
         if out.barrel_flashes.len() < out.barrel_flashes.capacity() {
             let actor = (!flash.deployed).then_some((launch.owner, launch.weapon));
             out.barrel_flashes.push((actor, mesh));
@@ -849,7 +858,7 @@ fn emit_launch_in(
             *out.refused = out.refused.saturating_add(1);
             continue;
         }
-        if let Some(handle) = effects.start(g, at, [0.; 3], Some(direction), id) {
+        if let Some(handle) = effects.start(g, at, [0.; 3], Some(direction), launch.id) {
             out.stopping.push((None, handle, launch.end));
             *out.bursts = out.bursts.saturating_add(1);
         } else {
@@ -880,7 +889,7 @@ fn flush_launches_in(
         if launch.end <= tick {
             continue;
         }
-        let deployed = matches!(launch.source, FlashSource::Round(r) if out.round_flash[r].deployed);
+        let deployed = out.flash(launch.source).deployed;
         if !deployed && suppress_own_flash == Some(launch.owner) {
             continue;
         }
@@ -894,10 +903,7 @@ fn flush_launches_in(
         } else {
             b.position
         };
-        // The flash lights on the frame its bolt first shows: a bolt
-        // already in flight (the player's own, judged a few ticks back
-        // and drawn from one tick in) flashes from the shown tick.
-        emit_launch_in(out, launch, b.id, at, b.direction, b.flight.max(tick), effects);
+        emit_launch_in(out, launch, at, b.direction, effects);
     }
     pending_launches.clear();
 }
@@ -989,7 +995,7 @@ mod tests {
 
         // Scoped own launch: suppressed, zero bursts/refused emitted even though muzzle returns None.
         pending.push(PendingLaunch {
-            slot: 0, id: 100, generation: 1, owner: own, weapon: 0, end: 20., source: FlashSource::Weapon(0),
+            slot: 0, id: 100, generation: 1, owner: own, weapon: 0, start: 10., end: 20., source: FlashSource::Weapon(0),
         });
         {
             let mut out = LaunchOut {
@@ -1006,7 +1012,7 @@ mod tests {
 
         // Remote launch while local player is scoped: still emitted normally.
         pending.push(PendingLaunch {
-            slot: 1, id: 101, generation: 1, owner: remote, weapon: 0, end: 20., source: FlashSource::Weapon(0),
+            slot: 1, id: 101, generation: 1, owner: remote, weapon: 0, start: 10., end: 20., source: FlashSource::Weapon(0),
         });
         {
             let mut out = LaunchOut {
@@ -1020,6 +1026,64 @@ mod tests {
             flush_launches_in(&mut pending, &mut out, 10., &bolts, Some(own), &mut effects, |_, _| None);
         }
         assert_eq!(bursts + refused, 1, "remote shooter launch must still trigger its muzzle flash");
+    }
+
+    #[test]
+    fn a_barrel_resolved_before_launch_still_obeys_the_current_scope() {
+        let own = (7, 1);
+        let remote = (7, 2);
+        let muzzle = rounds::Muzzle { radius: 0.2, ticks: 6., color: [1.; 4], light: None };
+        let flash = Flash { groups: vec![0], muzzle, deployed: false };
+        let weapons = [(flash.clone(), Vec::new())];
+        let rounds = [flash.clone(), Flash { deployed: true, ..flash }];
+        let content = serde_json::from_value(serde_json::json!({"definitions": [], "groups": [[]]})).unwrap();
+        let mut effects = Spawner::new(bfe_presentation::Presentation::new(
+            content,
+            bfe_presentation::Limits { effects: 16, emitters: 16, particles: 32, commands: 64, events: 64 },
+        ));
+        let mut pending = Vec::with_capacity(1);
+        // The weapon lookup may fall back to the round. A deployed gun
+        // still flashes at its own barrel while its owner looks down a sight.
+        for (owner, source, scoped, expected) in [
+            (own, FlashSource::Weapon(0), true, 0),
+            (own, FlashSource::Round(0), true, 0),
+            (own, FlashSource::Weapon(0), false, 1),
+            (remote, FlashSource::Weapon(0), true, 1),
+            (own, FlashSource::Round(1), true, 1),
+        ] {
+            let mut bolts = [Bolt {
+                active: true, id: 4, generation: 1, owner, aimed: true, flight: 10.,
+                position: [0., 1., 0.], offset: [0.25, 0., 0.5], direction: [0., 0., 1.],
+                ..Default::default()
+            }];
+            let launch = PendingLaunch {
+                slot: 0, id: 4, generation: 1, owner, weapon: 0, start: 10.5, end: 16., source,
+            };
+            let mut out = LaunchOut {
+                weapon_flash: &weapons, round_flash: &rounds, barrel_flashes: &mut Vec::with_capacity(1),
+                stopping: &mut Vec::with_capacity(1), bursts: &mut 0, refused: &mut 0,
+            };
+            let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+                stage_launch_in(&mut pending, &mut out, launch, &bolts[0], own, &mut effects);
+                // The first draw advances the displayed bolt. Its flash must
+                // retain the original time and resolved position if visible.
+                bolts[0].flight = 9.5;
+                flush_launches_in(
+                    &mut pending, &mut out, 10.5, &bolts, scoped.then_some(own), &mut effects,
+                    |_, _| panic!("the barrel was already resolved"),
+                );
+            });
+            assert_eq!(allocations, 0);
+            assert!(pending.is_empty());
+            assert_eq!(*out.refused, 0);
+            assert_eq!(*out.bursts as usize, expected);
+            assert_eq!(out.stopping.len(), expected);
+            assert_eq!(out.barrel_flashes.len(), expected);
+            if let Some((_, mesh)) = out.barrel_flashes.first() {
+                assert_eq!(mesh.tick(), 10.);
+                assert_eq!(mesh.position(), [0.25, 1., 0.5]);
+            }
+        }
     }
 
     #[test]
@@ -1077,7 +1141,7 @@ mod tests {
         let position = [8., 1., 6.];
         let bolts = [Bolt { active: true, id: 1, generation: 1, owner, definition: 5, position, direction, flight: 10., ..Default::default() }];
         let mut pending = vec![PendingLaunch {
-            slot: 0, id: 1, generation: 1, owner, weapon: 0, end: 16., source: FlashSource::Round(5),
+            slot: 0, id: 1, generation: 1, owner, weapon: 0, start: 10., end: 16., source: FlashSource::Round(5),
         }];
         flush_launches_in(&mut pending, &mut out, 10., &bolts, Some(owner), &mut effects, |_, _| panic!("held gun"));
         assert_eq!(out.barrel_flashes.len(), 2);

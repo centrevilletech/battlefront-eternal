@@ -329,6 +329,11 @@ pub fn launch_version(opts: &LaunchOptions) -> LaunchOutcome {
     };
 
     let pid = child.id();
+    // The updater test's child writes its ready file and exits at once: no deadline, wait for it.
+    #[cfg(test)]
+    if opts.timeout_ms == 0 {
+        child.wait().expect("wait for the test launcher to exit");
+    }
     let deadline = Instant::now() + Duration::from_millis(opts.timeout_ms);
 
     loop {

@@ -65,7 +65,7 @@ pub(crate) struct RunProgress {
 impl RunProgress {
     /// Reads one line the tools printed; true when the progress changed.
     pub(crate) fn line(&mut self, line: &str, now: Instant) -> bool {
-        let Some(event) = line.strip_prefix("@@").and_then(|json| serde_json::from_str::<Value>(json).ok()) else {
+        let Some(event) = crate::prepare::marked_event(line) else {
             return false;
         };
         let text = |key: &str| event.get(key).and_then(Value::as_str).unwrap_or("").to_string();
@@ -446,7 +446,7 @@ pub(crate) fn run_tools(
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => {
                 on_line(&line);
-                if !line.starts_with("@@") {
+                if !line.starts_with("@@") && !line.contains("@@{") {
                     tail.push(line);
                     if tail.len() > 40 {
                         tail.remove(0);

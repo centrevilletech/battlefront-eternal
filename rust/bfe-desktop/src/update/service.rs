@@ -243,6 +243,20 @@ impl UpdateService {
         Self { shared, ctx: Some(ctx) }
     }
 
+    /// Step one check and its download on the calling thread. The background
+    /// worker waits for requests with automatic checks off.
+    #[cfg(test)]
+    pub(super) fn check_once(ctx: UpdaterContext) -> Self {
+        let service = Self::start(ctx.clone(), false);
+        let worker = Worker { shared: service.shared.clone(), ctx };
+        let found = worker.look().expect("check the test feed");
+        if let Some((release, manifest, notes)) = worker.settle_found(found) {
+            worker.download(&release, *manifest, &notes)
+                .unwrap_or_else(|_| panic!("update did not finish: {:?}", service.status()));
+        }
+        service
+    }
+
     /// Changes whenever [`UpdateService::status`] does.
     pub fn generation(&self) -> u32 {
         self.shared.generation.load(Ordering::SeqCst)

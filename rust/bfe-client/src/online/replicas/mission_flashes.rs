@@ -23,6 +23,9 @@ impl Replicas {
                 }
                 continue;
             };
+            if self.cameras.scoped_eye && slot.identity == Some(own) {
+                continue;
+            }
             let eyes = slot.identity == Some(own) && self.first_person.enabled && !slot.dead;
             let matrix = if slot.walker && !eyes {
                 let near = if slot.identity == Some(own) {
@@ -119,8 +122,9 @@ impl Replicas {
         let tick = self.tick;
         for (actor, flash) in mission.barrel_flashes_mut() {
             if let Some((owner, weapon)) = *actor {
-                // Own first-person view already drew its barrel flash and light.
-                if owner == own && arms_visible {
+                // A flash can outlive the switch into the scope. Hidden
+                // arms must not bring back the third-person barrel there.
+                if owner == own && (arms_visible || self.cameras.scoped_eye) {
                     continue;
                 }
                 // Units-backed actors (droidekas) posed by present_mission_rig_flashes.
