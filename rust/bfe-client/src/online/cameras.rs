@@ -13,6 +13,17 @@ use bfe_presentation::{
 };
 use three::{Matrix4, Quaternion, Vector3};
 
+/// How the battle turns the gun the player works, which its sight must slow.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Turning {
+    /// By the class speeds: keys and stick ask for a speed.
+    Rates,
+    /// By a server from before those speeds: only its keys turn it so.
+    Servo,
+    /// A ship's gun, worked from a chair.
+    Chair,
+}
+
 mod infantry;
 pub struct Cameras {
     owner: Phase,
@@ -69,9 +80,15 @@ struct Queries {
     collision: Collision,
     world: u32,
     ignored: i32,
+    /// Nothing holds the camera in: a ship's gun stands on its own hull, which would pull
+    /// the view behind it into the gun.
+    open: bool,
 }
 impl Cast for Queries {
     fn cast(&mut self, origin: Vector3, direction: Vector3, far: f64, _: bool) -> Option<f64> {
+        if self.open {
+            return None;
+        }
         let ray = bfe_sim::collision::Ray { ox: origin.x, oy: origin.y, oz: origin.z, dx: direction.x, dy: direction.y, dz: direction.z };
         self.collision.borrow_mut().ray_hit_masked(self.world, ray, far, self.ignored, bfe_content::collision::mask::SOLDIER).map(|(_, h)| h.distance)
     }
@@ -236,16 +253,28 @@ impl Cameras {
         self.collision.borrow_mut().ray_hit_masked(self.world, ray, far, self.ignored, bfe_content::collision::mask::ORDNANCE)
             .is_some_and(|(body, _)| hull.is_none_or(|id| id as i32 != body))
     }
-    pub(crate) fn turret_input(&mut self, commands: &mut crate::input::BattleCommands, actions: &crate::input::Swbf2Actions, rates: bool) {
+    pub(crate) fn turret_input(&mut self, commands: &mut crate::input::BattleCommands, actions: &crate::input::Swbf2Actions, turning: Turning) {
         use crate::generated_input::ClientAction;
         if let Some(sight) = &mut self.turret_zoom {
             let (command, look, flight, _) = commands;
             sight.step(command.actions & (1 << ClientAction::Zoom as u8) != 0, actions.zoom_in, actions.zoom_out);
             sight.look(look);
-            if rates {
-                sight.rates(command, flight);
+            match turning {
+                Turning::Rates => sight.rates(command, flight),
+                Turning::Chair => sight.chair(command, look),
+                Turning::Servo => {}
             }
         }
+    }
+
+    /// The gunner looks through the sight of the gun he works.
+    pub(crate) fn sighted(&self) -> bool {
+        self.turret_zoom.is_some_and(|sight| sight.factor > 1.)
+    }
+
+    /// The gun worked in the last frame.
+    pub(crate) fn gun(&self) -> Option<usize> {
+        self.mounted[1]
     }
 
     /// Mouse counts between ticks are previewed before the next command takes them.
@@ -349,19 +378,38 @@ impl Cameras {
             Some((id, generation, _))
                 if receiver.own.mount_kind == bfe_presentation::network_layout::net_kind::TURRET =>
             {
-                turrets.as_deref().map_or(0, |t| t.turret_force_mode(id as f64, generation as f64))
+                turrets.as_deref().and_then(|t| Some(t.seat_view(t.source(id.into(), generation.into())?).0)).unwrap_or(0)
             }
             _ => 0,
         };
+        // The ship gun worked from a chair.
+        let chair = receiver.space.as_ref().and_then(|space| match prediction.space.as_ref().and_then(|s| s.override_pose.as_ref()) {
+            Some(crate::local::flight_view::OwnSpaceOverride::Chair { chair, .. }) => Some(chair.building),
+            Some(_) => None,
+            None => Some(space.sample(receiver.clock.shown)?.0.chair?.building),
+        });
+        let chair_gun = chair.and_then(|building| turrets.as_deref()?.building(building));
+        if let (Some(gun), Some(turrets)) = (chair_gun, turrets.as_deref()) {
+            let (force, class) = turrets.seat_view(gun);
+            camera.forced_view = views.map_or(force, |views| views.cockpit_mode((class, 0), force));
+        }
         if let (Some(views), Some((id, generation, seat))) = (views, lease) {
             let key = match receiver.own.mount_kind {
-                k::VEHICLE => hulls.as_deref().and_then(|h| h.cockpit_class(id, generation)).map(|class| (class, seat)),
+                k::VEHICLE => hulls.as_deref().and_then(|h| h.overlaid_seat((id, generation), seat)),
                 k::TURRET => turrets.as_deref().and_then(|t| t.cockpit_class(id, generation)).map(|class| (class, 0)),
                 _ => None,
             };
             if let Some(key) = key {
                 camera.forced_view = views.cockpit_mode(key, camera.forced_view);
             }
+        }
+        // Through its sight a gunner looks from the gun's own eye, whatever view the gun holds him to.
+        let gun = lease
+            .filter(|_| receiver.own.mount_kind == k::TURRET)
+            .and_then(|(id, generation, _)| turrets.as_deref()?.source(id.into(), generation.into()))
+            .or(chair_gun);
+        if self.sighted() && gun.is_some() && self.life == lease && self.mounted[1] == gun {
+            camera.forced_view = 2;
         }
         let first_person = drawn.held_camera.is_none() && camera.effective_first_person();
         self.eye_view = receiver.own.alive && receiver.own.remote.is_none() && (first_person || scoped_eye) && !rolled;
@@ -370,6 +418,7 @@ impl Cameras {
         }
         if let Some(turrets) = turrets.as_deref_mut() {
             turrets.hidden = None;
+            turrets.sighted = false;
         }
         let body = (receiver.own.id, receiver.own.generation, receiver.own.class);
         if self.body != Some(body) {
@@ -455,7 +504,10 @@ impl Cameras {
             // The poses are still the last body's, and its roll is not this one's.
             self.roll = Default::default();
         } else if let Some(views) = views.filter(|_| lease.is_none()) {
-            (x[f::DIVE], roll) = self.roll.frame(views.side_roll(receiver.clock.shown));
+            let shown = prediction
+                .swbf2_predicted_ticks()
+                .map_or(receiver.clock.shown, |(_, s)| s);
+            (x[f::DIVE], roll) = self.roll.frame(views.side_roll(shown));
         }
         if let Some(walker) = &prediction.walker {
             x[f::FEET..f::FEET + 3].copy_from_slice(&walker.position);
@@ -578,18 +630,27 @@ impl Cameras {
         let turret = lease
             .filter(|_| receiver.own.mount_kind == bfe_presentation::network_layout::net_kind::TURRET)
             .and_then(|lease| turrets.as_deref().and_then(|t| t.camera(lease.0 as f64, lease.1 as f64, x)));
+        let turret = turret.or(chair_gun);
+        if let (Some(gun), Some(turrets)) = (chair_gun, turrets.as_deref()) {
+            turrets.chair_camera(gun, x);
+        }
         if let Some(eye) = rider_eye.filter(|_| hull.is_some()) {
             x[f::VEHICLE_HAS_EYE] = 1.;
             x[f::VEHICLE_EYE..f::VEHICLE_EYE + 3].copy_from_slice(&eye);
         }
         if receiver.control_family == bfe_family::GameFamily::Swbf2 {
             let changed = self.body != Some(body) || self.life != lease || self.mounted[1] != turret;
-            self.select_turret_zoom(turret.and_then(|i| turrets.as_deref().and_then(|t| t.zoom(i, receiver))), changed);
+            self.select_turret_zoom(turret.and_then(|i| {
+                let turrets = turrets.as_deref()?;
+                if chair_gun.is_some() { turrets.chair_zoom(i, receiver) } else { turrets.zoom(i, receiver) }
+            }), changed);
         }
         self.mounted = [hull, turret];
         self.body = Some(body);
         self.life = lease;
-        let ignored = prediction.mounted_body(receiver).map_or(-1, |body| body as i32);
+        let ignored = prediction.mounted_body(receiver)
+            .or_else(|| prediction.built_body(chair.filter(|_| chair_gun.is_some())?))
+            .map_or(-1, |body| body as i32);
         if ignored != self.ignored && std::env::var_os("BFE_HUD_TRACE").is_some() {
             eprintln!("camera subject: mount={lease:?} kind={} ignored={ignored}", receiver.own.mount_kind);
         }
@@ -601,7 +662,8 @@ impl Cameras {
         self.owner.set_authored_pilot_chase(true);
         self.owner.set_lens(self.lens);
         self.arms_scale = if self.eye_view && !self.weapon_scales { self.lens.scale(Group::Foot) } else { 1. };
-        let mut queries = Queries { collision: self.collision.clone(), world: self.world, ignored };
+        let open = chair_gun.is_some() && receiver.own.alive;
+        let mut queries = Queries { collision: self.collision.clone(), world: self.world, ignored, open };
         self.owner.frame::<V8, _>(&mut queries);
         if self.owner.output[o::STATUS] == 0. {
             camera.accept_camera(&self.owner.output);
@@ -610,9 +672,10 @@ impl Cameras {
                     hulls.hidden = hull;
                 }
             }
-            if first_person && self.owner.output[o::TURRET_ENCLOSED] != 0. {
+            let sighted = self.sighted();
+            if first_person && (sighted || self.owner.output[o::TURRET_ENCLOSED] != 0.) {
                 if let Some(turrets) = turrets {
-                    turrets.hidden = turret;
+                    (turrets.hidden, turrets.sighted) = (turret, sighted);
                 }
             }
         }
@@ -621,7 +684,8 @@ impl Cameras {
     pub(crate) fn mounted_view(&self, hulls: &Hulls, turrets: &super::turrets::Turrets) -> Option<(u32, usize)> {
         use bfe_presentation::layout::camera_mode as mode;
         let (id, generation, seat) = self.life?;
-        if self.owner.input[f::FIRST_PERSON] == 0. || self.owner.output[o::STATUS] != 0. {
+        // A sight fills the view: the gun's inside is not drawn round it.
+        if self.owner.input[f::FIRST_PERSON] == 0. || self.owner.output[o::STATUS] != 0. || self.sighted() {
             return None;
         }
         match self.owner.output[o::MODE] as u32 {
@@ -670,7 +734,7 @@ impl Cameras {
         let a = &self.owner.input;
         let kind = self.owner.output[o::MODE] as u32;
         if kind == mode::REMOTE {
-            return self.remote_aim.map(|point| super::hud::Aim { point, project_x: false });
+            return self.remote_aim.map(|point| super::hud::Aim { point, project_x: false, detached_pilot: false });
         }
         if kind == mode::VEHICLE {
             let pilot = a[f::VEHICLE_FLYING] != 0. && a[f::VEHICLE_SEAT] == 0.;
@@ -692,9 +756,11 @@ impl Cameras {
                     camera.position[k] + 1024. * [direction.x, direction.y, direction.z][k]
                 }),
                 project_x: !pilot,
+                detached_pilot: false,
             });
         }
-        if kind != mode::TURRET {
+        // A chair's gun is aimed by the ship's own view (`Fleet::pilot_aim`).
+        if kind != mode::TURRET || self.life.is_none() {
             return None;
         }
         // Gunner.reticleDirection converges from the authored aim origin,
@@ -743,6 +809,7 @@ impl Cameras {
         Some(super::hud::Aim {
             point: std::array::from_fn(|k| camera.position[k] + 1024. * direction[k]),
             project_x: false,
+            detached_pilot: false,
         })
     }
 }
@@ -986,7 +1053,7 @@ mod mounted_tests {
         assert!(!cameras.name_visible(&view, [0., 0., 2.1], None), "even cover 10 cm from the soldier counts");
         assert!(cameras.name_visible(&view, [0., 0., 3.], Some(body)), "a label over the hull itself");
         assert!(!cameras.name_visible(&view, [0., 0., 3.], Some(body + 1)), "another hull is in the way");
-        let mut queries = Queries { collision: cameras.collision, world: cameras.world, ignored: -1 };
+        let mut queries = Queries { collision: cameras.collision, world: cameras.world, ignored: -1, open: false };
         let from = Vector3::new(0., 0., 0.);
         let ahead = Vector3::new(0., 0., 1.);
         assert_eq!(queries.cast(from, ahead, 30., false), Some(2.));
@@ -994,12 +1061,14 @@ mod mounted_tests {
         assert_eq!(queries.cast(from, ahead, 30., false), Some(20.));
         queries.ignored = -1;
         assert_eq!(queries.cast(from, ahead, 30., false), Some(2.));
+        queries.open = true;
+        assert_eq!(queries.cast(from, ahead, 30., false), None, "a ship gun's camera keeps its place by the hull");
     }
 
     #[test]
     fn cockpit_visibility_tracks_the_active_view_across_seats_and_camera_changes() {
         let mut c = cameras();
-        let mut world = Queries { collision: c.collision.clone(), world: c.world, ignored: -1 };
+        let mut world = Queries { collision: c.collision.clone(), world: c.world, ignored: -1, open: false };
         let x = &mut c.owner.input;
         x[f::VERSION] = VERSION as f64;
         x[f::DT] = 1. / 60.;
@@ -1062,6 +1131,7 @@ mod mounted_tests {
         let mut cameras = cameras();
         let camera = crate::scene::MapCamera::new([1., 1., -2.], [1280, 720]).unwrap();
         cameras.owner.output[o::MODE] = bfe_presentation::layout::camera_mode::TURRET as f64;
+        cameras.life = Some((7, 1, 0));
         let x = &mut cameras.owner.input;
         x[f::TURRET_ROOT..f::TURRET_ROOT + 16].copy_from_slice(&Matrix4::default().elements);
         x[f::TURRET_UP + 1] = 1.;
@@ -1095,11 +1165,22 @@ mod mounted_tests {
         input.set_context(ControlContext::Turret);
         let step = |c: &mut Cameras, input: &mut BattleInput| {
             let (mut commands, extra) = input.sample_battle(1, 1, true, 1.6, 1., false);
-            c.turret_input(&mut commands, &extra, true);
+            c.turret_input(&mut commands, &extra, Turning::Rates);
             c.select_turret_zoom(sight, false);
             c.sight_zoom()
         };
         c.select_turret_zoom(sight, true);
+        use crate::input::controller::PadKey;
+        input.controller.occupy(Swbf2, ControlContext::Turret);
+        for key in [PadKey::Ls, PadKey::Rs] {
+            for expected in [1.75, 1.] {
+                input.pad_button(key, true);
+                assert_eq!(step(&mut c, &mut input), expected);
+                assert_eq!(step(&mut c, &mut input), expected);
+                input.pad_button(key, false);
+                assert_eq!(step(&mut c, &mut input), expected);
+            }
+        }
         input.key(KeyCode::KeyW, true);
         assert_eq!(step(&mut c, &mut input), 1., "hold adjusts only an active sight");
         input.key(KeyCode::KeyW, false);
@@ -1109,14 +1190,15 @@ mod mounted_tests {
         input.key(KeyCode::KeyZ, false);
         input.key(KeyCode::KeyW, true);
         let (_, calls) = bfe_test_alloc::measure_thread(|| {
-            for _ in 0..60 {
+            for _ in 0..30 {
                 step(&mut c, &mut input);
             }
         });
         assert_eq!(calls, 0);
-        assert!((c.sight_zoom() - 3.25).abs() < 1e-10);
+        let power = 1.75 * (1. + 1.5 / 60_f64).powi(30);
+        assert!((c.sight_zoom() - power).abs() < 1e-10, "each second adds a share of the power");
         input.key(KeyCode::KeyS, true);
-        assert!((step(&mut c, &mut input) - 3.25).abs() < 1e-10);
+        assert!((step(&mut c, &mut input) - power).abs() < 1e-10);
         input.key(KeyCode::KeyS, false);
         for _ in 0..180 {
             step(&mut c, &mut input);
@@ -1165,12 +1247,12 @@ mod mounted_tests {
         sample.2.pad_axes = [-0.25, -0.5, 0., 0.];
         let extra = Swbf2Actions::default();
         let mut normal = sample.clone();
-        c.turret_input(&mut normal, &extra, true);
+        c.turret_input(&mut normal, &extra, Turning::Rates);
         assert_eq!(normal, sample);
 
         let mut zoomed = sample.clone();
         zoomed.0.actions = 1 << ClientAction::Zoom as u8;
-        c.turret_input(&mut zoomed, &extra, true);
+        c.turret_input(&mut zoomed, &extra, Turning::Rates);
         let mut loose = sample.1.clone();
         c.turret_look(&mut loose);
         assert_eq!(loose, ClientLook { x: 0.125, y: -1.5 });
@@ -1179,12 +1261,24 @@ mod mounted_tests {
         assert_eq!(zoomed.2.pad_axes, [0.75 / 8., -0.5 / 8., 0., 0.]);
 
         let mut servo = sample.clone();
-        c.turret_input(&mut servo, &extra, false);
+        c.turret_input(&mut servo, &extra, Turning::Servo);
         assert_eq!(servo.1, loose);
         assert_eq!(servo.0.held, sample.0.held);
         assert_eq!(servo.2, sample.2);
+
+        // A ship gun turns 1/60 of its speed a tick by key: an eighth of it, as mouse movement.
+        let mut chair = sample.clone();
+        chair.0.actions = 1 << ClientAction::Zoom as u8;
+        chair.0.mouse_scale = 1024.;
+        c.select_turret_zoom(Zoom::read(Swbf2, &gun), true);
+        c.turret_input(&mut chair, &extra, Turning::Chair);
+        assert_eq!((chair.0.held, chair.0.actions), (fire, 0), "the soldier's own sight stays down");
+        let controls = crate::local::space::controls(&chair.0, &chair.1, &chair.2, Default::default());
+        assert!((controls.turret_look[0] - (-0.125 * 0.5 - 1. / 480.)).abs() < 1e-12, "{controls:?}");
+        assert_eq!(controls.turret_turn, 0.);
+
         c.select_turret_zoom(None, true);
-        c.turret_input(&mut normal, &extra, true);
+        c.turret_input(&mut normal, &extra, Turning::Rates);
         assert_eq!(normal, sample);
     }
 
@@ -1204,7 +1298,7 @@ mod mounted_tests {
             r#"{"weapon":{"ZoomMin":3,"ZoomMax":2}}"#,
         ] {
             c.select_turret_zoom(Zoom::read(Swbf2, &bfe_content::json::parse(raw).unwrap()), true);
-            c.turret_input(&mut commands, &crate::input::Swbf2Actions { zoom_in: true, ..Default::default() }, true);
+            c.turret_input(&mut commands, &crate::input::Swbf2Actions { zoom_in: true, ..Default::default() }, Turning::Rates);
             assert_eq!(c.sight_zoom(), 1., "{raw}");
         }
     }

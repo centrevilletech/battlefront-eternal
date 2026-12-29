@@ -280,7 +280,7 @@ class CheckTests(unittest.TestCase):
                 team = "aux_guard" if key == "bbb1" else "cis_guard"
                 setup = {"sides": ["rep", "cis", "aux"], "teams": {
                     "1": {"classes": [["aux_guard", 1], ["rep_guard", 1]]}, "2": {"classes": [[team, 1]]}}}
-                world = {"meshes": [1], "commandPosts": [1], "missions": {key + "r": {"mission": setup}}}
+                world = {"meshes": [1], "commandPosts": [{}], "missions": {key + "r": {"mission": setup}}}
                 write(out / "maps" / key / "map.json", json.dumps(world).encode())
             elif tool == "zero_environment.py":
                 write(out / "maps" / args[0] / "environment/partial.bin")

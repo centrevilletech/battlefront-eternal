@@ -1,7 +1,7 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-65`. The previous revision was `bfe-sim-64`. Preview 501 used `bfe-sim-63`. Preview 500 used `bfe-sim-62`. Preview 499 used `bfe-sim-61`. Previews 497 and 498 used `bfe-sim-60`. Preview 496 used `bfe-sim-59`. Preview 495 used `bfe-sim-58`. Preview 494 used `bfe-sim-57`. Previews 490 to 493 used `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
+and simulation revision `bfe-sim-66`. The previous revision was `bfe-sim-65`. Preview 502 used `bfe-sim-64`. Preview 501 used `bfe-sim-63`. Preview 500 used `bfe-sim-62`. Preview 499 used `bfe-sim-61`. Previews 497 and 498 used `bfe-sim-60`. Preview 496 used `bfe-sim-59`. Preview 495 used `bfe-sim-58`. Preview 494 used `bfe-sim-57`. Previews 490 to 493 used `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
 `bfe-sim-46`, the one before that (Preview 462) protocol 5 and `bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
@@ -33,7 +33,7 @@ features will fill in without another protocol change.
 ## A 2004 battle
 
 A 2004 battle keeps its input and snapshot formats with protocol 5 and
-`bfe-sim-65`. This applies to
+`bfe-sim-66`. This applies to
 every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
@@ -994,7 +994,12 @@ Space matches). Two carriers:
   `PilotControls` tick by tick on the server's 60 Hz schedule (`ack_tick + 1`
   through the newest stamped command, merging same-tick commands and repeating
   held controls across gaps) through the same flight, chair, and attitude
-  extrapolation math, feeding the same cockpit builder used locally. Steady
+  extrapolation math, feeding the same cockpit builder used locally. A gun
+  worked from a chair runs the server's own aim and fire steps on those
+  controls (`rust/bfe-client/src/online/ship_gun.rs`): the drawn barrel turns
+  after the player's aim at the gun's speed, his shot, its flash and its sound
+  leave that barrel at once, and the server's copy of the same shot is not
+  shown again. What a shot hits is the server's to say. Steady
   Space field validation, decoding, snapshot publication, and prediction run
   with zero heap allocations into pre-reserved buffers.
 
@@ -1012,13 +1017,15 @@ matches). Two shared world fields:
 - `id = 0` (`tag = 0`, live guided, homing, bomb and timebomb rounds):
   `rev:u16`, `tag:u8 = 0`, `count:u8` (at most 44), then 19 bytes per round
   (`slot:u8`, `serial:u16`, `weapon_idx:u8`, `position:[u24; 3]`,
-  `velocity:[i16; 3]` at 0.125 m/s).
+  `velocity:[i16; 3]` at 0.125 m/s; a faster round's velocity is scaled whole
+  to fit, so it keeps its direction).
 - `id = 1` (`tag = 1`, launches, impacts and destruction bursts across the
   current and preceding 20 Hz publication windows, capped at 896 bytes):
   `rev:u16`, `tag:u8 = 1`, `launch_count:u8` (at most 32), `impact_count:u8`
   (at most 32), `death_count:u8` (at most 8), followed by 19-byte launches
   (`flags` bits 0..2 `tick_offset` 0..=5, bit 3 beam, bits 4..6 team, bit 7
-  zero), 13- or 15-byte impacts (`flags` bits 0..2 `tick_offset` 0..=5, bit 3
+  zero, followed by the origin and the same velocity codes as guided
+  rounds), 13- or 15-byte impacts (`flags` bits 0..2 `tick_offset` 0..=5, bit 3
   shield, bit 4 rigid, bit 5 normal present, bit 6 blast, bit 7 zero, with
   optional 2-byte octahedral surface normal), and 12-byte fighter/building
   destruction bursts. The authority samples `0x0214` only on 20 Hz publication

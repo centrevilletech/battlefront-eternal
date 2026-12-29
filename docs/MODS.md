@@ -100,13 +100,15 @@ mod automatically:
   never supported and are refused with a plain reason. A library is injected
   when it would load into the game: any `.asi`, a proxy name such as
   `d3d9.dll`, `dinput8.dll`, `dsound.dll`, `version.dll` or `winmm.dll`
-  anywhere in the mod, or any library at the top of the game folder (or of a
-  `GameData` folder, or beside a `data/_lvl_pc` tree). A separate tool's own
-  folder (a configurator with its program and libraries) is simply left out
+  anywhere in the mod, or any library in a `GameData` folder, at the top of
+  a mod that has no `GameData` folder, or beside a `data/_lvl_pc` tree. A
+  separate tool's own folder (a configurator with its program and libraries)
+  or a launcher beside `GameData` is simply left out
   with a "program files left out" note.
 - **Installer files** are opened as archives. Battlefront Eternal never runs
   their programs. It reads Paquet Builder, self-extracting 7-Zip, ZIP and
-  WinRAR archives, and selected older Inno Setup packages. For Conversion
+  WinRAR archives, Inno Setup packages with numbered data files beside the
+  program (`Setup-1.bin`, `Setup-2.bin`), and selected older ones. For Conversion
   Pack 2.0, add `ConvoPackInstaller.exe`. For Dark Times II, add the whole
   ZIP. The installer for the older r129 patch inside that ZIP is skipped.
   Use the Unofficial v1.3 Patch r130 ZIP from Featured before either mod.
@@ -212,6 +214,12 @@ On the **INSTALLED** tab you can:
   its saved source without downloading it again. Keep the audio folder
   intact because it also contains the original sounds.
 
+Before a mod is added or prepared, the manager shows about how much free disk
+space it needs and how long it takes. If the disk is too full it says so and
+starts nothing. You can stop a preparation at any time: what is done is kept,
+and **PREPARE** or **PREPARE AGAIN** goes on from there, also after the game
+was closed. A mod stopped while it is still being unpacked is not installed.
+
 If a map pack has missing files, the Mod Manager keeps the playable maps.
 The finished screen tells you how many maps were left out. Open **NOTES**
 on the installed mod to see their names and the missing files. If an older
@@ -281,6 +289,7 @@ models. The mod's details also list missing skin textures.
 | RAR (`.rar`) | RAR 1.5 to 4.x and RAR 5, solid archives and multi-part sets (`.partN.rar` or `.rar`/`.r00`) | Read with [rar-reader](https://github.com/centrevilletech/rar-reader) (BSD-2-Clause, safe Rust, ported from libarchive). Place every part of a multi-part set in one folder and add any part. Password-protected archives and links are refused plainly. |
 | Self-extracting archive (`.exe`) | Paquet Builder, 7-Zip, WinRAR and ZIP | The game reads the embedded archive as data and never runs the installer. |
 | Legacy Inno Setup (`.exe`) | Conversion Pack 2.0 and the Rising Son installer in the Dark Times II ZIP | [inno-data](https://github.com/centrevilletech/inno-data) reads the game files. Packages with alternate files or setup choices are refused. For the Unofficial v1.3 Patch, choose the r130 ZIP in Featured. |
+| Inno Setup with data files (`Setup.exe`, `Setup-1.bin`, ...) | The Unicode layout of Inno Setup 6.1, alone, in a folder or inside an archive | Keep the program and all its `.bin` files together. The file list is read from the program, which is never run, and each file is checked against its SHA-1. Setup choices and passwords are refused. |
 | Package parts | Plain 7z archives under any name (such as `.bin`) inside a download, beside an installer | Known by their contents; applied in their part order as one mod |
 
 7z archives are unpacked one block at a time on one thread, straight to disk.
@@ -369,6 +378,11 @@ Unmodded servers and players without mods behave exactly as before: protocol
 5 is unchanged, unmodded servers send no new fields and older clients and
 servers keep working.
 
+- **Host Server** uses the mods you have enabled and prepared, in the same
+  order as Instant Action. You can mix original and mod missions in one
+  playlist. Classic Only turns off mods for hosting too. If a battle is
+  missing files at start, use **Remove** on the selected entry and start
+  again to host the remaining battles.
 - **Server browser:** servers running mods display a **MODS** badge, and a
   Mods filter (**ALL SERVERS** / **NO MODS** / **WITH MODS**) appears when
   any listed server runs mods.
@@ -451,7 +465,9 @@ bfeserver mods remove some-mod
   own `tools/` and `toolchain/` (or `$BFE_TOOLS_ROOT`) and enables it
   (`--off` leaves it off). A file the featured list knows is installed as that
   entry. Preparation needs the game's own folder (`--game DIR`, else
-  `$BFE_GAME_DIR`), read only.
+  `$BFE_GAME_DIR`), read only. `add` and `prepare` first print the disk space
+  and time needed. Ctrl+C stops them, and `prepare` later goes on from there.
+  A mod whose `add` was stopped is off until `enable`.
 - Only `modsDir` and the overlay cache under it are written: the prepared
   game data may sit in a read-only shared folder.
 - `list` shows each mod's version, size, state and what it does online.
@@ -556,6 +572,7 @@ catalogue does not imply endorsement by its author.
 | Mod | Author | Kind | Delivery | Page |
 | --- | --- | --- | --- | --- |
 | Star Wars: Battlefront - Anniversary Edition | Giftheck | Total conversion, Map, Side | From its page, ZIP | [ModDB](https://www.moddb.com/mods/star-wars-battlefront-anniversary) |
+| EGM: Enhanced Gameplay & Graphics Mod | Team EGM (Antstafer, Abkarino, Bexdrey) | Total conversion, Map, Side, Sound | From its page, 7z (installer and its parts inside) | [ModDB](https://www.moddb.com/mods/antstafers-enhanced-gameplay-mod) |
 | Scarif: Beach | Giftheck | Map, Side | From its page, ZIP | [ModDB](https://www.moddb.com/mods/scarif-beach) |
 | TCW Battles | wsa30h | Side, Map | From its page, RAR | [ModDB](https://www.moddb.com/mods/tcw-battles) |
 | Sereja's Umbara: Shadow Forest | Sereja | Map, Side | From its page, RAR | [ModDB](https://www.moddb.com/games/star-wars-battlefront/addons/serejas-umbara-shadow-forest) |

@@ -18,6 +18,7 @@ pub(super) fn draw(
     change_unit: &str,
     memory: &mut Memory,
     style: &mut ReticleStyle,
+    long_chat: bool,
 ) {
     // Bound labels attached to instruments before admitting optional lists into the frame.
     p.glyph_limit = 32;
@@ -42,13 +43,15 @@ pub(super) fn draw(
     // Like the world beneath them, names disappear behind the scope surround.
     names(p, v, show_reticle && v.aim.visible);
     let first = p.surface.batch_mut().count;
-    let scoped = v.vehicle.is_none() && v.aim.scope.is_some_and(|name| scope_overlay(p, name));
+    let scoped = v.aim.scope.is_some_and(|name| scope_overlay(p, name));
     p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
     // Above the scope's opaque surround, below the reticle and instruments.
     hurt(p, v, f, &mut memory.hurt);
     flag_world_marks(p, v);
     let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
-    let mut flight_rings = ([0., 0.], CENTRE);
+    // A scope hides the rings, as does a pilot's aim outside the view.
+    let hidden_pilot = flying && !v.aim.visible && v.vehicle.is_some_and(|seat| seat.seat == super::Seat::Pilot);
+    let mut flight_rings = (!scoped && !hidden_pilot).then_some(([0., 0.], CENTRE));
     if show_reticle && v.aim.visible {
         // The reticle follows the projected aim, which is a point of the whole window.
         p.place(CENTRE);
@@ -92,12 +95,12 @@ pub(super) fn draw(
             }
         }
         // A ground hull's seat keeps its weapon's rings on its reticle, where its aim projects.
-        if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some()) {
+        if let Some(seat) = v.vehicle.filter(|seat| seat.ground.is_some() && !scoped) {
             weapon_rings(p, &seat.slots, v.tick, f, offset, &mut memory.overheat, None);
-        } else if flying {
-            // The chase camera looks below the nose. Keep the projected aim for the
-            // craft's rings, which draw after its equipment and use the same stereo pivot.
-            flight_rings = (offset, pivot);
+        } else if let Some(rings) = &mut flight_rings {
+            // The chase camera of a craft or a ship's gun looks beside its aim. Keep the projected
+            // aim for the rings, which draw after its equipment and use the same stereo pivot.
+            *rings = (offset, pivot);
         }
         p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }
@@ -164,7 +167,7 @@ pub(super) fn draw(
     p.instrument(Instrument::Offer, |p| hero_offer(p, v, hero_keys));
     p.instrument(Instrument::Messages, |p| {
         message_feeds(p, &MessageList {
-            tick: v.tick, player: v.player, team: v.team, mode: v.mode, events: v.events,
+            tick: v.tick, player: v.player, team: v.team, mode: v.mode, events: v.events, long_chat,
         }, f, style.enhanced);
     });
     leaving(p, v, f, &mut memory.leaving);
@@ -2161,7 +2164,24 @@ pub(super) struct MessageList<'a> {
     pub team: u8,
     pub mode: Mode,
     pub events: &'a [Event<'a>],
+    /// The players' chat lines stay longer than the list's own time.
+    pub long_chat: bool,
 }
+
+impl MessageList<'_> {
+    /// The tick a line's time in the list runs out. The longer chat duration moves only a
+    /// player's line; `until_tick` still says when the line joined the list.
+    fn until(&self, e: &Event<'_>) -> u32 {
+        let more = match e.message {
+            Message::Chat { sender: Some(_), .. } if self.long_chat => LONG_CHAT_TICKS - MESSAGE_TICKS,
+            _ => 0,
+        };
+        e.until_tick.saturating_add(more)
+    }
+}
+
+/// How long a player's chat line stays in the list with the longer chat duration.
+const LONG_CHAT_TICKS: u32 = crate::chat::LONG_CHAT_SECONDS * 60;
 
 /// The chat's own rows and the part of a row between them and the kill list: what the 2005 HUD
 /// leaves free above its statistics, and enough there for the longest text a server passes on.
@@ -2341,7 +2361,7 @@ fn message_feeds(p: &mut Painter<'_>, v: &MessageList<'_>, f: f32, enhanced: boo
     let talk = v.events.iter().any(|e| {
         matches!(e.message, Message::Chat { .. })
             && e.audience.includes(v.player, v.team)
-            && e.until_tick.saturating_add(MESSAGE_LEAVING_TICKS) > v.tick
+            && v.until(e).saturating_add(MESSAGE_LEAVING_TICKS) > v.tick
     });
     let limit = p.limit;
     let mut kills = Part { lines: Lines::Kills, ..Part::LIST };
@@ -2427,7 +2447,8 @@ fn messages(p: &mut Painter<'_>, v: &MessageList<'_>, part: Part, f: f32, band: 
             continue;
         }
         // Seconds since the line's time ran out.
-        let gone = (e.until_tick <= v.tick).then(|| (now - f64::from(e.until_tick)) / 60.);
+        let until = v.until(e);
+        let gone = (until <= v.tick).then(|| (now - f64::from(until)) / 60.);
         if gone.is_some_and(|age| age >= fade_out && speed <= 0.) {
             continue;
         }

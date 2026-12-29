@@ -52,6 +52,9 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `spawnProtection` | `0` | Spawn protection: whole seconds (`0..=10`) a player's soldier takes no damage after it enters a battle, as the 2004 host's SPAWN INVINCIBILITY. Bots never have it. `0` is none, both games' start value; above it adds `sp=<seconds>` to the battle query and the soldier's HUD counts the seconds down |
 | `randomize` | `false` | Plays the rotation in a random order, as both original games' dedicated servers can: shuffled once each time the service starts; `config.json` keeps your order |
 | `spawnWave` | `15` | Seconds between the spawn waves of a Battlefront II (2005) battle, `0..=30`. The 2005 game spawns each team of a network battle in waves 15 s apart (a player waits 0 to 15 s after choosing, the hero taken from an offer and a battle's first spawn too); a lower value spawns sooner, `0` lets a player in as soon as he is ready (bots keep the mission's own wave). The spawn page's count follows it. A 2004 battle has no wave |
+| `botHold` | `"off"` | Holds a battle's first bot spawn so players can load in and choose a class: `"firstPlayer"` waits until the first player asks to spawn, `"countdown"` waits `botHoldSeconds` from the first player in who will play (not a spectator, not a player sitting the battle out), so a slow load cannot use it up. While it waits the battle's world does not advance: no bots, match clock, ticket loss, command post or flag progress, for a battle of either game and any mode, once per battle. The players in are sent the battle as it stands, so they can choose their class and command post, and a line says what the battle waits for (a client of Preview 503 or earlier shows it in the chat). A choice made while it waits is played on the first tick; a 2005 battle's `spawnWave` begins then. With `minPlayers` too, each battle waits for both. Nothing about it is in the battle query |
+| `botHoldSeconds` | `10` | The `"countdown"` hold's length in seconds (`1..=60`): how long every player gets to choose a class and spawn point once the first player is in |
+| `botHoldMaxSeconds` | `120` | The longest a `botHold` waits, in seconds (`10..=3600`), from the battle's load and again from the first player in: a battle nobody joins, or whose player never spawns, starts without one then, even below `minPlayers`, so an empty or bots-only server keeps rotating |
 | `recordPlayers` | `true` | Records who plays: a journal line for each join and leave (the player's name cleaned of control characters and cut to 32 characters, 8 leading characters of the key id, the battle, how long he stayed; never an address) and for each battle end (the human player count), and a row per player per battle in `operator.sqlite`'s `scores` table (`match`, `id`, `name`, `kills`, `deaths`, `points`, `updated`, plus `battle`, `game`, `map`, `joined`, `left` in seconds and `kind`: `player`, `spectator` or `sitout`; bots are never recorded). Written by a thread of its own that starts after the server has opened `operator.sqlite` (owner-only), so a slow disk never holds a battle; a file that cannot be written, is locked or is damaged costs a log line only, and the server runs on without local bans, scores or player rows. A config file with an error never records, whatever this says. Rows older than a year and beyond the newest 200000 are dropped. `bfeserver --players [--since YYYY-MM-DD]` lists the distinct players with first and last seen and their battles (read only). `false` records nothing |
 | `ai` | `"enhanced"` | Bots: `"enhanced"` (the Enhanced AI), `"classic"` (the original game's AI) or `"off"` (no bots). A new config gets `"enhanced"`; a `config.json` written by an older server has no `ai` key and keeps the Classic bots it had. The setup menu sets it (`a  Bots`) |
 | `gamePort` | `18451` | UDP game port and TCP `/info` port (`BFE_GAME_PORT` overrides) |
@@ -64,8 +67,9 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 
 The battle rules can also be given on the command line with `--serve`, over
 `config.json` for that run (the file keeps its own values): `--team-damage on|off`,
-`--spawn-protection SECONDS`, `--spawn-wave SECONDS` and `--randomize [on|off]`
-(`off` plays a `config.json` with `"randomize": true` in its own order). Each
+`--spawn-protection SECONDS`, `--spawn-wave SECONDS`, `--randomize [on|off]`
+(`off` plays a `config.json` with `"randomize": true` in its own order),
+`--bot-hold off|firstPlayer|countdown` and `--bot-hold-seconds SECONDS`. Each
 also takes `--flag=value`. A key in `config.json` that is not a setting (a
 misspelling) is named on stderr at start; the file keeps it.
 
@@ -277,5 +281,12 @@ heap allocations on the transport packet path.
   host waits for the endpoint to close either way.)
 - `POST /admin`: bearer-authenticated (`operator-token`, mode `0600`) JSON
   actions (`status`, `kick`, `ban`, `unban`, `stats`, `metrics`, `message`, `restart`,
-  `stop`, `reports`, `resolve-report`, `tunnel-offers`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
+  `idle`, `stop-if-empty`, `stop`, `reports`, `resolve-report`, `tunnel-offers`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
   WAL mode).
+
+The [hosting eggs](server-updates.md#pelican-and-pterodactyl) supply the
+child process ID as `pid` with both `idle` and `stop-if-empty`. The former
+checks readiness and occupancy. The latter repeats that check, closes
+admission and requests a graceful stop only on success. Both return
+`"idle": false` during loading, rotation or an active client session,
+including a spectator. A different process ID is an error.

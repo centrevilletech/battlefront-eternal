@@ -303,6 +303,7 @@ pub(super) enum UiAction {
     RowSelected(usize),
     RowActivated(usize),
     BackActivated,
+    ModsSkipped,
     ThemeChanged(usize),
     ProfileEdited(String),
     ProfileSaved(String),
@@ -450,6 +451,10 @@ impl SlintHost {
         {
             let q = actions.clone();
             root.on_back_activated(move || q.borrow_mut().push(UiAction::BackActivated));
+        }
+        {
+            let q = actions.clone();
+            root.on_mods_skipped(move || q.borrow_mut().push(UiAction::ModsSkipped));
         }
         {
             let q = actions.clone();
@@ -736,11 +741,21 @@ impl SlintHost {
             self.motion.hide(&self.root, shell);
             return;
         }
+        if shell.pictures_changed {
+            self.pictures.invalidate();
+            self.mp_models.preview_still = None;
+            self.mp_models.host_picture.take();
+            let mp = self.root.global::<MpModel>();
+            mp.set_host_has_picture(false);
+            mp.set_host_picture(Default::default());
+            mp.set_has_preview_image(false);
+        }
         self.pictures.poll();
         // Observe and publish Motion state BEFORE screens or models update so newly created
         // components capture the exact new Motion.move in their MotionClock.init.
         self.motion.sync(&self.root, shell, rendered_frame);
         super::slint_ia::sync_ia(&self.root, &self.ia_actions, shell, &mut self.pictures, true);
+        shell.pictures_changed = false;
         let (menu_theme, theme_idx) = match shell.app.settings.menu_theme.as_str() {
             "bf1" => ("bf1", 0),
             "bf2" => ("bf2", 1),
@@ -795,8 +810,9 @@ impl SlintHost {
         }
         // The update line, else why there is no sound when the output device did not open.
         let problem;
-        let update_text = if let Some(status) = shell.map_status() {
-            status
+        let mods = shell.map_status();
+        let update_text = if let Some(status) = &mods {
+            status.as_str()
         } else if shell.update_line.is_empty() {
             problem = crate::audio::problem();
             problem.as_str()
@@ -847,6 +863,7 @@ impl SlintHost {
         }
 
         self.root.set_mod_wait(shell.mod_wait(id).unwrap_or_default().into());
+        self.root.set_mod_wait_skip(shell.can_skip_mods(id));
         let editing = shell.app.profile.editing;
         self.root.set_profile_editing(editing);
         self.root
@@ -1048,6 +1065,10 @@ impl SlintHost {
                     shell.handle_key("Enter", settings, audio_router)
                 }
                 UiAction::BackActivated => shell.handle_key("Escape", settings, audio_router),
+                UiAction::ModsSkipped => {
+                    shell.skip_mods(settings);
+                    shell.flush_events(settings, audio_router)
+                }
                 UiAction::ThemeChanged(index) => {
                     let theme = ["bf1", "bf2", "eternal"][index.min(2)];
                     shell.app.settings.menu_theme = theme.into();

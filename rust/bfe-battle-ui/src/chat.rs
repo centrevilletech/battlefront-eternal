@@ -5,6 +5,10 @@
 pub const CHAT_LIMIT: usize = 240;
 /// The most characters the 2005 game lets a player type.
 pub const SWBF2_CHAT_LIMIT: usize = 62;
+/// How long the shared chat box shows a line while chat is closed.
+const LINE_SECONDS: u32 = 12;
+/// How long a global or team line stays in either game with the longer chat duration.
+pub const LONG_CHAT_SECONDS: u32 = 30;
 
 /// Chat channel (`global`, `team`, or `server`).
 ///
@@ -101,13 +105,23 @@ impl ChatMessage {
 #[derive(Clone, Debug, Default)]
 pub struct ChatLog {
     pub messages: Vec<ChatMessage>,
+    /// The chatDuration setting: whether the players' lines stay longer.
+    pub long: bool,
 }
 
 impl ChatLog {
+    /// Whether the shared chat box still shows `message` at `now_ms` while chat is closed.
+    /// The longer duration leaves the server's announcements their usual time.
+    pub fn is_recent(&self, message: &ChatMessage, now_ms: f64) -> bool {
+        let long = self.long && message.channel != ChatChannel::Server;
+        now_ms - message.time <= f64::from(if long { LONG_CHAT_SECONDS } else { LINE_SECONDS }) * 1000.
+    }
+
     /// Creates an empty `ChatLog` pre-sized for the 8-message ring capacity.
     pub fn new() -> Self {
         Self {
             messages: Vec::with_capacity(8),
+            long: false,
         }
     }
 
@@ -161,13 +175,13 @@ impl ChatLog {
     }
 
     /// Returns messages visible at `now_ms` (all messages while `chat_open` is `true`,
-    /// or those within 12,000 ms otherwise).
+    /// or the [recent](Self::is_recent) ones otherwise).
     ///
     /// Opening the chat box reveals the full 8-message history even if older lines had faded out.
     pub fn visible_messages(&self, chat_open: bool, now_ms: f64) -> Vec<&ChatMessage> {
         self.messages
             .iter()
-            .filter(|m| chat_open || now_ms - m.time <= 12_000.0)
+            .filter(|m| chat_open || self.is_recent(m, now_ms))
             .collect()
     }
 }
@@ -347,6 +361,36 @@ mod transport_tests {
         assert_eq!(line(ChatChannel::Server, "Cedar"), "[SERVER] ");
         assert_eq!(line(ChatChannel::Global, ""), "");
         assert_eq!(line(ChatChannel::Team, ""), "[TEAM] ");
+    }
+
+    #[test]
+    fn the_longer_duration_keeps_player_lines_and_no_announcement() {
+        let mut log = ChatLog::new();
+        for channel in ["global", "team", "server"] {
+            log.receive(channel, "Cedar", "hold", 1_000.).unwrap();
+        }
+        let shown = |log: &ChatLog, open, now| log.visible_messages(open, now).iter().map(|m| m.channel).collect::<Vec<_>>();
+        let all = [ChatChannel::Global, ChatChannel::Team, ChatChannel::Server];
+        // As released: every line for twelve seconds.
+        assert_eq!(shown(&log, false, 13_000.), all);
+        assert_eq!(shown(&log, false, 13_001.), []);
+        log.long = true;
+        assert_eq!(shown(&log, false, 13_000.), all);
+        assert_eq!(shown(&log, false, 13_001.), all[..2]);
+        assert_eq!(shown(&log, false, 31_000.), all[..2]);
+        assert_eq!(shown(&log, false, 31_001.), []);
+        // Opening chat still brings back the kept history.
+        assert_eq!(shown(&log, true, 60_000.), all);
+    }
+
+    #[test]
+    fn a_longer_stay_keeps_the_same_eight_newest_lines() {
+        let mut log = ChatLog { long: true, ..ChatLog::new() };
+        for i in 0..10 {
+            log.receive("team", "Cedar", &i.to_string(), f64::from(i)).unwrap();
+        }
+        let shown: Vec<_> = log.visible_messages(false, 29_000.).iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(shown, ["2", "3", "4", "5", "6", "7", "8", "9"]);
     }
 
     #[test]

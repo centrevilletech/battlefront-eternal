@@ -2109,7 +2109,7 @@ impl BattleController {
         let bytes = files
             .read_played(&format!("maps/{map_id}/map.json"))
             .ok_or("missing map mission metadata")?;
-        let source = bfe_content::json::parse_bytes(&bytes).map_err(|e| e.to_string())?;
+        let source = bfe_content::json::parse_bytes(&bytes).map_err(|e| format!("maps/{map_id}/map.json: {e}"))?;
         let policy = initial_policy(&source, &era);
         let (side, unit) = (policy.side, policy.class_name);
         let population = swbf1_population(
@@ -2803,11 +2803,11 @@ impl BattleController {
         Ok(())
     }
 
-    pub(super) fn menu_chat(&mut self, band: Option<f64>) -> Option<slint::Image> {
+    pub(super) fn menu_chat(&mut self, band: Option<f64>, paint_entry: bool) -> Option<slint::Image> {
         let screen = self.mission_screen.as_mut()?;
         let tick = self.authority.receiver().mission_view.as_deref()?.tick;
         let fraction = (self.input_accumulator / STEP).clamp(0., 1.) as f32;
-        screen.menu_chat(&mut self.chat, self.elapsed_s * 1000., tick, fraction, self.size, band)
+        screen.menu_chat(&mut self.chat, self.elapsed_s * 1000., (tick, fraction), self.size, band, paint_entry)
     }
 
     /// A 2005 mission's team icons stand on the launcher's stage as its emblems.
@@ -3331,6 +3331,7 @@ impl BattleController {
         self.scene.arrivals_enhanced = settings.interface.get_string("destructionEffects") == "enhanced";
         // The effect looks the client reads the same two settings for.
         let own_kills_only = settings.interface.get_string("killFeed") == "own";
+        self.chat.log.long = settings.interface.get_string("chatDuration") == "long";
         if let Some(online) = &mut self.scene.online {
             online.hud.set_own_kills_only(own_kills_only);
             let enhanced = |name: &str| settings.interface.get_string(name) != "classic";
@@ -3729,12 +3730,13 @@ impl BattleController {
             browsing: self.spawn_wait.browsing,
             due: self.spawn_port.mission.deploy_due,
             no_reinforcements,
+            over: self.authority.receiver().waiting_for_players.is_some(),
             ..Default::default()
         };
         if let (Some(o), Some(pick)) = (o, self.spawn_answer.pick()) {
             // The battle's record of him: chosen as which class.
             let me = o.local_character;
-            facts.over = o.score.outcome.is_some();
+            facts.over |= o.score.outcome.is_some();
             facts.chosen = o.deploying;
             facts.class = me.and_then(|(slot, _)| o.roster.get(slot).copied().flatten()).and_then(|p| p.class);
             if self.spawn_answer.hero_pick() {
@@ -3906,9 +3908,16 @@ impl BattleController {
         // Apply the sight once, after assist and before local and online delivery
         // split. Pending commands retain the sensitivity they were sampled with.
         if self.live_turret_input(active_gameplay) {
-            let rates = self.rate_turret();
+            use crate::online::cameras::Turning;
+            let turning = if self.authority.receiver().in_space_chair() {
+                Turning::Chair
+            } else if self.rate_turret() {
+                Turning::Rates
+            } else {
+                Turning::Servo
+            };
             if let Some(online) = &mut self.scene.online {
-                online.cameras.turret_input(&mut commands, &actions, rates);
+                online.cameras.turret_input(&mut commands, &actions, turning);
             }
         }
         let (command, look, flight, view) = commands;
@@ -6843,13 +6852,28 @@ mod family_tests {
     const UNPREPARED: &str = "Content: missing mission world";
 
     fn prepare(request: BattleRequest, index: usize) -> String {
+        prepare_from(std::path::Path::new("/nonexistent/content"), request, index)
+    }
+
+    fn prepare_from(root: &std::path::Path, request: BattleRequest, index: usize) -> String {
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
-        let root = std::path::Path::new("/nonexistent/content");
         let planned = request.battle_at(index);
         let played = crate::app::instant::battle_root(root, planned.family, planned.map);
         BattleController::prepare_instant_action(played, request, index, &BotSettings::default(), super::IaPlayer { audio_language: "", name: "Pilot", career: None }, textures, |_| {})
             .err()
             .unwrap_or_default()
+    }
+
+    // A player's log names the damaged file.
+    #[test]
+    fn a_damaged_2004_map_record_is_named() {
+        let library = tempfile::tempdir().unwrap();
+        let map = library.path().join("maps/nab2");
+        std::fs::create_dir_all(&map).unwrap();
+        std::fs::write(map.join("map.json"), b"!{}").unwrap();
+        let request = BattleRequest::from_rotation(None, None, parse_rotation(Some("nab2:rep")), 0, false).unwrap();
+        let error = prepare_from(library.path(), request, 0);
+        assert!(error.starts_with("maps/nab2/map.json: "), "{error}");
     }
 
     // The planned battle is what preparation plays and what the loading screen shows.

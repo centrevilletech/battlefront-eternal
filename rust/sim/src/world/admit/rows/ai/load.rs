@@ -7,7 +7,7 @@ use crate::gen::*;
 use crate::world::admit::{AdmitError, Options};
 use bfe_content::battle::Battle;
 use bfe_content::files::Files;
-use bfe_content::js::{js_max, to_number};
+use bfe_content::js::{js_max, js_min, to_number};
 use bfe_content::mission::select_ai_mission;
 use bfe_content::value::Value;
 use std::rc::Rc;
@@ -211,6 +211,8 @@ pub struct SetupFacts {
     /// contains mobile command posts.
     pub navigation_posts: Vec<AiNavPost>,
     pub unit_scale: f64,
+    /// The most soldiers the roster holds a team, whatever the mission asks for.
+    pub most_a_team: f64,
     pub tier: f64,
 }
 
@@ -228,6 +230,7 @@ impl Default for SetupFacts {
             posts: 0,
             navigation_posts: Vec::new(),
             unit_scale: 1.0,
+            most_a_team: f64::INFINITY,
             tier: 2.0,
         }
     }
@@ -269,6 +272,11 @@ fn count(value: f64, name: &str) -> Result<u32, AdmitError> {
     }
 }
 
+/// The soldiers a team's roster takes. The 2005 game's scripts may raise it; the 2004
+/// game's never do, so a mod asking for thousands (2,300 a side) gets no more than this
+/// before the battle settles on `MAX_TEAM_SIZE`.
+pub const ROSTER_CAPACITY: f64 = 200.0;
+
 pub fn setup_rows(
     strings: &mut dyn AiInterner,
     options: &Options,
@@ -284,9 +292,9 @@ pub fn setup_rows(
         .filter(|c| c.get("name").and_then(Value::as_str) == Some("SetUnitCount"))
     {
         let args = call.get("args");
-        let scaled = js_max(
-            0.0,
-            (to_number(args.and_then(|a| a.at(1))) * facts.unit_scale).ceil(),
+        let scaled = js_min(
+            facts.most_a_team,
+            js_max(0.0, (to_number(args.and_then(|a| a.at(1))) * facts.unit_scale).ceil()),
         );
         total += scaled;
         if to_number(args.and_then(|a| a.at(0))) > 2.0 {
@@ -497,7 +505,7 @@ pub fn roster_rows_with_pads(
         unit_scale,
         heroes: options.heroes,
         demo: false,
-        capacity: 200.0,
+        capacity: ROSTER_CAPACITY,
         prepared: prepared_names,
         pads,
         hero_names,

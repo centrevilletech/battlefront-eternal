@@ -341,11 +341,12 @@ fn choice_labels(choices: &[(String, String)]) -> Vec<SharedString> {
 
 /// Resolves a server's current battle still source `(cache_key, root_dir, rel_path)` from
 /// the player's prepared files so [`super::slint_pictures::AsyncPictureCache`] can decode it
-/// off the render thread.
+/// off the render thread. Without a root, the path is the map's picture as the map lists show it
+/// (an add-on's 2004 map: the game has no plan of it).
 fn still_source(
     shell: &ShellHost,
     server: &bfe_online::browser::ServerEntry,
-) -> Option<(String, std::path::PathBuf, String)> {
+) -> Option<(String, Option<std::path::PathBuf>, String)> {
     let family = current_game(server)?;
     let map = server
         .battle
@@ -361,7 +362,7 @@ fn still_source(
         bfe_family::GameFamily::Swbf2 => {
             let bare = bfe_family::swbf2::bare_map(map).unwrap_or(map);
             (
-                bfe_shell::data::swbf2_dir(content),
+                Some(bfe_shell::data::swbf2_dir(content)),
                 data.swbf2_pictures.get(bare)?.clone(),
             )
         }
@@ -370,11 +371,13 @@ fn still_source(
                 .maps
                 .iter()
                 .find(|m| m.family == family && m.has_browser_id(map))?;
-            let url = data.textures.get(&shown.preview_still())?;
-            (
-                bfe_content::layout::family_dir(content, family),
-                url.trim_start_matches('/').to_string(),
-            )
+            match data.textures.get(&shown.preview_still()).filter(|_| shown.mod_id.is_none()) {
+                Some(url) => (
+                    Some(bfe_content::layout::family_dir(content, family)),
+                    url.trim_start_matches('/').to_string(),
+                ),
+                None => (None, data.map_pictures.get(&shown.prefixed_id())?.clone()),
+            }
         }
     };
     Some((format!("{}/{map}", family.as_str()), root, path))
@@ -1352,7 +1355,11 @@ impl SlintHost {
                         .as_ref()
                         .is_some_and(|(cur, ready)| *ready && *cur == key);
                     if !already_ready {
-                        match self.pictures.get_still(&key, &root, &rel_path) {
+                        let still = match &root {
+                            Some(root) => self.pictures.get_still(&key, root, &rel_path),
+                            None => self.pictures.get_file(&shell.app.data, &rel_path),
+                        };
+                        match still {
                             PictureLookup::Ready(Some(still)) => {
                                 mp.set_preview_image(still);
                                 mp.set_has_preview_image(true);
@@ -1511,7 +1518,7 @@ impl SlintHost {
                     .as_ref()
                     .is_some_and(|(cur, ready)| *ready && *cur == path);
                 if !already_ready {
-                    match self.pictures.get_file(&path) {
+                    match self.pictures.get_file(&shell.app.data, &path) {
                         PictureLookup::Ready(image) => {
                             mp.set_host_has_picture(image.is_some());
                             mp.set_host_picture(image.unwrap_or_default());
@@ -1521,7 +1528,8 @@ impl SlintHost {
                             if host_shown.as_ref().map(|(cur, _)| cur.as_str())
                                 != Some(path.as_str())
                             {
-                                mp.set_host_has_picture(false);
+                                // An empty frame until it comes, so the text beside it stays put.
+                                mp.set_host_has_picture(picker.family == bfe_family::GameFamily::Swbf1);
                                 mp.set_host_picture(Default::default());
                                 *host_shown = Some((path, false));
                             }

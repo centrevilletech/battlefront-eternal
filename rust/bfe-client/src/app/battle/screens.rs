@@ -57,6 +57,7 @@ pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interf
     // AIMING RETICLE: Enhanced unless it says "classic", as for the 2004 reticle.
     screens.reticle.enhanced = settings.get_string("reticleEffects") != "classic";
     screens.tooltips = settings.get_bool("gameplayTips");
+    screens.long_chat = settings.get_string("chatDuration") == "long";
     // The game pad's captions stay through a settings change (`set_pad_captions`).
     if screens.pad_hints.is_empty() {
         screens.takeoff_key = crate::app::control_strings::takeoff_caption(GameFamily::Swbf2, settings, |key| {
@@ -192,6 +193,17 @@ mod tests {
             apply_screen_bindings(&mut screens, &settings);
             assert_eq!(screens.tooltips, on);
             assert_eq!(screens.keyboard_hints.len(), bfe_battle_ui::battle2::tips::DEFS.len());
+        }
+    }
+
+    #[test]
+    fn the_chat_duration_setting_reaches_the_battle() {
+        let mut settings = bfe_interface::Settings::new();
+        let mut screens = Screens::new(Default::default());
+        for (value, long) in [("standard", false), ("long", true), ("standard", false)] {
+            settings.set("chatDuration", value);
+            apply_screen_bindings(&mut screens, &settings);
+            assert_eq!(screens.long_chat, long);
         }
     }
 

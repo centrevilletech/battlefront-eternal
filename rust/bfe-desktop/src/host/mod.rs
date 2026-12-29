@@ -335,6 +335,15 @@ pub struct HostOptions {
     /// II battles. Unset: the game's 15.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_wave: Option<u8>,
+    /// The host page's Hold Bots at Start (`botHold` in `config.json`): `"firstPlayer"` waits
+    /// for the first player to spawn, `"countdown"` gives `bot_hold_seconds` from the first
+    /// player in to choose a class. Unset: off, the battle starts at once as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_hold: Option<String>,
+    /// The host page's start countdown in seconds (`botHoldSeconds` in `config.json`, 1 to
+    /// 60), with a `bot_hold` of `"countdown"`. Unset: the server's ten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_hold_seconds: Option<u32>,
 }
 
 /// The Conquest, Capture the Flag, Space Assault and Hunt pages' values a host passes to its
@@ -438,6 +447,8 @@ impl Serialize for HostOptions {
             self.show_names.is_some(),
             self.spawn_protection.is_some_and(|n| (1..=10).contains(&n)),
             self.spawn_wave.is_some_and(|n| n <= 30 && n != 15),
+            self.bot_hold.as_deref().is_some_and(|mode| matches!(mode, "firstPlayer" | "countdown")),
+            self.bot_hold.as_deref() == Some("countdown") && self.bot_hold_seconds.is_some_and(|n| (1..=60).contains(&n) && n != 10),
         ];
         let mut out = serializer.serialize_struct("HostOptions", 6 + optional.iter().filter(|written| **written).count())?;
         out.serialize_field("name", &self.name)?;
@@ -474,6 +485,8 @@ impl Serialize for HostOptions {
         optional!(optional[16], "showNames", &self.show_names);
         optional!(optional[17], "spawnProtection", &self.spawn_protection);
         optional!(optional[18], "spawnWave", &self.spawn_wave);
+        optional!(optional[19], "botHold", &self.bot_hold);
+        optional!(optional[20], "botHoldSeconds", &self.bot_hold_seconds);
         out.end()
     }
 }
@@ -509,6 +522,8 @@ impl Default for HostOptions {
             show_names: None,
             spawn_protection: None,
             spawn_wave: None,
+            bot_hold: None,
+            bot_hold_seconds: None,
         }
     }
 }
@@ -533,6 +548,10 @@ impl HostOptions {
         }
         // The host rules' ranges, as the Host page offers them.
         if self.spawn_protection.is_some_and(|n| n > 10) || self.spawn_wave.is_some_and(|n| n > 30) {
+            return Err("Invalid host settings".to_string());
+        }
+        if self.bot_hold.as_deref().is_some_and(|mode| !matches!(mode, "off" | "firstPlayer" | "countdown"))
+            || self.bot_hold_seconds.is_some_and(|n| !(1..=60).contains(&n)) {
             return Err("Invalid host settings".to_string());
         }
         // A 2005 map follows the shared 2005 field rules (its side names its era).
@@ -680,6 +699,14 @@ impl HostOptions {
         }
         if let Some(seconds) = self.spawn_wave.filter(|n| *n <= 30 && *n != 15) {
             obj.insert("spawnWave".to_string(), json!(seconds));
+        }
+        if let Some(mode) = self.bot_hold.as_deref().filter(|mode| matches!(*mode, "firstPlayer" | "countdown")) {
+            obj.insert("botHold".to_string(), Value::String(mode.to_string()));
+            if mode == "countdown" {
+                if let Some(seconds) = self.bot_hold_seconds.filter(|n| (1..=60).contains(n) && *n != 10) {
+                    obj.insert("botHoldSeconds".to_string(), json!(seconds));
+                }
+            }
         }
 
         Value::Object(obj)
@@ -1084,6 +1111,8 @@ pub struct HostControllerConfig {
     pub engine_root: PathBuf,
     /// Prepared game content directory (`contentRoot` in the desktop host).
     pub content_root: PathBuf,
+    /// The player's mods, alongside the server state even when the library lives elsewhere.
+    pub mods_dir: PathBuf,
     /// Host state directory (`<userData>/server` in the desktop host, containing `config.json`,
     /// `operator-token`, `operator.sqlite`, `hosting.log`, and `attach.json`).
     pub state_root: PathBuf,
@@ -1102,7 +1131,7 @@ pub struct HostControllerConfig {
     pub systemd_run_program: String,
     /// Program name/path for `systemctl` (defaults to `"systemctl"`).
     pub systemctl_program: String,
-    /// Number of readiness poll iterations in `start()` (defaults to `120`).
+    /// Number of readiness polls (defaults to `120`) without a reply that a battle is loading.
     pub ready_poll_attempts: usize,
     /// Delay between readiness poll iterations in milliseconds (defaults to `500` ms; `120 * 500 ms = 60 s`).
     pub ready_poll_interval: Duration,
@@ -1130,6 +1159,7 @@ impl HostControllerConfig {
             executable,
             engine_root,
             content_root,
+            mods_dir: state_root.with_file_name("mods"),
             state_root,
             admin_port,
             game_port,
@@ -1166,44 +1196,80 @@ struct ControllerInner {
     unit: Option<String>,
 }
 
-/// Verifies that prepared `common/common.json` and `maps/<map>/map.json` files
-/// exist for the selected map and every playlist entry through `family_dir`.
-fn check_host_content_present(content_root: &Path, options: &HostOptions) -> Result<(), String> {
-    // The primary map is of the options' own game (a 2005 map's bare id names no game).
-    let (named_family, map_id) = GameFamily::split_id(&options.map);
-    let map_family = if named_family.is_default() { options.family } else { named_family };
-    let primary = match map_family {
-        GameFamily::Swbf1 => None,
-        GameFamily::Swbf2 => options.swbf2_entry(),
-    };
-    if !map_prepared(content_root, map_family, map_id, primary.as_ref()) {
-        return Err("Import the selected map from your game before hosting.".to_string());
-    }
-    for entry in &options.playlist {
-        let prepared = if swbf2::is_entry(entry) {
-            // An entry that does not read as a 2005 battle is left to `validate`.
-            swbf2::Entry::parse_complete(entry)
-                .is_none_or(|parsed| map_prepared(content_root, GameFamily::Swbf2, &parsed.map, Some(&parsed)))
-        } else {
-            map_id_from_rotation_entry(entry).is_none_or(|map| map_prepared(content_root, GameFamily::Swbf1, map, None))
-        };
-        if !prepared {
-            return Err("Import the selected map from your game before hosting.".to_string());
-        }
-    }
-    Ok(())
+/// A failed start can point to a specific playlist entry, even with random order on.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HostStartError {
+    pub mission: Option<String>,
+    pub message: String,
 }
 
-// A map is prepared when its game's common files and the map's own file are there, and for a
-// 2005 battle also that battle's mission (`maps/<map>/scripts/<era>-<mode>.json`).
-fn map_prepared(content_root: &Path, family: GameFamily, map: &str, mission: Option<&swbf2::Entry>) -> bool {
-    let root = family_dir(content_root, family);
-    let mission_ready = mission.is_none_or(|entry| {
-        entry.era.as_deref().is_some_and(|era| {
-            root.join("maps").join(map).join("scripts").join(format!("{era}-{}.json", entry.mode)).is_file()
-        })
-    });
-    root.join("common").join("common.json").is_file() && root.join("maps").join(map).join("map.json").is_file() && mission_ready
+impl From<String> for HostStartError {
+    fn from(message: String) -> Self {
+        Self { mission: None, message }
+    }
+}
+
+/// Check the rotation the server will play. Reconstructing its first battle
+/// from the faction would lose custom eras. Check each game's receipts once,
+/// leaving composition and full mission admission to the server.
+fn check_host_content_present(content: &Path, mods: &Path, options: &HostOptions) -> Result<(), HostStartError> {
+    use bfe_content::mods::{battle_mods, enabled_prepared, enabled_records, scan_installed_records, ModRecord};
+    let mut games = BTreeMap::new();
+    for id in options.effective_rotation() {
+        let later = swbf2::Entry::parse_complete(&id);
+        let (family, map) = match &later {
+            Some(entry) => (GameFamily::Swbf2, entry.map.as_str()),
+            None => (GameFamily::Swbf1, map_id_from_rotation_entry(&id).ok_or_else(|| "Invalid host settings".to_string())?),
+        };
+        let missing = |reason: String| HostStartError {
+            mission: Some(id.clone()),
+            message: format!("{id} {reason}"),
+        };
+        let root = family_dir(content, family);
+        if !root.join("common/common.json").is_file() {
+            return Err(missing(format!("needs {}. Import the game or remove this battle.", family.title())));
+        }
+        let (active, outdated) = games.entry(family).or_insert_with(|| {
+            let active = enabled_prepared(mods, family, None);
+            let outdated = if family == GameFamily::Swbf2 && active.is_empty() {
+                enabled_records(mods, family, None).into_iter().find(ModRecord::needs_swbf2_refresh)
+            } else {
+                None
+            };
+            (active, outdated)
+        });
+        // The server refuses to advertise a new version while playing an old one.
+        let (stock, layers) = battle_mods(content, family, map, active);
+        if let Some(old) = outdated.as_ref().or_else(|| layers.iter().map(|(m, _)| *m).find(|m| m.prepared_stale)) {
+            return Err(missing(format!("needs an updated mod. Prepare {} again in Mods.", old.name)));
+        }
+
+        // On a new map only the last provider plays. On an original map each
+        // provider can add missions, borrowing the game's map and common files.
+        let offers = |record: &ModRecord| record.game == family && record.missions.iter().any(|m| {
+            m.map == map && later.as_ref().is_none_or(|entry| m.era == entry.played_era() && m.mode == entry.mode)
+        });
+        let provider = layers.iter().rev().find(|(m, plays)| (stock || *plays) && offers(m));
+        let extra = provider.and_then(|(m, _)| {
+            let dir = m.prepared_dir(mods, m.prepared_generation?);
+            Some(family_dir(&dir, family).join("maps").join(map))
+        });
+        let folder = root.join("maps").join(map);
+        let has = |file: &str| folder.join(file).is_file() || extra.as_ref().is_some_and(|dir| dir.join(file).is_file());
+        let file = if !has("map.json") {
+            "map"
+        } else if later.as_ref().is_some_and(|entry| !has(&format!("scripts/{}-{}.json", entry.played_era(), entry.mode))) {
+            "mission script"
+        } else {
+            continue;
+        };
+        let name = provider.map(|(m, _)| m.name.clone()).or_else(|| {
+            scan_installed_records(mods).unwrap_or_default().into_iter().find(offers).map(|m| m.name)
+        });
+        let fix = name.map_or_else(|| format!("Import {}", family.title()), |name| format!("Enable and prepare {name} in Mods"));
+        return Err(missing(format!("is missing its {file}. {fix} or remove this battle.")));
+    }
+    Ok(())
 }
 
 impl HostController {
@@ -1431,6 +1497,10 @@ impl HostController {
     pub fn join_info(&self) -> Result<HostJoinInfo, String> {
         // Verify `/admin` reports `status == "running"` (`if (current.status !== 'running') throw Error('Hosted server is still starting')`).
         let current = self.admin(&json!({ "action": "status" }))?;
+        self.join_running(&current)
+    }
+
+    fn join_running(&self, current: &Value) -> Result<HostJoinInfo, String> {
         if current.get("status").and_then(Value::as_str) != Some("running") {
             return Err("Hosted server is still starting".to_string());
         }
@@ -1506,10 +1576,12 @@ impl HostController {
 
     /// Starts a detached `bfeserver` instance with `options`, or attaches to the existing server if
     /// one is already running (`async function start(options)` in the desktop host).
-    ///
-    /// Preserves the exact validation rules, file permissions (`0600`), environment variables,
-    /// 60-second readiness poll loop (120 * 500 ms), and error strings of the desktop host.
     pub fn start(&self, options: &HostOptions) -> Result<HostJoinInfo, String> {
+        self.start_from_menu(options).map_err(|error| error.message)
+    }
+
+    /// As [`Self::start`], returning the failed mission separately for the playlist editor.
+    pub fn start_from_menu(&self, options: &HostOptions) -> Result<HostJoinInfo, HostStartError> {
         // Step 1: If a server is already active in `<state_root>`, attach to it instead of spawning a second `bfeserver`
         // (`const current = await status(); if (current.active) return joinInfo();` in the desktop host).
         let mut current = self.status();
@@ -1517,12 +1589,12 @@ impl HostController {
             // A server of this folder is winding down (stopped from elsewhere, or a stop whose wait ran
             // out): a new one must not start on its ports until it has gone.
             if !self.wait_until_gone() {
-                return Err("The previous server is still stopping. Try again in a moment.".to_string());
+                return Err("The previous server is still stopping. Try again in a moment.".to_string().into());
             }
             current = self.status();
         }
         if current.active {
-            return self.join_info();
+            return self.join_info().map_err(Into::into);
         }
 
         // Step 2: Validate `options` (`if (!options || ...) throw Error('Invalid host settings')`).
@@ -1539,14 +1611,15 @@ impl HostController {
         // Step 3: Require online privacy notice consent before public hosting
         // (`if (options.mode === 'public' && !await consent()) throw Error('Accept the online privacy notice before hosting publicly.')`).
         if options.mode == HostMode::Public && !self.config.online_consent {
-            return Err("Accept the online privacy notice before hosting publicly.".to_string());
+            return Err("Accept the online privacy notice before hosting publicly.".to_string().into());
         }
 
-        // Step 4: Verify prepared content (`common/common.json` and `maps/<map>/map.json`)
-        // through the family content root before spawning `bfeserver`.
-        let content_root = &self.config.content_root;
-        check_host_content_present(content_root, options)?;
+        check_host_content_present(&self.config.content_root, &self.config.mods_dir, options)?;
+        self.spawn_server(options).map_err(Into::into)
+    }
 
+    fn spawn_server(&self, options: &HostOptions) -> Result<HostJoinInfo, String> {
+        let content_root = &self.config.content_root;
         // Step 5: Verify that the bundled `bfeserver` executable exists
         // (`throw Error('The server runtime is missing. Install the complete desktop release.')`).
         if !self.config.executable.is_file() {
@@ -1560,12 +1633,13 @@ impl HostController {
         ensure_dir_mode_700(&self.config.state_root)?;
 
         // Step 6: Write `<state_root>/config.json` with mode `0600` using strictly valid `bfeserver` config keys.
-        let server_cfg = options.to_server_config_json(
+        let mut server_cfg = options.to_server_config_json(
             &self.config.engine_root,
             content_root,
             self.config.game_port,
             &self.config.master_url,
         );
+        server_cfg["modsDir"] = json!(self.config.mods_dir.to_string_lossy());
         let cfg_bytes = serde_json::to_vec_pretty(&server_cfg)
             .map_err(|e| format!("Failed to serialize server config: {e}"))?;
         write_file_mode_600(&self.config_path(), &cfg_bytes)?;
@@ -1679,10 +1753,11 @@ impl HostController {
             child = Some(spawned);
         }
 
-        // Step 10: Poll `join_info()` up to `ready_poll_attempts` (120 * 500 ms = 60 s), checking
-        // whether the child process or transient systemd unit exited early on each iteration
-        // (`const ready = (async () => { for (let i = 0; i < 120; i++) ... })()` in the desktop host).
-        for i in 0..self.config.ready_poll_attempts {
+        // The server checks every battle before opening the game port. A large mod
+        // rotation can take minutes. Give it up to ten minutes while it answers
+        // "loading", keeping the one-minute limit for an unresponsive server.
+        let mut attempts = self.config.ready_poll_attempts;
+        for i in 0..attempts.saturating_mul(10) {
             if let Some(ref unit_name) = unit {
                 if i > 0
                     && !unit_active_with_program(&self.config.systemctl_program, unit_name)
@@ -1703,14 +1778,34 @@ impl HostController {
                 }
             }
 
-            if let Ok(info) = self.join_info() {
-                return Ok(info);
+            let current = self.admin(&json!({ "action": "status" }));
+            if current.as_ref().is_ok_and(|s| s["status"] == "fault") {
+                // It will not recover by itself, and left running it would keep the next start out.
+                let reason = self.fault_reason();
+                let _ = self.stop();
+                return Err(reason.unwrap_or_else(|| "The server could not load the battle. See the hosting log.".to_string()));
+            }
+            if !current.as_ref().is_ok_and(|s| s["status"] == "loading") {
+                if let Ok(info) = current.and_then(|s| self.join_running(&s)) {
+                    return Ok(info);
+                }
+                attempts -= 1;
+                if attempts == 0 {
+                    break;
+                }
             }
 
             thread::sleep(self.config.ready_poll_interval);
         }
 
         Err("The server is still starting. Check its status or hosting log.".to_string())
+    }
+
+    /// Why the server refused its rotation, from `GET /healthz`.
+    fn fault_reason(&self) -> Option<String> {
+        let (_, body) = loopback_http_request(self.config.admin_port, "GET", "/healthz", &[], None, self.config.http_timeout).ok()?;
+        let health: Value = serde_json::from_slice(&body).ok()?;
+        health["error"].as_str().map(str::to_string)
     }
 
     /// Stops the hosted server gracefully via `POST /admin` `{"action": "stop"}` using the
@@ -2213,6 +2308,40 @@ mod tests {
         }
     }
 
+    // The bot hold reaches the server's config only when the host sets it: the countdown's own
+    // ten seconds write nothing, other seconds reach botHoldSeconds next to the mode, and a
+    // mode or seconds outside the Host page's ranges are refused and never written.
+    #[test]
+    fn bot_hold_reaches_the_servers_config_only_when_set() {
+        let mut opts = HostOptions { max_players: 8, ..HostOptions::default() };
+        let start = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert!(start.get("botHold").is_none() && start.get("botHoldSeconds").is_none());
+        assert!(!serde_json::to_string(&opts).unwrap().contains("botHold"));
+        opts.bot_hold = Some("firstPlayer".into());
+        let set = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!(set["botHold"], json!("firstPlayer"));
+        assert!(set.get("botHoldSeconds").is_none(), "seconds belong to the countdown only");
+        (opts.bot_hold, opts.bot_hold_seconds) = (Some("countdown".into()), Some(10));
+        let set = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!(set["botHold"], json!("countdown"));
+        assert!(set.get("botHoldSeconds").is_none(), "the ten seconds the server starts from write nothing");
+        opts.bot_hold_seconds = Some(25);
+        let set = opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        assert_eq!(set["botHoldSeconds"], json!(25));
+        let back: HostOptions = serde_json::from_str(&serde_json::to_string(&opts).unwrap()).unwrap();
+        assert_eq!((back.bot_hold.as_deref(), back.bot_hold_seconds), (Some("countdown"), Some(25)));
+        for (mode, seconds) in [(Some("later".to_string()), None), (Some("countdown".into()), Some(0)), (Some("countdown".into()), Some(61))] {
+            let odd = HostOptions { bot_hold: mode.clone(), bot_hold_seconds: seconds, ..opts.clone() };
+            assert_eq!(odd.validate(), Err("Invalid host settings".to_string()), "{mode:?} {seconds:?}");
+            let serialized = serde_json::to_string(&odd).unwrap();
+            assert!(!serialized.contains("botHoldSeconds"), "{serialized}");
+            if mode.as_deref() == Some("later") {
+                assert!(!serialized.contains("botHold"), "{serialized}");
+                assert!(odd.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL).get("botHold").is_none());
+            }
+        }
+    }
+
     /// Verifies that `HostController::start` returns the exact error strings from the desktop host
     /// when online consent, prepared map data, or the `bfeserver` binary is missing.
     #[test]
@@ -2238,12 +2367,10 @@ mod tests {
             "Accept the online privacy notice before hosting publicly."
         );
 
-        // LAN mode with missing prepared map fails with the exact map import message.
+        // LAN mode identifies the battle and the game data that is missing.
         pub_opts.mode = HostMode::Lan;
-        assert_eq!(
-            controller.start(&pub_opts).unwrap_err(),
-            "Import the selected map from your game before hosting."
-        );
+        let error = controller.start(&pub_opts).unwrap_err();
+        assert!(error.contains("swbf1/nab2:rep:conquest") && error.contains("Battlefront (2004)"));
 
         // Create content; now missing server binary is reported.
         create_fake_content_dir(&content_root);
@@ -2276,10 +2403,9 @@ mod tests {
         let cfg = HostControllerConfig::new(dir.join("state"), dir.join("content"));
         let controller = HostController::new(cfg).unwrap();
         // The build plays both games: what stops a host is game data not prepared.
-        let unprepared = "Import the selected map from your game before hosting.";
-        assert_eq!(controller.start(&later).unwrap_err(), unprepared);
+        assert!(controller.start(&later).unwrap_err().contains("swbf2/kam9:gcw:hunt"));
         let mixed = HostOptions { playlist: vec!["swbf1/nab2:rep:conquest".into(), "swbf2/kam9:gcw:hunt".into()], ..HostOptions::default() };
-        assert_eq!(controller.start(&mixed).unwrap_err(), unprepared);
+        assert!(controller.start(&mixed).unwrap_err().contains("swbf1/nab2:rep:conquest"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2487,6 +2613,34 @@ mod tests {
         (dir, HostController::new(cfg).unwrap(), opts)
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_server_loading_the_playlist_gets_time_to_finish() {
+        let (dir, controller, opts) = fake_host("loading", 0.0, "stopping");
+        let script = fake_bfeserver(0.0, "stopping").replace("LOADING_POLLS = 0", "LOADING_POLLS = 42");
+        crate::test_programs::write(&controller.config.executable, script.as_bytes());
+        // The fake answers "loading" for longer than the normal 40 polls.
+        let result = controller.start(&opts);
+        controller.stop().expect("stop");
+        result.expect("join after loading");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_refuses_the_rotation_says_why_and_leaves_room_for_the_next() {
+        let (dir, controller, opts) = fake_host("fault", 0.0, "stopping");
+        let good = fs::read(&controller.config.executable).unwrap();
+        let script = fake_bfeserver(0.0, "stopping").replace("FAULT = None", "FAULT = 'no battle on hill'");
+        crate::test_programs::write(&controller.config.executable, script.as_bytes());
+        assert_eq!(controller.start(&opts).unwrap_err(), "no battle on hill");
+        assert!(!controller.status().active, "the refused server has gone");
+        crate::test_programs::write(&controller.config.executable, &good);
+        controller.start(&opts).expect("the next start is not kept out");
+        controller.stop().expect("stop");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Stop, then host again at once: the second start must not attach to the server still winding down.
     /// The server here is one of an earlier release (it says "running" until its `/admin` closes), so this
     /// also holds for this client hosting such a server.
@@ -2583,6 +2737,9 @@ mod tests {
         assert_eq!(join.name, "Test LAN Host");
         assert_eq!(join.max_players, 12);
         let first_pid = join.pid.expect("pid should be reported");
+        let written: Value = serde_json::from_slice(&fs::read(controller.config_path()).unwrap()).unwrap();
+        assert_eq!(written["modsDir"], json!(dir.join("mods")));
+        assert_eq!(written["data"], json!(content_root));
 
         // Verify `config.json` and `hosting.log` permissions (`0600`) and log truncation.
         let cfg_mode = fs::metadata(controller.config_path())
@@ -2738,10 +2895,7 @@ mod tests {
         // Removing the map from the flat 2004 root fails Step 4 with the import error.
         fs::remove_file(content_root.join("maps/nab2/map.json")).unwrap();
         let err_missing = controller.start(&HostOptions::default()).unwrap_err();
-        assert_eq!(
-            err_missing,
-            "Import the selected map from your game before hosting."
-        );
+        assert!(err_missing.contains("swbf1/nab2:rep:conquest") && err_missing.contains("map"));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2756,12 +2910,13 @@ mod tests {
         fs::write(bf2_root.join("common/common.json"), b"{}").unwrap();
         fs::write(bf2_root.join("maps/testmap1/map.json"), b"{}").unwrap();
 
+        fs::create_dir_all(bf2_root.join("maps/testmap1/scripts")).unwrap();
+        fs::write(bf2_root.join("maps/testmap1/scripts/cw-con.json"), b"{}").unwrap();
         let swbf2_opts = HostOptions {
-            map: "swbf2/testmap1".to_string(),
-            playlist: vec!["swbf2/testmap1:rep:conquest".to_string()],
+            playlist: vec!["swbf2/testmap1:cw:con".to_string()],
             ..HostOptions::default()
         };
-        assert!(check_host_content_present(&content_root, &swbf2_opts).is_ok());
+        assert!(check_host_content_present(&content_root, &dir.join("mods"), &swbf2_opts).is_ok());
 
         // Missing map in swbf2/.content fails even if flat 2004 has a map of the same id.
         fs::remove_file(bf2_root.join("maps/testmap1/map.json")).unwrap();
@@ -2769,10 +2924,8 @@ mod tests {
         fs::create_dir_all(content_root.join("maps/testmap1")).unwrap();
         fs::write(content_root.join("common/common.json"), b"{}").unwrap();
         fs::write(content_root.join("maps/testmap1/map.json"), b"{}").unwrap();
-        assert_eq!(
-            check_host_content_present(&content_root, &swbf2_opts).unwrap_err(),
-            "Import the selected map from your game before hosting."
-        );
+        let err = check_host_content_present(&content_root, &dir.join("mods"), &swbf2_opts).unwrap_err();
+        assert!(err.message.contains("swbf2/testmap1:cw:con") && err.message.contains("map"));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2792,12 +2945,90 @@ mod tests {
     }
 
     #[test]
+    fn host_checks_the_played_rotation_with_prepared_mods() {
+        use bfe_content::mods::{MOD_RECORD_FILE, MOD_STATE_FILE};
+        let (dir, content) = mixed_content("host-mod");
+        let mods = dir.join("mods");
+        let pack = mods.join("ridge");
+        let root = family_dir(&pack.join("prepared/2"), GameFamily::Swbf2);
+        fs::create_dir_all(root.join("common")).unwrap();
+        fs::write(root.join("common/common.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("maps/hill/scripts")).unwrap();
+        fs::write(root.join("maps/hill/map.json"), "{}").unwrap();
+        fs::write(root.join("maps/hill/scripts/gcw-con.json"), "{}").unwrap();
+        fs::create_dir_all(root.join("maps/dune7/scripts")).unwrap();
+        fs::write(root.join("maps/dune7/scripts/k-con.json"), "{}").unwrap();
+        let stock = "swbf2/dune7:gcw:eli";
+        let battle = "swbf2/hill:gcw:con";
+        let custom = "swbf2/dune7:k:con";
+        let mut record = json!({"id":"ridge", "name":"Ridge", "game":"swbf2", "preparedGeneration":2,
+            "missions":[{"id":battle,"map":"hill","mapName":"Hill","era":"gcw","mode":"con","script":"hillg_con"},
+                        {"id":custom,"map":"dune7","mapName":"Dune","era":"k","mode":"con","script":"dune7k_con"}]});
+        fs::write(pack.join(MOD_RECORD_FILE), record.to_string()).unwrap();
+        let set = |classic| fs::write(mods.join(MOD_STATE_FILE), json!({"classicOnly":classic,"enabled":["ridge"]}).to_string()).unwrap();
+        set(false);
+        let played = crate::mods::ModContext::new(&dir, &content).battle_root(GameFamily::Swbf2, "hill");
+        assert_eq!(played, pack.join("prepared/2"));
+        // The form uses a stock faction even for a custom era. There is no cw-con mission here.
+        let mut options = HostOptions {
+            family: GameFamily::Swbf2, map: "dune7".into(), side: "rep".into(), game_mode: Some("con".into()),
+            playlist: vec![custom.into(), stock.into(), battle.into(), "swbf1/nab2:rep:conquest".into()],
+            ..HostOptions::default()
+        };
+        let check = |opts: &HostOptions| check_host_content_present(&content, &mods, opts);
+        for _ in 0..options.playlist.len() {
+            assert_eq!(options.validate(), Ok(()));
+            assert_eq!(check(&options), Ok(()));
+            options.playlist.rotate_left(1);
+        }
+        set(true);
+        let mut stock_only = options.clone();
+        stock_only.playlist = vec![stock.into()];
+        assert_eq!(check(&stock_only), Ok(()));
+        let err = check(&options).unwrap_err();
+        assert_eq!(err.mission.as_deref(), Some(custom));
+        assert!(err.message.contains("Ridge") && err.message.contains("mission script"));
+        set(false);
+        fs::remove_file(root.join("maps/hill/scripts/gcw-con.json")).unwrap();
+        let err = check(&options).unwrap_err();
+        assert_eq!(err.mission.as_deref(), Some(battle));
+        assert!(err.message.contains(battle) && err.message.contains("Ridge"));
+        options.playlist.remove(2);
+        assert_eq!(check(&options), Ok(()));
+        record["preparedStale"] = json!(true);
+        fs::write(pack.join(MOD_RECORD_FILE), record.to_string()).unwrap();
+        let err = check(&options).unwrap_err();
+        assert!(err.message.contains("Prepare Ridge again"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_2004_map_is_hosted_from_the_enabled_mod() {
+        use bfe_content::mods::{MOD_RECORD_FILE, MOD_STATE_FILE};
+        let (dir, content) = mixed_content("host-first-game");
+        let mods = dir.join("mods");
+        let pack = mods.join("clearing");
+        fs::create_dir_all(pack.join("prepared/1/maps/field")).unwrap();
+        fs::write(pack.join("prepared/1/maps/field/map.json"), "{}").unwrap();
+        let record = json!({"id":"clearing","name":"Clearing","game":"swbf1","preparedGeneration":1,
+            "missions":[{"id":"swbf1/field:cw:conquest","map":"field","mapName":"Field","era":"cw","mode":"conquest","script":"fieldc"}]});
+        fs::write(pack.join(MOD_RECORD_FILE), record.to_string()).unwrap();
+        fs::write(mods.join(MOD_STATE_FILE), r#"{"enabled":["clearing"]}"#).unwrap();
+        let options = HostOptions { map: "field".into(), ..HostOptions::default() };
+        assert_eq!(check_host_content_present(&content, &mods, &options), Ok(()));
+        fs::write(mods.join(MOD_STATE_FILE), "{}").unwrap();
+        let err = check_host_content_present(&content, &mods, &options).unwrap_err();
+        assert!(err.message.contains("Clearing") && err.message.contains("swbf1/field:rep:conquest"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_2005_host_map_is_looked_for_in_the_2005_folder() {
         let (dir, content) = mixed_content("later-primary");
         let later = HostOptions { family: GameFamily::Swbf2, map: "dune7".into(), side: "all".into(), game_mode: Some("eli".into()), ..HostOptions::default() };
-        assert_eq!(check_host_content_present(&content, &later), Ok(()));
+        assert_eq!(check_host_content_present(&content, &dir.join("mods"), &later), Ok(()));
         let other_mode = HostOptions { game_mode: Some("ass".into()), ..later.clone() };
-        assert!(check_host_content_present(&content, &other_mode).is_err(), "a battle whose mission is not prepared is refused");
+        assert!(check_host_content_present(&content, &dir.join("mods"), &other_mode).is_err(), "a battle whose mission is not prepared is refused");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2807,11 +3038,11 @@ mod tests {
         let playlist: Vec<String> = ["swbf1/nab2:rep:conquest", "swbf2/dune7:gcw:eli", "swbf1/nab2:all:conquest"].map(String::from).to_vec();
         let options = HostOptions { playlist: playlist.clone(), ..HostOptions::default() };
         assert_eq!(options.validate(), Ok(()));
-        assert_eq!(check_host_content_present(&content, &options), Ok(()));
+        assert_eq!(check_host_content_present(&content, &dir.join("mods"), &options), Ok(()));
         let config = options.to_server_config_json(Path::new("/engine"), &content, 18461, DEFAULT_MASTER_URL);
         assert_eq!(config["rotation"], json!(playlist));
         let missing = HostOptions { playlist: vec!["swbf1/nab2:rep:conquest".into(), "swbf2/dune7:cw:ass".into()], ..HostOptions::default() };
-        assert!(check_host_content_present(&content, &missing).is_err());
+        assert!(check_host_content_present(&content, &dir.join("mods"), &missing).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

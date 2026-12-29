@@ -1143,6 +1143,104 @@ fn rolls_with_the_button_held(way: &str, down_ms: f64, up_ms: f64, batch_ms: f64
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn first_person_arms_and_side_roll_follow_predicted_camera_online() {
+    use crate::input_family::SoldierInput;
+    use crate::online::first_person2::{synthetic_roll_curves, synthetic_views_for_class, RollInput};
+    use bfe_presentation::cameras::motion::Motion;
+    let dir = std::env::temp_dir().join(format!("bfe-client-366-online-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = common::minimal_content_dir(&dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let mut battle = SteppedBattle::start(&root, "swbf2/yard:cw:eli", "off");
+    battle.join(&root, "swbf2/yard:cw:eli", "off", "one", true, false, 100., false);
+    let press = |action: ClientAction| 1u32 << action as u8;
+    let hold = |held: ClientHeld| 1u32 << held as u8;
+    let mut views = None;
+    let mut roll_input = RollInput::default();
+    let mut motion = Motion::new();
+    let keys = synthetic_roll_curves();
+    let identity = three::Matrix4::default().elements;
+    let (mut lived, mut settled_at) = (0u32, None::<u32>);
+    let mut baseline: Option<([f64; 3], [f64; 16])> = None;
+    let mut first = [None::<u32>; 3]; // [camera, arms, roll_tilt]
+    let mut peak_tilt = 0.0_f64;
+    let mut prev_tilt = three::Vector3::default();
+    for _ in 0..800u32 {
+        let alive = battle.clients[0].receiver.own.alive;
+        let l = lived;
+        let trigger = settled_at.is_some_and(|at| l == at);
+        let rolling_hold = settled_at.is_some_and(|at| (at..at + 6).contains(&l));
+        battle.clients[0].sender.soldier = SoldierInput { roll: rolling_hold, ..Default::default() };
+        battle.step(|_, _| {
+            let mut command = ClientCommand::default();
+            if rolling_hold { command.held |= hold(ClientHeld::Left); }
+            if trigger { command.actions |= press(ClientAction::Roll); }
+            (command, ClientLook::default())
+        });
+        let player = &mut battle.clients[0];
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.replay.present(0.5, 1. / 60., &player.sender.history.loose, &player.receiver.own);
+        if !alive || player.receiver.own.class == 0 {
+            player.receiver.publications.clear();
+            continue;
+        }
+        let v = views.get_or_insert_with(|| synthetic_views_for_class(player.receiver.own.class));
+        v.observe_predicted(&player.receiver, &player.replay, None);
+        let shown = player
+            .replay
+            .swbf2_predicted_ticks()
+            .map_or(player.receiver.clock.shown, |(_, s)| s);
+        let (dive, clock) = roll_input.frame(v.side_roll(shown));
+        motion.roll = clock;
+        if let Some(body) = &player.replay.displayed {
+            motion.update(
+                1. / 60.,
+                body.posture as usize,
+                body.air.map_or(0, |a| a as usize + 1),
+                dive,
+                three::Vector3::new(body.velocity[0], body.velocity[1], body.velocity[2]),
+                true,
+                &keys,
+            );
+        }
+        v.frame_predicted(&player.receiver, &player.replay, &identity, 0., 1. / 60., false);
+        player.receiver.publications.clear();
+        lived += 1;
+        if let Some((body, hand)) = (settled_at.is_none() && lived >= 60)
+            .then(|| player.replay.displayed.as_ref().zip(v.hand_world()))
+            .flatten()
+        {
+            settled_at = Some(lived);
+            baseline = Some((body.position, hand));
+            prev_tilt = motion.offset();
+            continue;
+        }
+        if let (Some(at), Some((cam0, hand0))) = (settled_at, baseline) {
+            let elapsed = l.saturating_sub(at);
+            let cam = player.replay.displayed.as_ref().unwrap().position;
+            let cam_moved = (cam[0] - cam0[0]).hypot(cam[2] - cam0[2]) > 0.001;
+            let hand = v.hand_world().unwrap();
+            let arms_moved = (0..16).any(|i| (hand[i] - hand0[i]).abs() > 1e-4);
+            let tilt = motion.offset();
+            let tilted = tilt.length() > 1e-4;
+            peak_tilt = peak_tilt.min(tilt.y);
+            assert!(tilt.distance_to(&prev_tilt) < 0.2, "online roll tilt jumped at elapsed {elapsed}");
+            prev_tilt = tilt;
+            for (slot, changed) in first.iter_mut().zip([cam_moved, arms_moved, tilted]) {
+                if changed && slot.is_none() { *slot = Some(elapsed); }
+            }
+            if elapsed >= 50 { break; }
+        }
+    }
+    drop(battle);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(first, [Some(0), Some(0), Some(0)], "online [camera, arms, roll_tilt] tick lag: {first:?}");
+    assert!(peak_tilt < -0.35, "online roll camera tilt did not reach peak: {peak_tilt}");
+    assert!(prev_tilt.length() < 1e-9, "online roll camera tilt did not settle cleanly: {}", prev_tilt.length());
+}
+
 /// One press of a 2005 soldier's primary fire, as his own prediction and the
 /// server answered it.
 #[derive(Debug, Default)]
@@ -3052,6 +3150,155 @@ fn two_first_deployments_survive_a_slow_draw_at_85ms() {
     }
     assert!(deployed(&battle), "a deployment was lost while receiving the backlog");
     drop(battle);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// One bot-held battle of the invented yard on a real server, as the min-players
+// battle below: its scratch folder, content root and starting server.
+fn held_battle(case: &str, bot_hold: &str, bot_hold_seconds: u32, bot_hold_max_seconds: u32) -> (LocalDedicatedServer, std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bfe-client-bot-hold-{case}-{}", std::process::id()));
+    let root = common::minimal_content_dir(&dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec!["swbf2/yard:cw:eli".into()], ai: "classic".into(),
+        game_port: Some(0), discovery: false, gate: bfe_test_gate::OPEN, auto_spawn: false, auto_assign_teams: true,
+        bot_hold: bot_hold.into(), bot_hold_seconds, bot_hold_max_seconds, ..Default::default() };
+    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    (server, root, dir)
+}
+
+/// How often the battle's world has stepped: a held one publishes its standing world and steps nothing.
+/// The world takes every step it is given: a refused one would start the battle late.
+fn steps_of(server: &LocalDedicatedServer) -> usize {
+    let metrics = server.transport_metrics(false);
+    assert_eq!((&metrics["worldTicksRefused"], &metrics["worldTickErrors"]), (&0.into(), &0.into()), "{metrics}");
+    usize::try_from(metrics["worldTickAttempts"].as_u64().unwrap()).unwrap()
+}
+
+// Hold Bots at Start on First Player: with nobody in, the battle's world does not advance at
+// all (no bots, no clock). The first player in is shown the battle as it stands, so his spawn
+// screen opens, and it still waits while he chooses; his spawn starts it, and it then runs on
+// whoever leaves, never holding again.
+#[test]
+fn a_battle_holds_its_bots_until_the_first_player_spawns() {
+    let (server, root, dir) = held_battle("first", "firstPlayer", 10, 600);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(steps_of(&server), 0, "an empty held battle does not advance");
+
+    let idle = |_: &Receiver| (ClientCommand::default(), ClientLook::default());
+    let mut one = Player::join(&server, &root, &dir.join("one.key"), Duration::ZERO);
+    one.sender.auto_spawn = false;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) { one.turn(idle); }
+    assert!(one.receiver.has_player_state(), "his spawn screen has what it opens on");
+    assert_eq!(steps_of(&server), 0, "it waits while he chooses");
+    assert_eq!(one.receiver.waiting_for_players.as_deref(), Some("Spawn to start the battle ..."));
+    one.sender.auto_spawn = true;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(6) && !one.receiver.own.alive { one.turn(idle); }
+    assert!(one.receiver.own.alive, "the first player deploys");
+    assert_eq!(one.receiver.waiting_for_players, None);
+    let steps = steps_of(&server);
+    assert!(steps > 0, "his spawn started the battle");
+    drop(one);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(steps_of(&server) > steps, "once started it runs on whoever leaves");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Hold Bots at Start on Countdown: the countdown runs from the first player in, not from the
+// battle's load. Both players in during it are told the seconds left, the world does not step
+// until it is over even with both their spawns asked for, and then both deploy: each asked once,
+// too long before the start for the world to take a request that old.
+#[test]
+fn a_held_battle_counts_down_from_its_first_player() {
+    let (server, root, dir) = held_battle("countdown", "countdown", 5, 600);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(steps_of(&server), 0, "no player, no countdown, no battle");
+
+    let idle = |_: &Receiver| (ClientCommand::default(), ClientLook::default());
+    let mut one = Player::join(&server, &root, &dir.join("one.key"), Duration::ZERO);
+    let mut two = Player::join(&server, &root, &dir.join("two.key"), Duration::ZERO);
+    let start = Instant::now();
+    let (mut shown_at, mut counted) = (None, false);
+    while start.elapsed() < Duration::from_secs(15) && steps_of(&server) == 0 {
+        one.turn(idle);
+        two.turn(idle);
+        if one.receiver.has_player_state() && shown_at.is_none() { shown_at = Some(Instant::now()); }
+        counted |= [&one.receiver, &two.receiver].iter()
+            .all(|r| r.has_player_state() && r.waiting_for_players.as_deref().is_some_and(|words| words.starts_with("Battle starts in ")));
+    }
+    assert!(counted, "both players saw the standing battle and the countdown's seconds left");
+    let waited = shown_at.expect("player one was shown the battle").elapsed();
+    assert!(waited >= Duration::from_secs(4), "the first ready player got the countdown (waited {waited:?})");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(8) && !(one.receiver.own.alive && two.receiver.own.alive) {
+        one.turn(idle);
+        two.turn(idle);
+    }
+    assert!(one.receiver.own.alive && two.receiver.own.alive, "both deploy once it starts");
+    assert!(steps_of(&server) > 0);
+    assert_eq!(one.receiver.waiting_for_players, None, "the line goes once the battle is under way");
+    drop(one);
+    drop(two);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The longest wait: a held battle nobody joins starts anyway once it is over,
+// so an empty server's playlist keeps rotating (bots play it without a human).
+#[test]
+fn a_held_battle_starts_without_a_player_after_its_longest_wait() {
+    let (server, _root, dir) = held_battle("longest", "firstPlayer", 10, 10);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(steps_of(&server), 0, "still waiting within its longest wait");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(20) && steps_of(&server) == 0 {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(steps_of(&server) > 0, "the longest wait started the empty battle");
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(steps_of(&server) > 30, "and it runs at its pace");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// The same hold on a 2004 battle, whose world loop is the released game's
+// own: it does not advance while empty however long the load takes, and the
+// first player's spawn starts it. Run with `--ignored`
+// and BFE_CONTENT_DIR at a prepared 2004 library; BFE_HOLD_ENTRY picks the
+// battle (default swbf1/nab2:rep:conquest).
+#[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
+fn a_2004_battle_holds_its_bots_until_the_first_player_spawns() {
+    let root = std::path::PathBuf::from(std::env::var_os("BFE_CONTENT_DIR").expect("BFE_CONTENT_DIR"));
+    let entry = std::env::var("BFE_HOLD_ENTRY").unwrap_or_else(|_| "swbf1/nab2:rep:conquest".into());
+    let dir = std::env::temp_dir().join(format!("bfe-client-bot-hold-2004-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let config = ServerConfig { data: root.to_string_lossy().into_owned(), rotation: vec![entry], ai: "classic".into(),
+        game_port: Some(0), discovery: false, gate: bfe_test_gate::OPEN, auto_spawn: false, auto_assign_teams: true,
+        bot_hold: "firstPlayer".into(), bot_hold_max_seconds: 600, ..Default::default() };
+    let server = LocalDedicatedServer::start(&config, &identity, |_| false, |_, _, _, _, _, _| {}).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(steps_of(&server), 0, "an empty held 2004 battle does not advance");
+    let idle = |_: &Receiver| (ClientCommand::default(), ClientLook::default());
+    let mut one = Player::try_join_2004(&format!("127.0.0.1:{}", server.port), &root, &dir.join("one.key")).unwrap();
+    one.sender.auto_spawn = false;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) { one.turn(idle); }
+    assert!(one.receiver.has_player_state() && !one.receiver.own.alive, "he is shown the battle to choose in");
+    assert_eq!(steps_of(&server), 0, "it waits while he chooses");
+    one.sender.auto_spawn = true;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(15) && !one.receiver.own.alive {
+        one.turn(idle);
+    }
+    assert!(one.receiver.welcomed && one.receiver.own.alive, "the first player deploys");
+    assert!(steps_of(&server) > 0, "his spawn started the battle");
+    drop(one);
+    drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

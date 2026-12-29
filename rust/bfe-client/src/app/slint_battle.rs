@@ -275,8 +275,6 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     if !bm.get_theme_picker_open() {
         bm.set_theme_index(look_idx);
     }
-    sync_chat_model(root, lists, battle);
-
     let page_spawn = battle.page_battle.spawn;
     let page_score = battle.page_battle.scoreboard;
     let pause_open = battle.pause_menu.is_open;
@@ -346,6 +344,8 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
     if spawn_visible {
         sync_spawn_model(&bm, lists, battle);
     }
+    // Chat wraps to the current page's width, including the first frame after a death or resize.
+    sync_chat_model(root, lists, battle);
     if scoreboard_visible {
         if swbf2 {
             super::slint_battle_stats::sync(root, &lists.stats2, &lists.detail_lines, battle);
@@ -383,9 +383,12 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
     bm.set_chat_opacity(1. - battle.hud_end_darkness.clamp(0., 1.));
     let shown = !battle.hud_lists_chat;
     let open = shown && battle.chat.is_open();
+    let deploy = bm.get_spawn_chat();
     let pixel = battle.page_size[0] as f32 / battle.size[0].max(1) as f32;
     let ink = if shown && (open || !battle.chat.log.messages.is_empty()) {
-        battle.menu_chat(band.map(|rect| f64::from(rect[2] / pixel)))
+        let width = if deploy { Some(bm.get_spawn_chat_width()) } else { band.map(|rect| rect[2]) };
+        // The HUD draft spans the whole window. In the preview column use the scrolling field.
+        battle.menu_chat(width.map(|w| f64::from(w / pixel)), !deploy)
     } else {
         None
     };
@@ -399,7 +402,8 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
         bm.set_chat_ink_height(0.);
         bm.set_chat_ink(slint::Image::default());
     }
-    if fallback && open && (!bm.get_chat_open() || bm.get_chat_draft().as_str() != battle.chat.draft) {
+    let field = fallback || deploy;
+    if field && open && (!lists.chat_caret.running() || bm.get_chat_draft().as_str() != battle.chat.draft) {
         bm.set_chat_caret_visible(true);
         let weak = root.as_weak();
         lists.chat_caret.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), move || {
@@ -408,7 +412,7 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
                 bm.set_chat_caret_visible(!bm.get_chat_caret_visible());
             }
         });
-    } else if !open || !fallback {
+    } else if !open || !field {
         lists.chat_caret.stop();
     }
     bm.set_chat_open(open);
@@ -417,7 +421,7 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
     bm.set_chat_prompt(channel.prompt().into());
     bm.set_chat_color(color(channel));
     sync_rows(&lists.chat_lines, &battle.chat.log.messages.iter()
-        .filter(|message| fallback && (open || battle.elapsed_s * 1000.0 - message.time <= 12_000.0))
+        .filter(|message| fallback && (open || battle.chat.log.is_recent(message, battle.elapsed_s * 1000.0)))
         .map(|message| BattleChatLine {
             prefix: message.formatted_prefix().into(),
             text: message.text.as_str().into(),

@@ -81,7 +81,12 @@
   "CANCEL": "ABBRECHEN",
   "CAPTURE": "EROBERN",
   "CAPTURE THE FLAG": "CAPTURE THE FLAG",
+  "CHANGE VIEW": "ANSICHT WECHSELN",
   "CHANGE VIEW:": "ANSICHT WECHSELN:",
+  "CHAT DURATION": "CHAT-ANZEIGEDAUER",
+  "STANDARD": "STANDARD",
+  "30 SECONDS": "30 SEKUNDEN",
+  "HOW LONG PLAYER CHAT STAYS WITH CHAT CLOSED. KILLS, NOTICES AND SERVER MESSAGES KEEP THEIR TIME": "SPIELERCHAT, CHAT GESCHLOSSEN. ABSCHÜSSE, HINWEISE UND SERVERMELDUNGEN BEHALTEN IHRE ZEIT",
   "CHAT:": "CHAT:",
   "CHECK": "PRÜFEN",
   "CHECK AGAIN": "ERNEUT PRÜFEN",
@@ -725,5 +730,13 @@
   "Compare with the host which mods are on, and their options.": "Vergleiche mit dem Host, welche Mods aktiv sind und welche Optionen sie haben.",
   "Ask the host to check theirs, and compare your game files and mods. Nothing tells whose copy changed.": "Bitte den Host, seine zu prüfen, und vergleicht eure Spieldateien und Mods. Es ist nicht erkennbar, wessen Kopie sich geändert hat.",
   "SITTING OUT: mods or mod options differ from the host's.": "AUSGESETZT: Mods oder Optionen weichen vom Host ab.",
-  "SITTING OUT: the host's Battlefront II data is outdated.": "AUSGESETZT: Battlefront II-Daten des Hosts veraltet."
+  "SITTING OUT: the host's Battlefront II data is outdated.": "AUSGESETZT: Battlefront II-Daten des Hosts veraltet.",
+  "Some prepared files may be missing, damaged or out of date. If you use mods, try Classic Only in Mods. If that helps, or this map comes from a mod, prepare your mods again. Otherwise, open Game Content and choose Repair Content. If that is not offered or does not help, prepare the game again. If it still fails, please report it with the latest entry in battle-errors.log.": "Einige vorbereitete Dateien fehlen möglicherweise, sind beschädigt oder veraltet. Wenn du Mods verwendest, versuche „Nur Originalspiel“ unter „Mods“. Wenn das hilft oder diese Karte aus einer Mod stammt, bereite deine Mods erneut vor. Öffne sonst „Spielinhalte“ und wähle „Repair Content“. Wird das nicht angeboten oder hilft es nicht, bereite das Spiel erneut vor. Wenn es weiterhin fehlschlägt, melde es bitte mit dem neuesten Eintrag aus battle-errors.log.",
+  "{name} could not start.": "{name} konnte nicht gestartet werden.",
+  "Could not join the battle.": "Der Schlacht konnte nicht beigetreten werden.",
+  "The battle stopped.": "Die Schlacht wurde beendet.",
+  "Other players can keep playing after you close the app.": "Andere Spieler können auf dem Server weiterspielen, nachdem du das Spiel geschlossen hast.",
+  "Keep server running": "Server aktiv lassen",
+  "Stop server and quit": "Stoppen und beenden",
+  "Cancel": "Abbrechen"
 }
