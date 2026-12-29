@@ -1,6 +1,6 @@
 //! NetworkSession's match notification and readiness polling. Loading the next
 //! battle uses typed launch state; browser URLs and navigation stay out of it.
-use super::info::Server;
+use super::info::{PrepareError, Server};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -61,15 +61,21 @@ impl NextMatch {
     }
 }
 /// What a probe found: whether the server named the battle asked about, or
-/// that it runs another version, which no waiting can change.
+/// a version or admission refusal that ends the wait.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
     Decided(bool),
     Mismatch(String),
 }
+/// How long a refused join looks for the server's current battle.
+const PATIENCE_MS: f64 = 60_000.;
+/// The same once the server said it is between battles: its end table can last a minute, and
+/// the next battle then loads.
+const BETWEEN_PATIENCE_MS: f64 = 120_000.;
 pub struct Probe {
     received: mpsc::Receiver<Answer>,
     cancelled: Arc<AtomicBool>,
+    between: Arc<AtomicBool>,
     found: std::cell::RefCell<Option<Answer>>,
 }
 impl Probe {
@@ -92,35 +98,43 @@ impl Probe {
                     answer => { let _ = send.send(answer); }
                 }
             });
-            return Self { received, cancelled, found: Default::default() };
+            return Self { received, cancelled, between: Default::default(), found: Default::default() };
         }
         // A server loading its next battle answers with the battle before's reply: not yet known.
         Self::spawn(address, move |s| (!s.loading() && s.query == query).then_some(true))
     }
     // After a join refused for content: true once /info names another battle
     // than the one loaded, false while it still names that one (a real mismatch).
-    // A server loading its next battle (its reply is the battle before's, in the
-    // loading state) is not yet known either way: the probe asks again.
+    // The end table still names the previous battle. It cannot confirm a
+    // mismatch, but a different battle already proves we should rejoin.
     pub fn changed(address: String, loaded: String) -> Self {
-        Self::spawn(address, move |s| (!s.loading()).then(|| s.query != loaded))
+        Self::spawn(address, move |s| {
+            if s.loading() { None }
+            else if s.query != loaded { Some(true) }
+            else { s.next.is_none().then_some(false) }
+        })
     }
     fn spawn(address: String, decide: impl Fn(&Server) -> Option<bool> + Send + 'static) -> Self {
         let (send, received) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
+        let between = Arc::new(AtomicBool::new(false));
+        let waiting = between.clone();
         std::thread::spawn(move || {
             for _ in 0..120 {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
                 match super::info::read_target(&address) {
-                    Ok(server) => if let Some(answer) = decide(&server) {
-                        let _ = send.send(Answer::Decided(answer));
-                        break;
-                    },
-                    // Another version is final: say so at once instead of
-                    // polling a server this build cannot join.
-                    Err(text) if text.starts_with("This server runs ") => {
+                    Ok(server) => {
+                        if let Some(answer) = decide(&server) {
+                            let _ = send.send(Answer::Decided(answer));
+                            break;
+                        }
+                        if server.loading() || server.next.is_some() { waiting.store(true, Ordering::Release); }
+                    }
+                    // An explicit refusal or another version is final.
+                    Err(PrepareError::Refused(text)) => {
                         let _ = send.send(Answer::Mismatch(text));
                         break;
                     }
@@ -132,8 +146,18 @@ impl Probe {
         Self {
             received,
             cancelled,
+            between,
             found: Default::default(),
         }
+    }
+    /// Why a refused join stops looking for the server's current battle, after `waited`
+    /// milliseconds without an answer; none while it still waits. A server that was between
+    /// battles never confirmed the `refusal`, so that is not the reason given.
+    pub(super) fn gave_up(&self, waited: f64, refusal: &str) -> Option<String> {
+        let between = self.between.load(Ordering::Acquire);
+        (waited > if between { BETWEEN_PATIENCE_MS } else { PATIENCE_MS }).then(|| {
+            if between { "battle connection timed out: the server did not start the next battle" } else { refusal }.into()
+        })
     }
     fn found(&self) -> Option<Answer> {
         let mut found = self.found.borrow_mut();
@@ -146,7 +170,7 @@ impl Probe {
     pub fn answer(&self) -> Option<bool> {
         match self.found() { Some(Answer::Decided(answer)) => Some(answer), _ => None }
     }
-    /// The server's version text, once the probe found it runs another version.
+    /// The server's version or admission refusal, once known.
     pub fn mismatch(&self) -> Option<String> {
         match self.found() { Some(Answer::Mismatch(text)) => Some(text), _ => None }
     }
@@ -276,7 +300,7 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         let now = "?map=tat1&match=0123456789abcdef0123456789abcdef";
         let server = std::thread::spawn(move || {
-            for _ in 0..2 {
+            for i in 0..2 {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                 let mut request = Vec::new();
@@ -286,7 +310,12 @@ mod tests {
                     assert!(n > 0);
                     request.extend_from_slice(&chunk[..n]);
                 }
-                let body=serde_json::json!({"id":"0".repeat(64),"protocol":contract::PROTOCOL,"profile":contract::PROFILE,"simulation":contract::SIMULATION,"content":"fixture","query":now}).to_string();
+                let mut body=serde_json::json!({"id":"0".repeat(64),"protocol":contract::PROTOCOL,"profile":contract::PROFILE,"simulation":contract::SIMULATION,"content":"fixture","query":now});
+                // Already on a different battle, announcing a third. No further poll is needed.
+                if i == 1 {
+                    body["next"] = serde_json::json!({"query":"?map=swbf2/tat2&match=11111111111111111111111111111111"});
+                }
+                let body = body.to_string();
                 write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
             }
         });
@@ -301,7 +330,11 @@ mod tests {
             }
         };
         // The server still plays the loaded battle: a real content mismatch.
-        assert!(!answer(Probe::changed(address.clone(), now.into())));
+        let same = Probe::changed(address.clone(), now.into());
+        // Until it says so the refusal stands, for a minute.
+        assert_eq!(same.gave_up(60_000., "differs"), None);
+        assert_eq!(same.gave_up(60_001., "differs").as_deref(), Some("differs"));
+        assert!(!answer(same));
         // It plays another battle now: reload into it.
         assert!(answer(Probe::changed(address, "?map=nab2&match=00000000000000000000000000000000".into())));
         server.join().unwrap();
@@ -318,7 +351,7 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let loaded = "?map=tat1&match=0123456789abcdef0123456789abcdef";
-        let next = "?map=nab2&match=00000000000000000000000000000000";
+        let next = "?map=swbf2/tat2&match=00000000000000000000000000000000";
         let server = std::thread::spawn(move || {
             for i in 0..3 {
                 let (mut socket, _) = listener.accept().unwrap();
@@ -332,10 +365,13 @@ mod tests {
                 }
                 let mut body = serde_json::json!({"id": "0".repeat(64), "protocol": contract::PROTOCOL, "profile": contract::PROFILE,
                     "simulation": contract::SIMULATION, "content": "fixture", "query": loaded});
-                if i < 2 {
-                    body["state"] = "loading".into();
+                if i == 0 {
+                    // The end table announces the next battle before loading starts.
                     body["next"] = serde_json::json!({"query": next, "delayMs": 0});
-                    body["loadingMap"] = "nab2".into();
+                } else if i == 1 {
+                    // A loading reply can omit the next query.
+                    body["state"] = "loading".into();
+                    body["loadingMap"] = "swbf2/tat2".into();
                 } else {
                     body["query"] = next.into();
                 }
@@ -353,6 +389,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         };
         assert!(answer, "the loading reply was taken for the loaded battle still running");
+        // A minute's end table and the load after it fit the wait, which never ends in the
+        // refusal the server did not confirm.
+        assert_eq!(probe.gave_up(120_000., "differs"), None);
+        assert!(probe.gave_up(120_001., "differs").unwrap().contains("did not start the next battle"));
         server.join().unwrap();
     }
 

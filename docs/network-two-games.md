@@ -301,6 +301,12 @@ server) before the player sees it. A protocol 4 client meeting a protocol 3
 server reports the older server at once. Clients and servers on protocol 4
 or later report a version change in the probe's first answer.
 
+A join refused for its battle asks which battle the server runs before it
+reports anything. Another battle is joined; the same battle, with no next one
+announced, confirms the refusal. While the server is between battles (an end
+table, or loading) the join keeps asking for up to two minutes, otherwise for
+one. Escape leaves at any time.
+
 A 2005 battle is read by the 2005 loader from its prepared content, and its
 verified digest is the approved 2005 fingerprint of those files for the
 battle's content query (map, era, mode and mission). That query is the battle
