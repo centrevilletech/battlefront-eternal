@@ -269,6 +269,36 @@ fn only_the_classified_dome_draws_stars() {
 }
 
 #[test]
+fn a_sky_mesh_keeps_its_vertex_color_beside_its_motion() {
+    let (mut content, placed, _) = probe();
+    let vertices = content.world[0].geometry.vertices;
+    content.world.truncate(1);
+    let dome = &mut content.world[0];
+    dome.material.kind = loader::MaterialKind::Sky;
+    dome.geometry.attributes.retain(|a| !a.name.starts_with("weights") && a.name != "color");
+    let draw = |content: &BattleContent| {
+        extract(content, (&[], &[]), (&[SkyMode::Blended], &[]), &placed, (&[], &[], None), &Default::default(), false)
+            .unwrap()
+    };
+    assert_eq!(draw(&content).meshes[0].vertices[0].weights0, [255; 4], "no colour of its own: white");
+
+    let dome = &mut content.world[0];
+    dome.geometry.attributes.push(Attribute {
+        name: "color".into(),
+        buffer: dome.geometry.buffers.len(),
+        size: 4,
+        scalar: Scalar::U8,
+        normalized: true,
+        stride: 4,
+        offset: 0,
+    });
+    dome.geometry.buffers.push([200, 100, 50, 25].repeat(vertices));
+    let vertex = draw(&content).meshes[0].vertices[0];
+    assert_eq!(vertex.weights0, [200, 100, 50, 25]);
+    assert_eq!(vertex.color, [1., 0., 0., 0.], "the layer's height rule and scroll");
+}
+
+#[test]
 fn admitted_terrain_and_props_share_transcoded_textures() {
     let (mut content, placed, [soil, leaf, other]) = probe();
     let layers = [vec![soil, leaf], Vec::new()];

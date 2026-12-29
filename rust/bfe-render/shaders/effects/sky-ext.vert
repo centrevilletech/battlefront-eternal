@@ -6,11 +6,18 @@ uniform vec2 scroll;
 #endif
 in vec3 position;
 in vec2 uv;
+#ifdef TINT
+in vec4 color;
+out vec4 vTint;
+#endif
 uniform vec3 bfeModelUv;
 out vec3 vDetail;
 out vec2 vUv;
 void main() {
   vUv = uv;
+  #ifdef TINT
+    vTint = color;
+  #endif
   vDetail = vec3(uv * bfeModelUv.xy, bfeModelUv.x);
   if (bfeModelUv.z > 0.0) {
     // Original UVs already address a cell. Advance across the sheet once.

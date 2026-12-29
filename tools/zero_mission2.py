@@ -89,7 +89,8 @@ def unruled_generations(prepared=None):
 # the pack holds them too. A pack built before (chunks.json alone) is built again in the menu's background run, and
 # only that small step: no generation step, nothing else of the library runs again.
 PIECES_MARKER = "pickups.json"
-OPTIONAL_MAP_PACKS = (("attached", "props.json", "Attached set pieces"), ("haze", "haze.json", "Haze"))
+OPTIONAL_MAP_PACKS = (("attached", "props.json", "Attached set pieces"), ("haze", "haze.json", "Haze"),
+                      ("domes", "colors.json", "Sky colors"))
 # The optional steps' key prefixes, one per optional pack's folder (zero_outputs2.OPTIONAL_PACKS): outside the
 # recorded plan, and a failure only leaves the extra out (a later run tries it again).
 OPTIONAL_PREFIXES = tuple(f"{folder}:" for folder in products.OPTIONAL_PACKS)
@@ -990,7 +991,7 @@ def prepare_opening(args, *, initializing=False):
         # in the receipt's plan or the content fingerprint, so existing libraries gain them quietly
         # in the menu's background run without changing generation 15 map files.
         # The map's haze (the FogCloud band and the placed dust, mist and cloud objects) is the same
-        # kind of step, in haze/<map>/ with haze.json last.
+        # kind of step, in haze/<map>/ with haze.json last, and so are its sky models' colours, in domes/<map>/.
         attached_lock = water_lock
         for map_key in chains:
             for kind, marker_name, label in OPTIONAL_MAP_PACKS:

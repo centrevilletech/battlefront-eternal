@@ -19,6 +19,7 @@ pub mod placed;
 pub mod foliage;
 pub mod water;
 pub mod haze;
+pub mod domes;
 
 pub mod pad;
 

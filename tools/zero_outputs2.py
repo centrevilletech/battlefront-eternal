@@ -359,12 +359,12 @@ def unlisted(rel):
 # The optional drawing-only packs' folders, each written by optional steps of its own (step keys "<folder>:...") and
 # listed with the shared files once its step ends, never in the receipt's plan: the water of a world without a
 # terrain grid, the pieces units break into, the pulse values of the maps' energy materials (energy/<map>.json),
-# the props attached to placed objects, a map's haze, the list of the menu's movies, the aiming reticle's shapes
-# and the menu's music.
+# the props attached to placed objects, a map's haze, its sky's colours, the list of the menu's movies, the aiming
+# reticle's shapes and the menu's music.
 # A library plays without them, and a pack stopped before it was listed is built again by its own
 # step, so a file there never decides whether a core step is done. The client's check of a library walks past the
 # same folders (OPTIONAL_PACKS in rust/bfe-desktop/src/swbf2_tree.rs): one rule on both sides.
-OPTIONAL_PACKS = ("water", "pieces", "energy", "attached", "haze", "movies", "reticles", "music")
+OPTIONAL_PACKS = ("water", "pieces", "energy", "attached", "haze", "domes", "movies", "reticles", "music")
 
 
 def listed(rows):

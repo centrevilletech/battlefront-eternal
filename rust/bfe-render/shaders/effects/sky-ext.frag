@@ -3,6 +3,9 @@ uniform sampler2D map;
 uniform sampler2D detailMap;
 in vec3 vDetail;
 in vec2 vUv;
+#ifdef TINT
+in vec4 vTint;
+#endif
 void main() {
   vec4 sky = texture(map, vUv);
   vec2 detailDx = dFdx(vDetail.xy);
@@ -12,6 +15,10 @@ void main() {
   }
   #ifdef ALPHA_TEST
     if (sky.a < 0.5) discard;
+  #endif
+  #ifdef TINT
+    // The dome's own colour and alpha, which fade its layers out towards their edges.
+    sky *= vTint;
   #endif
   #ifdef BLENDED
     pc_fragColor = sky;
