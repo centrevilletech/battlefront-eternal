@@ -863,13 +863,19 @@ impl Core {
         let enhanced = self.options.bind.enhanced;
         let classes = self.options.bind.classes;
         let made = match state {
-            1.0 => Made::Kind(AgentKind::Wait { since: 0.0, look_point: Vec3::default() }),
+            1.0 => Made::Kind(AgentKind::Wait { since: 0.0, look_point: Vec3::default(), station_scan: None }),
             2.0 => {
                 if self.options.bind.combat_agent {
                     Made::Foreign(ForeignKind::Combat)
                 } else {
                     Made::Kind(AgentKind::MissingCombat)
                 }
+            }
+            3.0 if goal_orders::station_target(&goal).is_some() => {
+                let mut agent = ObjectiveAgent::new(ObjectiveFlavor::Repair, enhanced, None, classes);
+                agent.swbf2 = true;
+                agent.job = goal.ref_a.map(|target| world::JobRef { target, ammo: false });
+                Made::Kind(AgentKind::Objective(agent))
             }
             3.0 => {
                 let r = match unit_key {
@@ -959,6 +965,7 @@ impl Core {
                     AgentKind::Hold { .. } => Some(2.0),
                     AgentKind::Board { .. } => Some(2.0),
                     AgentKind::Unboard => Some(2.0),
+                    AgentKind::Objective(_) if goal_orders::station_target(&goal).is_some() => Some(3.0),
                     AgentKind::Objective(_) => Some(1.0),
                     AgentKind::MissingCombat => Some(fsm::DONE),
                     AgentKind::Foreign(_) => None,
@@ -1803,6 +1810,9 @@ impl Core {
         }
         self.update_combat_target(w, ci);
         if self.agent_state(ci) == 2.0 {
+            if self.options.swbf2 && self.options.bind.enhanced && self.try_station(w, ci) {
+                return;
+            }
             if d.a_int(1.0, 9.0) == 2.0 {
                 self.wait_pick_look(w, d, ci);
             }
@@ -2309,6 +2319,7 @@ impl Core {
             3.0 => {
                 let result = if self.options.bind.classes { self.repair_service(w, d, ci, dt) } else { None };
                 match result {
+                    None if self.repairing_station(ci) => self.request_state(Owner::Agent(ci), fsm::DONE),
                     None => self.request_state(Owner::Agent(ci), 2.0),
                     Some((target, near)) => {
                         if near {
@@ -2390,7 +2401,7 @@ impl Core {
             return false;
         }
         if let Some(o) = self.objective_mut(ci) {
-            o.job_at = now + 5.0;
+            o.job_at = now + classes::JOB_INTERVAL;
         }
         let job = if self.options.bind.classes { self.find_repair_job(w, d, ci) } else { None };
         if let Some(o) = self.objective_mut(ci) {
@@ -3354,7 +3365,7 @@ impl Core {
         if self.low_tickets(&*w, team) {
             return None;
         }
-        let candidates = self.classes_query(w, position, 75.0, 50, true, &|core, ww, key| {
+        let candidates = self.classes_query(w, position, classes::JOB_RADIUS, classes::JOB_CAP, true, &|core, ww, key| {
             key != unit && classes::service_alive(&ww.unit(key)) && core.relation(team, ww.unit_scalars(key).team) >= 0.0
         });
         let mut best: Option<world::JobRef> = None;
@@ -3489,6 +3500,14 @@ impl Core {
             })
     }
 
+    fn reserve_repair(&mut self, owner: EntRef, target: EntRef, ammo: bool, time: f64) {
+        if let Some(r) = self.repair.reservations.iter_mut().find(|r| r.owner.unit == owner.unit && r.target.unit == target.unit && r.ammo == ammo) {
+            r.time = time;
+        } else {
+            self.repair.reservations.push(classes::Reservation { target, ammo, owner, time });
+        }
+    }
+
     /// repairService: (target, near) or None.
     fn repair_service<W:AiWorld+?Sized>(&mut self, w: &mut W, _d: &mut dyn Draws, ci: usize, _dt: f64) -> Option<(UKey, bool)> {
         let job = self.objective(ci).and_then(|o| o.job)?;
@@ -3499,9 +3518,15 @@ impl Core {
         }
         let weapon = self.service_weapon(w, ci, target, ammo)?;
         let unit = self.agent_unit(ci)?;
+        let station = self.repairing_station(ci);
+        if station && (!w.classes_repair_weapon(unit, weapon) || !w.repairable_station(unit, weapon, target)
+            || self.repair_reserved(w, ci, target, ammo)) {
+            return None;
+        }
         let now = self.now(w);
         let distance = agents::horizontal_distance_sq(w.unit_scalars(unit).position, w.unit_scalars(target).position);
-        let current = w.combat_repair_target(unit).or_else(|| self.controllers[ci].target.map(|t| t.unit));
+        let mut current = w.combat_repair_target(unit);
+        if !station && current.is_none() { current = self.controllers[ci].target.map(|t| t.unit); }
         let selected = self.combat_query(w, ci, |w| w.weapons_selected(ci));
         let range_weapon = selected.unwrap_or(weapon);
         let range = self.combat_query(w, ci, |w| w.weapons_effective_range(ci, range_weapon));
@@ -3509,11 +3534,7 @@ impl Core {
         let close = distance < range * range && (locked || distance < 25.0);
         // Reservation touch.
         let owner_ref = EntRef { unit, generation: w.unit_scalars(unit).generation };
-        if let Some(r) = self.repair.reservations.iter_mut().find(|r| r.owner.unit == unit && r.target.unit == target && r.ammo == ammo) {
-            r.time = now;
-        } else {
-            self.repair.reservations.push(classes::Reservation { target: job.target, ammo, owner: owner_ref, time: now });
-        }
+        self.reserve_repair(owner_ref, job.target, ammo, now);
         self.controllers[ci].target = Some(job.target);
         if w.unit_scalars(target).alive {
             let r = Some(job.target);
@@ -3571,9 +3592,11 @@ impl Core {
         }
         let (_, has_aimer) = w.perception_flags(ci);
         let has_origin_forward = w.unit_has_origin_forward(unit);
-        if has_aimer && has_origin_forward {
+        if station || (has_aimer && has_origin_forward) {
             let aim = w.unit_aim_point(target).unwrap_or_else(|| w.unit_scalars(target).position);
-            if !self.combat_query(w, ci, |w| w.weapons_firing_cone(ci, aim)) {
+            // When several droids are close together, only work on the one
+            // this pilot claimed. The cutter acquires its lock before firing.
+            if (station && !locked) || !self.combat_query(w, ci, |w| w.weapons_firing_cone(ci, aim)) {
                 let workable = self.objective(ci).and_then(|o| o.service.as_ref().and_then(|s| s.workable)).unwrap_or(now);
                 if let Some(o) = self.objective_mut(ci) {
                     if let Some(s) = &mut o.service {

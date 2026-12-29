@@ -41,6 +41,128 @@ fn facing_away() -> Vec<BotSpec> {
 
 fn two_deathmatch_teams() -> ArenaRules { ArenaRules::Goals(vec![deathmatch(1, 100.0), deathmatch(2, 100.0)]) }
 
+fn station_arena(pilots: &[BotSpec], enhanced: bool, server: bool, team: f64, health: f64, medical: bool) -> Arena {
+    let pos = [0.0, 0.0, 4.0];
+    let station = BuildingSpec { name: "station", team, pos, health: 100.0, targetable: false };
+    let goals = vec![deathmatch(1, 100.0), Op::Health { name: station.name, value: health }];
+    let supply = crate::gen::PbSupply {
+        position: pos, radius: 8.0, delay: 0.1,
+        health: if medical { 10.0 } else { 0.0 },
+        ammo: if medical { 0.0 } else { 1.0 },
+        ..Default::default()
+    };
+    let mut arena = Arena::build(pilots, Some(station), 9999, ArenaRules::Station { goals, enhanced, server, supply });
+    arena.activate();
+    arena.step_one();
+    let frame = station_frame(&arena);
+    assert_eq!(frame.health, health);
+    assert_eq!(frame.alive(), health > 0.0);
+    arena
+}
+
+fn station_frame(arena: &Arena) -> crate::battle::props::Building {
+    crate::battle::f4::frame_in(&arena.w.battle, arena.building_handle.as_ref().unwrap())
+}
+
+fn repairing(arena: &Arena, character: usize) -> bool {
+    let core = &arena.w.ai.battle().unwrap().runtime.core;
+    core.repairing_station(core.controller_of_character(character).unwrap())
+}
+
+#[test]
+fn space_pilot_selects_the_cutter_restores_service_then_resumes_deathmatch() {
+    for server in [false, true] {
+        for (health, medical, team) in [(50.0, true, 1.0), (0.0, true, 0.0), (0.0, false, 1.0)] {
+            // The ammo wreck starts outside both cutter and supply range.
+            let start = if medical { 0.0 } else { -8.0 };
+            let mut arena = station_arena(&[rifle(1.0, 0.0, start, 0.0)], true, server, team, health, medical);
+            let pilot = arena.units[0];
+            let combat = &mut arena.w.sim.store.unit.get_mut(pilot).unwrap().combat;
+            combat.health = 100.0;
+            combat.weapons[0].reserve = 0.0;
+            assert_eq!(combat.selected[0], 0.0);
+            let (mut locked, mut worked, mut resumed, mut served) = (false, false, false, false);
+            for _ in 0..600 {
+                arena.step_one();
+                let frame = station_frame(&arena);
+                let combat = &arena.w.sim.store.unit.get(pilot).unwrap().combat;
+                locked |= repairing(&arena, 0) && combat.selected[0] == 1.0
+                    && matches!(combat.repair_target, Some(crate::gen::RepairTarget::Building(_)));
+                worked |= frame.health == health + if health > 0.0 { 25.0 } else { 20.0 };
+                served |= if medical { combat.health > 100.0 } else { combat.weapons[0].reserve > 0.0 };
+                if !frame.alive() { assert!(!served, "a wreck cannot supply soldiers"); }
+                if frame.health == 100.0 && !repairing(&arena, 0) && arena.controller(0).commands.current.kind == goal::WAIT {
+                    resumed |= arena.bots().unwrap().observe(0) == ("deathmatch", "roam");
+                    if resumed && served { break; }
+                }
+            }
+            assert!(locked && worked, "server={server} medical={medical} health={health} lock={locked} repair={worked}");
+            if !medical { assert!(arena.unit_pos(0)[2] > start, "the pilot walked to the wreck"); }
+            assert!(station_frame(&arena).alive() && served && resumed, "served={served} resumed={resumed}");
+        }
+    }
+}
+
+#[test]
+fn only_one_free_pilot_claims_the_wreck() {
+    let pilots = [rifle(1.0, -1.0, 0.0, 0.0), rifle(1.0, 1.0, 0.0, 0.0)];
+    let mut arena = station_arena(&pilots, true, true, 1.0, 0.0, false);
+    let mut claimed = [false; 2];
+    for _ in 0..600 {
+        arena.step_one();
+        for (i, ever) in claimed.iter_mut().enumerate() { *ever |= repairing(&arena, i); }
+        assert_ne!(claimed, [true, true], "the second pilot must leave the active job alone");
+        if station_frame(&arena).alive() { break; }
+    }
+    assert!(claimed.contains(&true) && station_frame(&arena).alive());
+}
+
+#[test]
+fn a_nearby_shooter_interrupts_station_work() {
+    use crate::ai::control::world::AlertSource;
+    use crate::ai::nav::math::Vec3;
+    let shooter = BotSpec { human: true, ..rifle(2.0, 0.0, -8.0, 0.0) };
+    let mut arena = station_arena(&[rifle(1.0, 0.0, 0.0, 0.0), shooter], true, true, 1.0, 0.0, false);
+    for _ in 0..300 {
+        arena.step_one();
+        if repairing(&arena, 0) { break; }
+    }
+    assert!(repairing(&arena, 0));
+    arena.controller_mut(0).notify_shot(Some(AlertSource::Character(1)), true, Some(Vec3::new(0.0, 0.0, -8.0)));
+    for _ in 0..60 {
+        arena.step_one();
+        if arena.controller(0).commands.current.kind == goal::COMBAT { break; }
+    }
+    assert_eq!(arena.controller(0).commands.current.kind, goal::COMBAT);
+    assert!(!station_frame(&arena).alive());
+}
+
+#[test]
+fn classic_and_ineligible_pilots_leave_the_station_alone() {
+    for (enhanced, team, cutter, tickets) in [(false, 1.0, true, -1.0), (true, 2.0, true, -1.0),
+        (true, 1.0, false, -1.0), (true, 1.0, true, 0.0)] {
+        let mut arena = station_arena(&[rifle(1.0, 0.0, 0.0, 0.0)], enhanced, true, team, 50.0, true);
+        arena.w.sim.store.battle.reinforcements.set(1.0, tickets);
+        if !cutter { arena.w.sim.store.unit.get_mut(arena.units[0]).unwrap().combat.weapons.truncate(1); }
+        for _ in 0..360 {
+            arena.step_one();
+            assert!(!repairing(&arena, 0));
+        }
+        assert_eq!(station_frame(&arena).health, 50.0);
+    }
+}
+
+#[test]
+fn a_mission_can_rule_out_a_wreck_after_admission() {
+    let mut arena = station_arena(&[rifle(1.0, 0.0, 0.0, 0.0)], true, true, 1.0, 0.0, true);
+    crate::units::f3_props::set_unrepairable_in(&mut arena.w.units, 0, true);
+    for _ in 0..360 {
+        arena.step_one();
+        assert!(!repairing(&arena, 0));
+    }
+    assert!(!station_frame(&arena).alive());
+}
+
 fn goal_orders(arena: &Arena, bots: usize) -> usize {
     (0..bots)
         .filter(|&i| {

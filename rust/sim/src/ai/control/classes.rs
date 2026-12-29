@@ -9,6 +9,10 @@ use super::world::{AiUnit, EntRef, QtySnap, UKey};
 pub const FLT_MAX: f64 = 3.4028234663852886e38;
 pub const INT_MAX: f64 = 2147483647.0;
 
+pub(super) const JOB_INTERVAL: f64 = 5.0;
+pub(super) const JOB_RADIUS: f64 = 75.0;
+pub(super) const JOB_CAP: usize = 50;
+
 pub const HEALTH_TYPES: [&str; 7] = ["Person", "Animal", "Droid", "Vehicle", "Building", "BuildingRebuild", "BuildingBuild"];
 
 /// healthType.

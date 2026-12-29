@@ -145,6 +145,20 @@ impl Ships {
     }
 }
 
+/// Only a pilot still roaming on foot may leave that walk for a station.
+/// Keep existing seat claims and attacks aboard the enemy ship.
+pub(super) fn free_pilot<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
+    world: &World<'_, '_, C, M, S>, view: BotView, team: u8,
+) -> bool {
+    let Some(Entity::Unit(body)) = world.rows.state.entities.get(view.unit) else { return false };
+    let w = &*world.rows.w;
+    let Some(unit) = w.sim.store.unit.get(body) else { return false };
+    w.space().is_some_and(|space| space.repair_classes.contains(&unit.class_name))
+        && !w.in_space_craft(body)
+        && w.space_pilot_view(body).is_none_or(|p| p.phase == crate::space::pilots::PilotPhase::Free)
+        && ship_at(world, world.unit_scalars(view.unit).position).is_none_or(|(ship, _)| ship == i32::from(team))
+}
+
 /// The team whose ship a place is aboard: the owner of the hangar opening nearest it.
 fn ship_at<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(world: &World<'_, '_, C, M, S>, at: Vec3) -> Option<(i32, Vec3)> {
     let exits = &world.rows.w.space()?.pilots.routes.exits;

@@ -1085,6 +1085,15 @@ impl PilotBots {
         if !u.controlled || self.is_held(slot, u.life) || self.tick < bot.cooldown_until || !phase(self.tick, slot).is_multiple_of(THINK_TICKS) {
             return;
         }
+        // The infantry controller just issued the pilot's cutter controls.
+        // A new walk to a seat would replace them before the soldier steps.
+        if u.pilot_class && world.ai.battle().is_some_and(|ai| {
+            world.sim.store.unit.get(u.r).and_then(|body| body.controller)
+                .and_then(|r| ai.state.controllers.core_reference(r))
+                .is_some_and(|ci| ai.runtime.core.repairing_station(ci))
+        }) {
+            return;
+        }
         if u.duty == Some(crate::ai::goals::ShipDuty::Guard) {
             self.free_chair(world, slot, bot, u);
             return;
