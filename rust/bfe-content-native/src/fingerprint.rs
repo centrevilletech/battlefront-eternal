@@ -153,7 +153,9 @@ fn resolve_swbf2_layer_key(world: &Value, wanted: &str) -> Option<String> {
 /// the language it read, the fonts and the pictures, with the number of the
 /// reader that exported the fonts. An upgrade keeps a complete older export
 /// without that number, so it would refuse two copies that are otherwise equal.
-const SWBF2_COMMON_PRESENTATION: [&str; 5] = ["strings", "language", "fonts", "fontCatalogVersion", "textures"];
+const SWBF2_COMMON_PRESENTATION: [&str; 5] = ["strings", "language", "fonts", FONT_READER, "textures"];
+const FONT_READER: &str = "fontCatalogVersion";
+const SWBF2_COMMON: &str = "/common/common.json";
 
 /// A prepared 2005 file as the fingerprint reads it: without what only draws
 /// or names things, so that copies whose text differs (another language, the
@@ -165,7 +167,7 @@ const SWBF2_COMMON_PRESENTATION: [&str; 5] = ["strings", "language", "fonts", "f
 /// his class's movement numbers and reads every record by registry id and
 /// key), and a joined player is shown names from his own copy.
 fn swbf2_without_presentation(path: &str, value: &Value) -> Value {
-    if path == "/common/common.json" {
+    if path == SWBF2_COMMON {
         return without_keys(value, &SWBF2_COMMON_PRESENTATION, false);
     }
     if path.starts_with("/sides/") && (path.ends_with("/units.json") || path.ends_with("/weapons.json")) {
@@ -509,6 +511,28 @@ pub fn hash_for_family(
     manifest_hash(&manifest_for_family(files, family, query)?)
 }
 
+/// Whether a recording that names the digest `recorded` was made with the data in `files`.
+/// Previews up to 502 counted the number of the font reader in a 2005 battle's shared file, where a
+/// copy had one, so a 2005 recording may name that digest too, whether or not this copy still holds
+/// the number. Everything else must be the same. Only playback asks this: a join compares
+/// [`hash_for_family`] alone.
+pub fn plays_recorded(files: &dyn Files, family: GameFamily, query: &str, recorded: &str) -> Result<bool, String> {
+    if family == GameFamily::Swbf1 {
+        return Ok(hash(files, query)? == recorded);
+    }
+    let mut manifest = manifest_for_family(files, family, query)?;
+    if manifest_hash(&manifest)? == recorded {
+        return Ok(true);
+    }
+    let Some(row) = manifest.iter_mut().find(|(path, _)| path == SWBF2_COMMON) else { return Ok(false) };
+    let Some(shared) = files.read(SWBF2_COMMON) else { return Ok(false) };
+    let shared = swbf2_without_presentation(SWBF2_COMMON, &parsed(&shared)?);
+    let Some(mut shared) = shared.as_object().cloned() else { return Ok(false) };
+    shared.set(Rc::from(FONT_READER), Value::Number(1.));
+    row.1 = Some(digest(&serialize(&Value::Object(Rc::new(shared)))?));
+    Ok(manifest_hash(&manifest)? == recorded)
+}
+
 /// The fingerprint of a Battlefront II manifest ([`manifest_for_family`]): what
 /// [`hash_for_family`] returns for it.
 pub fn manifest_hash(manifest: &[(String, Option<String>)]) -> Result<String, String> {
@@ -750,6 +774,30 @@ mod presentation_tests {
         let other = with("common/common.json", r#"{"family":"swbf2","language":"english","strings":{"0a1b2c3d":"Republic"},
             "fontCatalogVersion":1,"fonts":{"small":{"height":14},"large":{"height":30}},"textures":["hud/arrow","hud/star"],"animBanks":{"human_0":{"clipCount":4}}}"#);
         assert_eq!(fingerprint(&other), fingerprint(&arena()));
+    }
+
+    // A recording made before the font reader's number was left out opens on the same data, whether
+    // this copy holds the number or not. A changed class still refuses it, and a join asks for the
+    // exact digest.
+    #[test]
+    fn a_recording_opens_under_the_digest_of_the_build_that_made_it() {
+        let marked = r#"{"family":"swbf2","language":"english","strings":{"0a1b2c3d":"Republic"},"fontCatalogVersion":1,
+            "fonts":{"small":{"height":12}},"textures":["hud/arrow"],"animBanks":{"human_0":{"clipCount":4}}}"#;
+        // What Preview 502 made of the marked copy: the shared file without its four drawn parts only.
+        let mut rows = manifest_for_family(&arena(), GameFamily::Swbf2, QUERY).unwrap();
+        let shared = br#"{"animBanks":{"human_0":{"clipCount":4}},"family":"swbf2","fontCatalogVersion":1}"#;
+        rows.iter_mut().find(|(path, _)| path == "/common/common.json").unwrap().1 = Some(digest(shared));
+        let before = manifest_hash(&rows).unwrap();
+        let plays = |files: &MemFiles, recorded: &str| plays_recorded(files, GameFamily::Swbf2, QUERY, recorded).unwrap();
+        for files in [arena(), with("common/common.json", marked)] {
+            let now = fingerprint(&files);
+            assert_ne!(now, before, "a join never takes the earlier digest");
+            assert!(plays(&files, &before) && plays(&files, &now));
+        }
+        let changed = with("sides/blue/units.json", r#"{"units":{"pilot":{"health":310,"weapons":[{"item":{"class":"blaster"}}]}}}"#);
+        assert!(!plays(&changed, &before) && !plays(&changed, &fingerprint(&arena())));
+        let banks = with("common/common.json", &marked.replace("\"clipCount\":4", "\"clipCount\":5"));
+        assert!(!plays(&banks, &before));
     }
 
     // A unit's and a weapon's name, in the sides' units and weapons, are names only.
