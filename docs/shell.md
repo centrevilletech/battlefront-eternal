@@ -301,6 +301,13 @@ The original's screen behaves like this:
   50 ms step, drawn every frame). Then the view zooms into the rectangle
   for 1 s (at an even rate of scale) while the next picture grows out of
   it, the lines riding its edges out to the screen's.
+- **The level picture** has the grid and a dark blue tint painted into the
+  game's own file, so the place itself is hard to make out. The Battlefront
+  (2004) look keeps it, as the original. The Eternal and Battlefront II looks
+  end on a clear frame of the map's flyover instead, cut to the window's
+  shape. It is decoded beside the screen from the player's own movie archive
+  (`bfe_video::still`), so nothing is prepared for it. Without the movie, or
+  when a mod brings its own level picture, the level picture stays.
 - **The pace** is the original's, on the clock alone: 13.5 s from the
   galaxy to the level, whatever the load does. The screen goes once both
   the sequence has ended and the battle is ready. Then it is gone at once,
@@ -376,8 +383,9 @@ The original's screen behaves like this:
 - Without the map's pictures it is the planet's name and the disk over
   `load_simple_backdrop` (the logo on the grid), or black, until the
   battle is ready; without fonts, only the disk. Jabba's Palace loads this
-  way: it is an add-on (`AddOn/Tat3`), `load.lvl` has no `World` for it,
-  and the add-on brings no pictures of its own. The name is its planet's
+  way in the Battlefront (2004) look (the other looks have its flyover):
+  it is an add-on (`AddOn/Tat3`), `load.lvl` has no `World` for it, and the
+  add-on brings no pictures of its own. The name is its planet's
   (TATOOINE).
 
 Not drawn yet: the rotating planet model, the side panels, the scan lines

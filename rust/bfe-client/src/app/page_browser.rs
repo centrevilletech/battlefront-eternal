@@ -19,9 +19,12 @@ impl ShellHost {
             .as_ref()
             .map(|info| info.map_id.clone());
         if previous != next {
+            // A delayed flyover must not leave the previous map above the new still.
+            self.preview_movies.suspend();
             let clip = next
                 .as_ref()
                 .and_then(|id| self.app.data.maps.iter().find(|map| map.has_browser_id(id)))
+                .filter(|map| map.mod_id.is_none())
                 .and_then(|map| map.fly.clone());
             self.preview_movies.play(
                 &self.movie_library,

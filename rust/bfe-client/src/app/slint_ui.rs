@@ -736,11 +736,21 @@ impl SlintHost {
             self.motion.hide(&self.root, shell);
             return;
         }
+        if shell.pictures_changed {
+            self.pictures.invalidate();
+            self.mp_models.preview_still = None;
+            self.mp_models.host_picture.take();
+            let mp = self.root.global::<MpModel>();
+            mp.set_host_has_picture(false);
+            mp.set_host_picture(Default::default());
+            mp.set_has_preview_image(false);
+        }
         self.pictures.poll();
         // Observe and publish Motion state BEFORE screens or models update so newly created
         // components capture the exact new Motion.move in their MotionClock.init.
         self.motion.sync(&self.root, shell, rendered_frame);
         super::slint_ia::sync_ia(&self.root, &self.ia_actions, shell, &mut self.pictures, true);
+        shell.pictures_changed = false;
         let (menu_theme, theme_idx) = match shell.app.settings.menu_theme.as_str() {
             "bf1" => ("bf1", 0),
             "bf2" => ("bf2", 1),
