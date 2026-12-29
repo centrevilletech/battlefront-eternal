@@ -1141,7 +1141,7 @@ impl Replicas {
                     recoiled_slot = Some(slot);
                 } else if let Some(turret) = self.turrets.kick_predicted(
                     gun,
-                    self.own.1,
+                    receiver,
                     weapon_id,
                     shot.button as usize,
                     shot.tick,

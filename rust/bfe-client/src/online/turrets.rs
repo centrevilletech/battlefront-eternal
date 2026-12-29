@@ -848,6 +848,12 @@ impl Turrets {
             root_basis: basis_columns(r),
         })
     }
+    fn kicking_gun(&self, receiver: &Receiver, id: f64, generation: f64) -> Option<usize> {
+        let row = receiver.record(k::TURRET, id, generation)?;
+        let index = (*self.by_building.get(row[r::BUILDING] as usize)?)?;
+        let gun = &self.rows[index];
+        (gun.shown && gun.has_kicks()).then_some(index)
+    }
     fn receive_shots(&mut self, receiver: &Receiver) {
         if self.pending.capacity() == 0 {
             return;
@@ -876,10 +882,7 @@ impl Turrets {
             {
                 continue;
             }
-            let Some(index) = receiver.record(k::TURRET, id, generation)
-                .and_then(|row| self.by_building.get(row[r::BUILDING] as usize).copied().flatten())
-                .filter(|&i| self.rows[i].shown && self.rows[i].has_kicks())
-            else {
+            let Some(index) = self.kicking_gun(receiver, id, generation) else {
                 continue;
             };
             let pending = &mut self.rows[index].pending_kicks;
@@ -968,7 +971,7 @@ impl Turrets {
     pub(super) fn kick_predicted(
         &mut self,
         gun: super::replay::MountedGun,
-        own_generation: u32,
+        receiver: &Receiver,
         weapon_id: usize,
         channel: usize,
         shot_tick: f64,
@@ -977,14 +980,14 @@ impl Turrets {
         if gun.kind != k::TURRET || gun.seat != 0 || gun.slot != 0 {
             return None;
         }
-        let index = self.source(gun.identity.0.into(), gun.identity.1.into())?;
+        let index = self.kicking_gun(receiver, gun.identity.0.into(), gun.identity.1.into())?;
         let turret = &mut self.rows[index];
         let muzzle = gun.barrel.checked_rem(turret.kicks.len())?;
         let barrel = turret.kicks[muzzle]?;
         turret.next_muzzle = muzzle + 1;
         let seat = (gun.identity.0, gun.identity.1, gun.seat);
         self.mounted_feedback
-            .remember(own_generation, seat, weapon_id, channel, shot_tick);
+            .remember(receiver.own.generation as u32, seat, weapon_id, channel, shot_tick);
         self.owner.kick_turret(index, barrel, shown_tick / 60.);
         Some(index)
     }
@@ -2198,8 +2201,11 @@ mod recoil_tests {
 
         // The player's own round kicks in the frame it is predicted.
         step(&mut turrets, &mut receiver, 1, 120.);
-        assert_eq!(turrets.kick_predicted(gun(0), 1, 7, 0, 122., 120.), Some(0));
-        turrets.refresh_recoil(0, 120.);
+        let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+            assert_eq!(turrets.kick_predicted(gun(0), &receiver, 7, 0, 122., 120.), Some(0));
+            turrets.refresh_recoil(0, 120.);
+        });
+        assert_eq!(allocations, 0);
         check(&mut turrets, [0.25, 0.], "predicted");
         // The server's copy of it would still be 0.1 m back at tick 135: it kicks nothing.
         shot(10, 126., aims[0].0, &mut receiver, 2);
