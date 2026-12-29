@@ -46,6 +46,7 @@ pub struct Burst {
 
 #[derive(Clone, Default, PartialEq)]
 struct Flash {
+    deployed: bool,
     groups: Vec<usize>,
     muzzle: rounds::Muzzle,
 }
@@ -72,6 +73,10 @@ type Stopping = (Option<u64>, u32, f64);
 /// Recorded salvo flash key: owner identity, flight tick, round definition, and launch position.
 type SalvoFlash = ((u32, u32), f64, usize, [f64; 3]);
 
+/// A deployed gun flashes where the round starts, independently of the
+/// soldier who placed it. Other guns can follow a posed weapon.
+pub(in crate::online) type BarrelFlash = (Option<((u32, u32), usize)>, rounds::MeshFlash);
+
 pub struct MissionEffects {
     groups: Groups,
     events: events::EventBindings,
@@ -81,7 +86,7 @@ pub struct MissionEffects {
     launches: Vec<Option<(u32, u32)>>,
     pending_launches: Vec<PendingLaunch>,
     owners: Vec<SalvoFlash>,
-    barrel_flashes: Vec<((u32, u32), usize, rounds::MeshFlash)>,
+    barrel_flashes: Vec<BarrelFlash>,
     waiting: Vec<(Burst, Option<f64>)>,
     stopping: Vec<Stopping>,
     group_count: usize,
@@ -170,8 +175,8 @@ fn flash(groups: &Groups, owner: &str) -> Vec<usize> {
     result
 }
 /// The flash each round leaves its gun with, by wire definition id. A round
-/// that guns with different flashes share has none of its own. A recon droid
-/// names its own guns, whatever else fires a round of that class.
+/// that guns with different flashes share has none of its own. Deployables
+/// name their guns, whatever else fires a round of the same class.
 fn round_flashes(pack: &Value, definitions: &[&Value], make_flash: impl Fn(&str) -> Flash) -> Vec<Flash> {
     let mut by_round: BTreeMap<String, Option<Flash>> = BTreeMap::new();
     if let Some(links) = pack.get("links").and_then(Value::as_object) {
@@ -191,11 +196,20 @@ fn round_flashes(pack: &Value, definitions: &[&Value], make_flash: impl Fn(&str)
             by_round.get(&format!("ordc/{}", name(def))).and_then(Option::as_ref).cloned().unwrap_or_default()
         }))
         .collect();
-    for droid in definitions.iter().filter(|def| def.get("base").and_then(Value::as_str) == Some("droid")) {
-        for gun in bfe_sim::world::admit::rows::recon::droid_guns(droid).and_then(Value::as_array).unwrap_or_default() {
+    for def in definitions {
+        let guns = match def.get("base").and_then(Value::as_str) {
+            Some("droid") => bfe_sim::world::admit::rows::recon::droid_guns(def).and_then(Value::as_array),
+            Some("portableturret") => def.get(bfe_content::battle::DEPLOYED_KEY)
+                .and_then(|d| d.get("weapon")).map(std::slice::from_ref),
+            _ => None,
+        };
+        for gun in guns.unwrap_or_default() {
             let round = gun.get("ordnance").and_then(|round| definitions.iter().position(|def| def.same(round)));
-            if let (Some(at), Some(class)) = (round, gun.get("class").and_then(Value::as_str)) {
-                flashes[at + 1] = make_flash(&format!("wpnc/{class}"));
+            if let Some(at) = round {
+                if let Some(class) = gun.get("class").and_then(Value::as_str) {
+                    flashes[at + 1] = make_flash(&format!("wpnc/{class}"));
+                }
+                flashes[at + 1].deployed = true;
             }
         }
     }
@@ -262,6 +276,7 @@ impl MissionEffects {
             }
         }
         let make_flash = |weapon: &str| Flash {
+            deployed: false,
             groups: flash(&groups, weapon),
             muzzle: rounds::Muzzle::read(pack, weapon),
         };
@@ -405,7 +420,7 @@ impl MissionEffects {
 
     pub(in crate::online) fn barrel_flashes_mut(
         &mut self,
-    ) -> &mut [((u32, u32), usize, rounds::MeshFlash)] {
+    ) -> &mut [BarrelFlash] {
         &mut self.barrel_flashes
     }
 
@@ -618,7 +633,7 @@ impl MissionEffects {
         // launch after the muzzle has gone; simultaneous twin vehicle barrels
         // leave from separate points and each keeps its own flash.
         self.owners.retain(|(_, stamp, _, _)| *stamp >= tick - 60.);
-        self.barrel_flashes.retain(|(_, _, flash)| tick < flash.ends());
+        self.barrel_flashes.retain(|(_, flash)| tick < flash.ends());
         for (i, b) in bolts.iter().enumerate() {
             if !b.active || b.flight > tick || self.launches[i] == Some((b.id, b.generation)) {
                 continue;
@@ -762,7 +777,7 @@ fn duplicate_salvo_origin(
 struct LaunchOut<'a> {
     weapon_flash: &'a [(Flash, Vec<usize>)],
     round_flash: &'a [Flash],
-    barrel_flashes: &'a mut Vec<((u32, u32), usize, rounds::MeshFlash)>,
+    barrel_flashes: &'a mut Vec<BarrelFlash>,
     stopping: &'a mut Vec<Stopping>,
     bursts: &'a mut u32,
     refused: &'a mut u32,
@@ -823,7 +838,8 @@ fn emit_launch_in(
     };
     if let Some(mesh) = rounds::MeshFlash::at_point(at, direction, flight, flash.muzzle) {
         if out.barrel_flashes.len() < out.barrel_flashes.capacity() {
-            out.barrel_flashes.push((launch.owner, launch.weapon, mesh));
+            let actor = (!flash.deployed).then_some((launch.owner, launch.weapon));
+            out.barrel_flashes.push((actor, mesh));
         } else {
             *out.refused = out.refused.saturating_add(1);
         }
@@ -864,11 +880,14 @@ fn flush_launches_in(
         if launch.end <= tick {
             continue;
         }
-        if suppress_own_flash == Some(launch.owner) {
+        let deployed = matches!(launch.source, FlashSource::Round(r) if out.round_flash[r].deployed);
+        if !deployed && suppress_own_flash == Some(launch.owner) {
             continue;
         }
         let at = if b.aimed {
             std::array::from_fn(|j| b.position[j] + b.offset[j])
+        } else if deployed {
+            b.position
         } else if let Some(m) = muzzle(launch.owner, b.definition) {
             let d2: f64 = (0..3).map(|j| (m[j] - b.position[j]).powi(2)).sum();
             if d2 <= 400. { m } else { b.position }
@@ -948,7 +967,7 @@ mod tests {
 
     #[test]
     fn scoped_own_launch_suppresses_muzzle_flash_instead_of_flashing_at_eye() {
-        let weapon_flash = vec![(Flash { groups: vec![0], muzzle: rounds::Muzzle::default() }, Vec::new())];
+        let weapon_flash = vec![(Flash { groups: vec![0], ..Default::default() }, Vec::new())];
         let round_flash = Vec::new();
         let mut barrel_flashes = Vec::with_capacity(8);
         let mut stopping = Vec::with_capacity(8);
@@ -1019,23 +1038,54 @@ mod tests {
     }
 
     #[test]
-    fn a_deployed_droids_round_has_its_own_guns_flash() {
+    fn recon_and_auto_turret_rounds_flash_at_their_own_barrels() {
         // Definition 1 is a rifle's bolt, 2 the droid and 3 the droid's bolt,
         // which registers with the deployed definitions after the combat ones.
         let read = |text: &str| bfe_content::json::parse(text).unwrap();
         let pack = read(r#"{"links":{"wpnc/rifle":{"OrdnanceName":["ordc/rifle_bolt"]},
-            "wpnc/pistol":{"OrdnanceName":["ordc/droid_bolt"]},"wpnc/droid_gun":{"OrdnanceName":["ordc/droid_bolt"]}}}"#);
+            "wpnc/pistol":{"OrdnanceName":["ordc/droid_bolt"]},"wpnc/droid_gun":{"OrdnanceName":["ordc/droid_bolt"]}},
+            "flashes":{"wpnc/rifle":{"FlashRadius":1},"wpnc/droid_gun":{"FlashRadius":2},
+                "wpnc/auto":{"FlashRadius":3,"FlashLightRadius":4,"FlashLightDuration":0.1}}}"#);
         let droid = read(r#"{"base":"droid","class":"scout","weapons":[
             {"class":"droid_gun","ordnance":{"base":"bolt","class":"droid_bolt"}}]}"#);
         let guns = bfe_sim::world::admit::rows::recon::droid_guns(&droid).and_then(Value::as_array).unwrap();
         let bolt = guns[0].get("ordnance").unwrap().clone();
         let rifle = read(r#"{"base":"bolt","class":"rifle_bolt"}"#);
-        let radius = |weapon: &str| match weapon { "wpnc/rifle" => 1., "wpnc/droid_gun" => 2., _ => 3. };
-        let flashes = round_flashes(&pack, &[&rifle, &droid, &bolt], |weapon| Flash {
-            muzzle: rounds::Muzzle { radius: radius(weapon), ..Default::default() },
+        let turret = read(r#"{"base":"portableturret","deployedDefinitions":{"weapon":{
+            "class":"auto","ordnance":{"base":"bolt","class":"rifle_bolt"}}}}"#);
+        let auto = turret.get("deployedDefinitions").unwrap().get("weapon").unwrap().get("ordnance").unwrap();
+        let flashes = round_flashes(&pack, &[&rifle, &droid, &bolt, &turret, auto], |weapon| Flash {
+            muzzle: rounds::Muzzle::read(&pack, weapon),
             ..Default::default()
         });
-        assert_eq!(flashes.iter().map(|f| f.muzzle.radius).collect::<Vec<_>>(), [0., 1., 0., 2.]);
+        assert_eq!(flashes.iter().map(|f| f.muzzle.radius).collect::<Vec<_>>(), [0., 1., 0., 2., 0., 3.]);
+        assert!(!flashes[1].deployed);
+        let content = serde_json::from_value(serde_json::json!({"definitions": [], "groups": [[]]})).unwrap();
+        let mut effects = Spawner::new(bfe_presentation::Presentation::new(
+            content,
+            bfe_presentation::Limits { effects: 16, emitters: 16, particles: 32, commands: 64, events: 64 },
+        ));
+        let mut out = LaunchOut {
+            weapon_flash: &[], round_flash: &flashes, barrel_flashes: &mut Vec::with_capacity(4),
+            stopping: &mut Vec::new(), bursts: &mut 0, refused: &mut 0,
+        };
+        let owner = (7, 1);
+        let direction = [0., 0., 1.];
+        let at = [2., 3., 4.];
+        assert!(observe_predicted_mounted_in(&mut Vec::with_capacity(4), &mut out, owner, 3, at, direction, 10., &mut effects));
+        // The placer is scoped. His turret still flashes, well away from his gun.
+        let position = [8., 1., 6.];
+        let bolts = [Bolt { active: true, id: 1, generation: 1, owner, definition: 5, position, direction, flight: 10., ..Default::default() }];
+        let mut pending = vec![PendingLaunch {
+            slot: 0, id: 1, generation: 1, owner, weapon: 0, end: 16., source: FlashSource::Round(5),
+        }];
+        flush_launches_in(&mut pending, &mut out, 10., &bolts, Some(owner), &mut effects, |_, _| panic!("held gun"));
+        assert_eq!(out.barrel_flashes.len(), 2);
+        assert!(out.barrel_flashes[1].1.muzzle().light.is_some());
+        for ((actor, mesh), point) in out.barrel_flashes.iter().zip([at, position]) {
+            assert!(actor.is_none());
+            assert_eq!(mesh.position(), point);
+        }
     }
 
     #[test]
@@ -1047,6 +1097,7 @@ mod tests {
             bfe_presentation::Limits { effects: 16, emitters: 16, particles: 32, commands: 64, events: 64 },
         ));
         let round_flash = [Flash {
+            deployed: false,
             groups: Vec::new(),
             muzzle: rounds::Muzzle {
                 radius: 0.45,
