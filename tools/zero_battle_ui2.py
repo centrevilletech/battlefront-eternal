@@ -18,7 +18,7 @@ from zero_load2 import _language_data, _locale_table, _picture
 # (zero_load2._locale_table), 3 also in common.json's strings (zero_locl.localization); a catalog without the
 # current value has the shared preparation step made again.
 LANGUAGE_TABLES = 3
-EQUIPMENT_ART = 5
+EQUIPMENT_ART = 4
 from zero_shell import write_picture
 from zero_texture import SWBF2_DECODABLE, decode_pixels, decode_texture
 import zero_hud_icon
@@ -118,8 +118,7 @@ def _project_icon(name, model_parts, diffuse, weapon_meshes, remaining):
         icon = zero_hud_icon.equipment(model_parts, diffuse, bounds, rotation, available=remaining)
     else:
         icon = zero_hud_icon.raster(model_parts, diffuse)
-    centre_depth = zero_hud_icon.depth(model_parts, rotation) if rotation is not None else None
-    return icon, bounds, centre_depth
+    return icon, bounds
 
 
 def _mesh_textures(data, fields, budget):
@@ -152,7 +151,7 @@ def _hud_meshes(data, entries, budget, needed, extra=()):
 
 def write_battle_interface(lvl_pc, out, *, huds=None):
     """Publish a catalog after its archive-qualified elements, art and language tables."""
-    art, meshes, languages, trees, extents, depths = {}, {}, {}, {}, {}, {}
+    art, meshes, languages, trees, extents = {}, {}, {}, {}, {}
     weapon_meshes = {}
     needed, cached = set(), {}
     remaining = MAX_TOTAL_PIXELS
@@ -253,7 +252,7 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                     if name in weapon_meshes:
                         zero_hud_icon.pose_weapon(cur_data, b, e, name, model_parts)
                     available = remaining - models_left * NATIVE_PIXELS
-                    icon, bounds, centre_depth = _project_icon(name, model_parts, diffuse, weapon_meshes, available)
+                    icon, bounds = _project_icon(name, model_parts, diffuse, weapon_meshes, available)
                     if icon:
                         icon_name = "mesh." + name
                         remaining -= icon[0] * icon[1]
@@ -265,8 +264,6 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                         art[icon_name] = path.as_posix()
                         meshes[name] = icon_name
                         extents[icon_name] = bounds
-                        if centre_depth:
-                            depths[icon_name] = centre_depth
     side_dir = archive_path(lvl_pc, "side")
     pending = {name for name in weapon_meshes if name not in meshes and SAFE.fullmatch(name)}
     if pending and side_dir.is_dir():
@@ -316,7 +313,7 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                     model_parts = zero_hud_icon.parts(data, fields, budget)
                     zero_hud_icon.pose_weapon(data, b, e, name, model_parts)
                     available = remaining - (len(pending) - 1) * NATIVE_PIXELS
-                    icon, bounds, centre_depth = _project_icon(name, model_parts, side_diffuse, weapon_meshes, available)
+                    icon, bounds = _project_icon(name, model_parts, side_diffuse, weapon_meshes, available)
                     if not icon:
                         continue
                     icon_name = "mesh." + name
@@ -329,16 +326,12 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                     art[icon_name] = path.as_posix()
                     meshes[name] = icon_name
                     extents[icon_name] = bounds
-                    if centre_depth:
-                        depths[icon_name] = centre_depth
                     pending.discard(name)
     if not {"1playerhud", "hudtransforms"}.issubset(trees):
         raise ConfigError("missing battle viewport or transforms")
     catalog = {"trees": trees, "textures": art, "meshes": meshes, "languages": languages,
                "bounds": {k: v for k, v in sorted(extents.items()) if v}, "languageTables": LANGUAGE_TABLES,
                "equipmentArt": EQUIPMENT_ART}
-    if depths:
-        catalog["depths"] = {k: v for k, v in sorted(depths.items())}
     write_json(out, HUD / "presentation.json", catalog)
     return catalog
 

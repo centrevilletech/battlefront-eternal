@@ -126,6 +126,9 @@ pub struct Widget {
     /// The turn about the screen's axis, in radians, of the widget and its rect about `at` (its
     /// own and its groups' `rotation`, plane y down); 0 for all but a turned group's elements.
     pub turn: f64,
+    /// How a weapon's placement (`MeshInfo`) turns its model, in degrees, when its prepared
+    /// picture shows it turned (the rule in `weapon_rotation`, tools/zero_battle_ui2.py).
+    pub facing: Option<[f64; 3]>,
     pub segment: Option<Segment>,
     pub z: f64,
     /// The model widget a `MeshInfo` placement belongs to.
@@ -173,6 +176,42 @@ fn own_turn(node: &Node) -> Result<f64, String> {
     }
     let degrees = (node.numbers("rotation", [0.; 3])?[2] + 180.).rem_euclid(360.) - 180.;
     Ok(if degrees.abs() < 0.5 { 0. } else { degrees.to_radians() })
+}
+
+/// See [`Widget::facing`]. The `hud_` models are drawn for the screen and prepared as they lie.
+fn facing(node: &Node, name: &str) -> Result<Option<[f64; 3]>, String> {
+    if node.name != "MeshInfo" || name.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("hud_")) {
+        return Ok(None);
+    }
+    let degrees = node.numbers("rotation", [0.; 3])?;
+    let turned = degrees.iter().any(|a| ((a + 180.).rem_euclid(360.) - 180.).abs() > 15.);
+    Ok(turned.then_some(degrees))
+}
+
+/// The furthest a prepared picture may lean for [`weapon_centre`], in radians (30 degrees).
+const MAX_LEAN: f64 = std::f64::consts::FRAC_PI_6;
+
+/// Where the game shows a turned weapon's centre, in model units right of, up from and in front
+/// of its origin, given where its prepared picture shows it: right of and up from the origin.
+///
+/// The picture leaves the depth out, but weapons and gadgets are alike left and right, so the
+/// centre lies on the model's own middle plane and its place in the picture gives the rest. A
+/// model seen square from the front or the back shows no depth, and a picture that leans far
+/// over is of no use here, as preparation leans it the other way from the game: `None`.
+pub fn weapon_centre(facing: [f64; 3], [right, up]: [f64; 2]) -> Option<[f64; 3]> {
+    let [(sx, cx), (sy, cy), (sz, cz)] = facing.map(|a| a.to_radians().sin_cos());
+    // The way the model's own upright points in the picture.
+    let lean = (sx * sy * cz - cx * sz).atan2(sx * sy * sz + cx * cz);
+    if sy.abs() < 0.25 || lean.abs() > MAX_LEAN {
+        return None;
+    }
+    // Undo the picture's turns about its own axis, the upright one and the level one.
+    let height = up * cz - right * sz;
+    let ahead = (right * cz + up * sz) / sy;
+    let (y, z) = (height * cx + ahead * sx, ahead * cx - height * sx);
+    // The game's HUD runs down, so it turns the model the other way about x and z.
+    let (height, ahead) = (y * cx + z * sx, z * cx - y * sx);
+    Some([ahead * sy * cz + height * sz, height * cz - ahead * sy * sz, ahead * cy])
 }
 
 fn measure(values: &[Value], unit: usize, v: [f64; 2]) -> [f64; 2] {
@@ -498,6 +537,7 @@ impl Layout {
             ],
             mirror_x,
             turn,
+            facing: facing(node, name)?,
             segment,
             z: node.numbers("ZOrder", [0.])?[0],
             owner: owner.to_owned(),
@@ -724,6 +764,35 @@ mod tests {
         assert_eq!(quill.at, [256., 576.]);
         assert_eq!(quill.scale, [1., 0.5]);
         assert!(hud.mesh_info("rack", "behind").is_none());
+    }
+
+    #[test]
+    fn a_turned_weapon_gives_its_centre_from_its_picture() {
+        // A model whose centre stands one unit up its own axis, as prepared: turned about x, y and z.
+        let facing = [10., 30., 6.];
+        let centre = weapon_centre(facing, [-0.01659, 0.98849]).unwrap();
+        for (got, want) in centre.into_iter().zip([0.01659, 0.98849, -0.15038]) {
+            assert!((got - want).abs() < 1e-4, "{centre:?}");
+        }
+        // Side on, a long rifle's place in the picture is no depth.
+        assert!(weapon_centre([0., 90., 0.], [0.7, 0.1]).unwrap()[2].abs() < 1e-9);
+        // From the front nothing tells it.
+        assert!(weapon_centre([50., 352., 0.], [0., 0.2]).is_none());
+        // A picture lying on its side stays where it was prepared, whichever way it leans.
+        assert!(weapon_centre([0., 135., 70.], [0.1, 0.2]).is_none());
+        assert!(weapon_centre([-60., 290., 0.], [0.1, 0.2]).is_none());
+    }
+
+    #[test]
+    fn only_turned_weapons_face_away() {
+        let view = json!({"file":"1playerhud","entries":[{"name":"Model3D","values":["rack"],"children":[
+            {"name":"MeshInfo","values":["quill"],"children":[{"name":"rotation","values":[10,26,7]}]},
+            {"name":"MeshInfo","values":["pen"],"children":[{"name":"rotation","values":[359.9,0.1,14]}]},
+            {"name":"MeshInfo","values":["HUD_ink"],"children":[{"name":"rotation","values":[0,90,0]}]}]}]});
+        let hud = Layout::read(view.to_string().as_bytes(), br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+        assert_eq!(hud.mesh_info("rack", "quill").unwrap().facing, Some([10., 26., 7.]));
+        assert_eq!(hud.mesh_info("rack", "pen").unwrap().facing, None);
+        assert_eq!(hud.mesh_info("rack", "hud_ink").unwrap().facing, None);
     }
 
     #[test]

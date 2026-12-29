@@ -65,7 +65,7 @@ def interface_files(lvl_pc, out):
     """In place of the loading screen and battle interface the invented installs have no archives for."""
     from prepare import Ran
     for rel, text in (("common/shell/load2.json", "{}"),
-                      ("common/hud/presentation.json", '{"languageTables": 3, "equipmentArt": 5}')):
+                      ("common/hud/presentation.json", '{"languageTables": 3, "equipmentArt": 4}')):
         (Path(out) / rel).parent.mkdir(parents=True, exist_ok=True)
         (Path(out) / rel).write_text(text)
     return Ran(True, [])
@@ -615,10 +615,10 @@ class ScriptChainTests(unittest.TestCase):
                 self.assertEqual(run(), ["map"])
                 # An older interface refreshes only the shared preparation step.
                 presentation = root / "common/hud/presentation.json"
-                for older in ('{"languageTables": 1, "equipmentArt": 5}', '{"languageTables": 3, "equipmentArt": 4}'):
+                for older in ('{"languageTables": 1, "equipmentArt": 4}', '{"languageTables": 3, "equipmentArt": 3}'):
                     presentation.write_text(older)  # Same length as the current inventory entry.
                     self.assertEqual(run(), ["common"])
-                    self.assertEqual(json.loads(presentation.read_bytes()), {"languageTables": 3, "equipmentArt": 5})
+                    self.assertEqual(json.loads(presentation.read_bytes()), {"languageTables": 3, "equipmentArt": 4})
                 # A receipt from before the inventory: every core step runs again, the Enhanced
                 # Sound is kept.
                 saved = json.loads(receipt.read_bytes())

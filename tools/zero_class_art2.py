@@ -7,7 +7,7 @@ import tempfile
 
 from ucfb import chunks, iter_all_archives, node_name
 from zero_hud_chunks2 import ArchiveBudget, checked_chunks
-from zero_hud_icon import depth, equipment, extent, hard_skin, parts, pose_weapon, raster
+from zero_hud_icon import equipment, extent, hard_skin, parts, pose_weapon, raster
 from zero_model import material_textures
 from zero_outputs2 import check_existing, named_image_matches
 from zero_texture import SWBF2_DECODABLE, decode_texture, write_png
@@ -190,7 +190,6 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
     conflicting_models = ambiguous & (tags - models.keys())
     missing_diffuse = {}
     extents = {}
-    depths = {}
     for name in sorted(tags):
         if name not in models:
             if name in bitmaps:
@@ -214,9 +213,6 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
         aliases[name] = key
         images[key] = projection
         extents[key] = extent(models[name][0], rotation)
-        centre_depth = depth(models[name][0], rotation) if rotation is not None else None
-        if centre_depth:
-            depths[key] = centre_depth
         absent = {part["texture"].lower() for model in models[name] for part in model
                   if part["texture"] and part["texture"].lower() not in bitmaps}
         if absent:
@@ -226,7 +222,6 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
         "equipmentArt": EQUIPMENT_ART,
         "meshes": aliases, "missingDiffuse": missing_diffuse,
         "bounds": {key: box for key, box in sorted(extents.items()) if box},
-        **({"depths": {key: value for key, value in sorted(depths.items())}} if depths else {}),
         "missing": {"textures": sorted(names - bitmaps.keys() - ambiguous),
                     "meshes": sorted(tags - aliases.keys() - conflicting_models)},
         "ambiguous": {"textures": sorted(ambiguous), "meshes": sorted(conflicting_models)},

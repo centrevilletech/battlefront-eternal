@@ -1190,7 +1190,7 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
         if let Some(w) = layout.mesh_info(model, art) {
             let (scale, color) = equip_model(age, w.scale, w.color);
             p.place(w.pin);
-            p.model(art, w.at, scale, color);
+            p.weapon(art, w, scale, color);
         }
         if let Some(count) = slot.rounds {
             if let Some(w) = layout.binding("text", ammo) {

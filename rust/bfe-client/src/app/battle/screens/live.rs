@@ -339,8 +339,6 @@ struct MapHudCatalog {
     meshes: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     bounds: std::collections::BTreeMap<String, [f64; 4]>,
-    #[serde(default)]
-    depths: std::collections::BTreeMap<String, f64>,
 }
 
 /// Merge per-map class/weapon HUD icons prepared in `maps/<map>/hud/catalog.json`
@@ -368,8 +366,6 @@ fn load_map_hud_catalog(
         || index.meshes.len() > 4096
         || index.bounds.len() > 4096
         || index.bounds.values().flatten().any(|v| !v.is_finite() || v.abs() > 1e4)
-        || index.depths.len() > 4096
-        || index.depths.values().any(|v| !v.is_finite() || v.abs() > 1e4)
     {
         return Err("oversized map hud catalog entries".into());
     }
@@ -384,9 +380,6 @@ fn load_map_hud_catalog(
     }
     for (key, extent) in index.bounds {
         active.bounds.insert(key.to_ascii_lowercase(), extent);
-    }
-    for (key, centre) in index.depths {
-        active.depths.insert(key.to_ascii_lowercase(), centre);
     }
     Ok(())
 }

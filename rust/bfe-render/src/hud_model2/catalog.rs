@@ -16,8 +16,6 @@ struct Index {
     languages: BTreeMap<String, String>,
     #[serde(default)]
     bounds: HashMap<String, [f64; 4]>,
-    #[serde(default)]
-    depths: HashMap<String, f64>,
 }
 
 fn confined(root: &Path, name: &str) -> Result<PathBuf, String> {
@@ -154,10 +152,6 @@ pub struct Catalog {
     pub meshes: HashMap<String, String>,
     /// A model picture's extent in model units: left, bottom, right, top.
     pub bounds: HashMap<String, [f64; 4]>,
-    /// A rotated model picture's centre along the camera axis, in model units
-    /// from its origin (positive away from the viewer). Models prepared flat
-    /// have no entry and are drawn at their origin's depth.
-    pub depths: HashMap<String, f64>,
     /// The language whose texts come first (a localized picture is named after it).
     pub language: String,
     languages: Vec<HashMap<u32, String>>,
@@ -193,8 +187,6 @@ impl Catalog {
             || index.meshes.len() > 4096
             || index.bounds.len() > 4096
             || index.bounds.values().flatten().any(|v| !v.is_finite() || v.abs() > 1e4)
-            || index.depths.len() > 4096
-            || index.depths.values().any(|v| !v.is_finite() || v.abs() > 1e4)
             || index.trees.len() > 64
         {
             return Err("oversized or empty battle catalog".into());
@@ -215,7 +207,6 @@ impl Catalog {
         catalog.textures = textures;
         catalog.meshes = index.meshes;
         catalog.bounds = index.bounds;
-        catalog.depths = index.depths;
         Ok(catalog)
     }
 
@@ -459,7 +450,6 @@ mod tests {
             textures: Default::default(),
             meshes: Default::default(),
             bounds: Default::default(),
-            depths: Default::default(),
             language: String::new(),
             languages: vec![
                 [(text_id("loom.row"), "Trame".into())].into(),

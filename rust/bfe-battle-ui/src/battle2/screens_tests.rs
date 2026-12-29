@@ -597,23 +597,18 @@ fn an_equipment_mesh_uses_its_projected_art_ahead_of_its_diffuse_bitmap() {
 }
 
 #[test]
-fn a_weapon_model_whose_centre_stands_above_its_origin_is_projected_at_its_depth() {
-    // The Auto Turret's shape in miniature: a model whose picture stands a
-    // whole model unit above the origin its MeshInfo places (here at
-    // (260, 530) at half scale), with its centre a fifth of a unit along the
-    // camera axis. At the backdrops' measured unit and projected at that
-    // depth around the plane's centre, its centre lands at (264.5, 448.8);
-    // a flat projection at a smaller unit leaves it low and to the left.
+fn a_turned_weapon_is_shown_where_its_centre_stands() {
+    // Its centre stands one unit up its own axis from the origin at (260, 530) and, turned,
+    // 0.15 units behind it. Drawn flat it would lie at (258.7, 450.9).
     let layout=Layout::read(br#"{"file":"1playerhud","entries":[{"name":"text","values":["count"],"children":[{"name":"EventText","values":["player1.weapon1.totalAmmoBullets"]}]},
         {"name":"group","values":["rack"],"children":[{"name":"position","values":[300,500]},
             {"name":"Model3D","values":["player1weapon1backdrop"],"children":[{"name":"Mesh","values":["tray"]},{"name":"Scale","values":[0.25,0.25,0.25]}]},
             {"name":"Model3D","values":["player1weapon1mesh"],"children":[{"name":"EventMesh","values":["player1.weapon1.mesh"]},
-                {"name":"MeshInfo","values":["pen"],"children":[{"name":"position","values":[-40,30]},{"name":"Scale","values":[0.5,0.5,0.5]}]}]}]}]}"#.as_slice(),br#"{"file":"hudtransforms","entries":[{"name":"TransformNameMesh","values":["badge"],"children":[{"name":"EventOutput","values":["player1.weapon1.mesh"]},{"name":"NameMesh","values":["Quill","pen"]}]}]}"#.as_slice()).unwrap();
+                {"name":"MeshInfo","values":["pen"],"children":[{"name":"position","values":[-40,30]},{"name":"rotation","values":[10,30,6]},{"name":"Scale","values":[0.5,0.5,0.5]}]}]}]}]}"#.as_slice(),br#"{"file":"hudtransforms","entries":[{"name":"TransformNameMesh","values":["badge"],"children":[{"name":"EventOutput","values":["player1.weapon1.mesh"]},{"name":"NameMesh","values":["Quill","pen"]}]}]}"#.as_slice()).unwrap();
     let mut cat = Catalog::default();
     cat.layout = layout;
     cat.meshes.insert("pen".into(), "mesh.pen".into());
-    cat.bounds.insert("mesh.pen".into(), [-0.25, 0.75, 0.25, 1.25]);
-    cat.depths.insert("mesh.pen".into(), 0.2);
+    cat.bounds.insert("mesh.pen".into(), [-0.26659, 0.73849, 0.23341, 1.23849]);
     cat.bounds.insert("tray".into(), [-2., -0.5, 0.75, 0.5]);
     let mut s = Screens::new(cat);
     let mut surface = OwnedUiSurface::default();
@@ -637,9 +632,9 @@ fn a_weapon_model_whose_centre_stands_above_its_origin_is_projected_at_its_depth
     let xs = [quad[0], quad[6]].map(|x| f64::from(x) + 512.);
     let ys = [quad[1], quad[4]].map(|y| 384. - f64::from(y));
     let centre = [(xs[0] + xs[1]) / 2., (ys[0] + ys[1]) / 2.];
-    assert!((centre[0] - 264.5).abs() < 0.6, "{centre:?}");
-    assert!((centre[1] - 448.8).abs() < 0.6, "{centre:?}");
-    assert!(((xs[1] - xs[0]).abs() - 39.3).abs() < 0.6, "{xs:?}");
+    assert!((centre[0] - 264.683).abs() < 0.05, "{centre:?}");
+    assert!((centre[1] - 450.025).abs() < 0.05, "{centre:?}");
+    assert!(((xs[1] - xs[0]).abs() - 39.465).abs() < 0.05, "{xs:?}");
 }
 
 #[test]

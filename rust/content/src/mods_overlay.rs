@@ -2795,7 +2795,7 @@ fn merge_shape(rel: &str) -> (&'static [&'static str], &'static [&'static str]) 
     match rel {
         "audio/index.json" => (&["maps", "missions"], &[]),
         "firstperson/manifest.json" => (&["rigs", "classes", "thirdPersonOnly", "textures", "banks", "cameraMotions"], &[]),
-        "common/hud/presentation.json" => (&["trees", "textures", "meshes", "languages", "bounds", "depths"], &[]),
+        "common/hud/presentation.json" => (&["trees", "textures", "meshes", "languages", "bounds"], &[]),
         "common/shell/load2.json" => (&["display", "maps"], &[]),
         "common/common.json" => (
             &["strings", "textures", "fonts", "animBanks", "holograms", "cameraMotions", "effects", "models", "animations"],
@@ -2949,7 +2949,7 @@ fn apply_merged_manifest(rel: &str, src: &Path, dest: &Path, stock: Option<&Path
         "common/hud/presentation.json" => merge_object_maps(
             &mut base,
             &over,
-            &["trees", "textures", "meshes", "languages", "bounds", "depths"],
+            &["trees", "textures", "meshes", "languages", "bounds"],
             &[],
         ),
         "common/shell/load2.json" => merge_load2(&mut base, &over),
