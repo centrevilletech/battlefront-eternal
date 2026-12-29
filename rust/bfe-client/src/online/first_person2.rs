@@ -1432,6 +1432,7 @@ impl Prepared {
             root_world: Matrix4::default(),
             poses: Poses::new(), rendered: false, last_flash: None,
             predicted: false,
+            predicted_throw: None,
             last_world_tick: None,
             motion_time: std::array::from_fn(|i| self.camera_motions[i].time.iter().sum()),
             cloak_fade: 0.0,
@@ -1759,14 +1760,13 @@ impl Controller {
         self.slot = slot;
     }
 
-    fn cue(&mut self, seconds: f64, bank: &Bank) {
+    fn cue(&mut self, seconds: f64) {
         if !self.was_active || seconds <= 0.0 {
             return;
         }
         self.action = NONE;
         self.tossing = false;
-        let clip = Self::clip_for(bank, self.holding_set, SLOT_JUMP_LAND);
-        self.start(SLOT_JUMP_LAND, clip, false);
+        // The step chooses the clip: a reload under way keeps its own, unbroken.
         self.forced_slot = SLOT_JUMP_LAND;
         self.forced_left = seconds;
     }
@@ -1909,7 +1909,7 @@ impl Controller {
         }
 
         if obs.cue_seconds > 0.0 {
-            self.cue(obs.cue_seconds, bank);
+            self.cue(obs.cue_seconds);
         }
 
         // Track airborne duration and touchdown landing cues.
@@ -2330,6 +2330,8 @@ pub struct Views {
     rendered: bool,
     last_flash: Option<(usize, f64)>,
     predicted: bool,
+    /// The thrown weapon whose throw is under way in the prediction.
+    predicted_throw: Option<usize>,
     last_world_tick: Option<f64>,
     motion_time: [f64; 7],
     cloak_fade: f64,
@@ -2667,7 +2669,9 @@ impl Views {
             };
             let Some(w_idx) = w_idx.filter(|&index| index < self.weapons.len()) else { continue };
             if ev.kind == "shot" && !ev.melee {
-                let predicted_by_client = match skip_ahead_shots {
+                // A thrown weapon's gesture began with its predicted throw. Its release, a round
+                // trip late, must not play it again.
+                let predicted_by_client = (filter_stale_actions && self.weapons[w_idx].thrown.is_some()) || match skip_ahead_shots {
                     Some(Some(guns)) => ev.weapon_id.is_some_and(|id| guns.ahead.get(id).copied().unwrap_or(false)),
                     Some(None) => true,
                     None => false,
@@ -2686,18 +2690,19 @@ impl Views {
                 let repair = meta.repair;
                 let no_fire_anim = meta.no_fire_anim;
                 let set = meta.set;
-                let act = if ev.prepare && holds_low {
-                    (!filter_stale_actions || wstate.throwing_weapon == w_idx)
-                        .then_some(ActionEvent::HoldGrenade { weapon: w_idx, set })
+                let act = if ev.prepare && filter_stale_actions {
+                    // The prediction began this throw a round trip ago (`predicted_throw`).
+                    None
+                } else if ev.prepare && holds_low {
+                    Some(ActionEvent::HoldGrenade { weapon: w_idx, set })
                 } else if ev.prepare && thrown.is_some() {
-                    (!filter_stale_actions || wstate.throwing_weapon == w_idx)
-                        .then_some(ActionEvent::PrepareThrow {
-                            weapon: w_idx,
-                            set,
-                            charged: wstate.throwing_charging,
-                            high: ev.action.is_some_and(|a| a != "shoot"),
-                            no_fire_anim,
-                        })
+                    Some(ActionEvent::PrepareThrow {
+                        weapon: w_idx,
+                        set,
+                        charged: wstate.throwing_charging,
+                        high: ev.action.is_some_and(|a| a != "shoot"),
+                        no_fire_anim,
+                    })
                 } else if ev.action == Some("reload") {
                     (!filter_stale_actions || wstate.reloading)
                         .then_some(ActionEvent::Reload { weapon: w_idx, set })
@@ -3129,6 +3134,31 @@ impl Views {
             Some(newest.tick),
         );
         self.last_world_tick = Some(own.tick);
+
+        // A throw's gesture starts on the tick the prediction starts the throw, as the server's
+        // notice starts it for a world tick (that notice comes a round trip later).
+        let throwing = pred_rows
+            .iter()
+            .filter(|w| w.busy())
+            .map(|w| (w.def.0.saturating_sub(1) as usize, w.charge))
+            .find(|&(weapon, _)| self.weapons.get(weapon).is_some_and(|meta| meta.thrown.is_some()));
+        let started = throwing.filter(|&(weapon, _)| !changed && self.predicted_throw != Some(weapon));
+        self.predicted_throw = throwing.map(|(weapon, _)| weapon);
+        if let Some((weapon, charge)) = started {
+            let meta = &self.weapons[weapon];
+            let act = if meta.holds_grenade_low() {
+                ActionEvent::HoldGrenade { weapon, set: meta.set }
+            } else {
+                ActionEvent::PrepareThrow {
+                    weapon,
+                    set: meta.set,
+                    charged: false,
+                    high: meta.thrown.is_some_and(|style| style.high(charge)),
+                    no_fire_anim: meta.no_fire_anim,
+                }
+            };
+            self.controller.apply_event(act, &self.banks[binding.bank]);
+        }
 
         let mut pending_world_flash = world_flash;
         let mut stepped = false;
@@ -4935,6 +4965,80 @@ mod tests {
         motion.update(1. / 60., 0, 0, dive, Vector3::new(0., 0., 0.), true, &keys);
         assert!(motion.offset().distance_to(&before) < 0.08, "mid-roll correction jumped tilt");
         assert!(motion.offset().y <= before.y + 1e-6, "mid-roll correction restarted roll curve");
+    }
+
+    #[test]
+    fn a_side_roll_during_a_reload_does_not_start_the_reload_again() {
+        let mut view = fixture::admitted();
+        let mut receiver = Receiver::new(json!({}));
+        receiver.own = super::super::receiver::Own {
+            id: 6., generation: 3., class: 1, alive: true, tick: 40., ..Default::default()
+        };
+        receiver.own_fact[r::WEAPON] = 5.;
+        let mut time = 0.;
+        for tick in 45..=80u32 {
+            let reload_left = if tick < 50 { 0. } else { f64::from(110 - tick) / 60. };
+            let rows = [bfe_sim::gen::Weapon {
+                def: bfe_sim::store::DefId(1), throw_time: -1., reload_left, limit: 1., ..Default::default()
+            }];
+            let roll = (tick >= 60).then(|| bfe_sim::movement::soldier::swbf2::Roll {
+                direction: RollDirection::Left,
+                elapsed: f64::from(tick - 59) / 60.,
+            });
+            let steps = [step_pose(f64::from(tick), [0.; 3], 0, roll)];
+            view.observe_predicted_steps(&receiver, &steps, &rows, [0.; 2], None, true, &[], None);
+            if tick >= 50 {
+                assert_eq!(view.controller.slot, SLOT_RELOAD, "tick {tick}");
+                assert!(view.controller.time > time, "the reload began again at tick {tick}");
+                time = view.controller.time;
+            }
+        }
+    }
+
+    /// A mine's throw starts with the prediction, plays once, and neither its release nor the
+    /// server's notices of both, a round trip later, begin it again.
+    #[test]
+    fn a_predicted_throw_starts_on_its_own_tick_and_plays_once() {
+        let mut view = fixture::admitted();
+        view.weapons[1].thrown = Some(ThrowStyle::Underhand);
+        view.weapons[1].set = SET_GRENADE;
+        let mut receiver = Receiver::new(json!({}));
+        receiver.own = super::super::receiver::Own {
+            id: 6., generation: 3., class: 1, alive: true, tick: 40., ..Default::default()
+        };
+        receiver.own_fact[r::WEAPON] = 5.;
+        let gun = |def, throw_time| bfe_sim::gen::Weapon { def: bfe_sim::store::DefId(def), throw_time, ..Default::default() };
+        let mut time = 0.;
+        for tick in 45..=75u32 {
+            // The press is on tick 50; the mine leaves the hand on tick 60 and the throw ends on tick 70.
+            let throwing = (50..70).contains(&tick);
+            let rows = [gun(1, -1.), gun(2, if throwing { f64::from(tick - 50) / 60. } else { -1. })];
+            receiver.own.tick = f64::from(tick - 5);
+            for (at, notice) in [
+                (62, br#"{"kind":"weaponAction","action":"shoot","prepare":true,"ownerId":6,"ownerGeneration":3}"#.as_slice()),
+                (72, br#"{"kind":"shot","ownerId":6,"ownerGeneration":3,"weaponId":8}"#.as_slice()),
+            ] {
+                if tick == at {
+                    let mut row = [0.; r::STRIDE];
+                    row[r::KIND] = k::COMBAT as f64;
+                    row[r::SCHEMA] = 8.;
+                    row[r::ID] = f64::from(at);
+                    row[r::GENERATION] = 1.;
+                    row[r::TICK] = receiver.own.tick;
+                    receiver.publications.push(&row, notice);
+                }
+            }
+            let steps = [step_pose(f64::from(tick), [0.; 3], 0, None)];
+            view.observe_predicted_steps(&receiver, &steps, &rows, [0.; 2], None, false, &[], None);
+            if throwing {
+                assert_eq!((view.controller.slot, view.controller.holding), (SLOT_SHOOT, 1), "tick {tick}");
+                assert!(view.controller.time > time, "the throw began again at tick {tick}");
+                time = view.controller.time;
+            } else if tick >= 70 {
+                assert!(view.controller.slot != SLOT_SHOOT || view.controller.time > time, "the throw began again at tick {tick}");
+                time = view.controller.time;
+            }
+        }
     }
 
     #[test]
