@@ -386,7 +386,6 @@ pub(super) fn observed<R>(
     covered: impl FnOnce([f64; 3], f64) -> bool,
     consume: impl FnOnce(&BattleView<'_>) -> R,
 ) -> R {
-    let own = &hud.own_summary;
     let (team, local) = local_player(observed, receiver, hud);
     let player = local.map_or(u32::MAX, |(slot, _)| slot as u32);
     let phase = phase(observed, receiver, hud, stats_due);

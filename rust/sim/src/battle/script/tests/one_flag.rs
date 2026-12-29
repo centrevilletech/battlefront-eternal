@@ -57,7 +57,7 @@ fn prepared_one_flag_missions_mark_the_region_where_the_carrier_scores() {
             let sent = zones_on_the_wire(&w).into_iter().find(|(to, _)| usize::from(*to) == team);
             assert_eq!(sent, Some((team as u8, zone.map(|axis| axis as f32))), "{on}");
             let nearest = |side: f64| first.iter().filter(|(t, _)| *t == side)
-                .map(|(_, p)| v8math::hypot3(p[0] - zone[0], p[1] - zone[1], p[2] - zone[2])).fold(f64::INFINITY, f64::min);
+                .map(|(_, p)| v8math::hypot3(p[0] - zone[0], p[1] - zone[1], p[2] - zone[2])).fold(f64::INFINITY, v8math::min);
             println!("ONE_FLAG_ZONE {on} at={:?} from_own_start={:.0} from_enemy_start={:.0}", zone, nearest(team as f64), nearest(3. - team as f64));
             let before = w.event_rules().unwrap().team_points()[team];
             let limit = step(&mut w) + 600;
