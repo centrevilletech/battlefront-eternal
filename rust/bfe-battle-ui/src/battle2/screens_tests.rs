@@ -943,6 +943,24 @@ fn flight_rings_keep_their_spacing_and_aim_anchor_in_chase_view() {
 }
 
 #[test]
+fn a_pilots_rings_do_not_jump_to_the_middle_when_the_nose_leaves_the_view() {
+    let (mut screens, mut surface, mut v) = flight_weapons();
+    surface.sharp = surface.textures.clone();
+    for enhanced in [false, true] {
+        screens.reticle.enhanced = enhanced;
+        for size in [[1440., 1080.], [5120., 1440.]] {
+            for visible in [true, false, true] {
+                v.aim.visible = visible;
+                v.aim.position = Some([0.625, 0.375]);
+                surface.batch.begin();
+                screens.draw(&mut surface, &v, size, 0.5);
+                assert_eq!(surface.batch.draws.iter().any(|d| (910..=913).contains(&d.texture)), visible);
+            }
+        }
+    }
+}
+
+#[test]
 fn flight_overheat_stays_centred_between_the_two_weapons_aimed_rings() {
     use bfe_render::interface::Anchor;
     let (mut screens, mut surface, mut v) = flight_weapons();

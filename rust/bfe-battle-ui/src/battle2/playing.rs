@@ -48,7 +48,9 @@ pub(super) fn draw(
     hurt(p, v, f, &mut memory.hurt);
     flag_world_marks(p, v);
     let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
-    let mut flight_rings = ([0., 0.], CENTRE);
+    // Hide a pilot's rings with the sight when the nose points out of view.
+    let hidden_pilot = flying && !v.aim.visible && v.vehicle.is_some_and(|seat| seat.seat == super::Seat::Pilot);
+    let mut flight_rings = (!hidden_pilot).then_some(([0., 0.], CENTRE));
     if show_reticle && v.aim.visible {
         // The reticle follows the projected aim, which is a point of the whole window.
         p.place(CENTRE);
@@ -97,7 +99,7 @@ pub(super) fn draw(
         } else if flying {
             // The chase camera looks below the nose. Keep the projected aim for the
             // craft's rings, which draw after its equipment and use the same stereo pivot.
-            flight_rings = (offset, pivot);
+            flight_rings = Some((offset, pivot));
         }
         p.surface.batch_mut().mark(first, Anchor::Aim(pivot));
     }
