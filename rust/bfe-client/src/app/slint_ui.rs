@@ -1448,8 +1448,8 @@ impl SlintHost {
             } if !locked
                 && !((self.root.get_profile_editing() || self.mp_text_focused())
                     && matches!(event.logical_key, WinitKey::Named(NamedKey::Escape)))
-                // The host form's two text boxes: Tab is the form's own step.
-                && !(self.host_text_focused() && matches!(event.logical_key, WinitKey::Named(NamedKey::Tab)))
+                // The host form's and Direct Connection's text boxes: Tab is the form's own step.
+                && !(self.form_text_focused() && matches!(event.logical_key, WinitKey::Named(NamedKey::Tab)))
                 // Escape leaves the report and Tab advances through its controls.
                 // All other typing belongs to the active field.
                 && !(self.bug_text_focused()

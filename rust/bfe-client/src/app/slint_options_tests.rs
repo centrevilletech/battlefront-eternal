@@ -480,6 +480,68 @@ fn host_shoulders_release_both_editors_and_the_game_popup_covers_the_next_column
 }
 
 #[test]
+fn direct_connection_moves_the_pad_between_its_boxes_and_buttons() {
+    use super::super::slint_mp::pad_types;
+
+    let menu = Menu::new();
+    menu.root.show().unwrap();
+    menu.root
+        .window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    menu.resize([1280, 720], 1.);
+    menu.root.set_shell_visible(true);
+    menu.root.set_active_screen("mp".into());
+    let mp = menu.root.global::<MpModel>();
+    mp.set_browser_active(true);
+    menu.settle();
+    let clicked = Rc::new(Cell::new(-1));
+    let hit = clicked.clone();
+    mp.on_direct_field_focused(move |field| hit.set(field));
+    mp.set_direct_active(true);
+    menu.settle();
+    assert!(mp.get_direct_addr_focused() && pad_types(&menu.root));
+
+    // A shoulder moves the keys to the port, where typing now goes.
+    mp.set_direct_focus(1);
+    menu.settle();
+    assert!(mp.get_direct_port_focused() && !mp.get_direct_addr_focused());
+    let text = slint::SharedString::from("7");
+    let window = menu.root.window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+    menu.settle();
+    assert_eq!(mp.get_direct_port(), "184517");
+    assert_eq!(mp.get_direct_address(), "");
+
+    // The message over a refused address has the pad, and the box has it back afterwards.
+    menu.root.set_popup_open(true);
+    menu.settle();
+    assert!(!pad_types(&menu.root), "a button would type behind the message");
+    menu.root.set_popup_open(false);
+    menu.settle();
+    assert!(mp.get_direct_port_focused() && pad_types(&menu.root));
+
+    // On a button neither box holds the keys.
+    for button in [2, 3, 4] {
+        mp.set_direct_focus(button);
+        menu.settle();
+        assert!(!mp.get_direct_addr_focused() && !mp.get_direct_port_focused());
+        assert!(!pad_types(&menu.root));
+    }
+    assert_eq!(clicked.get(), -1, "the shell's own moves are not reported back to it");
+
+    // The pointer still picks a box, and the shell is told which.
+    let [w, h] = [menu.root.global::<Theme>().get_viewport_width(), menu.root.global::<Theme>().get_viewport_height()];
+    let (left, top) = ((w - 688.) / 2., (h - 257.) / 2.);
+    menu.click(left + 600., top + 138.);
+    assert!(mp.get_direct_port_focused());
+    assert_eq!(clicked.get(), 1);
+    menu.click(left + 200., top + 138.);
+    assert!(mp.get_direct_addr_focused() && !mp.get_direct_port_focused());
+    assert_eq!(clicked.get(), 0);
+}
+
+#[test]
 fn bug_report_credit_can_be_enabled_edited_and_withdrawn_with_the_pointer() {
     use super::super::{
         slint_battle::{register_battle_callbacks, BattleUiAction},

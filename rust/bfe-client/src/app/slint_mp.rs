@@ -521,6 +521,7 @@ pub(super) enum MpAction {
     HostClose,
     DirectAddressEdited(String),
     DirectPortEdited(String),
+    DirectFieldFocused(i32),
     DirectSubmit,
     DirectSpectate,
     DirectCancel,
@@ -529,6 +530,21 @@ pub(super) enum MpAction {
     /// Second phase of accept: the frame showing `Saving your choice…` has been drawn, so write consent now.
     NoticeCommit,
     NoticeDecline,
+}
+
+/// A text field of the multiplayer screens, or the mod manager's link field, holds the keys.
+fn text_focused(root: &super::slint_ui::GameUi) -> bool {
+    root.global::<MpModel>().get_any_input_focused()
+        || root.global::<super::slint_ui::ModsModel>().get_link_focused()
+}
+
+/// A shell text field takes the pad's buttons as typing. A field keeps its focus under a
+/// message (a refused Direct Connection address), whose buttons then have the pad.
+pub(super) fn pad_types(root: &super::slint_ui::GameUi) -> bool {
+    !root.get_theme_picker_open()
+        && !root.get_popup_open()
+        && !root.global::<MpModel>().get_notice_active()
+        && (root.get_profile_editing() || text_focused(root))
 }
 
 impl SlintHost {
@@ -714,6 +730,7 @@ impl SlintHost {
         }
 
         // Direct connect callbacks
+        host_callback!(on_direct_field_focused, |idx| MpAction::DirectFieldFocused(idx));
         {
             let q = actions.clone();
             mp.on_direct_address_edited(move |val| {
@@ -832,14 +849,15 @@ impl SlintHost {
 
     /// A text field of the multiplayer screens, or the mod manager's link field, holds the keys.
     pub(super) fn mp_text_focused(&self) -> bool {
-        self.root.global::<MpModel>().get_any_input_focused()
-            || self.root.global::<super::slint_ui::ModsModel>().get_link_focused()
+        text_focused(&self.root)
     }
 
-    /// The host form's name or password box holds the keys.
-    pub(super) fn host_text_focused(&self) -> bool {
+    /// A text box of the host form or of Direct Connection holds the keys: Tab there is the
+    /// form's own step.
+    pub(super) fn form_text_focused(&self) -> bool {
         let mp = self.root.global::<MpModel>();
         mp.get_host_active() && (mp.get_host_name_focused() || mp.get_host_password_focused())
+            || mp.get_direct_active() && (mp.get_direct_addr_focused() || mp.get_direct_port_focused())
     }
 
     /// The shell is not drawn (a battle is loading, running or being hosted): none of the multiplayer
@@ -1793,6 +1811,7 @@ impl SlintHost {
                 sh.app.direct_port_draft = digits;
                 sh.app.direct_field = 1;
             }
+            MpAction::DirectFieldFocused(field) => sh.app.direct_field = field.clamp(0, 1) as usize,
             MpAction::DirectSpectate => sh.app.submit_direct(true),
             MpAction::DirectSubmit => {
                 sh.app.accept(&mut sh.browser);

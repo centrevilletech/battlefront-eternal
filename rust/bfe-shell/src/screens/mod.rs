@@ -893,6 +893,10 @@ impl ShellApp {
         if screen == ScreenId::InstantAction {
             self.ia_setup_settle();
         }
+        // The Direct Connection dialog opens on its address, wherever it was left.
+        if screen == ScreenId::DirectConnect {
+            self.direct_field = 0;
+        }
         // Transition background movie and music when entering a screen with a
         // different `media_id` (or when first arriving on `Main` from `Gate`).
         let new_media = screen.media_id();

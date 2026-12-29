@@ -143,6 +143,7 @@ export global MpModel {
     in-out property <string> direct-port: "18451";
     in property <string> direct-status-text: "";
     in property <bool> direct-status-error: false;
+    // The control the keys and the pad are on: 0 address, 1 port, 2 CONNECT, 3 WATCH, 4 CANCEL.
     in property <int> direct-focus: 0;
 
     // Password prompt of a join (`bfe_shell::screens::password`)
@@ -227,6 +228,7 @@ export global MpModel {
 
     callback direct-address-edited(string);
     callback direct-port-edited(string);
+    callback direct-field-focused(int);
     callback direct-submit();
     callback direct-spectate();
     callback direct-cancel();
@@ -1387,13 +1389,28 @@ export component DirectConnectModal inherits Rectangle {
             addr-input.focus-and-select();
         }
     }
+    // Tab and a pad's shoulders move the dialog's focus. On a button both boxes let go of the
+    // keys, so the next press acts on the button instead of typing.
+    property <int> focused-field: MpModel.direct-focus;
+    changed focused-field => {
+        if (root.is-active && root.focused-field == 0) {
+            if (!addr-input.focused) { addr-input.focus-at-end(); }
+        } else if (root.is-active && root.focused-field == 1) {
+            if (!port-input.focused) { port-input.focus-at-end(); }
+        } else {
+            if (addr-input.focused) { addr-input.release-focus(); }
+            if (port-input.focused) { port-input.release-focus(); }
+        }
+    }
     property <bool> addr-has-focus: addr-input.focused;
     changed addr-has-focus => {
         MpModel.direct-addr-focused = self.addr-has-focus;
+        if (root.is-active && self.addr-has-focus && root.focused-field != 0) { MpModel.direct-field-focused(0); }
     }
     property <bool> port-has-focus: port-input.focused;
     changed port-has-focus => {
         MpModel.direct-port-focused = self.port-has-focus;
+        if (root.is-active && self.port-has-focus && root.focused-field != 1) { MpModel.direct-field-focused(1); }
     }
 
     background: Theme.dialog-backdrop.transparentize(root.closing ? Motion.popup-out : 1 - Motion.popup-fade);
@@ -1497,7 +1514,7 @@ export component DirectConnectModal inherits Rectangle {
                 height: 43px;
                 label: Theme.localized("CONNECT");
                 variant: ButtonVariant.accept;
-                highlighted: MpModel.direct-focus == 2;
+                highlighted: Theme.keyboard-nav && MpModel.direct-focus == 2;
                 activated => { MpModel.direct-submit(); }
             }
 
@@ -1505,6 +1522,7 @@ export component DirectConnectModal inherits Rectangle {
                 height: 43px;
                 label: Theme.localized("WATCH");
                 variant: ButtonVariant.dialog;
+                highlighted: Theme.keyboard-nav && MpModel.direct-focus == 3;
                 activated => { MpModel.direct-spectate(); }
             }
 
@@ -1513,7 +1531,7 @@ export component DirectConnectModal inherits Rectangle {
                 label: Theme.localized("CANCEL");
                 variant: ButtonVariant.dialog;
                 accept-sound: MenuSound.back;
-                highlighted: MpModel.direct-focus == 3;
+                highlighted: Theme.keyboard-nav && MpModel.direct-focus == 4;
                 activated => { MpModel.direct-cancel(); }
             }
         }
