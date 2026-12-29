@@ -69,7 +69,7 @@ impl Frame {
     pub(crate) fn new(swbf2: bool, tracks: &[f32]) -> Self {
         Self {
             swbf2,
-            order: Order::new(tracks, SORT_ROWS),
+            order: Order::new(tracks, SORT_ROWS).with_near_fade(swbf2),
             draws: Vec::with_capacity(fx::MAX_DRAWS),
             emitters: Vec::with_capacity(MAX_EMITTERS * OWNER_WORDS),
             // One original prefix plus at most one extra copy per live

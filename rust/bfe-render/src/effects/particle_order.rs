@@ -4,7 +4,7 @@
 use super::{DRAW_AT, DRAW_KEY, DRAW_STRIDE, IN_DRAWS, IN_OWNERS, KIND_BATCH, MAX_DRAWS, OWNER_AT};
 use crate::math::Mat4;
 mod coverage;
-use coverage::{Grid, Projection, Rect};
+use coverage::{Grid, Projection};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -47,7 +47,8 @@ impl Kind {
 
 #[derive(Clone, Copy)]
 enum Layer {
-    Smoke(f32),
+    Billboard(f32),
+    Stretched(f32),
     Shot {
         tail: [f32; 3],
         radius: f32,
@@ -76,6 +77,8 @@ struct Particle {
 struct Batch {
     // Offset into the publication, independent of the eye and GPU layout.
     start: usize,
+    // Count only fixed rows so adjacent bolt strips share one draw gap.
+    gap: usize,
     active: bool,
     // Keep the original transparent list entry for each non-bolt material.
     range: std::ops::Range<usize>,
@@ -89,6 +92,62 @@ struct View {
     pixel_angle: f32,
 }
 
+impl View {
+    fn depth(&self, [x, y, z]: [f32; 3]) -> f32 {
+        let d = self.axis[0] * x + self.axis[1] * y + self.axis[2] * z;
+        if d.is_finite() {
+            d
+        } else {
+            0.
+        }
+    }
+
+    fn streak(&self, projection: &Projection, p: &Particle, z: f32) -> Option<coverage::Streak> {
+        let Layer::Shot {
+            mut tail,
+            radius,
+            angle,
+        } = p.layer
+        else {
+            return None;
+        };
+        let mut head = p.center;
+        if !p.row.kind.enhanced() {
+            return Some(projection.streak(head, tail, radius));
+        }
+
+        // The Enhanced shaders clip both endpoints at 6 cm before
+        // applying the minimum pixel width at the nearer endpoint.
+        const NEAR: f32 = 0.06;
+        let h = -z - self.offset;
+        let t = -self.depth(tail) - self.offset;
+        if h.max(t) < NEAR {
+            return None;
+        }
+        if h.min(t) < NEAR {
+            let f = (NEAR - h) / (t - h);
+            let clipped = std::array::from_fn(|k| head[k] + (tail[k] - head[k]) * f);
+            if h < NEAR {
+                head = clipped;
+            } else {
+                tail = clipped;
+            }
+        }
+        // wgpu blasters use this target's pixel angle directly. GL uses
+        // the published one. Sniper streaks keep the wider of the two.
+        let angle = if p.row.kind == Kind::Capsule && self.pixel_angle > 0. {
+            self.pixel_angle
+        } else {
+            angle.max(self.pixel_angle)
+        };
+        let pixel = h.min(t).max(NEAR) * angle;
+        // The blaster proxy spans 3.2 glow radii. Keep the wider bound
+        // for sniper lines, whose fragment cutoff depends on brightness.
+        let reach = if p.row.kind == Kind::Capsule { 3.2 } else { 4. };
+        Some(projection.streak(head, tail, reach * radius.max(2.5 * pixel)))
+    }
+}
+
 #[derive(Default)]
 pub struct Order {
     kinds: Vec<Option<Kind>>,
@@ -98,12 +157,13 @@ pub struct Order {
     // Indices of bolt strips grouped by head, shared by all views.
     shots: Vec<usize>,
     grid: Grid,
-    // (Insert before this particle, original strip index).
+    // (Number of preceding non-bolt rows, original strip index).
     insertions: Vec<(usize, usize)>,
     rows: Vec<Row>,
     front: usize,
     view: Option<View>,
     sniper: bool,
+    near_fade: bool,
 }
 
 impl Order {
@@ -118,6 +178,12 @@ impl Order {
             rows: Vec::with_capacity(capacity),
             ..Self::default()
         }
+    }
+
+    /// Match the Battlefront II vertex shader's billboard-only near fade.
+    pub fn with_near_fade(mut self, enabled: bool) -> Self {
+        self.near_fade = enabled;
+        self
     }
 
     pub fn register(&mut self, handle: u32, kind: Kind) {
@@ -168,6 +234,7 @@ impl Order {
             self.front = source.front;
             self.view = source.view;
             self.sniper = source.sniper;
+            self.near_fade = source.near_fade;
         }
     }
 
@@ -277,6 +344,7 @@ impl Order {
             }
         });
         let mut smoke = false;
+        let mut gap = 0;
         for &i in materials.iter() {
             let d = &draws[i];
             let kind = self.kinds[d[1] as usize].unwrap();
@@ -296,6 +364,10 @@ impl Order {
             }
             self.batches[i].active = true;
             self.batches[i].start = self.particles.len();
+            self.batches[i].gap = gap;
+            if !kind.bolt() {
+                gap += count;
+            }
             for index in 0..count {
                 let Some((center, layer)) =
                     position(kind, source, index, count, emitters, &self.tracks)
@@ -303,7 +375,7 @@ impl Order {
                     self.clear();
                     return;
                 };
-                smoke |= matches!(layer, Layer::Smoke(_));
+                smoke |= matches!(layer, Layer::Billboard(_) | Layer::Stretched(_));
                 if matches!(layer, Layer::Shot { .. }) {
                     self.shots.push(self.particles.len());
                 }
@@ -327,11 +399,11 @@ impl Order {
             .sort_unstable_by_key(|&i| self.particles[i].center.map(f32::to_bits));
     }
 
-    /// Depth-only fixtures put all rows on the same viewing ray.
+    /// Depth-only fixtures put all rows on one ray in front of the eye.
     pub fn sort(&mut self, axis: [f32; 3]) {
         let mut clip = [0.; 16];
         clip[15] = 1.;
-        self.sort_view(axis, 0., &clip, 0.);
+        self.sort_view(axis, -1e6, &clip, 0.);
     }
 
     pub fn sort_view(&mut self, axis: [f32; 3], offset: f32, clip: &Mat4, pixel_angle: f32) {
@@ -352,20 +424,23 @@ impl Order {
         self.front = 0;
         self.insertions.clear();
         self.grid.clear();
-        let projection = Projection::new(clip);
-        let depth = |[x, y, z]: [f32; 3]| {
-            let d = axis[0] * x + axis[1] * y + axis[2] * z;
-            if d.is_finite() {
-                d
-            } else {
-                0.
-            }
-        };
+        let projection = Projection::new(clip, axis);
+        let limit = if self.near_fade { -1. } else { 0. };
         for (i, p) in self.particles.iter().enumerate() {
+            let gap = self.batches[p.row.draw as usize].gap + p.row.index as usize;
             match p.layer {
-                Layer::Smoke(radius) => {
-                    let rect = projection.bounds(p.center, p.center, radius);
-                    self.grid.push(rect, depth(p.center), i);
+                Layer::Billboard(radius) => {
+                    let z = view.depth(p.center);
+                    if z + offset >= limit {
+                        continue;
+                    }
+                    if let Some((rect, disc)) = projection.billboard(p.center, radius) {
+                        self.grid.push(rect, Some(disc), z, gap);
+                    }
+                }
+                Layer::Stretched(radius) => {
+                    let rect = projection.stretched(p.center, radius);
+                    self.grid.push(rect, None, view.depth(p.center), gap);
                 }
                 Layer::Fixed if p.row.kind == Kind::Sniper => {
                     self.insertions.push((usize::MAX, i));
@@ -374,55 +449,52 @@ impl Order {
             }
         }
 
-        // The glow and core may have different lengths. Test their union
-        // once so that even a tail crossing keeps both in the same gap.
+        // Test each strip, then apply the combined limits to every strip
+        // sharing its head. A long glow may cross smoke its core misses.
         let particles = &self.particles;
         let mut crossing = false;
         for group in self
             .shots
             .chunk_by(|&a, &b| particles[a].center == particles[b].center)
         {
-            let z = depth(particles[group[0]].center);
-            let mut bounds = Rect::default();
+            let z = view.depth(particles[group[0]].center);
+            let mut visible = false;
+            let mut before = usize::MAX;
+            let mut after = 0;
+            let first = particles[*group.iter().min().unwrap()].row;
+            let original = self.batches[first.draw as usize].gap;
             for &i in group {
-                let p = &particles[i];
-                if let Layer::Shot {
-                    tail,
-                    radius,
-                    angle,
-                } = p.layer
-                {
-                    let margin = if p.row.kind.enhanced() {
-                        10. * angle.max(pixel_angle) * (z + offset).abs()
-                    } else {
-                        0.
-                    };
-                    bounds = bounds.union(projection.bounds(p.center, tail, radius + margin));
+                let Some(streak) = view.streak(&projection, &particles[i], z) else {
+                    continue;
+                };
+                visible |= !streak.screen.empty();
+                if !self.grid.overlaps(streak.screen) {
+                    continue;
+                }
+                if let Some(at) = self.grid.first_nearer(&streak, z) {
+                    before = before.min(at);
+                }
+                if before > original {
+                    if let Some(at) = self.grid.last_farther(&streak, z) {
+                        after = after.max(at + 1);
+                    }
                 }
             }
-            if bounds.empty() {
+            if !visible {
                 continue;
             }
-            let overlaps = self.grid.overlaps(bounds);
+            let overlaps = before != usize::MAX || after != 0;
             crossing |= overlaps;
-            // Negative view Z is forward. A puff at equal depth goes
-            // underneath the bolt. If smoke itself is out of depth order,
-            // the first nearer puff wins, even if a farther one follows.
-            let before = if overlaps {
-                self.grid.first_nearer(bounds, z)
-            } else {
-                None
-            };
+            // Stay in the original gap where possible. If smoke is out of
+            // depth order, drawing under the first nearer puff takes priority.
             for &i in group {
-                let at = before.unwrap_or_else(|| {
-                    if particles[i].row.kind.enhanced() {
-                        usize::MAX
-                    } else if overlaps {
-                        particles.len()
-                    } else {
-                        i // unrelated Classic bolt keeps its first-use position
-                    }
-                });
+                let at = if particles[i].row.kind.enhanced() {
+                    before
+                } else if overlaps {
+                    original.max(after).min(before)
+                } else {
+                    self.batches[particles[i].row.draw as usize].gap
+                };
                 self.insertions.push((at, i));
             }
         }
@@ -438,17 +510,18 @@ impl Order {
             batch.range = 0..0;
         }
         let mut last = None;
-        for (i, p) in particles.iter().enumerate() {
+        for p in particles {
             if p.row.kind.bolt() {
                 continue;
             }
             let draw = p.row.draw as usize;
+            let gap = self.batches[draw].gap + p.row.index as usize;
             let range = &mut self.batches[draw].range;
             if p.row.index == 0 {
                 range.start = self.rows.len();
                 last = Some(draw);
             }
-            while let Some((_, shot)) = shots.next_if(|&(at, _)| at <= i) {
+            while let Some((_, shot)) = shots.next_if(|&(at, _)| at <= gap) {
                 self.rows.push(particles[shot].row);
             }
             self.rows.push(p.row);
@@ -500,7 +573,7 @@ fn position(
             };
             Layer::Shot {
                 tail: tail[..3].try_into().unwrap(),
-                radius: 4. * size[0].max(size[1]),
+                radius: size[1],
                 angle: source[kind.stride() * count],
             }
         }
@@ -519,7 +592,7 @@ fn position(
                 } else {
                     head
                 },
-                radius: std::f32::consts::SQRT_2 * row[7].abs() * row[14].abs().max(1.),
+                radius: row[7].abs() * row[14].abs().max(1.),
                 angle: 0.,
             }
         }
@@ -539,11 +612,15 @@ fn position(
             let emitter = &emitters.as_chunks::<12>().0[row[16] as usize];
             let (p, radius) = analytic(row, emitter, track);
             head = p;
-            Layer::Smoke(radius)
+            if track[4] > 0.5 {
+                Layer::Stretched(radius)
+            } else {
+                Layer::Billboard(radius)
+            }
         }
         _ if kind == Kind::Additive || row[10] > 1.5 => Layer::Fixed,
-        _ if row[10] > 0.5 => Layer::Smoke(row[9].abs() + row[7].abs() * row[14].abs().max(1.)),
-        _ => Layer::Smoke(std::f32::consts::SQRT_2 * row[7].abs()),
+        _ if row[10] > 0.5 => Layer::Stretched(row[9].abs() + row[7].abs() * row[14].abs().max(1.)),
+        _ => Layer::Billboard(row[7].abs()),
     };
     Some((head, layer))
 }
@@ -612,9 +689,10 @@ fn analytic(row: &[f32], emitter: &[f32; 12], track: &[f32; 256]) -> ([f32; 3], 
         }
         left -= key[0];
     }
-    let mut radius = std::f32::consts::SQRT_2 * (size * emitter[9]).abs();
-    if track[4] == 1. {
-        radius += track[6].abs() * v.iter().map(|n| n * n).sum::<f32>().sqrt();
+    let mut radius = (size * emitter[9]).abs();
+    if track[4] > 0.5 {
+        radius = std::f32::consts::SQRT_2 * radius
+            + track[6].abs() * v.iter().map(|n| n * n).sum::<f32>().sqrt();
     }
     (
         std::array::from_fn(|k| p[k] + emitter[k] * track[5]),

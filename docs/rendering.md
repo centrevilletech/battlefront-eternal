@@ -95,14 +95,16 @@ guarantee perfectly continuous subpixel motion at every distance or setting.
   of its images, the haze is left out for the battle. A frame
   with no haze particle in view runs none of it.
 - Particle batches draw both faces in one pass. Smoke, fire and decals
-  always retain their material and instance order. Each view inserts a
-  bolt just before the first closer puff that shares a tile with it on a
-  32 by 32 screen grid. If a farther puff was published after that closer
-  one, both cover the bolt. A shared tile can also cause an extra split.
-  The CPU cannot tell whether a wall hides a bolt. OpenGL packs just the
-  bolt materials per view. WebGPU keeps the original upload and adds
-  contiguous ranges for scattered bolt strips in the main view. Other
-  eyes and mirrors can use either range.
+  always retain their material and instance order. Each view uses a 32 by
+  32 grid to find possible overlaps, then tests each camera-facing puff
+  as a disc against the projected streak. This approximates the texture's
+  coverage. Velocity-stretched smoke keeps conservative bounds. A Classic
+  bolt moves only as far as needed to clear farther smoke and stay under
+  the first closer puff. If a farther puff follows that closer one, both
+  cover the bolt. The CPU cannot tell whether a wall hides a bolt.
+  OpenGL packs just the bolt materials per view. WebGPU keeps the original
+  upload and adds contiguous ranges for scattered bolt strips in the main
+  view. Other eyes and mirrors can use either range.
 - All enabled AA modes finish with one FXAA fullscreen pass; the 2x/4x/8x
   modes also multisample geometry. FXAA-only uses no MSAA buffers. Supported
   sample counts vary by GPU; diagnostics reports both samples and `postAA`.

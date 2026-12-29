@@ -329,7 +329,8 @@ impl Prepared {
             Box::new(crate::graphics::particles::Frame::new(swbf2, &effects.gpu_tracks))
         });
         if modern.is_none() {
-            bridge.r.effects.particle_order = render::particle_order::Order::new(&effects.gpu_tracks, SORT_ROWS);
+            bridge.r.effects.particle_order = render::particle_order::Order::new(&effects.gpu_tracks, SORT_ROWS)
+                .with_near_fade(swbf2);
         }
         let bolt_layers = self.bolt_layers();
         for recipe in self.recipes {

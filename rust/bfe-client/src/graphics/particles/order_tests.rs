@@ -46,6 +46,109 @@ fn orthographic() -> [f64; 16] {
     m
 }
 
+fn perspective(eye_z: f64) -> [f64; 16] {
+    let mut m = [0.; 16];
+    m[5] = 1. / 35_f64.to_radians().tan();
+    m[0] = m[5] * 9. / 16.;
+    m[10] = -100.1 / 99.9;
+    m[11] = -1.;
+    m[14] = -20. / 99.9 - eye_z * m[10];
+    m[15] = eye_z;
+    m
+}
+
+#[test]
+fn only_visible_puffs_touching_the_streak_can_put_it_under_farther_smoke() {
+    // A translated eye looks down -Z. Both streaks cross the centre at
+    // 20 m. Smoke at 30 m must stay underneath unless the first puff
+    // really covers the streak. All coordinates below are eye-relative.
+    let clip = perspective(3.);
+    let pixel_angle = 2. / (540. * clip[5] as f32);
+    for swbf2 in [false, true] {
+        for enhanced in [false, true] {
+            let mut frame = Frame::new(swbf2, &[]);
+            frame.register(0, recipe(false, false));
+            let mut data = [0.; 63];
+            data[23] = -27.;
+            data[27] = 1.;
+            data[28] = 1.;
+            let shot = &mut data[42..];
+            shot[..3].copy_from_slice(&[2., 2., -17.]);
+            if enhanced {
+                frame.register_tracers(1);
+                shot[3..6].copy_from_slice(&[-2., -2., -17.]);
+                shot[6..10].fill(1.);
+                shot[10..15].copy_from_slice(&[0.02, 0.04, 0., 1., pixel_angle]);
+            } else {
+                frame.register(1, recipe(true, false));
+                shot[3..7].fill(1.);
+                shot[7] = 0.04;
+                shot[9] = 4. * std::f32::consts::SQRT_2;
+                shot[10..13].copy_from_slice(&[1., 1., 1.]);
+                shot[14] = 1.;
+            }
+            let mut input = [0.; fx::INPUT_LEN];
+            batch(&mut input, 0, 0, 2, 2);
+            batch(&mut input, 1, 42, 1, 1);
+            for (case, [x, y, z, size], covered) in [
+                ("behind eye", [0., 0., 0.6, 1.7], false),
+                ("off screen", [3., 0., -1., 1.7], false),
+                ("same tile", [0.47, 0., -10., 0.04], false),
+                ("empty corner", [0.9, -0.9, -10., 0.1], false),
+                ("near fade", [0., 0., -1., 0.2], !swbf2),
+                ("crossing", [0.5, 0.5, -10., 0.1], true),
+            ] {
+                data[..3].copy_from_slice(&[x, y, z + 3.]);
+                data[6] = 1.;
+                data[7] = size;
+                frame.publish(&input, &data);
+                frame.order.sort_view([0., 0., 1.], -3., &clip, pixel_angle);
+                let (sprites, front) = frame.order.split();
+                let draws: Vec<_> = sprites.iter().chain(front).map(|r| r.draw).collect();
+                assert_eq!(
+                    draws,
+                    if covered { [1, 0, 0] } else { [0, 0, 1] },
+                    "{case}, swbf2={swbf2}, enhanced={enhanced}"
+                );
+                assert_eq!(front.len(), usize::from(enhanced && !covered));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_alpha_core_crosses_only_the_materials_needed_to_clear_smoke() {
+    let mut frame = Frame::new(false, &[]);
+    let mut data = [[0.; 21]; 4];
+    // Bolt, nearer fire, farther smoke, another flash.
+    for (i, z) in [-20., -10., -30., -9.].into_iter().enumerate() {
+        frame.register(i as u32, recipe(i == 0, i == 1 || i == 3));
+        data[i][2] = z;
+        data[i][6] = 1.;
+        data[i][7] = 0.1;
+    }
+    for (x, order, expected) in [
+        // Sharing a tile cannot flip the core above the fire.
+        (1., [0, 1, 2, 3], [0, 1, 2, 3]),
+        // A real crossing must clear the smoke, but stop before the last flash.
+        (0., [0, 1, 2, 3], [1, 2, 0, 3]),
+        // With smoke first, the core need not cross either flash.
+        (0., [0, 2, 1, 3], [2, 0, 1, 3]),
+        (0., [1, 2, 0, 3], [2, 0, 1, 3]),
+    ] {
+        let mut input = [0.; fx::INPUT_LEN];
+        for (i, key) in order.into_iter().enumerate() {
+            batch(&mut input, i, i * 21, 1, key);
+        }
+        data[2][0] = x;
+        frame.publish(&input, data.as_flattened());
+        frame
+            .order
+            .sort_view([0., 0., 1.], 0., &perspective(0.), 0.);
+        assert_eq!(submitted(&frame, &frame.order), expected.map(|d| (d, 0)));
+    }
+}
+
 // Walk the actual material ranges, including the no-crossing fallback.
 fn submitted(frame: &Frame, order: &Order) -> Vec<(u16, u16)> {
     let mut result = Vec::new();
@@ -114,7 +217,8 @@ fn passing_bolts_never_change_the_order_of_other_particles() {
             frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
             frame.pack_sorted();
             mirror.copy_frame(&frame.order);
-            mirror.sort_view([0., 0., -1.], 0., &orthographic(), 0.);
+            // Look back from the other side, keeping smoke in front of both eyes.
+            mirror.sort_view([0., 0., -1.], -20., &orthographic(), 0.);
             for view in [&frame.order, &mirror] {
                 let mut rows = submitted(&frame, view);
                 assert_eq!(view.includes(0), x == 0.);
@@ -445,6 +549,7 @@ fn offscreen_bolts_do_not_split_smoke_but_remain_available_to_another_view() {
     eye.sort([0., 0., 1.]);
     assert_eq!(sequence(&eye), [(0, 0), (1, 1), (0, 1), (1, 0), (0, 2)]);
     // A head beyond the plane can still have an in-view tail.
+    data[4][7] = 0.01;
     data[4][9] = 20.;
     data[4][10] = 1.;
     data[4][11] = 1.;
@@ -594,7 +699,7 @@ fn analytic_size_keys_and_emitter_scale_expand_coverage_as_smoke_grows() {
     batch(&mut input, 1, 30, 1, 2);
     let mut data = [0.; 51];
     data[9] = 2.;
-    data[12] = 2.5;
+    data[12] = 1.75; // inside the grown half-size of 1.9
     data[14] = -4.;
     data[22] = 0.2;
     data[32] = -6.;
