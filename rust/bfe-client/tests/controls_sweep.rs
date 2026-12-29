@@ -38,7 +38,11 @@ fn sample(input: &mut Input, tick: &mut u32, digest: &mut Sha256) {
     command.put(&mut a, &mut heap);
     look.put(&mut b, &mut heap);
     flight.put(&mut c, &mut heap);
-    for word in a.iter().chain(&b).chain(&c).chain(&heap) {
+    // Keep the released digest and separately verify the two stick
+    // axes added after the command words it covers.
+    let (released, axes) = a.split_at(ClientCommand::FOOT_AXES);
+    assert_eq!(axes, [0., 0.]);
+    for word in released.iter().chain(&b).chain(&c).chain(&heap) {
         digest.update(word.to_le_bytes());
     }
     digest.update([view.perspective as u8, view.map as u8, view.stats as u8]);

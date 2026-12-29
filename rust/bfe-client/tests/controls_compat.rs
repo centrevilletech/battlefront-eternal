@@ -140,7 +140,11 @@ fn sample(input: &mut Input, tick: u32, active: bool, stream: &mut String) {
     cmd.put(&mut ground, &mut heap);
     look.put(&mut motion, &mut heap);
     flight.put(&mut pilot, &mut heap);
-    for word in ground.iter().chain(&motion).chain(&pilot).chain(&heap) {
+    // The released stream ends at secondary_id. Keyboard and mouse
+    // events must also leave both appended stick axes at rest.
+    let (released, axes) = ground.split_at(ClientCommand::FOOT_AXES);
+    assert_eq!(axes, [0., 0.]);
+    for word in released.iter().chain(&motion).chain(&pilot).chain(&heap) {
         write!(stream, "{word} ").unwrap();
     }
     writeln!(stream, "{} {} {}", view.perspective, view.map, view.stats).unwrap();
