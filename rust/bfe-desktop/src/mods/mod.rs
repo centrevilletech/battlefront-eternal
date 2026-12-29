@@ -2086,7 +2086,7 @@ impl ModContext {
         if scan_installed_records(&self.mods_dir)?.is_empty() {
             let path = self.mods_dir.join(MOD_STATE_FILE);
             if path.exists() {
-                fs::remove_file(&path).map_err(|e| format!("Failed removing {}: {e}", path.display()))?;
+                crate::busy::remove_file(&path).map_err(|e| format!("Failed removing {}: {e}", path.display()))?;
             }
             return Ok(());
         }
@@ -2952,6 +2952,36 @@ mod tests {
         assert!(planted.is_dir() && original.is_file() && ordinary.is_file());
         assert!(keep.iter().all(|name| ctx.mods_dir.join(name).is_dir()));
         assert!(ctx.interrupted_removals().unwrap().is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removal_works_in_a_linked_mods_folder_and_clears_a_vanished_mod() {
+        let root = temp("remove-linked-root");
+        let ctx = context(&root, [true, true]);
+        let drive = root.join("other drive");
+        fs::create_dir_all(&drive).unwrap();
+        fs::create_dir_all(ctx.mods_dir.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&drive, &ctx.mods_dir).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"])
+            .arg(&ctx.mods_dir).arg(&drive).status().unwrap().success());
+        for id in ["cove", "ridge", "vale"] {
+            put_record(&ctx, id, serde_json::json!({}));
+            ctx.set_enabled(id, true).unwrap();
+        }
+        fs::write(drive.join("keep.txt"), b"keep").unwrap();
+        ctx.remove_mod("ridge").unwrap();
+        assert_eq!(enabled_ids(&ctx), ["cove", "vale"]);
+        let old = drive.join(".removing-vale-0123456789abcdef");
+        fs::rename(drive.join("vale"), &old).unwrap();
+        ctx.interrupted_removals().unwrap().unwrap().finish().unwrap();
+        assert_eq!(enabled_ids(&ctx), ["cove"]);
+        fs::remove_dir_all(drive.join("cove")).unwrap();
+        ctx.remove_mod("cove").unwrap();
+        assert!(ctx.load_state().unwrap().default.enabled.is_empty());
+        assert!(!old.exists() && !drive.join("ridge").exists() && drive.join("keep.txt").is_file());
         fs::remove_dir_all(root).unwrap();
     }
 

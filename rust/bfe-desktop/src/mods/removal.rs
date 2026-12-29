@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 /// Only these exact old folders may be deleted. A new install can already
 /// occupy the original name by the time the worker runs.
@@ -29,17 +30,35 @@ fn metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
     }
 }
 
-// Reject Windows reparse points, including junctions. Inside the tree
-// remove_dir_all unlinks links without traversing them.
-fn real_folder(meta: &fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x0400 != 0 {
-            return false;
-        }
+/// Whether `path` is a folder itself. A link is none, nor is a Windows junction
+/// (`symlink_metadata` tells it from a folder kept by a cloud drive). Inside the
+/// tree remove_dir_all unlinks links without traversing them.
+fn real_folder(path: &Path) -> io::Result<bool> {
+    Ok(metadata(path)?.is_some_and(|meta| meta.is_dir()))
+}
+
+/// The folders this process is deleting: startup and a quick return to Mods can
+/// find the same one, and only that one is waited for.
+static DELETING: (Mutex<BTreeSet<PathBuf>>, Condvar) = (Mutex::new(BTreeSet::new()), Condvar::new());
+
+struct Deleting<'a>(&'a Path);
+
+impl<'a> Deleting<'a> {
+    fn wait(folder: &'a Path) -> Self {
+        let (folders, freed) = &DELETING;
+        let folders = folders.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut folders = freed.wait_while(folders, |f| f.contains(folder)).unwrap_or_else(PoisonError::into_inner);
+        folders.insert(folder.to_path_buf());
+        Self(folder)
     }
-    meta.is_dir()
+}
+
+impl Drop for Deleting<'_> {
+    fn drop(&mut self) {
+        let (folders, freed) = &DELETING;
+        folders.lock().unwrap_or_else(PoisonError::into_inner).remove(self.0);
+        freed.notify_all();
+    }
 }
 
 impl ModContext {
@@ -57,17 +76,16 @@ impl ModContext {
         let target = self.mods_dir.join(id);
         let aside = self.mods_dir.join(format!(".removing-{id}-{}", random_hex_suffix()));
         let failure = |e| format!("Could not remove {id}. Close any files in use and try Remove again. ({e})");
-        let Some(root) = metadata(&self.mods_dir).map_err(failure)? else { return Ok(None) };
-        if !real_folder(&root) {
-            return Err("Cannot remove mods through a linked mods folder.".into());
+        if metadata(&target).map_err(failure)?.is_none() {
+            return self.pending_removals(Some(id));
         }
-        let Some(folder) = metadata(&target).map_err(failure)? else { return self.pending_removals(Some(id)) };
-        if id == "cache" || !real_folder(&folder) {
+        if id == "cache" || !real_folder(&target).map_err(failure)? {
             return Err(format!("Cannot remove {id}: this is not a mod folder."));
         }
         crate::busy::rename(&target, &aside).map_err(failure)?;
         if let Err(error) = self.forget_removed(&BTreeSet::from([id.to_owned()])) {
-            crate::busy::rename(&aside, &target).map_err(|e| format!("{error} Could not restore {id}: {e}. Reopen Mods to retry."))?;
+            crate::busy::rename(&aside, &target)
+                .map_err(|e| format!("{error} Could not put {id} back ({e}). Reopen Mods to finish removing it."))?;
             return Err(format!("{error} Kept {id}. Try Remove again."));
         }
         Ok(Some(ModCleanup { root: self.mods_dir.clone(), folders: vec![aside] }))
@@ -82,16 +100,20 @@ impl ModContext {
     fn pending_removals(&self, only: Option<&str>) -> Result<Option<ModCleanup>, String> {
         let root = &self.mods_dir;
         let failure = |e| format!("Could not check removed mods: {e}. Reopen Mods to retry.");
-        if !metadata(root).map_err(failure)?.as_ref().is_some_and(real_folder) {
-            return Ok(None);
-        }
+        // The mods folder itself may be a link, to a larger drive for one.
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(failure(e)),
+        };
         let mut folders = Vec::new();
-        let mut absent = BTreeSet::new();
-        for entry in fs::read_dir(root).map_err(failure)? {
+        // A mod whose folder went some other way leaves only its choices to clear.
+        let mut absent: BTreeSet<String> = only.map(str::to_owned).into_iter().collect();
+        for entry in entries {
             let entry = entry.map_err(failure)?;
             let name = entry.file_name();
             let Some(id) = name.to_str().and_then(removal_id) else { continue };
-            if only.is_some_and(|wanted| id != wanted) || !metadata(&entry.path()).map_err(failure)?.as_ref().is_some_and(real_folder) {
+            if only.is_some_and(|wanted| id != wanted) || !real_folder(&entry.path()).map_err(failure)? {
                 continue;
             }
             if metadata(&root.join(id)).map_err(failure)?.is_none() {
@@ -125,23 +147,18 @@ impl ModContext {
 impl ModCleanup {
     /// Wait out short Windows sharing violations off the drawing thread.
     pub fn finish(self) -> Result<(), String> {
-        // Startup and a quick return to Mods can find the same interrupted job.
-        static DELETING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = DELETING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Battles composed with the mod go first: a stop later still finds the old
+        // folder and comes back here, and no battle composed meanwhile is lost.
+        if real_folder(&self.root.join(OVERLAY_CACHE_DIR)).unwrap_or(false) {
+            prune_overlay_cache(&self.root, std::time::SystemTime::now());
+        }
         let mut result = Ok(());
-        for folder in self.folders {
-            if !fs::symlink_metadata(&self.root).is_ok_and(|m| real_folder(&m)) {
-                return Err("Cannot clean up removed mods. Check the mods folder and reopen Mods.".into());
-            }
-            let removed = metadata(&folder).and_then(|meta| {
-                if meta.as_ref().is_some_and(real_folder) { crate::busy::remove_dir_all(&folder) } else { Ok(()) }
-            });
+        for folder in &self.folders {
+            let _deleting = Deleting::wait(folder);
+            let removed = real_folder(folder).and_then(|there| if there { crate::busy::remove_dir_all(folder) } else { Ok(()) });
             if let Err(e) = removed {
                 result = Err(format!("Could not clear all removed files. Close files in use and reopen Mods to retry. ({e})"));
             }
-        }
-        if fs::symlink_metadata(self.root.join(OVERLAY_CACHE_DIR)).is_ok_and(|m| real_folder(&m)) {
-            prune_overlay_cache(&self.root, std::time::SystemTime::now());
         }
         result
     }

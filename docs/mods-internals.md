@@ -273,8 +273,9 @@ Remove moves the mod to `mods/.removing-<id>-<16 lowercase hex digits>`
 and clears its load order and options in every profile. If saving fails,
 the manager moves the folder back. The client deletes the old files in the
 background, so the same mod can be installed again straight away. Startup
-and reopening Mods retry interrupted removals. They only clear profile
-entries if the original folder is still absent, and skip links and junctions.
+and reopening Mods retry interrupted removals, as does the next `bfeserver
+mods` command. They only clear profile entries if the original folder is still
+absent, and skip links and junctions in `mods/`, which may be a link itself.
 If another program holds a file open, close it and reopen Mods to retry.
 
 What two or more enabled mods both bring is listed as a conflict with the

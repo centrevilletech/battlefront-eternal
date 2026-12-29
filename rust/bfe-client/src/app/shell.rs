@@ -2820,6 +2820,10 @@ impl ShellHost {
 
     /// CLASSIC ONLY from outside the manager (Instant Action): turned over, lists refreshed.
     pub(super) fn toggle_classic_only(&mut self, settings: &AppSettingsStore) {
+        // A removal still saving the same choices would undo this, or this it.
+        if Arc::strong_count(&self.mod_maps.reader) > 1 {
+            return;
+        }
         let ctx = super::mods_manager::context_for(settings, self.content_dir.as_deref(), [true, true]);
         let classic = !ctx.classic_only();
         if ctx.set_classic_only(classic).is_ok() {

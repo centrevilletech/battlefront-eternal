@@ -377,12 +377,12 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
     // its staging folder: it goes, in the background, so it never holds disk space for long.
     let imports = settings.paths.user_data.join("content-imports");
     std::thread::spawn(move || {
-        if let Err(error) = removals.and_then(|work| work.map_or(Ok(()), |old| old.finish())) {
-            eprintln!("mods: {error}");
-        }
         let removed = bfe_desktop::pack::clean_interrupted_imports(&imports);
         if removed > 0 {
             eprintln!("content import: removed {removed} unfinished import folder(s)");
+        }
+        if let Err(error) = removals.and_then(|work| work.map_or(Ok(()), |old| old.finish())) {
+            eprintln!("mods: {error}");
         }
     });
 
