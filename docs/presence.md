@@ -163,17 +163,20 @@ starts as usual.
 ### The application
 
 Discord shows "Playing <name>" from a Discord application. Battlefront
-Eternal's is `1561126739894210652`, named "Battlefront Eternal" with its
-icon and the `logo` art asset set (made 2026-10-17). It was made once in the
-Discord Developer Portal by the project owner:
+Eternal's is `1561126739894210652`, named "Battlefront Eternal". The project
+owner made it on 2026-10-17 in the Discord Developer Portal. To change its
+artwork, edit this application
+([Changing the artwork](#changing-the-artwork)); a new one would have another
+id. It was set up once like this:
 
 1. At <https://discord.com/developers/applications>, choose **New
    Application** and name it **Battlefront Eternal** (the name players'
    friends see). A Team can own it.
-2. Under **General Information**, upload the application icon (`icon.png`),
-   and copy the **Application ID**.
-3. Under **Rich Presence > Art Assets**, upload `icon.png` with the key `logo`
-   (assets take about 10 minutes to appear).
+2. Under **General Information**, upload the
+   [approved artwork](#changing-the-artwork) as the application icon, and copy
+   the **Application ID**.
+3. Under **Rich Presence > Art Assets**, upload the same artwork with the key
+   `logo` (assets take about 10 minutes to appear).
 4. Set `DISCORD_APPLICATION_ID` and `DISCORD_LARGE_IMAGE = "logo"` in
    `rust/bfe-desktop/src/presence/`.
 
@@ -182,6 +185,45 @@ client) and Rich Presence needs no secret, OAuth or approval. Never put the
 application's client secret or a bot token in the client. Until an id is set,
 the client makes no Discord connection; `BFE_DISCORD_APP_ID` overrides it for
 testing.
+
+### Changing the artwork
+
+The approved artwork is the Battlefront Eternal app icon, the gold-framed
+battle droid on a blue and red background:
+<https://battlefronteternal.com/images/app-icon.png>. Upload that file at its
+full size. Do not take the icon from `build/native/assets/`: those files are
+for the app's packages and can differ from the approved artwork.
+
+Discord keeps the artwork in two separate places, and replacing one does not
+change the other. In the Developer Portal, the owner opens the existing
+application `1561126739894210652` and checks both:
+
+| Place | What it is |
+| --- | --- |
+| **General Information**, the application icon | The application's own icon |
+| **Rich Presence > Art Assets**, the asset with the key `logo` | The large image the client names in every activity it sends |
+
+Replace the artwork wherever it is not the approved icon, and save. Keep the
+application's name and id, and keep the key exactly `logo`: installed copies of
+the game ask for that key, so new artwork under it needs no game update.
+
+Then check what a friend sees. Discord caches artwork, so allow time for it to
+refresh. Use a second account that is a friend of the player's, with
+`DISCORD ACTIVITY` set to MAP AND SERVER and Discord's "Share my activity" on
+for the player:
+
+1. Start a new session of the game and stay in the menus. On the second
+   account, look at the activity card above the conversation list in Messages
+   on Discord for iOS, and at the activity on the player's profile on Discord
+   for desktop.
+2. Start a battle and look at both again.
+3. Each time, the droid icon should be sharp and fully framed, and the name,
+   the activity text and the elapsed time should match
+   [What friends see](#what-friends-see).
+
+Note which of the two places had to change. Crop any screenshots so they show
+no messages, player names or other accounts. If one view still shows old
+artwork after the refresh, check both places again before changing the client.
 
 ### The connection
 
