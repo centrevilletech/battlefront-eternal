@@ -139,6 +139,7 @@ SET GAME OPTIONS -> LAUNCH`):
   `systemd-run --user` unit when launched under native Linux Steam).
 - **Playlist checks** use the prepared library and the player's enabled mods
   in `<userData>/mods`. The server reads that same folder through `modsDir`.
+  The saved playlist is kept until the enabled mods have been read.
   A playlist entry specifies the mission, including any custom era. The
   selected map and side supply a fallback only when there is no playlist.
   The client allows up to ten minutes for a server that reports it is

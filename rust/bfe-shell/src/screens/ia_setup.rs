@@ -7,7 +7,7 @@
 
 use super::match_pages::{self, Page};
 use super::picker::{self, PickMap, PickerState};
-use super::{host, ShellApp};
+use super::{host, ScreenId, ShellApp};
 use crate::launch::{BattleAi, GameFamily, PlaylistEntry, MAX_PLAYLIST};
 
 /// The picker's state, the page shown and the Global page's values.
@@ -149,6 +149,9 @@ impl ShellApp {
         let (first, second) = self.ia_offers();
         self.ia_entries.retain(|entry| first.contains(entry) || second.contains(entry));
         self.ia_setup_settle();
+        if self.current_screen() == ScreenId::HostDialog {
+            self.settle_host_playlist();
+        }
         let (first, second) = self.host_offers();
         self.host_config.playlist.retain(|entry| first.contains(entry) || second.contains(entry));
         let maps = self.host_maps().len();

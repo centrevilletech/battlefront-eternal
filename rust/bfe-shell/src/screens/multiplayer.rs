@@ -1273,6 +1273,20 @@ impl ShellApp {
         self.host_form = HostForm::default();
         // A saved form from before the Max Players setting existed gets the first-host count too.
         self.host_config.settings.entry("maxPlayers".to_string()).or_insert(FIRST_HOST_MAX_PLAYERS);
+        // Until the enabled mods are read, their battles look unavailable: the saved list waits.
+        if !self.maps_pending {
+            self.settle_host_playlist();
+        }
+        let (swbf1, swbf2) = self.host_offers();
+        if swbf1.is_empty() && !swbf2.is_empty() {
+            self.host_form.picker.family = GameFamily::Swbf2;
+        }
+        self.sound_queue.push("shell_menu_enter");
+        self.push_screen(ScreenId::HostDialog);
+    }
+
+    /// Drops the battles this computer cannot host, naming the first, and fills an empty list.
+    pub fn settle_host_playlist(&mut self) {
         let (swbf1, swbf2) = self.host_offers();
         let mut skipped = None;
         self.host_config.playlist.retain(|entry| {
@@ -1293,11 +1307,6 @@ impl ShellApp {
             };
             self.host_config.playlist = ready.build(&swbf1, &swbf2);
         }
-        if swbf1.is_empty() && !swbf2.is_empty() {
-            self.host_form.picker.family = GameFamily::Swbf2;
-        }
-        self.sound_queue.push("shell_menu_enter");
-        self.push_screen(ScreenId::HostDialog);
     }
 
     /// Ensures the player has a custom profile (`name != "PLAYER 1"`) before

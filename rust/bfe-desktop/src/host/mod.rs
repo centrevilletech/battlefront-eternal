@@ -1752,6 +1752,12 @@ impl HostController {
             }
 
             let current = self.admin(&json!({ "action": "status" }));
+            if current.as_ref().is_ok_and(|s| s["status"] == "fault") {
+                // It will not recover by itself, and left running it would keep the next start out.
+                let reason = self.fault_reason();
+                let _ = self.stop();
+                return Err(reason.unwrap_or_else(|| "The server could not load the battle. See the hosting log.".to_string()));
+            }
             if !current.as_ref().is_ok_and(|s| s["status"] == "loading") {
                 if let Ok(info) = current.and_then(|s| self.join_running(&s)) {
                     return Ok(info);
@@ -1766,6 +1772,13 @@ impl HostController {
         }
 
         Err("The server is still starting. Check its status or hosting log.".to_string())
+    }
+
+    /// Why the server refused its rotation, from `GET /healthz`.
+    fn fault_reason(&self) -> Option<String> {
+        let (_, body) = loopback_http_request(self.config.admin_port, "GET", "/healthz", &[], None, self.config.http_timeout).ok()?;
+        let health: Value = serde_json::from_slice(&body).ok()?;
+        health["error"].as_str().map(str::to_string)
     }
 
     /// Stops the hosted server gracefully via `POST /admin` `{"action": "stop"}` using the
@@ -2549,6 +2562,21 @@ mod tests {
         let result = controller.start(&opts);
         controller.stop().expect("stop");
         result.expect("join after loading");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_refuses_the_rotation_says_why_and_leaves_room_for_the_next() {
+        let (dir, controller, opts) = fake_host("fault", 0.0, "stopping");
+        let good = fs::read(&controller.config.executable).unwrap();
+        let script = fake_bfeserver(0.0, "stopping").replace("FAULT = None", "FAULT = 'no battle on hill'");
+        crate::test_programs::write(&controller.config.executable, script.as_bytes());
+        assert_eq!(controller.start(&opts).unwrap_err(), "no battle on hill");
+        assert!(!controller.status().active, "the refused server has gone");
+        crate::test_programs::write(&controller.config.executable, &good);
+        controller.start(&opts).expect("the next start is not kept out");
+        controller.stop().expect("stop");
         let _ = fs::remove_dir_all(&dir);
     }
 

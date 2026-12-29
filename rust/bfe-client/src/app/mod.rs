@@ -3427,10 +3427,12 @@ impl StandaloneWindowApp {
                 let _ = std::thread::Builder::new()
                     .name("bfe-host-start".to_string())
                     .spawn(move || {
-                        let res = hc_arc
+                        // A large rotation loads for minutes. Closing the window meanwhile needs the lock.
+                        let hc = hc_arc
                             .lock()
-                            .map_err(|e| HostStartError::from(format!("host controller lock poisoned: {e}")))
-                            .and_then(|hc| hc.start_from_menu(&opts_for_thread));
+                            .map(|hc| hc.clone())
+                            .map_err(|e| HostStartError::from(format!("host controller lock poisoned: {e}")));
+                        let res = hc.and_then(|hc| hc.start_from_menu(&opts_for_thread));
                         let _ = tx.send(res);
                     });
                 self.state = AppState::HostStarting {
@@ -3994,6 +3996,11 @@ impl StandaloneWindowApp {
                         };
                         if t.is_none() && self.held_shell.is_none() {
                             shell.poll_mod_maps(&self.settings);
+                        }
+                        let pending = shell.map_status().is_some();
+                        if std::mem::replace(&mut shell.app.maps_pending, pending) && !pending
+                            && shell.app.current_screen() == ScreenId::HostDialog {
+                            shell.app.settle_host_playlist();
                         }
                         shell.prepare_frame(dt, &self.settings);
                         // The updater in the menus: its line, its questions, Options > UPDATES,

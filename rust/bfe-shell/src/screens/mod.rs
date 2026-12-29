@@ -366,6 +366,8 @@ pub struct ShellApp {
     pub host_form: HostForm,
     /// Host game configuration (`SET GAME OPTIONS` on `ScreenId::HostDialog`).
     pub host_config: HostConfig,
+    /// The enabled mods are still being read, so `data` may lack their battles.
+    pub maps_pending: bool,
     /// Pending multiplayer action after the profile prompt finishes.
     pub(super) pending_mp_after_profile: Option<PendingMpAction>,
     /// Active modal popup (`Notice`, `ConfirmExit`, or `HostClosePrompt`), if any.
@@ -441,6 +443,7 @@ impl ShellApp {
             direct_field: 0,
             host_form: HostForm::default(),
             host_config: HostConfig::default(),
+            maps_pending: false,
             pending_mp_after_profile: None,
             popup: None,
             gate_elapsed: 0.0,
