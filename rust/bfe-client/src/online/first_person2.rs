@@ -2987,6 +2987,12 @@ mod tests {
     mod fixture;
     use fixture::HotPoseDriver;
 
+    impl Views {
+        pub(crate) fn without_cockpits() -> Self {
+            fixture::admitted()
+        }
+    }
+
     fn synthetic_bank_and_anims() -> (Bank, Vec<f32>, Vec<Bone>) {
         let fixture = HotPoseDriver::synthetic();
         (fixture.bank, fixture.anims, fixture.bones)
