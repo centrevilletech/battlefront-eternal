@@ -2038,13 +2038,13 @@ impl Receiver {
         self.facts[slot] = row;
         self.indices.insert((row[r::KIND] as u32, row[r::ID] as u32), slot);
     }
-    pub fn is_space_seated(&self, unit_slot: u32) -> bool {
-        self.space_online.as_ref().is_some_and(|s| s.is_seated(unit_slot))
-    }
     /// Whether a replicated body drawn at `shown` between the publications of ticks `span` is off its
     /// soldier's true place because of a stay in a craft.
     pub(crate) fn space_body_left_behind(&self, unit_slot: u32, span: [u32; 2], shown: f64) -> bool {
         self.space_online.as_ref().is_some_and(|s| s.body_left_behind(unit_slot, span, shown))
+    }
+    pub fn is_space_seated(&self, unit_slot: u32) -> bool {
+        self.space_online.as_ref().is_some_and(|s| s.is_seated(unit_slot))
     }
     pub fn space_mounted(&self) -> bool {
         self.space_online.as_ref().is_some_and(|s| s.own_body.is_some())
