@@ -3,6 +3,7 @@
 pub mod blades;
 pub mod client;
 pub mod chat;
+pub(crate) mod capes;
 pub mod clock;
 pub mod feedback;
 pub mod flags;

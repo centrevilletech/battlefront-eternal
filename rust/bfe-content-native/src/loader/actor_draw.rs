@@ -4,7 +4,7 @@ use super::{Attribute, Geometry, Library, Scalar};
 use bfe_content::{battle::BodyFiles, Value as Source};
 use sha2::{Digest, Sha256};
 
-pub(super) fn read(
+pub(crate) fn read(
     g: &mut Geometry,
     body: &BodyFiles,
     library: &Library,

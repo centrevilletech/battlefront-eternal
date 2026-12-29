@@ -17,7 +17,7 @@ use bfe_render::static_world::{ExtendedBlend, ExtendedRecord, ExtendedSurface};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
-mod actor_draw;
+pub(crate) mod actor_draw;
 mod scenery;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +83,9 @@ pub struct BattleContent {
     /// OverrideTexture or OverrideTexture2 re-skins a shared body: its body's
     /// material textures in the body's order, with the overrides in place.
     pub skins: Vec<(String, Vec<Option<usize>>)>,
+    /// What a 2004 class wears on a bone (Dooku's and Vader's capes), by "<side>/<class>". Only
+    /// drawn, from files outside the content fingerprint. Empty for 2005.
+    pub capes: Vec<(String, crate::capes::Cape)>,
     pub textures: Library,
     pub texture_paths:BTreeMap<String,String>,
     pub effects: Vec<(String, crate::effects::Effects)>,
@@ -620,6 +623,7 @@ impl Loader {
             })
             .collect();
         add_walkers(&content, &mut units);
+        let capes = crate::capes::load(&content, &resolve, &mut textures);
         let mut libraries = vec![
             content.battle.props.as_ref().and_then(|v| v.get("effects")),
             content.battle.effects.get("effects"),
@@ -705,6 +709,7 @@ impl Loader {
             sky_flyers,
             actors,
             skins,
+            capes,
             textures,
             texture_paths,
             units,
@@ -1075,6 +1080,7 @@ impl Loader {
             sky_flyers,
             actors,
             skins,
+            capes: Vec::new(),
             textures,
             texture_paths,
             units,

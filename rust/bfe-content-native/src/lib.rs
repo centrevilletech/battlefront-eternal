@@ -3,6 +3,7 @@
 //! Prepared assets enter through one native admission boundary. Files, JSON,
 //! binary geometry and encoded images are cold work; drawing receives stable
 //! numeric resources and borrowed presentation/collision content.
+pub mod capes;
 pub mod effects;
 pub mod geometry;
 mod inspection;

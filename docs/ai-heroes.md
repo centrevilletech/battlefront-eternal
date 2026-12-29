@@ -86,13 +86,21 @@ PY
 All retail-derived output remains under ignored `public/sides`. No binaries
 or retail tables are tracked.
 
+## Capes
+
+Dooku and Vader wear the only `GeometryAddon` models in the original game's
+sides. The cape is a skinned model hung on the body's `AddonAttachJoint`
+(`bone_ribcage`). It has two clips of its own and no cloth simulation: it
+plays `runforward` in step with the body while the body runs forward and
+`idle` the rest of the time, blending over half a second. Preparation writes
+it to `sides/<side>/addons`. It does not change body collision, AI or the
+content fingerprint.
+
 ## Remaining presentation limits
 
 - The blade core blend is additive as an approximation of the original
   game's core blend mode. Glow reaches a fixed 0.16 m to each side
   rather than flickering from 0.12 to 0.2 every frame. Gameplay never consumes cosmetic random draws.
-- Dooku/Vader addon cape properties are exported, but animated capes are not
-  attached. This does not change body collision or AI.
 - Swing/hit sounds and defense poses still require audio/animation wiring.
   Swing events already include the authored sound name for that integration.
 - The melee broadphase approximates the native object's axis-aligned bounds

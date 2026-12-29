@@ -1851,6 +1851,29 @@ def write_actor(models, skeletons, model_name, out, swbf2=False):
     return actor
 
 
+def write_cape(data, models, skeletons, unit_class, out):
+    """What a unit wears on a bone of its body (GeometryAddon: Count Dooku's
+    and Darth Vader's capes): a skinned model of its own in `out`, with every
+    bone weight in <model>.draw and its own two clips in <model>_anims. Only
+    drawn, so in files of its own that nothing else reads. Returns the
+    textures it uses."""
+    known = {name.lower(): name for name in models}
+    model_name = known.get((unit_class.get("GeometryAddon") or "").strip().lower())
+    if not model_name:
+        return set()
+    cape = write_actor(models, skeletons, model_name, out)
+    if not cape:
+        return set()
+    from zero_actor_draw import write_attributes
+    from zero_anim import write_cape_anims
+    names = skeletons[model_name]["names"]
+    write_attributes(out, model_name, models[model_name], len(names), (out / f"{model_name}.bin").read_bytes())
+    bank = (unit_class.get("AnimationAddon") or "").strip()
+    clips = write_cape_anims(data, names, [b["parent"] for b in cape["bones"]], out, bank, CAPE_CLIPS, f"{model_name}_anims")
+    print(f"  worn {model_name}: clips {sorted(clips)}", flush=True)
+    return {p["texture"] for p in cape["parts"]}
+
+
 def fire_point(skeleton, name):
     """A hardpoint's position in its model's space."""
     if not skeleton:
@@ -2055,6 +2078,7 @@ def extract_side(side, units, shared):
         elif set(skeletons.get(model_name, {}).get("names", [])) != set(skeleton["names"]):
             print(f"  {unit}: its skeleton has other bones than the side's first unit's; clips match by name", flush=True)
         used |= {p["texture"] for p in actor["parts"]}
+        used |= write_cape(data, models, skeletons, unit_class, out / "addons")
         used |= {unit_class[k] for k in ("OverrideTexture", "OverrideTexture2", "HealthTexture") if unit_class.get(k)}
 
         # The loadout: each slot's weapon, its ordnance, and their explosions.
@@ -2243,6 +2267,8 @@ WALKER_CLIPS = (
     "idle", "turnl", "turnr", "death01", "idle_to_leftfoot", "walk_leftfoot_rightfoot", "walk_rightfoot_leftfoot",
     "leftfoot_to_idle", "rightfoot_to_idle", "fold", "roll", "unfold",
 )
+# A cape's clips, named bare in its bank.
+CAPE_CLIPS = ("idle", "runforward")
 WALKER_DEATH_BLASTS = ("explosion", "med_explosion", "small_explosion")
 
 
