@@ -426,12 +426,6 @@ class InventoryTests(unittest.TestCase):
         if PREPARED_VERSION == MOD_MISSIONS_VERSION:
             self.assertEqual(still_done(done, CYLINDERS_VERSION), done)
 
-    def test_mod_sound_bank_upgrade_keeps_all_stock_steps(self):
-        import zero_mission2
-        done = ["common", "side:north", "map:alpha", "map:spa1", "effects:spa1", "audio:alpha"]
-        with mock.patch.object(zero_mission2, "PREPARED_VERSION", zero_mission2.MOD_SHARED_SOUND_VERSION):
-            self.assertEqual(zero_mission2.still_done(done, zero_mission2.MOD_SHARED_SOUND_VERSION - 1), done)
-
     def test_every_generation_the_tools_step_to_names_its_rule(self):
         import zero_mission2
         self.assertEqual(zero_mission2.unruled_generations(), [], "a generation step needs a rule in GENERATION_RULES")

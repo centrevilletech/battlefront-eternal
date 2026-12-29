@@ -376,9 +376,10 @@ has finished; a cancel stops the tools and every program they started.
 Installing an add-on map prepares it straight away; a failed preparation
 keeps the install and its reason, and a cancelled first install leaves nothing.
 
-Battlefront II generation 26 separates banks when mod maps use the same
-name for different sound archives. It keeps every stock step from generation
-25. Existing compatible mods keep playing. For older packs with several
+Mod receipt 14 separates banks when Battlefront II mod maps use the same
+name for different sound archives. The game's own prepared files do not
+change, so the library keeps generation 25 and is not prepared again.
+Existing compatible mods keep playing. For older packs with several
 missions or add-ons, the mod manager suggests **Prepare Again** if any units
 have missing sounds. This rebuilds the pack from its source files.
 
