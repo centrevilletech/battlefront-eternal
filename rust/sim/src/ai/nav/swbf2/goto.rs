@@ -132,6 +132,11 @@ const CORNER_LOOK: f64 = 4.0;
 const CORNER_ROOM: f64 = 0.4;
 /// The spacing of a corner step's floor samples: no coarser than the soldier's body (twice [`CORNER_ROOM`]).
 const CORNER_SAMPLE: f64 = 2.0 * CORNER_ROOM;
+/// A judged leg's floor samples ([`super::super::route::MapNavigation::leg_keeps_floor`]): their spacing, the most on
+/// one straight piece, and how far below the last a soldier lands from.
+const LEG_SAMPLE: f64 = 1.5;
+const LEG_STEPS: f64 = 60.0;
+const LEG_DROP: f64 = 3.0;
 /// The most rays one corner step candidate casts, all counted in the tick's ray room: one wall ray to the step, the
 /// floor samples to it (at most `CORNER_STEP / CORNER_SAMPLE`, rounded up: 4), three wall rays on the way on and its
 /// floor samples over [`CORNER_LOOK`] (5). A search casts one more first, for the floor under the first point.
@@ -1949,6 +1954,8 @@ impl super::super::route::MapNavigation {
             // forced check, as a short walk's does; a way past the check's reach is not checked.
             let mut plain = plain;
             let mut first_dropped = false;
+            // The arc's end not taken, when the straight way to the first one passes over a drop.
+            let mut spare = None;
             if on_foot && (plain.3.kind == 0 || plain.3.kind == 2) && q.hops > 0 {
                 let other = self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| {
                     let arc = g.arcs.get(plain.3.arc?)?;
@@ -1968,7 +1975,7 @@ impl super::super::route::MapNavigation {
                             let second = self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| g.hubs.get(other.0)).map(|h| h.pos());
                             match second.map(|p| if drop_check_reaches(start, p) { check(p) } else { DropCheck::Unseen }) {
                                 Some(DropCheck::Clear | DropCheck::Unseen) => {
-                                    plain = other;
+                                    spare = Some(std::mem::replace(&mut plain, other));
                                     DropCheck::Clear
                                 }
                                 Some(found) => found,
@@ -1988,6 +1995,7 @@ impl super::super::route::MapNavigation {
                     }
                     if found == DropCheck::Drop {
                         first_dropped = true;
+                        spare = Some(other);
                     }
                 }
             }
@@ -2036,28 +2044,23 @@ impl super::super::route::MapNavigation {
                 self.fail_walk(h, unit);
                 return;
             };
-            // A barrier on the straight way bends the walk round it, so the drop found there is not on the walk: a tree
-            // house's rail stands between its floor and the hubs on the ground, and the way round it is the ramp.
-            let bends = first_dropped && {
-                let hub = self.swbf2.as_ref().and_then(|s| s.graph.as_ref()).and_then(|g| g.hubs.get(plain.0)).map(|h| h.pos());
-                hub.is_some_and(|hub| self.common.barriers.segment_blocked(start, hub, radius, mask, None))
-            };
-            if first_dropped && !bends && !cursor.detour && corner.is_none() {
-                self.swbf2
-                    .as_mut()
-                    .unwrap()
-                    .refusals
-                    .count(RouteRefusal::NoRoute);
-                self.fail_walk(h, unit);
-                return;
-            }
             if corner.is_some() {
                 // The step first, then the route (a direct walk then goes on to the destination).
                 cursor.corner = corner;
                 cursor.finished = false;
             }
             h.cursor = Some(cursor);
-            if !self.install_next_leg(h, unit, world) {
+            // With a drop beside him the leg itself is judged once it is built: a barrier can bend it round the drop (a
+            // tree house's rail, round to the ramp) or over one. A leg that leaves the floor gives way to the arc's
+            // other end, and a route with neither is refused.
+            let judged = spare.is_some() && corner.is_none();
+            let mut walked = self.install_next_leg(h, unit, world, judged) && (!judged || self.leg_keeps_floor(h.control, start, world));
+            if !walked && judged {
+                h.cursor = self.swbf2.as_mut().and_then(|s| s.graph.as_mut())
+                    .and_then(|g| Swbf2Cursor::init_graph(g, spare, start, dest, mask, can_jet, clearance, rev, &mut |_, _| false));
+                walked = h.cursor.is_some() && self.install_next_leg(h, unit, world, true) && self.leg_keeps_floor(h.control, start, world);
+            }
+            if !walked {
                 self.swbf2
                     .as_mut()
                     .unwrap()
@@ -2289,11 +2292,13 @@ impl super::super::route::MapNavigation {
     }
 
     /// Advance the graph cursor by one leg and install it into `PathExecutor`.
+    /// `judged`: a drop lies beside the way (see `start_route`), so the search for the way round it is finished too.
     fn install_next_leg(
         &mut self,
         h: &mut Swbf2GroundGoto,
         unit: &mut NavUnit,
         world: &mut dyn Swbf2GotoWorld,
+        judged: bool,
     ) -> bool {
         let (radius, mask) = (traversal_radius(unit), traversal_mask(unit));
         let from = unit.position;
@@ -2360,6 +2365,19 @@ impl super::super::route::MapNavigation {
             {
                 search.step(&mut self.common.barriers, &mut state.exit_work);
                 search.collect_path(&mut pts)
+            } else if leg.is_none() && judged && !search.finished
+                && h2(from.x, from.z, search.start.x, search.start.z) <= (radius + 0.5) * (radius + 0.5)
+            {
+                // The same for the way onto the graph: from a tree house, down a ramp behind its trunk. The search may
+                // have begun a short step out of a barrier's margin, which the leg then begins with.
+                search.step(&mut self.common.barriers, &mut state.exit_work);
+                search.collect_path(&mut pts).and_then(|n| {
+                    if search.start == from { return Some(n); }
+                    if n >= pts.len() { return None; }
+                    pts.copy_within(..n, 1);
+                    pts[0] = from;
+                    Some(n + 1)
+                })
             } else {
                 leg
             }
@@ -2396,6 +2414,26 @@ impl super::super::route::MapNavigation {
             false,
             is_final,
         )
+    }
+
+    /// Whether the leg just installed on `control` keeps to the floor from `start`: under a sample every
+    /// [`LEG_SAMPLE`] or closer it goes down no more than a soldier lands from ([`LEG_DROP`]) since the last. A leg the
+    /// tick's rays cannot cover does not pass.
+    fn leg_keeps_floor(&self, control: usize, start: Vec3, world: &mut dyn Swbf2GotoWorld) -> bool {
+        let Some(executor) = self.common.controls[control].executor.as_ref() else { return false };
+        let mut at = start;
+        self.common.store.paths[executor.path].nodes.iter().all(|node| {
+            let (from, length) = (at, v8math::hypot(node.x - at.x, node.z - at.z));
+            let steps = v8math::ceil(length / LEG_SAMPLE);
+            steps <= LEG_STEPS && world.corner_room(steps as u32) && (1..=steps as u32).all(|i| {
+                let t = f64::from(i) / steps;
+                let above = Vec3::new(from.x + (node.x - from.x) * t, at.y + LEG_SAMPLE, from.z + (node.z - from.z) * t);
+                match world.corner_floor_below(above) {
+                    Some(floor) if floor.y >= at.y - LEG_DROP => { at = floor; true }
+                    _ => false,
+                }
+            })
+        })
     }
 
     /// Stream one lookahead leg ahead into `PathExecutor` and smooth the corner
@@ -2977,7 +3015,7 @@ impl super::super::route::MapNavigation {
             }
             return;
         }
-        if !self.install_next_leg(h, unit, world) {
+        if !self.install_next_leg(h, unit, world, false) {
             self.replan_walk(h, unit, world);
             return;
         }

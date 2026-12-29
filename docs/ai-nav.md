@@ -569,9 +569,11 @@ not the planning barriers, though never off a floor's edge. In a barrier's
 margin most clipped walks are the short step out of it, and a body that
 collision keeps from that step would try it for good. Route orders use the
 planning graph. A soldier off the graph does not start for a hub
-straight across a drop, unless a barrier on that line sends him round it: from
-a tree house (Endor), the way to the ground hubs goes round the rail to the
-ramp. Combat approaches can end on
+straight across a drop. The walk to that hub is planned first and its floor
+checked along the whole way: one that keeps to the floor is walked, one that
+goes over a drop gives way to the other end of the route's first arc, and with
+neither the route is refused. From a tree house (Endor), the way to the ground
+hubs goes round the rail to the ramp. Combat approaches can end on
 a supported position within sight of their target. Capture approaches can end
 within the capture area's acceptance distance.
 
@@ -580,6 +582,7 @@ can point through a wall even when a door behind the soldier leads to that
 arc. If the local search reaches its 128 barrier tests and the single-barrier
 detour fails, a soldier can continue a search that started at its feet.
 This excludes droidekas and searches whose start was moved clear of a wall.
+A walk onto the graph with a drop beside it finishes its search the same way.
 All such exits share 1,536 extra barrier tests per tick in route order.
 The search checks the limit between nodes, so the last expansion can go
 over it. Later legs, lookahead and jump arcs keep their usual budgets.

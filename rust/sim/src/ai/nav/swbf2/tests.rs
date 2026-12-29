@@ -195,6 +195,10 @@ impl Swbf2GotoWorld for TestWorld {
     fn step_floor(&mut self, p: Vec3) -> Option<Vec3> {
         self.foot(p)
     }
+    fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        let pit = self.pits.iter().any(|&[x0, z0, x1, z1]| p.x > x0 && p.x < x1 && p.z > z0 && p.z < z1);
+        if pit { None } else { self.foot(p) }
+    }
     fn combat_floor(&mut self, p: Vec3) -> Option<Vec3> {
         self.foot(p)
     }
@@ -4213,25 +4217,27 @@ fn a_soldier_off_the_graph_does_not_start_his_route_across_a_drop() {
 }
 
 #[test]
-fn a_drop_past_a_barrier_does_not_refuse_the_route_round_the_barrier() {
+fn a_route_round_a_barrier_is_walked_only_where_it_keeps_to_the_floor() {
     // A tree house: the floor's edge lies across the straight way to either end of the nearest arc.
-    let route = |barriers: &str| {
+    let route = |barriers: &str, ledge: Option<[f64; 4]>| {
         let data = json::parse_bytes(format!(r#"{{"schema":2,"barriers":[{barriers}],"plan":{{
             "hubs":[{{"position":[0,0,0],"radius":2}},{{"position":[20,0,0],"radius":2}},{{"position":[60,0,0],"radius":2}}],
             "arcs":[{{"start":0,"end":1,"filterFlags":1}},{{"start":1,"end":2,"filterFlags":1}}]
         }}}}"#).as_bytes()).unwrap();
         let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
         let mut world = TestWorld::new(5);
-        world.pits = vec![[3.0, 1.0, 17.0, 7.0], [-2.0, 3.0, 2.0, 6.0]];
+        world.deck = Some([-50.0, -50.0, 100.0, 50.0]);
+        world.pits = [[6.0, 3.0, 8.5, 7.3], [-2.0, 3.0, 1.0, 6.0]].into_iter().chain(ledge).collect();
         let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 8.0), false);
         let mut h = Swbf2GroundGoto::new(nav.new_control());
         nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(60.0, 0.0, 0.0), GotoMode::Route);
         (!h.failed && nav.control_following(h.control)).then(|| nav.controls[h.control].executor.as_ref().unwrap().waypoint)
     };
-    assert!(route("").is_none(), "nothing bends the way: it is not taken across the drop");
-    let rail = r#"{"sourceIndex":0,"name":"rail","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,10,0,-4],"size":[1,3,3],"flags":1}"#;
-    let bend = route(rail).expect("the rail bends the way, so the route is walked");
+    assert!(route("", None).is_none(), "nothing bends the way: it is not taken across the drop");
+    let rail = r#"{"sourceIndex":0,"name":"rail","enabled":true,"xfrm":[1,0,0,0,1,0,0,0,-1,10,0,-3.5],"size":[1,3,4],"flags":1}"#;
+    let bend = route(rail, None).expect("the rail bends the way round the drop, so the route is walked");
     assert!(v8math::abs(bend.x * 8.0 + bend.z * 20.0 - 160.0) > 20.0, "round the rail: {bend:?}");
+    assert!(route(rail, Some([6.0, -20.0, 8.5, 20.0])).is_none(), "the way round the rail crosses a drop too");
 }
 
 #[test]
