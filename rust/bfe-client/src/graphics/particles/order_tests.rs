@@ -58,6 +58,45 @@ fn perspective(eye_z: f64) -> [f64; 16] {
 }
 
 #[test]
+fn temporal_jitter_keeps_the_packed_particle_projection_but_another_eye_changes_it() {
+    let mut view = crate::scene::View { values: [0.; bfe_render::shader::FRAME_FLOATS] };
+    view.values[..16].copy_from_slice(&perspective(0.));
+    for i in [0, 5, 10, 15] {
+        view.values[16 + i] = 1.;
+    }
+    view.values[67] = 540.;
+    let mut camera = [0_f32; 244];
+    for (dst, src) in camera.iter_mut().zip(view.values) {
+        *dst = src as f32;
+    }
+    let packed = particle_clip(&camera);
+    let mut frame = Frame::new(true, &[]);
+    frame.register(0, recipe(false, false));
+    frame.register(1, recipe(true, false));
+    let mut input = [0.; fx::INPUT_LEN];
+    batch(&mut input, 0, 0, 1, 0);
+    batch(&mut input, 1, 21, 1, 1);
+    let mut data = [[0.; 21]; 2];
+    for (row, z) in data.iter_mut().zip([-10., -20.]) {
+        row[2] = z;
+        row[6] = 1.;
+        row[7] = 0.1;
+    }
+    frame.publish(&input, data.as_flattened());
+    frame.pack_view(&view);
+    let expected = sequence(&frame.order);
+    assert_eq!(expected, [(1, 0), (0, 0)]);
+    for offset in [[0.0005, -0.0003], [-0.0004, 0.0007]] {
+        camera[236..238].copy_from_slice(&offset);
+        assert_eq!(particle_clip(&camera), packed);
+        sort_camera(&mut frame.order, &camera);
+        assert_eq!(sequence(&frame.order), expected);
+    }
+    camera[28] = 0.064;
+    assert_ne!(particle_clip(&camera), packed);
+}
+
+#[test]
 fn only_visible_puffs_touching_the_streak_can_put_it_under_farther_smoke() {
     // A translated eye looks down -Z. Both streaks cross the centre at
     // 20 m. Smoke at 30 m must stay underneath unless the first puff

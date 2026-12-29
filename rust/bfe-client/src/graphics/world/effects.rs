@@ -153,12 +153,7 @@ impl Layers<'_> {
         draws
     }
 
-    pub fn before_distortion(
-        &self,
-        pass: &mut RenderPass<'_>,
-        camera: &[f32; 244],
-        clip: &bfe_render::math::Mat4,
-    ) -> usize {
+    pub fn before_distortion(&self, pass: &mut RenderPass<'_>, camera: &[f32; 244]) -> usize {
         let Self {
             world,
             pipes,
@@ -179,7 +174,7 @@ impl Layers<'_> {
             .atmosphere
             .draw_trails(pass, &pipes.atmosphere, wide, depth);
         if let Some(particles) = &world.particles {
-            draws += particles.draw_sprites(pass, &pipes.particles, self, camera, clip);
+            draws += particles.draw_sprites(pass, &pipes.particles, self, camera);
         }
         if let Some(jets) = &world.jetpacks {
             draws += jets.draw(pass, &pipes.jetpacks, wide, depth, jetpacks::Layer::Flame);

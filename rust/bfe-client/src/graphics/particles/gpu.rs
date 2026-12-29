@@ -268,7 +268,6 @@ impl Resident {
         pipes: &Pipelines,
         layers: &world::Layers<'_>,
         camera: &[f32; 244],
-        clip: &bfe_render::math::Mat4,
     ) -> usize {
         if self.draws.is_empty() {
             return 0;
@@ -276,7 +275,7 @@ impl Resident {
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.set_bind_group(1, layers.depth, &[]);
         let mut order = self.order.borrow_mut();
-        super::sort_camera(&mut order, camera, clip);
+        super::sort_camera(&mut order, camera);
         let mut count = 0;
         for (record, add, group, instances) in &self.draws {
             if order.includes(*record) {

@@ -231,16 +231,7 @@ impl Frame {
     }
 
     pub(super) fn pack_view(&mut self, view: &crate::scene::View) {
-        use bfe_render::math;
-        // Match the precision and pixel angle used at submission. The
-        // render target and temporal offset are chosen after publication.
-        // A changed resolution, jitter, mirror or other eye can still
-        // require a fresh order against this shared instance upload.
-        let camera = view.values.map(|v| v as f32);
-        let projection = std::array::from_fn(|i| f64::from(camera[i]));
-        let matrix = std::array::from_fn(|i| f64::from(camera[16 + i]));
-        let clip = math::mul(&projection, &matrix);
-        sort_camera(&mut self.order, &camera, &clip);
+        sort_camera(&mut self.order, &view.values.map(|v| v as f32));
         self.pack_sorted();
     }
 
@@ -270,13 +261,22 @@ impl Frame {
     }
 }
 
-fn sort_camera(order: &mut Order, camera: &[f32], clip: &bfe_render::math::Mat4) {
+// Temporal jitter shifts every sprite by the same subpixel offset. Use the
+// unshifted projection for both packing and drawing so a jittered frame can
+// reuse the packed order. Mirrors and other eyes still use their own view.
+fn particle_clip(camera: &[f32]) -> bfe_render::math::Mat4 {
+    let projection = std::array::from_fn(|i| f64::from(camera[i]));
+    let matrix = std::array::from_fn(|i| f64::from(camera[16 + i]));
+    bfe_render::math::mul(&projection, &matrix)
+}
+
+fn sort_camera(order: &mut Order, camera: &[f32]) {
     let angle = if camera[67] > 0. {
         2. / (camera[5].abs() * camera[67]).max(1.)
     } else {
         0. // No target size yet. Use the streak's published pixel angle.
     };
-    order.sort_view([camera[18], camera[22], camera[26]], camera[30], clip, angle);
+    order.sort_view([camera[18], camera[22], camera[26]], camera[30], &particle_clip(camera), angle);
 }
 
 // A mirror can clear all of the smoke that was split in the main view.
