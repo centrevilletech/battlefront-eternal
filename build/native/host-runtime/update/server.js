@@ -378,12 +378,14 @@ export async function waitHealthy({ config, contract, fetchImpl = fetch, timeout
     if (health) seen = health;
     if (health?.status === "fault") throw Error(`The server reports a fault: ${health.error}`);
     if (health?.ok && health.status === "running" && health.multiplayerReady && JSON.stringify(health.networkContract) === JSON.stringify(contract)) {
-      if (last !== null && health.tick > last) return health;
-      last = health.tick;
+      if (Number.isInteger(health.tick)) {
+        if (last !== null && health.tick > last) return health;
+        last = health.tick;
+      }
     }
     await sleep(pauseMs, undefined, { signal });
   }
-  const error = Error(`The server did not become healthy${seen ? ` (last: ${seen.status}${seen.error ? `, ${seen.error}` : ""})` : ""}`);
+  const error = Error(`The server did not become healthy${seen ? ` (last: ${seen.status}${seen.waitingForPlayers ? ", waiting for players" : ""}${seen.error ? `, ${seen.error}` : ""})` : ""}`);
   error.code = "HEALTH_TIMEOUT";
   throw error;
 }
