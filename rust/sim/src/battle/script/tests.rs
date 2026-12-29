@@ -1591,13 +1591,6 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
     }"#;
     let mut map: Json = serde_json::from_str(map_json).unwrap();
     map["name"] = mission.map.into();
-    map["paths"] = map["spawns"].as_object().unwrap().iter().map(|(name, points)| {
-        let nodes: Vec<Json> = points.as_array().unwrap().iter().map(|p| {
-            let half = p[3].as_f64().unwrap() / 2.;
-            json!({"position":[p[0], p[1], p[2]],"rotation":[v8math::cos(half), 0., v8math::sin(half), 0.]})
-        }).collect();
-        json!({"name":name,"nodes":nodes})
-    }).collect();
     let manifest_path = format!("maps/{}/scripts/{}-{}.json", mission.map, mission.era, mission.mode);
     let mut classes = std::collections::BTreeMap::<String, Vec<String>>::new();
     if mission.prepared {
