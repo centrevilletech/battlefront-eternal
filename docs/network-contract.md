@@ -54,12 +54,6 @@ everything protocol 4 adds for the 2005 game is in
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
-**Space turrets after Preview 503.** In `bfe-sim-66`, Battlefront II remote
-guns with a full turn of yaw can turn and fire past the rear in either
-direction. A fast mouse sweep can ask for up to half a turn ahead of
-the barrel. The host and the gunner's prediction follow it at the gun's rate.
-Limited arcs, the wire layout and 2004 battles are unchanged.
-
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
 changes these results:
 - In Enhanced Battlefront (2004), bots choose command posts by walking distance
@@ -433,6 +427,12 @@ Upgrade clients and servers together.
 
 Update clients and servers together. Protocol 5, record layouts and prepared
 content stay the same.
+
+**Space turrets after Preview 503.** In `bfe-sim-66`, Battlefront II remote
+guns with a full turn of yaw can turn and fire past the rear in either
+direction. A fast mouse sweep can ask for up to half a turn ahead of
+the barrel. The host and the gunner's prediction follow it at the gun's rate.
+Limited arcs, the wire layout and 2004 battles are unchanged.
 
 **Battlefront II charged turrets.** In `bfe-sim-62`, a stationary turret
 reads each bolt's `NextCharge` as a fraction of the maximum hold time.
