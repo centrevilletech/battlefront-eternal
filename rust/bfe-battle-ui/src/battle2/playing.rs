@@ -1761,18 +1761,18 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
     // the map counter-clockwise when the viewer turns right.
     let bearing = pose.map_or(0., |pose| f64::from(pose.yaw.angle_at(f)) - std::f64::consts::PI);
     let uv = if large { UV } else { backdrop.map_or(UV, |art| art.uv) };
-    let span = [[uv[0], uv[2]], [uv[1], uv[3]]].map(|[a, b]| (b - a).abs().clamp(1e-5, 1.));
-    let heading = match pose.and_then(|pose| pose.reach) {
-        _ if large => 0.,
-        // A metre along X and one along Z are not equally long on this disc. What lies straight
-        // ahead is straight up once the map turns by the heading as the disc shows it.
-        Some(reach) => {
-            let (sin, cos) = (bearing + std::f64::consts::PI).sin_cos();
-            let [across, down] = [0, 1].map(|i| f64::from(reach[i]) * span[i]);
-            (sin * down).atan2(cos * across) - std::f64::consts::PI
+    let mut span = [[uv[0], uv[2]], [uv[1], uv[3]]].map(|[a, b]| (b - a).abs().clamp(1e-5, 1.));
+    if let Some(reach) = pose.and_then(|pose| pose.reach).filter(|_| !large) {
+        // A stretched disc can put a goal behind the pilot when it is still ahead.
+        // Use equal metres along both axes. Crop the longer extent so neither
+        // axis reveals contacts beyond the original window.
+        let [x, z] = reach.map(f64::from);
+        if x.is_finite() && z.is_finite() && x > 0. && z > 0. {
+            let radius = (x * span[0]).min(z * span[1]);
+            span = [radius / x, radius / z];
         }
-        None => bearing,
-    };
+    }
+    let heading = if large { 0. } else { bearing };
     let (sin, cos) = heading.sin_cos();
     let rotate = |dx: f64, dy: f64| [cos * dx - sin * dy, sin * dx + cos * dy];
     let local = rotate_z(translate(p.matrix, x, y, 0.), heading);

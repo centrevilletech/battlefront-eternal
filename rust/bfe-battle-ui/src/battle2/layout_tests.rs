@@ -2998,9 +2998,7 @@ fn the_carriers_scoring_zone_rests_on_the_small_maps_rim() {
     assert_ne!(place(0.5, true), Some(far));
 }
 
-// On a chart that is not square the small map turns by the heading as the disc shows it: a zone
-// straight ahead of the pilot is straight up, and one to a side is on that side, on every diagonal
-// and with the picture's own columns and rows cut unevenly too.
+// A zone keeps its bearing on every diagonal, even with an uneven chart and crop.
 #[test]
 fn the_small_map_of_a_chart_that_is_not_square_keeps_the_pilots_ahead_and_sides() {
     let (_, mut surface) = flag_hud();
@@ -3044,9 +3042,11 @@ fn the_small_map_of_a_chart_that_is_not_square_keeps_the_pilots_ahead_and_sides(
             let toward = |left: f32| { let (sin, cos) = (yaw + left).sin_cos(); [60. * sin, 60. * cos] };
             let ahead = shown(cut, Some(half), yaw, toward(0.));
             assert!(ahead.abs() < 0.1, "{cut}, heading {quarter}: {ahead}");
-            for side in [0.09, 1., 2., 3.] {
+            for side in [0.09, 1., 1.4, 1.7, 2., 3.] {
                 let (left, right) = (shown(cut, Some(half), yaw, toward(side)), shown(cut, Some(half), yaw, toward(-side)));
-                assert!(left < -1. && right > 1., "{cut}, heading {quarter}, {side} to a side: {left} {right}");
+                let degrees = side.to_degrees();
+                assert!((left + degrees).abs() < 0.1 && (right - degrees).abs() < 0.1,
+                    "{cut}, heading {quarter}, {degrees} degrees to a side: {left} {right}");
             }
         }
     }

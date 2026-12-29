@@ -196,9 +196,8 @@ pub struct Body<'a> {
 pub struct MapPose {
     pub map: Point,
     pub yaw: Sample,
-    /// Half the map's extent along X and Z, in metres, where the small map has to turn by the
-    /// heading as it runs on the chart: a chart that is not square stretches it. None turns it
-    /// by `yaw` itself.
+    /// Half the chart's X and Z extents in metres, for a small map with the same scale
+    /// on both axes. None keeps the authored crop.
     #[serde(default)]
     pub reach: Option<[f32; 2]>,
 }

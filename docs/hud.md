@@ -76,7 +76,7 @@ A pilot sees hull, throttle, boost and the two current vehicle weapons. A fixed 
 
 In Battlefront II one-flag battles, the carrier sees “Take the flag to the enemy base” on the ground or “Take the flag to the marked zone” in Space. The instruction gets eight seconds on the tooltip strip. Time spent in menus, looking at the scoreboard or reading a higher-priority prompt does not count. Control hints resume afterward.
 
-A gold triangle marks the scoring zone. When it is off screen, the triangle points to it from the screen edge and moves inward to clear a lock indicator. On the small map, a distant marker stays on the rim. In a Space craft the small map also allows for a chart that is not square, so a zone straight ahead is at the top and one to the side is on that side. A headset shows the triangle only when the zone is in view.
+A gold triangle marks the scoring zone. When it is off screen, the triangle points to it from the screen edge and moves inward to clear a lock indicator. On the small map, a distant marker stays on the rim. In one-flag Space battles the cockpit radar crops the longer axis of a rectangular view to keep distances and directions consistent. The full map stays unchanged. A headset shows the triangle only when the zone is in view.
 
 The cue requires exactly one region marked by the mission script for the carrier’s team. The HUD reads this from the local battle or the server’s mission records. Online, only the carrier sees the new marker. Existing Instant Action map markers remain visible. Dropping the flag, scoring or dying clears the cue. Scoring rules and two-flag battles stay unchanged.
 
