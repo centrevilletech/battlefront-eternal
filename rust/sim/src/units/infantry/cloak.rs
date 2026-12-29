@@ -433,6 +433,12 @@ impl CloakState {
         // The field flickers: on its drawn interval it drops by the authored
         // amplitude and ramps back at the rise rate, without switching off.
         if holds && def.flicker_amplitude > 0.0 {
+            // A fresh life has no interval yet. Draw the first one before
+            // ticking it, so the first rise is not mistaken for a flicker.
+            // Switching off and back on keeps the remaining time.
+            if self.flicker_left <= 0.0 {
+                self.flicker_left = self.draw_flicker(def);
+            }
             self.flicker_left -= dt;
             if self.flicker_left <= 0.0 {
                 self.level = js_max(0.0, self.level - def.flicker_amplitude);
@@ -925,6 +931,12 @@ mod tests {
         cloak.toggle_requested = true;
         recovering_tick(&mut cloak, &def, &mut energy, &tuning);
         assert!(cloak.active && cloak.level > 0.0 && (energy.energy - 59.7).abs() < 1e-9, "{}", energy.energy);
+        assert!((cloak.level - def.inc_rate / 60.).abs() < 1e-9);
+        let remaining = cloak.flicker_left;
+        assert!((def.flicker_time_min..=def.flicker_time_max).contains(&(remaining + 1. / 60.)));
+        recovering_tick(&mut cloak, &def, &mut energy, &tuning);
+        assert_eq!(cloak.flicker_left, remaining - 1. / 60.);
+        assert!((energy.energy - 59.4).abs() < 1e-9);
     }
 
     #[test]
