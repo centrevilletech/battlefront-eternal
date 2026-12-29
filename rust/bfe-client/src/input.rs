@@ -464,6 +464,7 @@ pub struct Input {
     keys: KeyState,
     mouse_buttons: [bool; 5],
     actions: u32,
+    directions: u32,
     look: [f64; 2],
     // Lifetime admitted displacement survives sampling and overlay clears.
     // The pause snapshot can compare real device counts with displayed turn.
@@ -488,6 +489,7 @@ impl Default for Input {
             keys: KeyState::default(),
             mouse_buttons: [false; 5],
             actions: 0,
+            directions: 0,
             look: [0.0; 2],
             pointer_total: [0.; 2],
             mouse_scale: 1.,
@@ -556,6 +558,7 @@ impl Input {
         self.keys.0.fill(false);
         self.mouse_buttons.fill(false);
         self.actions = 0;
+        self.directions = 0;
         self.look = [0.0; 2];
         self.fire = [0; 2];
         self.flight_actions = 0;
@@ -638,6 +641,14 @@ impl Input {
                 self.view_actions.perspective = true;
             }
         } else {
+            // Only a physical button can go down and back up between samples.
+            if self.trigger_down(trig) {
+                for (slot, flag) in self.ground.directions() {
+                    if slot_matches(slot, trig) {
+                        self.directions |= 1 << flag as u8;
+                    }
+                }
+            }
             if slot_matches(&self.ground.jump, trig) {
                 self.action(Action::Jump);
             }
@@ -986,6 +997,10 @@ impl Input {
             if on {
                 held |= 1 << flag as u8;
             }
+        }
+        let taps = std::mem::take(&mut self.directions);
+        if !self.flight_mode {
+            held |= taps;
         }
         self.sequence = self.sequence.wrapping_add(1);
         let command = ClientCommand {

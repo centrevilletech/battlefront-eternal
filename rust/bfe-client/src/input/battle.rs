@@ -396,7 +396,8 @@ impl Swbf2Input {
             (Jump, Held::Space),
             (Takeoff, Held::Space),
         ] {
-            if held(intent) {
+            let direction = matches!(intent, Forward | Back | Right | Left);
+            if held(intent) || (direction && pressed(intent)) {
                 command.held |= 1 << flag as u8;
             }
         }
@@ -1276,6 +1277,23 @@ mod movement_tests {
             assert_eq!(input.sample_battle(5, 3, true, 1., 1., false).0 .0.held, bit(Held::Left));
             input.clear();
             assert_eq!(input.sample_battle(6, 3, true, 1., 1., false).0 .0.held, 0);
+        }
+    }
+
+    #[test]
+    fn a_direction_tapped_between_samples_moves_once() {
+        for mut input in each_game() {
+            let mut tick = 0;
+            for (code, flag) in DIRECTIONS {
+                input.key(code, true);
+                input.key(code, false);
+                assert_eq!(held_of(&mut input, &mut tick), bit(flag));
+                assert_eq!(held_of(&mut input, &mut tick), 0);
+                input.key(code, true);
+                input.key(code, false);
+                input.clear();
+                assert_eq!(held_of(&mut input, &mut tick), 0);
+            }
         }
     }
 
