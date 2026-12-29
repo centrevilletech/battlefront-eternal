@@ -54,6 +54,9 @@ impl Glide {
     }
 }
 
+/// How long the Discord question is on screen before it takes an answer, in seconds.
+const DISCORD_ANSWER_AFTER: f64 = 0.6;
+
 pub struct Page {
     /// Wall-clock seconds of this frame, for the backdrop's moves between screens.
     pub clock: f64,
@@ -84,6 +87,9 @@ pub struct Page {
     pub discord_offer: bool,
     pub discord_cursor: usize,
     pub discord_asked: bool,
+    /// When the Discord question opened, and how long it has been on screen.
+    discord_opened: f64,
+    discord_shown: f64,
     pub buttons: [u32; 6],
     pub button_source: [f64; 2],
     pub patterns: [u32; 3],
@@ -137,6 +143,8 @@ impl Page {
             discord_offer: false,
             discord_cursor: 0,
             discord_asked: false,
+            discord_opened: 0.,
+            discord_shown: 0.,
             buttons: [0; 6],
             button_source: [368., 40.],
             patterns: [0; 3],
@@ -187,11 +195,17 @@ impl Page {
             _ => Some(None),
         }
     }
+    /// The Discord question opens by itself over the menu. A click or key already on its way to
+    /// the menu must not answer it, so it takes an answer only after a short moment.
+    pub fn discord_ready(&self) -> bool {
+        self.discord_offer && self.discord_shown >= DISCORD_ANSWER_AFTER
+    }
     pub fn discord_key(&mut self, key: &str) -> Option<Option<&'static str>> {
         if !self.discord_offer {
             return None;
         }
         match key {
+            "Enter" | " " | "Escape" if !self.discord_ready() => Some(None),
             "ArrowRight" | "Tab" => {
                 self.discord_cursor = (self.discord_cursor + 1) % 3;
                 Some(None)
@@ -440,7 +454,9 @@ impl Page {
             self.discord_asked = true;
             self.discord_offer = true;
             self.discord_cursor = 0;
+            self.discord_opened = a.pulse_elapsed;
         }
+        self.discord_shown = a.pulse_elapsed - self.discord_opened;
         let dimmed = self.dimmed.unwrap_or(!matches!(
             id,
             ScreenId::Gate
@@ -550,8 +566,16 @@ mod tests {
         app.pulse_elapsed = 1.6;
         page.draw(&mut batch, &textures, &app, 1280., 720.);
         assert!(page.discord_offer);
+        // A press meant for the menu a moment ago leaves the question open.
+        for key in ["Enter", " ", "Escape"] {
+            assert_eq!(page.discord_key(key), Some(None));
+            assert!(page.discord_offer && !page.discord_ready());
+        }
         assert_eq!(page.discord_key("ArrowRight"), Some(None));
         assert_eq!(page.discord_cursor, 1);
+        app.pulse_elapsed = 2.4;
+        page.draw(&mut batch, &textures, &app, 1280., 720.);
+        assert!(page.discord_ready());
         assert_eq!(page.discord_key("Enter"), Some(Some("game")));
         assert!(!page.discord_offer);
     }

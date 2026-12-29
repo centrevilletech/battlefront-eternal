@@ -1100,7 +1100,9 @@ impl SlintHost {
                 }
                 UiAction::ProfileCancelled => shell.handle_key("Escape", settings, audio_router),
                 UiAction::DiscordChosen(detail) => {
-                    shell.save_discord_offer(settings, &detail);
+                    if shell.page.discord_ready() {
+                        shell.save_discord_offer(settings, &detail);
+                    }
                     shell.flush_events(settings, audio_router)
                 }
                 UiAction::SteamDeclined => {
