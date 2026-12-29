@@ -161,7 +161,7 @@ impl FlightMap {
                 // A seat can keep its target through a loss of sight. Never blend
                 // a previous lock into a new acquisition between snapshots.
                 let i = usize::from(channel != 0);
-                let continuing = (prev.launcher == t.launcher || (prev.fraction == 0. && !t.locked))
+                let continuing = (prev.launcher == t.launcher || prev.fraction == 0.)
                     && prev.fraction <= t.fraction
                     && old.weapons[i].map(|w| w.index) == now.weapons[i].map(|w| w.index);
                 let from = if continuing { prev.fraction } else { t.fraction };
@@ -413,12 +413,17 @@ mod tests {
         assert_eq!(mark(&history, 24.), (Some(1), Lock::Locked, 1.));
         publish(&mut history, 27, Some(24), 2, 2, 0., false);
         assert_eq!(mark(&history, 25.), (None, Lock::Acquiring, 0.));
-        // A completed lock on the first update needs no extra animation.
+        // A gap can span a whole acquisition. The same target was still at
+        // zero on the last update, so do not show completion ahead of time.
         publish(&mut history, 33, Some(27), 2, 2, 4., true);
-        assert_eq!(mark(&history, 32.), (Some(1), Lock::Locked, 1.));
+        assert_eq!(mark(&history, 30.), (Some(1), Lock::Acquiring, 0.5));
+        assert_eq!(mark(&history, 33.), (Some(1), Lock::Locked, 1.));
         publish(&mut history, 39, Some(33), 2, 2, 4., false);
         let (_, lock, amount) = mark(&history, 39.);
         assert!(lock == Lock::Acquiring && amount < 1.);
+        // A new target first seen with a full lock has no earlier sample.
+        publish(&mut history, 42, Some(39), 3, 1, 4., true);
+        assert_eq!(mark(&history, 40.), (Some(1), Lock::Locked, 1.));
     }
 
     #[test]
