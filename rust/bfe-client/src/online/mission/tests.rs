@@ -531,6 +531,119 @@ fn a_flag_shows_from_its_place_and_its_look() {
     assert!(sights.is_empty(), "a new epoch starts without flags");
 }
 
+// What one player of a one-flag battle is shown of the flags and of where to score.
+fn destination(mission: &Mission, player: (usize, u8), out: &mut Observation) -> Option<[f64; 3]> {
+    out.local_character = Some(player);
+    mission.flags_and_destination(out);
+    assert_eq!(out.flags().len(), 1, "the flag itself is everyone's to see");
+    assert!(out.markers().len() <= 1, "his own zone at most: {:?}", out.markers());
+    assert_eq!(out.scoring_zone(player.0, player.1), (!out.markers().is_empty()).then_some(0), "a mark is only ever the carrier's zone");
+    out.markers().first().map(|mark| mark.position)
+}
+
+fn blank(mission: &Mission) -> Observation {
+    let score = MissionScore { script_tick: 0, teams: [0; 2], target: None, outcome: None, over: false, game_over: false, finished: false, faulted: false };
+    Observation::new(mission.admission.clone(), score, 4)
+}
+
+fn region(team: i32, x: f64) -> MarkerSight {
+    MarkerSight { position: [x, 0., 4.], icon: "ring".into(), size: 0.5, team, color: "YELLOW".into(), region: true }
+}
+
+// Sends one client what the authority publishes with the neutral flag at `carrier` and the script's
+// `markers` set: the zones it is certain of, and the removal of the others.
+fn publish(mission: &mut Mission, carrier: Option<(u16, u8)>, dropped: bool, markers: &[MarkerSight]) {
+    let payload = |write: &dyn Fn(&mut Vec<u8>)| { let mut out = wire::REVISION.to_le_bytes().to_vec(); write(&mut out); out };
+    // The zones first: a client may learn of them before it learns who has the flag.
+    let zones: Vec<_> = wire::scoring_marks(markers).filter(|zone| zone.fits()).collect();
+    for team in 1..=2u8 {
+        match zones.iter().find(|zone| zone.team == team) {
+            Some(zone) => mission.install(wire::MARKER_SCHEMA, team.into(), &payload(&|out| wire::write_marker(zone, out))).unwrap(),
+            None => mission.remove(wire::MARKER_SCHEMA, team.into()).unwrap(),
+        }
+    }
+    let place = wire::Flag::Place { index: 0, position: [1., 0., 1.], carrier, dropped, home_in: None };
+    let look = wire::Flag::Look { index: 0, team: 0, map_scale: None, map_icon: "", geometry: "" };
+    for flag in [place, look] { mission.install(wire::FLAG_SCHEMA, flag.id(), &payload(&|out| wire::write_flag(&flag, out))).unwrap(); }
+}
+
+// Three joined players through a one-flag round: only the one who has the flag is shown where to
+// take it, and never the other team's zone, whatever marks the script leaves standing.
+#[test]
+fn only_the_joined_carrier_is_shown_where_to_score_through_pickup_drop_retake_and_score() {
+    let players = [(3, 1), (4, 1), (35, 2)];
+    let mut clients = players.map(|_| { let mission = mission(); let out = blank(&mission); (mission, out) });
+    let (a, b) = (region(1, 30.), region(2, -30.));
+    let on_flag = [MarkerSight { region: false, ..region(0, 1.) }];
+    let both = [a.clone(), b.clone()];
+    let rounds: [(&str, Option<(u16, u8)>, bool, &[MarkerSight], [Option<f64>; 3]); 8] = [
+        ("at home", None, false, &on_flag, [None; 3]),
+        ("taken by team 1", Some((3, 1)), false, &both[..1], [Some(30.), None, None]),
+        ("dropped", None, true, &[], [None; 3]),
+        ("taken up by his team mate", Some((4, 1)), false, &both[..1], [None, Some(30.), None]),
+        ("dropped, the mark still set", None, true, &both[..1], [None; 3]),
+        ("retaken by team 2", Some((35, 2)), false, &both[1..], [None, None, Some(-30.)]),
+        ("carried, both zones marked", Some((35, 2)), false, &both, [None, None, Some(-30.)]),
+        ("scored, both still marked", None, false, &both, [None; 3]),
+    ];
+    for (when, carrier, dropped, markers, wanted) in rounds {
+        for (((mission, out), player), wanted) in clients.iter_mut().zip(players).zip(wanted) {
+            publish(mission, carrier, dropped, markers);
+            assert_eq!(destination(mission, player, out), wanted.map(|x| [x, 0., 4.]), "{when}: {player:?}");
+            // A player who joins at this moment is shown the same.
+            let mut late = self::mission();
+            publish(&mut late, carrier, dropped, markers);
+            assert_eq!(destination(&late, player, &mut blank(&late)), wanted.map(|x| [x, 0., 4.]), "{when}: joined just now, {player:?}");
+        }
+    }
+    // The other team's flag of a two-flag battle is no neutral one.
+    let (mission, out) = &mut clients[0];
+    publish(mission, Some((3, 1)), false, &both);
+    let mut payload = wire::REVISION.to_le_bytes().to_vec();
+    wire::write_flag(&wire::Flag::Look { index: 0, team: 2, map_scale: None, map_icon: "", geometry: "" }, &mut payload);
+    mission.install(wire::FLAG_SCHEMA, 0x100, &payload).unwrap();
+    assert_eq!(destination(mission, players[0], out), None);
+}
+
+// A joined carrier is told of a zone only where Instant Action would tell him: two regions marked
+// for his team leave him without one, also when the record could not carry the second.
+#[test]
+fn a_joined_carrier_is_shown_no_zone_when_the_scripts_marks_leave_it_in_doubt() {
+    let long = MarkerSight { icon: "x".repeat(wire::MAX_TEXT + 1).as_str().into(), ..region(1, 60.) };
+    for second in [region(1, 60.), long, region(0, 60.)] {
+        let markers = [region(1, 30.), region(2, -30.), second];
+        let (mut online, mut local) = (mission(), blank(&mission()));
+        publish(&mut online, Some((3, 1)), false, &markers);
+        assert_eq!(destination(&online, (3, 1), &mut blank(&online)), None, "{:?}", markers[2]);
+        online.flag_sights(&mut local.flags);
+        local.markers = markers.to_vec();
+        assert_eq!(local.scoring_zone(3, 1), None, "as in Instant Action");
+        // Once the script takes it off, the zone is certain.
+        publish(&mut online, Some((3, 1)), false, &markers[..2]);
+        assert_eq!(destination(&online, (3, 1), &mut blank(&online)), Some([30., 0., 4.]));
+    }
+}
+
+// A zone's field lies at its team's number, goes when it is removed, and an epoch takes both.
+#[test]
+fn a_scoring_zones_field_is_its_teams_own() {
+    let mut mission = mission();
+    publish(&mut mission, Some((35, 2)), false, &[region(2, -30.)]);
+    let mut payload = wire::REVISION.to_le_bytes().to_vec();
+    wire::write_marker(&wire::Marker { team: 2, position: [1.; 3], size: 0.5, icon: "ring", color: "" }, &mut payload);
+    assert!(Mission::carries(wire::MARKER_SCHEMA));
+    for id in [0, 1, 3] { assert!(mission.install(wire::MARKER_SCHEMA, id, &payload).is_err(), "team 2's zone at {id}"); }
+    for id in [0, 3] { assert!(mission.remove(wire::MARKER_SCHEMA, id).is_err(), "no team {id}"); }
+    let mut out = blank(&mission);
+    assert_eq!(destination(&mission, (35, 2), &mut out), Some([-30., 0., 4.]));
+    mission.remove(wire::MARKER_SCHEMA, 2).unwrap();
+    assert_eq!(destination(&mission, (35, 2), &mut out), None);
+    mission.install(wire::MARKER_SCHEMA, 2, &payload).unwrap();
+    mission.reset();
+    publish(&mut mission, Some((35, 2)), false, &[]);
+    assert_eq!(destination(&mission, (35, 2), &mut out), None, "a new epoch starts without zones");
+}
+
 // A hero offer shows at the offered human's roster slot with the seconds left at the shown tick, until its
 // field is removed; a field at another id than its body names is refused, and an epoch takes every offer.
 #[test]

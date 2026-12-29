@@ -296,6 +296,50 @@ fn a_flag_reads_back_as_written_and_refuses_what_cannot_be() {
     assert_eq!(refused(look, &|b| b[0] = 2), Err(INVALID), "an unknown tag");
 }
 
+// A marked scoring zone reads back as written; a body out of range, cut short or with a byte left over is refused.
+#[test]
+fn a_marked_scoring_zone_reads_back_as_written_and_refuses_what_cannot_be() {
+    let written = |marker: Marker<'_>| { let mut out = Vec::new(); write_marker(&marker, &mut out); out };
+    let zone = Marker { team: 2, position: [1.5, -2.0, 300.25], size: 0.9, icon: "ring", color: "YELLOW" };
+    for marker in [zone, Marker { team: 1, color: "", ..zone }] {
+        let body = written(marker);
+        assert_eq!(read_marker(&body), Ok(marker));
+        let mut longer = body.clone();
+        longer.push(0);
+        assert_eq!(read_marker(&longer), Err(INVALID), "{marker:?} with a byte left over");
+        for cut in 0..body.len() { assert_eq!(read_marker(&body[..cut]), Err(INVALID), "{marker:?} cut at {cut}"); }
+    }
+    assert_eq!(written(zone).len() + 2, MARKER_BYTES - 2 * MAX_TEXT + zone.icon.len() + zone.color.len());
+    for wrong in [Marker { team: EVERYONE, ..zone }, Marker { team: 3, ..zone }, Marker { team: NOBODY, ..zone }, Marker { size: 0., ..zone },
+        Marker { size: f32::NAN, ..zone }, Marker { position: [0., f32::INFINITY, 0.], ..zone }, Marker { icon: "", ..zone }] {
+        assert_eq!(read_marker(&written(wrong)), Err(INVALID), "{wrong:?}");
+    }
+}
+
+// A team's scoring zone is sent only when it is the only region that team is shown, judged on every
+// mark the script has set: neither the number of fields nor a mark that cannot be sent makes
+// another one certain.
+#[test]
+fn only_a_teams_one_marked_region_is_its_scoring_zone() {
+    use crate::battle::script::state::MarkerSight;
+    let mark = |team, x, icon: &str, region| MarkerSight { position: [x, 0., 0.], icon: icon.into(), size: 0.5, team, color: "YELLOW".into(), region };
+    let zones = |markers: &[MarkerSight]| scoring_marks(markers).map(|m| (m.team, m.position[0], m.fits())).collect::<Vec<_>>();
+    let [a, b] = [mark(1, 10., "ring", true), mark(2, 20., "ring", true)];
+    assert!(zones(&[]).is_empty());
+    assert_eq!(zones(&[b.clone(), a.clone()]), [(1, 10., true), (2, 20., true)], "one a team, by team");
+    assert_eq!(zones(&[mark(1, 5., "ring", false), a.clone()]), [(1, 10., true)], "a mark on an object is no region");
+    assert_eq!(zones(&[a.clone(), b.clone(), mark(1, 30., "ring", true)]), [(2, 20., true)], "the third mark is team 1's second");
+    for icon in [String::new(), "x".repeat(MAX_TEXT + 1)] {
+        assert_eq!(zones(&[a.clone(), b.clone(), mark(1, 30., &icon, true)]), [(2, 20., true)], "a second mark that cannot be sent");
+        assert_eq!(zones(&[mark(1, 30., &icon, true)]), [(1, 30., false)], "an only mark that cannot be sent");
+    }
+    assert!(zones(&[a.clone(), b, mark(0, 30., "ring", true)]).is_empty(), "everybody's region is a second one for both");
+    assert!(zones(&[mark(0, 30., "ring", true), mark(3, 40., "ring", true)]).is_empty(), "no playable team's own");
+    let mut many = vec![mark(3, 1., "ring", true); 255];
+    many.push(a);
+    assert_eq!(zones(&many), [(1, 10., true)], "wherever it stands in the list");
+}
+
 // A hero offer reads back as written; it names a hero, and nothing is left over.
 #[test]
 fn a_hero_offer_reads_back_as_written() {

@@ -54,6 +54,7 @@ impl<T> Presentation<T> {
 }
 
 pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interface::Settings) {
+    screens.flag_goal_hint = crate::app::text_language::caption(screens.flag_goal).into();
     // AIMING RETICLE: Enhanced unless it says "classic", as for the 2004 reticle.
     screens.reticle.enhanced = settings.get_string("reticleEffects") != "classic";
     screens.tooltips = settings.get_bool("gameplayTips");
@@ -192,6 +193,12 @@ mod tests {
             apply_screen_bindings(&mut screens, &settings);
             assert_eq!(screens.tooltips, on);
             assert_eq!(screens.keyboard_hints.len(), bfe_battle_ui::battle2::tips::DEFS.len());
+        }
+        // The instruction of a one-flag battle follows the kind of battle admitted.
+        for goal in [bfe_battle_ui::battle2::FLAG_GOAL_SPACE, bfe_battle_ui::battle2::FLAG_GOAL] {
+            screens.flag_goal = goal;
+            apply_screen_bindings(&mut screens, &settings);
+            assert_eq!(screens.flag_goal_hint, crate::app::text_language::caption(goal));
         }
     }
 
@@ -476,7 +483,8 @@ impl Live {
         self.screens.end_darkness
     }
 
-    /// Step the end display's clock, which starts with the earliest tick that shows the result.
+    /// Step the end display's clock, which starts with the earliest tick that shows the result,
+    /// and tell the flag carrier's instruction whether he still has the flag.
     /// Every frame, whether or not the battle's screens are the ones drawn.
     pub(super) fn observe_end(
         &mut self,
@@ -487,6 +495,7 @@ impl Live {
         let Some(state) = receiver.mission_view.as_deref() else {
             return;
         };
+        self.screens.observe_flag_goal(view::flag_goal(state, receiver, hud, self.mode).is_some());
         self.decided = state.score.outcome.map(|_| self.decided.unwrap_or(state.tick));
         self.screens.end = self.decided.and_then(|at| view::end_show(state, receiver, hud, at, fraction));
     }
@@ -645,7 +654,8 @@ impl Live {
                 let fraction = cockpit.as_ref().filter(|_| v.vehicle.is_some()).map_or(fraction, |c| c.fraction);
                 // The control hints step once per battle tick, by what this tick's view asks of them.
                 let hints = bfe_battle_ui::battle2::tips::wanted(v, self.landable);
-                let steps = self.tips_tick.map_or(1, |last| state.tick.saturating_sub(last).min(30));
+                // None of them passes unseen behind a new flag carrier's instruction.
+                let steps = self.screens.hint_steps(v, self.tips_tick.map_or(1, |last| state.tick.saturating_sub(last).min(30)));
                 self.tips.advance(self.screens.tooltips, hints, steps);
                 if steps > 0 {
                     self.landable = v.vehicle.is_some_and(|seat| seat.landing.is_some());

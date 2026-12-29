@@ -730,5 +730,7 @@
   "Some prepared files may be missing, damaged or out of date. If you use mods, try Classic Only in Mods. If that helps, or this map comes from a mod, prepare your mods again. Otherwise, open Game Content and choose Repair Content. If that is not offered or does not help, prepare the game again. If it still fails, please report it with the latest entry in battle-errors.log.": "Einige vorbereitete Dateien fehlen möglicherweise, sind beschädigt oder veraltet. Wenn du Mods verwendest, versuche „Nur Originalspiel“ unter „Mods“. Wenn das hilft oder diese Karte aus einer Mod stammt, bereite deine Mods erneut vor. Öffne sonst „Spielinhalte“ und wähle „Repair Content“. Wird das nicht angeboten oder hilft es nicht, bereite das Spiel erneut vor. Wenn es weiterhin fehlschlägt, melde es bitte mit dem neuesten Eintrag aus battle-errors.log.",
   "{name} could not start.": "{name} konnte nicht gestartet werden.",
   "Could not join the battle.": "Der Schlacht konnte nicht beigetreten werden.",
-  "The battle stopped.": "Die Schlacht wurde beendet."
+  "The battle stopped.": "Die Schlacht wurde beendet.",
+  "Take the flag to the enemy base": "Bring die Flagge zur gegnerischen Basis",
+  "Take the flag to the marked zone": "Bring die Flagge zur markierten Zone"
 }

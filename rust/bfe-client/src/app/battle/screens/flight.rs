@@ -1,6 +1,6 @@
 //! Mounted observations extend the same mission view used for soldier, deployment and result screens.
 use crate::{local::space::{instruments::{ContactName, Label, Mount, Weapon}, History, Pose}, scene::View};
-use bfe_battle_ui::battle2::{BattleView, Bearing, Caption, Contact, Flight, Gauge, Lock, MapPose, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
+use bfe_battle_ui::battle2::{BattleView, Bearing, Caption, Contact, Flight, Gauge, Lock, MapPose, Mode, Sample, Seat, Slot, SlotKind, Subject, System, Target, Vehicle};
 use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
 use three::{Matrix4, Vector3};
 
@@ -10,8 +10,26 @@ pub(super) struct FlightMap {
     pub(super) symbols: BTreeMap<u32, String>,
 }
 
+/// Where the flight radar shows a point of the world: the middle of its map, and half the map's
+/// reach along X and along Z. A map need not be square.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Chart {
+    center: [f64; 2],
+    half: [f64; 2],
+}
+
+impl Chart {
+    pub(super) fn place(&self, [x, _, z]: [f64; 3]) -> [f32; 2] {
+        let xz = [x, z];
+        std::array::from_fn(|i| (0.5 + (xz[i] - self.center[i]) / (2. * self.half[i])) as f32)
+    }
+}
+
 pub(super) struct Cockpit<'a> {
     pub(super) fraction: f32,
+    /// The radar's map while the player is seated. All the radar shows is placed by it, as his
+    /// own craft is.
+    pub(super) chart: Option<Chart>,
     /// The seat's instruments, or none on foot (the critical systems show either way).
     vehicle: Option<Vehicle<'a>>,
     locked: Option<Target<'a>>,
@@ -31,11 +49,19 @@ impl Cockpit<'_> {
         self.vehicle.is_some()
     }
 
+    /// Where the pilot is on the map. In a one-flag battle the small map turns by his heading as
+    /// it runs on this chart, so the scoring zone lies on its own side of him.
+    fn map_pose(&self, mode: Mode) -> Option<MapPose> {
+        let pose = self.vehicle?.map_pose?;
+        let reach = self.chart.filter(|_| mode == Mode::OneFlag).map(|chart| chart.half.map(|half| half as f32));
+        Some(MapPose { reach, ..pose })
+    }
+
     pub(super) fn view<'a>(&'a self, mission: BattleView<'a>) -> BattleView<'a> {
         match self.vehicle {
             Some(vehicle) => BattleView {
                 body: None,
-                vehicle: Some(vehicle),
+                vehicle: Some(Vehicle { map_pose: self.map_pose(mission.mode), ..vehicle }),
                 locked: self.locked.or(mission.locked),
                 contacts: &self.contacts,
                 systems: if self.systems.is_empty() { mission.systems } else { &self.systems },
@@ -64,6 +90,7 @@ impl FlightMap {
         let Some(now) = frame.cockpit else {
             return Some(Cockpit {
                 fraction: alpha as f32,
+                chart: None,
                 vehicle: None,
                 locked: None,
                 bounds: None,
@@ -86,10 +113,8 @@ impl FlightMap {
         };
         let [x, z, half] = frame.radar;
         let (center, half) = self.chart_extent.unwrap_or(([x, z], [half; 2]));
-        let map = |p: Pose| {
-            let xz = [p.position[0], p.position[2]];
-            std::array::from_fn::<_, 2, _>(|i| (0.5 + (xz[i] - center[i]) / (2. * half[i])) as f32)
-        };
+        let chart = Chart { center, half };
+        let map = |p: Pose| chart.place(p.position);
         let heading = |p: Pose| {
             let [x, y, z, w] = p.rotation;
             (2. * (x * z + w * y)).atan2(1. - 2. * (x * x + y * y)) as f32
@@ -115,6 +140,7 @@ impl FlightMap {
                         previous: heading(hull.previous),
                         current: heading(hull.current),
                     },
+                    reach: None,
                 });
             } else {
                 contacts.push(Contact {
@@ -207,7 +233,7 @@ impl FlightMap {
             },
             ground: None,
         };
-        Some(Cockpit { fraction: alpha as f32, vehicle: Some(vehicle), locked, bounds, launcher: now.target.and_then(|t| t.launcher), contacts, systems, leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some() })
+        Some(Cockpit { fraction: alpha as f32, chart: Some(chart), vehicle: Some(vehicle), locked, bounds, launcher: now.target.and_then(|t| t.launcher), contacts, systems, leaving: frame.out_of_bounds.is_some() || frame.rocket_out_of_bounds.is_some() })
     }
 }
 
@@ -362,6 +388,60 @@ mod tests {
         assert_eq!(found.keys().copied().collect::<Vec<_>>(), [4, 12]);
         assert!(radar_symbols(&root, "meadow", &classes, |_, _| unreachable!()).unwrap().is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    // On a map twice as wide as it is deep, a scoring zone 100 m ahead of the pilot is ahead of him
+    // on the radar too. The launcher's square map would put it behind him, at 0.7 to his 0.8.
+    #[test]
+    fn a_scoring_zone_ahead_of_the_pilot_is_ahead_on_the_radar_of_a_map_that_is_not_square() {
+        use crate::local::space::{instruments, Frame, Hull};
+        use bfe_battle_ui::spawn::view::MapProjection;
+        let map = FlightMap { chart_extent: Some(([0., 0.], [1_000., 500.])), ..Default::default() };
+        let square = MapProjection { map_x: 0., map_z: 0., map_half: 1_000., ..Default::default() };
+        let catalog = bfe_render::hud_model2::catalog::Catalog::default();
+        let seated = |mount| {
+            let pilot = Pose { position: [0., 40., 300.], rotation: [0., 0., 0., 1.], ..Default::default() };
+            let mut history = History::new(Default::default());
+            history.publish(&mut Frame {
+                tick: 1,
+                cockpit: Some(instruments::Cockpit {
+                    mount, slot: 4, generation: 2, seat: 0, can_land: false, flight_state: 2, team: 1,
+                    hull: 1., hull_max: 1., speed: 0., speed_max: 1., energy: 0., energy_max: 0.,
+                    weapons: [None; 2], target: None,
+                }),
+                labels: Some(std::sync::Arc::new(instruments::Names::from_parts(&[], &[], None))),
+                hulls: vec![Hull { id: 4, generation: 2, team: 1, previous: pilot, current: pilot, ..Default::default() }],
+                ..Default::default()
+            });
+            history
+        };
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5;
+        let place = |cockpit, at| super::super::view::radar_point(cockpit, square, at).map(|s| s.at(1.));
+
+        let history = seated(Mount::Fighter(0));
+        let cockpit = map.sample(&history, 1., None, &catalog).unwrap();
+        let pose = cockpit.vehicle.and_then(|v| v.map_pose).expect("the pilot's place");
+        let own = pose.map.map(|s| s.at(1.));
+        assert!(near(own, [0.5, 0.8]), "{own:?}");
+        assert_eq!(pose.yaw.at(1.), 0., "he faces +Z");
+        // Only a one-flag battle's small map allows for the chart's shape.
+        let reach = |mode| cockpit.map_pose(mode).expect("the pilot's place").reach;
+        assert_eq!(reach(Mode::OneFlag), Some([1_000., 500.]));
+        for mode in [Mode::HeroAssault, Mode::SpaceAssault, Mode::Other] { assert_eq!(reach(mode), None); }
+        let ahead = place(Some(&cockpit), [0., 0., 400.]);
+        assert!(near(ahead, [0.5, 0.9]), "ahead of him, not behind: {ahead:?}");
+        let aside = place(Some(&cockpit), [100., 0., 300.]);
+        assert!(near(aside, [0.55, 0.8]), "level with him, on its own side: {aside:?}");
+
+        // A ship's gun has no place of its own on the map, whose marks lie by the same chart.
+        let history = seated(Mount::Turret(0));
+        let gun = map.sample(&history, 1., None, &catalog).unwrap();
+        assert!(gun.vehicle.is_some_and(|v| v.map_pose.is_none()));
+        assert!(near(place(Some(&gun), [0., 0., 400.]), [0.5, 0.9]));
+
+        // On foot the player's own place comes from the square map, and so do the marks.
+        assert!(near(place(None, [0., 0., 400.]), [0.5, 0.7]));
+        assert!(near(place(None, [0., 0., 300.]), [0.5, 0.65]));
     }
 
     // A launcher half way through a nine-round clip shows the infinity mark, not 4, and

@@ -704,5 +704,7 @@
   "Some prepared files may be missing, damaged or out of date. If you use mods, try Classic Only in Mods. If that helps, or this map comes from a mod, prepare your mods again. Otherwise, open Game Content and choose Repair Content. If that is not offered or does not help, prepare the game again. If it still fails, please report it with the latest entry in battle-errors.log.": "Des fichiers préparés sont peut-être manquants, endommagés ou obsolètes. Si vous utilisez des mods, essayez « Mode classique uniquement » dans « Mods ». Si cela aide, ou si cette carte vient d'un mod, préparez à nouveau vos mods. Sinon, ouvrez « Contenu du jeu » et choisissez « Repair Content ». Si ce choix n'est pas proposé ou ne suffit pas, préparez à nouveau le jeu. Si l'échec persiste, signalez-le avec la dernière entrée de battle-errors.log.",
   "{name} could not start.": "{name} n'a pas pu démarrer.",
   "Could not join the battle.": "Impossible de rejoindre la bataille.",
-  "The battle stopped.": "La bataille s'est arrêtée."
+  "The battle stopped.": "La bataille s'est arrêtée.",
+  "Take the flag to the enemy base": "Apportez le drapeau à la base ennemie",
+  "Take the flag to the marked zone": "Apportez le drapeau à la zone marquée"
 }

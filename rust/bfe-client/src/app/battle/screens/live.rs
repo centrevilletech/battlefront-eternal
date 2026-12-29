@@ -225,9 +225,13 @@ impl Live {
                 (None, None) => {}
             }
         }
+        if scene.space_battle {
+            screens.flag_goal = bfe_battle_ui::battle2::FLAG_GOAL_SPACE;
+        }
         let mode = match mode {
             "eli" => bfe_battle_ui::battle2::Mode::HeroAssault,
             "ass" => bfe_battle_ui::battle2::Mode::SpaceAssault,
+            "1flag" => bfe_battle_ui::battle2::Mode::OneFlag,
             _ => bfe_battle_ui::battle2::Mode::Other,
         };
         let board = crate::app::slint_battle_stats::BoardArt::load(&screens.catalog);
