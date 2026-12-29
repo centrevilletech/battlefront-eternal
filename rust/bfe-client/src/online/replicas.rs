@@ -869,6 +869,7 @@ impl Replicas {
             .collect();
         sound.ahead = (guns.ahead.clone(), guns.ids.clone());
         let rumble_feed = crate::app::gamepad::rumble::events::BattleFeed::new(
+            family,
             &defs,
             guns.ahead.clone(),
             guns.ids.clone(),
