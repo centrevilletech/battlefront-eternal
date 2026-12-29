@@ -840,6 +840,16 @@ impl BattleInput {
         if let Some(side) = self.controller.button(key, down) { self.device.press_fire(side); }
     }
 
+    pub(crate) fn gunner_boost(&self, flight: &mut ClientFlightCommand) {
+        let Some(input) = &self.swbf2 else { return };
+        let pilot = &input.banks[ControlContext::Starfighter as usize];
+        if self.controller.gunner_boost || input.down.iter().zip(pilot).any(|(down, binding)| {
+            *down && !binding.and(Intent::Boost.bit()).is_zero()
+        }) {
+            flight.held |= 1 << FlightHeld::Boost as u8;
+        }
+    }
+
     pub(crate) fn controller_primary_only(&self) -> bool {
         self.controller.firing_primary() && !self.device.primary_down()
             && self.device.fire[0] == self.controller.fire_presses[0]
