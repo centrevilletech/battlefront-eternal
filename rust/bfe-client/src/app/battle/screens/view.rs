@@ -905,7 +905,8 @@ pub(super) fn space_target<'a>(
             let system = systems.iter().find(|s| s.state.placed == placed);
             let label = names.buildings.get(building).map(String::as_str).filter(|name| !name.is_empty())
                 .or_else(|| system.map(|s| s.name.as_str()))?;
-            let shown = hud.building_target(frame, building, system.map(|s| &s.state))?;
+            let shown = hud.building_target(frame, building, system.map(|s| &s.state))
+                .or_else(|| hud.gun_target(receiver, building).filter(|_| system.is_none()))?;
             Some(Target {
                 subject: Subject { id: shown.id, generation: 0 },
                 team: shown.team,
@@ -1067,6 +1068,34 @@ mod tests {
         systems[0].state.alive = true;
         systems[0].state.health = None;
         assert_eq!(read(&hud, &receiver, &systems), None);
+    }
+
+    #[test]
+    fn space_hover_reads_a_guns_own_record_and_passes_over_a_plain_hull() {
+        use crate::local::space::{Counts, Frame, History};
+        use crate::online::hud::SpaceHit;
+        let catalog = bfe_render::hud_model2::catalog::Catalog::default();
+        let mut names = Names::new("", &[], &[], &catalog);
+        names.buildings = vec!["Beam Turret".to_owned(), "Hull".to_owned()];
+        let mut hud = Hud::test_repair_hud(vec![], vec![], vec![(3000., 4), (999_999., 0)], 0);
+        let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
+        let mut history = History::new(Counts::default());
+        history.publish(&mut Frame::reserved(Counts::default()));
+        receiver.space = Some(history);
+        let mut read = |receiver: &mut Receiver, building: usize, health: f64| {
+            let mut row = [0.; r::STRIDE];
+            (row[r::KIND], row[r::ID], row[r::GENERATION]) = (k::TURRET as f64, 40. + building as f64, 1.);
+            (row[r::BUILDING], row[r::TEAM], row[r::HEALTH]) = (building as f64, 2., health);
+            receiver.insert_fact(k::TURRET, row);
+            hud.aimed_space = Some(SpaceHit::Building(building));
+            let target = space_target(&hud, receiver, &[], &names, &catalog)?;
+            let g = target.health?;
+            Some((target.team, g.value.current, g.maximum, target.shielded))
+        };
+        assert_eq!(read(&mut receiver, 0, 3000.), Some((2, 3000., 3000., false)), "undamaged");
+        assert_eq!(read(&mut receiver, 0, 450.), Some((2, 450., 3000., false)));
+        assert_eq!(read(&mut receiver, 0, 0.), None, "destroyed");
+        assert_eq!(read(&mut receiver, 1, 999_999.), None, "a ship's hull has no health to show");
     }
 
     #[test]

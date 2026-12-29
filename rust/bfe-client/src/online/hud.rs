@@ -2863,6 +2863,16 @@ impl Hud {
         Some(BuildingTarget { id, team, value: value as f32, maximum: maximum as f32, shielded: shield.is_some() })
     }
 
+    /// Health of a gun seen in Space, which its own record gives and no building state does.
+    /// The parts of a ship's hull are armed buildings too: they name no health picture.
+    pub(crate) fn gun_target(&self, receiver: &Receiver, building: usize) -> Option<BuildingTarget> {
+        let (max, _) = self.buildings.get(building).copied().filter(|&(max, icon)| icon != 0 && max.is_finite() && max > 0.)?;
+        let row = receiver.active().find(|row| row[r::KIND] == k::TURRET as f64 && row[r::BUILDING] == building as f64)?;
+        let health = Some(row[r::HEALTH]).filter(|health| health.is_finite() && *health > 0.)?;
+        let id = super::hud_feed::BUILDING_STATE_ID.checked_add(u32::try_from(building).ok()?)?;
+        Some(BuildingTarget { id, team: row[r::TEAM] as u8, value: health as f32, maximum: max as f32, shielded: false })
+    }
+
     // The enemy bar and the hover panel follow the same target life.
     fn target_body_max_health(&self, receiver: &Receiver, target: Hovered) -> f64 {
         if matches!(target.kind, k::SOLDIER | k::DROIDEKA) {
