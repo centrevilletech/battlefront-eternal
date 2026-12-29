@@ -472,7 +472,7 @@ pub(super) fn observed<R>(
             let (icon, icon_scale) = hud.map_icon(row[r::CLASS_ID] as usize);
             let at = [row[r::POSITION] as f32, row[r::POSITION + 2] as f32];
             Contact {
-                yaw: None,
+                yaw: Some(Sample::steady(crate::online::hulls::hull_heading(row) as f32)),
                 post_number: None,
                 subject: Subject { id, generation },
                 team,
@@ -1371,5 +1371,213 @@ mod tests {
         let spec = collect_notice_events(&notices, None, true, resolve);
         let spec_seqs: Vec<u32> = spec.iter().map(|e| e.sequence).collect();
         assert_eq!(spec_seqs, vec![1]);
+    }
+
+    #[test]
+    fn friendly_vehicle_contacts_turn_with_their_hull_heading_on_both_maps() {
+        use bfe_battle_ui::OwnedUiSurface;
+        use bfe_render::hud_model2::{catalog::Catalog, Layout};
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let mut catalog = Catalog::default();
+        catalog.layout = Layout::read(
+            br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[
+              {"name":"position","values":[230,170]},
+              {"name":"PositionLarge","values":[0.3125,0.5,0,"Viewport"]},
+              {"name":"BackdropLarge","values":["BackdropLarge"],"children":[{"name":"MASK","values":["disc"]}]},
+              {"name":"NorthLarge","values":["NorthLarge"],"children":[{"name":"position","values":[0,-240]},{"name":"Bitmap","values":["north"]}]},
+              {"name":"BackdropSmall","values":["BackdropSmall"],"children":[{"name":"MASK","values":["disc"]},{"name":"texcoords","values":[0.12,0.14,0.62,0.64]}]},
+              {"name":"PlayerFOVSmall","values":["PlayerFOVSmall"],"children":[{"name":"Mesh","values":["beam"]}]},
+              {"name":"PlayerDirectionSmall","values":["PlayerDirectionSmall"],"children":[{"name":"Mesh","values":["pointer"]}]},
+              {"name":"NorthSmall","values":["NorthSmall"],"children":[{"name":"position","values":[0,-83]},{"name":"Bitmap","values":["north"]}]}
+            ]}]}"#.as_slice(),
+            br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+        )
+        .unwrap();
+        let mut screens = Screens::new(catalog);
+        let mut surface = OwnedUiSurface::default();
+        for (id, key) in ["paper", "disc", "beam", "pointer", "north", "turret_icon"].iter().enumerate() {
+            surface.textures.insert((*key).into(), 800 + id as u32);
+        }
+
+        let vehicle_forward = |surface: &OwnedUiSurface| -> [f32; 2] {
+            let draw = surface
+                .batch
+                .draws
+                .iter()
+                .find(|d| d.texture == 805)
+                .expect("vehicle contact quad");
+            let q = draw.first / 6;
+            let corner = |c: usize| -> [f32; 2] {
+                let i = (q * 4 + c) * 3;
+                [512. + surface.batch.position[i], 384. - surface.batch.position[i + 1]]
+            };
+            let top = corner(0);
+            let bottom = corner(1);
+            std::array::from_fn(|i| (top[i] - bottom[i]) / 10.)
+        };
+
+        let mut hud = Hud::empty_for_test();
+        hud.set_map_icon_for_test(4, "turret_icon", 1.0);
+        let names = Names {
+            profile: "Pilot".into(),
+            buildings: Vec::new(),
+            classes: Default::default(),
+            heroes: Vec::new(),
+            bots: Default::default(),
+        };
+        let labels = ["Republic".to_owned(), "CIS".to_owned()];
+
+        for (vehicle_yaw, large_forward) in [
+            (PI, [0.0_f32, -1.0]),
+            (FRAC_PI_2, [1.0, 0.0]),
+            (0.0, [0.0, 1.0]),
+            (-FRAC_PI_2, [-1.0, 0.0]),
+            (0.75, [0.75_f32.sin(), 0.75_f32.cos()]),
+        ] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            receiver.own.alive = true;
+            receiver.own.id = 1.;
+            receiver.own.team = 1;
+
+            let mut vehicle = [0.; r::STRIDE];
+            vehicle[r::KIND] = k::VEHICLE.into();
+            vehicle[r::ID] = 7.;
+            vehicle[r::GENERATION] = 3.;
+            vehicle[r::TEAM] = 1.;
+            vehicle[r::CLASS_ID] = 4.;
+            vehicle[r::HEALTH] = 500.;
+            vehicle[r::POSITION] = 64.;
+            // Ground vehicle records leave r::YAW at 0 and publish a full 3D quaternion.
+            vehicle[r::YAW] = 0.;
+            let mut q = three::Quaternion::default();
+            q.set_from_euler(&three::Euler::new(0.14, f64::from(vehicle_yaw), -0.09, three::EulerOrder::YXZ));
+            vehicle[r::QUATERNION] = q.x;
+            vehicle[r::QUATERNION + 1] = q.y;
+            vehicle[r::QUATERNION + 2] = q.z;
+            vehicle[r::QUATERNION + 3] = q.w;
+            receiver.insert_fact(k::VEHICLE, vehicle);
+
+            let mut crew = [0.; r::STRIDE];
+            crew[r::KIND] = k::SOLDIER.into();
+            crew[r::ID] = 2.;
+            crew[r::GENERATION] = 1.;
+            crew[r::TEAM] = 1.;
+            crew[r::SEAT_PRESENT] = 1.;
+            crew[r::SEAT_VEHICLE_ID] = 7.;
+            crew[r::SEAT_VEHICLE_GENERATION] = 3.;
+            receiver.insert_fact(k::SOLDIER, crew);
+
+            for (large, viewer_yaw, expected_forward) in [
+                (true, FRAC_PI_2, large_forward),
+                (false, PI, large_forward),
+                (false, FRAC_PI_2, [large_forward[1], -large_forward[0]]),
+            ] {
+                if screens.map_expanded() != large {
+                    screens.toggle_map();
+                }
+                let obs = Observation {
+                    admission: std::sync::Arc::new(mission::Admission { teams: Default::default() }),
+                    tick: 1,
+                    score: bfe_sim::battle::script::MissionScore {
+                        script_tick: 1,
+                        teams: [0, 0],
+                        target: None,
+                        outcome: None,
+                        over: false,
+                        game_over: false,
+                        finished: false,
+                        faulted: false,
+                    },
+                    show_points: [false; 2],
+                    reinforcements: [None; 2],
+                    map_hidden: false,
+                    posts_hidden: false,
+                    wave: None,
+                    choose_team: false,
+                    deploy_ready: false,
+                    deploying: false,
+                    class_room: Default::default(),
+                    specialists: Default::default(),
+                    timer: None,
+                    bodies: vec![mission::Body {
+                        life: bfe_sim::units::infantry::contact::LifeId { slot: 1, slab: 0, generation: 1 },
+                        team: 1,
+                        human: true,
+                        alive: true,
+                        awarded: false,
+                        before: mission::Pose { position: [0., 0.], yaw: viewer_yaw, health: 100., energy: 100. },
+                        now: mission::Pose { position: [0., 0.], yaw: viewer_yaw, health: 100., energy: 100. },
+                        max_health: 100.,
+                        max_energy: 100.,
+                        exhausted: false,
+                        guarding: false,
+                    }],
+                    name_points: Vec::new(),
+                    roster: Vec::new(),
+                    local_character: Some((0, 1)),
+                    leaving: false,
+                    locked: None,
+                    hit_marker: None,
+                    hurt_at: None,
+                    slots: [None, None],
+                    personal: Vec::new(),
+                    tallies: Vec::new(),
+                    objectives: Vec::new(),
+                    systems: Vec::new(),
+                    ships: Default::default(),
+                    notices: Vec::new(),
+                    flags: Vec::new(),
+                    markers: Vec::new(),
+                    hero_offers: Vec::new(),
+                    enterable_mount: None,
+                };
+                observed(
+                    &obs,
+                    &receiver,
+                    &hud,
+                    false,
+                    MapProjection::default(),
+                    Mode::Other,
+                    "map",
+                    "paper",
+                    large,
+                    &labels,
+                    &names,
+                    ["", ""],
+                    None,
+                    None,
+                    &[],
+                    &[],
+                    super::super::ground::Seated::default(),
+                    false,
+                    false,
+                    &[],
+                    None,
+                    0.,
+                    |_, _| false,
+                    |view| {
+                        let contact = view
+                            .contacts
+                            .iter()
+                            .find(|c| c.subject == Subject { id: 7, generation: 3 })
+                            .expect("friendly vehicle contact");
+                        assert_eq!(contact.icon, "turret_icon");
+                        let yaw = contact.yaw.expect("friendly vehicle contact should carry hull yaw");
+                        let delta = (yaw.current - vehicle_yaw + PI).rem_euclid(2. * PI) - PI;
+                        assert!(delta.abs() < 1e-4, "vehicle yaw {vehicle_yaw}: got {}", yaw.current);
+
+                        surface.batch.begin();
+                        screens.draw(&mut surface, view, [1024., 768.], 0.);
+                        let actual = vehicle_forward(&surface);
+                        assert!(
+                            (actual[0] - expected_forward[0]).abs() < 0.002
+                                && (actual[1] - expected_forward[1]).abs() < 0.002,
+                            "large={large} viewer={viewer_yaw} vehicle={vehicle_yaw}: got {actual:?}, expected {expected_forward:?}"
+                        );
+                    },
+                );
+            }
+        }
     }
 }

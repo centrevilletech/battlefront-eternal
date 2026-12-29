@@ -1923,6 +1923,23 @@ impl Hud {
         (icon, if scale.is_finite() && scale > 0. { scale } else { 1. })
     }
 
+    #[cfg(test)]
+    pub(crate) fn empty_for_test() -> Self {
+        heading_tests::empty_hud()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_map_icon_for_test(&mut self, class: usize, icon: &str, scale: f64) {
+        if self.map_icons.len() <= class {
+            self.map_icons.resize(class + 1, String::new());
+        }
+        if self.unit_defs.len() <= class {
+            self.unit_defs.resize(class + 1, [0.; U::WORDS]);
+        }
+        self.map_icons[class] = icon.to_owned();
+        self.unit_defs[class][U::SCALE] = scale;
+    }
+
     /// A class's CollisionRootScale as the reticle's targets take it (1 for one it does not know).
     pub(crate) fn class_scale(&self, class: usize) -> f64 {
         self.targets.class(class).scale
