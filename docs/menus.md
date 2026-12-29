@@ -454,8 +454,9 @@ RESET TO DEFAULTS); the pause menu's rows, questions, YES and NO.
 `rust/bfe-battle-ui` (`chat`) handles text entry and a bounded feed. T opens
 global chat (yellow), Y team chat (green), Enter sends, and Escape cancels.
 Text entry clears and disables gameplay input. Messages are drawn as text,
-limited to 240 characters, with eight recent lines and a twelve-second
-visibility period. Open chat shows the kept history. On the Battlefront (2004) scoreboard
+limited to 240 characters, with eight recent lines. With chat closed, a
+global or team line stays for fifteen seconds, as in the Battlefront II message
+list, and a server announcement for twelve. Open chat shows the kept history. On the Battlefront (2004) scoreboard
 the feed moves to the strip above the tabs ([scoreboard.md](scoreboard.md)).
 
 Offline, a sent message echoes locally. In an online battle it goes to the

@@ -417,7 +417,7 @@ fn sync_chat_model(root: &GameUi, lists: &BattleLists, battle: &mut BattleContro
     bm.set_chat_prompt(channel.prompt().into());
     bm.set_chat_color(color(channel));
     sync_rows(&lists.chat_lines, &battle.chat.log.messages.iter()
-        .filter(|message| fallback && (open || battle.elapsed_s * 1000.0 - message.time <= 12_000.0))
+        .filter(|message| fallback && (open || message.is_recent(battle.elapsed_s * 1000.0)))
         .map(|message| BattleChatLine {
             prefix: message.formatted_prefix().into(),
             text: message.text.as_str().into(),
