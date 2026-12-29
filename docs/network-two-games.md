@@ -952,10 +952,12 @@ Action and network players.
 **Stick movement and turns** (both games, no new record). For a soldier the last
 two gamepad axes in a command's view give travel to the right and back. With a
 movement key held, the server and prediction use that vector up to unit length.
-A zero vector keeps the digital input. A forward sprint request uses full
-travel along the stick. A 2004 side dive or a 2005 roll uses the directional
-keys on every tick that requests the action, even when several commands
-arrive together. A controller requests a roll once per press. Holding the
+A zero vector keeps the digital input. When several commands arrive together,
+presses use the last movement sample. In 2005, sprint and roll require at
+least 90% travel after the dead zone and movement threshold. Starting a sprint
+also requires forward speed above 90% of the class's normal maximum. The stick
+direction determines the roll. In 2004, Jump needs more than 90% sideways
+travel for a side dive. A controller requests a roll once per press. Holding the
 keyboard Roll key keeps requesting one, even if stamina is too low to roll.
 Droidekas keep digital steering. The first two axes and gamepad buttons have
 no effect on foot. In a pilot's seat, and at a 2005 gun, the stick turns

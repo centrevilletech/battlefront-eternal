@@ -160,12 +160,6 @@ impl Mailbox {
     pub(crate) fn pilot_controls(&self, life: crate::units::infantry::contact::LifeId) -> crate::space::local::PilotControls {
         self.pilot.as_ref().filter(|extra| extra.life == Some(life)).map_or_else(Default::default, |extra| extra.current)
     }
-    /// The player's intent needs the same sprint and roll that the soldier will
-    /// read later this tick. Only the soldier spends a counted roll press.
-    pub(crate) fn infantry_movement(&self, life: crate::units::infantry::contact::LifeId) -> (bool, bool) {
-        self.infantry.as_ref().filter(|x| x.life == Some(life))
-            .map_or((false, false), |x| (x.current.sprint, x.roll_presses > 0))
-    }
     pub(crate) fn infantry_controls(&mut self, life: crate::units::infantry::contact::LifeId) -> crate::units::infantry::Controls {
         let Some(extra) = self.infantry.as_mut().filter(|x| x.life == Some(life)) else { return Default::default() };
         let mut sample = extra.current;
@@ -406,14 +400,10 @@ mod tests {
             });
             mailbox.consumed(&entry);
         }
-        assert!(!mailbox.infantry_movement(LifeId { generation: 6, ..life }).1);
-        assert!(mailbox.infantry_movement(life).1);
         let first = mailbox.infantry_controls(life);
         assert!(first.block_pressed && first.roll && first.block, "first tap delivered whole");
-        assert!(mailbox.infantry_movement(life).1);
         let second = mailbox.infantry_controls(life);
         assert!(second.block_pressed && second.roll, "second tap kept for the next tick, not merged into the first");
-        assert!(!mailbox.infantry_movement(life).1);
         let third = mailbox.infantry_controls(life);
         assert!(!third.block_pressed && !third.roll, "no third tap was sent");
         assert!(third.block, "the held level of the newest command stands");

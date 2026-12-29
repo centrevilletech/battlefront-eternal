@@ -274,8 +274,8 @@ struct CorrectedVelocity {
 struct PendingInfantry {
     sequence: f64,
     tick: f64,
-    held: u32,
-    foot_axes: [f64; 2],
+    forward: f64,
+    right: f64,
     jump: bool,
     crouch: bool,
     controls: bfe_sim::units::infantry::Controls,
@@ -314,8 +314,7 @@ impl PendingInfantry {
             melee_held: self.controls.melee_held,
             ..Default::default()
         };
-        let [forward, right] = bfe_sim::client::infantry_movement(self.held, self.foot_axes, &controls);
-        HeldInfantry { forward, right, controls }
+        HeldInfantry { forward: self.forward, right: self.right, controls }
     }
 }
 fn wrap_delta(delta: f64) -> f64 {
@@ -945,11 +944,12 @@ impl Sender {
                 self.infantry_count -= 1;
             }
             let to = ((self.infantry_at + self.infantry_count) % 128) as usize;
+            let [forward, right] = bfe_sim::client::infantry_movement(c.held, c.foot_axes);
             self.infantry_pending[to] = PendingInfantry {
                 sequence: state.sequence,
                 tick: state.tick,
-                held: c.held,
-                foot_axes: c.foot_axes,
+                forward,
+                right,
                 jump: c.actions & (1 << 0) != 0,
                 crouch: c.actions & (1 << 1) != 0,
                 controls: infantry.unwrap_or_default(),
@@ -1517,13 +1517,8 @@ impl Sender {
                         earlier = Some(p);
                         continue;
                     }
+                    pred.step(model, p.forward, p.right, p.jump, p.crouch, p.controls, body.aim_yaw, 1. / 60.);
                     prev = p.held_only();
-                    let [forward, right] = if p.controls.roll {
-                        bfe_sim::client::infantry_movement(p.held, p.foot_axes, &p.controls)
-                    } else {
-                        [prev.forward, prev.right]
-                    };
-                    pred.step(model, forward, right, p.jump, p.crouch, p.controls, body.aim_yaw, 1. / 60.);
                     cur_tick = p.tick.max(cur_tick + 1.);
                 }
                 let current_scale = pred.scale(model);
@@ -2711,22 +2706,47 @@ mod tests {
         receiver.own.air = 0;
         let mut auth_pred = TurnPredictor::from_sample(Posture::Stand, None, [0.; 3], 0., &sample(false, false));
         receiver.infantry = Some(sample(false, false));
-        // A tap and a light side push on one stamp. Both looks use the
-        // standing turn speed. Only the next tick sees the roll's speed.
+        // A tap and a side push on one stamp. Both looks use standing turn
+        // speed. Only a strong enough final push changes the next tick.
         sender.infantry_pending[0] = PendingInfantry {
             tick: 1., x: 2., zoom: 1., scale: 1.,
             controls: Controls { roll: true, ..Default::default() },
             ..Default::default()
         };
-        sender.infantry_pending[1] = PendingInfantry {
-            tick: 1., x: 3., zoom: 1., scale: 1.,
-            held: bfe_sim::client::RIGHT, foot_axes: [0.01, 0.35],
-            ..Default::default()
-        };
         sender.infantry_count = 2;
-        sender.preview(&receiver);
-        assert!((-sender.yaw - rate * 5.).abs() < 1e-12);
-        assert!((-sender.per_count - rate * scales.roll).abs() < 1e-12);
+        for (side, expected) in [
+            (0.5, scales.stand),
+            (0.9_f64.next_down(), scales.stand),
+            (0.9, scales.roll),
+            (0.9_f64.next_up(), scales.roll),
+        ] {
+            sender.infantry_pending[1] = PendingInfantry {
+                tick: 1., x: 3., zoom: 1., scale: 1.,
+                right: side,
+                ..Default::default()
+            };
+            sender.preview(&receiver);
+            assert!((-sender.yaw - rate * 5.).abs() < 1e-12);
+            assert!((-sender.per_count - rate * expected).abs() < 1e-12, "side {side}");
+        }
+        // Already running, so only the travel gate decides whether to sprint.
+        receiver.own.velocity[2] = model.max_speed;
+        sender.infantry_count = 1;
+        for (forward, expected) in [
+            (0.5, scales.stand),
+            (0.9_f64.next_down(), scales.stand),
+            (0.9, scales.sprint),
+            (0.9_f64.next_up(), scales.sprint),
+        ] {
+            sender.infantry_pending[0] = PendingInfantry {
+                tick: 1., forward,
+                controls: Controls { sprint: true, ..Default::default() },
+                ..Default::default()
+            };
+            sender.preview(&receiver);
+            assert!((-sender.per_count - rate * expected).abs() < 1e-12, "forward {forward}");
+        }
+        receiver.own.velocity[2] = 0.;
         sender.infantry_count = 0;
         sender.preview(&receiver);
         let mut auth = Soldier { max_turn, pitch_limits: [-0.8, 1.1], ..Default::default() };
@@ -3359,7 +3379,13 @@ mod tests {
                         } else {
                             [0.04, -0.3 - sequence as f32 * 0.07, 0., 0.]
                         };
-                        let ((cmd, look, flight, _), _) = input.sample_battle(sequence, 1, true, 1., 1., false);
+                        let ((mut cmd, look, flight, _), _) = input.sample_battle(sequence, 1, true, 1., 1., false);
+                        // Adjacent doubles at the action boundary must survive
+                        // view deduplication and the server's input decoder.
+                        if (6..=8).contains(&sequence) {
+                            let travel = [0.9_f64.next_down(), 0.9, 0.9_f64.next_up()];
+                            cmd.foot_axes = [travel[sequence as usize - 6], 0.];
+                        }
                         expected[sequence as usize - 1] = cmd.foot_axes;
                         sender.tick(&cmd, &look, &flight, &receiver, 40., now);
                     }

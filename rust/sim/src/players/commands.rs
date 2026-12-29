@@ -29,40 +29,29 @@ pub struct Command {
     pub gamepad: Option<([f64; 4], u32)>,
 }
 
-/// Resolve gestures only after all commands for the tick have been taken.
-/// A later sample can replace the stick without replacing a press.
-pub(crate) enum FootAction {
-    Swbf1 { jump: bool },
-    Swbf2 { sprint: bool, roll: bool },
-}
-
-/// A stick refines the held movement command. Never add it to the keys or
-/// revive movement after the mailbox clears its holds on a new life.
-pub(crate) fn foot_movement(keys: [f64; 2], stick: [f64; 2], action: FootAction) -> [f64; 2] {
+/// Only a held direction can carry a stick sample. A cleared mailbox must
+/// stop movement even if the view still contains the previous life's axes.
+/// Sprint, roll and jump all use the same travel as ordinary walking.
+pub(crate) fn foot_movement(keys: [f64; 2], stick: [f64; 2]) -> [f64; 2] {
     if keys == [0.; 2] || stick == [0.; 2] || stick.iter().any(|v| !v.is_finite() || v.abs() > 1.) {
         return keys;
     }
-    let sprint = match action {
-        // A side dive and a roll use the original directional keys. A diagonal
-        // jump still takes its forward kick from the actual stick travel.
-        FootAction::Swbf1 { jump: true } if keys[0] == 0. => return keys,
-        FootAction::Swbf1 { .. } => false,
-        FootAction::Swbf2 { roll: true, .. } => return keys,
-        FootAction::Swbf2 { sprint, .. } => sprint && keys[0] > 0. && stick[0] > 0.,
-    };
-    // Sprint asks for full travel along the stick. The mover still decides
-    // when speed, direction, energy and the player's other actions allow it.
-    let length = jsrt::js_hypot2(stick[0], stick[1]);
-    if length > 1. || sprint && length > 0. {
-        stick.map(|axis| axis / length)
-    } else {
-        stick
+    // Each axis is already in [-1, 1]. Leave all in-range input alone,
+    // including tiny pushes whose squares would underflow to zero.
+    if stick[0] * stick[0] + stick[1] * stick[1] <= 1. {
+        return stick;
     }
+    // Normalize only overlong diagonals, scaling by the larger axis first.
+    let peak = jsrt::js_max(stick[0].abs(), stick[1].abs());
+    let scaled = stick.map(|axis| axis / peak);
+    let length = (scaled[0] * scaled[0] + scaled[1] * scaled[1]).sqrt();
+    // Round the divisor outwards so a clipped diagonal stays within the cap.
+    scaled.map(|axis| axis / length.next_up())
 }
 
 /// As in flight, the last pair is travel (right, down). The first pair
 /// and button mask grant no look, fire or aim assistance on foot.
-fn apply_foot_stick(w: &World, unit: Ref<Unit>, command: &Command, remote: bool, shadow: &super::owner::UnitShadow, intent: &mut Intent) {
+fn apply_foot_stick(w: &World, unit: Ref<Unit>, command: &Command, remote: bool, intent: &mut Intent) {
     let Some(([_, _, right, down], _)) = command.gamepad else { return };
     let Some(body) = w.sim.store.unit.get(unit) else { return };
     // A droideka steers on the strafe keys. A small sideways deviation
@@ -70,23 +59,7 @@ fn apply_foot_stick(w: &World, unit: Ref<Unit>, command: &Command, remote: bool,
     if command.flight || remote || !matches!(body.soldier, UnitBody::Soldier(_)) || seat_of(w, unit).is_some() {
         return;
     }
-    let action = match w.movement.family() {
-        bfe_family::GameFamily::Swbf1 => FootAction::Swbf1 { jump: intent.jump },
-        bfe_family::GameFamily::Swbf2 => {
-            // Instant Action queues controls alongside the command. Online
-            // they come from the player's held codes and reliable actions.
-            let (mut sprint, mut roll) = w.units.infantry.as_ref()
-                .and_then(|profile| w.input.mailboxes.get(profile.mailbox as usize))
-                .map(|m| m.infantry_movement(crate::units::infantry::contact::identity(unit, body)))
-                .unwrap_or_default();
-            if shadow.swbf2_life == body.generation {
-                sprint |= shadow.swbf2.sprint;
-                roll |= shadow.swbf2.roll;
-            }
-            FootAction::Swbf2 { sprint, roll }
-        }
-    };
-    [intent.forward, intent.right] = foot_movement([intent.forward, intent.right], [-down, right], action);
+    [intent.forward, intent.right] = foot_movement([intent.forward, intent.right], [-down, right]);
 }
 
 /// `(game.ai?.playerCommand)`: squad orders need an AI battle at all.
@@ -300,7 +273,7 @@ fn released_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Un
     // whole, a body divides them by its zoom (lookRaw).
     let scale = v8math::min(command.mouse_scale.unwrap_or(mouse_scale), 2.0);
     let remotes_active = crate::recon::module::active_in(w, unit) == Some(true);
-    apply_foot_stick(w, unit, command, remotes_active, shadow, &mut intent);
+    apply_foot_stick(w, unit, command, remotes_active, &mut intent);
     let context = crate::recon::module::context_in(w, unit);
     for look in looks {
         let x = v8math::max(-10000.0, v8math::min(10000.0, look[0]));
@@ -499,7 +472,7 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
     intent.down = Some(f64::from(p.controls.has(names.control_left)));
     let scale = v8math::min(command.mouse_scale.unwrap_or(mouse_scale), 2.0);
     let remotes_active = crate::recon::module::active_in(w, unit) == Some(true);
-    apply_foot_stick(w, unit, command, remotes_active, shadow, &mut intent);
+    apply_foot_stick(w, unit, command, remotes_active, &mut intent);
     let context = crate::recon::module::context_in(w, unit);
     for look in looks {
         let x = v8math::max(-10000.0, v8math::min(10000.0, look[0]));

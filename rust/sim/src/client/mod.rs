@@ -65,10 +65,9 @@ fn movement_keys(held: u32) -> [f64; 2] {
     [axis(held, FORWARD, BACKWARD), axis(held, RIGHT, LEFT)]
 }
 
-/// A 2005 soldier's forward and right for replay and the local turn preview.
-pub fn infantry_movement(held: u32, stick: [f64; 2], controls: &crate::units::infantry::Controls) -> [f64; 2] {
-    use crate::players::commands::{foot_movement, FootAction};
-    foot_movement(movement_keys(held), stick, FootAction::Swbf2 { sprint: controls.sprint, roll: controls.roll })
+/// A soldier's forward and right for replay and the local turn preview.
+pub fn infantry_movement(held: u32, stick: [f64; 2]) -> [f64; 2] {
+    crate::players::commands::foot_movement(movement_keys(held), stick)
 }
 
 // The client describes subranges, not borrowed JavaScript arrays. Check both
@@ -560,16 +559,13 @@ impl ClientPrediction {
                 }
             }
             let look_yaw = self.actor.unit.aim_yaw() - yaw_before;
-            let jump = action(actions, Action::Jump);
-            let keys = movement_keys(self.held);
             let [forward, right] = if self.kind == SOLDIER {
-                use crate::players::commands::{foot_movement, FootAction};
-                foot_movement(keys, self.foot_axes, FootAction::Swbf1 { jump })
+                infantry_movement(self.held, self.foot_axes)
             } else {
-                keys
+                movement_keys(self.held)
             };
             self.actor.unit.input = MoveInput { forward, right, turn: axis(self.held, TURN_RIGHT, TURN_LEFT),
-                jump, crouch: action(actions, Action::Crouch),
+                jump: action(actions, Action::Jump), crouch: action(actions, Action::Crouch),
                 prone: action(actions, Action::Prone), r#use: action(actions, Action::Use), ..MoveInput::default() };
             // DroidekaPrediction.step used its own roll/shield eligibility;
             // InfantryPrediction.step used the pre-movement air/dive/lock.
@@ -887,7 +883,7 @@ impl ClientPrediction {
                 }
             }
             let look_yaw = self.actor.unit.aim_yaw() - yaw_before;
-            let [forward, right] = infantry_movement(self.held, self.foot_axes, &tick_controls);
+            let [forward, right] = infantry_movement(self.held, self.foot_axes);
             self.actor.unit.input = MoveInput { forward, right, turn: axis(self.held, TURN_RIGHT, TURN_LEFT),
                 jump: action(actions, Action::Jump), crouch: action(actions, Action::Crouch),
                 prone: false, r#use: action(actions, Action::Use), ..MoveInput::default() };

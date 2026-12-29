@@ -537,8 +537,8 @@ impl Controller {
                         cmd.held |= 1 << Held::Space as u8;
                     }
                     if a == Action::Crouch && tap {
-                        // The original roll accepts any push outside the dead zone. When the
-                        // player raises the threshold, an ignored push should still crouch.
+                        // A tap with a push requests a roll. The soldier checks the
+                        // actual travel. A raised threshold still lets ignored pushes crouch.
                         let roll_cutoff = if threshold > DEFAULT_MOVEMENT_THRESHOLD { cutoff } else { 0. };
                         if second && travel.iter().any(|v| v.abs() > roll_cutoff) {
                             extra.roll = true;
@@ -697,8 +697,7 @@ mod tests {
     }
 
     #[test]
-    fn foot_stick_sprint_uses_full_travel_and_releasing_it_restores_the_push() {
-        use bfe_sim::units::infantry::Controls;
+    fn foot_stick_sprint_press_and_release_keep_the_actual_push() {
         for y in [-0.263, -0.5, -0.9] {
             let mut input = BattleInput::default();
             input.controller.occupy(Swbf2, Infantry);
@@ -707,12 +706,13 @@ mod tests {
                 input.pad_button(PadKey::Ls, sprint);
                 let ((mut cmd, ..), extra) = input.sample_battle(tick, 1, true, 1., 1., false);
                 assert_eq!(extra.sprint, sprint);
-                let controls = Controls { sprint: extra.sprint, ..Default::default() };
-                let movement = bfe_sim::client::infantry_movement(cmd.held, cmd.foot_axes, &controls);
                 extra.put(&mut cmd);
+                let movement = bfe_sim::client::infantry_movement(cmd.held, cmd.foot_axes);
                 assert_eq!(cmd.held & bfe_sim::client::SPRINT != 0, sprint);
                 assert!(cmd.foot_axes[0] > 0. && cmd.foot_axes[0] < 0.9);
-                assert_eq!(movement, if sprint { [1., 0.] } else { cmd.foot_axes });
+                assert_eq!(movement, cmd.foot_axes);
+                let expected = (-f64::from(y) - 0.262) / (1. - 0.262);
+                assert!((movement[0] - expected).abs() < 1e-12);
             }
         }
     }
