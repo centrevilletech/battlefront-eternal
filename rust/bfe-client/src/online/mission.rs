@@ -490,12 +490,16 @@ impl Mission {
                     None => label(weapon(*id).as_deref().unwrap_or("")),
                 } },
         };
+        self.queue(NoticeAt { sequence: notice.sequence, until: notice.until.into(), value });
+        Ok(())
+    }
+
+    fn queue(&mut self, notice: NoticeAt) {
         if self.notices.len() == NOTICES {
-            let drop_at = crate::local::mission_view::evict_notice(self.notices.iter(), self.local_slot);
+            let drop_at = crate::local::mission_view::evict_notice(&self.notices, self.local_slot);
             self.notices.remove(drop_at);
         }
-        self.notices.push_back(NoticeAt { sequence: notice.sequence, until: notice.until.into(), value });
-        Ok(())
+        self.notices.push_back(notice);
     }
 
     /// The match, once the authority has said it.
@@ -758,10 +762,7 @@ impl Mission {
                 continue;
             };
             if ev.kind == "deployRefused" && ev.label == "turret" && (ev.owner_id, ev.owner_generation) == own {
-                if self.notices.len() == NOTICES {
-                    self.notices.pop_front();
-                }
-                self.notices.push_back(NoticeAt {
+                self.queue(NoticeAt {
                     sequence: self.sequence,
                     until: tick.saturating_add(wire::NOTICE_TICKS),
                     value: Notice::message(None, crate::local::mission_view::TURRET_LIMIT_NOTICE),

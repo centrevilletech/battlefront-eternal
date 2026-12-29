@@ -767,12 +767,12 @@ impl Feed {
     ) {
         let own_kill = self.is_local(own, receiver, &victim)
             || killer.is_some_and(|unit| self.is_local(own, receiver, &unit));
-        let shown = own_kill
-            || (!self.own_kills_only
-                && (self.human(own, receiver, &victim)
-                    || killer.is_some_and(|unit| {
-                        self.human(own, receiver, &unit) || self.state(&unit).is_some_and(|state| state.hero)
-                    })));
+        let shown = if self.own_kills_only {
+            own_kill
+        } else {
+            self.human(own, receiver, &victim)
+                || killer.is_some_and(|unit| self.human(own, receiver, &unit) || self.state(&unit).is_some_and(|state| state.hero))
+        };
         if !shown {
             return;
         }

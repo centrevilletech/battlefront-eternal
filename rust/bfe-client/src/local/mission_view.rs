@@ -85,14 +85,15 @@ pub(crate) fn kill_involves_local(
 }
 
 /// Index to drop when a bounded 32-entry notice queue is full.
-/// Once more than eight non-local kills are queued, drop the oldest of those
-/// instead of evicting an earlier local kill or mission notice, while keeping
-/// the eight newest non-local kills ready when `KILL FEED` is `ALL`.
+/// Once more than sixteen non-local kills are queued, drop the oldest of those
+/// instead of evicting an earlier local kill or mission notice. The sixteen kept
+/// fill any message list of up to sixteen rows (the game's has eight), so with
+/// `KILL FEED` at `ALL` such a list shows what it would if the oldest notice went.
 pub(crate) fn evict_notice<'a>(
     notices: impl IntoIterator<Item = &'a NoticeAt>,
     local_slot: Option<usize>,
 ) -> usize {
-    const KEEP_OTHER_KILLS: usize = 8;
+    const KEEP_OTHER_KILLS: usize = 16;
     let mut other_kills = 0usize;
     let mut oldest_other_kill = None;
     for (i, n) in notices.into_iter().enumerate() {
@@ -1167,6 +1168,43 @@ mod medal_tests {
         assert_eq!(queue[1].sequence, 2, "own kill survived the bot burst");
         assert_eq!(queue.last().unwrap().sequence, 60, "newest bot kills remain for ALL mode");
         let bot_kills = queue.iter().filter(|n| n.sequence >= 3).count();
-        assert!(bot_kills >= 8, "at least one full screen of recent bot kills stays queued");
+        assert!(bot_kills >= 16, "at least one full screen of recent bot kills stays queued");
+    }
+
+    /// With `KILL FEED` at `ALL` the newest sixteen lines are those of a queue that always drops
+    /// its oldest notice, whatever mix of kills, messages and voice-overs came.
+    #[test]
+    fn the_newest_lines_are_those_of_a_plain_queue() {
+        use super::{evict_notice, label, NoticeAt, Participant};
+        let actor = |slot, human| Participant { slot, human, class: None };
+        let shown = |queue: &[NoticeAt]| -> Vec<u32> {
+            queue.iter().rev().filter(|n| !matches!(n.value, Notice::Voice { .. })).take(16).map(|n| n.sequence).collect()
+        };
+        for local in [Some(0), None] {
+            for seed in 1..=200u32 {
+                let (mut kept, mut plain): (Vec<NoticeAt>, Vec<NoticeAt>) = Default::default();
+                let mut random = seed;
+                for sequence in 1..=300 {
+                    random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let value = match (random >> 16) % (4 + seed % 20) {
+                        0 => Notice::message(None, "mission.objective"),
+                        1 => Notice::voice(None, "creak"),
+                        2 => Notice::Kill { killer: Some(actor(0, true)), victim: actor(1, false), weapon: label("") },
+                        _ => Notice::Kill { killer: Some(actor(1, false)), victim: actor(2, false), weapon: label("") },
+                    };
+                    if kept.len() == 32 {
+                        kept.remove(evict_notice(&kept, local));
+                    }
+                    if plain.len() == 32 {
+                        plain.remove(0);
+                    }
+                    let notice = NoticeAt { sequence, until: 300 + sequence, value };
+                    kept.push(notice);
+                    plain.push(notice);
+                    // Not one line fewer or more.
+                    assert_eq!(shown(&kept), shown(&plain), "seed {seed}, notice {sequence}");
+                }
+            }
+        }
     }
 }
