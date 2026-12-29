@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-65`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-66`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -395,6 +395,12 @@ Update clients and dedicated servers together.
 self-destruct charge stops when armed. Its pilot regains control of the
 soldier when the charge completes. The host applies the blast at the droid's
 position and publishes its effects. Update clients and servers together.
+
+**Space flag pilots in Battlefront II.** Revision `bfe-sim-66` changes
+flight orders in space Capture the Flag. A bot pilot on each team can
+fly for a free flag, then head for the scoring region with it. The server
+and client must agree on the simulation revision. The wire format and
+Battlefront (2004) are unchanged.
 
 **Aircraft and infantry fixes.** `bfe-sim-50` applies the 2004 aircraft
 collision settings, enables pilot missile acquisition and changes 2005
