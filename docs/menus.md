@@ -458,9 +458,11 @@ global chat (yellow), Y team chat (green), Enter sends, and Escape cancels.
 Text entry clears and disables gameplay input. Messages are drawn as text,
 limited to 240 characters, with eight recent lines and a twelve-second
 visibility period (fifteen in the Battlefront II message list). CHAT DURATION
-in GAME OPTIONS can keep global and team lines for 30 seconds in both; server
-announcements keep the usual time. Open chat shows the kept history. On the Battlefront (2004) scoreboard
-the feed moves to the strip above the tabs ([scoreboard.md](scoreboard.md)).
+in GAME OPTIONS can keep global and team lines for 30 seconds in either game.
+Server announcements keep the usual time. Opening the shared chat box shows
+its retained history. In the Battlefront II message list, expired lines
+stay hidden while typing. On the Battlefront (2004) scoreboard the feed
+moves to the strip above the tabs ([scoreboard.md](scoreboard.md)).
 
 Offline, a sent message echoes locally. In an online battle it goes to the
 server, and the messages the server accepts and routes (global, team and
