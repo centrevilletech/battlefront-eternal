@@ -123,6 +123,23 @@ fn walker_flash(units: &mut bfe_presentation::units::Units, guns: &[(usize, Vec<
     }
     best.map(|(_, placed)| placed)
 }
+/// The renderer uses one sampler per group. Merge authored parts by material while retaining
+/// each material's triangle order.
+pub(super) fn by_material(mesh: &bfe_content_native::loader::ActorMesh) -> bfe_content_native::geometry::Geometry {
+    let mut grouped = mesh.geometry.clone();
+    grouped.indices.clear();
+    grouped.groups.clear();
+    for material in 0..mesh.textures.len() {
+        let first = grouped.indices.len();
+        for group in &mesh.geometry.groups {
+            if group.material == material {
+                grouped.indices.extend_from_slice(&mesh.geometry.indices[group.first..group.first + group.count]);
+            }
+        }
+        grouped.groups.push(bfe_content_native::geometry::Group { first, count: grouped.indices.len() - first, material });
+    }
+    grouped
+}
 struct Model {
     row: [f64; draw::REC_STRIDE],
     // The preview borrows immutable GPU geometry, but owns animation clocks
@@ -140,6 +157,8 @@ struct Model {
     chest: Option<usize>,
     clips: Vec<(String, f64)>,
     death_clip: f64,
+    // The length of each clip that runs forward, by clip.
+    runs: Vec<Option<f64>>,
     // The clip of each weapon action, by bank, posture and action.
     weapon_clips: Vec<presented::BankClips>,
     // Bone names in lower case, as a class's chunks name them, and each
@@ -164,6 +183,7 @@ struct Slot {
     walker: bool,
     // The registry class of the body's current life, for its chunks.
     class: usize,
+    cape: std::cell::Cell<super::capes::State>,
     // The registry weapon in his hands; while a throw is under way, the
     // bank he throws with, the registry weapon thrown and whether it has
     // left his hand; and whether his state says he was blown apart.
@@ -323,6 +343,7 @@ pub struct Replicas {
     preview_highlight: crate::characters::highlight::Highlight,
     preview_skin: glow::Texture,
     preview_held: Vec<Vec<Appearance>>,
+    capes: super::capes::Capes,
     slots: Vec<Slot>,
     // The first person arms' muzzle flash: the tick of the shot it is for
     // and the seconds it has left.
@@ -473,20 +494,7 @@ impl Replicas {
             if mesh.textures.len() > 4 {
                 return Err("actor material groups exceed native instance layout".into());
             }
-            // The renderer uses one sampler per group. Merge authored parts
-            // by material while retaining each material's triangle order.
-            let mut grouped = mesh.geometry.clone();
-            grouped.indices.clear();
-            grouped.groups.clear();
-            for material in 0..mesh.textures.len() {
-                let first = grouped.indices.len();
-                for group in &mesh.geometry.groups {
-                    if group.material == material {
-                        grouped.indices.extend_from_slice(&mesh.geometry.indices[group.first..group.first + group.count]);
-                    }
-                }
-                grouped.groups.push(bfe_content_native::geometry::Group { first, count: grouped.indices.len() - first, material });
-            }
+            let grouped = by_material(mesh);
             let geometry = grouped.register(&mut bridge.r, &key)?;
             bridge.actors.admit(geometry, &grouped, Default::default());
             let preview_geometry=grouped.register(&mut bridge.r,"interface/model-skin")?;
@@ -517,13 +525,17 @@ impl Replicas {
             row[draw::REC_LOOK + 3] = 1.;
             let inverses: Vec<[f64;16]> = actor.bones.iter().map(|b| b.inverse.elements).collect();
             let preview_animation=preview::Animation::new(&input);
+            let walker = input.walker.is_some();
             let id = units.load(input);
             let mut preview = Box::new(Units::preview());
             let preview_content = preview.share(units.content(id));
             preview.actor(preview_content, &inverses);
             names.push(name);
+            let bank = content.content.body_clips.iter().find(|(n, _)| n == body_key);
             models.push(Model {
                 row,
+                runs: bank.filter(|_| !content.capes.is_empty())
+                    .map_or(vec![], |(_, c)| c.list.iter().map(|c| super::capes::run_length(&c.name, c.duration)).collect()),
                 death_clip: -1.,
                 weapon_clips: Vec::new(),
                 bones: actor.bones.iter().map(|bone| bone.name.to_lowercase()).collect(),
@@ -534,12 +546,13 @@ impl Replicas {
                 preview_animation,
                 inverses,
                 content: id,
-                clips: content
-                    .content
-                    .body_clips
-                    .iter()
-                    .find(|(n, _)| n == body_key)
-                    .map_or(vec![], |(_, c)| c.list.iter().map(|c| (c.name.clone(), c.fps)).collect()),
+                clips: bank
+                    .map_or(vec![], |(_, c)| {
+                        let own = c.list.iter().map(|c| (c.name.clone(), c.fps));
+                        // A droideka has its own clips and rides in nothing.
+                        let riding = content.rider_clips.iter().filter(|_| !walker).cloned();
+                        own.chain(riding).collect()
+                    }),
                 head: actor.bone_by_name("bone_head"),
                 chest: actor.bone_by_name("bone_ribcage"),
                 hand: actor.attach.as_ref().and_then(|name| actor.bone_by_name(name)).map(|i| i + 2),
@@ -690,6 +703,7 @@ impl Replicas {
             }
             skins[id as usize] = Some((maps, parts));
         }
+        let capes = super::capes::Capes::new(content, bridge, textures, &key, |id| Some(models[(*classes.get(id)?)?].bones.as_slice()))?;
         // Units owns the generated actor/node limits. Stop cold registration
         // before either budget fills; a live refusal never creates a rig.
         let mut nodes = views.nodes;
@@ -722,6 +736,7 @@ impl Replicas {
                     death_pending: false,
                     walker: false,
                     class: 0,
+                    cape: Default::default(),
                     primary: 0,
                     throwing: None,
                     repair: Default::default(),
@@ -1042,6 +1057,7 @@ impl Replicas {
             preview_highlight:crate::characters::highlight::Highlight::new(crate::characters::highlight::Highlight::seed()),
             preview_skin,
             preview_held,
+            capes,
             slots,
             eye_flash: (-1., 0.),
             walker_flash: None,
@@ -1070,6 +1086,7 @@ impl Replicas {
         self.tick = tick;
         self.own = (receiver.own.id as u32, receiver.own.generation as u32);
         self.dt = dt;
+        self.capes.clock += dt.max(0.);
         self.own_feet = None;
         self.hud.frame(bridge, receiver, prediction, dt);
         if let (Some(effects), Some(history)) = (&mut self.space_effects, &receiver.space) {
@@ -1279,6 +1296,7 @@ impl Replicas {
                 self.slots[slot].death_pending = false;
                 self.slots[slot].gone = None;
                 self.slots[slot].flash.1 = -1.;
+                self.slots[slot].cape = Default::default();
                 self.slots[slot].throwing = None;
                 self.slots[slot].repair.reset();
                 self.slots[slot].toss = None;
@@ -1349,6 +1367,7 @@ impl Replicas {
                         let mut pick =
                             clips.iter().position(|(name, _)| name == clip).or_else(|| clips.iter().position(|(name, _)| name == anim));
                         let mut fixed = None;
+                        // Data prepared before the riders' own clips (common/riders.json).
                         if pick.is_none() {
                             let standin = match anim {
                                 "man_minigun" => Some(("human_minigun_9pose", 4.)),
@@ -1391,6 +1410,7 @@ impl Replicas {
                 }
             }
             if !dead && self.slots[slot].dead {
+                self.slots[slot].cape = Default::default();
                 // The same body is alive again (a first spawn keeps the
                 // generation it was admitted with): stand it up, or it
                 // keeps its death pose while it walks.
@@ -2876,6 +2896,7 @@ impl Replicas {
             .chain(self.held.iter().flatten().flat_map(|model| {
                 model.rows.iter().map(|row| row[draw::REC_BONES] as usize)
             }))
+            .chain([self.capes.max_bones()])
             .chain(self.space_fleet.iter().map(|fleet| fleet.max_bones()))
             .chain([self.hulls.max_bones(), self.turrets.max_bones(), self.buildings.max_bones(), self.animated.max_bones()])
             .max()
@@ -2904,7 +2925,7 @@ impl Replicas {
             .slots
             .iter()
             .filter(|s| s.active)
-            .map(|s| 1 + s.held.and_then(|id| self.held.get(id)).and_then(Option::as_ref).map_or(0, |m| m.rows.len()))
+            .map(|s| 1 + usize::from(self.capes.joint(s.class).is_some()) + s.held.and_then(|id| self.held.get(id)).and_then(Option::as_ref).map_or(0, |m| m.rows.len()))
             .sum();
         let ordinary = actors + self.space_fleet.as_ref().map_or(0, |f| f.budget())
             + self.animated.record_budget() + self.hulls.record_budget()
@@ -3057,10 +3078,22 @@ impl Replicas {
             bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
             let body = records;
             records += 1;
+            bones += count;
+            if let Some(joint) = self.capes.joint(slot.class) {
+                let node = (self.units.actor_node_start(slot.actor) + joint + 2) * bfe_presentation::layout::unit_node::STRIDE
+                    + bfe_presentation::layout::unit_node::WORLD;
+                let mut worn = Matrix4::default();
+                worn.elements.copy_from_slice(&self.units.nodes[node..node + 16]);
+                if let Some(offset) = reaction {
+                    offset.place(joint, &mut worn);
+                }
+                let layers = self.units.actor_animation(slot.actor).into_iter().flat_map(|a| a.base_layers());
+                let stride = if mounted || slot.dead { None } else { super::capes::stride(layers, &self.models[slot.model].runs) };
+                (records, bones) = self.capes.append(bridge, slot.class, &slot.cape, stride, &worn, &row, records, bones);
+            }
             bridge.actors.shocks.body(body..records, || {
                 slot.identity.and_then(|id| self.arcs.overlay(unit, id))
             });
-            bones += count;
             // PlayerCombat.updateHeld hides personal weapons while dead or
             // mounted, including riders visible in open gunner seats.
             let weapon = if output[o::DEAD] != 0. || mounted { None } else { slot.held };
