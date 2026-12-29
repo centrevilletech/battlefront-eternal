@@ -314,11 +314,14 @@ pub fn server_same_play(
                 // Only on a map the game lacks is the last mod offering it always read; on one of the
                 // game's it is weighed by its files as the others are.
                 let base = !of_game && base_at == Some(at);
-                let laid = *laid_over || (of_game && record.missions.iter().any(|m| m.map == map));
+                // A map-only add-on on another world was left out entirely by settle_worlds.
+                // Its side files can share names with the game's without being read here.
+                let other_world = apart.contains(&record.id);
+                let laid = *laid_over || (of_game && !other_world && record.missions.iter().any(|m| m.map == map));
                 let untouched = !playing.contains(&record.id) && !battle_options.contains(&record.id)
                     && match footprint {
                         Some(footprint) if laid => !read.iter().any(|path| {
-                            footprint.touches(path) && !(apart.contains(&record.id) && path.to_ascii_lowercase().starts_with(&map_folder))
+                            footprint.touches(path) && !(other_world && path.to_ascii_lowercase().starts_with(&map_folder))
                         }),
                         _ => !laid,
                     };
@@ -785,6 +788,16 @@ mod tests {
         assert_eq!(play["remade"], ["swbf2/qq1:cw:con"]);
         let measured = measure_mod(&mods, &library, &record, &mut |_, _| ()).unwrap().unwrap();
         assert!(measured.plays_same("swbf2/qq1:cw:con"), "{measured:?}");
+        // The same path affects the game's mission only if the add-on replaces game files.
+        write_files(&mods.join("remade/prepared/3/swbf2/.content"), &[
+            ("sides/aaa/units.json", br#"{"units":{"custom":{}}}"#),
+        ]);
+        let required = server_same_play(&mods, &library, std::slice::from_ref(&record), &BTreeMap::new(), &rotation).unwrap();
+        assert!(required["remade"].is_empty());
+        let mut addon = record;
+        addon.replaces.clear();
+        let optional = server_same_play(&mods, &library, &[addon], &BTreeMap::new(), &rotation).unwrap();
+        assert_eq!(optional["remade"], ["swbf2/qq1:cw:con"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
