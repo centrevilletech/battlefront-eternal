@@ -31,7 +31,7 @@ impl<C:Changes+?Sized,M:Mounted,E:Environment> crate::ai::control::helpers::Worl
             return self.rows.state.navigation.combat_approach(self.rows.w, self.random, self.environment, key, point)
                 .expect("retained combat helper");
         }
-        self.command(controller,Command::Goto(point,match mode {GotoMode::Route=>crate::ai::nav::goto::GotoMode::Route,GotoMode::Direct=>crate::ai::nav::goto::GotoMode::Direct,GotoMode::Straight=>crate::ai::nav::goto::GotoMode::Straight}))}
+        self.command(controller,Command::Goto(point,match mode {GotoMode::Route=>crate::ai::nav::goto::GotoMode::Route,GotoMode::Direct=>crate::ai::nav::goto::GotoMode::Direct,GotoMode::Straight=>crate::ai::nav::goto::GotoMode::Straight,GotoMode::Unclipped=>crate::ai::nav::goto::GotoMode::Unclipped}))}
     fn helper_stop(&mut self, controller: usize) -> HelperObs {self.command(controller,Command::Stop)}
     fn helper_terminate(&mut self, controller: usize) -> HelperObs {self.command(controller,Command::Stop)}
     fn helper_tick(&mut self, controller: usize, dt: f64) -> HelperObs {self.command(controller,Command::Tick(dt))}

@@ -71,6 +71,9 @@ pub enum GotoMode {
     Route,
     Direct,
     Straight,
+    /// [`GotoMode::Straight`] past the planning barriers: a 2005 recovery walk that has not got away. A 2004
+    /// straight walk is never clipped, so there it is the same walk.
+    Unclipped,
 }
 
 /// GroundGotoHelper, with the controller's aim state it
@@ -295,7 +298,7 @@ impl Nav {
                     self.ground_goto_detour(helper, point);
                 }
             }
-            GotoMode::Straight => self.ground_goto_straight(helper, unit, point),
+            GotoMode::Straight | GotoMode::Unclipped => self.ground_goto_straight(helper, unit, point),
             GotoMode::Route => {
                 self.ground_drop_route(helper);
                 self.ground_route(helper, unit, world, false, point);

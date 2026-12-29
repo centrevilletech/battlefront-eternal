@@ -71,7 +71,7 @@ pub trait Services<C:Changes+?Sized,M:Mounted>:super::vehicle_frame::Hooks<C,M>+
         (kind,obs,rows.state.navigation.observation(row_store_mut!(rows),actor))
     }
     fn helper_goto(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,_combat:&mut CombatAi,_facts:&Facts,_settings:&Settings,controller: usize,point: Vec3,mode: GotoMode) -> HelperObs {
-        let actor=body_actor(rows,controller);row_nav!(rows,command,random,self,actor,Command::Goto(point,match mode {GotoMode::Route=>crate::ai::nav::goto::GotoMode::Route,GotoMode::Direct=>crate::ai::nav::goto::GotoMode::Direct,GotoMode::Straight=>crate::ai::nav::goto::GotoMode::Straight})).expect("current native body helper")
+        let actor=body_actor(rows,controller);row_nav!(rows,command,random,self,actor,Command::Goto(point,match mode {GotoMode::Route=>crate::ai::nav::goto::GotoMode::Route,GotoMode::Direct=>crate::ai::nav::goto::GotoMode::Direct,GotoMode::Straight=>crate::ai::nav::goto::GotoMode::Straight,GotoMode::Unclipped=>crate::ai::nav::goto::GotoMode::Unclipped})).expect("current native body helper")
     }
     fn helper_stop(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,_combat:&mut CombatAi,_facts:&Facts,_settings:&Settings,controller: usize) -> HelperObs {
         let actor=body_actor(rows,controller);row_nav!(rows,command,random,self,actor,Command::Stop).expect("current native body helper")
