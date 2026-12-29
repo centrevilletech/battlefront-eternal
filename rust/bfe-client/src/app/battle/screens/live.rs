@@ -225,7 +225,7 @@ impl Live {
                 (None, None) => {}
             }
         }
-        if scene.space_battle {
+        if scene.is_space {
             screens.flag_goal = bfe_battle_ui::battle2::FLAG_GOAL_SPACE;
         }
         let mode = match mode {

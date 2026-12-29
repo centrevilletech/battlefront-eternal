@@ -2966,8 +2966,14 @@ fn a_flag_carriers_instruction_keeps_its_time_behind_a_scoreboard() {
 // A locked target's own mark at the edge of the screen does not cover the pointer to the scoring
 // zone: where the two would meet, the pointer stands further in on the same line.
 #[test]
-fn a_lock_at_the_edge_leaves_the_pointer_to_the_scoring_zone_in_sight() {
-    let (catalog, mut surface) = flag_hud();
+fn a_lock_and_the_small_map_leave_the_pointer_to_the_scoring_zone_in_sight() {
+    let (mut catalog, mut surface) = flag_hud();
+    catalog.layout = Layout::read(
+        br#"{"file":"1playerhud","entries":[{"name":"map","values":["player1map"],"children":[
+          {"name":"position","values":[940,85]}
+        ]}]}"#.as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice(),
+    ).unwrap();
     surface.textures.insert("hud_target_flag_onscreen".into(), 950);
     let mut screens = Screens::new(catalog);
     let mut pointer = |zone: [f32; 2], lock: Option<Target<'static>>| {
@@ -2982,6 +2988,9 @@ fn a_lock_at_the_edge_leaves_the_pointer_to_the_scoring_zone_in_sight() {
     let lock = |at: [f32; 2]| Some(Target { bearing: Some(Bearing { at, facing: 0.3, rise: 0., covered: false }), ..Target::default() });
     let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1. && (a[1] - b[1]).abs() < 1.;
     assert!(close(pointer([4., 0.], None), [972.8, 384.]), "alone");
+    let [x, y] = pointer([4., -4.], None);
+    assert!((x - 940.).hypot(y - 85.) > 107., "clear of the small map");
+    assert!(x > 512. && ((x - 512.) * 0.75 - (384. - y)).abs() < 1., "same bearing");
     assert!(close(pointer([4., 0.], lock([4., 0.])), [870.4, 384.]), "the same way");
     assert!(close(pointer([0., -4.], lock([0., -4.])), [512., 115.2]), "both above");
     assert!(close(pointer([4., 0.], lock([-4., 0.])), [972.8, 384.]), "the other side");

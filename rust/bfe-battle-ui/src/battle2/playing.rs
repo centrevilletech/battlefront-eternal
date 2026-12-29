@@ -300,18 +300,34 @@ impl GoalNotice {
 /// Room between the middles of two marks at the edge of the screen, on the plane.
 const EDGE_ROOM: f64 = 72.;
 
-/// Where the pointer to the scoring zone stands: at the edge (`at`), or further in on the same line
-/// where a locked target's own mark is in its way.
+/// Keep the edge pointer on its bearing, clear of a lock and the instruments
+/// drawn over it. A corner can take two steps to clear the small map.
 fn pointer_place(p: &Painter<'_>, v: &BattleView<'_>, at: [f64; 2], flying: bool) -> [f64; 2] {
-    let lock = v.locked.as_ref().filter(|t| !(t.person && t.range >= PERSON_MARKS)).and_then(|t| t.bearing);
-    let Some(lock) = lock.map(|b| b.arrow(flying).unwrap_or(b.at.map(f64::from))) else { return at };
     let place = |at: [f64; 2]| p.viewport_point(at.map(|v| (v + 1.) / 2.));
-    let gap = |at: [f64; 2]| {
-        let (a, b) = (place(at), place(lock));
-        (a[0] - b[0]).hypot(a[1] - b[1])
-    };
-    let inner = at.map(|v| v * 7. / 9.);
-    if gap(at) < EDGE_ROOM && gap(inner) > gap(at) { inner } else { at }
+    let lock = v.locked.as_ref().filter(|t| !(t.person && t.range >= PERSON_MARKS)).and_then(|t| t.bearing)
+        .map(|b| place(b.arrow(flying).unwrap_or(b.at.map(f64::from))));
+    let layout = &p.catalog.layout;
+    let map = layout.named("player1map").map(|w| {
+        let shift = p.pinned_apart(w.pin, CENTRE);
+        (w.at[0] + shift[0], w.at[1] + shift[1], 0.5 * MAP_ACROSS * w.scale[0].abs())
+    });
+    let icons = ["player1statspoints.icon", "player1statskills.icon", "player1_1stperson_hastheflag",
+        "player1.flag.enemy.carried", "player1.flag.enemy.team.carried"]
+        .map(|name| layout.named(name).and_then(|w| picture_bounds(p, w, CENTRE)));
+    // Half the diagonal of the largest triangle, rounded up.
+    const ROOM: f64 = 27.;
+    for step in [9., 7., 5.] {
+        let candidate = at.map(|v| v * step / 9.);
+        let [x, y] = place(candidate);
+        if lock.is_some_and(|[a, b]| (a - x).hypot(b - y) < EDGE_ROOM)
+            || map.is_some_and(|(a, b, r)| (a - x).hypot(b - y) < r + ROOM)
+            || icons.iter().flatten().any(|&[l, t, r, b]| x > l - ROOM && x < r + ROOM && y > t - ROOM && y < b + ROOM)
+        {
+            continue;
+        }
+        return candidate;
+    }
+    at
 }
 
 /// On-screen world flag indicators: the downward triangle (`hud_target_flag_onscreen`) above
