@@ -161,7 +161,7 @@
     "clippy::unnecessary_get_then_check": 2,
     "clippy::unnecessary_lazy_evaluations": 2,
     "clippy::unnecessary_map_or": 4,
-    "clippy::unnecessary_mut_passed": 112,
+    "clippy::unnecessary_mut_passed": 110,
     "clippy::unnecessary_unwrap": 1,
     "clippy::unused_unit": 20,
     "clippy::unwrap_or_default": 1,
