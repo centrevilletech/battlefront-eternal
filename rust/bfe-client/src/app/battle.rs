@@ -3331,6 +3331,7 @@ impl BattleController {
         self.scene.arrivals_enhanced = settings.interface.get_string("destructionEffects") == "enhanced";
         // The effect looks the client reads the same two settings for.
         let own_kills_only = settings.interface.get_string("killFeed") == "own";
+        self.chat.log.long = settings.interface.get_string("chatDuration") == "long";
         if let Some(online) = &mut self.scene.online {
             online.hud.set_own_kills_only(own_kills_only);
             let enhanced = |name: &str| settings.interface.get_string(name) != "classic";
