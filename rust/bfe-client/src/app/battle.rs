@@ -4411,12 +4411,13 @@ impl BattleController {
 
                 let mut own = receiver.own;
                 sender.set_loose(&loose, mouse_scale, invert_mouse, alpha_interp);
-                sender.preview(receiver);
-                sender.ease_walker_turn(receiver, dt);
                 if receiver.infantry_view.is_some() {
+                    sender.preview_local(receiver, dt, active_gameplay && self.input.controller.stick_look);
                     replay.present_local(receiver, sender, dt);
                     sender.note_replayed_zoom(replay.predicted_zoom());
                 } else {
+                    sender.preview(receiver);
+                    sender.ease_walker_turn(receiver, dt);
                     replay.frame(receiver, sender);
                     sender.note_replayed_state(replay.body.as_ref().and_then(|_| replay.swbf2_state()));
                     sender.note_replayed_melee(replay.body.as_ref().and_then(|_| replay.swbf2_melee()).map(|m| m.turn_factor));

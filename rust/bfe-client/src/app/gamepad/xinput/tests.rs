@@ -37,6 +37,29 @@ fn flydigi_in_any_slot_can_answer_before_a_silent_raw_device() {
 }
 
 #[test]
+fn an_idle_second_slot_cannot_interrupt_a_slow_look() {
+    let now = Instant::now();
+    let mut slots = Slots::default();
+    let mut out = VecDeque::new();
+    let idle = pad((0x045e, 0x028e), 0);
+    slots.update(0, idle, true, now, &mut out);
+    slots.update(1, pad(VADER, 0x1000), true, now, &mut out);
+    slots.claim(true, false, now, &mut out);
+    assert_eq!(out, [Attached, Button(Key::South, true)]);
+    out.clear();
+    let slow = Some(Sample {
+        ids: Some(VADER),
+        state: reading(0, [0; 2], [0, 0, 10000, 0]),
+    });
+    for _ in 0..8 {
+        slots.update(1, slow, true, now, &mut out);
+        slots.update(0, idle, true, now, &mut out);
+    }
+    assert_eq!(slots.active, Some(1));
+    assert_eq!(out, [Button(Key::South, false), Stick(2, 10000. / 32767.)]);
+}
+
+#[test]
 fn a_standard_press_cancels_its_xinput_copy_but_a_missed_tap_survives() {
     let now = Instant::now();
     for answered in [true, false] {
