@@ -401,6 +401,41 @@ fn a_crossing_in_one_cloud_keeps_other_puffs_flash_and_decal_in_order() {
 }
 
 #[test]
+fn a_crossing_keeps_nearer_flashes_and_overlapping_puffs_above_the_cloud() {
+    for flash in [true, false] {
+        let mut frame = Frame::new(false, &[]);
+        let mut input = [0.; fx::INPUT_LEN];
+        let mut data = [[0.; 21]; 4];
+        let puffs = if flash { 2 } else { 3 };
+        frame.register(0, recipe(false, false));
+        batch(&mut input, 0, 0, puffs, 0);
+        if flash {
+            frame.register(1, recipe(false, true));
+            batch(&mut input, 1, 42, 1, 1);
+        }
+        let bolt = if flash { 2 } else { 1 };
+        frame.register(bolt, recipe(true, true));
+        batch(&mut input, bolt as usize, 63, 1, 2);
+        for (row, z) in data.iter_mut().zip([-6., -4., -3., -5.]) {
+            row[0] = 5.;
+            row[2] = z;
+            row[7] = 0.5;
+        }
+        data[3][7] = 0.05;
+        if !flash {
+            // This puff overlaps the near cloud but misses the bolt itself.
+            data[1][7] = 2.;
+            data[2][0] = 2.8;
+            data[2][7] = 0.2;
+        }
+        frame.publish(&input, data.as_flattened());
+        frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
+        let near = if flash { (1, 0) } else { (0, 2) };
+        assert_eq!(sequence(&frame.order), [(0, 0), (bolt as u16, 0), (0, 1), near]);
+    }
+}
+
+#[test]
 fn a_long_glow_crossing_keeps_its_short_core_in_the_same_layer() {
     let mut frame = Frame::new(false, &[]);
     let mut input = [0.; fx::INPUT_LEN];

@@ -103,6 +103,7 @@ pub(super) const FRONT: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Default)]
 struct Tile {
+    air: u32,
     smoke: u32,
     shot: u32,
     nearest: f32,
@@ -148,18 +149,21 @@ impl Grid {
             .flat_map(move |row| row[start..end].iter_mut())
     }
 
-    // Far to near, require a new rank only after an opposite kind has
-    // covered one of these tiles. Disjoint crossings can share a draw.
-    pub fn smoke(&mut self, rect: Rect, depth: f32) -> u32 {
+    // Carry a raised puff's rank across its whole footprint and on to
+    // nearer sprites. A flash shares the order but cannot hide a shot.
+    pub fn airborne(&mut self, rect: Rect, smoke_depth: Option<f32>) -> u32 {
         let rank = self
             .tiles(rect)
-            .map(|t| t.shot + 1)
+            .map(|t| t.air.max(t.shot + 1))
             .max()
             .unwrap_or(0)
             .max(ORDINARY);
         for t in self.tiles(rect) {
-            t.smoke = t.smoke.max(rank);
-            t.nearest = depth;
+            t.air = rank;
+            if let Some(depth) = smoke_depth {
+                t.smoke = rank;
+                t.nearest = depth;
+            }
         }
         rank
     }

@@ -319,8 +319,7 @@ impl Order {
                     };
                     projection.bounds(row.center, tail, radius + margin)
                 }
-                Layer::Air(r) if row.smoke() => projection.bounds(row.center, row.center, r),
-                Layer::Ground(r) => projection.bounds(row.center, row.center, r),
+                Layer::Air(r) | Layer::Ground(r) => projection.bounds(row.center, row.center, r),
                 _ => Rect::default(),
             };
             changed |= screen != row.screen;
@@ -374,8 +373,8 @@ impl Order {
                     shot.rank = rank;
                 }
             } else {
-                group[0].rank = if first.smoke() {
-                    self.grid.smoke(first.screen, first.depth)
+                group[0].rank = if matches!(first.layer, Layer::Air(_)) {
+                    self.grid.airborne(first.screen, first.smoke().then_some(first.depth))
                 } else if first.kind.enhanced() {
                     FRONT
                 } else {
