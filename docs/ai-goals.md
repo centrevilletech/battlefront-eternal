@@ -147,7 +147,9 @@ What each kind does:
   away to escort a teammate patrol the flag's home region when it has one.
   Enhanced bots first walk into the defense area so a failed approach
   cannot start a patrol far from the stand.
-  They go for the flag again as soon as it drops or returns. A flag defense defends, as the
+  They go for the flag again as soon as it drops or returns. In Enhanced, a ground
+  flag carrier blocked by a low ledge tries to jump onto it if the floor
+  stays raised across the landing. A flag defense defends, as the
   game's defend order does, either the flag itself wherever it is (at home,
   lying, or carried) or the flag's home region (its stand): the game draws a
   number at each new soldier and an odd one defends the flag, so about half

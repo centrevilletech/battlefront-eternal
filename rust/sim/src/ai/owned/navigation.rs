@@ -1829,6 +1829,16 @@ impl Swbf2GotoWorld for World<'_> {
     fn attaches_floorless_goals(&self) -> bool {
         self.w.space.is_none()
     }
+    fn can_jump_ledge(&self, unit: &NavUnit) -> bool {
+        let battle = &self.w.battle;
+        if !crate::battle::f4_tail::enhanced(battle) { return false; }
+        let store = &self.w.sim.store;
+        let character = self.actors.get(Actor(unit.id).reference())
+            .and_then(|binding| binding.target.unit(store)?.character);
+        crate::battle::f4_tail::event_rules_in(battle).and_then(|rules| rules.ctf()).is_some_and(|ctf| {
+            character.is_some_and(|c| ctf.carried_by(c).is_some())
+        })
+    }
     fn objective_area(&self, unit: &NavUnit, point: Vec3) -> bool {
         let store = &self.w.sim.store;
         let post = (|| {

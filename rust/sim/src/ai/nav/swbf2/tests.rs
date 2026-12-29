@@ -49,6 +49,8 @@ pub(in crate::ai::nav) struct TestWorld {
     /// The drop check samples as the walk's does (no ray on a walk up to 1.5 m, then every 1.5 m short of the
     /// end), each sample a drop off the deck or over a pit.
     walk_drops: bool,
+    ledge: Option<f64>,
+    carrier: bool,
 }
 
 impl TestWorld {
@@ -70,6 +72,8 @@ impl TestWorld {
             pits: Vec::new(),
             deck: None,
             walk_drops: false,
+            ledge: None,
+            carrier: false,
         }
     }
 
@@ -191,6 +195,15 @@ impl Swbf2GotoWorld for TestWorld {
         if self.flat {
             (-0.32..=1.25).contains(&p.y).then_some(Vec3::new(p.x, 0., p.z))
         } else { Some(p) }
+    }
+    fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
+        self.carrier
+    }
+    fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        if let Some(height) = self.ledge {
+            return self.on_deck(p.x, p.z).then_some(Vec3::new(p.x, if p.x > 1.0 { height } else { 0.0 }, p.z));
+        }
+        self.step_floor(p)
     }
     fn step_floor(&mut self, p: Vec3) -> Option<Vec3> {
         self.foot(p)
@@ -4034,6 +4047,30 @@ fn a_one_way_arc_takes_no_point_and_a_jump_arc_only_as_the_nearest() {
     let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
     let att = graph.attach_2d(Vec3::new(10., 0., 0.), 1, false);
     assert_eq!((att.kind, att.arc), (0, Some(1)), "the jump arc, as the nearest: {att:?}");
+}
+
+#[test]
+fn a_pressed_flag_carrier_jumps_onto_a_raised_floor_but_never_over_a_pit() {
+    let jumps = |carrier: bool, height, pit| {
+        let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(71);
+        world.carrier = carrier;
+        world.ledge = Some(height);
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Route);
+        if pit { world.pits.push([3.5, -1., 5.5, 1.]); }
+        (0..30).any(|_| {
+            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1., 0., 0.));
+            world.time += 1. / 60.;
+            nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world).jump
+        })
+    };
+    assert!(jumps(true, 0.6, false));
+    assert!(!jumps(true, 0.6, true));
+    assert!(!jumps(true, 0.3, false));
+    assert!(!jumps(false, 0.6, false));
 }
 
 #[test]
