@@ -897,6 +897,7 @@ fn multiplayer_scripts_see_spawn_paths_only_in_the_selected_world() {
     let mut map: serde_json::Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
     map["missions"]["01_arena_match"]["layers"] = serde_json::json!(["FIRST_READ", "abcd", "first_read"]);
     map["layerIndex"] = serde_json::json!({"ABCD": "active"});
+    map["spawns"]["bare"] = serde_json::json!([[9, 0, 9, 0]]);
     let named = |name: &str, points: &[[f64; 3]]| serde_json::json!({"name": name,
         "nodes": points.iter().map(|p| serde_json::json!({"position": p, "rotation": [1, 0, 0, 0]})).collect::<Vec<_>>()});
     map["paths"] = serde_json::json!([named("north_spawn", &[[0.; 3], [1.5, 0., 0.], [-1.5, 0., 0.]]),
@@ -912,6 +913,7 @@ fn multiplayer_scripts_see_spawn_paths_only_in_the_selected_world() {
     let mut w = Root::new();
     admit_developer_mission(&mut w, &files, &options, &selection, MissionPreferences::default()).unwrap();
     let host = w.mission_view().unwrap().host;
+    assert_eq!(spawn_path(host, "SOUTH_SPAWN").unwrap().1.len(), 3, "compact table only");
     assert_eq!(spawn_path(host, "NORTH_SPAWN").unwrap().1.len(), 3);
     assert_eq!(spawn_path(host, "LATE").unwrap().1, [[2., 0., 2., 0.]], "the first of a name wins, as in the game");
     assert_eq!(spawn_path(host, "twin").unwrap().1, [[2., 0., 1., 0.]]);

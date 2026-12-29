@@ -163,7 +163,8 @@ spawn point. The first Kamino objective uses both mechanisms.
 
 Before running the script, the host collects the base map’s spawn paths
 and those from the selected mission layers, in read order. The first path
-of a name is used, whatever its capitalization, as in the game. A saved
+of a name is used, whatever its capitalization, as in the game. The compact
+spawn table supplies names absent from all ordered path lists. A saved
 path handle stays valid across setup and deployment.
 `SetProperty(post, "SpawnPath", name)` can select a path that no post used
 at startup. These additional paths do not change the default spawn order.
