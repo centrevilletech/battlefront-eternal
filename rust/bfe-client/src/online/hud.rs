@@ -2778,12 +2778,13 @@ impl Hud {
     /// Keep this separate from the weapon search, which also feeds controller assist.
     pub(crate) fn space_hit(&self, receiver: &Receiver, replay: &Replay, eye: [f64; 3], far: f64,
         ray: Option<([f64; 3], [f64; 3])>) -> Option<SpaceHit> {
-        use super::space_hulls::{aimed_surface, shown_craft, Surface};
+        use super::space_hulls::{aimed_surface, shown_craft, Sight, Surface};
         let ray = ray.filter(|_| receiver.own.alive && self.reticle_visible && receiver.space.is_some())?;
         let meta = &replay.space.as_ref()?.meta;
         let ships = shown_craft(receiver, Some(meta));
         let ignore = replay.mounted_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
-        let hit = aimed_surface(&mut replay.collision.borrow_mut(), replay.world, ignore, eye, self.sight.aim?, far, &ships)?;
+        let sight = Sight { eye, aim: self.sight.aim?, weapon_origin: ray.0, far };
+        let hit = aimed_surface(&mut replay.collision.borrow_mut(), replay.world, ignore, &meta.data.bounds, sight, &ships)?;
         match hit {
             Surface::Craft(slot, generation) => {
                 let ship = ships.iter().find(|s| s.key() == (slot, generation))?;

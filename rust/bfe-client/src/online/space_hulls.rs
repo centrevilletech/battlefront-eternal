@@ -72,24 +72,37 @@ pub(crate) enum Surface {
     Body(u32),
 }
 
+pub(crate) struct Sight {
+    pub eye: [f64; 3],
+    pub aim: [f64; 3],
+    pub weapon_origin: [f64; 3],
+    pub far: f64,
+}
+
 /// The first surface under the displayed sight. The craft meshes live outside
 /// the ordinary ray query, so stop at cover before testing their hulls.
 pub(crate) fn aimed_surface(
-    collision: &mut CollisionOwner, world: u32, ignore: i32, eye: [f64; 3], aim: [f64; 3],
-    far: f64, ships: &[Ship<'_>],
+    collision: &mut CollisionOwner, world: u32, ignore: i32, bounds: &bfe_sim::space::bounds::SpaceBounds,
+    Sight { eye, aim, weapon_origin, far }: Sight, ships: &[Ship<'_>],
 ) -> Option<Surface> {
-    use bfe_content::collision::mask;
     let delta = std::array::from_fn(|i| aim[i] - eye[i]);
     let length = collision::dot(delta, delta).sqrt();
     if !length.is_finite() || length <= f64::EPSILON || !far.is_finite() || far <= 0. {
         return None;
     }
-    let [dx, dy, dz] = delta.map(|d| d / length);
-    let ray = collision::Ray { ox: eye[0], oy: eye[1], oz: eye[2], dx, dy, dz };
-    let world_hit = collision.ray_hit_masked(world, ray, far, ignore, mask::ORDNANCE | mask::FLYER);
-    let stop = world_hit.as_ref().map_or(far, |(_, hit)| hit.distance);
-    let to = std::array::from_fn(|i| eye[i] + delta[i] / length * stop);
-    if let Some((slot, generation)) = first_craft(&collision.state, eye, to, ships) {
+    let dir = delta.map(|d| d / length);
+    // As for the weapon's building check, see through hangar membranes. The
+    // total distance includes any steps past a shield on the way to a wall.
+    let world_hit = bfe_sim::space::flight::cast_flyer_ray(eye, dir, far, ignore, bounds, collision, world as usize);
+    let stop = world_hit.as_ref().map_or(far, |(_, _, distance)| *distance);
+    // The chase camera can sit behind or inside a parked hull. Check solid
+    // cover from the eye, but only identify craft ahead of the soldier.
+    let depth = collision::dot(std::array::from_fn(|i| weapon_origin[i] - eye[i]), dir);
+    if !depth.is_finite() || depth >= stop {
+        return None;
+    }
+    let point = |distance: f64| std::array::from_fn(|i| eye[i] + dir[i] * distance);
+    if let Some((slot, generation)) = first_craft(&collision.state, point(depth.max(0.)), point(stop), ships) {
         return Some(Surface::Craft(slot, generation));
     }
     Some(Surface::Body(u32::try_from(world_hit?.0).ok()?))
