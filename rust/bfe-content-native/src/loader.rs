@@ -17,7 +17,7 @@ use bfe_render::static_world::{ExtendedBlend, ExtendedRecord, ExtendedSurface};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
-mod actor_draw;
+pub(crate) mod actor_draw;
 mod scenery;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +83,9 @@ pub struct BattleContent {
     /// OverrideTexture or OverrideTexture2 re-skins a shared body: its body's
     /// material textures in the body's order, with the overrides in place.
     pub skins: Vec<(String, Vec<Option<usize>>)>,
+    /// What a 2004 class wears on a bone (Dooku's and Vader's capes), by "<side>/<class>". Only
+    /// drawn, from files outside the content fingerprint. Empty for 2005.
+    pub capes: Vec<(String, crate::capes::Cape)>,
     pub textures: Library,
     pub texture_paths:BTreeMap<String,String>,
     pub effects: Vec<(String, crate::effects::Effects)>,
@@ -99,6 +102,9 @@ pub struct BattleContent {
     pub environment_basins: Vec<[f64; 4]>,
     pub first_person: Option<bfe_presentation::unit_content::FirstPersonInput>,
     pub units: Vec<(String, bfe_presentation::unit_content::Input)>,
+    /// Name and frame rate of the clips each 2004 soldier in `units` has after its body's own: the
+    /// ones the battle's vehicle seats name for their riders.
+    pub rider_clips: Vec<(String, f64)>,
     pub buildings_bvh: BvhTree,
     pub terrain_bvh: Option<BvhTree>,
     /// The definitions derived from `content`, built once on first use.
@@ -599,27 +605,22 @@ impl Loader {
         // a class's textures come from its own side first
         // (`side.texture(name) || anyTexture(name)`).
         let (actors, skins) = load_actors_and_skins(&content, &Default::default(), &resolve, &mut textures, true)?;
-        let mut units: Vec<(String, bfe_presentation::unit_content::Input)> = content
-            .actors
-            .iter()
-            .filter_map(|(name, actor)| {
-                content
-                    .body_clips
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(_, clips)| {
-                        (
-                            name.clone(),
-                            crate::units::soldier(
-                                actor,
-                                clips,
-                                content.battle.anim_meta.get("sets"),
-                            ),
-                        )
-                    })
-            })
-            .collect();
+        let riders = crate::riders::Riders::read(&textures, content.battle.vehicle_def.as_ref(), &content.body_clips);
+        let mut rider_clips = Vec::new();
+        let mut units: Vec<(String, bfe_presentation::unit_content::Input)> = Vec::new();
+        for (name, actor) in &content.actors {
+            let Some((_, clips)) = content.body_clips.iter().find(|(n, _)| n == name) else { continue };
+            let mut drawn = clips.as_ref().clone();
+            if let Some(riders) = &riders {
+                let bones: Vec<String> = actor.bones.iter().map(|bone| bone.name.clone()).collect();
+                let extra = riders.clips(&bones)?;
+                rider_clips = extra.iter().map(|clip| (clip.name.clone(), clip.fps)).collect();
+                drawn.list.extend(extra);
+            }
+            units.push((name.clone(), crate::units::soldier(actor, &drawn, content.battle.anim_meta.get("sets"))));
+        }
         add_walkers(&content, &mut units);
+        let capes = crate::capes::load(&content, &resolve, &mut textures);
         let mut libraries = vec![
             content.battle.props.as_ref().and_then(|v| v.get("effects")),
             content.battle.effects.get("effects"),
@@ -705,9 +706,11 @@ impl Loader {
             sky_flyers,
             actors,
             skins,
+            capes,
             textures,
             texture_paths,
             units,
+            rider_clips,
             first_person,
             effects,
             mission_effects: None,
@@ -1075,9 +1078,11 @@ impl Loader {
             sky_flyers,
             actors,
             skins,
+            capes: Vec::new(),
             textures,
             texture_paths,
             units,
+            rider_clips: Vec::new(),
             first_person: None,
             effects,
             mission_effects,

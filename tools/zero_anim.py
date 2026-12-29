@@ -260,12 +260,60 @@ def decode_clip(bones, frames, data, bone_index):
     return tracks
 
 
+def under(outer, inner):
+    """A joint's samples (qx, qy, qz, qw, tx, ty, tz) seen from its parent's parent."""
+    out = []
+    for at in range(0, len(inner), 7):
+        ax, ay, az, aw, *move = outer[at:at + 7]
+        bx, by, bz, bw, *v = inner[at:at + 7]
+        out += [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+                aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz]
+        t = [2 * (ay * v[2] - az * v[1]), 2 * (az * v[0] - ax * v[2]), 2 * (ax * v[1] - ay * v[0])]
+        turned = [v[0] + aw * t[0] + ay * t[2] - az * t[1], v[1] + aw * t[1] + az * t[0] - ax * t[2], v[2] + aw * t[2] + ax * t[1] - ay * t[0]]
+        out += [turned[k] + move[k] for k in range(3)]
+    return out
+
+
+def write_cape_anims(data, skeleton, parents, out_dir, bank, names, file):
+    """The clips `names` of a worn model's own bank into <file>.json and
+    <file>.bin, on the model's bones. The bank keys its root twice, a
+    reference first; the last key drives it. Vader's bank also has a joint
+    his cape's model leaves out, between the root and every bone under it:
+    those bones take it into their own keys."""
+    index = {crc(name): i for i, name in enumerate(skeleton)}
+    clips = {}
+    floats = array.array("f")
+    for body, end in nodes(data, b"zaa_"):
+        if node_name(data, body, end) != bank:
+            continue
+        bin_c = child(data, body, end, b"BIN_")
+        parsed, curves = parse_bank(data[bin_c[0]:bin_c[1]])
+        for name in names:
+            found = next((clip for clip in parsed if clip[0] == crc(name)), None)
+            if found is None or name in clips:
+                continue
+            _, _, frames, bones = found
+            left_out = {bone[0]: -1 - i for i, bone in enumerate(bones) if bone[0] not in index}
+            tracks = dict(decode_clip(bones, frames, curves, {**index, **left_out}))
+            for joint in reversed([i for i in tracks if i < 0]):
+                for i, samples in tracks.items():
+                    if i >= 0 and parents[i] == 0:
+                        tracks[i] = under(tracks[joint], samples)
+            kept = {i: samples for i, samples in tracks.items() if i >= 0}
+            clips[name] = {"frames": frames, "flags": 0, "offset": len(floats), "tracks": list(kept), "travel": [0.0, 0.0, 0.0]}
+            for samples in kept.values():
+                floats.extend(samples)
+    write_text_lf(out_dir / f"{file}.json", json.dumps({"fps": FPS, "bones": skeleton, "clips": clips}))
+    (out_dir / f"{file}.bin").write_bytes(floats.tobytes())
+    return clips
+
+
 def write_anims(data, skeleton, out_dir, banks=BANKS, names=None, file="anims"):
     """Decode banks for one skeleton into <file>.json and <file>.bin: by
     default the soldier banks, matched against the soldier clip names."""
     bone_index = {crc(name): i for i, name in enumerate(skeleton)}
     root = bone_index.get(crc("DummyRoot"))
-    names = names or clip_names()
+    names = clip_names() if names is None else names
     clips = {}
     floats = array.array("f")
     for body, end in nodes(data, b"zaa_"):
@@ -298,3 +346,18 @@ def write_anims(data, skeleton, out_dir, banks=BANKS, names=None, file="anims"):
     write_text_lf(out_dir / f"{file}.json", json.dumps(meta))
     (out_dir / f"{file}.bin").write_bytes(floats.tobytes())
     return clips
+
+
+def write_rider_clips(data, skeleton, out_dir):
+    """The soldier banks' clips no name of ours matches, by CRC, into
+    riders.json and riders.bin. A vehicle's seat names its rider's own clip
+    (the snowspeeder's pilot and gunner, the gunship's passenger), so the
+    drawing binds these to the seats of its battle. They stay out of anims.*,
+    which the simulation reads and online play compares."""
+    known = clip_names()
+    names = {}
+    for body, end in nodes(data, b"zaa_"):
+        if node_name(data, body, end) in BANKS:
+            bin_c = child(data, body, end, b"BIN_")
+            names.update({clip[0]: f"{clip[0]:08x}" for clip in parse_bank(data[bin_c[0]:bin_c[1]])[0] if clip[0] not in known})
+    return write_anims(data, skeleton, out_dir, names=names, file="riders")
