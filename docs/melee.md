@@ -41,7 +41,9 @@ weapon ODF blade and damage fields.
   - Fails closed on unresolved or zero-duration state animation clips (naming
     machine hash, state, and clip), missing `DeflectAngle`, unknown keys,
     unknown tokens/units, negative durations or damages, dangling state
-    references, and invalid `WeaponMeleeSpec`. Trailing ignored numeric slots on
+    references, and invalid `WeaponMeleeSpec`. Within `AnimatedMove`, the game
+    reads horizontal velocity and conditions and skips other fields, including
+    `VelocityY`. Trailing ignored numeric slots on
     `AnimatedMove` and `Transition` are skipped explicitly.
 
 - **Deterministic 60 Hz combo state machine and 2005 mover hook (`combo/mod.rs`)**:

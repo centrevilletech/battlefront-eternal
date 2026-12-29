@@ -5,6 +5,21 @@ use serde_json::Value;
 
 const SLOTS: usize = 8;
 
+/// An unresolved 2005 terrain detail name leaves the neutral detail
+/// sampler bound. A named file in the table must still load successfully.
+pub(super) fn detail_path<'a>(
+    layers: &'a std::collections::BTreeMap<String, String>,
+    name: Option<&str>,
+    optional: bool,
+) -> Result<Option<&'a str>, &'static str> {
+    let Some(name) = name else { return Ok(None) };
+    match layers.get(&name.to_lowercase()) {
+        Some(path) => Ok(Some(path)),
+        None if optional => Ok(None),
+        None => Err("missing terrain detail sampler"),
+    }
+}
+
 /// Legacy maps stored eight paint bytes even for a nine-layer palette.
 /// Recovery only applies to an identical image, scale and projection.
 /// The original weights sum to 255, so the missing contribution is exact.
@@ -43,6 +58,15 @@ mod tests {
     use serde_json::json;
 
     const IMAGES: [usize; 9] = [3, 2, 2, 5, 6, 6, 1, 2, 2];
+
+    #[test]
+    fn only_optional_detail_can_name_an_absent_texture() {
+        let layers = std::collections::BTreeMap::from([("grain".into(), "grain.dds".into())]);
+        assert_eq!(detail_path(&layers, Some("Grain"), true), Ok(Some("grain.dds")));
+        assert_eq!(detail_path(&layers, Some("missing"), true), Ok(None));
+        assert!(detail_path(&layers, Some("missing"), false).is_err());
+        assert_eq!(detail_path(&layers, None, false), Ok(None));
+    }
 
     #[test]
     fn recovers_blank_and_mixed_ground_without_changing_complete_rows() {

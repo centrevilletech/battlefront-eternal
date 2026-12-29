@@ -42,6 +42,23 @@ fn tick(m: &ComboMachine, s: &mut ComboState, i: ComboInput) -> StepOutput {
 }
 
 #[test]
+fn animated_move_reads_horizontal_velocity_and_skips_unhandled_fields() {
+    let movement = |z| load(vec![state("IDLE", vec![
+        attr("Duration", json!([0])),
+        json!({"key":"AnimatedMove","children":[
+            {"key":"VelocityY","values":[12]},
+            {"key":"VelocityX","values":[-2]},
+            {"key":"Other","values":[7]},
+            {"key":"VelocityZ","values":[z]}
+        ]}),
+    ])]);
+    let m = movement(json!(5)).unwrap();
+    let am = m.states[0].animated_move.as_ref().unwrap();
+    assert_eq!((am.velocity_x, am.velocity_z), (-2., 5.));
+    assert!(movement(json!("broken")).is_err());
+}
+
+#[test]
 fn finite_clips_return_to_the_named_neutral_state() {
     let m = load(vec![
         state("CATCH_SABRE", vec![attr("Animation", json!(["fold"]))]),
