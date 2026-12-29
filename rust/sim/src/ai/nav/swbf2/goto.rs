@@ -358,6 +358,14 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn objective_approach_radius(&self, _unit: &NavUnit, _point: Vec3) -> Option<f64> {
         None
     }
+    /// A soldier responding to an enemy flag pickup can follow a one-way jump down to a lower deck.
+    fn enemy_has_flag(&self, _unit: &NavUnit) -> bool {
+        false
+    }
+    /// Enhanced ground flag carriers can jump onto a low ledge after pressing against it.
+    fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
+        false
+    }
     fn objective_area(&self, _unit: &NavUnit, _point: Vec3) -> bool {
         false
     }
@@ -801,6 +809,33 @@ fn build_local_leg(
     None
 }
 
+/// A one-way jump can lead to a lower deck. Check both the near side of
+/// the landing and the authored centre, avoiding a random point on its rim.
+/// Keep the actual height for steering in the air.
+fn lower_landing(from: Vec3, to: Vec3, world: &mut dyn Swbf2GotoWorld) -> Option<Vec3> {
+    use super::walk::MAX_DROP;
+    let distance = v8math::hypot(to.x - from.x, to.z - from.z);
+    if !(JUMP_TRIGGER_REACH..=2.0 * MAX_DROP).contains(&distance) || !world.corner_room(6) {
+        return None;
+    }
+    // Look from the takeoff level first so we never target a deck through another floor.
+    let mut probe = |t: f64| {
+        let mut p = Vec3::new(from.x + (to.x - from.x) * t, from.y, from.z + (to.z - from.z) * t);
+        world.corner_floor_below(p).or_else(|| {
+            p.y -= MAX_DROP;
+            world.corner_floor_below(p)
+        })
+    };
+    let deck = probe(1.0)?;
+    let drop = from.y - deck.y;
+    if drop <= MAX_DROP || drop > 2.0 * MAX_DROP { return None; }
+    for reach in [JUMP_TRIGGER_REACH, (JUMP_TRIGGER_REACH + distance) * 0.5] {
+        let floor = probe(reach / distance)?;
+        if (floor.y - deck.y).abs() > 0.75 { return None; }
+    }
+    Some(deck)
+}
+
 impl super::super::route::MapNavigation {
     /// Consume one-shot jump (`0x20`) or jet-jump (`0x40`) node flags when the
     /// executor steps onto a flagged node while grounded. Returns `true` when
@@ -845,16 +880,41 @@ impl super::super::route::MapNavigation {
                 return false;
             }
             let (ux, uz) = (dx / h, dz / h);
-            let edge_look = v8math::min(JUMP_EDGE_LOOK, h);
+            let landing = self.swbf2.as_ref().and_then(|state| {
+                let leg = state.legs.get(control)?.as_ref()?;
+                let graph = state.graph.as_ref()?;
+                let arc = graph.arcs.get(leg.arc?)?;
+                if !arc.one_way() || !arc.jump() || !world.enemy_has_flag(unit) { return None; }
+                Some((graph.hubs.get(arc.end)?.pos(), leg.radius, leg.mask))
+            });
+            let edge_look = v8math::min(if landing.is_some() { JUMP_WALL_LOOK } else { JUMP_EDGE_LOOK }, h);
             let ahead = Vec3::new(
                 unit.position.x + ux * edge_look,
                 unit.position.y,
                 unit.position.z + uz * edge_look,
             );
-            let at_edge = world.step_floor(ahead).is_none();
+            // A low rail is floor to the step probe and can sit just below the knee ray.
+            let at_edge = world.step_floor(ahead).is_none_or(|floor| {
+                landing.is_some() && floor.y - unit.position.y > crate::movement::soldier::STEP_HEIGHT
+            });
             let at_wall = !at_edge
                 && world.wall_between(unit.position, wp, v8math::min(JUMP_WALL_LOOK, h));
             if !at_edge && !at_wall && h > JUMP_TRIGGER_REACH {
+                return false;
+            }
+            // The ordinary floor check rejects decks more than one drop below.
+            if let Some(deck) = landing.and_then(|(centre, radius, mask)| {
+                if !self.common.barriers.point_clear(centre, radius, mask).0 { return None; }
+                lower_landing(unit.position, centre, world)
+            }) {
+                node.flag &= !NODE_FLAG_JUMP;
+                let state = self.swbf2.as_mut().unwrap();
+                let leg = state.legs[control].as_mut().unwrap();
+                leg.movement = super::walk::PARAPET_DROP;
+                leg.end = deck;
+                let mut dir = Vec3::new(deck.x - unit.position.x, 0., deck.z - unit.position.z);
+                normalize(&mut dir);
+                state.set_jump_pending_directed(control, dir);
                 return false;
             }
             // Verify a reachable landing floor within one foot-jump's reach before
@@ -1105,6 +1165,7 @@ impl super::super::route::MapNavigation {
             wp_slot.anchor_x = pos.x;
             wp_slot.anchor_z = pos.z;
             wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
+            wp_slot.leapt = false;
         }
         let Some(c) = contact else {
             wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
@@ -1132,6 +1193,22 @@ impl super::super::route::MapNavigation {
         if wp_slot.pressed < WALL_PRESS_TRIGGER {
             return;
         }
+        // A sidestep rejoins the same line when the floor itself is just too high to step onto.
+        // Require a raised landing all the way across the jump, so a railing over a drop fails.
+        // Something above the floor can still stop the jump, so it takes turns with the sidestep.
+        const LANDING: [f64; 6] = [1.5, 2.0, 3.0, 4.0, 5.0, 6.0];
+        if !wp_slot.leapt && unit.kind == kind::SOLDIER && world.can_jump_ledge(unit) && world.corner_room(LANDING.len() as u32)
+            && LANDING.into_iter().all(|d| {
+                let p = Vec3::new(pos.x + ux * d, pos.y, pos.z + uz * d);
+                world.corner_floor(p).is_some_and(|f| f.y - pos.y > crate::movement::soldier::STEP_HEIGHT)
+            })
+        {
+            wp_slot.pressed = 0.0;
+            wp_slot.leapt = true;
+            self.swbf2.as_mut().unwrap().set_jump_pending_directed(control, Vec3::new(ux, 0.0, uz));
+            return;
+        }
+        wp_slot.leapt = false;
         let (tx, tz) = (nz, -nx);
         let mut chosen = if wp_slot.side != 0.0 {
             wp_slot.side
@@ -1218,7 +1295,9 @@ impl super::super::route::MapNavigation {
             analogs_with_turn(unit, Some(&request), aim, dt, facing, hold_used, bot_turn(unit), true);
         if request.valid {
             let mut target_wp = request.waypoint;
-            if v8math::abs(unit.position.y - target_wp.y) > LANDING_Y_REPROJECT_THRESHOLD {
+            if let Some(leg) = active_leg.filter(|l| l.movement == super::walk::PARAPET_DROP) {
+                target_wp = leg.end;
+            } else if v8math::abs(unit.position.y - target_wp.y) > LANDING_Y_REPROJECT_THRESHOLD {
                 let probe = Vec3::new(target_wp.x, unit.position.y, target_wp.z);
                 target_wp.y = world.landing_floor(probe).map_or(unit.position.y, |f| f.y);
             }

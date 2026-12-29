@@ -80,6 +80,8 @@ pub(crate) struct WallPress {
     /// A sidestep has ended: the walk plans its way again from where the soldier stands, rather than cutting back
     /// to its old line (a rule of ours).
     pub rejoin: bool,
+    /// The last press here ended in a jump at a raised floor. With no progress since, the next one steps aside.
+    pub leapt: bool,
 }
 
 /// 2005 navigation state attached to `Nav` only for `GameFamily::Swbf2` maps.
