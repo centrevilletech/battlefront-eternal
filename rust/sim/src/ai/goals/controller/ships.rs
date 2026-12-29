@@ -9,6 +9,7 @@
 use super::{horizontal, life_draw, nearest_soldier_hub, object_subject, spread, BotView, Changes, EntRef, GoalCore, Mounted, Plan, Running, Services,
     Subject, Vec3, World, ATTACK_RANGE};
 use crate::ai::control::world::AiWorld;
+use crate::ai::nav::swbf2::Swbf2Graph;
 use crate::ai::owned::entities::Entity;
 use crate::battle::rules::events::ObjectHandle;
 use crate::battle::rules::objects::ObjectServices;
@@ -16,7 +17,7 @@ use crate::battle::script::state::{CriticalSystemRecord, MAX_CRITICAL_SYSTEMS};
 use crate::gen::Store;
 use crate::space::objects::SpaceTurretPilotType;
 
-/// A system counts as walkable when the nearest navigation hub is this near it across the deck, and the
+/// A system or station counts as walkable when the nearest navigation hub is this near it across the deck, and the
 /// soldier's deck this near its height.
 const HUB_REACH: f64 = 25.0;
 const DECK_REACH: f64 = 15.0;
@@ -118,10 +119,7 @@ impl Ships {
         }
         let graph = world.rows.state.navigation.nav.swbf2.as_ref().and_then(|s| s.graph.as_ref());
         for system in &mut self.systems {
-            system.hub = system.subject.zip(graph).and_then(|(subject, graph)| {
-                nearest_soldier_hub(graph, subject.position)
-                    .filter(|&hub| horizontal(graph.hubs[hub].pos(), subject.position) <= HUB_REACH + graph.hubs[hub].radius)
-            });
+            system.hub = system.subject.zip(graph).and_then(|(subject, graph)| deck_hub(graph, subject.position));
         }
     }
 
@@ -143,6 +141,34 @@ impl Ships {
             ok.then_some(index)
         })
     }
+}
+
+fn deck_hub(graph: &Swbf2Graph, at: Vec3) -> Option<usize> {
+    nearest_soldier_hub(graph, at)
+        .filter(|&hub| horizontal(graph.hubs[hub].pos(), at) <= HUB_REACH + graph.hubs[hub].radius)
+}
+
+/// Require a nearby deck and use the walker's own hub and corridor attachments.
+/// The nearest hub centre can belong to an isolated disc outside the walk.
+pub(in crate::ai) fn station_reachable(graph: &Swbf2Graph, from: Vec3, to: Vec3) -> bool {
+    if (from.y - to.y).abs() > DECK_REACH { return false; }
+    let mask = super::super::reach::SOLDIER_MASK;
+    graph.hubs.iter().any(|hub| hub.valid && hub.mask & mask != 0 && horizontal(hub.pos(), to) <= HUB_REACH + hub.radius)
+        && graph.best_hub_route_2d(from, to, mask, false).is_some()
+}
+
+/// Only a pilot still roaming on foot may leave that walk for a station.
+/// Keep existing seat claims and attacks aboard the enemy ship.
+pub(super) fn free_pilot<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
+    world: &World<'_, '_, C, M, S>, view: BotView, team: u8,
+) -> bool {
+    let Some(Entity::Unit(body)) = world.rows.state.entities.get(view.unit) else { return false };
+    let w = &*world.rows.w;
+    let Some(unit) = w.sim.store.unit.get(body) else { return false };
+    w.space().is_some_and(|space| space.repair_classes.contains(&unit.class_name))
+        && !w.in_space_craft(body)
+        && w.space_pilot_view(body).is_none_or(|p| p.phase == crate::space::pilots::PilotPhase::Free)
+        && ship_at(world, world.unit_scalars(view.unit).position).is_none_or(|(ship, _)| ship == i32::from(team))
 }
 
 /// The team whose ship a place is aboard: the owner of the hangar opening nearest it.

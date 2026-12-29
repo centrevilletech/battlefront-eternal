@@ -477,6 +477,20 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
         })
     }
     fn combat_repair_target(&mut self,unit:UKey)->Option<UKey> {self.rows.repair_target(unit)}
+    fn repairable_station(&self, unit: UKey, weapon: usize, target: UKey) -> bool {
+        use super::entities::Entity;
+        let Some(Entity::BuildingService(building)) = self.rows.state.entities.get(target) else { return false };
+        let Some(Entity::Unit(body)) = self.rows.state.entities.get(unit) else { return false };
+        let w = &*self.rows.w;
+        let Some(soldier) = w.sim.store.unit.get(body) else { return false };
+        let Some(tool) = soldier.combat.weapons.get(weapon) else { return false };
+        let def = &tool.level(self.rows.definitions.class(tool.def)).repair;
+        crate::units::f3_props::repairable_station(w, building, def, soldier.team)
+    }
+    fn station_reachable(&self, from: Vec3, to: Vec3) -> bool {
+        self.rows.state.navigation.nav.swbf2.as_ref().and_then(|s| s.graph.as_ref())
+            .is_some_and(|graph| crate::ai::goals::controller::ships::station_reachable(graph, from, to))
+    }
     fn repair_matches(&self,target:UKey,current:UKey)->bool {self.rows.state.entities.repair_matches(target,current)}
     fn classes_needs(&self,unit:UKey,ammo:bool)->bool {
         if ammo {return self.rows.needs_ammo(unit);}

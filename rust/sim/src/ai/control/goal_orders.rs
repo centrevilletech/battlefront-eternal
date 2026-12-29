@@ -1,9 +1,9 @@
 //! The operations the goal bots of the 2005 game's modes perform on this
 //! controller. Only the goal bots call them; a 2004 battle never does.
 //!
-//! A goal bot carries a base order in its command queue: a wait order the
-//! goal bots steer, or the objective order for a command post. Everything
-//! the released controller queues for a bot (a fight, a squad order,
+//! A goal bot carries a base order in its command queue. The goal bots steer
+//! a wait, send him to a command post or give a pilot one station to repair.
+//! Everything the released controller queues for a bot (a fight, a squad order,
 //! boarding, recovery) keeps its place and its turn:
 //!
 //! - a changed base order replaces the base order where it sits;
@@ -19,7 +19,7 @@
 use super::controller::{goal, CommandQueue, SourceGoal, COMMAND_CAPACITY};
 use super::agents::AgentKind;
 use super::world::{AiWorld, Draws, EntRef, GotoMode, Policy, UKey};
-use super::{helpers, Core};
+use super::{classes, helpers, Core};
 use super::super::nav::math::Vec3;
 
 /// The `mode` of a base order the goal bots wrote. The released controller
@@ -52,6 +52,12 @@ impl Base {
 /// An order the goal bots wrote as a base order.
 pub fn is_goal_base(order: &SourceGoal) -> bool {
     order.mode == GOAL_ORDER && (order.kind == goal::WAIT || order.kind == goal::OBJECTIVE)
+}
+
+/// A single repair job in place of a command post. Only the goal bots set
+/// ref_a on an objective order. A wreck must keep its own service reference.
+pub(super) fn station_target(order: &SourceGoal) -> Option<EntRef> {
+    if order.kind == goal::OBJECTIVE && order.mode == GOAL_ORDER { order.ref_a } else { None }
 }
 
 /// A goal attack on a designated target.
@@ -116,6 +122,53 @@ pub(crate) fn publish_base(queue: &mut CommandQueue, post: usize) {
 }
 
 impl Core {
+    pub(crate) fn repairing_station(&self, ci: usize) -> bool {
+        let orders = &self.controllers[ci].commands;
+        !orders.current_done && station_target(&orders.current).is_some()
+    }
+
+    /// Check on the wait agent's think tick, after its normal interrupts.
+    /// Claim before the next pilot scans, even if both think on this tick.
+    pub(super) fn try_station<W: AiWorld + ?Sized>(&mut self, w: &mut W, ci: usize) -> bool {
+        let now = self.now(w);
+        let c = &mut self.controllers[ci];
+        let Some(at) = c.station_scan else { return false };
+        if now < at || !is_goal_base(&c.commands.current) || c.target.is_some()
+            || c.commands.latch || !c.commands.queue.is_empty() { return false; }
+        c.station_scan = Some(now + classes::JOB_INTERVAL);
+        let Some(unit) = c.unit else { return false };
+        let body = w.unit_scalars(unit);
+        // Mission rules use -1 for unlimited reinforcements.
+        if w.tickets(body.team) != Some(-1.0) && self.low_tickets(w, body.team) { return false; }
+        let candidates = self.classes_query(w, body.position, classes::JOB_RADIUS, classes::JOB_CAP, true, &|core, world, key| {
+            let target = world.unit(key);
+            target.building_alive.is_some() && classes::service_alive(&target) && classes::needs(&target, false)
+                && core.relation(body.team, target.team) >= 0.0
+        });
+        let mut best = None;
+        let mut nearest = f64::INFINITY;
+        for key in candidates {
+            let target = w.unit_scalars(key);
+            let distance = super::vec::distance_sq(body.position, target.position);
+            if distance >= nearest { continue; }
+            let Some(tool) = self.service_weapon(w, ci, key, false) else { continue };
+            if !w.classes_repair_weapon(unit, tool) || !w.repairable_station(unit, tool, key)
+                || self.repair_reserved(w, ci, key, false) || self.futile_for(w, ci, key, false)
+                || !w.station_reachable(body.position, target.position) { continue; }
+            nearest = distance;
+            best = Some(EntRef { unit: key, generation: target.generation });
+        }
+        let Some(target) = best else { return false };
+        let mut order = SourceGoal::objective(None);
+        order.mode = GOAL_ORDER;
+        order.ref_a = Some(target);
+        if !self.controllers[ci].commands.prepend_one(order) { return false; }
+        // A fresh wait can follow a finished job before its reservation expires.
+        self.repair.reservations.retain(|r| r.owner.unit != unit);
+        self.reserve_repair(EntRef { unit, generation: body.generation }, target, false, now);
+        true
+    }
+
     pub(crate) fn goal_publications(&mut self, enabled: bool) {
         self.objective_publication = if enabled { Self::event_objective } else { Self::released_objective };
     }
@@ -310,6 +363,15 @@ impl<'a> GoalCore<'a> {
 
     pub fn set_base(&mut self, ci: usize, base: Base) -> Change { set_base(&mut self.core.controllers[ci].commands, base) }
 
+    /// Keep a running service until it finishes or an interrupt takes over.
+    /// Only an actual roaming wait may start another one.
+    pub fn station_duty(&mut self, ci: usize, eligible: bool) -> bool {
+        let eligible = eligible && self.core.options.bind.classes;
+        let scan = &mut self.core.controllers[ci].station_scan;
+        if eligible { scan.get_or_insert(0.0); } else { *scan = None; }
+        eligible && self.core.repairing_station(ci)
+    }
+
     /// Request a command-post objective for a bot that currently has none.
     pub fn request_objective<W: AiWorld + ?Sized>(
         &mut self, w: &mut W, d: &mut dyn Draws, ci: usize, exclude_previous: bool,
@@ -446,6 +508,7 @@ impl<'a> GoalCore<'a> {
     /// afresh, as after a respawn, so no route, look or agent of theirs stays.
     pub fn retire<W: AiWorld + helpers::World + ?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, character: usize, steered: bool) {
         let Some(ci) = self.core.controller_of_character(character) else { return };
+        self.core.controllers[ci].station_scan = None;
         let tagged = retire_orders(&mut self.core.controllers[ci].commands);
         if !(tagged || steered) || self.core.controllers[ci].unit.is_none() {
             return;
