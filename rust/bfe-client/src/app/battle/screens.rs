@@ -54,10 +54,10 @@ impl<T> Presentation<T> {
 }
 
 pub(super) fn apply_screen_bindings(screens: &mut Screens, settings: &bfe_interface::Settings) {
+    screens.flag_goal_hint = crate::app::text_language::caption(screens.flag_goal).into();
     // AIMING RETICLE: Enhanced unless it says "classic", as for the 2004 reticle.
     screens.reticle.enhanced = settings.get_string("reticleEffects") != "classic";
     screens.tooltips = settings.get_bool("gameplayTips");
-    screens.flag_goal_hint = crate::app::text_language::caption(screens.flag_goal).into();
     // The game pad's captions stay through a settings change (`set_pad_captions`).
     if screens.pad_hints.is_empty() {
         screens.takeoff_key = crate::app::control_strings::takeoff_caption(GameFamily::Swbf2, settings, |key| {

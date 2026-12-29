@@ -99,14 +99,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn german_keys_carry_their_german_names() {
-        assert_eq!(german_key("CONTROL"), Some("STRG"));
-        assert_eq!(german_key("PAGE UP"), Some("BILD AUF"));
-        assert_eq!(german_key("LEFT"), Some("PFEIL LINKS"));
-        assert_eq!(german_key("W"), None, "a letter is its own name");
-    }
-
-    #[test]
     fn the_flag_carriers_instruction_is_translated_in_both_catalogues() {
         for raw in [include_str!("catalogue-de.json"), include_str!("catalogue-fr.json")] {
             let map: Dictionary = serde_json::from_str(raw).unwrap();
@@ -114,6 +106,14 @@ mod tests {
                 assert!(map.get(key).is_some_and(|v| !v.is_empty()), "missing translation for {key}");
             }
         }
+    }
+
+    #[test]
+    fn german_keys_carry_their_german_names() {
+        assert_eq!(german_key("CONTROL"), Some("STRG"));
+        assert_eq!(german_key("PAGE UP"), Some("BILD AUF"));
+        assert_eq!(german_key("LEFT"), Some("PFEIL LINKS"));
+        assert_eq!(german_key("W"), None, "a letter is its own name");
     }
 
     #[test]
