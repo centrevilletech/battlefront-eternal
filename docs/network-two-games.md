@@ -994,7 +994,12 @@ Space matches). Two carriers:
   `PilotControls` tick by tick on the server's 60 Hz schedule (`ack_tick + 1`
   through the newest stamped command, merging same-tick commands and repeating
   held controls across gaps) through the same flight, chair, and attitude
-  extrapolation math, feeding the same cockpit builder used locally. Steady
+  extrapolation math, feeding the same cockpit builder used locally. A gun
+  worked from a chair runs the server's own aim and fire steps on those
+  controls (`rust/bfe-client/src/online/ship_gun.rs`): the drawn barrel turns
+  after the player's aim at the gun's speed, his shot, its flash and its sound
+  leave that barrel at once, and the server's copy of the same shot is not
+  shown again. What a shot hits is the server's to say. Steady
   Space field validation, decoding, snapshot publication, and prediction run
   with zero heap allocations into pre-reserved buffers.
 
@@ -1012,7 +1017,8 @@ matches). Two shared world fields:
 - `id = 0` (`tag = 0`, live guided, homing, bomb and timebomb rounds):
   `rev:u16`, `tag:u8 = 0`, `count:u8` (at most 44), then 19 bytes per round
   (`slot:u8`, `serial:u16`, `weapon_idx:u8`, `position:[u24; 3]`,
-  `velocity:[i16; 3]` at 0.125 m/s).
+  `velocity:[i16; 3]` at 0.125 m/s; a faster round's velocity is scaled whole
+  to fit, so it keeps its direction).
 - `id = 1` (`tag = 1`, launches, impacts and destruction bursts across the
   current and preceding 20 Hz publication windows, capped at 896 bytes):
   `rev:u16`, `tag:u8 = 1`, `launch_count:u8` (at most 32), `impact_count:u8`

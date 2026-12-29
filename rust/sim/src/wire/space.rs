@@ -136,11 +136,15 @@ pub fn decode_pos_u24(bounds: &PositionBounds, codes: [u32; 3]) -> [f64; 3] {
     std::array::from_fn(|a| min[a] + f64::from(codes[a]) / MAX_U24 * extent[a])
 }
 
+/// A velocity past the codes' range keeps its direction and loses only speed:
+/// the fastest ship guns fire at several times what fits.
 #[inline]
 pub fn encode_vel(vel: [f64; 3], scale: f64) -> [i16; 3] {
-    vel.map(|v| {
-        let x = if v.is_finite() { v } else { 0.0 };
-        js_max(-32767.0, js_min(32767.0, js_round(x * scale))) as i16
+    let codes = vel.map(|v| if v.is_finite() { v * scale } else { 0.0 });
+    let most = codes.iter().fold(32767.0, |most: f64, c| js_max(most, c.abs()));
+    codes.map(|c| {
+        let x = if most > 32767.0 { c / most * 32767.0 } else { c };
+        js_max(-32767.0, js_min(32767.0, js_round(x))) as i16
     })
 }
 
@@ -2261,6 +2265,18 @@ pub(crate) fn write_own_space_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shot_faster_than_its_codes_keeps_its_direction() {
+        // A ship's rapid gun: 20 km/s, five times what a code holds.
+        for fired in [[-18534.998, 29.147, 7513.521], [-20000., 1200., -340.], [3000., 4095.875, -10.]] {
+            let sent = decode_vel(encode_vel(fired, 8.0), 8.0);
+            let length = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let along = (0..3).map(|k| fired[k] * sent[k]).sum::<f64>() / (length(fired) * length(sent));
+            assert!(along > 1. - 1e-8, "{fired:?} arrives as {sent:?}");
+        }
+        assert_eq!(encode_vel([120.5, -4095.875, f64::NAN], 8.0), [964, -32767, 0], "what fits is sent as it is");
+    }
     use crate::space::flight::SpaceVehiclePad;
 
     #[test]

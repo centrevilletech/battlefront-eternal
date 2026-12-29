@@ -429,6 +429,8 @@ pub struct Sound {
     vo_asked: Vec<(String, u64)>,
     // 2005 space battle audio tracking (pre-allocated, zero steady-state heap allocations).
     space_tick: Option<u32>,
+    /// The last shot heard of the player's own ship gun.
+    own_ship_shot: u32,
     reset_space: bool,
     space_hull_lives: Box<[Option<u32>; MAX_SPACE_HULLS]>,
     space_hull_tricks: Box<[bfe_sim::space::flight::SpaceTrick; MAX_SPACE_HULLS]>,
@@ -542,6 +544,7 @@ impl Sound {
             enhanced_loaded: 0,
             headphones: prepared.headphones,
             space_tick: None,
+            own_ship_shot: 0,
             reset_space: false,
             space_hull_lives: Box::new([None; MAX_SPACE_HULLS]),
             space_hull_tricks: Box::new([bfe_sim::space::flight::SpaceTrick::None; MAX_SPACE_HULLS]),
@@ -2057,7 +2060,10 @@ impl Sound {
         }
         runtime.phase.observe_emitter(&own_row);
         if let Some(history) = &receiver.space {
-            self.sync_space(history, receiver.clock.shown);
+            let space = prediction.and_then(|p| p.space.as_deref());
+            let own = history.sample(receiver.clock.shown)
+                .and_then(|(frame, alpha)| space?.gun.placed(space?.override_pose.as_ref(), frame, alpha));
+            self.sync_space(history, receiver.clock.shown, own);
         }
         if receiver.hero_audio.is_some() {
             self.sync_hero_audio(receiver);
@@ -2557,7 +2563,7 @@ impl Sound {
     /// Feeds 2005 space battle facts (all fighters, turrets, weapons, hits,
     /// expiries, destructions, doors, and flying ordnance) into the audio
     /// control runtime with zero heap allocations.
-    pub(crate) fn sync_space(&mut self, history: &crate::local::space::History, shown: f64) {
+    pub(crate) fn sync_space(&mut self, history: &crate::local::space::History, shown: f64, own: Option<super::ship_gun::Placed<'_>>) {
         if self.runtime.phase.family() != bfe_family::GameFamily::Swbf2 {
             return;
         }
@@ -2584,6 +2590,15 @@ impl Sound {
         let mut hull_fired = [0u8; MAX_SPACE_HULLS];
         let mut hull_changed = [0u8; MAX_SPACE_HULLS];
         let mut turret_fired = [false; MAX_SPACE_TURRETS];
+
+        // The player's own ship gun is heard as he fires it: once a tick, as one launch is.
+        let (mut heard, last) = (None, self.own_ship_shot);
+        for (shot, position, _) in own.iter().flat_map(|gun| gun.since(last)) {
+            self.own_ship_shot = shot.serial;
+            if heard.replace(shot.tick) != Some(shot.tick) {
+                runtime.phase.push_space_audio_event(SpaceAudioEvent::RoundFired { weapon_hash: shot.weapon, position });
+            }
+        }
 
         // Drain every fixed tick elapsed since the previous audio step so no
         // single-tick shot, hit, expiry, trick, weapon switch, death, or door
@@ -2631,7 +2646,11 @@ impl Sound {
                     turret_fired[ti] = true;
                 }
             }
+            let window = [new.prev_tick.unwrap_or(new.tick), new.tick];
             for &(weapon_hash, position) in &new.launches {
+                if own.as_ref().is_some_and(|gun| gun.answered(weapon_hash, window, position).is_some()) {
+                    continue;
+                }
                 runtime.phase.push_space_audio_event(SpaceAudioEvent::RoundFired {
                     weapon_hash,
                     position,
@@ -4301,7 +4320,7 @@ mod batch_tests {
                 start[event::KIND] = event_kind::START as f64;
                 sound.runtime.events.push(start);
             }
-            sound.sync_space(history, shown);
+            sound.sync_space(history, shown, None);
             sound.runtime.step(&mut sound.queries);
         };
 

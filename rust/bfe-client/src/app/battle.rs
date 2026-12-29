@@ -3906,9 +3906,16 @@ impl BattleController {
         // Apply the sight once, after assist and before local and online delivery
         // split. Pending commands retain the sensitivity they were sampled with.
         if self.live_turret_input(active_gameplay) {
-            let rates = self.rate_turret();
+            use crate::online::cameras::Turning;
+            let turning = if self.authority.receiver().in_space_chair() {
+                Turning::Chair
+            } else if self.rate_turret() {
+                Turning::Rates
+            } else {
+                Turning::Servo
+            };
             if let Some(online) = &mut self.scene.online {
-                online.cameras.turret_input(&mut commands, &actions, rates);
+                online.cameras.turret_input(&mut commands, &actions, turning);
             }
         }
         let (command, look, flight, view) = commands;
