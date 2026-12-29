@@ -1567,6 +1567,12 @@ pitch stick is drawn toward the input that levels the nose, by one minus the
 square of that time over two seconds, wholly at the limit, unless the nose
 already points away from it.
 
+In Battlefront II space battles the Classic pilot reticle stays on the centre
+line at the height of the nose's aim. While the chase camera detaches during a
+manoeuvre, the Enhanced reticle also follows that aim sideways. It disappears
+when the nose points out of view. The cockpit and gunner sights keep their
+usual aim.
+
 The pilot's chase camera follows the frame that does not lean: TrackCenter
 plus an offset that moves from FOVEFFectMinCamOffset3rd to
 FOVEFFectMaxCamOffset3rd as the forward speed approaches the larger of MaxSpeed

@@ -3712,7 +3712,7 @@ impl Scene {
             };
             resources.hud.target(&mut self.bridge, receiver, replay, ray);
             let reticle = mounted.or_else(||
-                resources.reticle_point(receiver, replay).map(|point| crate::online::hud::Aim { point, project_x: false }));
+                resources.reticle_point(receiver, replay).map(|point| crate::online::hud::Aim { point, project_x: false, detached_pilot: false }));
             resources.hud.aim(&mut self.bridge, camera.snapshot(), reticle, &resources.hulls);
             if let Some((frame, alpha)) = receiver.space.as_ref().and_then(|s| s.sample(receiver.clock.shown)) {
                 frame.draw_lock(alpha, camera.snapshot(), &mut self.bridge, &mut resources.hud.sight.lock);
