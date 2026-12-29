@@ -138,6 +138,8 @@ pub struct Sender {
     pilot_buf: Vec<u8>,
     records_buf: Vec<u8>,
     last_sent: Option<LastInput>,
+    /// When the input bytes accepted by the transport have been paid for, in endpoint milliseconds.
+    input_due: f64,
     /// Commands that change a seat's stick turn, and ship battle commands with
     /// a press, oldest first, and the packets each went in: every one goes
     /// with the newest command until it was in two, so neither a slow frame's
@@ -360,6 +362,7 @@ impl Sender {
             pilot_buf: Vec::with_capacity(1 + PACKET_COMMANDS * bfe_sim::wire::space::PILOT_ENTRY_BYTES),
             records_buf: Vec::with_capacity(32 + PACKET_COMMANDS * bfe_sim::wire::space::PILOT_ENTRY_BYTES),
             last_sent: None,
+            input_due: 0.,
             presses: Vec::with_capacity(PACKET_COMMANDS),
             edge_ack_lane: Lane::Events,
             flight: None,
@@ -1728,6 +1731,25 @@ impl Sender {
         self.edge_count = count;
     }
 
+    // One source gets 32,000 bytes/s at the server. Leave 4,000 for framing
+    // and other traffic. Repeated edges can otherwise fill a packet every tick.
+    fn count_input(&mut self, now: f64, bytes: usize) {
+        const BYTES_PER_MS: f64 = 28.;
+        self.input_due = self.input_due.max(now) + bytes as f64 / BYTES_PER_MS;
+    }
+
+    fn input_ready(&self, now: f64, latest: State) -> bool {
+        // Leave short bursts alone. At 28 bytes/ms the two allowances
+        // use 5,600 of the server's 8,000 burst bytes, leaving room for
+        // the next packet and its framing. Reserve three ticks for presses.
+        const BURST_MS: f64 = 150.;
+        const PRESS_ADVANCE_MS: f64 = 50.;
+        let Some(sent) = self.last_sent else { return true };
+        let pressed = sent.edge != self.edge_id;
+        (pressed || sent.state.sequence != latest.sequence)
+            && self.input_due <= now + BURST_MS + if pressed { PRESS_ADVANCE_MS } else { 0. }
+    }
+
     pub fn send(&mut self, endpoint: &mut Endpoint, receiver: &mut Receiver) -> Result<(), String> {
         match self.inputs.family {
             bfe_family::GameFamily::Swbf1 => self.released_send(endpoint, receiver),
@@ -1765,11 +1787,10 @@ impl Sender {
         // re-send an already transmitted command/edge pair on redraw frames, or
         // an in-flight edge at high FPS floods the server's datagram rate limit.
         let sent = self.last_sent;
-        let repeated = sent.is_some_and(|last| last.state.sequence == latest.sequence && last.edge == self.edge_id);
         let turning = receiver.own.remote.is_none()
             && latest.look != sent.map_or([0.; 2], |last| last.state.look);
         let interval = if turning { 1 } else { 2 };
-        if !repeated && self.owner.allow(latest.tick, self.edge_count, interval) {
+        if self.input_ready(now, latest) && self.owner.allow(latest.tick, self.edge_count, interval) {
             self.prepare_edges(receiver, latest.tick);
             // A held transition takes priority. During an active turn
             // carry the last unacknowledged look through one lost packet.
@@ -1835,6 +1856,7 @@ impl Sender {
                 match encode(op::INPUT, &mut Words::new(&x[..at]), &mut bytes) {
                     Ok(length) => {
                         if send(Lane::State, false, &bytes[..length])? {
+                            self.count_input(now, length);
                             self.sent += 1;
                             self.last_sent = Some(LastInput::new(latest, self.edge_id, receiver, false));
                             self.packet_sent(&states[..commands]);
@@ -1875,6 +1897,7 @@ impl Sender {
             )
             .map_err(|e| e.to_string())?;
             if send(self.edge_ack_lane, true, &bytes.values[..bytes.at])? {
+                self.count_input(now, bytes.at);
                 receiver.outcomes.count = 0;
             }
         }
@@ -1909,11 +1932,10 @@ impl Sender {
         // with the next command, and send a newly generated edge immediately.
         let space_mounted = receiver.space_mounted();
         let sent = self.last_sent;
-        let repeated = sent.is_some_and(|last| last.state.sequence == latest.sequence && last.edge == self.edge_id);
         let turning = !space_mounted && receiver.own.remote.is_none()
             && latest.look != sent.map_or([0.; 2], |last| last.state.look);
         let interval = if turning { 1 } else { 2 };
-        if !repeated && (space_mounted || self.owner.allow(latest.tick, self.edge_count, interval)) {
+        if self.input_ready(now, latest) && (space_mounted || self.owner.allow(latest.tick, self.edge_count, interval)) {
             self.prepare_edges(receiver, latest.tick);
             // Space pilot controls always prefer the previous tick. On
             // ground maps preserve a held transition ahead of a turn backup.
@@ -2011,6 +2033,7 @@ impl Sender {
                 match encode_swbf2(op::INPUT, &mut Words::new(&x[..at]), &mut bytes, self.inputs.actions().len(), &self.records_buf) {
                     Ok(length) => {
                         if send(Lane::State, false, &bytes[..length])? {
+                            self.count_input(now, length);
                             self.sent += 1;
                             for st in &states[..commands] {
                                 if st.pilot.is_some() {
@@ -2053,6 +2076,7 @@ impl Sender {
             )
             .map_err(|e| e.to_string())?;
             if send(self.edge_ack_lane, true, &bytes.values[..bytes.at])? {
+                self.count_input(now, bytes.at);
                 receiver.outcomes.count = 0;
             }
         }
@@ -3207,6 +3231,53 @@ mod tests {
         sender.set_loose(&ClientLook { x: 100., y: 0. }, 1., false, 0.5);
         sender.preview(&receiver);
         assert!((sender.yaw - stand_dyaw * 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn unreceipted_presses_stay_under_the_servers_byte_limit() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        use bfe_server::inbound::{Inbound, Verdict};
+        use bfe_transport::layout::{data, limits};
+        // A state frame has a type, a text flag and up to two bytes for this length.
+        const FRAMING: usize = data::BYTES + limits::TAG + 4;
+        const HZ: i32 = 60;
+        const FIRE: f64 = 1.;
+        for family in [Swbf1, Swbf2] {
+            for draws in [1, 4] {
+                let mut receiver = Receiver::new(serde_json::Value::Null);
+                receiver.welcomed = true;
+                receiver.complete = true;
+                receiver.corrections = 1;
+                receiver.own.generation = 1.;
+                let mut sender = Sender::for_inputs(WireInputs::new(family));
+                sender.feedback(&mut receiver);
+                let mut inbound = Inbound::default();
+                let source = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+                // Alternate press and release every other tick for six seconds without receipts.
+                for step in 1..=6 * HZ {
+                    receiver.latest = f64::from(step);
+                    sender.tick(&Default::default(), &Default::default(), &Default::default(), &receiver, 0., 0.);
+                    for draw in 0..draws {
+                        let now = 1000. * (f64::from(step) + f64::from(draw) / f64::from(draws)) / f64::from(HZ);
+                        if draw == draws / 2 && step % 2 == 0 {
+                            let tick = sender.latest.unwrap().tick;
+                            sender.edge(FIRE, tick)[e::PRESSED] = f64::from(u8::from(step % 4 == 0));
+                        }
+                        let send = |_: Lane, _: bool, bytes: &[u8]| {
+                            assert_eq!(inbound.check(source, bytes.len() + FRAMING, now), Verdict::Take,
+                                "{family:?}, {draws} draws, step {step}");
+                            Ok(true)
+                        };
+                        match family {
+                            Swbf1 => sender.released_send_with(now, &mut receiver, send),
+                            Swbf2 => sender.swbf2_send_with(now, &mut receiver, send),
+                        }.unwrap();
+                    }
+                    assert_eq!(sender.last_sent.unwrap().edge, sender.edge_id, "new presses leave on their tick");
+                }
+                assert_eq!(sender.refused, 0);
+            }
+        }
     }
 
     #[test]
