@@ -935,7 +935,7 @@ impl ClientPrediction {
                 } else {
                     if self.arsenal.stealth_pressed {
                         let overheated = self.arsenal.stealth_device().is_some_and(|w| w.overheated);
-                        clock.press(&def, overheated, energy_before, state, 1. / 60.);
+                        clock.press(&def, overheated, energy_before, state, 1. / 60., tuning);
                     }
                     let away = clock.active && stealth_field_put_away(&self.arsenal.weapons, self.arsenal.selected, &self.arsenal.defs);
                     clock.put_away(&def, away, 1. / 60.);

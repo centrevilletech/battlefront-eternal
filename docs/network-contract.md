@@ -72,22 +72,24 @@ it was prepared with. The wire layout is unchanged.
 stealth field ends and what it costs, all in Battlefront II:
 - Taking another primary weapon leaves the field on for the time its class
   gives in `InvisibilityPersistTime`, one second for the stock field. Then it
-  switches off and fades. Taking the field back in hand before then keeps it on.
+  switches off and fades, even with the field back in hand. Switching away again
+  gives it the whole time once more.
 - Firing a gun or throwing the time bomb does not by itself end the field.
-- Damage drops his invisibility to nothing, and it starts to come back at once.
-- The field uses no stamina while it starts, the first 0.3 seconds. The
-  one-time cost of switching it on is paid once, when the start is over. A
-  start that is cut short costs nothing, and neither does one that ends with
-  too little stamina to pay: the field then stays off.
+- Damage or healing drops his invisibility to nothing, and it starts to come
+  back at once.
+- Switching the field on costs its one-time stamina at the press. The continuous
+  cost begins when the start is over, 0.3 seconds later. The field ignores
+  another press during its start. Switching to another primary then ends the
+  start, and the one-time cost stays paid.
 
 The player's own correction carries the whole state of the field in the field's
-own weapon row. The salvo wait is what is left of its start. The shot pattern is
-0 while it is off, -1 while it is on and in hand, and otherwise the seconds it
-has been put away. Only a weapon that fires uses those two numbers, so both were
-always zero there before. His prediction steps on from them alone, and never
-from the field's public record, which can be of an earlier or a later tick. No
-other weapon's row changes, the wire layout is unchanged, and 2004 battles play
-as before.
+own weapon row. The shot pattern is 0 while it is off, 1 while it starts, 2
+while it is on and in hand and 3 while it is on and put away. The salvo wait is
+what is left of its start, or else the seconds since it was put away. Only a
+weapon that fires uses those two numbers, so both were always zero there
+before. His prediction steps on from them alone, and never from the field's
+public record, which can be of an earlier or a later tick. No other weapon's
+row changes, the wire layout is unchanged, and 2004 battles play as before.
 
 **Gunners and the Bothan Spy after Preview 501.** Revision `bfe-sim-64`
 changes these results, all in Battlefront II:

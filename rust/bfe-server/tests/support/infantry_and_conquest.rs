@@ -319,7 +319,7 @@ fn a_bothan_cloak_is_published_to_the_enemy_until_a_second_after_the_spy_switche
     // The field comes up at 0.6 per second. Give it time to reach full strength.
     let visible = observe(&mut b, 132);
     let left = b.body(place).energy.unwrap().0;
-    // Nothing in the 0.3 second start, then 40 once and 18 per second.
+    // 40 at the press, and 18 per second once the 0.3 second start is over.
     assert!((73.6..=75.6).contains(&(initial - left)), "cloak cost: {initial} -> {left}, fields {visible:?}");
     let rows = visible.expect("the enemy receives a cloak field");
     assert_eq!(rows.len(), 1);

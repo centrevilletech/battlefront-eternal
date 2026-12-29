@@ -35,17 +35,17 @@ pub struct CloakDef {
     pub inc_rate: f64,
     /// Rate per second at which invisibility falls toward target (> 0).
     pub dec_rate: f64,
-    /// Seconds the field stays on once another weapon of its channel is in
-    /// hand (`InvisibilityPersistTime`).
+    /// Seconds the field stays on after a switch to another weapon of its
+    /// channel (`InvisibilityPersistTime`).
     pub persist_time: f64,
     /// Speed (m/s) corresponding to `invisibility_min`.
     pub speed_for_min: f64,
     /// Speed (m/s) corresponding to `invisibility_max`.
     pub speed_for_max: f64,
     /// The field's start (`InitialSalvoDelay`): the time from the press to the
-    /// first change in opacity and the first stamina it uses.
+    /// first change in opacity and the first of its continuous drain.
     initial_delay: f64,
-    /// One-time stamina debit, paid as the start ends (`InitialEnergyDrain`).
+    /// One-time stamina debit, paid at the press (`InitialEnergyDrain`).
     pub initial_energy_drain: f64,
     /// Continuous stamina debit per second while active (`EnergyDrainRate` / `EnergyDrain`).
     pub energy_drain_rate: f64,
@@ -168,7 +168,7 @@ pub fn cloak_def(record: &Value) -> Option<CloakDef> {
     CloakDef::from_class(record)
 }
 
-/// Whether a field is on, what is left of its start and how long it has been
+/// Whether a field is on, what is left of its start and how long ago it was
 /// put away. The authority steps it for every soldier with a field, and the
 /// player's own prediction steps the same clock on from his last correction, so
 /// both spend the same stamina and end the field on the same tick. A field that
@@ -178,25 +178,35 @@ pub(crate) struct FieldClock {
     pub active: bool,
     /// Seconds until the field takes hold; 0 once it has.
     pub start_left: f64,
-    /// Seconds it has been on with another weapon of its channel in hand.
+    /// Seconds since the last switch to another weapon of its channel, once
+    /// there was one. Taking the device back in hand does not stop it.
     pub away_for: f64,
+    /// That other weapon was in hand on the last tick.
+    pub away: bool,
 }
 
 impl FieldClock {
-    /// The shot-pattern number of a field that is on and in hand.
-    const IN_HAND: f64 = -1.0;
+    /// The device's shot-pattern number while the field is on: still starting,
+    /// up with the device in hand, and up with another weapon in hand.
+    const STARTING: f64 = 1.0;
+    const IN_HAND: f64 = 2.0;
+    const AWAY: f64 = 3.0;
 
     /// Leaves the whole clock on the field's own device, whose row the
-    /// soldier's own correction carries exactly: what is left of its start as
-    /// the salvo wait, and as the next shot-pattern entry 0 while it is off,
-    /// [`Self::IN_HAND`] while it is on and in hand, and otherwise the seconds
-    /// it has been put away (always more than 0). Only a weapon that fires reads
+    /// soldier's own correction carries exactly: its phase as the next
+    /// shot-pattern entry, 0 while it is off, and as the salvo wait what is
+    /// left of its start or else the time since it was put away. A start that
+    /// is put away ends, so it never needs both. Only a weapon that fires reads
     /// or writes those two numbers. A press of an ability never reaches the
     /// arsenal, and neither number is drawn or published to other players.
     pub(crate) fn publish(self, weapons: &mut [Weapon], defs: &WeaponDefs) {
         if let Some(device) = weapons.iter_mut().find(|w| super::stealth_field(defs.class(w.def))) {
-            device.salvo_wait = self.start_left;
-            device.pattern = if !self.active { 0.0 } else if self.away_for > 0.0 { self.away_for } else { Self::IN_HAND };
+            (device.pattern, device.salvo_wait) = match self {
+                Self { active: false, .. } => (0.0, 0.0),
+                Self { start_left, .. } if start_left > 0.0 => (Self::STARTING, start_left),
+                Self { away: true, away_for, .. } => (Self::AWAY, away_for),
+                Self { away_for, .. } => (Self::IN_HAND, away_for),
+            };
         }
     }
 
@@ -204,34 +214,54 @@ impl FieldClock {
     /// the field is on comes from here too, never from its public record: that
     /// travels with the world, which can be of an earlier or a later tick.
     pub(crate) fn restore(weapons: &[Weapon], defs: &WeaponDefs) -> Self {
-        match weapons.iter().find(|w| super::stealth_field(defs.class(w.def))) {
-            Some(device) if device.pattern != 0.0 =>
-                Self { active: true, start_left: device.salvo_wait, away_for: js_max(0.0, device.pattern) },
+        let Some(device) = weapons.iter().find(|w| super::stealth_field(defs.class(w.def))) else { return Self::default() };
+        let on = Self { active: true, ..Self::default() };
+        match device.pattern {
+            Self::STARTING => Self { start_left: device.salvo_wait, ..on },
+            Self::IN_HAND => Self { away_for: device.salvo_wait, ..on },
+            Self::AWAY => Self { away_for: device.salvo_wait, away: true, ..on },
             _ => Self::default(),
         }
     }
 
-    /// A press of the device. A field that is on switches off, which costs
-    /// nothing while it is still starting. One that is off starts from the
-    /// beginning if the stamina it will hold could pay for it, and spends
-    /// nothing yet.
-    pub(crate) fn press(&mut self, def: &CloakDef, overheated: bool, before: f64, state: &State, dt: f64) {
+    /// A press of the device. It pays the one-time cost at once and begins the
+    /// start if his stamina can pay for it. The device ignores a press while it
+    /// is starting. A field that is up switches off.
+    pub(crate) fn press(&mut self, def: &CloakDef, overheated: bool, before: f64, state: &mut State, dt: f64, tuning: &Tuning) {
+        if self.start_left > 0.0 {
+            return;
+        }
         let energy = Self::held(before, state);
         if self.active {
             *self = Self::default();
         } else if !overheated && !state.exhausted && energy > def.initial_energy_drain && energy >= def.energy_overheat {
+            state.energy = energy;
+            state.charge(def.initial_energy_drain, tuning);
             // `advance` takes this tick off as well: the start counts from its end.
-            *self = Self { active: true, start_left: def.initial_delay + dt, away_for: 0.0 };
+            *self = Self { active: true, start_left: def.initial_delay + dt, ..Self::default() };
         }
     }
 
-    /// Put away for another weapon of its channel (`away`), the field lasts its
-    /// persist time more, then switches off. Taken back in hand before then, it
-    /// stays on, and the next switch has the whole time again.
+    /// Put away for another weapon of its channel (`away`), a field that is up
+    /// lasts its persist time more, then switches off, the device back in hand
+    /// or not. Another switch away starts that time over. A field put away in
+    /// the middle of its start never comes up, and its cost stays paid.
     pub(crate) fn put_away(&mut self, def: &CloakDef, away: bool, dt: f64) {
-        if !self.active || !away {
+        if !self.active {
+            return;
+        }
+        if self.start_left > 0.0 {
+            if away { *self = Self::default(); }
+            return;
+        }
+        let switched = away && !self.away;
+        self.away = away;
+        if switched {
             self.away_for = 0.0;
-        } else if self.away_for >= def.persist_time - 1e-9 {
+        } else if self.away_for <= 0.0 {
+            return;
+        }
+        if self.away_for >= def.persist_time - 1e-9 {
             *self = Self::default();
         } else {
             self.away_for += dt;
@@ -246,7 +276,7 @@ impl FieldClock {
     /// One tick of the field's stamina, after the soldier's movement step.
     /// Sprint and roll costs stand, but ordinary recovery waits while the
     /// field is on. True on every tick the field holds, from the one its start
-    /// ends on: that one pays the one-time cost, once.
+    /// ends on: the continuous drain begins there.
     pub(crate) fn advance(&mut self, def: &CloakDef, before: f64, state: &mut State, dt: f64, tuning: &Tuning) -> bool {
         if !self.active {
             return false;
@@ -258,13 +288,6 @@ impl FieldClock {
                 return false;
             }
             self.start_left = 0.0;
-            // A roll or a sprint during the start can leave too little to pay
-            // with. Then the field never takes hold, and it takes nothing.
-            if state.exhausted || state.energy <= def.initial_energy_drain {
-                *self = Self::default();
-                return false;
-            }
-            state.charge(def.initial_energy_drain, tuning);
         }
         if !state.charge(def.energy_drain_rate * dt, tuning) || state.exhausted || state.energy <= 0.0 {
             *self = Self::default();
@@ -284,13 +307,15 @@ pub(crate) struct CloakState {
     /// lock-on, enemy radar/glyphs). `InvisibilityTrigger` is the button's mode
     /// word ("Toggle"), not a level.
     pub stealthed: bool,
-    /// Remaining time of the field's start (seconds): no fade and no stamina
-    /// used until it has passed.
+    /// Remaining time of the field's start (seconds): no fade and no
+    /// continuous drain until it has passed.
     pub start_left: f64,
     /// Another weapon of the field's own channel is in hand on this tick.
     pub put_away: bool,
-    /// How long the field has been on with that other weapon in hand (seconds).
+    /// Seconds since the field was last put away, and whether it was away on
+    /// the last tick ([`FieldClock`]).
     pub away_for: f64,
+    pub was_away: bool,
     /// Remaining time to the next flicker (seconds). It runs only while the
     /// field is up and carries over from one use to the next: the stock Spy's
     /// stamina ends every single use before the shortest interval does.
@@ -302,7 +327,7 @@ pub(crate) struct CloakState {
     /// Latched decloak request from a thrown blade on this tick. A gun, a
     /// grenade or a mine alone never ends the field.
     pub break_requested: bool,
-    /// Last observed combat health to detect taking damage from any source.
+    /// Last observed combat health: any change of it drops the invisibility.
     pub last_health: f64,
     /// True while cloak is holding `Unit.targetable = Some(false)`.
     pub hid_targetable: bool,
@@ -339,16 +364,18 @@ impl CloakState {
 
     /// What the player's prediction steps on from.
     pub(crate) fn clock(&self) -> FieldClock {
-        FieldClock { active: self.active, start_left: self.start_left, away_for: self.away_for }
+        FieldClock { active: self.active, start_left: self.start_left, away_for: self.away_for, away: self.was_away }
+    }
+
+    fn set_clock(&mut self, clock: FieldClock) {
+        (self.active, self.start_left, self.away_for, self.was_away) = (clock.active, clock.start_left, clock.away_for, clock.away);
     }
 
     /// Immediately break cloak (casting a power).
     pub fn break_now(&mut self) {
-        self.active = false;
+        self.set_clock(FieldClock::default());
         self.level = 0.0;
         self.stealthed = false;
-        self.start_left = 0.0;
-        self.away_for = 0.0;
         self.toggle_requested = false;
         self.break_requested = false;
     }
@@ -386,43 +413,38 @@ impl CloakState {
         let broke = std::mem::take(&mut self.break_requested);
 
         if !can_cloak {
-            self.active = false;
+            self.set_clock(FieldClock::default());
             self.level = 0.0;
             self.stealthed = false;
-            self.start_left = 0.0;
-            self.away_for = 0.0;
             self.last_health = f64::NAN;
             return false;
         }
 
         // Damage from any source (shots, blasts, melee, fire, powers) takes
-        // the invisibility to nothing for this tick. The field stays on, and
-        // the next tick already raises it again.
-        let hit = (self.active || self.level > 0.0) && self.last_health.is_finite() && health.is_finite()
-            && health < self.last_health - 1e-6;
-        if hit {
+        // the invisibility to nothing, and so does healing: the field looks at
+        // his health only for a change. It stays on and this same tick already
+        // raises it again, so he is never without some of it.
+        if self.last_health.is_finite() && health.is_finite() && (health - self.last_health).abs() > 1e-6 {
             self.level = 0.0;
         }
         self.last_health = health;
 
         if broke {
-            self.active = false;
+            self.set_clock(FieldClock::default());
             self.level = 0.0;
             self.stealthed = false;
-            self.start_left = 0.0;
-            self.away_for = 0.0;
             return false;
         }
 
         let previous = energy_state.energy;
         let mut clock = self.clock();
         if toggle {
-            clock.press(def, weapon_overheated, energy_before, energy_state, dt);
+            clock.press(def, weapon_overheated, energy_before, energy_state, dt, tuning);
         }
         clock.put_away(def, self.put_away, dt);
         let holds = clock.advance(def, energy_before, energy_state, dt, tuning);
-        (self.active, self.start_left, self.away_for) = (clock.active, clock.start_left, clock.away_for);
-        let target = if holds && !hit { def.target_for_speed(speed) } else { 0.0 };
+        self.set_clock(clock);
+        let target = if holds { def.target_for_speed(speed) } else { 0.0 };
 
         if self.level < target {
             self.level = js_min(target, self.level + def.inc_rate * dt);
@@ -433,12 +455,9 @@ impl CloakState {
         // The field flickers: on its drawn interval it drops by the authored
         // amplitude and ramps back at the rise rate, without switching off.
         if holds && def.flicker_amplitude > 0.0 {
-            // A fresh life has no interval yet. Draw the first one before
-            // ticking it, so the first rise is not mistaken for a flicker.
-            // Switching off and back on keeps the remaining time.
-            if self.flicker_left <= 0.0 {
-                self.flicker_left = self.draw_flicker(def);
-            }
+            // A fresh life has no interval yet, so the first tick of his first
+            // field draws one and holds the invisibility at nothing, as in the
+            // original. Switching off and back on keeps the remaining time.
             self.flicker_left -= dt;
             if self.flicker_left <= 0.0 {
                 self.level = js_max(0.0, self.level - def.flicker_amplitude);
@@ -806,12 +825,12 @@ mod tests {
         let mut cloak = CloakState::new();
         let dt = 1.0 / 60.0;
 
-        // The soldier stays visible and nothing is spent during the device's
-        // authored 0.3 second start. The next tick pays the one-time cost.
+        // The press pays the one-time cost. The soldier stays visible and spends
+        // nothing more during the device's authored 0.3 second start.
         cloak.toggle_requested = true;
         for n in 1..=18 {
-            assert!(!cloak.step(&def, dt, 0., true, 300., false, energy.energy, &mut energy, &tuning));
-            assert_eq!((cloak.active, cloak.level, energy.energy), (true, 0., 100.0), "tick {n}");
+            assert_eq!(cloak.step(&def, dt, 0., true, 300., false, energy.energy, &mut energy, &tuning), n == 1);
+            assert_eq!((cloak.active, cloak.level, energy.energy), (true, 0., 90.0), "tick {n}");
         }
         assert!(cloak.step(&def, dt, 0., true, 300., false, energy.energy, &mut energy, &tuning));
         assert!((energy.energy - (90.0 - 12.0 * dt)).abs() < 1e-9, "{}", energy.energy);
@@ -853,7 +872,7 @@ mod tests {
     }
 
     #[test]
-    fn damage_drops_the_cloak_for_one_tick_and_a_broken_field_ends_at_once() {
+    fn damage_drops_the_cloak_without_a_gap_and_a_broken_field_ends_at_once() {
         let def = CloakDef::from_class(&bothan_class()).unwrap();
         let tuning = test_tuning();
         let mut energy = State::new(&tuning);
@@ -867,28 +886,25 @@ mod tests {
         }
         assert!(cloak.active && cloak.stealthed && cloak.level >= 0.99);
 
-        // Damage drops the invisibility to 0 on its own tick. The next one
-        // already raises it again at the authored rate: nothing holds it down.
-        cloak.step(&def, dt, 0.0, true, 260.0, false, energy.energy, &mut energy, &tuning);
-        assert_eq!(cloak.level, 0.0);
-        assert!(!cloak.stealthed);
-        assert!(cloak.active, "damage reveals without flipping switch off while energy remains");
-        for n in 1..=29 {
+        // Damage drops the invisibility to 0 and the same tick already raises
+        // it at the authored rate: nothing holds it down, and no tick shows
+        // bots a soldier without a field.
+        for n in 1..=30 {
             cloak.step(&def, dt, 0.0, true, 260.0, false, energy.energy, &mut energy, &tuning);
             assert!((cloak.level - 2.0 * dt * f64::from(n)).abs() < 1e-9, "tick {n}: {}", cloak.level);
-            assert!(cloak.stealthed, "tick {n}");
+            assert!(cloak.active && cloak.stealthed, "tick {n}");
         }
-        // A second hit on the way up starts the rise over.
-        cloak.step(&def, dt, 0.0, true, 250.0, false, energy.energy, &mut energy, &tuning);
-        assert_eq!((cloak.level, cloak.active), (0.0, true));
-        for _ in 0..30 {
-            cloak.step(&def, dt, 0.0, true, 250.0, false, energy.energy, &mut energy, &tuning);
+        // Another hit starts the rise over, and so does healing.
+        for health in [250.0, 255.0] {
+            for n in 1..=20 {
+                cloak.step(&def, dt, 0.0, true, health, false, energy.energy, &mut energy, &tuning);
+                assert!((cloak.level - 2.0 * dt * f64::from(n)).abs() < 1e-9, "{health}, tick {n}: {}", cloak.level);
+            }
         }
-        assert!(cloak.level >= 0.99, "whole again half a second later: {}", cloak.level);
 
         // A request to break the field turns it off and shows the soldier.
         cloak.break_requested = true;
-        cloak.step(&def, dt, 0.0, true, 250.0, false, energy.energy, &mut energy, &tuning);
+        cloak.step(&def, dt, 0.0, true, 255.0, false, energy.energy, &mut energy, &tuning);
         assert!(!cloak.active);
         assert_eq!(cloak.level, 0.0);
         assert!(!cloak.stealthed);
@@ -902,19 +918,19 @@ mod tests {
     }
 
     #[test]
-    fn the_start_uses_no_stamina_and_the_tick_after_it_pays_the_cost_once() {
+    fn the_press_pays_the_cost_once_and_the_drain_waits_for_the_start() {
         let def = CloakDef::from_class(&stock_bothan_class()).unwrap();
         let tuning = Tuning { energy_capacity: 120.0, ..test_tuning() };
         let mut energy = State::new(&tuning);
         energy.energy = 100.0;
         let mut cloak = CloakState::new();
         cloak.toggle_requested = true;
-        // 18 ticks are 0.3 s: stamina neither drains nor recovers.
+        // 18 ticks are 0.3 s: after the 40, stamina neither drains nor recovers.
         for n in 1..=18 {
             recovering_tick(&mut cloak, &def, &mut energy, &tuning);
-            assert_eq!((cloak.active, energy.energy, cloak.level), (true, 100.0, 0.0), "tick {n}");
+            assert_eq!((cloak.active, energy.energy, cloak.level), (true, 60.0, 0.0), "tick {n}");
         }
-        // Then the 40 once, and the authored 18 a second from that tick on.
+        // Then the authored 18 a second.
         for n in 1..=60 {
             recovering_tick(&mut cloak, &def, &mut energy, &tuning);
             assert!((energy.energy - (60.0 - 0.3 * f64::from(n))).abs() < 1e-9, "tick {n}: {}", energy.energy);
@@ -923,102 +939,71 @@ mod tests {
     }
 
     #[test]
-    fn a_field_without_a_start_pays_on_the_tick_of_its_press() {
+    fn a_field_without_a_start_drains_from_the_tick_of_its_press() {
         let def = CloakDef { initial_delay: 0.0, ..CloakDef::from_class(&stock_bothan_class()).unwrap() };
         let tuning = test_tuning();
         let mut energy = State::new(&tuning);
         let mut cloak = CloakState::new();
         cloak.toggle_requested = true;
         recovering_tick(&mut cloak, &def, &mut energy, &tuning);
-        assert!(cloak.active && cloak.level > 0.0 && (energy.energy - 59.7).abs() < 1e-9, "{}", energy.energy);
-        assert!((cloak.level - def.inc_rate / 60.).abs() < 1e-9);
+        assert!(cloak.active && (energy.energy - 59.7).abs() < 1e-9, "{}", energy.energy);
+        // The first tick up of a life draws the first interval and shows nothing yet.
+        assert_eq!(cloak.level, 0.0);
         let remaining = cloak.flicker_left;
-        assert!((def.flicker_time_min..=def.flicker_time_max).contains(&(remaining + 1. / 60.)));
+        assert!((def.flicker_time_min..=def.flicker_time_max).contains(&remaining));
         recovering_tick(&mut cloak, &def, &mut energy, &tuning);
         assert_eq!(cloak.flicker_left, remaining - 1. / 60.);
+        assert!((cloak.level - def.inc_rate / 60.).abs() < 1e-9);
         assert!((energy.energy - 59.4).abs() < 1e-9);
     }
 
     #[test]
-    fn switching_off_during_the_start_costs_nothing_and_the_next_start_is_whole() {
+    fn a_press_during_the_start_is_ignored_and_one_after_it_switches_off() {
         let def = CloakDef::from_class(&stock_bothan_class()).unwrap();
         let tuning = Tuning { energy_capacity: 120.0, ..test_tuning() };
-        // The tick of the second press: early, midway, and the very tick that
-        // would have paid.
-        for cancel in [2, 10, 19] {
+        for second in [2, 10, 18] {
             let mut energy = State::new(&tuning);
-            energy.energy = 100.0;
             let mut cloak = CloakState::new();
-            cloak.toggle_requested = true;
-            for _ in 1..cancel { recovering_tick(&mut cloak, &def, &mut energy, &tuning); }
-            assert_eq!((cloak.active, energy.energy), (true, 100.0));
+            for n in 1..=18 {
+                cloak.toggle_requested = n == 1 || n == second;
+                recovering_tick(&mut cloak, &def, &mut energy, &tuning);
+                assert_eq!((cloak.active, cloak.level, energy.energy), (true, 0.0, 80.0), "press at {second}, tick {n}");
+            }
+            recovering_tick(&mut cloak, &def, &mut energy, &tuning);
+            assert!(cloak.active && (energy.energy - 79.7).abs() < 1e-9, "up on time, paid once");
+            // Up now: a press ends it, and ordinary recovery is back on that tick.
             cloak.toggle_requested = true;
             recovering_tick(&mut cloak, &def, &mut energy, &tuning);
-            // Off, unpaid, and ordinary recovery is back on that tick.
-            assert_eq!((cloak.active, cloak.start_left, cloak.level, energy.energy), (false, 0.0, 0.0, 100.25), "off on tick {cancel}");
-            // On again at once: all 0.3 s once more, then one payment.
-            cloak.toggle_requested = true;
-            for n in 1..=18 {
-                recovering_tick(&mut cloak, &def, &mut energy, &tuning);
-                assert_eq!((cloak.active, energy.energy, cloak.level), (true, 100.25, 0.0), "restart tick {n}");
-            }
-            for n in 1..=5 {
-                recovering_tick(&mut cloak, &def, &mut energy, &tuning);
-                assert!((energy.energy - (60.25 - 0.3 * f64::from(n))).abs() < 1e-9, "tick {n}: {}", energy.energy);
-            }
+            assert!(!cloak.active && (energy.energy - 79.95).abs() < 1e-9, "{}", energy.energy);
         }
-        // One tick later the field has taken hold and the cost stays paid.
-        let mut energy = State::new(&tuning);
-        let mut cloak = CloakState::new();
-        cloak.toggle_requested = true;
-        for _ in 1..20 { recovering_tick(&mut cloak, &def, &mut energy, &tuning); }
-        cloak.toggle_requested = true;
-        recovering_tick(&mut cloak, &def, &mut energy, &tuning);
-        assert!(!cloak.active && (energy.energy - 79.95).abs() < 1e-9, "{}", energy.energy);
     }
 
     #[test]
-    fn a_start_that_can_no_longer_pay_ends_without_taking_anything() {
+    fn stamina_spent_during_the_start_leaves_the_field_only_what_remains() {
         let def = CloakDef::from_class(&stock_bothan_class()).unwrap();
         let tuning = Tuning { energy_capacity: 120.0, ..test_tuning() };
-        // What a roll or a sprint spends during the start, what that leaves,
-        // and whether it exhausted him. Exactly the cost is not enough, as at
-        // the press.
-        for (spent, left, exhausted) in [(20.0, 30.0, false), (10.0, 40.0, false), (60.0, -10.0, true)] {
+        // What a roll or a sprint spends during the start, and whether the
+        // field still comes up on what that leaves of his 10.
+        for (spent, up) in [(5.0, true), (30.0, false)] {
             let mut energy = State::new(&tuning);
             energy.energy = 50.0;
             let mut cloak = CloakState::new();
             cloak.toggle_requested = true;
-            for n in 1..=18 {
+            for n in 1..=19 {
                 if n == 10 { energy.charge(spent, &tuning); }
                 let before = energy.energy;
                 cloak.step(&def, 1.0 / 60.0, 0.0, true, 300.0, false, before, &mut energy, &tuning);
+                assert_eq!(cloak.active, n < 19 || up, "{spent} spent, tick {n}");
             }
-            assert_eq!((cloak.active, energy.energy, energy.exhausted), (true, left, exhausted));
-            let before = energy.energy;
-            cloak.step(&def, 1.0 / 60.0, 0.0, true, 300.0, false, before, &mut energy, &tuning);
-            assert_eq!((cloak.active, cloak.level, cloak.start_left), (false, 0.0, 0.0), "{spent} spent");
-            assert_eq!((energy.energy, energy.exhausted), (left, exhausted), "{spent} spent");
-            // Refused until he can pay again, this tick's own recovery not
-            // counted. Then a whole start and one payment.
-            cloak.toggle_requested = true;
-            recovering_tick(&mut cloak, &def, &mut energy, &tuning);
-            assert!(!cloak.active, "{spent} spent");
-            energy = State::new(&tuning);
-            energy.energy = 60.0;
-            cloak.toggle_requested = true;
-            for _ in 0..18 { recovering_tick(&mut cloak, &def, &mut energy, &tuning); }
-            assert_eq!((cloak.active, energy.energy), (true, 60.0));
-            recovering_tick(&mut cloak, &def, &mut energy, &tuning);
-            assert!(cloak.active && (energy.energy - 19.7).abs() < 1e-9, "{}", energy.energy);
+            assert_eq!(energy.exhausted, !up);
         }
     }
 
     #[test]
-    fn a_start_cut_short_never_pays_later() {
+    fn a_start_cut_short_never_comes_up_and_keeps_its_cost() {
         // A thrown blade or a power, a tumble or a choke, and another weapon in
-        // hand for the whole persist time: each on the fifth tick of the start.
-        let def = CloakDef { persist_time: 0.05, ..CloakDef::from_class(&stock_bothan_class()).unwrap() };
+        // hand: each on the fifth tick of the start.
+        let def = CloakDef::from_class(&stock_bothan_class()).unwrap();
         let tuning = Tuning { energy_capacity: 120.0, ..test_tuning() };
         for cut in ["break", "tumble", "put away"] {
             let mut energy = State::new(&tuning);
@@ -1026,12 +1011,12 @@ mod tests {
             cloak.toggle_requested = true;
             for n in 1..=60 {
                 cloak.break_requested = cut == "break" && n == 5;
-                cloak.put_away = cut == "put away" && n >= 2;
+                cloak.put_away = cut == "put away" && n == 5;
                 let before = energy.energy;
                 cloak.step(&def, 1.0 / 60.0, 0.0, cut != "tumble" || n != 5, 300.0, false, before, &mut energy, &tuning);
-                assert_eq!((cloak.active, cloak.level, energy.energy), (n < 5, 0.0, 120.0), "{cut}, tick {n}");
+                assert_eq!((cloak.active, cloak.level, energy.energy), (n < 5, 0.0, 80.0), "{cut}, tick {n}");
             }
-            assert_eq!(cloak.start_left, 0.0, "{cut}");
+            assert_eq!(cloak.clock(), FieldClock::default(), "{cut}");
         }
     }
 
@@ -1053,10 +1038,18 @@ mod tests {
         for _ in 0..119 { tick(&mut cloak, &mut energy, false); }
         assert!(cloak.active && cloak.level >= 0.99, "{}", cloak.level);
 
-        // 59 ticks with the gun, then the device in hand again: the field
-        // stays on, and the next switch has its whole second.
-        for _ in 0..59 { tick(&mut cloak, &mut energy, true); }
-        tick(&mut cloak, &mut energy, false);
+        // The device back in hand does not save the field: it still ends a
+        // second after the switch.
+        let mut back = cloak;
+        let mut spent = energy;
+        for n in 1..=61 {
+            tick(&mut back, &mut spent, n <= 30);
+            assert_eq!(back.active, n <= 60, "tick {n}");
+        }
+
+        // A second switch away gives it the whole second again.
+        for _ in 0..30 { tick(&mut cloak, &mut energy, true); }
+        for _ in 0..29 { tick(&mut cloak, &mut energy, false); }
         assert!(cloak.active && cloak.level >= 0.99);
         let started = energy.energy;
         for n in 1..=60 {
@@ -1243,8 +1236,8 @@ mod tests {
         world.sim.store.unit.get_mut(unit).unwrap().combat.weapons = weapons;
     }
 
-    /// The owner's correction reads whether the field is on, what is left of its
-    /// start and how long it has been put away from the device's own row.
+    /// The owner's correction reads the field's phase, and what is left of its
+    /// start or how long ago it was put away, from the device's own row.
     #[test]
     fn live_pass_shows_the_fields_clock_on_the_device_and_nowhere_else() {
         let def = CloakDef::from_class(&stock_bothan_class()).unwrap();
@@ -1253,8 +1246,8 @@ mod tests {
         world.sim.store.unit.get_mut(unit).unwrap().combat.selected = [1., 0.];
         let toggle = |world: &mut World| world.units.infantry.as_mut().unwrap().request_cloak_toggle(unit.slot, 1.0);
         let cloak = |world: &World| world.units.infantry.as_ref().unwrap().lives[unit.slot as usize].as_ref().unwrap().cloak;
-        // The device's two numbers: the start left, then 0 off, -1 in hand or
-        // the seconds put away. No other weapon has any.
+        // The device's two numbers: the time, then 0 off, 1 starting, 2 up and
+        // in hand or 3 up and put away. No other weapon has any.
         let shown = |world: &World| {
             let rows: Vec<[f64; 2]> = world.sim.store.unit.get(unit).unwrap().combat.weapons.iter().map(|w| [w.salvo_wait, w.pattern]).collect();
             assert_eq!([rows[0], rows[2], rows[3]], [[0.; 2]; 3]);
@@ -1265,17 +1258,18 @@ mod tests {
         toggle(&mut world);
         for n in 1..=18 {
             live_tick(&mut world, unit);
-            let [start, away] = shown(&world);
-            assert!((start - (0.3 - f64::from(n - 1) / 60.0)).abs() < 1e-9 && away == -1.0, "tick {n}: {start}, {away}");
+            let [start, phase] = shown(&world);
+            assert!((start - (0.3 - f64::from(n - 1) / 60.0)).abs() < 1e-9 && phase == 1.0, "tick {n}: {start}, {phase}");
         }
         for _ in 0..40 {
             live_tick(&mut world, unit);
-            assert_eq!(shown(&world), [0.0, -1.0], "up and in hand");
+            assert_eq!(shown(&world), [0.0, 2.0], "up and in hand");
         }
-        // A hit shows him with the field on, as a start does, but no start runs.
+        // A hit takes the invisibility back to its first tick, but no start runs.
         world.sim.store.unit.get_mut(unit).unwrap().combat.health -= 40.0;
         live_tick(&mut world, unit);
-        assert_eq!((cloak(&world).active, cloak(&world).level, shown(&world)), (true, 0.0, [0.0, -1.0]));
+        assert!(cloak(&world).active && cloak(&world).stealthed && (cloak(&world).level - 0.01).abs() < 1e-9);
+        assert_eq!(shown(&world), [0.0, 2.0]);
         // Off, then on again while still fading: seen fading, and starting.
         for _ in 0..40 { live_tick(&mut world, unit); }
         toggle(&mut world);
@@ -1285,12 +1279,24 @@ mod tests {
         toggle(&mut world);
         live_tick(&mut world, unit);
         assert!(cloak(&world).active && cloak(&world).stealthed && (shown(&world)[0] - 0.3).abs() < 1e-9);
-        // Put away in the middle of that start, both times run.
-        world.sim.store.unit.get_mut(unit).unwrap().combat.selected = [0., 0.];
-        for n in 1..=3 {
-            live_tick(&mut world, unit);
-            let [start, away] = shown(&world);
-            assert!((start - (0.3 - f64::from(n) / 60.0)).abs() < 1e-9 && (away - f64::from(n) / 60.0).abs() < 1e-9, "tick {n}: {start}, {away}");
+        // Put away in the middle of that start, it is off at once.
+        let select = |world: &mut World, primary: f64| {
+            world.sim.store.unit.get_mut(unit).unwrap().combat.selected = [primary, 0.];
+        };
+        select(&mut world, 0.);
+        live_tick(&mut world, unit);
+        assert_eq!((cloak(&world).active, shown(&world)), (false, [0.0; 2]));
+        // Up, put away for three ticks, then back in hand: the time runs on.
+        select(&mut world, 1.);
+        toggle(&mut world);
+        for _ in 0..19 { live_tick(&mut world, unit); }
+        for (primary, phase, ticks) in [(0., 3.0, 1..=3), (1., 2.0, 4..=6)] {
+            select(&mut world, primary);
+            for n in ticks {
+                live_tick(&mut world, unit);
+                let [time, shown] = shown(&world);
+                assert!((time - f64::from(n) / 60.0).abs() < 1e-9 && shown == phase, "tick {n}: {time}, {shown}");
+            }
         }
         // A power cast after this pass ends the field on the same tick.
         let key = LifeKey::of(unit, world.sim.store.unit.get(unit).unwrap());
