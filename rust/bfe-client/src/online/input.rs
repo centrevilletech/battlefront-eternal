@@ -910,6 +910,7 @@ impl Sender {
         let mut fires = [bfe_presentation::network::outbound::Fire::default(); 128];
         let fc = self.owner.fires().len().min(128);
         fires[..fc].copy_from_slice(&self.owner.fires()[..fc]);
+        if !self.local { self.history.pressed(&fires[..fc]); }
         let zoom = self.look_zoom(&receiver.own);
         self.counted += look.x * self.mouse_scale / zoom;
         if look.x != 0. || look.y != 0. {
@@ -1284,6 +1285,7 @@ impl Sender {
         let mut fires = [bfe_presentation::network::outbound::Fire::default(); 128];
         let fc = self.owner.fires().len().min(128);
         fires[..fc].copy_from_slice(&self.owner.fires()[..fc]);
+        if !self.local { self.history.pressed(&fires[..fc]); }
         let mut melee_held = 0u8;
         let mut melee_pressed = 0u8;
         let mut offhand_pressed = false;
