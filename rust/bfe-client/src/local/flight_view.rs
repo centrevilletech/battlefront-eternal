@@ -696,7 +696,9 @@ impl ChaseSolver {
             } else {
                 sec.track_offset
             };
-            (nose, false, offset)
+            // While detached, the nose can move sideways in the picture as
+            // the craft rolls upright or steers out of a loop.
+            (nose, self.detach > 0.0, offset)
         } else {
             self.detach = 0.0;
             let aim = gunner_aim.map(norm).unwrap_or(nose);
