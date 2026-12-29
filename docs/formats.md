@@ -1647,11 +1647,12 @@ Path rotations `[a,b,c,d]` become `[c,d,a,-b]` in the same wxyz order
 as the binary spawn paths. Light and portal rotations become
 `[c,-d,a,-b]`. The format conventions come from swbf-unmunge.
 
-When a second path of the same name leaves a command post's `spawns`
-entry empty, the reader gets the first definition's points from that
-layer's ordered `paths` list, or from the base world's when the layer has
-no path of that name. Names match in any letter case. Spawn yaw is twice
-`atan2(y, w)`.
+Several paths can share a name. The game uses the first one it loads: the
+base world's, then each mission layer's, in any letter case. The compact
+`spawns` table holds the last, so the reader takes a command post's points
+from the ordered `paths` lists when a later path of the name differs.
+Spawn yaw is twice `atan2(y, w)`. A region named in a post or by a script
+is likewise the first of its name.
 
 | Chunk | Layout |
 | --- | --- |

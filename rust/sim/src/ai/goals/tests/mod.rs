@@ -644,7 +644,7 @@ fn regions_read_the_prepared_matrix_the_older_transform_and_a_centre() {
     )));
     assert_eq!(regions.find(b"gate"), Some(Vec3::new(10.5, 2.25, -3.0)));
     assert_eq!(regions.find(b"YARD"), Some(Vec3::new(4.0, 1.0, -6.0)));
-    assert_eq!(regions.find(b"twice"), None, "an ambiguous name is never found");
+    assert_eq!(regions.find(b"twice"), Some(Vec3::new(0.0, 0.0, 0.0)), "the first of a name");
     assert_eq!(regions.find(b"absent"), None);
 }
 

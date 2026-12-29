@@ -572,7 +572,8 @@ mod bot_settings {
             ["DestroyedGeometryName", "STATIC_CRATE"], ["UnbuiltGeometryName", "STATIC_CRATE"]
         ]}});
         map["paths"] = json!([{"name":"trail","spline":"Linear",
-            "nodes":[{"position":[0,10,0]},{"position":[40,10,0]}]}]);
+            "nodes":[{"position":[0,10,0]},{"position":[40,10,0]}]},
+            {"name":"TRAIL","spline":"Linear","nodes":[{"position":[0,90,0]},{"position":[40,90,0]}]}]);
         map["layers"]["other"] = json!({"regions":[{"name":"hidden","type":"box","size":[1,1,1],"center":[0,0,0]}]});
         map["layers"]["belt"] = json!({"regions":[{"name":"field","type":"box","size":[9,8,7],"center":[40,0,30]}]});
         map["missions"]["bay1c_ass"]["layers"] = json!(["belt"]);
