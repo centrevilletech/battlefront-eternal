@@ -61,8 +61,7 @@ changes these results:
   are scaled down together instead of being cut off one by one. The record
   layout is unchanged, and hits and damage on the server are unchanged.
 - A Battlefront (2004) mod battle that asks for more unit types, weapons or
-  objects than the stock game holds now starts. Battles that already started
-  play as before.
+  objects than the stock game holds now starts. Stock battles play as before.
 
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
 changes these results:
