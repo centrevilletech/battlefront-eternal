@@ -650,6 +650,45 @@ fn discover_lists_multiple_installs_and_upgrades_chosen_provenance() {
     assert_eq!(single.dir, steam_game);
 }
 
+/// A Linux home names Steam's folder by up to three names, two of them links to the third: the
+/// one copy in it is listed once, and a copy saved by a link's name keeps that name (the library
+/// prepared from it is recorded under it).
+#[cfg(unix)]
+#[test]
+fn a_copy_reached_through_links_to_its_folder_is_listed_once() {
+    let tmp = TempDir::new("discover-links");
+    let steam = tmp.path().join(".local/share/Steam");
+    let folder = "steamapps/common/Example";
+    make_install(&steam.join(folder), false);
+    fs::write(
+        steam.join("steamapps").join(format!("appmanifest_{}.acf", BF1_STEAM_APP)),
+        "\"AppState\" { \"installdir\" \"Example\" }\n",
+    )
+    .unwrap();
+    fs::create_dir_all(tmp.path().join(".steam")).unwrap();
+    for name in ["steam", "root"] {
+        std::os::unix::fs::symlink(&steam, tmp.path().join(".steam").join(name)).unwrap();
+    }
+    let found = |extra: Vec<PathBuf>| {
+        find_game_installs(&FindGameOptions {
+            platform: "linux".to_string(),
+            home: Some(tmp.path().to_path_buf()),
+            env: BTreeMap::new(),
+            extra,
+        })
+        .into_iter()
+        .map(|install| (install.dir, install.source, install.chosen))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(found(Vec::new()), vec![(steam.join(folder), "steam".to_string(), false)]);
+    let saved = tmp.path().join(".steam/steam").join(folder);
+    assert_eq!(found(vec![saved.clone()]), vec![(saved, "steam".to_string(), true)]);
+    // Two copies of the game in two folders are still two.
+    let other = tmp.path().join("Custom/SWBF");
+    make_install(&other, false);
+    assert_eq!(found(vec![other]).len(), 2);
+}
+
 // ---------------------------------------------------------------------------
 // 2. Prepare & ContentVersion tests (ports the desktop host)
 // ---------------------------------------------------------------------------

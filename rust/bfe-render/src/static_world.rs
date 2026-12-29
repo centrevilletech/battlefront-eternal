@@ -707,12 +707,10 @@ impl Material {
                 .filter(|&id| id >= 0 && reflection.atlas().is_some());
             if let Some(id) = environment {
                 textures.push(("environmentMap", crate::core::UNIT_LAYER1, id as u32));
-            } else if record.far {
-                // Far admission requires a source for every uniform, even
-                // when the program's reflection branch is switched off.
-                if let Some(&(_, _, map)) = textures.iter().find(|(name, _, _)| *name == "map") {
-                    textures.push(("environmentMap", crate::core::UNIT_LAYER1, map));
-                }
+            } else if let Some(&(_, _, map)) = textures.iter().find(|(name, _, _)| *name == "map") {
+                // The program reads this unit even with its reflection branch
+                // switched off (see `instances::read_units`).
+                textures.push(("environmentMap", crate::core::UNIT_LAYER1, map));
             }
             values.insert("bfeReflection", vec![f32::from(environment.is_some()), f32::from(reflection.constant_gloss())]);
         }
@@ -721,12 +719,11 @@ impl Material {
                 .filter(|&id| id >= 0 && surface.model_uv.detail.is_some());
             if let Some(id) = detail {
                 textures.push(("detailMap", crate::core::UNIT_DETAIL, id as u32));
-            } else if record.far {
-                // The far table requires a source for every sampler. A zero
-                // transform disables the lookup, so reuse the diffuse binding.
-                if let Some(&(_, _, id)) = textures.iter().find(|(name, _, _)| *name == "map") {
-                    textures.push(("detailMap", crate::core::UNIT_DETAIL, id));
-                }
+            } else if let Some(&(_, _, id)) = textures.iter().find(|(name, _, _)| *name == "map") {
+                // The program reads this unit too, and the far table requires a
+                // source for every sampler. A zero transform disables the
+                // lookup, so reuse the diffuse binding.
+                textures.push(("detailMap", crate::core::UNIT_DETAIL, id));
             }
             // Set even a zero transform, as the previous draw can share this program.
             values.insert("bfeModelUv", surface.model_uv.shader_values(detail.is_some()).to_vec());

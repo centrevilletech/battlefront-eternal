@@ -1657,6 +1657,12 @@ pub fn steam_roots(
     ]
 }
 
+/// `dir` as a map key that is the same for every name of one folder: links are followed on the
+/// disk, and a folder that is not there keeps its written path. The key is never shown or saved.
+fn same_folder_key(dir: &Path) -> String {
+    normalize_comparable_path(&fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()))
+}
+
 /// Enumerates all Steam library folders referenced by `steam_roots` and their
 /// `steamapps/libraryfolders.vdf` manifests.
 ///
@@ -1681,14 +1687,14 @@ pub fn steam_libraries(
 
     let mut seen = BTreeSet::new();
     let mut libraries = Vec::new();
-    // Deduplicate library paths after resolving symlinks so `.steam/steam` and
+    // Deduplicate library paths after following links so `.steam/steam` and
     // `.local/share/Steam` do not scan the same library twice.
     let mut add = |dir: &Path| {
         if dir.as_os_str().is_empty() {
             return;
         }
         let resolved = resolve_from(&cwd, dir);
-        let key = normalize_comparable_path(&resolved);
+        let key = same_folder_key(&resolved);
         if seen.insert(key) {
             libraries.push(resolved);
         }
@@ -2280,7 +2286,7 @@ pub fn find_game_installs_for(opts: &FindGameOptions, family: GameFamily) -> Vec
 
     // Normalize paths per-platform (case-folded on Windows and macOS, exact on Linux).
     let key_for = |dir: &Path| -> String {
-        let norm = normalize_comparable_path(dir);
+        let norm = same_folder_key(dir);
         if opts.platform == "win32"
             || opts.platform == "windows"
             || opts.platform == "darwin"
@@ -2301,8 +2307,9 @@ pub fn find_game_installs_for(opts: &FindGameOptions, family: GameFamily) -> Vec
         let key = key_for(&found.dir);
         if let Some(&idx) = by_key.get(&key) {
             if installs[idx].source == "chosen" && (source == "steam" || source == "gog") {
+                // The saved folder keeps its name: the library prepared from it knows it by that one.
                 installs[idx] = GameInstall {
-                    dir: found.dir,
+                    dir: installs[idx].dir.clone(),
                     family: found.family,
                     source: source.to_string(),
                     how,

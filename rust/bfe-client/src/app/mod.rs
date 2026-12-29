@@ -2104,7 +2104,7 @@ impl StandaloneWindowApp {
         self.state = AppState::Shell;
         self.restore_shell_audio(&content_dir);
         if let Some(shell) = &mut self.shell {
-            shell.app.push_screen(ScreenId::Multiplayer);
+            shell.app.return_to_battle_menu(ScreenId::Multiplayer);
             if let Some(message) = reason {
                 shell.app.popup = Some(PopupState::Notice { message: format!("DISCONNECTED: {message}") });
             }
@@ -2133,7 +2133,7 @@ impl StandaloneWindowApp {
         self.state = AppState::Shell;
         self.restore_shell_audio(&content_dir);
         if let Some(shell) = &mut self.shell {
-            shell.app.push_screen(ScreenId::Multiplayer);
+            shell.app.return_to_battle_menu(ScreenId::Multiplayer);
         }
         release_freed_memory();
     }
@@ -4386,7 +4386,7 @@ impl StandaloneWindowApp {
                         eprintln!("battle admission failed: {error}");
                         self.restore_shell_audio(&root);
                         if let Some(shell) = &mut self.shell {
-                            shell.app.push_screen(error_screen);
+                            shell.app.return_to_battle_menu(error_screen);
                             // A server that refused the password: its prompt again, saying why.
                             let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &error));
                             if !asked {
@@ -4825,7 +4825,7 @@ impl StandaloneWindowApp {
                                     _ => None,
                                 };
                                 if let Some(shell) = &mut self.shell {
-                                    shell.app.push_screen(ScreenId::Multiplayer);
+                                    shell.app.return_to_battle_menu(ScreenId::Multiplayer);
                                     if let Some(msg) = reason {
                                         // A server that refused the password (its answer comes once the
                                         // battle opens the connection): its prompt again, saying why.

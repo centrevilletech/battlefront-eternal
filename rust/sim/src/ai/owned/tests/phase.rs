@@ -2287,6 +2287,16 @@ fn native_combat_frame_ingests_alerts_and_aims_before_weapon_fire_without_body_m
     let replacement=frame.rows.state.entities.register(Entity::Unit(victim));
     assert_ne!(replacement,obj);assert!(frame.rows.combat_feed(0,&input));
     assert_eq!(frame.ctl(controller).unit,Some(obj));assert!(!frame.unit(obj).alive);
+    // A player takes the bot's place while sight checks of the bot still wait their turn. They end with it, whether
+    // the queue is worked off or emptied for another bot.
+    let sight=Some(Weak {obj:shooter,generation:1.});
+    combat.los.submit(controller,1.,sight,1.);
+    assert!(frame.rows.state.controllers.retire(&mut frame.rows.state.entities,controller));
+    assert!(!combat.service_los(&mut frame,6.));
+    assert_eq!(combat.los.active.size(),0);
+    combat.los.submit(controller,1.,sight,1.);
+    combat.drop_los_requests(&mut frame,shooter);
+    assert_eq!(combat.los.active.size(),0);
 }
 
 #[test]

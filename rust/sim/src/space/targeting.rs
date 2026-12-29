@@ -338,6 +338,15 @@ mod tests {
             self.hold(true, DT, all);
             self.hold(false, rest, all)
         }
+        fn with_launcher(mut self, spec: SpaceWeaponSpec) -> impl FnMut(bool, &[LockCandidate]) -> SpaceLockState {
+            let mut lock = SpaceLockState::default();
+            move |key, all: &[LockCandidate]| {
+                self.hold(key, DT, all);
+                let target = self.target.find(all);
+                step_player_lock(&mut lock, 1, target, &self.view, &spec, true, DT, &mut self.coll.0, self.coll.1);
+                lock
+            }
+        }
     }
 
     #[test]
@@ -390,6 +399,53 @@ mod tests {
             ordnance_kind: SpaceOrdnanceKind::Missile, launcher: true, lock_time, lock_on_range: 550.0,
             targets_building: false, ..Default::default()
         }
+    }
+
+    #[test]
+    fn picking_a_target_never_borrows_time_from_the_sight_or_another_life() {
+        let mut tick = Seat::new(PILOT).with_launcher(launcher(4.0 * DT));
+        let a = craft(1, 200.0, 0.0);
+        let b = craft(2, 250.0, 5.0);
+        for _ in 0..10 {
+            assert_eq!(tick(false, &[a]), SpaceLockState::default());
+        }
+        let picked = tick(true, &[a]);
+        assert!(names(&picked, &a) && !picked.locked && picked.progress == 0.0);
+        assert_eq!(tick(false, &[a]).progress, DT);
+        assert_eq!(tick(true, &[a]).progress, 2.0 * DT, "cycling back to the only target keeps its time");
+        assert!(!tick(false, &[a]).locked);
+        assert!(tick(false, &[a]).locked);
+        assert!(tick(true, &[a]).locked, "the same live target keeps a completed lock");
+        tick(false, &[a, b]);
+        let switched = tick(true, &[a, b]);
+        assert!(names(&switched, &b) && !switched.locked && switched.progress == 0.0);
+        for _ in 0..3 { assert!(!tick(false, &[b]).locked); }
+        assert!(tick(false, &[b]).locked);
+        let replacement = LockCandidate { generation: 2, ..b };
+        let reused = tick(true, &[replacement]);
+        assert!(names(&reused, &replacement) && !reused.locked && reused.progress == 0.0);
+        assert_eq!(tick(false, &[LockCandidate { alive: false, ..replacement }]), SpaceLockState::default());
+    }
+
+    #[test]
+    fn losing_sight_keeps_the_pick_but_restarts_the_launchers_clock() {
+        let mut seat = Seat::new(PILOT);
+        let (c, world) = &mut seat.coll;
+        let wall = [-10., -10., 100., 0., 10., 100., 10., -10., 100.];
+        let indices = [0, 1, 2];
+        let pos = c.positions(&wall);
+        let tree = c.tree(pos, &indices, &build(Positions::F32(&wall), &indices));
+        *world = c.world_new(tree, -1, -1) as usize;
+        let mut tick = seat.with_launcher(launcher(2.0 * DT));
+        let clear = [craft(1, 50.0, 0.0)];
+        tick(true, &clear);
+        tick(false, &clear);
+        assert!(tick(false, &clear).locked);
+        let hidden = tick(false, &[craft(1, 150.0, 0.0)]);
+        assert!(names(&hidden, &clear[0]) && !hidden.locked && hidden.progress == 0.0);
+        let visible = tick(false, &clear);
+        assert!(!visible.locked && visible.progress == DT);
+        assert!(tick(false, &clear).locked);
     }
 
     #[test]

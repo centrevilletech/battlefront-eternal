@@ -61,13 +61,35 @@ pub fn cases() -> Vec<Case> {
     out
 }
 
+/// `text` with `#` for a digit and `##` for any longer number: the build's own revision reads the
+/// same however many digits it, or the next one, has.
+fn without_numbers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut digits = 0;
+    for c in text.chars() {
+        digits = if c.is_ascii_digit() { digits + 1 } else { 0 };
+        if digits <= 2 { out.push(if digits > 0 { '#' } else { c }); }
+    }
+    out
+}
+
+#[test]
+fn a_refusal_reads_the_same_whatever_the_revisions_length() {
+    let refusal = |theirs: u32, ours: u32| without_numbers(&format!("(your game: simulation {theirs}, this server: {ours}). Update 1.2"));
+    assert_eq!(refusal(66, 65), "(your game: simulation ##, this server: ##). Update #.#");
+    for ours in [98, 99, 100, 101, 999, 1000] {
+        assert_eq!(refusal(ours + 1, ours), refusal(66, 65), "{ours}");
+        assert_eq!(refusal(ours - 1, ours), refusal(66, 65), "{ours}");
+    }
+}
+
 /// Outcome counts and a digest of every decision in corpus order.
 pub fn summary(mut decide: impl FnMut(&Case) -> (bool, u64, String)) -> String {
     let mut hash = Fnv::new();
     let mut counts = std::collections::BTreeMap::<String, u32>::new();
     for case in cases() {
         let (accept, code, reason) = decide(&case);
-        let reason: String = reason.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect();
+        let reason = without_numbers(&reason);
         let line = format!("{accept}:{code}:{reason}");
         *counts.entry(if accept { "accept".into() } else { format!("{code}:{}", reason.chars().take(24).collect::<String>()) }).or_default() += 1;
         hash.bytes(line.as_bytes());

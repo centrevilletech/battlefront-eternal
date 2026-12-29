@@ -257,6 +257,23 @@ impl History {
         self.swbf2_controls[at] = bfe_sim::units::infantry::Controls::default();
         self.count += 1;
     }
+    /// When the sender reports a new press for a held trigger, predict that press once.
+    pub(super) fn pressed(&mut self, fires: &[bfe_presentation::network::outbound::Fire]) {
+        use bfe_sim::gen::ClientAction;
+        let Some(newest) = self.count.checked_sub(1) else { return };
+        let row = &mut self.rows[(self.at + newest) % COMMANDS];
+        for fire in fires.iter().filter(|fire| fire.pressed && !fire.held) {
+            let (count, id, action) = if fire.button == 0 {
+                (&mut row.primary_count, &mut row.primary_id, ClientAction::FirePrimary)
+            } else {
+                (&mut row.secondary_count, &mut row.secondary_id, ClientAction::FireSecondary)
+            };
+            if *count == 0 {
+                (*count, *id) = (1, 0.);
+                row.actions |= 1 << action as u8;
+            }
+        }
+    }
     /// Attach the exact 2005 soldier controls produced for the command with `sequence`.
     pub fn set_swbf2_controls(&mut self, sequence: f64, controls: bfe_sim::units::infantry::Controls) {
         for n in (0..self.count).rev() {
@@ -1728,6 +1745,28 @@ mod control_settings_tests {
         assert_eq!(history.held(1.), 0);
         history.acknowledge(7.);
         assert_eq!(history.write(&mut words).1, 0);
+    }
+
+    #[test]
+    fn replay_presses_a_trigger_that_was_down_when_he_came_to_it() {
+        use bfe_presentation::network::outbound::Fire;
+        let row = |c: &ClientCommand, fire: Fire| {
+            let mut history = History::default();
+            history.push(c, &ClientLook::default(), &ClientFlightCommand::default(), 1., 1., 1.);
+            history.pressed(&[fire]);
+            let mut words = Vec::new();
+            let (at, _) = history.write(&mut words);
+            let c = ClientCommand::take(&words[at as usize..], &[]);
+            (c.actions, c.primary_count, c.primary_id, c.secondary_count)
+        };
+        let press = 1 << bfe_sim::gen::ClientAction::FirePrimary as u8;
+        let down = Fire { button: 0, pressed: true, held: false };
+        let holding = ClientCommand { held: 1 << bfe_sim::gen::ClientHeld::Primary as u8, ..Default::default() };
+        assert_eq!(row(&holding, down), (press, 1, 0., 0));
+        assert_eq!(row(&holding, Fire { held: true, ..down }), (0, 0, 0., 0), "he goes on holding");
+        assert_eq!(row(&holding, Fire { pressed: false, ..down }), (0, 0, 0., 0), "he lets go");
+        let own = ClientCommand { actions: press, primary_count: 2, primary_id: 7., ..holding };
+        assert_eq!(row(&own, down), (press, 2, 7., 0), "his own presses stand");
     }
 
     #[test]

@@ -284,7 +284,18 @@ fn released_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Un
         policy.resolve(&mut facts, tick, body);
     }
     shadow.network = Some(facts);
-    if let Some((lease, hull, _, _)) = seat_of(w, unit) {
+    let seat = seat_of(w, unit);
+    // The 2004 client uses flight bindings in passenger seats too.
+    // Discard pilot presses before a seat change can deliver them to
+    // the pilot, including multiple presses drained in this tick.
+    if !p.controls.queued.is_empty() && !seat.is_some_and(|(_, hull, _, index)| {
+        hull.and_then(|h| w.sim.store.vehicle.get(h)).and_then(|v| seat_control(v, index)) == Some(SeatControl::Flight)
+    }) {
+        for action in ["takeoff", "trick", "immelmann", "targetLock"] {
+            while p.controls.take(names.flight_codes(action).0) {}
+        }
+    }
+    if let Some((lease, hull, _, _)) = seat {
         if let Some(hull) = hull {
             if intent.next_primary { seat_command(w, unit, F2SeatOp::Cycle, Some(hull), Some(lease), 0.0, hull_life(w, hull), 1.0); }
             if intent.previous_primary { seat_command(w, unit, F2SeatOp::Cycle, Some(hull), Some(lease), 0.0, hull_life(w, hull), -1.0); }
@@ -595,6 +606,43 @@ fn released_stop(w: &mut World, players: &mut Players, key: usize) {
 mod squad_tests;
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flight_presses_from_a_2004_passenger_never_reach_the_pilot() {
+        use super::{apply, Command, Flight, Player, Players};
+        use crate::gen::{SeatLease, Unit, Vehicle, VehicleSeat};
+        let mut world = crate::world::owner::World::new();
+        crate::units::f3::f3_init_in(&mut world, 0, 0., 0);
+        let unit = world.sim.store.unit.insert(Unit { alive: true, generation: 1., network_human: Some(true), ..Default::default() });
+        crate::units::f3::adopt_for_test_in(&mut world, unit);
+        let hull = world.sim.store.vehicle.insert(Vehicle {
+            alive: true, flying: true, seats: vec![VehicleSeat::default(), VehicleSeat::default()], ..Default::default()
+        });
+        let lease = world.sim.store.seat_lease.insert(SeatLease {
+            unit: Some(unit), vehicle: Some(hull), index: 1., ..Default::default()
+        });
+        world.sim.store.unit.get_mut(unit).unwrap().seat = Some(lease);
+        let mut players = Players::new();
+        players.activate(&mut world.sim.strings, 1);
+        let key = players.admit(Player::new(0, 0., 4)).unwrap();
+        let presses = ["takeoff", "trick", "immelmann", "targetLock"].map(|name| s2(&mut world, name));
+        for tick in 1..=3 {
+            if tick == 2 { world.sim.store.seat_lease.get_mut(lease).unwrap().index = 0.; }
+            let controls = &mut players.pool.get_mut(key).unwrap().controls;
+            if tick == 1 {
+                // A mailbox drain may include two identical presses in the same tick.
+                assert!(controls.accept(1., 1., 1., &[], &presses));
+            }
+            assert!(controls.accept(1., f64::from(tick + 1), 1., &[], if tick == 2 { &[] } else { &presses }));
+            apply(&mut world, &mut players, key, unit, &Command::default(), &[], f64::from(tick), 1., 0.);
+            let Flight::Keys(keys) = players.shadows[unit.slot as usize].flight else { panic!("missing seat input") };
+            if tick > 1 {
+                let expected = if tick == 3 { 1. } else { 0. };
+                assert_eq!([keys.takeoff, keys.trick, keys.immelmann, keys.target_lock], [expected; 4]);
+            }
+            assert!(players.pool.get_mut(key).unwrap().controls.queued.is_empty());
+        }
+    }
+
     #[test]
     fn player_view_commands_reach_the_combat_state_used_by_mounted_guns() {
         use crate::players::{commands::{apply, Command}, owner::{Player, Players}};
