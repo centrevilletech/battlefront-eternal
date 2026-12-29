@@ -178,7 +178,7 @@ use bfe_online::browser::{
     playlist_games, swbf2_battle_title, BrowserState, FilterUpdate, JoinFor, MapCatalogEntry, PingFilter, ServerBrowserService,
     ServerContract, SortColumn, Source,
 };
-use bfe_shell::screens::{host, match_pages, picker, HostControl, MultiplayerKind, PopupState, ScreenId};
+use bfe_shell::screens::{host, match_pages, picker, HostControl, MultiplayerKind, PopupState, ScreenId, ShellApp};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
@@ -539,12 +539,50 @@ fn text_focused(root: &super::slint_ui::GameUi) -> bool {
 }
 
 /// A shell text field takes the pad's buttons as typing. A field keeps its focus under a
-/// message (a refused Direct Connection address), whose buttons then have the pad.
-pub(super) fn pad_types(root: &super::slint_ui::GameUi) -> bool {
-    !root.get_theme_picker_open()
-        && !root.get_popup_open()
-        && !root.global::<MpModel>().get_notice_active()
+/// message (a refused Direct Connection address), whose buttons then have the pad. The shell
+/// is asked for the message: several presses can arrive before the page shows it.
+pub(super) fn pad_types(root: &super::slint_ui::GameUi, app: &ShellApp) -> bool {
+    app.popup.is_none()
+        && !root.get_theme_picker_open()
         && (root.get_profile_editing() || text_focused(root))
+}
+
+/// A message is over Direct Connection: the keys and the input method are the message's, and
+/// the box under it keeps its focus for afterwards.
+pub(super) fn direct_covered(root: &super::slint_ui::GameUi) -> bool {
+    let mp = root.global::<MpModel>();
+    mp.get_direct_active() && (root.get_popup_open() || mp.get_notice_active())
+}
+
+/// Lets the page act on focus that has moved. Slint runs these handlers once a frame, but
+/// several presses can arrive in one, each meant for the control the last one moved to.
+pub(super) fn settle_direct(root: &super::slint_ui::GameUi) {
+    if root.global::<MpModel>().get_direct_active() {
+        slint::platform::update_timers_and_animations();
+    }
+}
+
+/// Shows Direct Connection as the shell has it now, before the next press of a pad.
+pub(super) fn project_direct(root: &super::slint_ui::GameUi, app: &ShellApp) {
+    let mp = root.global::<MpModel>();
+    let open = app.stack.last() == Some(&ScreenId::DirectConnect);
+    if open {
+        mp.set_direct_active(true);
+        sync_direct(&mp, app);
+        settle_direct(root);
+    } else if mp.get_direct_active() {
+        mp.set_direct_active(false);
+    }
+}
+
+fn sync_direct(mp: &MpModel, app: &ShellApp) {
+    if !mp.get_direct_addr_focused() && mp.get_direct_address().as_str() != app.direct_connect_draft {
+        mp.set_direct_address(app.direct_connect_draft.clone().into());
+    }
+    if !mp.get_direct_port_focused() && mp.get_direct_port().as_str() != app.direct_port_draft {
+        mp.set_direct_port(app.direct_port_draft.clone().into());
+    }
+    mp.set_direct_focus(app.direct_field as i32);
 }
 
 impl SlintHost {
@@ -1592,19 +1630,9 @@ impl SlintHost {
 
     fn sync_mp_direct(&mut self, shell: &ShellHost) {
         let mp = self.root.global::<MpModel>();
-        if !mp.get_direct_addr_focused()
-            && mp.get_direct_address().as_str() != shell.app.direct_connect_draft
-        {
-            mp.set_direct_address(shell.app.direct_connect_draft.clone().into());
-        }
-        if !mp.get_direct_port_focused()
-            && mp.get_direct_port().as_str() != shell.app.direct_port_draft
-        {
-            mp.set_direct_port(shell.app.direct_port_draft.clone().into());
-        }
+        sync_direct(&mp, &shell.app);
         mp.set_direct_status_text("".into());
         mp.set_direct_status_error(false);
-        mp.set_direct_focus(shell.app.direct_field as i32);
     }
 
     pub(super) fn drain_mp_action(
@@ -1802,15 +1830,7 @@ impl SlintHost {
                 sh.app.direct_connect_draft = val;
                 sh.app.direct_field = 0;
             }
-            MpAction::DirectPortEdited(val) => {
-                let digits: String = val
-                    .chars()
-                    .filter(|c| c.is_ascii_digit())
-                    .take(5)
-                    .collect();
-                sh.app.direct_port_draft = digits;
-                sh.app.direct_field = 1;
-            }
+            MpAction::DirectPortEdited(val) => sh.app.direct_port_edited(&val),
             MpAction::DirectFieldFocused(field) => sh.app.direct_field = field.clamp(0, 1) as usize,
             MpAction::DirectSpectate => sh.app.submit_direct(true),
             MpAction::DirectSubmit => {

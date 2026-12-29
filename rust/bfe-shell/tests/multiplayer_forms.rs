@@ -287,6 +287,33 @@ fn direct_connection_reaches_every_control_with_keys_and_keeps_its_place_after_a
     assert_eq!(app.direct_field, 0);
 }
 
+// A port that is not one is refused as it stands: never cut down to one that is.
+#[test]
+fn direct_connect_tries_the_typed_port_or_refuses_it() {
+    for (address, port) in [
+        ("127.0.0.1", "184517"),
+        ("127.0.0.1", "18a451"),
+        ("127.0.0.1", "18:451"),
+        ("::1", "18]451"),
+        ("127.0.0.1", "65536"),
+        ("127.0.0.1", "0"),
+        ("127.0.0.1", ""),
+    ] {
+        let mut app = app();
+        app.back();
+        app.push_screen(ScreenId::DirectConnect);
+        app.direct_connect_draft = address.into();
+        app.direct_port_edited(port);
+        app.submit_direct(false);
+        assert!(app.take_action().is_none(), "{port}");
+        let Some(bfe_shell::screens::PopupState::Notice { message }) = &app.popup else {
+            panic!("{port}: no message")
+        };
+        assert_eq!(message, "PORT MUST BE 1 TO 65535", "{port}");
+        assert_eq!((app.direct_connect_draft.as_str(), app.direct_port_draft.as_str()), (address, port));
+    }
+}
+
 // The host screen offers only battles of a game this build can play, so a 2005
 // map that shares a 2004 map's id is never hosted as the 2004 map.
 #[test]

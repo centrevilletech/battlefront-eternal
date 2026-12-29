@@ -1279,19 +1279,20 @@ impl ShellApp {
         }
     }
 
+    /// The port box was edited. The text is kept as typed: the port the box shows is the port
+    /// that is tried, or refused.
+    pub fn direct_port_edited(&mut self, text: &str) {
+        self.direct_port_draft = text.to_string();
+        self.direct_field = 1;
+    }
+
     /// Submit the address and choose a role before opening the authenticated connection.
     pub fn submit_direct(&mut self, watch: bool) {
-        let address = self
-            .direct_connect_draft
-            .trim()
-            .trim_start_matches('[')
-            .trim_end_matches(']');
-        let target = if address.contains(':') {
-            format!("[{address}]:{}", self.direct_port_draft)
-        } else {
-            format!("{address}:{}", self.direct_port_draft)
-        };
-        match direct_connect_entry(&target) {
+        // Both boxes are read exactly as they are shown: nothing is dropped from either.
+        let entry = parse_direct_target(&self.direct_connect_draft, &self.direct_port_draft)
+            .map_err(|e| e.to_string())
+            .and_then(|target| direct_connect_entry(&target.host_port_string()));
+        match entry {
             Ok(server) => {
                 self.stack.pop();
                 self.rebuild_cached_rows();

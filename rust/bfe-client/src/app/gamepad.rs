@@ -943,7 +943,8 @@ impl StandaloneWindowApp {
             && self
                 .slint_ui
                 .as_ref()
-                .is_some_and(|u| super::slint_mp::pad_types(&u.root))
+                .zip(self.shell.as_ref())
+                .is_some_and(|(u, s)| super::slint_mp::pad_types(&u.root, &s.app))
             || matches!(&self.state, AppState::Battle(b) if b.chat.is_open() || b.bug_text_lit())
     }
 
@@ -1015,6 +1016,10 @@ impl StandaloneWindowApp {
     }
 
     fn pad_button(&mut self, key: Key, down: bool, el: &ActiveEventLoop) {
+        // One poll can bring several presses: this one acts on what the last one left.
+        if let (AppState::Shell, Some(ui), Some(shell)) = (&self.state, &self.slint_ui, &self.shell) {
+            super::slint_mp::project_direct(&ui.root, &shell.app);
+        }
         let menu_key = self.pad.menu_key(key);
         if !down && menu_key == Key::South && self.pad.clicking {
             self.pad_click(false, el);
