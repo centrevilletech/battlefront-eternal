@@ -144,11 +144,20 @@ impl ShellApp {
         format!("{name} cannot be played yet in this version. Choose another battle.")
     }
 
+    /// Complete a deferred Host opening against the whole list. A late first read alone
+    /// must not edit either saved playlist while the player is elsewhere.
+    pub fn finish_mod_read(&mut self) {
+        if std::mem::take(&mut self.mod_maps_pending) && self.stack.contains(&super::ScreenId::HostDialog) {
+            self.prepare_host_playlist();
+        }
+        self.ia_setup_settle();
+    }
+
     /// A disabled map, era or mode must also leave any saved playlist.
     pub fn settle_mod_maps(&mut self) {
         let (first, second) = self.ia_offers();
         self.ia_entries.retain(|entry| first.contains(entry) || second.contains(entry));
-        self.ia_setup_settle();
+        self.finish_mod_read();
         let (first, second) = self.host_offers();
         self.host_config.playlist.retain(|entry| first.contains(entry) || second.contains(entry));
         let maps = self.host_maps().len();

@@ -825,6 +825,7 @@ struct ModMaps {
     waited: Option<Instant>,
     /// The menus loaded without the mods' fonts, pictures and sounds, which came too late.
     plain: bool,
+    changed: bool,
     dirty: bool,
     failed: bool,
     dropped: Option<PathBuf>,
@@ -1417,6 +1418,12 @@ impl ShellHost {
     pub(super) fn mods_ready(&mut self, content_dir: &Path, settings: &AppSettingsStore) -> bool {
         if self.mod_maps.ready.is_none() && self.mod_maps.waited.is_none() {
             self.mod_maps.invalidate();
+            self.mod_maps.changed = false;
+            // Without a state file there are no enabled mods. Load the library just once.
+            if self.mod_maps.active.is_none() && !settings.paths.user_data.join("mods").join(bfe_content::mods::MOD_STATE_FILE).is_file() {
+                self.mod_maps.dirty = false;
+                return true;
+            }
             self.start_mod_maps(Some(content_dir.to_path_buf()), settings);
         }
         self.mod_maps.menus_can_load()
@@ -1445,7 +1452,7 @@ impl ShellHost {
         let profile = active_mod_profile(settings);
         // Read by now, or the menus start as the library alone has them.
         let read = self.mod_maps.ready.take();
-        self.mod_maps.plain = read.is_none();
+        self.mod_maps.plain = read.is_none() && self.mod_maps.status().is_some();
         let (read, status, roots, holds) = match read {
             Some(ModMenus { data, status, roots, holds }) => (Some(data), Some(status), roots, holds),
             None => (None, None, None, Vec::new()),
@@ -1624,6 +1631,7 @@ impl ShellHost {
         let release = super::cli::release_version();
         let about = AboutInfo::from_content_dir(&family_dir, release.as_deref());
         let mut app = ShellApp::new(data.clone(), Some(&about));
+        app.mod_maps_pending = self.mod_maps.status().is_some();
         settings.apply_to_shell_app(&mut app);
         // A game never chosen is not mentioned on the version line.
         app.set_added_games([bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2]
@@ -2923,6 +2931,8 @@ impl ShellHost {
         self.mod_maps.dropped = None;
         if let Some(mods) = self.mods.take() {
             if mods.changed || self.mod_maps.failed {
+                self.app.mod_maps_pending = true;
+                self.mod_maps.changed |= mods.changed;
                 self.mod_maps.invalidate();
             }
         }
@@ -2933,6 +2943,15 @@ impl ShellHost {
             self.app.back();
         }
         self.close_mods();
+    }
+
+    /// Scripted starts bypass the menu actions. Wait for the list before taking a
+    /// screenshot, consuming a replay argument or starting a benchmark.
+    pub(super) fn automatic_start_ready(&self) -> Result<bool, String> {
+        if self.mod_maps.failed {
+            return Err("Could not read installed mods for automatic start.".into());
+        }
+        Ok(self.mod_maps.status().is_none())
     }
 
     pub(super) fn map_status(&self) -> Option<String> {
@@ -2984,6 +3003,8 @@ impl ShellHost {
         let classic = !ctx.classic_only();
         if ctx.set_classic_only(classic).is_ok() {
             self.mod_status.1 = classic;
+            self.app.mod_maps_pending = true;
+            self.mod_maps.changed = true;
             self.mod_maps.invalidate();
             self.app.sound_queue.push("shell_menu_accept");
         }
@@ -3023,7 +3044,11 @@ impl ShellHost {
             self.app.data.picture_movies.clear();
             bfe_shell::data::prefer_clear_pictures(&mut self.app.data, &self.movie_library);
             self.pictures_changed = true;
-            self.app.settle_mod_maps();
+            if std::mem::take(&mut self.mod_maps.changed) {
+                self.app.settle_mod_maps();
+            } else {
+                self.app.finish_mod_read();
+            }
             self.apply_mod_status(status);
         }
         if self.mod_maps.busy() || pending_join(&self.app) {

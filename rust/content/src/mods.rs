@@ -2321,6 +2321,45 @@ mod tests {
         prepared
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_mods_folder_is_allowed_but_a_link_inside_it_is_not_a_cache() {
+        use crate::mods_overlay::{trim_overlay_cache, OVERLAY_CACHE_DIR};
+        use std::os::unix::fs::symlink;
+        let root = temp_dir("linked-menu-cache");
+        let (mods, drive, other) = (root.join("mods"), root.join("drive"), root.join("other"));
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
+        fs::create_dir_all(&drive).unwrap();
+        symlink(&drive, &mods).unwrap();
+        put(&other, &[(".work-elsewhere/file", "kept")]);
+        let cache = drive.join(OVERLAY_CACHE_DIR);
+        symlink(&other, &cache).unwrap();
+        trim_overlay_cache(&mods, later);
+        assert!(other.join(".work-elsewhere/file").exists());
+        fs::remove_file(&cache).unwrap();
+        put(&cache, &[(".work-swbf2-shell-left/file", "old")]);
+        trim_overlay_cache(&mods, later);
+        assert!(!cache.join(".work-swbf2-shell-left").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_missing_menu_catalog_is_rebuilt_even_with_a_ready_marker() {
+        let root = temp_dir("menus-damaged");
+        let (mods, library) = (root.join("mods"), root.join("library"));
+        invented_library(&family(library.clone()));
+        invented_map_pack(&mods);
+        let menus = || family(shell_content_root(&mods, &library, GameFamily::Swbf2, None));
+        let catalog = "common/shell/load2.json";
+        let first = menus();
+        assert_ne!(first, family(library.clone()));
+        fs::remove_file(first.join(catalog)).unwrap();
+        let second = menus();
+        assert_ne!(second, family(library.clone()));
+        assert!(second.join(catalog).is_file());
+        let _ = fs::remove_dir_all(root);
+    }
+
     #[test]
     fn the_menus_root_leaves_out_the_worlds_and_samples_battles_read() {
         let root = temp_dir("menus-root");

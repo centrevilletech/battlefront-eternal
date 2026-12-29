@@ -42,6 +42,8 @@ pub const OVERLAY_CACHE_DIR: &str = ".overlay";
 pub const COMPOSED_OPTIONS_FILE: &str = "mod-options.json";
 
 const READY_MARKER: &str = ".overlay-ready";
+const MENU_KEY: &str = "menus1|";
+const MENU_CATALOGS: &str = ".menu-catalogs";
 const MOD_RECEIPT: &str = ".prepare-mod.json";
 const MOD_OPTIONS_RECEIPT: &str = ".prepare-mod-options.json";
 const OPTIONS_SUBDIR: &str = ".options";
@@ -320,12 +322,24 @@ const PUBLISHING: &str = ".publishing-";
 /// its lock: made but not yet locked, or left but not yet published.
 const PASSING_GRACE: Duration = Duration::from_secs(60);
 
+/// The mods folder may live on another drive. Its cache must be a directory of
+/// its own, never a link into the library or another folder.
+fn cache_directory(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.is_dir(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Removes the cached roots in `.overlay/` under `mods_dir`, except those a battle holds
 /// ([`hold_overlay`]) and the folders a composition is being built in or moved away from: a server
 /// playing one goes on reading it while a mod is prepared or removed beside it. `now` is the
 /// caller's clock: the simulation's crates read none (docs/invariants.md rule 2).
 pub fn prune_overlay_cache(mods_dir: &Path, now: SystemTime) {
     let dir = mods_dir.join(OVERLAY_CACHE_DIR);
+    if !cache_directory(&dir) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
@@ -422,6 +436,11 @@ fn hold_composed(root: &Path, key: Option<&str>) -> Option<OverlayHold> {
     let instance = read_open(&lock)?;
     let marker = read_file(&root.join(READY_MARKER), 65_536).ok()?;
     let (composed, at_path) = split_marker(&marker)?;
+    if key.is_some_and(|key| key.starts_with(MENU_KEY))
+        && read_file(&root.join(MENU_CATALOGS), 1024).ok()?.as_slice() != menu_catalogs(root).as_bytes()
+    {
+        return None;
+    }
     (at_path == instance.as_slice() && key.is_none_or(|key| composed == key.as_bytes())).then_some(OverlayHold { _lock: lock })
 }
 
@@ -432,6 +451,9 @@ fn is_held(dir: &Path) -> bool {
 
 /// Whether the root at `root` is the composition of `key`.
 fn composed_as(root: &Path, key: &str) -> bool {
+    if key.starts_with(MENU_KEY) {
+        return hold_composed(root, Some(key)).is_some();
+    }
     read_file(&root.join(READY_MARKER), 65_536)
         .ok()
         .as_deref()
@@ -616,6 +638,9 @@ fn compose_root_checked(
     map: &str,
     layers: &[OverlayLayer<'_>],
 ) -> Result<HeldRoot, String> {
+    if !cache_directory(cache_dir) {
+        return Err("The mod cache is not a folder.".into());
+    }
     let candidate = family_dir(base_root, family);
     let base_family = if candidate.is_dir() {
         candidate
@@ -625,7 +650,10 @@ fn compose_root_checked(
         return Ok(HeldRoot::unheld(base_root.to_path_buf()));
     };
     let clean_map = safe_map_slug(map);
-    let key = cache_key(&base_family, family, clean_map, layers);
+    let mut key = cache_key(&base_family, family, clean_map, layers);
+    if map.is_empty() {
+        key.insert_str(0, MENU_KEY);
+    }
     validate_base(&base_family, family, layers)?;
     let slug = format!("{}-{}-{:08x}{:08x}", family.as_str(), if clean_map.is_empty() { "shell" } else { clean_map }, fnv1a_32(key.as_bytes(), 0x811c_9dc5), fnv1a_32(key.as_bytes(), 0x050c_5d1f));
     // Another composer of the key may publish first, or a prune take a root between its being
@@ -725,6 +753,9 @@ fn build_ready(
     let build_lock = fs::File::create(work.join(BUILD_LOCK)).map_err(|e| format!("Failed creating {}: {e}", work.display()))?;
     let _ = build_lock.lock();
     build_overlay(work, base_family, family, map, menus, layers)?;
+    if menus {
+        write_new_file(&work.join(MENU_CATALOGS), menu_catalogs(work).as_bytes())?;
+    }
     write_new_file(&work.join(HOLD_FILE), instance.as_bytes())?;
     write_new_file(&work.join(READY_MARKER), format!("{key}\n{instance}").as_bytes())?;
     drop(build_lock);
@@ -2031,6 +2062,18 @@ pub(crate) fn fnv1a_32(bytes: &[u8], mut hash: u32) -> u32 {
         hash = hash.wrapping_mul(0x0100_0193);
     }
     hash
+}
+
+/// A ready marker can survive damage to a catalog. Check the files that
+/// determine which games and missions the menus offer, without walking the worlds.
+fn menu_catalogs(root: &Path) -> String {
+    let second = family_dir(root, GameFamily::Swbf2);
+    [
+        root.join("common/common.json"),
+        root.join("common/shell/shell.json"),
+        second.join("common/shell/load2.json"),
+        second.join("missions.json"),
+    ].map(|path| file_stamp(&path)).join("|")
 }
 
 fn file_stamp(path: &Path) -> String {
@@ -3343,6 +3386,9 @@ pub fn trim_overlay_cache(mods_dir: &Path, now: SystemTime) {
 }
 
 fn trim_cache(cache_dir: &Path, keep: Option<&str>, reference: SystemTime) {
+    if !cache_directory(cache_dir) {
+        return;
+    }
     let Ok(entries) = fs::read_dir(cache_dir) else {
         return;
     };
