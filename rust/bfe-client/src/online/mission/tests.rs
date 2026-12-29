@@ -576,7 +576,8 @@ fn only_the_joined_carrier_is_shown_where_to_score_through_pickup_drop_retake_an
     let (a, b) = (region(1, 30.), region(2, -30.));
     let on_flag = [MarkerSight { region: false, ..region(0, 1.) }];
     let both = [a.clone(), b.clone()];
-    let rounds: [(&str, Option<(u16, u8)>, bool, &[MarkerSight], [Option<f64>; 3]); 8] = [
+    type Round<'a> = (&'a str, Option<(u16, u8)>, bool, &'a [MarkerSight], [Option<f64>; 3]);
+    let rounds: [Round<'_>; 8] = [
         ("at home", None, false, &on_flag, [None; 3]),
         ("taken by team 1", Some((3, 1)), false, &both[..1], [Some(30.), None, None]),
         ("dropped", None, true, &[], [None; 3]),
