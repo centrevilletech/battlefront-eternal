@@ -246,6 +246,96 @@ fn reload_and_heat_edges_are_separate_for_own_and_other_weapons() {
     assert_eq!(live(&p,1),0); let v=p.engine.voices.iter().find(|v|!v.done&&v.sound==2).unwrap(); assert_eq!(v.pitch,0.75);
     p.emitters[1][emitter::ALIVE]=0.0; tick(&mut p,0.01,&[]); assert_eq!(live(&p,2),0);
 }
+
+fn slot_command(p: &Phase, op: u32, slot: usize) -> Option<&[f64]> {
+    let mut words = p.engine.commands.as_slice();
+    while let Some((&code, rest)) = words.split_first() {
+        let (args, tail) = rest.split_at(audio_control::render::arity(code as u32));
+        if code == op as f64 && args[0] == slot as f64 {
+            return Some(args);
+        }
+        words = tail;
+    }
+    None
+}
+
+#[test]
+fn swbf1_pistol_overheat_releases_its_render_slot_on_cooling_switch_and_respawn() {
+    use audio_control::render::{RELEASE, START, STOP};
+
+    for enhanced in [false, true] {
+        let mut p = phase();
+        p.frame[frame::ENHANCED] = enhanced as u8 as f64;
+        p.frame[frame::OWN] = 0.;
+        actor(&mut p, 0, emitter_kind::SOLDIER);
+        weapon(&mut p, 0, 0);
+        p.classes[0][class::FIRE] = 1.;
+        p.classes[0][class::OVERHEAT] = 2.;
+        let pistol = p.weapons[0];
+        let mut hot = pistol;
+        hot[weapon::OVERHEATED] = 1.;
+        hot[weapon::HEAT] = 2.;
+        let mut retired = [0.; weapon::STRIDE];
+        retired[weapon::OWNER] = -1.;
+        let mut other = pistol;
+        other[weapon::CLASS] = -1.;
+        other[weapon::ORDINAL] = 1.;
+
+        // Ordinary bursts and recovery below lockout only play the shot.
+        for _ in 0..3 {
+            tick(&mut p, 0.02, &[event(event_kind::FIRE, 0, 0)]);
+            tick(&mut p, 0.02, &[]);
+            assert_eq!(live(&p, 2), 0);
+        }
+        assert_eq!(live(&p, 1), 3);
+
+        let overheat = |p: &mut Phase| {
+            p.observe_weapon(&hot);
+            tick(p, 0.02, &[]);
+            assert_eq!(live(p, 2), 1);
+            let slot = p.engine.voices.iter().find(|v| !v.done && v.sound == 2).unwrap().slot;
+            assert_eq!(slot_command(p, START, slot).unwrap()[3], 1., "looping source");
+            tick(p, 0.02, &[]);
+            assert_eq!(live(p, 2), 1);
+            assert!(slot_command(p, START, slot).is_none());
+            p.engine.commands.clear();
+            slot
+        };
+        let check_release = |p: &mut Phase, slot| {
+            assert_eq!(live(p, 2), 0);
+            assert!(slot_command(p, RELEASE, slot).is_some());
+            tick(p, 0.2, &[]);
+            assert!(slot_command(p, STOP, slot).is_some());
+        };
+
+        // The host retires and rebinds the same channel before the next
+        // step. Switching back while still hot must not stack loops.
+        for _ in 0..2 {
+            let slot = overheat(&mut p);
+            let shots = live(&p, 1);
+            p.observe_weapon(&retired);
+            p.observe_weapon(&other);
+            assert_eq!(live(&p, 1), shots);
+            check_release(&mut p, slot);
+            p.observe_weapon(&retired);
+        }
+
+        let slot = overheat(&mut p);
+        p.observe_weapon(&pistol);
+        tick(&mut p, 0.02, &[]);
+        check_release(&mut p, slot);
+
+        // A new life retires the emitter first, then the weapon.
+        let slot = overheat(&mut p);
+        p.observe_emitter(&[0.; emitter::STRIDE]);
+        p.observe_weapon(&retired);
+        assert_eq!(live(&p, 2), 0, "still looping with no weapon selected");
+        actor(&mut p, 0, emitter_kind::SOLDIER);
+        p.observe_weapon(&pistol);
+        check_release(&mut p, slot);
+    }
+}
+
 #[test]
 fn charge_first_pitch_and_continued_pitch_keep_their_different_clamps() {
     let mut p=phase(); actor(&mut p,0,1); weapon(&mut p,0,0); p.frame[frame::OWN]=0.0; p.classes[0][class::CHARGE]=3.0; p.classes[0][class::CHARGE_PITCH]=0.5;

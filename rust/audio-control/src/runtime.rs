@@ -146,6 +146,14 @@ impl Phase {
         if row.len() != weapon::STRIDE { return; }
         let id = row[weapon::ID] as usize;
         if id >= RECORDS { return; }
+        // A 2004 player slot follows the selected weapon. Once retired it
+        // cannot report the end of overheat, and rebinding drops the handle.
+        if row[weapon::OWNER] < 0.0
+            && self.family() == bfe_family::GameFamily::Swbf1
+            && self.player_weapon_state[id].kind == 2
+        {
+            self.quiet_own_weapon(id);
+        }
         if row[weapon::OWNER] >= 0.0 && self.weapons[id][weapon::OWNER] < 0.0 {
             self.weapon_state[id] = Default::default();
             self.player_weapon_state[id] = Default::default();
