@@ -455,13 +455,15 @@ impl Scene {
             resources
                 .hud
                 .aim(&mut self.bridge, camera.snapshot(), reticle, &resources.hulls);
-            // A ship gun is flown with the craft but drawn by the gunner's camera.
-            let chase_origin = mounted.filter(|_| receiver.space.is_some()).and_then(|_| {
-                let craft = resources.space_fleet.as_ref().and_then(|fleet| fleet.chase_origin);
-                craft.or_else(|| resources.cameras.mounted_chase_origin())
-            });
-            let ignored = resources.cameras.subject();
-            resources.hud.aimed_space = resources.hud.space_hit(receiver, replay, camera, ray, chase_origin, ignored);
+            let seat = (receiver.space.is_some() && mounted.is_some())
+                .then(|| resources.cameras.mounted_chase_origin())
+                .flatten();
+            let chase_origin = if piloting {
+                resources.space_fleet.as_ref().and_then(|fleet| fleet.sight_origin(seat))
+            } else {
+                seat
+            };
+            resources.hud.aimed_space = resources.hud.space_hit(receiver, replay, camera.position, camera.far(), ray, chase_origin);
             if let Some((frame, alpha)) = receiver
                 .space
                 .as_ref()

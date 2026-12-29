@@ -541,6 +541,18 @@ impl Aim {
         }
         Some([x, y])
     }
+
+    /// `anchor`, and the direction from the eye through the reticle drawn there. A
+    /// reticle kept on the centre line is not over the point aimed at.
+    pub(crate) fn displayed(self, view: &crate::scene::View, enhanced: bool) -> Option<([f64; 2], [f64; 3])> {
+        let [x, y] = self.anchor(view, enhanced)?;
+        let mut eye = Matrix4::default();
+        eye.elements.copy_from_slice(&view.values[16..32]);
+        eye.invert();
+        let mut ray = three::Vector3::new((2. * x - 1.) / view.values[0], (1. - 2. * y) / view.values[5], -1.);
+        ray.transform_direction(&eye);
+        Some(([x, y], [ray.x, ray.y, ray.z]))
+    }
 }
 /// The two health bars can change owners independently of the camera or seat number.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -607,6 +619,8 @@ pub struct Hud {
     pub(crate) sight: crate::graphics::eye_hud::Sight,
     pub reticle_at: [f64; 2],
     pub reticle_visible: bool,
+    /// The way the eye looks through the drawn reticle, for the Space target panel.
+    reticle_ray: Option<[f64; 3]>,
     pub reticle_relation: f64,
     pub hover_target: Option<super::hud_target::Hovered>,
     /// The target a hand or ground vehicle weapon takes or holds a lock on, where it is drawn.
@@ -1639,6 +1653,7 @@ impl Prepared {
             sight: Default::default(),
             reticle_at: [0.5, 0.5],
             reticle_visible: true,
+            reticle_ray: None,
             reticle_relation: 4.,
             hover_target: None,
             lock_target: None,
@@ -2644,6 +2659,23 @@ impl Hud {
         x[H::RETICLE] = receiver.own.alive as u8 as f64;
     }
 
+    /// Whether a correction has come since the last target search. A soldier can board a
+    /// craft by a snapshot between two: what he left under the reticle goes at once.
+    fn target_due(&mut self, receiver: &Receiver, input: &mut [f64]) -> bool {
+        let aboard = |unit: Hovered| unit.kind == k::SOLDIER && receiver.aboard_craft(unit.key);
+        if self.hover_target.is_some_and(aboard) {
+            self.hover_target = None;
+            self.reticle_relation = 4.;
+            input[H::TARGET_RELATION] = 4.;
+        }
+        if self.marked.is_some_and(|mark| aboard(mark.target)) {
+            self.marked = None;
+        }
+        let due = self.corrected != receiver.corrections;
+        self.corrected = receiver.corrections;
+        due
+    }
+
     // updateTargetHud, once for each applied correction: what
     // each channel's reticle is on colours it, and an enemy under channel 0
     // shows his health. `ray`: the gun's origin and aim on foot, the camera
@@ -2654,10 +2686,9 @@ impl Hud {
         let mark = receiver.own.power_lock.map(super::hud_target::marked_key);
         self.craft = mark.into_iter().chain(self.locks.iter().flatten().map(|lock| lock.key))
             .find_map(|key| Some((key, super::hud_target::craft_point(receiver, key)?)));
-        if self.corrected == receiver.corrections {
+        if !self.target_due(receiver, &mut bridge.hud_model.input) {
             return;
         }
-        self.corrected = receiver.corrections;
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
         let viewer = receiver.own.mount.map_or(own, |lease| (lease.0, lease.1));
         // Only a vehicle's seat has a second reticle with a target of its own.
@@ -2716,8 +2747,10 @@ impl Hud {
         self.sight = crate::graphics::eye_hud::Sight { aim: point.map(|p| p.point), lock: None };
         x[H::RETICLE_X] = 0.5;
         x[H::RETICLE_Y] = 0.5;
+        self.reticle_ray = None;
         if let Some(point) = point {
-            if let Some([ax, ay]) = point.anchor(view, self.enhanced_reticle) {
+            if let Some(([ax, ay], through)) = point.displayed(view, self.enhanced_reticle) {
+                self.reticle_ray = Some(through);
                 x[H::RETICLE_X] = ax;
                 x[H::RETICLE_Y] = ay;
             } else {
@@ -2815,16 +2848,21 @@ impl Hud {
 
     /// Refresh the panel every draw. Craft can cross the sight between corrections.
     /// Keep this separate from the weapon search, which also feeds controller assist.
-    pub(crate) fn space_hit(&self, receiver: &Receiver, replay: &Replay, camera: &crate::scene::MapCamera,
-        ray: Option<([f64; 3], [f64; 3])>, chase_origin: Option<[f64; 3]>, ignore: i32) -> Option<SpaceHit> {
+    pub(crate) fn space_hit(&self, receiver: &Receiver, replay: &Replay, eye: [f64; 3], far: f64,
+        ray: Option<([f64; 3], [f64; 3])>, chase_origin: Option<[f64; 3]>) -> Option<SpaceHit> {
         use super::space_hulls::{aimed_surface, shown_craft, Sight, Surface};
         let ray = ray.filter(|_| receiver.own.alive && self.reticle_visible && receiver.space.is_some())?;
         let meta = &replay.space.as_ref()?.meta;
         let ships = shown_craft(receiver, Some(meta));
+        let ignore = replay.sight_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
+        // The panel names what the drawn reticle covers, which for a detached Classic
+        // pilot is not where the nose points.
+        let through = self.reticle_ray?;
+        let aim = std::array::from_fn(|i| eye[i] + 1024. * through[i]);
         // Mounted rays start at the camera. Only the panel's near cutoff
         // follows the displayed seat, leaving the weapon and cover rays intact.
-        let (eye, far) = (camera.position, camera.far());
-        let sight = Sight { eye, aim: self.sight.aim?, weapon_origin: chase_origin.unwrap_or(ray.0), far };
+        let ray = if ray.0 == eye { (eye, through) } else { ray };
+        let sight = Sight { eye, aim, weapon_origin: chase_origin.unwrap_or(ray.0), far };
         let hit = aimed_surface(&mut replay.collision.borrow_mut(), replay.world, ignore, &meta.data.bounds, sight, &ships)?;
         match hit {
             Surface::Craft(slot, generation) => {
@@ -3766,6 +3804,40 @@ mod tests {
     }
 
     #[test]
+    fn a_soldier_who_boards_between_corrections_leaves_the_reticle_at_once() {
+        use crate::online::{hud_target::Marked, space_receiver::tests::seat_unit};
+        let mut receiver = Box::new(Receiver::new(Value::Null));
+        receiver.corrections = 7;
+        let mut hud = Hud::empty_for_test();
+        let mut input = vec![0.; H::TARGET_RELATION + 1];
+        assert!(hud.target_due(&receiver, &mut input), "a new correction");
+        // What that search found, kept until the next correction.
+        let unit = Hovered { key: (3, 1), kind: k::SOLDIER, source: 0, team: 2, health: 80., relation: 2. };
+        let hold = |hud: &mut Hud, input: &mut [f64], unit: Hovered| {
+            hud.hover_target = Some(unit);
+            hud.marked = Some(Marked { target: unit, point: [0.; 3], radius: 1., max_health: None });
+            (hud.reticle_relation, input[H::TARGET_RELATION]) = (2., 2.);
+        };
+        let shown = |hud: &Hud, input: &[f64]| (hud.hover_target.is_some(), hud.marked.is_some(), hud.reticle_relation, input[H::TARGET_RELATION]);
+        let (kept, gone) = ((true, true, 2., 2.), (false, false, 4., 4.));
+        hold(&mut hud, &mut input, unit);
+        assert!(!hud.target_due(&receiver, &mut input));
+        assert_eq!(shown(&hud, &input), kept, "on foot");
+        seat_unit(&mut receiver, 3, true);
+        assert!(!hud.target_due(&receiver, &mut input));
+        assert_eq!(shown(&hud, &input), kept, "at a chair he is still drawn");
+        seat_unit(&mut receiver, 3, false);
+        assert!(!hud.target_due(&receiver, &mut input), "no correction came with the seats");
+        assert_eq!(shown(&hud, &input), gone, "aboard a craft");
+        // A vehicle's own id can equal his unit's.
+        hold(&mut hud, &mut input, Hovered { kind: k::VEHICLE, ..unit });
+        assert!(!hud.target_due(&receiver, &mut input));
+        assert_eq!(shown(&hud, &input), kept, "a vehicle of the same number");
+        receiver.corrections += 1;
+        assert!(hud.target_due(&receiver, &mut input));
+    }
+
+    #[test]
     fn weapon_art_resolves_from_the_admitted_side_catalog() {
         let Some(root) = std::env::var_os("BFE_CONTENT_DIR") else {
             return;
@@ -4186,6 +4258,7 @@ mod heading_tests {
             sight: Default::default(),
             reticle_at: [0., 0.],
             reticle_visible: false,
+            reticle_ray: None,
             reticle_relation: 0.,
             hover_target: None,
             lock_target: None,

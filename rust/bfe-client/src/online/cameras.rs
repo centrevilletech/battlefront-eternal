@@ -383,11 +383,7 @@ impl Cameras {
             _ => 0,
         };
         // The ship gun worked from a chair.
-        let chair = receiver.space.as_ref().and_then(|space| match prediction.space.as_ref().and_then(|s| s.override_pose.as_ref()) {
-            Some(crate::local::flight_view::OwnSpaceOverride::Chair { chair, .. }) => Some(chair.building),
-            Some(_) => None,
-            None => Some(space.sample(receiver.clock.shown)?.0.chair?.building),
-        });
+        let chair = prediction.chair(receiver);
         let chair_gun = chair.and_then(|building| turrets.as_deref()?.building(building));
         if let (Some(gun), Some(turrets)) = (chair_gun, turrets.as_deref()) {
             let (force, class) = turrets.seat_view(gun);
@@ -726,13 +722,8 @@ impl Cameras {
         )
     }
 
-    /// The body the player works, a ship gun's too: it stays out of his own sight lines.
-    pub(crate) fn subject(&self) -> i32 {
-        self.ignored
-    }
-
-    /// The displayed ground seat, emplacement or ship gun when a Space battle uses the
-    /// ordinary vehicle camera. The camera can trail well behind this point.
+    /// The displayed ground seat, emplacement or ship gun when a Space battle uses
+    /// the ordinary vehicle or turret camera. The camera can trail well behind this point.
     pub(crate) fn mounted_chase_origin(&self) -> Option<[f64; 3]> {
         use bfe_presentation::layout::camera_mode as mode;
         let a = &self.owner.input;

@@ -422,6 +422,10 @@ impl Targets {
             if kind == k::SOLDIER && relation < 0. && receiver.swbf2_stealthed(key) {
                 continue;
             }
+            // Nobody is drawn where a craft's crew boarded: no hover, lock or mark there.
+            if kind == k::SOLDIER && receiver.aboard_craft(key) {
+                continue;
+            }
             let state = fact[r::STATE] as u32;
             let position = [fact[r::POSITION], fact[r::POSITION + 1], fact[r::POSITION + 2]];
             let mut row = R {
@@ -847,6 +851,147 @@ mod tests {
         assert_eq!(sight(eye, soldier, &ships[..1]), None);
         assert_eq!(sight(eye, soldier, &ships), Some(Surface::Craft(2, 2)));
         assert_eq!(sight([0., 1., 1.], soldier, &ships), None, "wall before the soldier");
+    }
+
+    #[test]
+    fn a_soldier_aboard_a_craft_leaves_the_reticle_to_the_craft_behind_where_he_boarded() {
+        use crate::local::space::{Frame, History, Hull};
+        use crate::online::space_hulls::{aimed_surface, Sight, Surface};
+        use crate::online::space_receiver::tests::seat_unit;
+        use bfe_sim::space::{bounds::SpaceBounds, flight::SpaceFlightProfile};
+        let mut collision = Box::new(CollisionOwner::new());
+        let (tree, world) = low_wall(&mut collision, [2., 2.]);
+        let bodies = Bodies::new(&mut collision, world, &[], 0);
+        let profile = SpaceFlightProfile {
+            collision_tree: Some(tree), bounds_min: [-2., 0., 0.], bounds_max: [2., 2., 0.], ..Default::default()
+        };
+        let mut hull = Hull { id: 5, generation: 8, ..Default::default() };
+        hull.current.rotation[3] = 1.;
+        hull.current.position[2] = -9.;
+        hull.previous = hull.current;
+        let ships = [Ship::new(&hull, &profile, 1.)];
+        let mut relations = [[0.; 8]; 8];
+        relations[1][2] = -1.;
+        let teams = Teams::fixture(relations, [false; 8]);
+        let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
+        receiver.own.team = 1;
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        let mut row = [0.; r::STRIDE];
+        (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::TEAM]) = (k::SOLDIER as f64, 3., 1., 2.);
+        (row[r::HEALTH], row[r::POSITION], row[r::POSITION + 2]) = (100., 0.5, -5.);
+        receiver.set_test_row(1, row);
+        let mut targets = Targets::new(vec![], vec![]);
+        let def = bfe_content::json::parse(r#"{"ReticleRange":60}"#).unwrap();
+        let reticle = Reticle::new_for_family(bfe_family::GameFamily::Swbf2, &def);
+        let eye = [0.5, 1., -1.];
+        // Seen afresh, then through a lock kept from before he boarded.
+        let mut look = |receiver: &Receiver| [(-1., 0.), (3., 1.)].map(|lock| {
+            let found = targets.find(receiver, &teams, &bodies, &mut collision, world, (eye, [0., 0., -1.]),
+                (0, 1), [Some(Aimed { reticle, lock }), None], &ships);
+            (found.relations[0], found.hover.map(|h| h.key))
+        });
+        let (seen, gone) = ([(2., Some((3, 1))); 2], [(NOTHING, None); 2]);
+        assert_eq!(look(&receiver), seen, "on foot before the craft");
+
+        seat_unit(&mut receiver, 3, false);
+        assert_eq!(look(&receiver), gone, "aboard a craft");
+        seat_unit(&mut receiver, 3, true);
+        assert_eq!(look(&receiver), seen, "a chair's operator is still drawn");
+        receiver.space_online = None;
+
+        // A local battle lists its hidden crew by life instead.
+        let mut history = History::new(Default::default());
+        history.publish(&mut Frame { hidden_crew: vec![(3, 1)], ..Default::default() });
+        receiver.space = Some(history);
+        assert_eq!(look(&receiver), gone, "a local craft's crew");
+        receiver.space.as_mut().unwrap().latest_mut().unwrap().hidden_crew[0].1 = 0;
+        assert_eq!(look(&receiver), seen, "an earlier life's seat");
+
+        let bounds = SpaceBounds::from_world_json(&bfe_content::Value::Null);
+        assert_eq!(aimed_surface(&mut collision, world, -1, &bounds,
+            Sight { eye, aim: [0.5, 1., -9.], weapon_origin: eye, far: 60. }, &ships), Some(Surface::Craft(5, 8)));
+    }
+
+    #[test]
+    fn space_hover_follows_the_drawn_reticle_when_the_nose_leaves_the_middle() {
+        use crate::local::space::Hull;
+        use crate::online::{hud::Aim, space_hulls::{aimed_surface, Sight, Surface}};
+        use bfe_sim::space::{bounds::SpaceBounds, flight::SpaceFlightProfile};
+        let mut collision = Box::new(CollisionOwner::new());
+        let (tree, world) = low_wall(&mut collision, [2., 2.]);
+        let profile = SpaceFlightProfile {
+            collision_tree: Some(tree), bounds_min: [-2., 0., 0.], bounds_max: [2., 2., 0.], ..Default::default()
+        };
+        // The nose points down -z; the chase camera has turned 0.2 rad away from it.
+        let eye = [0.5, 1., -1.];
+        let turn = 0.2_f64;
+        let mut camera = Matrix4::default();
+        camera.make_rotation_y(turn).set_position_v3(&v3(eye));
+        let mut view = crate::scene::View { values: [0.; bfe_render::shader::FRAME_FLOATS] };
+        (view.values[0], view.values[5]) = (1., 1.5);
+        view.values[16..32].copy_from_slice(&camera.invert().elements);
+        let nose = [0., 0.02, -1.];
+        let hull = |id, x| {
+            let mut h = Hull { id, generation: 2, ..Default::default() };
+            h.current.rotation[3] = 1.;
+            h.current.position = [x, 0., -21.];
+            h.previous = h.current;
+            h
+        };
+        let hulls = [hull(1, 0.), hull(2, -20. * turn.tan())];
+        let ships = hulls.each_ref().map(|h| Ship::new(h, &profile, 1.));
+        let bounds = SpaceBounds::from_world_json(&bfe_content::Value::Null);
+        let aim = |detached_pilot| Aim { point: std::array::from_fn(|i| eye[i] + 1024. * nose[i]), project_x: true, detached_pilot };
+        for (detached, enhanced, middle) in [(true, false, true), (true, true, false), (false, false, false)] {
+            let ([x, _], through) = aim(detached).displayed(&view, enhanced).unwrap();
+            assert_eq!(x == 0.5, middle);
+            let sight = Sight { eye, aim: std::array::from_fn(|i| eye[i] + 1024. * through[i]), weapon_origin: eye, far: 60. };
+            let under = if middle { Surface::Craft(2, 2) } else { Surface::Craft(1, 2) };
+            assert_eq!(aimed_surface(&mut collision, world, -1, &bounds, sight, &ships), Some(under),
+                "detached={detached} enhanced={enhanced}");
+            if !middle {
+                let length = (nose[1] * nose[1] + 1.0_f64).sqrt();
+                assert!((0..3).all(|i| (through[i] - nose[i] / length).abs() < 1e-9), "{through:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn space_hover_passes_through_the_ship_gun_the_player_works() {
+        use crate::local::space::Hull;
+        use crate::online::space_hulls::{aimed_surface, Sight, Surface};
+        use bfe_content::install::CollisionKernel;
+        use bfe_sim::space::{bounds::SpaceBounds, flight::SpaceFlightProfile};
+        let mut collision = Box::new(CollisionOwner::new());
+        let (tree, world) = low_wall(&mut collision, [2., 2.]);
+        let vertices = [-2., 0., -5., 2., 0., -5., 2., 2., -5.];
+        let indices = [0, 1, 2];
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&vertices), &indices);
+        let positions = collision.positions(&vertices);
+        let gun_tree = collision.tree(positions, &indices, &bvh);
+        let gun = collision.body_new(gun_tree, 0) as u32;
+        collision.io_mut()[20..26].copy_from_slice(&[-2., 0., -5., 2., 2., -5.]);
+        collision.body_set(gun);
+        collision.world_order_slots(world, 1)[0] = gun;
+        collision.enable_body(gun, true);
+        let profile = SpaceFlightProfile {
+            collision_tree: Some(tree), bounds_min: [-2., 0., 0.], bounds_max: [2., 2., 0.], ..Default::default()
+        };
+        let mut hull = Hull { id: 5, generation: 8, ..Default::default() };
+        hull.current.rotation[3] = 1.;
+        hull.current.position[2] = -9.;
+        hull.previous = hull.current;
+        let ships = [Ship::new(&hull, &profile, 1.)];
+        let bounds = SpaceBounds::from_world_json(&bfe_content::Value::Null);
+        let eye = [0.5, 1., -1.];
+        let mut sight = |ignore, weapon_origin| {
+            aimed_surface(&mut collision, world, ignore, &bounds, Sight { eye, aim: [0.5, 1., -9.], weapon_origin, far: 60. }, &ships)
+        };
+        // From behind the gun, then from its own eye inside the mesh's front.
+        for (origin, unskipped) in [([0.5, 1., -5.5], None), (eye, Some(Surface::Body(gun)))] {
+            assert_eq!(sight(-1, origin), unskipped);
+            assert_eq!(sight(gun as i32, origin), Some(Surface::Craft(5, 8)));
+        }
     }
 
     fn aim_over_cover(top: [f32; 2], behind: f64, posture: f64, yaw: f64, ray: ([f64; 3], [f64; 3]), exposed: bool) {

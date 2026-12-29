@@ -697,6 +697,21 @@ impl Replay {
             _ => None,
         }
     }
+    /// The ship gun the player works from a chair, by its building.
+    pub(crate) fn chair(&self, receiver: &Receiver) -> Option<usize> {
+        use crate::local::flight_view::OwnSpaceOverride;
+        let space = receiver.space.as_ref()?;
+        match self.space.as_ref().and_then(|s| s.override_pose.as_ref()) {
+            Some(OwnSpaceOverride::Chair { chair, .. }) => Some(chair.building),
+            Some(_) => None,
+            None => Some(space.sample(receiver.clock.shown)?.0.chair?.building),
+        }
+    }
+    /// The body the target panel's sight passes through: the player's mount, or the
+    /// ship gun worked from a chair, which stands in its own gunner's view.
+    pub(crate) fn sight_body(&self, receiver: &Receiver) -> Option<u32> {
+        self.mounted_body(receiver).or_else(|| self.built_body(self.chair(receiver)?))
+    }
     /// The body that stands for building `index` now.
     pub(crate) fn built_body(&self, index: usize) -> Option<u32> {
         self.props.built_body(index)
