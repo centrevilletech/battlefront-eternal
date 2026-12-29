@@ -1758,6 +1758,22 @@ tick's flight step consumes them. Nothing else of a craft is written.
   A pilot that has had no shot at a craft for 20 s (two craft circling each
   other) gives it up and leaves it alone for 15 s; an object no side reaches
   is left alone for as long. A sharp hull loss starts a barrel roll.
+- **Flags.** In a space flag battle one bot of each army at a time flies for
+  the flags, in Classic and Enhanced alike, whether the enemy craft are flown
+  by bots or by people: the pilot who carries a flag, or else the nearest
+  pilot in the fight to a flag his army may take, wherever it lies (home or
+  dropped). The others fight on, and so does everyone while somebody else has
+  the flag. A pilot who is mending his craft or flying clear of guns is passed
+  over. The one who goes picks no fight on the way. He flies through the flag,
+  and turns toward it only from outside 1.25 times the circle his craft turns
+  on, flying straight on until then: turning toward a point inside that circle
+  goes round it for good. With the flag he makes for the middle of the area
+  his army's `CTFOffense` goal names, or, when no goal of his army names the
+  flag, of the one region the mission's script marks on the small map for his
+  army; when it marks none or several he fights on with the flag. He neither
+  mends nor lands on the way. A hull behind the flag or the area does not turn
+  him away until he needs the room to turn from it. The battle's own rules
+  take, drop, return and score the flag.
 - **Avoidance.** One flyer ray a tick alternates between the flight path (from
   the centre or a hull edge in turn: its widest point either side, and its own
   top and bottom, which every craft's hull has further over its middle than

@@ -9,6 +9,8 @@ use crate::space::bounds::{HangarForcefield, SpaceBounds};
 use crate::space::flight::{SpaceFlightProfile, SpaceVehiclePad, SpaceWeaponSpec};
 use bfe_content::json::parse;
 
+mod flags;
+
 fn pad(team: i32, position: [f64; 3]) -> SpaceVehiclePad {
     SpaceVehiclePad {
         name: format!("pad{team}"),

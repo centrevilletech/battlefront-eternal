@@ -10,7 +10,8 @@
 //! its craft's own weapons, steers around hulls and other craft by bounded
 //! look-ahead tests, and lands in its home hangar to repair. Transport pilots
 //! fly to the enemy hangar and land there; a second bot can take a transport's
-//! gunner seat before it leaves.
+//! gunner seat before it leaves. In a flag battle one pilot of each army flies
+//! for the flag and takes it to its army's area (`flags`).
 //!
 //! The pilots run once per fixed tick, after the bot controller's phase and
 //! before the soldier phase, and only while a 2005 space battlefield is
@@ -19,6 +20,7 @@
 //! Choices are staggered by unit slot and storage is reserved at admission,
 //! so a warm tick allocates nothing.
 
+mod flags;
 mod routes;
 mod steer;
 mod targets;
@@ -611,6 +613,8 @@ pub struct PilotBots {
     /// many bots chase it this tick, plus [`ENHANCED_HUMAN_PRESSURE`] when a
     /// person flies it; empty under Classic.
     pressure: Vec<f64>,
+    /// Each army's flag errand this tick (none outside a space flag battle).
+    errands: [Option<flags::Errand>; 2],
     /// Bots the goal controller keeps on foot: per unit slot, the life held.
     held: Vec<Option<f64>>,
     pub routes: Routes,
@@ -721,6 +725,7 @@ impl PilotBots {
             traffic: Vec::with_capacity(fighters.len().min(MAX_CRAFT)),
             systems: Vec::with_capacity(MAX_SYSTEMS.min(buildings)),
             pressure: Vec::with_capacity(fighters.len().min(MAX_CRAFT)),
+            errands: [None; 2],
             held: vec![None; unit_slots],
             routes: Routes::from_paths(bounds, pads, paths),
             tick: 0,
@@ -840,6 +845,7 @@ impl PilotBots {
         self.snapshot(world);
         self.reserve_for_humans(world);
         self.count_pressure(world);
+        self.errands = self.flag_errands(world);
         let slots = world.sim.store.unit.slots() as usize;
         if slots > self.bots.len() {
             bump(&mut self.census.unclaimed_slots, count(slots - self.bots.len()));
@@ -1737,6 +1743,15 @@ impl PilotBots {
             bot.target = PilotTarget::None;
             bump(&mut self.census.approaches_given_up, 1);
         }
+        // A pilot with the flag takes it to its army's area before anything
+        // else: it gives up its way into a hangar, and flies on however hurt.
+        let errand = self.errands.iter().flatten().find(|e| e.slot == slot).copied();
+        let carrying = errand.is_some_and(|e| e.carrying);
+        if carrying && matches!(bot.phase, PilotPhase::Return | PilotPhase::Raid) {
+            bot.phase = PilotPhase::Fight;
+            bot.since = tick;
+            bot.target = PilotTarget::None;
+        }
         if !matches!(bot.phase, PilotPhase::Return | PilotPhase::Raid) {
             bot.scrapes = 0;
         }
@@ -1760,6 +1775,8 @@ impl PilotBots {
         let clearing = bot.phase == PilotPhase::Fight && tick < bot.clear_until && f.state == SpaceFlightState::Flying;
         let mut want: Option<[f64; 3]> = None;
         let mut throttle = 0.0;
+        // The point a flag errand flies through this tick.
+        let mut through: Option<[f64; 3]> = None;
         match bot.phase {
             PilotPhase::Hangar | PilotPhase::Parked => match f.state {
                 SpaceFlightState::Landed => {
@@ -1922,7 +1939,7 @@ impl PilotBots {
                 let away = self.away_from_guns(f.team, f.position);
                 let under_guns = len(away) > 1e-6;
                 let share = if f.max_health > 0.0 { f.health / f.max_health } else { 1.0 };
-                let hurt = share < PROVISIONAL_RETURN_HULL || bot.heavy_fire || (under_guns && share < PROVISIONAL_UNDER_GUNS_HULL);
+                let hurt = !carrying && (share < PROVISIONAL_RETURN_HULL || bot.heavy_fire || (under_guns && share < PROVISIONAL_UNDER_GUNS_HULL));
                 // Only a seated pilot of a repairing class mends a craft (on the
                 // deck as in flight): one that cannot gains nothing at home and
                 // fights on, flying clear of the guns when hurt under them.
@@ -1935,7 +1952,7 @@ impl PilotBots {
                     bot.mending = true;
                     bump(&mut self.census.mends, 1);
                 }
-                if bot.mending && share >= PROVISIONAL_RELAUNCH_HULL {
+                if bot.mending && (carrying || share >= PROVISIONAL_RELAUNCH_HULL) {
                     bot.mending = false;
                 }
                 let mended_out = bot.mending && share < PROVISIONAL_RETURN_HULL && self.patrol_goal(&f).is_some_and(|g| dist(g, f.position) < PROVISIONAL_MEND_REACH);
@@ -1947,7 +1964,7 @@ impl PilotBots {
                     bot.target = PilotTarget::None;
                     bump(&mut self.census.disengages, 1);
                 }
-                if tick < bot.disengage_until {
+                if tick < bot.disengage_until && !carrying {
                     // Clear of the guns first, at full throttle, steering away from
                     // them as they fall behind; done once out of their reach.
                     if under_guns {
@@ -1972,6 +1989,14 @@ impl PilotBots {
                     bot.since = tick;
                     bot.target = PilotTarget::None;
                     bump(&mut self.census.returns, 1);
+                } else if let Some(errand) = errand {
+                    // For the flag, or with it: no fight on the way.
+                    bot.target = PilotTarget::None;
+                    bot.aiming = false;
+                    through = Some(errand.to);
+                    let (way, pace) = flags::course(&f, &pv, errand.to);
+                    want = Some(way);
+                    throttle = pace;
                 } else {
                     if bot.no_shot(tick) {
                         bot.give_up(tick);
@@ -2223,6 +2248,11 @@ impl PilotBots {
             };
             let obstacle = obstacle.filter(|ob| {
                 !dive_target.is_some_and(|b| ob.body >= 0 && b.contains(&ob.body) && ob.distance > v8math::max(PROVISIONAL_BREAK_RANGE, 1.5 * turn_room + pv.reach))
+            });
+            // Nor is a hull behind the point a flag errand flies through (an area
+            // beside a ship) in the way, while the craft can still turn from it.
+            let obstacle = obstacle.filter(|ob| {
+                !through.is_some_and(|to| ob.distance > v8math::max(dist(to, f.position), 1.5 * turn_room + pv.reach))
             });
             if let Some(ob) = obstacle {
                 // Threading an opening: from the far line-up point in along the
