@@ -279,16 +279,6 @@ pub fn read_property_pairs(value: Option<&Value>) -> Vec<(String, String)> {
     out
 }
 
-/// Space maps can place hidden control zones for auxiliary teams with no
-/// capture area or spawn points. Their named path may be absent on this map.
-fn auxiliary_control_zone(post: &Value) -> bool {
-    post.get("class").and_then(Value::as_str)
-        .is_some_and(|name| name.eq_ignore_ascii_case("com_bldg_invisible_controlzone"))
-        && post.get("team").and_then(Value::as_f64).is_some_and(|t| t == 3.0 || t == 4.0)
-        && ["capture", "captureRegion", "controlRegion", "spawnPoints"].iter()
-            .all(|key| post.get(key).is_none_or(Value::is_null))
-}
-
 /// The class supplies a 2005 post's defaults. Its placement can override each setting.
 fn post_settings(post: &mut Object, tables: [Option<&Object>; 2]) {
     let class = post.get("class").and_then(Value::as_str).and_then(|name| {
@@ -2026,12 +2016,15 @@ impl MapAdmission {
                     if !cp_spawn_keys.iter().any(|k| k == &canon) {
                         cp_spawn_keys.push(canon);
                     }
-                } else if auxiliary_control_zone(&cp) {
-                    cp_obj.set(Rc::from("spawnPath"), Value::Null);
                 } else {
-                    return Err(format!(
-                        "{map_json_path}: command post '{cp_name}' references missing spawnPath '{sp}'"
-                    ));
+                    // The game keeps a post naming a path the mission lacks: nobody spawns there.
+                    // A map with no paths at all is damaged, not authored that way.
+                    if spawns_obj.keys().next().is_none() {
+                        return Err(format!(
+                            "{map_json_path}: command post '{cp_name}' references missing spawnPath '{sp}'"
+                        ));
+                    }
+                    cp_obj.set(Rc::from("spawnPath"), Value::Null);
                 }
             }
             // The path a friend's locals spawn on while a friend holds the post (Kashyyyk's Wookiees at
@@ -2051,12 +2044,10 @@ impl MapAdmission {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    let Some(reg) = region_by_lower.get(&cap_name.to_ascii_lowercase()) else {
-                        return Err(format!(
-                            "{map_json_path}: command post '{cp_name}' references missing captureRegion '{cap_name}'"
-                        ));
-                    };
-                    cp_obj.set(Rc::from("capture"), reg.clone());
+                    // Without its region the post stays with its team and cannot be captured, as in the game.
+                    if let Some(reg) = region_by_lower.get(&cap_name.to_ascii_lowercase()) {
+                        cp_obj.set(Rc::from("capture"), reg.clone());
+                    }
                 }
             }
             // Simulation expects `killRegion` to be either Null or a region object,
@@ -2817,7 +2808,7 @@ mod tests {
         let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("m1_a"), &[]).err().unwrap();
         assert!(err.contains("exceeds buffer"), "expected range error: {err}");
 
-        // 8. Dangling captureRegion on a command post must error.
+        // 8. A post naming a region the mission lacks loads and cannot be captured.
         let mut f = base_files();
         f.insert(
             "maps/m1/map.json",
@@ -2829,8 +2820,8 @@ mod tests {
                 "missions": {"m1_a": {"layers": [], "sides": {}}}, "layers": {}
             }"#.to_vec(),
         );
-        let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("m1_a"), &[]).err().unwrap();
-        assert!(err.contains("missing_cap"), "expected region name in error: {err}");
+        let battle = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("m1_a"), &[]).unwrap();
+        assert!(battle.command_posts[0].get("capture").is_none_or(Value::is_null));
 
         // 9. Path traversal in layer collision path must error.
         let mut f = base_files();
@@ -3072,15 +3063,15 @@ mod tests {
         let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("ground"), &[]).err().unwrap();
         assert!(err.contains("unknown animation clip lift"), "{err}");
 
-        // A hidden auxiliary zone without its own path remains a post. Keep
-        // both playable spawns and a sibling zone's existing path in order.
+        // A post naming a path or a region the mission lacks remains a post:
+        // no spawns, no capture. The other posts keep theirs, in order.
         let mut f = base_files();
         let map = r#"{
             "family":"swbf2","bounds":{"min":[-50,-50,-50],"max":[50,50,50]},
             "missions":{"space":{"layers":[]}},
             "spawns":{"red":[[1,0,0,0]],"blue":[[2,0,0,0]],"dock":[[3,0,0,0]],"camera":[[4,0,0,0]]},
             "commandPosts":[
-                {"class":"com_bldg_invisible_controlzone","team":3,"spawnPath":"absent"},
+                {"name":"cp1","team":1,"spawnPath":"absent","captureRegion":"cp1_capture"},
                 {"team":1,"spawnPath":"red"},{"team":2,"spawnPath":"blue"},
                 {"class":"com_bldg_invisible_controlzone","team":4,"spawnPath":"DOCK"}
             ]
@@ -3091,15 +3082,12 @@ mod tests {
         assert!(battle.command_posts[0].get("spawnPath").unwrap().is_null());
         assert_eq!(battle.command_posts[3].get("spawnPath").and_then(Value::as_str), Some("dock"));
         assert_eq!(battle.spawns.as_object().unwrap().keys().collect::<Vec<_>>(), ["red", "blue", "dock"]);
-        for invalid in [
-            map.replace(r#""team":3"#, r#""team":1"#),
-            map.replace("com_bldg_invisible_controlzone", "com_bldg_controlzone"),
-            map.replace(r#""team":3"#, r#""team":3,"controlRegion":"hangar""#),
-        ] {
-            f.insert("maps/m1/map.json", invalid.into_bytes());
-            let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).err().unwrap();
-            assert!(err.contains("missing spawnPath 'absent'"), "{err}");
-        }
+        assert!(battle.command_posts[0].get("capture").is_none_or(Value::is_null));
+        // A map that lost all its paths is still refused.
+        let lost = map.replace(r#""spawns":{"red""#, r#""spawns":{},"unread":{"red""#);
+        f.insert("maps/m1/map.json", lost.into_bytes());
+        let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).err().unwrap();
+        assert!(err.contains("missing spawnPath 'absent'"), "{err}");
 
         // The compact table kept the last path, but the earlier definition
         // still supplies the post's points, in order and with their yaw.
