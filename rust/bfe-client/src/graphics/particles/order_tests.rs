@@ -401,6 +401,22 @@ fn a_crossing_in_one_cloud_keeps_other_puffs_flash_and_decal_in_order() {
 }
 
 #[test]
+fn a_bolt_in_front_of_all_smoke_does_not_raise_a_flash_above_it() {
+    let mut frame = Frame::new(false, &[]);
+    let mut input = [0.; fx::INPUT_LEN];
+    let mut data = [[0.; 21]; 3];
+    for (i, z) in [-5., -6., -5.5].into_iter().enumerate() {
+        frame.register(i as u32, recipe(i == 2, i != 1));
+        batch(&mut input, i, 21 * i, 1, i);
+        data[i][2] = z;
+        data[i][7] = 0.5;
+    }
+    frame.publish(&input, data.as_flattened());
+    frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
+    assert_eq!(sequence(&frame.order), [(0, 0), (1, 0), (2, 0)]);
+}
+
+#[test]
 fn a_crossing_keeps_nearer_flashes_and_overlapping_puffs_above_the_cloud() {
     for flash in [true, false] {
         let mut frame = Frame::new(false, &[]);

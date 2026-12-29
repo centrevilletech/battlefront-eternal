@@ -154,7 +154,7 @@ impl Grid {
     pub fn airborne(&mut self, rect: Rect, smoke_depth: Option<f32>) -> u32 {
         let rank = self
             .tiles(rect)
-            .map(|t| t.air.max(t.shot + 1))
+            .map(|t| if smoke_depth.is_some() { t.air.max(t.shot + 1) } else { t.air })
             .max()
             .unwrap_or(0)
             .max(ORDINARY);
