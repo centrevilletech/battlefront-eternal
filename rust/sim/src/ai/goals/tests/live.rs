@@ -277,13 +277,19 @@ fn only_one_free_pilot_claims_the_wreck() {
 fn a_nearby_shooter_interrupts_station_work() {
     use crate::ai::control::world::AlertSource;
     use crate::ai::nav::math::Vec3;
-    let shooter = BotSpec { human: true, ..rifle(2.0, 0.0, -8.0, 0.0) };
+    // An enemy already in sight at spawn preempts the repair before it starts.
+    let shooter = BotSpec { human: true, ..rifle(2.0, 0.0, -130.0, 0.0) };
     let mut arena = station_arena(&[rifle(1.0, 0.0, 0.0, 0.0), shooter], true, true, 1.0, 0.0, false);
     for _ in 0..300 {
         arena.step_one();
         if repairing(&arena, 0) { break; }
     }
     assert!(repairing(&arena, 0));
+    let enemy = arena.w.sim.store.unit.get_mut(arena.units[1]).unwrap();
+    let crate::gen::UnitBody::Soldier(body) = &mut enemy.soldier else { unreachable!() };
+    body.position = [0.0, 0.0, -8.0];
+    body.previous = body.position;
+    body.settled = body.position;
     arena.controller_mut(0).notify_shot(Some(AlertSource::Character(1)), true, Some(Vec3::new(0.0, 0.0, -8.0)));
     for _ in 0..60 {
         arena.step_one();

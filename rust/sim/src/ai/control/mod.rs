@@ -3559,7 +3559,9 @@ impl Core {
                 let s = self.objective(ci).and_then(|o| o.service.as_ref());
                 (s.map(|s| s.approach_at).unwrap_or(0.0), self.controllers[ci].has_executor(), self.controllers[ci].agent.as_ref().map(|a| a.helper_status()).unwrap_or(0.0))
             };
-            if now > approach_at + 20.0 && (!has_path || status != 0.0) {
+            // A pilot can keep moving beside a physical wall that the planning
+            // graph omits. The route stays live even though he cannot arrive.
+            if now > approach_at + 20.0 && (station || !has_path || status != 0.0) {
                 return self.give_up(&*w, ci, target, ammo);
             }
             self.repair_approach(w, ci, target);

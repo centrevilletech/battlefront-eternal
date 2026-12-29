@@ -120,8 +120,8 @@ craft. In Enhanced each roster slot has a duty, the same in both teams:
   nearby friendly or neutral ammo or medical droid with a walking route
   from his deck. He can rebuild a wreck if his cutter supports it. One
   pilot claims the job, gives way to combat and resumes his usual duties
-  when the droid is back at full health. If the walk fails, he releases
-  the job and skips that droid for 30 seconds.
+  when the droid is back at full health. If the walk fails or takes more
+  than 20 seconds, he releases the job and skips that droid for 30 seconds.
 - **Guards**, a quarter, deploy as marines on their own ship and take no
   craft. They walk between its critical systems, crew its guns and go for any
   enemy who came aboard.
