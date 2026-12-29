@@ -112,8 +112,14 @@ The developer Space Assault start opens the selected family's prepared battle
 screen at admission. A pilot or transport gunner sees the occupied craft's
 hull, airspeed and boost energy, the selected equipment on each seat channel,
 and any acquired target. Heat and finite clips come from the mounted weapon.
-The radar places living fighters on the prepared world chart using its
-map-bounds region. Without a chart it uses the playable bounds. The
+The radar and large map place living fighters on the prepared world chart
+using its map-bounds region. Without a chart they use the playable bounds.
+Friendly fighters and neutral ships show up throughout the chart. Empty
+fighters are neutral grey, while command transports keep their team.
+An enemy appears within the viewer's close scan or forward
+view cone, or when its weapons fire within their reveal range. Altitude
+counts toward distance. The fighter's `MapViewMin` extends its forward scan.
+Flag markers and ship systems remain independent of fighter detection. The
 mission supplies team points, their visibility and the target score. Gauges and
 projected target bounds interpolate consecutive observations of the same life.
 The pilot's landing permission displays the current starfighter binding over

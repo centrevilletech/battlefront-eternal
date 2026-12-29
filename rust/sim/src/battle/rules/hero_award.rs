@@ -6,7 +6,7 @@
 //! player, the worst, or anyone, a human before any bot by default. With Human players only, bots neither
 //! unlock nor receive the hero. If everyone passes, the team can be asked again after the configured
 //! respawn delay, unless it is Never. A fallen hero's team has one again after the respawn
-//! seconds, or never (then the hero must unlock anew). A bot chosen is taken from its body at once and comes back
+//! seconds, or never. A bot chosen is taken from its body at once and comes back
 //! as the hero; a human chosen is offered the hero, which they take by coming back as the hero (any other class
 //! declines it), and an offer still open after thirty seconds passes to the next choice.
 use crate::battle::rules::awards::Credit;
@@ -43,7 +43,7 @@ pub struct HeroSettings {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub humans_only: bool,
     /// Seconds before a fallen hero returns. Human-only teams also wait this long to retry
-    /// an offer everyone passed on. None disables retries and requires a new unlock after death.
+    /// an offer everyone passed on. None disables retries and automatic returns after death.
     pub respawn: Option<u32>,
 }
 
@@ -105,6 +105,18 @@ impl Team {
         self.declined.push(who);
         self.last_decline_at = tick;
         self.fresh = true;
+    }
+
+    /// The holder is gone from the team. One who had taken the field counts as fallen.
+    fn lose_holder(&mut self, tick: u32) {
+        self.holder = None;
+        self.taken_at = None;
+        if std::mem::take(&mut self.fielded) {
+            self.fell_at = Some(tick);
+            self.declined.clear();
+        } else {
+            self.fresh = true;
+        }
     }
 }
 
@@ -183,7 +195,8 @@ impl HeroAward {
     }
 
     /// A roster place changes hands, or its player moves to a different team.
-    /// Withdrawing an offer or a fielded bot this way does not start a death clock.
+    /// A hero on the field is lost to the team as by a death. An open offer, or a hero taken and
+    /// not yet fielded, passes on at once.
     pub(crate) fn roster_changed(&mut self, who: Ref<Character>, kept_team: Option<usize>) {
         if kept_team.is_none() {
             self.points.retain(|(c, _)| *c != who);
@@ -193,10 +206,7 @@ impl HeroAward {
             if kept_team == Some(i) { continue; }
             team.declined.retain(|&c| c != who);
             if team.holder == Some(who) {
-                team.holder = None;
-                team.fielded = false;
-                team.taken_at = None;
-                team.fresh = true;
+                team.lose_holder(self.tick);
             }
             if team.offer.is_some_and(|(c, _, _)| c == who) {
                 team.offer = None;
@@ -363,12 +373,7 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
         let body = c.and_then(|c| c.unit).and_then(|u| w.sim.store.unit.get(u)).is_some_and(|u| u.alive && !u.combat.dead);
         let team_of = c.map(|c| c.team);
         match (body, as_hero, state.fielded) {
-            _ if !exists => {
-                state.holder = None;
-                state.fielded = false;
-                state.taken_at = None;
-                state.fresh = true;
-            }
+            _ if !exists => state.lose_holder(tick),
             // A human who took the hero and has not come back as it: gone from his team (another team, or his
             // place handed to a bot when he left), or not back within the offer's time. The hero is the team's
             // again and the next choice is made at once.
@@ -392,11 +397,10 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
             (false, _, true) | (_, false, true) => {
                 state.holder = None;
                 state.fielded = false;
+                // Keep the initial unlock spent. Only a respawn delay or an explicit
+                // mission unlock can make the next offer due after a death.
                 state.fell_at = Some(tick);
                 state.declined.clear();
-                if settings.respawn.is_none() {
-                    state.unlocked = false;
-                }
                 if !human {
                     set_class(w, holder, 0.0);
                 }
@@ -781,12 +785,12 @@ mod tests {
     }
 
     #[test]
-    fn an_unused_place_loses_its_hero_claim_without_a_death_or_an_inherited_score() {
+    fn an_unused_place_loses_its_hero_claim_and_its_score() {
         let mut award = HeroAward::new(Default::default(), 1);
         let (old, other) = (Ref::new(1, 1), Ref::new(2, 1));
         award.add_points(old, 8);
         award.add_points(other, 3);
-        award.teams[1] = Team { unlocked: true, holder: Some(old), fielded: true, ..Default::default() };
+        award.teams[1] = Team { unlocked: true, holder: Some(old), ..Default::default() };
         award.teams[2].declined = vec![old, other];
         award.teams[2].fell_at = Some(90);
         award.roster_changed(old, None);
@@ -854,6 +858,71 @@ mod tests {
         for _ in 0..ticks {
             advance(w);
             assert_eq!(w.probe_hero_teams()[1], (None, None, false));
+        }
+    }
+
+    #[test]
+    fn a_fallen_hero_is_not_offered_again_when_return_is_never() {
+        for unlock in [HeroUnlock::Points(10), HeroUnlock::Seconds(1)] {
+            for humans_only in [false, true] {
+                let mut w = hero_battle(HeroSettings { unlock, humans_only, respawn: None, ..Default::default() });
+                let first = join(&mut w, 1, true, 10);
+                let second = join(&mut w, 2, humans_only, 10);
+                w.battle.hero_award.as_mut().unwrap().tick = TICKS_PER_SECOND;
+                advance(&mut w);
+                assert!(w.accept_hero_offer(0));
+                if humans_only {
+                    assert!(w.accept_hero_offer(1));
+                    set_class(&mut w, second, 1.);
+                }
+                set_class(&mut w, first, 1.);
+                for who in [first, second] {
+                    let body = w.sim.store.unit.insert(Unit { alive: true, ..Default::default() });
+                    w.sim.store.character.get_mut(who).unwrap().unit = Some(body);
+                }
+                advance(&mut w);
+                assert_eq!(&w.probe_hero_teams()[1..], &[(None, Some(0), true), (None, Some(1), true)]);
+
+                w.sim.store.character.get_mut(first).unwrap().unit = None;
+                advance(&mut w);
+                let mut offers = Vec::new();
+                w.hero_offers(&mut offers);
+                assert!(offers.is_empty(), "no new offer on the death tick for {unlock:?}");
+                assert_eq!(w.probe_hero_teams()[2], (None, Some(1), true));
+                w.sim.store.character.get_mut(second).unwrap().unit = None;
+                advance(&mut w);
+                assert_eq!(w.probe_hero_teams(), [(None, None, false); 3]);
+                join(&mut w, 2, true, 20);
+                w.battle.hero_award.as_mut().unwrap().tick += 3601 * TICKS_PER_SECOND;
+                advance(&mut w);
+                assert_eq!(w.probe_hero_teams(), [(None, None, false); 3]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_fielded_hero_who_leaves_or_changes_team_counts_as_fallen() {
+        for respawn in [None, Some(90)] {
+            for kept_team in [None, Some(2)] {
+                let mut w = hero_battle(HeroSettings { unlock: HeroUnlock::Seconds(0), respawn, ..Default::default() });
+                let first = join(&mut w, 1, true, 10);
+                join(&mut w, 1, true, 5);
+                advance(&mut w);
+                assert!(w.accept_hero_offer(0));
+                set_class(&mut w, first, 1.);
+                let body = w.sim.store.unit.insert(Unit { alive: true, ..Default::default() });
+                w.sim.store.character.get_mut(first).unwrap().unit = Some(body);
+                advance(&mut w);
+                assert_eq!(w.probe_hero_teams()[1], (None, Some(0), true));
+
+                w.battle.hero_award.as_mut().unwrap().roster_changed(first, kept_team);
+                let c = w.sim.store.character.get_mut(first).unwrap();
+                c.unit = None;
+                c.team = 2.;
+                assert_team_one_waits(&mut w, 90 * TICKS_PER_SECOND - 1);
+                advance(&mut w);
+                assert_eq!(w.probe_hero_teams()[1].0, respawn.map(|_| 1));
+            }
         }
     }
 

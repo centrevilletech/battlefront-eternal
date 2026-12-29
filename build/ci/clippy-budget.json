@@ -55,7 +55,7 @@
     "clippy::unnecessary_map_or": 3,
     "clippy::unnecessary_sort_by": 1,
     "clippy::useless_conversion": 22,
-    "dead_code": 9,
+    "dead_code": 8,
     "private_bounds": 1,
     "private_interfaces": 4,
     "unused_assignments": 1,
