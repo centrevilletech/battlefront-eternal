@@ -56,6 +56,7 @@ pub struct Turret {
     yaw_factor: f64,
     pitch_factor: f64,
     barrels: Vec<Barrel>,
+    recoiling: bool,
 }
 fn q(x: [f64; 4]) -> Quaternion { Quaternion::new(x[0], x[1], x[2], x[3]) }
 impl Turret {
@@ -80,7 +81,7 @@ impl Turret {
             .collect();
         Self {seat:d.seat.max(0) as usize,shown:d.source_shown,turn_rate:d.turn_rate, drum: node(d.drum), gun: node(d.gun), scene,
             parent_turn: d.parent_turn.map(q), gun_bind: d.gun_bind.map(q),
-            up: Vector3::new(d.up[0], d.up[1], d.up[2]), yaw_factor: d.yaw_factor, pitch_factor: d.pitch_factor, barrels }
+            up: Vector3::new(d.up[0], d.up[1], d.up[2]), yaw_factor: d.yaw_factor, pitch_factor: d.pitch_factor, barrels, recoiling: false }
     }
     /// The body owner reads the complete native seat frame, preserving slope
     /// and authored drum binds instead of transporting its Three matrix.
@@ -97,6 +98,7 @@ impl Turret {
             .filter(|b| b.fired.is_nan() || at >= b.fired)
         {
             b.fired = at;
+            self.recoiling = true;
         }
     }
     /// Another life of the gun: every barrel at rest.
@@ -107,6 +109,10 @@ impl Turret {
     }
     /// Each barrel back along its own z by its kick, as a hull's are.
     pub fn recoil(&mut self, now: f64) {
+        if !self.recoiling {
+            return;
+        }
+        self.recoiling = false;
         for b in &self.barrels {
             if let Some(node) = b.node {
                 self.scene.tree.node_mut(node).position = b.rest;
@@ -114,6 +120,7 @@ impl Turret {
         }
         for b in &self.barrels {
             let kick = barrel_kick(b.fired, now);
+            self.recoiling |= kick > 0. || now < b.fired;
             let Some(node) = b.node.filter(|_| kick > 0.0) else {
                 continue;
             };
