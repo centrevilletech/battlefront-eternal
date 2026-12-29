@@ -213,6 +213,38 @@ fn foot_stick_server_checks_gesture_strength_and_direction() {
 }
 
 #[test]
+fn foot_stick_light_push_with_sprint_walks_from_rest_and_ends_an_active_sprint() {
+    let run = |tick, travel| {
+        (
+            ClientCommand {
+                tick,
+                held: FORWARD,
+                foot_axes: [travel, 0.],
+                ..Default::default()
+            },
+            Controls {
+                sprint: true,
+                ..Default::default()
+            },
+        )
+    };
+    for travel in [0.5, 1.] {
+        let replay = replay_commands(
+            GameFamily::Swbf2,
+            UnitBody::Soldier(standing()),
+            &[run(1., travel), run(30., travel), run(31., 0.5)],
+        );
+        let steps = replay.swbf2_steps();
+        let before = steps.iter().find(|s| s.tick == 30.).unwrap();
+        assert_eq!(before.sprint, travel == 1.);
+        if travel == 0.5 {
+            assert!((before.velocity[2] - 0.5 * standing().max_speed).abs() < 1e-9);
+        }
+        assert!(replay.swbf2_state().unwrap().sprint_time.is_none());
+    }
+}
+
+#[test]
 fn foot_stick_side_dive_and_roll_survive_two_commands_on_one_tick() {
     use crate::movement::soldier::swbf2::RollDirection;
     for family in GameFamily::ALL {
