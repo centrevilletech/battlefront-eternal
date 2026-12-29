@@ -16,7 +16,10 @@ impl Collision for Ground {
     }
 }
 fn phase() -> Phase {
-    let mut p = Phase::new(123); p.started = true; p.engine.running = true;
+    phase_for(bfe_family::GameFamily::Swbf1)
+}
+fn phase_for(family: bfe_family::GameFamily) -> Phase {
+    let mut p = Phase::new_for_family(123, family); p.started = true; p.engine.running = true;
     let mut row = [f64::NAN; sound::STRIDE]; row[sound::KIND] = 1.0; row[sound::BUS] = -1.0; row[sound::STREAM] = -1.0;
     row[sound::MODE3D] = 1.0; row[sound::MIN_DISTANCE] = 3.0; row[sound::MAX_DISTANCE] = 500.0; row[sound::MUTE_DISTANCE] = 500.0;
     row[sound::GAIN] = 0.5; row[sound::BIAS] = 0.0001;
@@ -257,6 +260,37 @@ fn slot_command(p: &Phase, op: u32, slot: usize) -> Option<&[f64]> {
         words = tail;
     }
     None
+}
+
+#[test]
+fn retiring_a_player_weapon_releases_its_forced_loops_in_both_games() {
+    use bfe_family::GameFamily;
+    for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+        for repair in [false, true] {
+            let mut p = phase_for(family);
+            actor(&mut p, 0, emitter_kind::SOLDIER);
+            weapon(&mut p, 0, 0);
+            p.frame[frame::OWN] = 0.;
+            if repair {
+                p.classes[0][class::FIRE_LOOP] = 2.;
+                p.weapons[0][weapon::FIRING] = 1.;
+                p.fire_weapon(0, true, true);
+            } else {
+                p.classes[0][class::OVERHEAT] = 2.;
+                p.weapons[0][weapon::OVERHEATED] = 1.;
+                p.weapons[0][weapon::HEAT] = 2.;
+                p.update_weapon(0, true);
+            }
+            assert_eq!(live(&p, 2), 1, "{family:?} repair={repair}");
+            let mut retired = [0.; weapon::STRIDE];
+            retired[weapon::OWNER] = -1.;
+            p.observe_weapon(&retired);
+            assert_eq!(live(&p, 2), 0, "{family:?} repair={repair}");
+            let commands = p.engine.commands.len();
+            p.observe_weapon(&retired);
+            assert_eq!(p.engine.commands.len(), commands);
+        }
+    }
 }
 
 #[test]
