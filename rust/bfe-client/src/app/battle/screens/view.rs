@@ -1082,20 +1082,21 @@ mod tests {
         let mut history = History::new(Counts::default());
         history.publish(&mut Frame::reserved(Counts::default()));
         receiver.space = Some(history);
-        let mut read = |receiver: &mut Receiver, building: usize, health: f64| {
+        let mut read = |receiver: &mut Receiver, building: usize, state: f64, health: f64| {
             let mut row = [0.; r::STRIDE];
             (row[r::KIND], row[r::ID], row[r::GENERATION]) = (k::TURRET as f64, 40. + building as f64, 1.);
-            (row[r::BUILDING], row[r::TEAM], row[r::HEALTH]) = (building as f64, 2., health);
+            (row[r::BUILDING], row[r::TEAM], row[r::STATE], row[r::HEALTH]) = (building as f64, 2., state, health);
             receiver.insert_fact(k::TURRET, row);
             hud.aimed_space = Some(SpaceHit::Building(building));
             let target = space_target(&hud, receiver, &[], &names, &catalog)?;
             let g = target.health?;
             Some((target.team, g.value.current, g.maximum, target.shielded))
         };
-        assert_eq!(read(&mut receiver, 0, 3000.), Some((2, 3000., 3000., false)), "undamaged");
-        assert_eq!(read(&mut receiver, 0, 450.), Some((2, 450., 3000., false)));
-        assert_eq!(read(&mut receiver, 0, 0.), None, "destroyed");
-        assert_eq!(read(&mut receiver, 1, 65_535.), None, "a ship's hull is stronger than its record can say");
+        assert_eq!(read(&mut receiver, 0, 1., 3000.), Some((2, 3000., 3000., false)), "undamaged");
+        assert_eq!(read(&mut receiver, 0, 1., 450.), Some((2, 450., 3000., false)));
+        assert_eq!(read(&mut receiver, 0, 2., 0.), None, "destroyed");
+        assert_eq!(read(&mut receiver, 0, 2., 450.), None, "lost with its ship's system");
+        assert_eq!(read(&mut receiver, 1, 1., 65_535.), None, "a ship's hull is stronger than its record can say");
     }
 
     #[test]
