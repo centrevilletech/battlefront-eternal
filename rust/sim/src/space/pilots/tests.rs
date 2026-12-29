@@ -3212,3 +3212,34 @@ fn a_bot_flies_and_fires_a_six_weapon_fighter_without_panicking() {
         "sixth weapon slot fires cleanly without panicking"
     );
 }
+
+#[test]
+fn a_chair_bot_tracks_and_fires_across_the_rear() {
+    let (mut w, slot) = chair_scene(SpaceWeaponSpec { shot_delay: 0.23, velocity: 640.0, life_span: 0.95, max_damage: 1.0, max_range: 470.0, ..Default::default() });
+    let turret = w.space_mut().unwrap().buildings[0].turret.as_mut().unwrap();
+    turret.yaw = std::f64::consts::PI - 0.05;
+    let mut fired = false;
+    for _ in 0..120 {
+        fly(&mut w, 0, [-40., 0., -120.]);
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        after_ai_in(&mut w, SPACE_FIXED_DT);
+        let s = w.space().unwrap();
+        assert_eq!(s.pilots.bots[slot].phase, PilotPhase::Chair);
+        let t = s.buildings[0].turret.as_ref().unwrap();
+        fired |= t.yaw < -2.5 && t.pending_remote_fire;
+    }
+    assert!(fired);
+}
+
+#[test]
+fn a_bot_checks_pitch_and_limited_yaw_before_taking_a_chair() {
+    let (mut w, _) = chair_scene(SpaceWeaponSpec::default());
+    let s = w.space_mut().unwrap();
+    for (min, max, reaches) in [(0., 360., true), (-10., 350., true), (-60., 60., false), (90., -90., false)] {
+        let t = s.buildings[0].turret.as_mut().unwrap();
+        t.yaw_min = f64::to_radians(min);
+        t.yaw_max = f64::to_radians(max);
+        assert_eq!(gun_turns_to(s, 0, [-1., 0., -1.]), reaches);
+        assert!(!gun_turns_to(s, 0, [0., 10., 1.]));
+    }
+}

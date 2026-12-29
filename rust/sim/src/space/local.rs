@@ -868,10 +868,12 @@ mod tests {
     #[test]
     fn a_chair_gun_keeps_its_limits_even_written_the_wrong_way_round() {
         let mut aim = [0.3, -0.2];
-        terminal::advance_chair_aim(&mut aim, [0.7, -4.], 1., [-2., 1.1], [-0.5, 0.9], [1., 1.], 0.25);
+        let input = PilotControls { turret_look: [0.7, -4.], turret_turn: 1., ..Default::default() };
+        terminal::advance_chair_aim(&mut aim, 0.3, &input, [-2., 1.1], [-0.5, 0.9], [1., 1.], 0.25);
         assert_eq!(aim, [1.1, -0.5]);
         let mut aim = [0.; 2];
-        terminal::advance_chair_aim(&mut aim, [0.5, 0.5], 0., [1., -1.], [1., -1.], [1., 1.], DT);
+        let input = PilotControls { turret_look: [0.5, 0.5], ..Default::default() };
+        terminal::advance_chair_aim(&mut aim, 0., &input, [1., -1.], [1., -1.], [1., 1.], DT);
         assert_eq!(aim, [-1., -1.]);
     }
 }

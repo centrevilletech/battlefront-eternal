@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-65`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-66`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,13 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Battlefront II Space after Preview 503.** In `bfe-sim-66`, remote guns
+with a full turn of yaw can turn and fire past the rear in either direction.
+A fast sweep can request up to half a turn ahead of the barrel. Limited
+arcs keep their stops. Space shots that exceed the velocity field's range
+now keep their direction when encoded. The record layout stays the same.
+Update clients and servers together.
 
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
 changes these results:
