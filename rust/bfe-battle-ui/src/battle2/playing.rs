@@ -16,9 +16,11 @@ pub(super) fn draw(
     hero_keys: &[String; 2],
     hints: &[String],
     change_unit: &str,
+    flag_goal: &str,
     memory: &mut Memory,
     style: &mut ReticleStyle,
 ) {
+    let goal = memory.goal.opacity(v.flags.iter().any(|flag| flag.goal), v.tick, f);
     // Bound labels attached to instruments before admitting optional lists into the frame.
     p.glyph_limit = 32;
     if memory.large_map {
@@ -28,6 +30,8 @@ pub(super) fn draw(
         p.instrument(Instrument::TacticalMap, |p| tactical_map(p, v, f));
         if let Some(prompt) = v.enter_prompt {
             p.instrument(Instrument::Prompt, |p| super::space::tooltip(p, prompt, hints, change_unit));
+        } else if goal > 0. {
+            p.instrument(Instrument::Prompt, |p| super::space::instruction(p, flag_goal, goal));
         } else if let Some((slot, opacity)) = v.tooltip {
             p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, hints));
         }
@@ -46,8 +50,8 @@ pub(super) fn draw(
     p.surface.batch_mut().mark(first, Anchor::Aim(CENTRE));
     // Above the scope's opaque surround, below the reticle and instruments.
     hurt(p, v, f, &mut memory.hurt);
-    flag_world_marks(p, v);
     let flying = v.vehicle.is_some_and(|seat| seat.flight != super::Flight::None);
+    flag_world_marks(p, v, flying);
     let mut flight_rings = ([0., 0.], CENTRE);
     if show_reticle && v.aim.visible {
         // The reticle follows the projected aim, which is a point of the whole window.
@@ -156,7 +160,12 @@ pub(super) fn draw(
     p.instrument(Instrument::Capture, |p| capture(p, v, f));
     // The change of unit at a post holds the strip while he may (a control hint waits).
     let changing = matches!(v.enter_prompt, Some(Caption::Key(super::CHANGE_UNIT)));
-    if let Some((slot, opacity)) = v.tooltip.filter(|_| !changing) {
+    // A new flag carrier's instruction waits for any prompt on the strip, and a hint waits for it.
+    let prompted = v.vehicle.is_none() && body.is_some()
+        && v.enter_prompt.is_some_and(|prompt| !matches!(prompt, Caption::Key(super::ENTER_VEHICLE | super::ENTER_TURRET)));
+    if goal > 0. && !prompted {
+        p.instrument(Instrument::Prompt, |p| super::space::instruction(p, flag_goal, goal));
+    } else if let Some((slot, opacity)) = v.tooltip.filter(|_| !changing) {
         p.instrument(Instrument::Prompt, |p| super::space::hint(p, slot, opacity, takeoff_key, hints));
     }
     p.instrument(Instrument::Stats, |p| stats(p, v, f, &mut memory.stats));
@@ -225,10 +234,45 @@ fn names(p: &mut Painter<'_>, v: &BattleView<'_>, show_reticle: bool) {
     }
 }
 
+/// What the carrier of a one-flag battle's flag is told to do (our own wording).
+pub const FLAG_GOAL: &str = "Take the flag to the enemy base";
+/// The same in a space battle, whose scoring zones lie in open space beside the ships.
+pub const FLAG_GOAL_SPACE: &str = "Take the flag to the marked zone";
+
+/// The colour of a neutral flag's marks: where it lies, and its carrier's scoring zone.
+const GOAL: Color = [1.0, 0.85, 0.25, 0.95];
+
+/// The carrier's instruction: it shows for a while from the moment he has the flag and a zone to
+/// take it to, once each time.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct GoalNotice {
+    since: Option<u32>,
+}
+
+impl GoalNotice {
+    /// Seconds it shows, its fade in and its fade out.
+    const SHOWN: f32 = 8.;
+    const RISE: f32 = 0.25;
+    const FALL: f32 = 0.5;
+
+    fn opacity(&mut self, carrying: bool, tick: u32, f: f32) -> f32 {
+        if !carrying {
+            self.since = None;
+            return 0.;
+        }
+        // A tick before the one he took it at belongs to another battle.
+        let since = self.since.filter(|since| *since <= tick).unwrap_or(tick);
+        self.since = Some(since);
+        let age = age_ticks(since, tick, f) / 60.;
+        (age / Self::RISE).min((Self::SHOWN - age) / Self::FALL).clamp(0., 1.)
+    }
+}
+
 /// On-screen world flag indicators: the downward triangle (`hud_target_flag_onscreen`) above
 /// another carrier's head in the carrier's team color, and the return countdown above a
-/// dropped flag in the flag's team color.
-fn flag_world_marks(p: &mut Painter<'_>, v: &BattleView<'_>) {
+/// dropped flag in the flag's team color. For the player who carries a neutral flag the triangle
+/// marks his scoring zone, or points to it from the edge of the screen.
+fn flag_world_marks(p: &mut Painter<'_>, v: &BattleView<'_>, flying: bool) {
     if v.flags.is_empty() {
         return;
     }
@@ -243,24 +287,40 @@ fn flag_world_marks(p: &mut Painter<'_>, v: &BattleView<'_>) {
     };
     for (i, flag) in v.flags.iter().enumerate() {
         let first = p.surface.batch_mut().count;
-        let Some(screen) = flag.screen else {
-            continue;
-        };
-        let at = p.viewport_point([f64::from(screen[0]), f64::from(screen[1])]);
         let t = ((f64::from(flag.screen_distance) - 15.0) / 65.0).clamp(0.0, 1.0);
         let scale = 1.0 - 0.5 * t;
         let w = 34.0 * scale;
         let h = 40.0 * scale;
+        if let Some(bearing) = flag.bearing.filter(|_| flag.goal) {
+            let edge = bearing.arrow(flying);
+            let [x, y] = edge.unwrap_or(bearing.at.map(f64::from));
+            let [px, py] = p.viewport_point([(x + 1.) / 2., (y + 1.) / 2.]);
+            if edge.is_some() {
+                // The picture points down; turned, it points outwards.
+                let local = rotate_z(translate(p.matrix, px, py, 0.), x.atan2(-y) + std::f64::consts::PI);
+                let art = p.art("hud_target_flag_onscreen");
+                if art != 0 {
+                    p.projected_image(local, [-w * 0.5, -h * 0.5, w * 0.5, h * 0.5], art, UV, GOAL, 0);
+                }
+            } else {
+                p.icon([px - w * 0.5, py - h, w, h], "hud_target_flag_onscreen", GOAL);
+            }
+            continue;
+        }
+        let Some(screen) = flag.screen else {
+            continue;
+        };
+        let at = p.viewport_point([f64::from(screen[0]), f64::from(screen[1])]);
         if let Some(carrier_team) = flag.carrier_team {
-            if flag.carried_by_player {
+            if flag.carried_by_player && !flag.goal {
                 continue;
             }
-            let mut color = team_color(carrier_team == v.team);
+            let mut color = if flag.goal { GOAL } else { team_color(carrier_team == v.team) };
             color[3] = 0.9;
             p.icon([at[0] - w * 0.5, at[1] - h, w, h], "hud_target_flag_onscreen", color);
         } else if flag.dropped {
             let mut color = if flag.team == 0 {
-                [1.0, 0.85, 0.25, 0.95]
+                GOAL
             } else {
                 team_color(flag.team == v.team)
             };
@@ -589,6 +649,7 @@ pub(super) struct Memory {
     pub(super) flashes: super::space::Flashes,
     pub(super) leaving: Leaving,
     pub(super) flag_marks: FlagMarks,
+    goal: GoalNotice,
     panel: TargetPanel,
     /// The pulse of the lock panel's up or down arrow.
     heading: Pulse,
@@ -1770,13 +1831,19 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
         }
     }
     // The mission script's markers, sized as the script set them (the plane's 10 units at
-    // size 1, INFERRED), in their own colour. Out of range they are not shown.
+    // size 1, INFERRED), in their own colour. Out of range they are not shown, but for the zone
+    // the player is taking a flag to, which rests on the rim.
     for marker in v.markers.iter().filter(|m| !m.icon.is_empty()) {
         let uv = point(marker.map, f);
-        let dx = (uv[0] - center[0]) * 2. / span[0];
-        let dy = (uv[1] - center[1]) * 2. / span[1];
-        if dx.hypot(dy) * r > r - 5. {
-            continue;
+        let mut dx = (uv[0] - center[0]) * 2. / span[0];
+        let mut dy = (uv[1] - center[1]) * 2. / span[1];
+        let reach = dx.hypot(dy) * r;
+        if reach > r - 5. {
+            if !marker.goal {
+                continue;
+            }
+            dx *= (r - 5.) / reach;
+            dy *= (r - 5.) / reach;
         }
         let [dx, dy] = rotate(r * dx, r * dy);
         let half = 5. * f64::from(marker.size);

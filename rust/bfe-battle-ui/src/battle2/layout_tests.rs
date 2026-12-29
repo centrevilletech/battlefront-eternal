@@ -1959,9 +1959,7 @@ fn the_flag_marks_show_each_flag_state_for_the_players_team() {
         dropped,
         icon: "pennant_map",
         icon_scale: 0.8,
-        screen: None,
-        screen_distance: 0.0,
-        home_in: None,
+        ..Flag::default()
     };
     {
         let (catalog, mut surface) = flag_hud();
@@ -2772,6 +2770,129 @@ fn seated_hud_pins_edges_on_wide_screens_like_the_soldier_hud() {
     }
 }
 
+fn on_foot() -> Body<'static> {
+    Body {
+        subject: Subject::default(),
+        role: Role::Trooper,
+        health: Gauge::default(),
+        stamina: Gauge::default(),
+        exhausted: false,
+        blocking: false,
+        map: [Sample::steady(0.5); 2],
+        yaw: Sample::default(),
+        slots: [None; 2],
+        reticle: "",
+    }
+}
+
+/// The neutral flag in the player's own hands, his scoring zone at `at` from the view.
+fn flag_to_deliver(team: u8, at: [f32; 2], facing: f32) -> Flag<'static> {
+    Flag {
+        carrier_team: Some(team),
+        carried_by_player: true,
+        goal: true,
+        bearing: Some(Bearing { at, facing, rise: 0., covered: false }),
+        screen_distance: 15.,
+        ..Flag::default()
+    }
+}
+
+// The carrier of a one-flag battle's flag sees where he scores: over the zone while it is in view,
+// else at the edge of the screen on its side, whichever team he is on. The other team's flag in his
+// hands in a two-flag battle has no such mark.
+#[test]
+fn a_neutral_flags_carrier_is_shown_his_scoring_zone_in_view_and_at_the_edge() {
+    let (catalog, mut surface) = flag_hud();
+    surface.textures.insert("hud_target_flag_onscreen".into(), 950);
+    let mut screens = Screens::new(catalog);
+    let mut mark = |team: u8, flag: Flag<'static>| {
+        let flags = [flag];
+        let view = BattleView { team, mode: Mode::OneFlag, body: Some(on_foot()), flags: &flags, ..super::screens_tests::view() };
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        let quads: Vec<usize> = surface.batch.draws.iter().filter(|d| d.texture == 950).flat_map(|d| d.first / 6..(d.first + d.count) / 6).collect();
+        assert!(quads.len() <= 1, "one mark at most");
+        quads.first().map(|&q| {
+            let corners: [[f32; 2]; 4] = std::array::from_fn(|corner| plane_corner(&surface, q, corner));
+            let tint: [f32; 3] = std::array::from_fn(|i| surface.batch.tint[q * 16 + i]);
+            ([0, 1].map(|axis| corners.iter().map(|c| c[axis]).sum::<f32>() / 4.), tint)
+        })
+    };
+    for team in [7, 12] {
+        let (at, tint) = mark(team, flag_to_deliver(team, [0.5, 0.], 0.9)).expect("the zone in view");
+        assert!((at[0] - 768.).abs() < 1. && (at[1] - 364.).abs() < 1., "the triangle stands on the zone: {at:?}");
+        assert_eq!(tint, [1., 0.85, 0.25], "gold for either team");
+        let (right, _) = mark(team, flag_to_deliver(team, [4., 0.], 0.3)).expect("out of view to the right");
+        assert!((right[0] - 972.8).abs() < 1. && (right[1] - 384.).abs() < 1., "{right:?}");
+        let (left, _) = mark(team, flag_to_deliver(team, [-0.4, 0.], -0.8)).expect("behind on the left");
+        assert!((left[0] - 51.2).abs() < 1., "{left:?}");
+        let theirs = Flag { team: 19 - team, goal: false, bearing: None, screen: Some([0.5; 2]), ..flag_to_deliver(team, [0.; 2], 1.) };
+        assert_eq!(mark(team, theirs), None, "a two-flag carrier");
+        // The headset draws it at each eye's own point, and nothing while the zone is out of its view.
+        let worn = Flag { bearing: None, screen: Some([0.75, 0.5]), ..flag_to_deliver(team, [0.; 2], 1.) };
+        assert!((mark(team, worn).expect("in the headset's view").0[0] - 768.).abs() < 1.);
+        assert_eq!(mark(team, Flag { screen: None, ..worn }), None);
+    }
+}
+
+// The instruction comes with the flag, goes after a while, and comes again with the next flag. It
+// shows with the control hints switched off, and it holds the strip against them.
+#[test]
+fn a_neutral_flags_carrier_is_told_once_where_to_take_it() {
+    let (catalog, mut surface) = full_seated_catalog();
+    let mut screens = Screens::new(catalog);
+    screens.tooltips = false;
+    let mut told = |screens: &mut Screens, tick: u32, flags: &[Flag<'static>], tooltip: Option<(usize, f32)>| {
+        let view = BattleView { tick, mode: Mode::OneFlag, body: Some(on_foot()), flags, tooltip, ..super::screens_tests::view() };
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        surface.batch.draws.iter().filter(|d| d.texture == 25).map(|d| d.count / 6).sum::<usize>()
+    };
+    let mine = [flag_to_deliver(7, [0.; 2], 1.)];
+    let mate = [Flag { carrier_team: Some(7), ..Flag::default() }];
+    let fallen = [Flag { dropped: true, ..Flag::default() }];
+    let theirs = [Flag { team: 12, goal: false, bearing: None, ..mine[0] }];
+    assert_eq!(told(&mut screens, 600, &theirs, None), 0, "a two-flag carrier is told nothing");
+    told(&mut screens, 1_000, &mine, None);
+    assert_eq!(told(&mut screens, 1_060, &mine, None), 9, "the strip a second after he took it");
+    assert_eq!(told(&mut screens, 1_000 + 9 * 60, &mine, None), 0, "gone after a while");
+    // A team mate has it, then it lies on the ground: he is not told.
+    assert_eq!(told(&mut screens, 1_600, &mate, None), 0);
+    assert_eq!(told(&mut screens, 1_660, &fallen, None), 0);
+    told(&mut screens, 1_700, &mine, None);
+    assert_eq!(told(&mut screens, 1_760, &mine, None), 9, "told again when he takes it up again");
+    // Scored: the flag is home and nobody has it.
+    assert_eq!(told(&mut screens, 1_800, &[Flag::default()], None), 0, "gone at once with the flag");
+    // One strip, whatever hint waits for it; the full map keeps it.
+    screens.tooltips = true;
+    told(&mut screens, 2_000, &mine, Some((super::tips::slot::SWITCH_SEATS, 1.)));
+    assert_eq!(told(&mut screens, 2_060, &mine, Some((super::tips::slot::SWITCH_SEATS, 1.))), 9);
+    screens.toggle_map();
+    assert_eq!(told(&mut screens, 2_120, &mine, None), 9);
+}
+
+// Out of the small map's range the script's markers are not shown, but the zone the player takes a
+// flag to rests on the rim.
+#[test]
+fn the_carriers_scoring_zone_rests_on_the_small_maps_rim() {
+    let (catalog, mut surface) = flag_hud();
+    let mut screens = Screens::new(catalog);
+    let mut place = |at: f32, goal: bool| {
+        let markers = [Marker { map: [Sample::steady(at), Sample::steady(0.5)], icon: "pennant_map", size: 0.5, color: [1., 1., 0., 1.], goal }];
+        let view = BattleView { mode: Mode::OneFlag, body: Some(on_foot()), markers: &markers, ..super::screens_tests::view() };
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        let quad = surface.batch.draws.iter().find(|d| d.texture == 908 && d.count > 0).map(|d| d.first / 6);
+        quad.map(|q| { let [a, b] = [0, 3].map(|corner| plane_corner(&surface, q, corner)); [(a[0] + b[0]) / 2., (a[1] + b[1]) / 2.] })
+    };
+    assert_eq!(place(0.98, false), None, "another marker");
+    let near = place(0.98, true).expect("on the rim");
+    let far = place(8., true).expect("on the rim");
+    assert!((near[0] - far[0]).abs() < 0.1 && (near[1] - far[1]).abs() < 0.1, "the rim, however far: {near:?} {far:?}");
+    assert_eq!(place(0.5, true), place(0.5, false), "in range, where it lies");
+    assert_ne!(place(0.5, true), Some(far));
+}
+
 #[test]
 fn the_scripts_markers_draw_on_the_small_map_in_their_colour() {
     {
@@ -2790,7 +2911,7 @@ fn the_scripts_markers_draw_on_the_small_map_in_their_colour() {
             slots: [None; 2],
             reticle: "",
         });
-        let markers = [Marker { map: [Sample::steady(0.52); 2], icon: "pennant_map", size: 0.9, color: [1., 1., 0., 1.] }];
+        let markers = [Marker { map: [Sample::steady(0.52); 2], icon: "pennant_map", size: 0.9, color: [1., 1., 0., 1.], goal: false }];
         let view = BattleView { markers: &markers, ..base };
         surface.batch.begin();
         screens.draw(&mut surface, &view, [1024., 768.], 0.);

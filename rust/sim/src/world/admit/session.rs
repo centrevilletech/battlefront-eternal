@@ -259,6 +259,8 @@ fn producers(world: &World, cx: &Cx, bodies: usize, hulls: usize) -> Vec<crate::
         specialists,
         world_anims: world.world_anims().is_some_and(|anims| anims.group_count() > 0),
         space: crate::space::SpaceBattlefield::should_attach(cx.content),
+        one_flag: cx.options.mode == "1flag" || world.event_rules().and_then(|rules| rules.ctf())
+            .is_some_and(|ctf| ctf.gameplay == crate::battle::ctf::Gameplay::OneFlag),
     }.producers(cx.battle, store.battle.characters.len(), bodies, hulls)
 }
 
@@ -275,6 +277,8 @@ pub(super) struct FieldCounts {
     pub specialists: Option<usize>,
     pub world_anims: bool,
     pub space: bool,
+    /// One-flag Capture the Flag, whose script marks where the flag scores.
+    pub one_flag: bool,
 }
 
 impl FieldCounts {
@@ -300,6 +304,10 @@ impl FieldCounts {
         if let Some(specialists) = self.specialists {
             use crate::wire::store_world::cloak;
             producers.extend(mission_producers(players, specialists));
+            if self.one_flag {
+                use crate::wire::mission as m;
+                producers.push(Producer { schema: m::MARKER_SCHEMA, count: m::MARKER_FIELDS, largest: m::MARKER_BYTES });
+            }
             // A cloak can be active on any page of soldier slots. Include
             // these pages when sizing a mission's largest snapshot.
             producers.push(Producer { schema: cloak::SCHEMA, count: cloak::PAGES, largest: cloak::MAX_BYTES });
@@ -1073,7 +1081,7 @@ mod census_tests {
         // groups. The roster census must still reserve the one full image
         // and keep the seven authored buildings at their original cadence.
         let rocks = super::FieldCounts { weapons: 0, props: 207, asteroids: 200, animations: 0, traps: 0,
-            posts: 0, specialists: None, world_anims: false, space: false };
+            posts: 0, specialists: None, world_anims: false, space: false, one_flag: false };
         let fields = rocks.producers(cx.battle, 32, 64, 0);
         assert_eq!(fields.iter().find(|p| p.schema == 7).unwrap().count, 7);
         assert_eq!(fields.iter().filter(|p| p.schema == crate::wire::world_anim::SCHEMA)
@@ -1082,8 +1090,12 @@ mod census_tests {
         // authored buildings, clocks, mission records and the Space stream.
         use crate::wire::{bounds::{Capacity, Census}, PositionBounds};
         let full = super::FieldCounts { weapons: 3, props: 150 + 512, asteroids: 512, space: true,
-            world_anims: true, specialists: Some(2), ..rocks };
+            world_anims: true, specialists: Some(2), one_flag: true, ..rocks };
         let fields = full.producers(cx.battle, 64, 128, 0);
+        use crate::wire::mission::{MARKER_BYTES, MARKER_FIELDS, MARKER_SCHEMA};
+        assert_eq!(fields.iter().filter(|p| p.schema == MARKER_SCHEMA).map(|p| (p.count, p.largest)).collect::<Vec<_>>(), [(MARKER_FIELDS, MARKER_BYTES)]);
+        let other = super::FieldCounts { one_flag: false, ..full }.producers(cx.battle, 64, 128, 0);
+        assert!(other.iter().all(|p| p.schema != MARKER_SCHEMA), "no other mode gives room to marks it never sends");
         use crate::wire::store_world::cloak;
         let stealth = fields.iter().find(|p| p.schema == cloak::SCHEMA).unwrap();
         assert_eq!((stealth.count, stealth.largest), (cloak::PAGES, cloak::MAX_BYTES));

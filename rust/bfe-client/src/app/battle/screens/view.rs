@@ -112,6 +112,8 @@ fn subject(row: &mission::Body) -> Subject {
 
 /// The radius a launcher's locked target is bounded by where only its aim point is known (metres).
 const LOCK_RADIUS: f64 = 2.5;
+/// How far above the ground of a scoring zone its mark stands, in metres.
+const ZONE_LIFT: f64 = 2.;
 
 /// The mission's phase. A decided battle goes on under the end display until `stats_due`, and only
 /// then shows its statistics.
@@ -500,6 +502,8 @@ pub(super) fn observed<R>(
                 }),
         )
         .collect();
+    // One Flag: where the player scores with the flag he carries, once the mission marks it.
+    let zone = local.filter(|_| mode == Mode::OneFlag).and_then(|(slot, team)| observed.scoring_zone(slot, team));
     // Capture the Flag: each flag where it lies or rides, its class's small-map picture
     // left out while the small map is off.
     let flags: SmallVec<[_; 4]> = observed
@@ -512,21 +516,31 @@ pub(super) fn observed<R>(
                 let lift = if g.carrier.is_some() { 2.35 } else { 0.95 };
                 [g.position[0] as f32, (g.position[1] + lift) as f32, g.position[2] as f32]
             });
-            let projected = match eyes.as_mut() {
-                Some((frame, _)) => frame.flag(anchor),
-                None => camera.and_then(|cam| super::super::name_tags::name_point(cam, anchor)),
+            let carried_by_player = g.carrier.is_some_and(|(slot, _)| local.is_some_and(|(own, _)| own == slot));
+            // The flag in the player's hands has no mark of its own: his scoring zone takes it.
+            let goal = zone.filter(|_| carried_by_player && g.team == 0).and_then(|at| observed.markers().get(at))
+                .map(|m| [m.position[0], m.position[1] + ZONE_LIFT, m.position[2]]);
+            let projected = match (eyes.as_mut(), goal) {
+                (Some((frame, _)), Some(goal)) => frame.zone(goal),
+                (Some((frame, _)), None) => frame.flag(anchor),
+                (None, Some(_)) => None,
+                (None, None) => camera.and_then(|cam| super::super::name_tags::name_point(cam, anchor)),
             };
+            // In a window the mark waits at the edge while the zone is out of view.
+            let window = goal.filter(|_| eyes.is_none()).zip(camera);
             Flag {
                 team: g.team,
                 map: point(projection, at, at),
                 carrier_team: g.carrier.map(|(_, team)| team),
-                carried_by_player: g.carrier.is_some_and(|(slot, _)| local.is_some_and(|(own, _)| own == slot)),
+                carried_by_player,
                 dropped: g.dropped,
                 icon: if hide_map { "" } else { g.map_icon.as_deref().unwrap_or("") },
                 icon_scale: g.map_scale.unwrap_or(1.) as f32,
                 screen: projected.map(|(xy, _)| xy),
-                screen_distance: projected.map_or(0.0, |(_, dist)| dist as f32),
+                screen_distance: window.map_or_else(|| projected.map_or(0.0, |(_, dist)| dist as f32), |(at, cam)| super::flight::range(cam, at)),
                 home_in: g.home_in.map(|secs| secs as f32),
+                goal: goal.is_some(),
+                bearing: window.and_then(|(at, cam)| super::flight::bearing(cam, at, false)),
             }
         })
         .collect();
@@ -534,10 +548,11 @@ pub(super) fn observed<R>(
     let markers: SmallVec<[_; 8]> = observed
         .markers()
         .iter()
-        .filter(|m| !hide_map && (m.team == 0 || m.team == i32::from(team)))
-        .map(|m| {
+        .enumerate()
+        .filter(|(_, m)| !hide_map && (m.team == 0 || m.team == i32::from(team)))
+        .map(|(i, m)| {
             let at = [m.position[0] as f32, m.position[2] as f32];
-            Marker { map: point(projection, at, at), icon: &m.icon, size: m.size as f32, color: named_color(&m.color) }
+            Marker { map: point(projection, at, at), icon: &m.icon, size: m.size as f32, color: named_color(&m.color), goal: zone == Some(i) }
         })
         .collect();
     // The hero offered to the player, while it is open.

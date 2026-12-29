@@ -75,6 +75,8 @@ pub enum Caption<'a> {
 pub enum Mode {
     HeroAssault,
     SpaceAssault,
+    /// Capture the Flag with one neutral flag.
+    OneFlag,
     Other,
 }
 #[derive(serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -587,6 +589,14 @@ pub struct Flag<'a> {
     /// Seconds remaining until a dropped flag returns home (none when not dropped or infinite).
     #[serde(default)]
     pub home_in: Option<f32>,
+    /// The player carries this neutral flag and the mission marks where he scores with it:
+    /// `screen`, `screen_distance` and `bearing` are that zone's.
+    #[serde(default)]
+    pub goal: bool,
+    /// Which way the scoring zone lies from the view (none in a headset, which has no edge
+    /// to point from).
+    #[serde(default)]
+    pub bearing: Option<Bearing>,
 }
 
 /// A small-map marker the mission script set, as the player's team sees it.
@@ -599,6 +609,10 @@ pub struct Marker<'a> {
     /// Its size as the script set it (its scale times 0.3).
     pub size: f32,
     pub color: [f32; 4],
+    /// The zone where the player scores with the flag he carries: out of the small map's range
+    /// it rests on the rim.
+    #[serde(default)]
+    pub goal: bool,
 }
 
 /// The game's flag marks for one team: how many flags are in each state the HUD shows.

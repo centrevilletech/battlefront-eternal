@@ -531,6 +531,38 @@ fn a_flag_shows_from_its_place_and_its_look() {
     assert!(sights.is_empty(), "a new epoch starts without flags");
 }
 
+// A marked region shows as its field says, for the team it names, until the field is removed; an
+// epoch takes every mark.
+#[test]
+fn a_marked_region_shows_until_its_field_goes() {
+    let mut mission = mission();
+    let written = |marker: &wire::Marker<'_>| {
+        let mut payload = wire::REVISION.to_le_bytes().to_vec();
+        wire::write_marker(marker, &mut payload);
+        payload
+    };
+    let zone = wire::Marker { index: 1, team: 2, position: [10.5, 2.0, -3.25], size: 0.5, icon: "ring", color: "YELLOW" };
+    assert!(Mission::carries(wire::MARKER_SCHEMA));
+    assert!(mission.install(wire::MARKER_SCHEMA, 0, &written(&zone)).is_err(), "a field at another id");
+    mission.install(wire::MARKER_SCHEMA, 1, &written(&zone)).unwrap();
+    let shown = MarkerSight { position: [10.5, 2.0, -3.25], icon: "ring".into(), size: 0.5, team: 2, color: "YELLOW".into(), region: true };
+    let mut sights = Vec::new();
+    mission.marker_sights(&mut sights);
+    assert_eq!(sights, [shown.clone()]);
+    // The other team picks the flag up: its zone takes the field.
+    mission.install(wire::MARKER_SCHEMA, 1, &written(&wire::Marker { team: 1, position: [-8., 0., 4.], ..zone })).unwrap();
+    mission.marker_sights(&mut sights);
+    assert_eq!(sights, [MarkerSight { position: [-8., 0., 4.], team: 1, ..shown }]);
+    assert!(mission.remove(wire::MARKER_SCHEMA, wire::MARKER_FIELDS as u32).is_err());
+    mission.remove(wire::MARKER_SCHEMA, 1).unwrap();
+    mission.marker_sights(&mut sights);
+    assert!(sights.is_empty(), "the mark taken off");
+    mission.install(wire::MARKER_SCHEMA, 1, &written(&zone)).unwrap();
+    mission.reset();
+    mission.marker_sights(&mut sights);
+    assert!(sights.is_empty(), "a new epoch starts without marks");
+}
+
 // A hero offer shows at the offered human's roster slot with the seconds left at the shown tick, until its
 // field is removed; a field at another id than its body names is refused, and an epoch takes every offer.
 #[test]

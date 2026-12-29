@@ -766,7 +766,7 @@ pub struct Scene {
     vehicle_speed: f64,
     depth_texture: u32,
     is_swbf2: bool,
-    is_space: bool,
+    pub(crate) is_space: bool,
     light2_data: Option<[f64; shader::LIGHT2_FLOATS]>,
     light_regions: Vec<LightRegionMeta>,
     region_slots: Vec<usize>,

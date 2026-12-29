@@ -16,6 +16,10 @@ pub struct Screens {
     /// Translated keyboard hints, rebuilt when the player changes bindings.
     pub keyboard_hints: Vec<String>,
     pub change_unit_hint: String,
+    /// What the carrier of a one-flag battle's flag is told to do ([`super::FLAG_GOAL`] or
+    /// [`super::FLAG_GOAL_SPACE`]), and that in the player's language.
+    pub flag_goal: &'static str,
+    pub flag_goal_hint: String,
     /// The gameplayTips setting: whether the tooltip strip shows its control hints.
     pub tooltips: bool,
     /// The end of the battle as the end display shows it this frame (set before each draw).
@@ -49,6 +53,8 @@ impl Screens {
             pad_hints: Vec::new(),
             keyboard_hints: Vec::new(),
             change_unit_hint: String::new(),
+            flag_goal: super::FLAG_GOAL,
+            flag_goal_hint: super::FLAG_GOAL.into(),
             tooltips: true,
             end: None,
             entry: None,
@@ -145,6 +151,7 @@ impl Screens {
                     &self.hero_keys,
                     if self.pad_hints.is_empty() { &self.keyboard_hints } else { &self.pad_hints },
                     if self.pad_hints.is_empty() { &self.change_unit_hint } else { "" },
+                    &self.flag_goal_hint,
                     &mut self.playing,
                     &mut self.reticle,
                 );

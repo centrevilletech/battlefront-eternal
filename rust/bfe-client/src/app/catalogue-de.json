@@ -725,5 +725,7 @@
   "Compare with the host which mods are on, and their options.": "Vergleiche mit dem Host, welche Mods aktiv sind und welche Optionen sie haben.",
   "Ask the host to check theirs, and compare your game files and mods. Nothing tells whose copy changed.": "Bitte den Host, seine zu prüfen, und vergleicht eure Spieldateien und Mods. Es ist nicht erkennbar, wessen Kopie sich geändert hat.",
   "SITTING OUT: mods or mod options differ from the host's.": "AUSGESETZT: Mods oder Optionen weichen vom Host ab.",
-  "SITTING OUT: the host's Battlefront II data is outdated.": "AUSGESETZT: Battlefront II-Daten des Hosts veraltet."
+  "SITTING OUT: the host's Battlefront II data is outdated.": "AUSGESETZT: Battlefront II-Daten des Hosts veraltet.",
+  "Take the flag to the enemy base": "Bring die Flagge zur gegnerischen Basis",
+  "Take the flag to the marked zone": "Bring die Flagge zur markierten Zone"
 }

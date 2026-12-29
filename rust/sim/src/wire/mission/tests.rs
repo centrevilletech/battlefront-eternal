@@ -296,6 +296,27 @@ fn a_flag_reads_back_as_written_and_refuses_what_cannot_be() {
     assert_eq!(refused(look, &|b| b[0] = 2), Err(INVALID), "an unknown tag");
 }
 
+// A marked region reads back as written; a body out of range, cut short or with a byte left over is refused.
+#[test]
+fn a_marked_region_reads_back_as_written_and_refuses_what_cannot_be() {
+    let written = |marker: Marker<'_>| { let mut out = Vec::new(); write_marker(&marker, &mut out); out };
+    let zone = Marker { index: 1, team: 2, position: [1.5, -2.0, 300.25], size: 0.9, icon: "ring", color: "YELLOW" };
+    let bare = Marker { index: 0, team: EVERYONE, color: "", ..zone };
+    for marker in [zone, bare, Marker { team: NOBODY, ..zone }] {
+        let body = written(marker);
+        assert_eq!(read_marker(&body), Ok(marker));
+        let mut longer = body.clone();
+        longer.push(0);
+        assert_eq!(read_marker(&longer), Err(INVALID), "{marker:?} with a byte left over");
+        for cut in 0..body.len() { assert_eq!(read_marker(&body[..cut]), Err(INVALID), "{marker:?} cut at {cut}"); }
+    }
+    assert_eq!(written(zone).len() + 2, MARKER_BYTES - 2 * MAX_TEXT + zone.icon.len() + zone.color.len());
+    for wrong in [Marker { index: MARKER_FIELDS as u8, ..zone }, Marker { team: 8, ..zone }, Marker { size: 0., ..zone },
+        Marker { size: f32::NAN, ..zone }, Marker { position: [0., f32::INFINITY, 0.], ..zone }, Marker { icon: "", ..zone }] {
+        assert_eq!(read_marker(&written(wrong)), Err(INVALID), "{wrong:?}");
+    }
+}
+
 // A hero offer reads back as written; it names a hero, and nothing is left over.
 #[test]
 fn a_hero_offer_reads_back_as_written() {
