@@ -458,7 +458,7 @@ impl Pipeline {
                         draws += layers.before_fountains(&mut pass);
                     }
                     if section == sprites {
-                        draws += layers.before_distortion(&mut pass);
+                        draws += layers.before_distortion(&mut pass, &camera);
                         draws += world.atmosphere.draw(
                             &mut pass,
                             &self.atmosphere,

@@ -2,9 +2,12 @@
 //! clocks, socket transforms and lifetimes stay with the presentation owner.
 //! Only live rows cross to wgpu, once per frame for both eyes.
 mod gpu;
+#[cfg(test)]
+mod order_tests;
 pub(super) use gpu::{Pipelines, Resident};
-use crate::online::particles::Recipe;
+use crate::online::particles::{Recipe, SORT_ROWS};
 use bfe_render::effects as fx;
+use fx::particle_order::{Kind, Order};
 use std::ops::Range;
 
 const ANALYTIC: u32 = 1;
@@ -33,6 +36,7 @@ struct Material {
 }
 
 struct Draw {
+    record: usize,
     batch: usize,
     order: u32,
     instances: Range<u32>,
@@ -41,13 +45,14 @@ struct Draw {
 #[derive(Default)]
 pub(crate) struct Frame {
     swbf2: bool,
-    tracks: Vec<f32>,
     materials: Vec<Option<Material>>,
     tracer_handle: Option<usize>,
     tracers: Range<u32>,
     emitters: Vec<f32>,
     sprites: Vec<Sprite>,
     draws: Vec<Draw>,
+    order: Order,
+    destinations: Vec<u32>,
 }
 
 impl Frame {
@@ -58,17 +63,25 @@ impl Frame {
 
     pub(super) fn omit_sprites(&mut self) {
         self.draws.clear();
+        self.order.clear();
     }
 
     pub(crate) fn new(swbf2: bool, tracks: &[f32]) -> Self {
         Self {
             swbf2,
-            tracks: tracks.to_vec(),
+            order: Order::new(tracks, SORT_ROWS),
+            draws: Vec::with_capacity(fx::MAX_DRAWS),
+            emitters: Vec::with_capacity(MAX_EMITTERS * OWNER_WORDS),
+            sprites: Vec::with_capacity(SORT_ROWS),
+            destinations: Vec::with_capacity(SORT_ROWS),
             ..Self::default()
         }
     }
 
     pub(crate) fn register(&mut self, handle: u32, recipe: Recipe) {
+        if let Some(kind) = Kind::sprite(recipe.analytic, recipe.bolt, recipe.additive) {
+            self.order.register(handle, kind);
+        }
         let index = handle as usize;
         if index >= self.materials.len() {
             self.materials.resize(index + 1, None);
@@ -89,6 +102,7 @@ impl Frame {
 
     pub(crate) fn register_tracers(&mut self, handle: u32) {
         self.tracer_handle = Some(handle as usize);
+        self.order.register(handle, Kind::Capsule);
     }
 
     // Enhanced light streaks publish four planes instead of interleaved
@@ -116,6 +130,7 @@ impl Frame {
     }
 
     pub(crate) fn publish(&mut self, input: &[f64], data: &[f32]) {
+        self.order.collect(input, data);
         self.emitters.clear();
         self.sprites.clear();
         self.draws.clear();
@@ -130,9 +145,10 @@ impl Frame {
                 self.emitters.extend_from_slice(rows);
             }
         }
-        for draw in input[fx::DRAW_AT..]
+        for (record, draw) in input[fx::DRAW_AT..]
             .as_chunks::<{ fx::DRAW_STRIDE }>().0.iter()
-            .take(input[fx::IN_DRAWS] as usize)
+            .take((input[fx::IN_DRAWS] as usize).min(fx::MAX_DRAWS))
+            .enumerate()
         {
             if draw[0] != fx::KIND_BATCH as f64 {
                 continue;
@@ -142,6 +158,14 @@ impl Frame {
                 continue;
             };
             let count = draw[2] as usize;
+            if count > SORT_ROWS - self.sprites.len()
+                && (self.tracer_handle == Some(batch) || self.materials.get(batch).is_some_and(Option::is_some))
+            {
+                // The admitted pools fit in full. Refuse a malformed
+                // excess batch without growing or indexing a partial run.
+                self.order.clear();
+                continue;
+            }
             if self.tracer_handle == Some(batch) {
                 self.append_tracers(rows, count);
                 continue;
@@ -185,6 +209,7 @@ impl Frame {
             let end = self.sprites.len() as u32;
             if first < end {
                 self.draws.push(Draw {
+                    record,
                     batch,
                     order: draw[fx::DRAW_KEY + 5] as u32,
                     instances: first..end,
@@ -192,5 +217,35 @@ impl Frame {
             }
         }
         self.draws.sort_unstable_by_key(|d| (d.order, d.batch));
+    }
+
+    /// Scattered births on either side of one bolt should still take
+    /// only two smoke draws. Permute each material in place before upload.
+    pub(super) fn pack(&mut self, axis: [f32; 3]) {
+        self.order.sort(axis);
+        if self.order.split().0.is_empty() {
+            return;
+        }
+        let mut starts = [0; fx::MAX_DRAWS];
+        for draw in &self.draws {
+            starts[draw.record] = draw.instances.start;
+        }
+        self.destinations.clear();
+        self.destinations.extend(0..self.sprites.len() as u32);
+        self.order.pack(|row, slot| {
+            let base = if row.kind == Kind::Capsule {
+                self.tracers.start
+            } else {
+                starts[row.draw as usize]
+            };
+            self.destinations[(base + u32::from(row.slot)) as usize] = base + u32::from(slot);
+        });
+        for i in 0..self.destinations.len() {
+            while self.destinations[i] as usize != i {
+                let to = self.destinations[i] as usize;
+                self.sprites.swap(i, to);
+                self.destinations.swap(i, to);
+            }
+        }
     }
 }

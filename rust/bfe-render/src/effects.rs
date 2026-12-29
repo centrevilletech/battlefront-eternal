@@ -35,6 +35,7 @@
 // item of the transparent pass's list (transparent.rs Source), drawn where
 // three would have drawn it among everything else that blends.
 mod particle_warm;
+pub mod particle_order;
 pub use particle_warm::SharedParticleDraws;
 
 use crate::core::{bytes, Core, GlState, MultiDraw, Stats, Value, PASS_EFFECTS, PASS_VIEW, UNIT_MAP};
@@ -375,6 +376,7 @@ pub struct EffectsPass<C: HasContext> {
     pub matrices: Vec<f64>,
     pub clipped:u64,
     pub dropped_particle_rows: u32,
+    pub particle_order: particle_order::Order,
     staging: Vec<f32>,
 }
 
@@ -507,6 +509,7 @@ impl<C: HasContext> EffectsPass<C> {
             (quad, index)
         };
         EffectsPass {
+            particle_order: particle_order::Order::default(),
             quad, quad_index, batches: vec![], owners: vec![], meshes: vec![], models: vec![], ranges: vec![], counts: vec![], offsets: vec![], held: vec![], value_ids: HashMap::new(),
             clipped:0,dropped_particle_rows:0,input: vec![0.0; INPUT_LEN], data: vec![0.0; DATA_LEN], matrices: vec![0.0; MATRICES_LEN], staging: Vec::with_capacity(1<<22),
         }
@@ -611,6 +614,7 @@ impl<C: HasContext> EffectsPass<C> {
     // Recovery replays registration ids before restoring their changed-range
     // buffers. Fixed fountain seeds already belong to the resource journal.
     pub fn restore_instances<M:MultiDraw>(&mut self,core:&mut Core<C,M>,old:&mut Self) {
+        self.particle_order = std::mem::take(&mut old.particle_order);
         for (id,previous) in old.batches.iter_mut().enumerate() {
             let Some(batch)=self.batches.get_mut(id) else {continue};
             if batch.fixed_instances || previous.retained.is_empty() || batch.stride!=previous.stride {continue;}
@@ -1270,6 +1274,10 @@ impl<C: HasContext> EffectsPass<C> {
     // then one draw. Even if a warm draw was skipped or failed, keep the
     // admitted allocation when the number of live particles fluctuates.
     fn draw_batch<M: MultiDraw>(&mut self, core: &mut Core<C, M>, e: [usize; 5]) {
+        self.draw_batch_rows(core, e, &[]);
+    }
+
+    fn draw_batch_rows<M: MultiDraw>(&mut self, core: &mut Core<C, M>, e: [usize; 5], rows: &[particle_order::Row]) {
         let [bi, count, from, at, capacity] = e;
         let Some(b) = self.batches.get_mut(bi) else { return };
         let requested=count;
@@ -1279,6 +1287,14 @@ impl<C: HasContext> EffectsPass<C> {
         let (count,from)=(span.count,span.from);
         self.clipped=self.clipped.saturating_add(requested.saturating_sub(if b.fixed_instances{count/b.multiplier.max(1)}else{count}) as u64);
         if count==0{return;}
+        let count = if rows.is_empty() {
+            count
+        } else {
+            if from != 0 || rows.len() > count || rows.iter().any(|r| r.index as usize >= count) {
+                return;
+            }
+            rows.len()
+        };
         let gl = &core.gl;
         let (state, stats) = (&mut core.state, &mut core.stats);
         unsafe {
@@ -1292,14 +1308,31 @@ impl<C: HasContext> EffectsPass<C> {
             }
             if !b.fixed_instances && from < count && b.stride > 0 {
                 let n = count - from;
-                if b.interleaved {
-                    b.retained[from*b.stride..count*b.stride].copy_from_slice(&self.data[at..at+n*b.stride]);
-                    gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, (from * b.stride * 4) as i32, bytes(&self.data[at..at + n * b.stride]));
+                let upload = &mut b.retained[from * b.stride..count * b.stride];
+                if !rows.is_empty() {
+                    // Gather the run into the admitted buffer. In particular,
+                    // capsule planes and their trailing pixelAngle still
+                    // use the whole publication's stride and value offset.
+                    for (out, row) in upload.chunks_exact_mut(b.stride).zip(rows) {
+                        let i = row.index as usize;
+                        if b.interleaved {
+                            out.copy_from_slice(&self.data[at + i * b.stride..][..b.stride]);
+                        } else {
+                            let mut offset = 0;
+                            for &size in &b.sizes {
+                                let start = at + offset * span.source + i * size;
+                                out[offset..offset + size].copy_from_slice(&self.data[start..][..size]);
+                                offset += size;
+                            }
+                        }
+                    }
+                } else if b.interleaved {
+                    upload.copy_from_slice(&self.data[at..at+n*b.stride]);
                 } else {
                     interleave(&mut self.staging, &self.data, at, n, span.source, &b.sizes, b.stride);
-                    b.retained[from*b.stride..count*b.stride].copy_from_slice(&self.staging);
-                    gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, (from * b.stride * 4) as i32, bytes(&self.staging));
+                    upload.copy_from_slice(&self.staging);
                 }
+                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, (from * b.stride * 4) as i32, bytes(upload));
                 stats.gl_calls += 1;
             }
             let program = &mut core.programs[b.program];
@@ -1572,7 +1605,27 @@ impl<C: HasContext, M: MultiDraw> Source<C, M> for EffectsPass<C> {
             return;
         }
         self.upload_owners(core);
+        self.particle_order.collect(&self.input, &self.data);
+        let v = &view.camera.view;
+        self.particle_order.sort([v[2] as f32, v[6] as f32, v[10] as f32]);
+        // Keep the two scene-copy boundaries and the bounded transparent
+        // list. Each placeholder draws its runs from the same publication.
+        let (sprites, front) = self.particle_order.split();
+        for (part, rows, order) in [(0, sprites, 10.), (1, front, 11.)] {
+            if let Some(first) = rows.first() {
+                let draw = if part == 0 { self.particle_order.anchor() } else { first.draw as usize };
+                let at = DRAW_AT + draw * DRAW_STRIDE + DRAW_KEY;
+                items.push(Item {
+                    group_order: self.input[at], render_order: order,
+                    z: three_z(&view.view_projection, None, &[0.; 3]), id: self.input[at + 5],
+                    source, batch: 0, record: MAX_DRAWS as u32 + part,
+                });
+            }
+        }
         for d in 0..draws {
+            if self.particle_order.includes(d) {
+                continue;
+            }
             // A model three culls by its bounding sphere, through its world
             // matrix (not one it does not cull: a radius below 0).
             if let (KIND_MODEL, e) = self.entry(d) {
@@ -1602,6 +1655,17 @@ impl<C: HasContext, M: MultiDraw> Source<C, M> for EffectsPass<C> {
         self.common(core);
         for item in run {
             self.scene_depth(core);
+            if item.record as usize >= MAX_DRAWS {
+                let order = std::mem::take(&mut self.particle_order);
+                let (sprites, front) = order.split();
+                let rows = if item.record as usize == MAX_DRAWS { sprites } else { front };
+                for group in rows.chunk_by(|a, b| a.draw == b.draw) {
+                    let (_, entry) = self.entry(group[0].draw as usize);
+                    self.draw_batch_rows(core, entry, group);
+                }
+                self.particle_order = order;
+                continue;
+            }
             match self.entry(item.record as usize) {
                 (KIND_BATCH, e) => self.draw_batch(core, e),
                 (KIND_MESH, e) => self.draw_mesh(core, e),

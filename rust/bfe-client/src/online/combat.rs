@@ -1294,7 +1294,11 @@ impl Combat {
         // BlasterBatch: one instanced draw of every Enhanced bolt, after the
         // particles' own data.
         let blasters = bridge.effect_batch(bfe_render::effect_layout::BLASTER as u32, 0, shadow_cascades > 0, -1, limits::BLASTERS as u32, -1, &[])?;
-        if let Some(frame) = &mut particles.modern { frame.register_tracers(blasters); }
+        if let Some(frame) = &mut particles.modern {
+            frame.register_tracers(blasters);
+        } else {
+            bridge.r.effects.particle_order.register(blasters, bfe_render::effects::particle_order::Kind::Capsule);
+        }
         let blasters_at = particles.words;
         particles.words += BLASTER_FLOATS;
         // SniperTrace's two instanced draws: capsules (bolts, tracer lines,
@@ -3001,8 +3005,7 @@ impl Combat {
         self.particles.finish(bridge);
         // BlasterBatch.load: the owner's capsules, plane after plane, then
         // the batch's value, which `project` fills once the lens is known.
-        // Drawn after the particles, as the client's mesh is (render
-        // order 11).
+        // Order 11 unless a nearer alpha particle must cover the capsule.
         let count = (self.ordnance.header[h::BLASTERS] as usize).min(limits::BLASTERS);
         self.blaster_count = count;
         let mut draws = bridge.r.effects.input[bfe_render::effects::IN_DRAWS] as usize;

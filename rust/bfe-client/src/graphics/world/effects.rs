@@ -48,6 +48,7 @@ impl World {
         &mut self,
         online: Option<&Replicas>,
         bridge: &Bridge,
+        view: &super::View,
         window: [i32; 2],
     ) -> Result<(), String> {
         let input = &bridge.r.effects.input;
@@ -95,6 +96,7 @@ impl World {
         }
         if let Some(frame) = &mut self.particles {
             frame.publish(input, data);
+            frame.pack([18, 22, 26].map(|i| view.values[i] as f32));
         }
         Ok(())
     }
@@ -141,7 +143,7 @@ impl Layers<'_> {
         draws
     }
 
-    pub fn before_distortion(&self, pass: &mut RenderPass<'_>) -> usize {
+    pub fn before_distortion(&self, pass: &mut RenderPass<'_>, camera: &[f32; 244]) -> usize {
         let Self {
             world,
             pipes,
@@ -162,7 +164,7 @@ impl Layers<'_> {
             .atmosphere
             .draw_trails(pass, &pipes.atmosphere, wide, depth);
         if let Some(particles) = &world.particles {
-            draws += particles.draw_sprites(pass, &pipes.particles, wide, depth);
+            draws += particles.draw_sprites(pass, &pipes.particles, wide, depth, camera);
         }
         if let Some(jets) = &world.jetpacks {
             draws += jets.draw(pass, &pipes.jetpacks, wide, depth, jetpacks::Layer::Flame);

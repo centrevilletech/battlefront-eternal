@@ -812,6 +812,75 @@ fn heat_haze_frames(ctx: &mut HeadlessRender, label: &str) {
     assert!(before == after, "{label}: hot air out of view changed the frame");
 }
 
+#[test]
+fn smoke_covers_only_the_far_bolt_in_either_batch_order() {
+    use bfe_render::effects::particle_order::{Kind, Order};
+    let _guard = GL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(mut ctx) = HeadlessRender::open_or_skip("smoke_covers_only_the_far_bolt") else {
+        return;
+    };
+    let white = ctx.add_rgba8_texture(1, 1, &[255; 4], false).unwrap();
+    let mut make = |variant| {
+        let batch = ctx.bridge.effect_batch(
+            bfe_render::effect_layout::CPU as u32, variant, false, white as i32, 2, -1, &[],
+        ).unwrap();
+        ctx.bridge.fx_batch_interleaved(batch);
+        batch
+    };
+    let smoke = make(0);
+    let core = make(0);
+    let glow = make(3);
+    let enhanced = ctx.bridge.effect_batch(
+        bfe_render::effect_layout::BLASTER as u32, 0, false, -1, 2, -1, &[],
+    ).unwrap();
+    let r = &mut ctx.bridge.r;
+    r.effects.particle_order = Order::new(&[], 3);
+    r.effects.particle_order.register(smoke, Kind::Sprite);
+    r.effects.data[..21].copy_from_slice(&cpu_row([0., 0., -6.], [0., 0., 0., 1.], 6., 0.));
+    for (at, x, z) in [(21, 2., -4.), (42, -4., -8.)] {
+        r.effects.data[at..at + 21].copy_from_slice(&cpu_row([x, 0., z], [0.5, 0., 0., 1.], 1., 0.));
+    }
+    r.effects.input[render::IN_DRAWS] = 2.;
+    r.effects.input[render::IN_SOFT..render::IN_SOFT + 6].copy_from_slice(&render::NO_SCENE_DEPTH);
+    // Two heads, two tails, colours, sizes, then the shared pixel angle.
+    // The two one-instance runs must still read the original plane offsets.
+    r.effects.data[63..92].copy_from_slice(&[
+        1.5, 0., -4., -5., 0., -8.,
+        2.5, 0., -4., -3., 0., -8.,
+        1., 0., 0., 1., 1., 0., 0., 1.,
+        0.2, 0.4, 0., 1., 0.4, 0.8, 0., 1.,
+        0.002,
+    ]);
+    for (bolt, red) in [(core, 128), (glow, 179), (enhanced, 0)] {
+        let (kind, offset) = if bolt == enhanced { (Kind::Capsule, 63.) } else { (Kind::Bolt, 21.) };
+        r.effects.particle_order.register(bolt, kind);
+        for (a, b) in [(1., 2.), (2., 1.)] {
+            r.effects.draw_into(&mut r.core, bolt as usize, ctx.target_tex, SIZE, SIZE, 0, 0, 2);
+            for (i, handle, count, at, id) in [(0, smoke, 1., 0., a), (1, bolt, 2., offset, b)] {
+                let row = &mut r.effects.input[render::DRAW_AT + i * render::DRAW_STRIDE..][..render::DRAW_STRIDE];
+                row.fill(0.);
+                row[..6].copy_from_slice(&[render::KIND_BATCH as f64, handle as f64, count, 0., at, 2.]);
+                row[render::DRAW_KEY + 1] = if handle == enhanced { 11. } else { 10. };
+                row[render::DRAW_KEY + 5] = id;
+            }
+            let view = View { camera: r.core.camera(), view_projection: [0.; 16] };
+            let mut list = bfe_render::transparent::List::reserved();
+            Source::emit(&mut r.effects, &mut r.core, &view, 0, &mut list.items);
+            list.order(&[], 0);
+            draw_segment(&mut r.core, &view, list.segment(0), &mut [&mut r.effects]);
+            let pixels = read_rgba(&r.core.gl);
+            assert_eq!(pixel_at(&pixels, 16, 32), [0, 0, 0, 255]);
+            let near = pixel_at(&pixels, 48, 32)[0];
+            if bolt == enhanced {
+                assert!(near > 100, "near capsule: {near}");
+            } else {
+                assert_near_u8(near, red, 1, "near bolt");
+            }
+            assert_eq!(gl_error(&r.core.gl), glow::NO_ERROR);
+        }
+    }
+}
+
 /// Bolts keep fading against the scene's depth when the water's reflection is drawn just before
 /// them: the reflection's own textures take the unit the scene's depth is on, and on Kashyyyk
 /// Docks every bolt fired over the shallows went out against its ripples wherever nothing else

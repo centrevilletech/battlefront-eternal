@@ -449,6 +449,75 @@ fn bloom_spreads_only_bright_pixels_and_can_be_switched_live() {
 
 #[test]
 #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn smoke_covers_only_the_far_bolt_in_either_batch_order() {
+    use crate::{graphics::particles::Frame, online::particles::Recipe};
+    use bfe_render::effects as fx;
+
+    let (device, queue) = gpu();
+    let pipeline = Pipeline::new(&device);
+    let target = Target::new(&device, [SIZE; 2]);
+    let mut view = View {
+        values: input(&[])[..frame::LEN].try_into().unwrap(),
+    };
+    // Preserve clip positions but put everything beyond the near fade.
+    view.values[26] = -1.;
+    view.values[30] = -4.;
+    view.values[10] = -1.;
+    view.values[14] = -4.;
+    view.values[frame::FADE..frame::FADE + 2].copy_from_slice(&[8., 20.]);
+    let mut data = [[0.; 21]; 3];
+    for (row, (x, z, size, red)) in data.iter_mut().zip([
+        (0., 0.45, 1., 0.),
+        (0.5, 0.3, 0.25, 0.5),
+        (-0.5, 0.6, 0.25, 0.5),
+    ]) {
+        row[..8].copy_from_slice(&[x, 0., z, red, 0., 0., 1., size]);
+        row[19..].fill(1.);
+    }
+    for (swbf2, enhanced) in [(false, false), (true, false), (true, true)] {
+        let (mut world, mut actors, _) = actor_scene();
+        let mut sprites = Frame::new(swbf2, &[]);
+        sprites.register(0, Recipe { image: 0, analytic: false, bolt: false, additive: false });
+        if enhanced {
+            sprites.register_tracers(1);
+            data.as_flattened_mut()[21..49].copy_from_slice(&[
+                0.3, 0., 0.3, -0.7, 0., 0.6,
+                0.7, 0., 0.3, -0.3, 0., 0.6,
+                1., 0., 0., 1., 1., 0., 0., 1.,
+                0.1, 0.2, 0., 1., 0.1, 0.2, 0., 1.,
+            ]);
+        } else {
+            sprites.register(1, Recipe { image: 0, analytic: false, bolt: true, additive: swbf2 });
+        }
+        world.particles = Some(Box::new(sprites));
+        for (a, b) in [(1., 2.), (2., 1.)] {
+            let mut rows = [0.; fx::INPUT_LEN];
+            rows[fx::IN_DRAWS] = 2.;
+            for (i, count, at, order) in [(0, 1., 0., a), (1, 2., 21., b)] {
+                let row = &mut rows[fx::DRAW_AT + i * fx::DRAW_STRIDE..];
+                row[..6].copy_from_slice(&[fx::KIND_BATCH as f64, i as f64, count, 0., at, count]);
+                row[fx::DRAW_KEY + 5] = order;
+            }
+            let sprites = world.particles.as_mut().unwrap();
+            sprites.publish(&rows, data.as_flattened());
+            sprites.pack([0., 0., -1.]);
+            let resident = world.prepare(&device, &queue, &pipeline, &mut actors).unwrap();
+            pipeline.draw(&device, &queue, resident, &view, &target);
+            let pixels = read_pixels(&device, &queue, &target.color);
+            let rgba = pixels.as_chunks::<4>().0;
+            assert_eq!(rgba[32 * 64 + 16], [0, 0, 0, 255]);
+            let red = rgba[32 * 64 + 48][0];
+            if enhanced {
+                assert!(red > 100, "near capsule: {red}");
+            } else {
+                assert!(red.abs_diff(if swbf2 { 179 } else { 128 }) <= 1, "{red}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
 fn classic_bloom_keeps_smoke_over_stacked_flashes() {
     use crate::{graphics::particles::Frame, online::particles::Recipe};
     use bfe_render::{effects as fx, post_chain::layout::facts as f};

@@ -1,6 +1,7 @@
 //! Instance one quad per sprite. Project in the vertex stage to preserve
 //! the correct facing, streak width and depth in each OpenXR eye.
-use super::{Frame, Sprite, MAX_EMITTERS, OWNER_WORDS};
+use super::{fx, Frame, Kind, Order, Sprite, MAX_EMITTERS, OWNER_WORDS, SORT_ROWS};
+use std::cell::RefCell;
 use crate::graphics::{
     bloom,
     map::{Blend, Lighting},
@@ -162,14 +163,15 @@ pub(in crate::graphics) struct Resident {
     emitters: Buffer,
     animation: BindGroup,
     instances: Buffer,
-    draws: Vec<(bool, BindGroup, Range<u32>)>,
+    draws: Vec<(usize, bool, BindGroup, Range<u32>)>,
+    by_record: [usize; fx::MAX_DRAWS],
+    order: RefCell<Order>,
     tracers: Range<u32>,
 }
 
 impl Resident {
     pub fn new(device: &Device, pipes: &Pipelines, frame: &mut Frame) -> Result<Self, String> {
-        let track_data = std::mem::take(&mut frame.tracks);
-        let bytes: &[u8] = bytemuck::cast_slice(&track_data);
+        let bytes: &[u8] = bytemuck::cast_slice(frame.order.tracks());
         if bytes.len() > device.limits().max_storage_buffer_binding_size as usize {
             return Err("particle animation tracks exceed adapter limits".into());
         }
@@ -208,7 +210,9 @@ impl Resident {
             emitters,
             animation,
             instances,
-            draws: Vec::new(),
+            draws: Vec::with_capacity(fx::MAX_DRAWS),
+            by_record: [0; fx::MAX_DRAWS],
+            order: RefCell::new(Order::new(&[], SORT_ROWS)),
             tracers: 0..0,
         })
     }
@@ -222,6 +226,7 @@ impl Resident {
         frame: &Frame,
     ) -> Result<(), String> {
         self.draws.clear();
+        self.order.get_mut().copy_frame(&frame.order);
         self.tracers = frame.tracers.clone();
         if frame.sprites.is_empty() {
             return Ok(());
@@ -246,8 +251,9 @@ impl Resident {
             };
             let key = Key::new(Some(mat.image), blend, Lighting::Unlit, false, None);
             let group = materials.group(device, layout, key);
+            self.by_record[draw.record] = self.draws.len();
             self.draws
-                .push((mat.additive, group.clone(), draw.instances.clone()));
+                .push((draw.record, mat.additive, group.clone(), draw.instances.clone()));
         }
         Ok(())
     }
@@ -262,19 +268,59 @@ impl Resident {
         pipes: &Pipelines,
         wide: bool,
         depth: &BindGroup,
+        camera: &[f32; 244],
     ) -> usize {
         if self.draws.is_empty() {
             return 0;
         }
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.set_bind_group(1, depth, &[]);
-        pass.set_bind_group(3, &self.animation, &[]);
-        for &(add, ref group, ref instances) in &self.draws {
-            pass.set_pipeline(&pipes.variants[usize::from(wide)][usize::from(add)]);
-            pass.set_bind_group(2, group, &[]);
-            pass.draw(0..6, instances.clone());
+        let mut order = self.order.borrow_mut();
+        order.sort([camera[18], camera[22], camera[26]]);
+        let mut count = 0;
+        for (record, add, group, instances) in &self.draws {
+            if order.includes(*record) {
+                if *record == order.anchor() {
+                    count += self.draw_rows(pass, pipes, wide, order.split().0);
+                }
+            } else {
+                pass.set_pipeline(&pipes.variants[usize::from(wide)][usize::from(*add)]);
+                pass.set_bind_group(2, group, &[]);
+                pass.set_bind_group(3, &self.animation, &[]);
+                pass.draw(0..6, instances.clone());
+                count += 1;
+            }
         }
-        self.draws.len()
+        count
+    }
+
+    // Each eye and reflection addresses the same immutable instance upload.
+    // Coalesce adjacent rows only when their buffer slots are contiguous.
+    fn draw_rows(
+        &self,
+        pass: &mut RenderPass<'_>,
+        pipes: &Pipelines,
+        wide: bool,
+        rows: &[fx::particle_order::Row],
+    ) -> usize {
+        let mut count = 0;
+        for run in rows.chunk_by(|a, b| a.draw == b.draw && a.slot + 1 == b.slot) {
+            let first = run[0];
+            let base = if first.kind == Kind::Capsule {
+                pass.set_pipeline(&pipes.tracers[usize::from(wide)]);
+                self.tracers.start
+            } else {
+                let (_, add, group, instances) = &self.draws[self.by_record[first.draw as usize]];
+                pass.set_pipeline(&pipes.variants[usize::from(wide)][usize::from(*add)]);
+                pass.set_bind_group(2, group, &[]);
+                pass.set_bind_group(3, &self.animation, &[]);
+                instances.start
+            };
+            let start = base + u32::from(first.slot);
+            pass.draw(0..6, start..start + run.len() as u32);
+            count += 1;
+        }
+        count
     }
 
     pub fn draw_tracers(
@@ -289,6 +335,11 @@ impl Resident {
         }
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.set_bind_group(1, depth, &[]);
+        let order = self.order.borrow();
+        let (sprites, front) = order.split();
+        if !sprites.is_empty() {
+            return self.draw_rows(pass, pipes, wide, front);
+        }
         pass.set_pipeline(&pipes.tracers[usize::from(wide)]);
         pass.draw(0..6, self.tracers.clone());
         1
