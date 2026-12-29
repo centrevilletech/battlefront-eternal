@@ -51,8 +51,39 @@ pub(crate) struct TeamNames {
     pub shield_icon: String,
 }
 
+/// A craft's map settings. The ordinary scan and view cone belong to the
+/// observer. The range at which gunfire gives a craft away belongs to the target.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Radar {
+    pub near: f32,
+    pub view: f32,
+    pub cosine: f32,
+    pub fire: f32,
+    pub mapped: bool,
+    pub command: bool,
+}
+
+impl Radar {
+    pub fn read(class: Option<&bfe_content::Value>) -> Self {
+        let number = |key, fallback| bfe_content::odf::num(class.and_then(|c| c.swbf2_field(key)), fallback);
+        // The prepared class keeps these four under their package keys: MapRangeViewCone,
+        // MapRangeOverall, MapViewConeAngle (radians) and MapRangeShooting.
+        let (cone, extended) = (number("3ac4d4c8", 60.), number("MapViewMin", 0.));
+        let view = if extended > cone { extended } else { cone };
+        Self {
+            near: number("2382f4bf", 15.) as f32,
+            view: view as f32,
+            cosine: bfe_sim::ai::combat::math::lookup_cos(number("bdd7449e", 48_f64.to_radians()) * 0.5) as f32,
+            fire: number("3f6ae0b3", 1000.) as f32,
+            mapped: number("MapScale", 1.) != 0.,
+            command: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Names {
+    pub radar: std::collections::BTreeMap<u32, Radar>,
     pub craft: Vec<Label>,
     pub weapons: Vec<Vec<Equipment>>,
     pub turret_weapons: Vec<Option<Equipment>>,
@@ -81,10 +112,15 @@ impl Names {
         buildings: &[SpaceBuildingAttachment],
         definitions: Option<&bfe_content::defs::Defs>,
     ) -> Self {
+        let mut radar = std::collections::BTreeMap::new();
         let mut craft = Vec::with_capacity(profiles.len());
         let mut weapons = Vec::with_capacity(profiles.len());
         for profile in profiles {
             let class = definitions.and_then(|d| d.class(&profile.side, &profile.class_name));
+            radar.insert(audio_control::swbf2::zero_hash(&profile.class_name), Radar {
+                command: profile.is_command_flyer,
+                ..Radar::read(class.map(|c| &c.record))
+            });
             let display = class.and_then(|c| c.record.get("displayName")?.as_str());
             craft.push(Label::entity(&profile.class_name, display));
             weapons.push(
@@ -139,6 +175,7 @@ impl Names {
             })
             .collect();
         Self {
+            radar,
             craft,
             weapons,
             turret_weapons,

@@ -82,6 +82,23 @@ fn incoming_hits_hold_one_fading_rim_above_the_scope_and_below_instruments() {
 }
 
 #[test]
+fn neutral_fighter_icons_stay_grey_on_the_radar_and_chart() {
+    let (mut screens, mut surface, base) = radar();
+    let contacts = [Contact {
+        yaw: Some(Sample::steady(0.)), post_number: None, subject: Subject::default(),
+        team: 0, map: [Sample::steady(0.51); 2], icon: "contact", icon_scale: 1.,
+    }];
+    let view = BattleView { contacts: &contacts, ..base };
+    for _ in 0..2 {
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1024., 768.], 0.);
+        let start = quad(&surface, 805) * 16;
+        assert_eq!(&surface.batch.tint[start..start + 3], &[192. / 255.; 3]);
+        screens.toggle_map();
+    }
+}
+
+#[test]
 fn radar_preserves_class_icon_size_with_bounded_fallbacks() {
     let (mut screens, mut surface, base) = radar();
     for (icon_scale, width) in [(1.5, 15.), (0., 10.), (f32::NAN, 10.), (500., 40.)] {
