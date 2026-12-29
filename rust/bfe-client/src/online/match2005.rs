@@ -169,10 +169,15 @@ pub fn accept(server_hello: &[u8], expected: &Expected) -> Result<Joined, Refusa
     let fingerprint = field("fingerprint").and_then(Value::as_str).filter(|f| digest(f)).ok_or(Refusal::Malformed)?;
     let role = if expected.content.as_deref() == Some(fingerprint) { Role::Battle } else { Role::SitOut };
     let difference = match (&expected.data, field("data")) {
-        (Some(ours), Some(server)) if role == Role::SitOut => compare::difference(ours, server),
+        (Some(ours), Some(server)) if role == Role::SitOut => compare::difference(ours, server, tools_generation()),
         _ => None,
     };
     Ok(Joined { descriptor, plan, role, difference })
+}
+
+/// The 2005 generation this version prepares.
+fn tools_generation() -> Option<u32> {
+    bfe_desktop::swbf2_tree::swbf2_tools(None).ok().map(|tools| tools.generation)
 }
 
 #[cfg(test)]
@@ -257,17 +262,20 @@ mod tests {
     #[test]
     fn a_server_that_tells_of_its_copy_says_who_must_act() {
         let told = |generation: u32, armies: &str| json!({"prepared": generation, "parts": {"armies": armies}});
+        let now = tools_generation().unwrap();
+        let (a, b) = ("00112233aabb", "ffeeddccbbaa");
         let join = |content: &str, server: Option<Value>| {
-            let ours = Expected { content: Some(content.into()), data: Some(told(26, "aa")), ..expected() };
+            let ours = Expected { content: Some(content.into()), data: Some(told(now, a)), ..expected() };
             let mut answer: Value = serde_json::from_slice(&signed(Some(descriptor(TOKEN, WRITES)))).unwrap();
             if let Some(server) = server { answer["data"] = server; }
             let joined = accept(&serde_json::to_vec(&answer).unwrap(), &ours).unwrap();
             (joined.role, joined.difference.map(|difference| difference.act))
         };
-        assert_eq!(join("other", Some(told(25, "bb"))), (Role::SitOut, Some(compare::Act::Host)));
+        assert_eq!(join("other", Some(told(now - 1, b))), (Role::SitOut, Some(compare::Act::Host)));
+        assert_eq!(join("other", Some(told(now, b))), (Role::SitOut, Some(compare::Act::Unclear)));
         assert_eq!(join("other", Some(json!(7))), (Role::SitOut, None));
         assert_eq!(join("other", None), (Role::SitOut, None), "a server of an earlier version tells nothing");
-        assert_eq!(join(DIGEST, Some(told(25, "bb"))), (Role::Battle, None));
+        assert_eq!(join(DIGEST, Some(told(now - 1, b))), (Role::Battle, None));
     }
 
     #[test]

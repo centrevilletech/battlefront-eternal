@@ -12,7 +12,7 @@ pub(super) fn load_prepared(root: &Path) {
     let _ = PREPARED.set(tables);
 }
 
-pub(super) fn caption(text: &str) -> &str {
+pub(crate) fn caption(text: &str) -> &str {
     static MENUS: OnceLock<[Dictionary; 2]> = OnceLock::new();
     let index = if catalog::french_text() { 0 } else if catalog::german_text() { 1 } else { return text };
     let menus = MENUS.get_or_init(|| [

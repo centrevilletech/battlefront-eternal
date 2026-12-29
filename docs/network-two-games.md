@@ -237,11 +237,15 @@ The server's admission of a 2005 match runs in this order:
    label never stands in for the digest.
 
 A client sitting out for another digest compares `data` with its own
-(`fingerprint::compare`). The copy prepared by the earlier generation is the
-one to repair, so its screen names that player and REPAIR CONTENT. Two copies
-of one generation differ only when a game folder does, so both players are
-asked to verify their files and prepare again. Without `data`, or when no part
-differs, it shows the general text.
+(`fingerprint::compare`) and names the parts that differ. It calls a copy out
+of date only when that copy's generation is below the one this version
+prepares: the player's, the host's or both. An older copy is the first thing to
+update, not proof of the cause. When neither is known to be old it asks about
+mods if the mod rules differ, and otherwise says that nothing tells whose copy
+changed. A generation or part that is missing or malformed counts as unknown.
+The screen opens YOUR GAME CONTENT, which lists what this copy can do, only
+when this copy may need something. Without `data`, or when no part differs, it
+shows the general text.
 
 The client checks the signed answer before any of the match's messages is
 read. It holds at most 64 messages and 256 KiB meanwhile, each reliable
@@ -399,6 +403,10 @@ battle's gameplay consumes as the approved loader reads it: the map's
 gameplay data, collision and masks, classes and animation banks, the
 selected mission and its lookup order, the mission scripts, and each side's
 classes, weapons and bot data. A 2004 battle's digest is the released one.
+It leaves out what only draws or names things in the shared file and, since
+Preview 503, the number of the font reader that wrote it. A recording made
+before that names the earlier digest, so playback accepts either
+(`fingerprint::plays_recorded`). A join accepts only the current one.
 
 A 2005 battle's soldier classes take their movement numbers from the content
 the digest covers: each class record's properties in its side's `units.json`

@@ -182,13 +182,15 @@ impl SitOut {
         );
         match (lacking(&self.needs).next(), self.why) {
             (Some(needed), Why::NoMap | Why::OtherData) => mod_message(&needed.name, self.client.lobby.next.is_some()),
-            _ if self.is_content_mismatch() && self.host_acts() => HOST_LINE.into(),
+            _ if self.is_content_mismatch() && !self.offers_content() => say(elsewhere(self.difference.as_ref())),
             _ => line,
         }
     }
 
-    fn host_acts(&self) -> bool {
-        self.difference.as_ref().is_some_and(|difference| difference.act == Act::Host)
+    /// Whether the screen offers YOUR GAME CONTENT (Enter, C, a click or the controller's confirm):
+    /// on a mismatch, unless only the host or the mods can be at fault.
+    pub fn offers_content(&self) -> bool {
+        self.is_content_mismatch() && acts_here(self.difference.as_ref())
     }
 
     /// True when this sit-out is due to a stock game content fingerprint mismatch
@@ -210,7 +212,7 @@ impl SitOut {
             GameFamily::Swbf2 => "Battlefront II (2005)",
         };
         if let Some(difference) = &self.difference {
-            return format!("{}. {}", difference_title(difference), difference_text(difference));
+            return difference_notice(difference);
         }
         format!(
             "Your copy of {game} was prepared differently from this server's. Check or repair your content below, prepare again from your game copy, or import a matching content pack."
@@ -244,35 +246,61 @@ fn lacking(needs: &[NeededMod]) -> impl Iterator<Item = &NeededMod> {
     needs.iter().filter(|needed| needed.held != Held::Ready)
 }
 
-/// The sit-out line when only the host can put the difference right.
-const HOST_LINE: &str = "SITTING OUT: the host's Battlefront II data is older.";
+/// `text` in the menu's language.
+fn say(text: &str) -> String {
+    crate::app::text_language::caption(text).to_owned()
+}
 
-/// What differs and whose copy it is, as the panel's title.
-fn difference_title(difference: &Difference) -> String {
-    match difference.act {
-        Act::Player => "Your Battlefront II data needs an update".into(),
-        Act::Host => "The host's Battlefront II data needs an update".into(),
-        Act::Either => "You and the host have different Battlefront II files".into(),
+fn acts_here(difference: Option<&Difference>) -> bool {
+    !difference.is_some_and(|difference| matches!(difference.act, Act::Host | Act::Mods))
+}
+
+/// The sit-out line when nothing on this player's side is offered.
+fn elsewhere(difference: Option<&Difference>) -> &'static str {
+    match difference.map(|difference| difference.act) {
+        Some(Act::Mods) => "SITTING OUT: mods or mod options differ from the host's.",
+        _ => "SITTING OUT: the host's Battlefront II data is outdated.",
     }
 }
 
-/// Who must do what, and the parts of the game that differ.
-fn difference_text(difference: &Difference) -> String {
-    let named = match difference.parts.as_slice() {
-        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        parts => parts.join(""),
-    };
-    match difference.act {
-        Act::Player => format!(
-            "An earlier version prepared yours, so its {named} differ. Choose REPAIR CONTENT in YOUR GAME CONTENT, then join again. The host has nothing to do."
-        ),
-        Act::Host => format!(
-            "An earlier version prepared the host's, so its {named} differ. Ask the host to choose REPAIR CONTENT in YOUR GAME CONTENT and start the battle again. You have nothing to do."
-        ),
-        Act::Either => format!(
-            "Neither copy is out of date, but their {named} differ. One game folder has changed files, such as a patch or a mod copied into it. Both of you: verify the game's files in Steam or GOG, then choose PREPARE 2005 AGAIN."
+const UPDATE_THEIRS: &str = "Ask the host to update theirs: GAME CONTENT in the main menu, or a dedicated server's preparation tool.";
+const STILL: &str = "If the two still differ, compare your game files and mods.";
+
+/// The panel's title, and what each side can do: this player's step on the content page, then the
+/// rest. That page lists only what this copy can do, so no step here names one of its buttons.
+fn advice(act: Act) -> (&'static str, Option<&'static str>, &'static [&'static str]) {
+    match act {
+        Act::Player => ("Your Battlefront II data is out of date", Some("Press Enter to see how to update it, then join again."), &[STILL]),
+        Act::Host => ("The host's Battlefront II data is out of date", None, &[UPDATE_THEIRS, STILL]),
+        Act::Both => ("Your Battlefront II data and the host's are out of date", Some("Press Enter to see how to update yours."), &[UPDATE_THEIRS, STILL]),
+        Act::Mods => ("Your mods or their options differ from the host's", None, &["Compare with the host which mods are on, and their options."]),
+        Act::Unclear => (
+            "Your Battlefront II data differs from the host's",
+            Some("Press Enter to check yours."),
+            &["Ask the host to check theirs, and compare your game files and mods. Nothing tells whose copy changed."],
         ),
     }
+}
+
+fn differing(difference: &Difference) -> String {
+    let parts: Vec<String> = difference.parts.iter().map(|part| say(part)).collect();
+    say("What differs: {parts}.").replace("{parts}", &parts.join(", "))
+}
+
+/// The same advice once the screen is left, where no key opens the content page.
+fn difference_notice(difference: &Difference) -> String {
+    let (title, _, rest) = advice(difference.act);
+    let rest: Vec<String> = rest.iter().map(|text| say(text)).collect();
+    format!("{}. {} {}", say(title), differing(difference), rest.join(" "))
+}
+
+fn difference_panel(difference: &Difference) -> Panel {
+    let (title, here, rest) = advice(difference.act);
+    let steps: Vec<String> = here.iter().chain(rest).map(|text| say(text)).collect();
+    let wait = say("Or wait here: you join the server's next battle you can play.");
+    let leave = say(LEAVE);
+    let keys = if acts_here(Some(difference)) { format!("{}      {leave}", say("ENTER  My content")) } else { leave };
+    Panel { title: say(title), text: format!("{}\n{}\n{wait}", differing(difference), steps.join(" ")), keys }
 }
 
 const LEAVE: &str = "ESC  Back to servers";
@@ -320,11 +348,7 @@ fn panel_for(game: GameFamily, why: Why, reason: Option<Reason>, announced: bool
     let mismatch = matches!(why, Why::OtherData)
         || matches!((why, reason), (Why::NoMap, Some(Reason::ContentMismatch)));
     if let Some(difference) = difference.filter(|_| mismatch) {
-        let keys = match difference.act {
-            Act::Host => LEAVE.into(),
-            Act::Player | Act::Either => format!("ENTER  Fix content      {LEAVE}"),
-        };
-        return Panel { title: difference_title(difference), text: difference_text(difference), keys };
+        return difference_panel(difference);
     }
     if mismatch {
         return Panel {
@@ -455,25 +479,51 @@ mod tests {
         }
     }
 
-    // Two copies that both tell of themselves: the panel names the player who must act, the
-    // action and what differs. When only the host can act it offers no repair of this copy.
+    // Each finding names what differs, says only what is known, and offers this copy's content page
+    // only where this copy may need something. No finding promises a repair button or clears anyone.
     #[test]
-    fn a_difference_says_who_must_act_and_what_to_do() {
-        let panel = |act| {
-            let difference = Difference { act, parts: vec!["maps", "vehicles"] };
-            panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &[], Some(&difference))
-        };
-        let player = panel(Act::Player);
-        assert!(player.title.starts_with("Your Battlefront II") && player.text.contains("maps and vehicles") && player.text.contains("REPAIR CONTENT"));
-        assert!(player.keys.starts_with("ENTER  Fix content"));
-        let host = panel(Act::Host);
-        assert!(host.title.starts_with("The host's") && host.text.contains("Ask the host") && host.keys == LEAVE);
-        let either = panel(Act::Either);
-        assert!(either.title.contains("You and the host") && either.text.contains("verify") && either.keys.starts_with("ENTER"));
-        assert!(HOST_LINE.chars().count() <= 58);
+    fn a_difference_offers_only_what_can_be_done_from_here() {
+        let difference = |act| Difference { act, parts: vec!["maps", "vehicles"] };
+        let panel = |act| panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &[], Some(&difference(act)));
+        for act in [Act::Player, Act::Host, Act::Both, Act::Mods, Act::Unclear] {
+            let (panel, notice) = (panel(act), difference_notice(&difference(act)));
+            let offered = matches!(act, Act::Player | Act::Both | Act::Unclear);
+            assert!(panel.text.starts_with("What differs: maps, vehicles.\n") && panel.text.contains("Or wait here"), "{}", panel.text);
+            assert_eq!((panel.keys.starts_with("ENTER"), panel.text.contains("Press Enter"), acts_here(Some(&difference(act)))), (offered, offered, offered));
+            assert!(panel.keys.ends_with(LEAVE));
+            assert!(notice.starts_with(&panel.title) && !notice.contains("Enter"), "{notice}");
+            for claim in ["REPAIR", "PREPARE", "nothing to do", "Neither copy"] {
+                assert!(!panel.text.contains(claim) && !notice.contains(claim), "{act:?}: {claim}");
+            }
+            assert_eq!(panel.text.contains("Ask the host to update"), matches!(act, Act::Host | Act::Both));
+        }
+        assert!(acts_here(None), "a server that tells nothing keeps the general offer");
+        assert!(panel(Act::Unclear).text.contains("Nothing tells whose copy changed"));
         // A missing mod is still the first thing to put right.
         let needed = NeededMod { id: "a".into(), name: "Invented Pack".into(), held: Held::No, coming: None };
-        let difference = Difference { act: Act::Host, parts: vec!["maps"] };
-        assert!(panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &[needed], Some(&difference)).title.contains("Invented Pack"));
+        assert!(panel_for(GameFamily::Swbf2, Why::OtherData, None, false, &[needed], Some(&difference(Act::Host))).title.contains("Invented Pack"));
+    }
+
+    #[test]
+    fn a_difference_is_told_in_every_menu_language() {
+        use bfe_content_native::fingerprint::compare;
+        let mut texts = vec!["What differs: {parts}.", "Or wait here: you join the server's next battle you can play.", "ENTER  My content", LEAVE];
+        texts.extend(compare::part_words());
+        let mut lines = Vec::new();
+        for act in [Act::Player, Act::Host, Act::Both, Act::Mods, Act::Unclear] {
+            let (title, here, rest) = advice(act);
+            texts.extend(std::iter::once(title).chain(here).chain(rest.iter().copied()));
+            lines.push(elsewhere(Some(&Difference { act, parts: vec!["maps"] })));
+        }
+        for catalogue in [include_str!("../app/catalogue-fr.json"), include_str!("../app/catalogue-de.json")] {
+            let words: std::collections::HashMap<String, String> = serde_json::from_str(catalogue).unwrap();
+            for text in texts.iter().chain(&lines) {
+                let told = words.get(*text).unwrap_or_else(|| panic!("no translation of {text}"));
+                assert_eq!(told.contains("{parts}"), text.contains("{parts}"));
+            }
+            for line in &lines {
+                assert!(line.chars().count() <= 58 && words[*line].chars().count() <= 58, "{}", words[*line]);
+            }
+        }
     }
 }
