@@ -1131,26 +1131,40 @@ impl QueryWorld<'_, '_> {
         }
         let target = f3::props_read(&self.w.units).entries[index].target;
         let gunner = match target { RepairTarget::Turret(r) => crate::vehicles::module::f2::live_seats::turret_gunner_in(self.w, r).is_some(), _ => false };
-        let space_unrepairable = self.w.space.is_some()
-            && crate::space::is_space_building_unrepairable(self.w, index);
-        let entry = &f3::props_in(&mut self.w.units).entries[index];
-        let frame = entry.frame(&mut self.w.battle);
-        let unrepairable = entry.unrepairable
-            || space_unrepairable
-            || (self.w.space.is_some() && crate::space::is_building_unrepairable(entry.settings.max_health));
-        let health_type = if (entry.settings.kind == props::Kind::Objective && !frame.alive()) || unrepairable { None } else {
-            Some(match frame.state { props::State::Built => live::Health::Building,
-                props::State::Destroyed => live::Health::Rebuild, props::State::Unbuilt => live::Health::Build })
-        };
-        let mut position = Vector3::default();
-        position.set_from_matrix_position(&entry.settings.matrix);
-        live::Target {
-            alive: frame.alive(), state: Some(frame.state), health_type, health: frame.health,
-            max_health: entry.settings.max_health, team: entry.team,
-            body: entry.bodies[frame.state.index()].map(|b| b.slot as usize),
-            gunner,
-            position, matrix: entry.settings.matrix,
-        }
+        swbf2_building_target(self.w, index, gunner)
+    }
+}
+
+/// The pilot's job must pass the same target, side and rebuild rules as the cutter.
+pub(crate) fn repairable_station(w: &crate::world::owner::World, building: Ref<Building>, def: &live::Definition, team: f64) -> bool {
+    let props = f3::props_read(&w.units);
+    let Some(index) = props.index(&w.sim.store, RepairTarget::Building(building)) else { return false };
+    let entry = &props.entries[index];
+    entry.owner.kind == F4ObjectKind::Building
+        && f4::station_in(&w.battle, &entry.owner).2.is_some_and(|s| s.health > 0.0 || s.ammo > 0.0)
+        && live::repairs(def, &swbf2_building_target(w, index, false), team)
+}
+
+fn swbf2_building_target(w: &crate::world::owner::World, index: usize, gunner: bool) -> live::Target {
+    let space_unrepairable = w.space.is_some()
+        && crate::space::is_space_building_unrepairable(w, index);
+    let entry = &f3::props_read(&w.units).entries[index];
+    let frame = entry.frame(&w.battle);
+    let unrepairable = entry.unrepairable
+        || space_unrepairable
+        || (w.space.is_some() && crate::space::is_building_unrepairable(entry.settings.max_health));
+    let health_type = if (entry.settings.kind == props::Kind::Objective && !frame.alive()) || unrepairable { None } else {
+        Some(match frame.state { props::State::Built => live::Health::Building,
+            props::State::Destroyed => live::Health::Rebuild, props::State::Unbuilt => live::Health::Build })
+    };
+    let mut position = Vector3::default();
+    position.set_from_matrix_position(&entry.settings.matrix);
+    live::Target {
+        alive: frame.alive(), state: Some(frame.state), health_type, health: frame.health,
+        max_health: entry.settings.max_health, team: entry.team,
+        body: entry.bodies[frame.state.index()].map(|b| b.slot as usize),
+        gunner,
+        position, matrix: entry.settings.matrix,
     }
 }
 

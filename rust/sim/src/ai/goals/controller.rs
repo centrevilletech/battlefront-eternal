@@ -770,6 +770,16 @@ impl GoalController {
     ) {
         let goal = *self.assignments.goal(link.slot).expect("assigned goal");
         self.change_goal(core, world, character, view, Some(link), now);
+        if core.swbf2_enhanced() && world.rows.w.space().is_some() {
+            let eligible = goal.kind == GoalKind::Deathmatch && !view.mounted
+                && world.rows.state.navigation.nav.swbf2.is_some()
+                && ships::free_pilot(world, view, team);
+            if core.station_duty(view.ci, eligible) {
+                self.bots[character].plan = Plan::Idle;
+                self.bots[character].next_pick = now;
+                return;
+            }
+        }
         if goal.kind == GoalKind::Conquest && !view.mounted {
             if let Some(to) = self.bots[character].approach {
                 core.set_base(view.ci, Base::Wait);
@@ -944,6 +954,7 @@ impl GoalController {
     ) {
         self.change_goal(core, world, character, view, None, f64::NEG_INFINITY);
         self.bots[character].plan = Plan::Idle;
+        if core.swbf2_enhanced() && world.rows.w.space().is_some() { core.station_duty(view.ci, false); }
         core.set_base(view.ci, Base::Wait);
         self.steer(core, world, character, view, None, None);
     }
