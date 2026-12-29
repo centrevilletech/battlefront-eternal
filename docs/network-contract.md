@@ -91,6 +91,12 @@ remaining start time or the seconds since the last switch away. Prediction
 uses this clock because the public cloak record can arrive at a different
 tick. The wire layout and Battlefront (2004) gameplay are unchanged.
 
+**Controller movement on foot.** In `bfe-sim-67` both games use the direction
+and amount of left stick travel on foot. The server and client prediction use
+the travel axes in the existing command view. Protocol 5 and the correction
+formats are unchanged. Instant Action recordings include the movement sample
+and require the matching simulation revision.
+
 **Turret shots in space and large mods after Preview 503.** Revision `bfe-sim-66`
 changes these results:
 - In Battlefront II space battles, a ship's gun shot that is faster than its
@@ -99,12 +105,6 @@ changes these results:
   layout is unchanged, and hits and damage on the server are unchanged.
 - A Battlefront (2004) mod battle that asks for more unit types, weapons or
   objects than the stock game holds now starts. Stock battles play as before.
-
-**Controller movement on foot.** In `bfe-sim-67` both games use the direction
-and amount of left stick travel on foot. The server and client prediction use
-the travel axes in the existing command view. Protocol 5 and the correction
-formats are unchanged. Instant Action recordings include the movement sample
-and require the matching simulation revision.
 
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
 changes these results:

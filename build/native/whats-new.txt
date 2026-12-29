@@ -4,11 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Battlefront II turrets have their first-person sights and zoom, and pilots can switch to a first-person view (thanks Sheogorath).
-New: The EGM mod for Battlefront (2004) can be installed and prepared (thanks Draczik and Team EGM).
-New: Hosts can hold the bots until players have loaded in and chosen a class (thanks Levia).
-New: Controllers rumble with Battlefront II weapons and damage (thanks lxngered).
-Fixed: Very large mods no longer freeze the game at start, and their maps can be hosted (thanks DregSmoker Dixie).
-Fixed: In Battlefront II space battles, your turret shots follow your aim when you join a game, and the crosshair stays true in rolls and loops.
-Fixed: Battlefront (2004) maps show clear pictures in the map lists and on the loading screen (thanks Levia).
-Fixed: Battlefront II first-person arms keep up with the camera, vehicle icons turn on both maps, and units in mods with many maps keep their sounds.
+New: Controllers walk or run with how far you push the stick in both games, and turn smoothly in Battlefront II.
+New: Enhanced pilots in Battlefront II space battles go for the flag, score with it and repair station droids (thanks Levia).
+New: Aim at a ship, ship system or gun in Battlefront II space battles to see its health (thanks Levia).
+New: Hosts can reserve Battlefront II heroes for human players (thanks Levia).
+Fixed: Count Dooku and Darth Vader wear their capes in Battlefront (2004), and snowspeeder crews sit inside (thanks TheNobleMenace).
+Fixed: Battlefront II space missiles keep following their target while you hold fire, and turrets turn all the way round (thanks Levia).
+Fixed: Battlefront II bots no longer crowd the empty flag stand, get stuck on Kamino's flag route or spawn inside rocks on Geonosis.
+Fixed: More Conversion Pack maps start, and original missions work again on maps a mod has remade.
