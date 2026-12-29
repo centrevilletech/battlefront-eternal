@@ -137,7 +137,8 @@ the numbers it gives for its mode, so a row with one or two numbers keeps
 the rest, and a word that is not a number ends the row there.
 Each `EnergyBar` row lowers the sprint threshold if it exceeds the new
 capacity. Each `EnergyMinSprint` row raises the capacity if necessary.
-This also applies when a derived class sets its energy bar to zero.
+This also applies when a derived class sets its energy bar to zero. A
+negative number counts as zero.
 
 The `jump` row's first two numbers steer a soldier in the air (jumping or
 falling). The stick accelerates him along his facing by `Acceleration` x
@@ -1640,7 +1641,9 @@ as the binary spawn paths. Light and portal rotations become
 
 When a second path of the same name leaves a command post's `spawns`
 entry empty, the reader gets the first definition's points from that
-layer's ordered `paths` list. Spawn yaw is twice `atan2(y, w)`.
+layer's ordered `paths` list, or from the base world's when the layer has
+no path of that name. Names match in any letter case. Spawn yaw is twice
+`atan2(y, w)`.
 
 | Chunk | Layout |
 | --- | --- |
