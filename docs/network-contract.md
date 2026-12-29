@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-66`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-70`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,27 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**The Bothan Spy after Preview 504.** Revision `bfe-sim-70` changes how his
+stealth field ends and what it costs, all in Battlefront II:
+- Taking another primary weapon leaves the field on for the time its class
+  gives in `InvisibilityPersistTime`, one second for the stock field. Then it
+  switches off and fades. Taking the field back in hand before then keeps it on.
+- Firing a gun or throwing the time bomb does not by itself end the field.
+- Damage drops his invisibility to nothing, and it starts to come back at once.
+- The field uses no stamina while it starts, the first 0.3 seconds. The
+  one-time cost of switching it on is paid once, when the start is over. A
+  start that is cut short costs nothing, and neither does one that ends with
+  too little stamina to pay: the field then stays off.
+
+The player's own correction carries the whole state of the field in the field's
+own weapon row. The salvo wait is what is left of its start. The shot pattern is
+0 while it is off, -1 while it is on and in hand, and otherwise the seconds it
+has been put away. Only a weapon that fires uses those two numbers, so both were
+always zero there before. His prediction steps on from them alone, and never
+from the field's public record, which can be of an earlier or a later tick. No
+other weapon's row changes, the wire layout is unchanged, and 2004 battles play
+as before.
 
 **Turret shots in space and large mods after Preview 503.** Revision `bfe-sim-66`
 changes these results:
