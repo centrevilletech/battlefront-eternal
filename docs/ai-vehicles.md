@@ -453,7 +453,11 @@ that path as laid.
   rather than once. The shared quaternion model owns motion, limits, power
   and lock.
 - **Walker**: travel held 7.5 s after a yielding contact, forward and body yaw
-  only, head pitch from the aim.
+  only, head pitch from the aim. If the driver's eye lies outside the hull's
+  arrival radius it can pass a waypoint before the hull reaches it. When the
+  path executor reports such a 2004 walker stationary short of a waypoint,
+  its turn uses the hull's position and heading, like the five-degree test for
+  walking forward. A walker stopped to shoot still aims from the eye.
 - **Stationary controls**: yaw and pitch toward the aim at the control's
   rates (the ordinary branch: error over dt × rate, ±1).
 
