@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-66`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-69`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,12 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Space crews after Preview 504.** Revision `bfe-sim-69` lets a Battlefront II bot
+gunner fly a ship that loses its pilot in flight once all human crew have left.
+This changes space battles in both AI modes. Preview 504 used `bfe-sim-66`, so
+its clients and servers must update. The wire format and 2004 battles are
+unchanged.
 
 **Turret shots in space and large mods after Preview 503.** Revision `bfe-sim-66`
 changes these results:
