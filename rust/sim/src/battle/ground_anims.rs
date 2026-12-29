@@ -276,19 +276,22 @@ fn point_inside_closed(
     votes >= 2
 }
 
-/// A sky dome can be a closed prop that turns about the whole map. Whatever
-/// the prop held before it moved stands in its hollow and stays there. Only
-/// what the prop moved onto is put out. `was` is the middle of the body in
-/// the prop's previous frame.
+/// A sky dome can turn around the whole map. Leave a body already inside
+/// that shell alone. A gate or sloped deck can cut through a body even
+/// with its centre already inside. Keep pushing when a face touches the
+/// sphere enclosing the body in the previous pose.
 fn moved_onto(
     s: &crate::collision::State,
     tree: usize,
     bounds: &crate::collision::spheres::Bounds,
     was: [f64; 3],
+    radius: f64,
     diag: f64,
     category: u8,
 ) -> bool {
+    use crate::collision::spheres::{sphere_bounds, tree_overlaps};
     !point_inside_closed(s, tree, bounds, was, diag, category)
+        || tree_overlaps(s, tree, &sphere_bounds(was, radius), was, radius * radius, category)
 }
 
 /// Distance from an interior point `start` along unit direction `dir` to the
@@ -635,7 +638,8 @@ pub(crate) fn put_out_in(world: &mut World) {
                         diag,
                         bfe_content::collision::mask::VEHICLE,
                     ).filter(|_| moved_onto(&world.collision.state, tree, &bounds,
-                        [was_local[0], was_local[1] + mid_y, was_local[2]], diag, bfe_content::collision::mask::VEHICLE)) {
+                        [was_local[0], was_local[1] + mid_y, was_local[2]], v8math::hypot3(reach, v_max_y - mid_y, reach),
+                        diag, bfe_content::collision::mask::VEHICLE)) {
                         let (out_local, _) = exit_closed(
                             &world.collision.state,
                             tree,
@@ -676,6 +680,7 @@ pub(crate) fn put_out_in(world: &mut World) {
 
         // 2. Soldiers and droidekas on foot.
         const SOLDIER_RADIUS: f64 = 0.57;
+        const HALF_HEIGHT: f64 = 1.65 / 2.;
         const SOLDIER_PROBES: [f64; 5] = [0.005, 0.18, 0.57, 1.15, 1.48];
         for slot in 0..world.sim.store.unit.slots() {
             let Some((r, unit)) = world.sim.store.unit.at_mut(slot) else { continue };
@@ -717,12 +722,13 @@ pub(crate) fn put_out_in(world: &mut World) {
                     &bounds,
                     now_local,
                     0.0,
-                    1.65,
+                    2. * HALF_HEIGHT,
                     &SOLDIER_PROBES,
                     diag,
                     bfe_content::collision::mask::SOLDIER,
                 ).filter(|_| moved_onto(&world.collision.state, tree, &bounds,
-                    [was_local[0], was_local[1] + 0.9, was_local[2]], diag, bfe_content::collision::mask::SOLDIER)) {
+                    [was_local[0], was_local[1] + HALF_HEIGHT, was_local[2]], v8math::hypot3(SOLDIER_RADIUS, HALF_HEIGHT, 0.),
+                    diag, bfe_content::collision::mask::SOLDIER)) {
                     let (out_local, to_deck) = exit_closed(
                         &world.collision.state,
                         tree,
@@ -854,7 +860,8 @@ pub(crate) fn put_out_in(world: &mut World) {
                     diag,
                     bfe_content::collision::mask::ORDNANCE,
                 )
-                && moved_onto(&world.collision.state, tree, &bounds, was_local, diag, bfe_content::collision::mask::ORDNANCE)
+                && moved_onto(&world.collision.state, tree, &bounds, was_local, item.radius,
+                    diag, bfe_content::collision::mask::ORDNANCE)
             {
                 let (out_local, _) = exit_closed(
                     &world.collision.state,
@@ -1385,6 +1392,24 @@ mod call_tests {
         jump_prop(&mut w2, [0.0, 0.0, 0.0]);
         let UnitBody::Soldier(s2_after) = &w2.sim.store.unit.get(s2).unwrap().soldier else { unreachable!() };
         assert!(s2_after.position[2].abs() >= 1.07, "soldier pushed cleanly outside gate side: {:?}", s2_after.position);
+
+        // A soldier straddling a moving gate is still caught even when his
+        // centre was already inside the gate on the previous tick.
+        let caught = add_soldier(&mut w2, [0.0, 0.2, 0.1]);
+        jump_prop(&mut w2, [0.0, 0.0, 0.05]);
+        let UnitBody::Soldier(freed) = &w2.sim.store.unit.get(caught).unwrap().soldier else { unreachable!() };
+        assert!((freed.position[2] - 0.05).abs() >= 1.07, "soldier left inside gate: {:?}", freed.position);
+
+        // A sloped ramp can meet the body well inside its bounding box.
+        let mut ramp = bpos.clone();
+        for vertex in ramp.chunks_exact_mut(3) {
+            vertex[1] += vertex[0] * 0.25;
+        }
+        let mut deck = setup_world(&ramp, &bidx, [-3., -1.09, -3.], [3., 0.75, 3.], [0.; 3], [0., -0.12, 0.]);
+        let rider = add_soldier(&mut deck, [0., -0.95, 0.]);
+        jump_prop(&mut deck, [0., -0.12, 0.]);
+        let UnitBody::Soldier(rider) = &deck.sim.store.unit.get(rider).unwrap().soldier else { unreachable!() };
+        assert!(rider.grounded && rider.position[1] >= -0.12, "soldier in ramp: {:?}", rider.position);
 
         // 3. Open inverted-normal catwalk (n_y = -1.0, like Mustafar's
         //    lavatrap): soldier and deployed mine stand on it; a single-tick
