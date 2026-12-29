@@ -982,6 +982,8 @@ pub struct ShellHost {
     // The map whose loading pictures are in `textures.loading_stages`, and
     // their textures, one map at a time (four 1024-pixel images).
     stage_map: Option<(String, Vec<LoadingTexture>)>,
+    // The frame of the map's flyover its loading screen ends on, while it is decoded.
+    level_view: Option<std::sync::mpsc::Receiver<bfe_shell::movies::Still>>,
     // The current menu theme's full-window pattern (`page.patterns`).
     pattern: Option<glow::Texture>,
     // Loading pictures and font pages retire when other content replaces them.
@@ -1220,6 +1222,7 @@ impl ShellHost {
             loading_art: Default::default(),
             battle_loading_started: Instant::now(),
             stage_map: None,
+            level_view: None,
             pattern: None,
             content_textures: Vec::new(),
             content_fonts: Vec::new(),
@@ -1527,6 +1530,7 @@ impl ShellHost {
             Some(game) => eprintln!("Movies: {} archives in {}", self.movie_library.archive_count(), game.display()),
             None => eprintln!("Movies: no game folder with Movies/shell.mvs found; the menus play without movies"),
         }
+        bfe_shell::data::prefer_clear_pictures(&mut app.data, &family_dir, &self.movie_library);
         self.movie_library_2005 = open_movies_2005(content_dir, settings);
         self.backdrop.start(
             [&self.movie_library, &self.movie_library_2005],
@@ -2019,6 +2023,7 @@ impl ShellHost {
                 }
             }
         }
+        self.request_level_view(map.as_ref(), root);
         let targets = Self::stage_targets(&self.textures.loading_stages);
         self.loading_timeline = LoadingTimeline::new(
             self.app.data.load.track,
@@ -2156,6 +2161,7 @@ impl ShellHost {
         self.loading_peak_ms = self.loading_peak_ms.max((time - self.loading_time) * 1000.);
         self.loading_time = time;
         self.loading_frames += 1;
+        self.take_level_view();
         let at = self.loading_timeline.at(self.loading_time);
         let w = self.layout_size[0] as f64;
         let h = self.layout_size[1] as f64;
@@ -2847,6 +2853,10 @@ impl ShellHost {
             self.app.data.later_library = fresh.later_library;
             self.app.data.swbf2_pictures = fresh.swbf2_pictures;
             self.app.data.map_pictures = fresh.map_pictures;
+            if let Some(content) = &self.content_dir {
+                let dir = bfe_content::layout::family_dir(content, GameFamily::Swbf1);
+                bfe_shell::data::prefer_clear_pictures(&mut self.app.data, &dir, &self.movie_library);
+            }
             self.app.settle_mod_maps();
             self.apply_mod_status(status);
         }

@@ -277,7 +277,7 @@ pub(super) fn sync_ia(
                 ia.set_sp_selected(sp_sel);
             }
         }
-        ScreenId::InstantAction => sync_setup(&ia, models, &shell.app, pictures),
+        ScreenId::InstantAction => sync_setup(&ia, models, &shell.app, &shell.movie_library, pictures),
         _ => {}
     }
 }
@@ -341,7 +341,7 @@ pub(super) fn drain_ia(
 /// The Instant Action screen as the shared picker shows it: the games the player
 /// has prepared, every map of the chosen one with every mode and era it offers,
 /// the playlist of both games, and the settings page chosen (no Host page).
-fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut AsyncPictureCache) {
+fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, movies: &bfe_shell::movies::MovieLibrary, pictures: &mut AsyncPictureCache) {
     let setup = &app.ia_setup;
     let picker = &setup.picker;
     let games = app.ia_game_picker_options();
@@ -400,7 +400,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
                 .as_ref()
                 .is_some_and(|(cur, ready)| *ready && *cur == path);
             if !already_ready {
-                match pictures.get_file(&path) {
+                match pictures.get_file(movies, &path) {
                     PictureLookup::Ready(image) => {
                         ia.set_setup_has_picture(image.is_some());
                         ia.set_setup_picture(image.unwrap_or_default());
@@ -408,7 +408,8 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
                     }
                     PictureLookup::Pending => {
                         if shown.as_ref().map(|(cur, _)| cur.as_str()) != Some(path.as_str()) {
-                            ia.set_setup_has_picture(false);
+                            // An empty frame until it comes, so the text beside it stays put.
+                            ia.set_setup_has_picture(true);
                             ia.set_setup_picture(Default::default());
                             *shown = Some((path, false));
                         }

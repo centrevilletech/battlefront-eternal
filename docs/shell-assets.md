@@ -195,6 +195,13 @@ Every map Instant Action lists, in its order (BES1 to YAV2).
 - `fly`: the flyover. All 16 exist; Naboo: Theed's is 640×480, the rest
   720×480. Jabba's Palace's (`tat3fly`, 720×480) is in its add-on's
   `Movies/tat3.mvs`.
+  The map lists of Instant Action and Host Server show one frame of it (the
+  original plays it there): of the frames half a second apart in its first
+  12 seconds, the one with the most contrast and detail, as many flyovers open
+  black. It is decoded from the game's archive when the map is first
+  highlighted. Without the movie the lists show the game's plan of the map
+  (`map_<id>`), and only a map with neither, such as a mod's, shows its last
+  loading picture.
 - `load`: the loading screen's zoom for this map (below). `null` for Jabba's
   Palace: `load.lvl` has no `World` for `tat3` and the add-on brings no
   pictures, so its loading screen is the planet's name and the disk over

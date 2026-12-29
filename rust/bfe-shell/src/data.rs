@@ -1459,6 +1459,23 @@ pub fn map_pictures_from(
     out
 }
 
+/// Shows each 2004 map by the best picture there is. The level pictures of the loading screens
+/// ([`map_pictures`]) lie under the game's own dark blue grid, and an add-on's map may have none,
+/// so they are the last choice: first a frame of the map's flyover, which the game itself shows
+/// in its map list (its url, decoded by the menus), then the game's own plan of the map.
+pub fn prefer_clear_pictures(data: &mut ShellData, swbf1_dir: &Path, movies: &crate::movies::MovieLibrary) {
+    for map in data.maps.iter().filter(|m| m.family == GameFamily::Swbf1) {
+        let flyover = map.fly.as_ref().map(|clip| &clip.url).filter(|url| movies.resolve(url).is_some());
+        let plan = || {
+            let path = swbf1_dir.join(data.textures.get(&map.preview_still())?.trim_start_matches('/'));
+            path.is_file().then(|| path.to_string_lossy().into_owned())
+        };
+        if let Some(picture) = flyover.cloned().or_else(plan) {
+            data.map_pictures.insert(map.prefixed_id(), picture);
+        }
+    }
+}
+
 /// Merges `incoming` 2004 map eras into `existing` so later mods in load order
 /// add new eras and win on an era-code clash.
 fn merge_swbf1_eras(
@@ -1682,6 +1699,8 @@ pub fn add_mod_maps(data: &mut ShellData, mods_dir: &Path, profile: Option<&str>
                 if existing.mod_id.is_none() {
                     merge_swbf1_eras(&mut existing.eras, map.eras);
                 } else {
+                    data.map_pictures.remove(&map.prefixed_id());
+                    data.map_pictures.extend(map_pictures(&root, std::slice::from_ref(&map), &BTreeMap::new()));
                     existing.eras = map.eras;
                     existing.name = map.name;
                     existing.title_resolved = map.title_resolved;
@@ -1693,6 +1712,7 @@ pub fn add_mod_maps(data: &mut ShellData, mods_dir: &Path, profile: Option<&str>
                     existing.mod_authors = map.mod_authors;
                 }
             } else {
+                data.map_pictures.extend(map_pictures(&root, std::slice::from_ref(&map), &BTreeMap::new()));
                 data.maps.push(map);
             }
         }
@@ -2306,6 +2326,70 @@ mod tests {
         let offered: Vec<String> = swbf2_playable(&root).unwrap().into_iter().collect();
         assert_eq!(offered, ["swbf2/dag1:cw:con", "swbf2/myg1:cw:con", "swbf2/tat2:gcw:eli"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // The loading screens' level pictures are dimmed by the game's grid: a map with a flyover shows a
+    // frame of it, one without its plan, and only a map with neither its loading picture.
+    #[test]
+    fn a_2004_map_shows_its_flyover_then_its_plan_then_its_loading_picture() {
+        let root = std::env::temp_dir().join(format!("bfe-shell-clear-pictures-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("common/textures")).unwrap();
+        std::fs::create_dir_all(root.join("common/shell/load")).unwrap();
+        for file in ["textures/map_plan1.png", "textures/map_film1.png", "shell/load/level.png"] {
+            std::fs::write(root.join("common").join(file), b"x").unwrap();
+        }
+        let load = json!({"stages": [{"image": "load/level.png"}]});
+        let shell = json!({"maps": [
+            {"id": "film1", "fly": "movies/film1fly.bik", "load": load},
+            {"id": "film2", "fly": "movies/film2fly.bik"},
+            {"id": "plan1", "fly": "movies/gone.bik", "load": load},
+            {"id": "load1", "load": load},
+            {"id": "none1", "fly": "movies/gone.bik"},
+        ]});
+        let common = json!({"textures": {"map_plan1": "textures/map_plan1.png", "map_film1": "textures/map_film1.png", "map_none1": "textures/gone.png"}});
+        let mut data = read_shell_data(Some(&shell), Some(&common), None);
+        data.map_pictures = map_pictures(&root, &data.maps, &BTreeMap::new());
+        let mut movies = crate::movies::MovieLibrary::default();
+        for name in ["film1fly", "film2fly"] {
+            movies.insert(name, bfe_video::Source { path: root.join("films"), offset: 0, length: 1 });
+        }
+        prefer_clear_pictures(&mut data, &root, &movies);
+        let _ = std::fs::remove_dir_all(&root);
+        let ends = |id: &str, end: &str| data.map_pictures.get(&format!("swbf1/{id}")).is_some_and(|p| p.ends_with(end));
+        assert!(ends("film1", "movies/film1fly.bik") && ends("film2", "movies/film2fly.bik"));
+        assert!(ends("plan1", "common/textures/map_plan1.png"));
+        assert!(ends("load1", "load/level.png"));
+        assert_eq!(data.map_pictures.len(), 4, "a map with no picture at all keeps its game's name");
+    }
+
+    // An installed 2004 mod's map shows the mod's loading picture; the last mod's when two bring the map.
+    #[test]
+    fn a_2004_mods_map_shows_the_mods_own_picture() {
+        let mods = std::env::temp_dir().join(format!("bfe-shell-mod-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&mods);
+        for (id, picture) in [("one", Some("one.png")), ("two", Some("two.png")), ("bare", None)] {
+            let root = mods.join(format!("{id}/prepared/20"));
+            std::fs::create_dir_all(root.join("common/shell/load")).unwrap();
+            let load = picture.map(|name| {
+                std::fs::write(root.join("common/shell/load").join(name), b"x").unwrap();
+                json!({"stages": [{"image": format!("load/{name}")}]})
+            });
+            std::fs::write(root.join("common/shell/shell.json"), json!({"maps": [{"id": "far1", "eras": {"cw": {}}, "load": load}]}).to_string()).unwrap();
+            let record = json!({"id": id, "name": id, "authors": [], "game": "swbf1", "preparedGeneration": 20,
+                "missions": [{"id": "swbf1/far1:cw:con", "map": "far1", "mapName": "Far", "era": "cw", "eraName": "", "mode": "con", "modeName": "", "script": "far1c"}]});
+            std::fs::write(mods.join(format!("{id}/bfe-mod.json")), record.to_string()).unwrap();
+        }
+        let shown = |enabled: &[&str]| {
+            std::fs::write(mods.join("state.json"), json!({"enabled": enabled}).to_string()).unwrap();
+            let mut data = ShellData::default();
+            add_mod_maps(&mut data, &mods, None);
+            assert_eq!(data.maps.len(), 1);
+            data.map_pictures.get("swbf1/far1").and_then(|p| p.rsplit('/').next()).map(str::to_string)
+        };
+        assert_eq!(shown(&["one"]).as_deref(), Some("one.png"));
+        assert_eq!(shown(&["one", "two"]).as_deref(), Some("two.png"));
+        assert_eq!(shown(&["one", "bare"]), None);
+        let _ = std::fs::remove_dir_all(&mods);
     }
 
     // A map's picture is a file of the prepared loading screens: a 2004 map's

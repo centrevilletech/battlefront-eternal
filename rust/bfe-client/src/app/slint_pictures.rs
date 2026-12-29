@@ -1,6 +1,7 @@
 //! Off-thread cached picture decoder for Instant Action, Host, and Server Browser
 //! map previews so changing selection or opening a screen never blocks the render thread.
 
+use bfe_shell::movies::{MovieLibrary, Source};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{
     collections::HashMap,
@@ -12,6 +13,8 @@ use winit::window::Window;
 enum PictureRequest {
     /// Decodes a PNG or lossless WebP file on disk (`data.map_pictures`).
     File { key: String, path: PathBuf },
+    /// Decodes a frame of a map's flyover from the player's game folder.
+    Movie { key: String, source: Source },
     /// Decodes a prepared map still through `bfe_content_native::textures::Library`.
     LibraryStill {
         key: String,
@@ -55,8 +58,16 @@ impl AsyncPictureCache {
         let _ = std::thread::Builder::new()
             .name("bfe-ui-pictures".to_string())
             .spawn(move || {
-                while let Ok(req) = req_rx.recv() {
+                // The last asked for comes first: it is the map on the screen, the others were passed over.
+                let mut asked = Vec::new();
+                loop {
+                    if asked.is_empty() {
+                        asked.extend(req_rx.recv());
+                    }
+                    asked.extend(req_rx.try_iter());
+                    let Some(req) = asked.pop() else { break };
                     let (key, rgba) = match req {
+                        PictureRequest::Movie { key, source } => (key, bfe_shell::movies::still(&source).map(|s| (s.width, s.height, s.rgba))),
                         PictureRequest::File { key, path } => (key, decode_file(&path)),
                         PictureRequest::LibraryStill {
                             key,
@@ -96,9 +107,9 @@ impl AsyncPictureCache {
         updated
     }
 
-    /// Looks up a map picture file (`data.map_pictures`), queueing an off-thread
-    /// decode on first request.
-    pub(super) fn get_file(&mut self, path: &str) -> PictureLookup {
+    /// Looks up a map's picture (`data.map_pictures`: a file, or a movie of `movies`), queueing an
+    /// off-thread decode on first request.
+    pub(super) fn get_file(&mut self, movies: &MovieLibrary, path: &str) -> PictureLookup {
         let key = format!("file:{path}");
         if let Some(entry) = self.entries.get(&key) {
             return match entry {
@@ -107,9 +118,9 @@ impl AsyncPictureCache {
             };
         }
         self.entries.insert(key.clone(), CacheEntry::Pending);
-        let _ = self.req_tx.send(PictureRequest::File {
-            key,
-            path: PathBuf::from(path),
+        let _ = self.req_tx.send(match movies.resolve(path).filter(|_| path.starts_with("/common/shell/movies/")) {
+            Some(source) => PictureRequest::Movie { key, source },
+            None => PictureRequest::File { key, path: PathBuf::from(path) },
         });
         PictureLookup::Pending
     }
@@ -171,12 +182,12 @@ mod tests {
         }
         let path_str = png_path.to_string_lossy().into_owned();
         let mut cache = AsyncPictureCache::new(None);
-        assert!(matches!(cache.get_file(&path_str), PictureLookup::Pending));
+        assert!(matches!(cache.get_file(&MovieLibrary::default(), &path_str), PictureLookup::Pending));
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut decoded = None;
         while Instant::now() < deadline {
             cache.poll();
-            if let PictureLookup::Ready(img) = cache.get_file(&path_str) {
+            if let PictureLookup::Ready(img) = cache.get_file(&MovieLibrary::default(), &path_str) {
                 decoded = img;
                 break;
             }
@@ -185,6 +196,21 @@ mod tests {
         let img = decoded.expect("PNG decoded asynchronously");
         assert_eq!(img.size().width, 2);
         assert_eq!(img.size().height, 2);
+        // A flyover's url gives a frame of the movie in the player's own game folder.
+        let film = dir.join("film.bik");
+        std::fs::write(&film, include_bytes!("../../../../tests/fixtures/video/pattern.bik")).unwrap();
+        let mut movies = MovieLibrary::default();
+        movies.insert("far1fly", Source { length: std::fs::metadata(&film).unwrap().len(), path: film, offset: 0 });
+        let mut size = |url: &str| loop {
+            cache.poll();
+            if let PictureLookup::Ready(image) = cache.get_file(&movies, url) {
+                break image.map(|i| (i.size().width, i.size().height));
+            }
+            assert!(Instant::now() < deadline, "{url} was never answered");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(size("/common/shell/movies/far1fly.bik"), Some((32, 24)));
+        assert_eq!(size("/common/shell/movies/gone.bik"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
