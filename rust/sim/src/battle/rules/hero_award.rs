@@ -4,7 +4,8 @@
 //! The settings are the game's Instant Action hero page: the hero unlocks by points (the best player of the team's
 //! humans reaching the points, or on a team of bots the team's points together) or by time; it goes to the best
 //! player, the worst, or anyone, a human before any bot by default. With Human players only, bots neither
-//! unlock nor receive the hero. A fallen hero's team has one again after the respawn
+//! unlock nor receive the hero. If everyone passes, the team can be asked again after the configured
+//! respawn delay, unless it is Never. A fallen hero's team has one again after the respawn
 //! seconds, or never (then the hero must unlock anew). A bot chosen is taken from its body at once and comes back
 //! as the hero; a human chosen is offered the hero, which they take by coming back as the hero (any other class
 //! declines it), and an offer still open after thirty seconds passes to the next choice.
@@ -41,7 +42,8 @@ pub struct HeroSettings {
     /// Only a player on this team may earn or take its hero.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub humans_only: bool,
-    /// Seconds before a fallen hero's team has a hero again; none for never (the hero unlocks anew).
+    /// Seconds before a fallen hero returns. Human-only teams also wait this long to retry
+    /// an offer everyone passed on. None disables retries and requires a new unlock after death.
     pub respawn: Option<u32>,
 }
 
@@ -93,7 +95,17 @@ struct Team {
     /// An open offer: to whom, since when, and the body they had then (a new body ends the offer).
     offer: Option<(Ref<Character>, u32, Option<Ref<Unit>>)>,
     declined: Vec<Ref<Character>>,
+    /// Tick of the last refusal or timeout, used only while the declined list is nonempty.
+    last_decline_at: u32,
     fell_at: Option<u32>,
+}
+
+impl Team {
+    fn decline(&mut self, who: Ref<Character>, tick: u32) {
+        self.declined.push(who);
+        self.last_decline_at = tick;
+        self.fresh = true;
+    }
 }
 
 /// The hero award's state through a battle.
@@ -369,15 +381,13 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
                 tick.saturating_sub(at) >= OFFER_SECONDS * TICKS_PER_SECOND) => {
                 state.holder = None;
                 state.taken_at = None;
-                state.declined.push(holder);
-                state.fresh = true;
+                state.decline(holder, tick);
             }
             (true, true, _) => state.fielded = true,
             (true, false, false) if human => {
                 // He took the field as another class: the offer was not taken.
                 state.holder = None;
-                state.declined.push(holder);
-                state.fresh = true;
+                state.decline(holder, tick);
             }
             (false, _, true) | (_, false, true) => {
                 state.holder = None;
@@ -467,13 +477,11 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
                 state.taken_at = None;
                 state.fielded = true;
             } else {
-                state.declined.push(human);
-                state.fresh = true;
+                state.decline(human, tick);
             }
         } else if tick.saturating_sub(since) >= OFFER_SECONDS * TICKS_PER_SECOND {
             state.offer = None;
-            state.declined.push(human);
-            state.fresh = true;
+            state.decline(human, tick);
         }
     }
 
@@ -482,7 +490,19 @@ fn step_team(w: &mut World, award: &mut HeroAward, t: usize) {
     if !state.unlocked || state.holder.is_some() || state.offer.is_some() || !due {
         return;
     }
-    let pool = candidates(w, &state.declined);
+    // Try newcomers first. The menu and server map Never to None. If mission preferences
+    // supply Some(0), still leave a second for the old prompt to close before retrying.
+    let mut pool = candidates(w, &state.declined);
+    if settings.humans_only
+        && pool.is_empty()
+        && !state.declined.is_empty()
+        && settings.respawn.is_some_and(|seconds| {
+            tick.saturating_sub(state.last_decline_at) >= seconds.max(1).saturating_mul(TICKS_PER_SECOND)
+        })
+    {
+        state.declined.clear();
+        pool = candidates(w, &[]);
+    }
     let Some(chosen) = choose(settings.assign, &pool, &mut |n| award_draw(&mut award.draw, n)) else { return };
     let state = &mut award.teams[t];
     state.fresh = false;
@@ -617,8 +637,7 @@ impl World {
             return false;
         };
         team.offer = None;
-        team.declined.push(character);
-        team.fresh = true;
+        team.decline(character, award.tick);
         true
     }
 
@@ -829,6 +848,81 @@ mod tests {
         let who = spawning::insert(&mut w.sim.store, team as f64, human, id, Default::default(), &mut w.sim.strings).unwrap();
         w.battle.hero_award.as_mut().unwrap().add_points(who, points);
         who
+    }
+
+    fn assert_team_one_waits(w: &mut World, ticks: u32) {
+        for _ in 0..ticks {
+            advance(w);
+            assert_eq!(w.probe_hero_teams()[1], (None, None, false));
+        }
+    }
+
+    #[test]
+    fn a_lone_human_is_asked_again_after_the_respawn_delay_from_each_decline_or_timeout() {
+        for (respawn, seconds) in [(90, 90), (1, 1), (0, 1)] {
+            let mut w = hero_battle(HeroSettings { humans_only: true, respawn: Some(respawn), ..Default::default() });
+            join(&mut w, 1, false, 100);
+            join(&mut w, 1, true, 10);
+            advance(&mut w);
+            assert!(w.decline_hero_offer(1));
+            assert_team_one_waits(&mut w, seconds * TICKS_PER_SECOND - 1);
+            advance(&mut w);
+            assert_eq!(w.probe_hero_teams()[1], (Some(1), None, false));
+
+            // Let that offer expire. The new delay starts when it closes.
+            w.battle.hero_award.as_mut().unwrap().tick += OFFER_SECONDS * TICKS_PER_SECOND - 1;
+            assert_team_one_waits(&mut w, seconds * TICKS_PER_SECOND);
+            advance(&mut w);
+            assert_eq!(w.probe_hero_teams()[1], (Some(1), None, false));
+        }
+    }
+
+    #[test]
+    fn a_lone_human_respawning_as_a_soldier_gets_the_same_retry_delay() {
+        let mut w = hero_battle(HeroSettings { humans_only: true, respawn: Some(1), ..Default::default() });
+        let player = join(&mut w, 1, true, 10);
+        let soldier = w.sim.store.unit.insert(Unit { alive: true, ..Default::default() });
+        w.sim.store.character.get_mut(player).unwrap().unit = Some(soldier);
+        advance(&mut w);
+        assert_eq!(w.probe_hero_teams()[1], (Some(0), None, false));
+        w.sim.store.unit.get_mut(soldier).unwrap().alive = false;
+        let next = w.sim.store.unit.insert(Unit { alive: true, ..Default::default() });
+        w.sim.store.character.get_mut(player).unwrap().unit = Some(next);
+        assert_team_one_waits(&mut w, TICKS_PER_SECOND);
+        advance(&mut w);
+        assert_eq!(w.probe_hero_teams()[1], (Some(0), None, false));
+    }
+
+    #[test]
+    fn a_new_player_can_take_the_hero_during_the_delay_and_passing_restarts_it() {
+        let mut w = hero_battle(HeroSettings {
+            unlock: HeroUnlock::Seconds(0), humans_only: true, respawn: Some(2), ..Default::default()
+        });
+        join(&mut w, 1, true, 8);
+        advance(&mut w);
+        assert!(w.decline_hero_offer(0));
+        assert_team_one_waits(&mut w, TICKS_PER_SECOND);
+        join(&mut w, 1, true, 1);
+        advance(&mut w);
+        assert_eq!(w.probe_hero_teams()[1], (Some(1), None, false));
+        assert!(w.decline_hero_offer(1));
+        assert_team_one_waits(&mut w, 2 * TICKS_PER_SECOND - 1);
+        advance(&mut w);
+        assert_eq!(w.probe_hero_teams()[1], (Some(0), None, false), "Best Player applies again");
+    }
+
+    #[test]
+    fn retries_require_both_human_only_and_respawn_enabled() {
+        for (humans_only, respawn) in [(true, None), (false, Some(1))] {
+            let mut w = hero_battle(HeroSettings { humans_only, respawn, ..Default::default() });
+            join(&mut w, 1, true, 10);
+            advance(&mut w);
+            assert!(w.decline_hero_offer(0));
+            assert_team_one_waits(&mut w, 91 * TICKS_PER_SECOND);
+            join(&mut w, 1, true, 0);
+            advance(&mut w);
+            assert_eq!(w.probe_hero_teams()[1], (Some(1), None, false));
+        }
     }
 
     #[test]
