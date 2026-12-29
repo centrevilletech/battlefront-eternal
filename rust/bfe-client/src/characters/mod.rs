@@ -1899,21 +1899,17 @@ impl Characters {
             })
         }
     }
-    pub(crate) fn flag_carrier_head(&mut self, id: (u32, u32), last_seated: Option<u32>) -> Option<[f64; 3]> {
+    /// The tick of the publication his drawn pose is of, or moves on from.
+    pub(crate) fn drawn_tick(&self, id: (u32, u32)) -> Option<u32> {
+        let slot = &self.slots[*self.leases.get(&id)?];
+        (slot.id == Some(id)).then(|| slot.actor.state_at(clock_of(self.ahead, self.shown, slot.id)).tick)
+    }
+    pub(crate) fn head_world(&mut self, id: (u32, u32)) -> Option<[f64; 3]> {
         let &i = self.leases.get(&id)?;
-        let slot = &self.slots[i];
-        if slot.id != Some(id) {
+        if self.slots[i].id != Some(id) {
             return None;
         }
-        // The seat map can clear before the displayed pose has left the
-        // frozen network sample. Wait for an on-foot sample of this life.
-        if last_seated.is_some_and(|tick| {
-            let shown = clock_of(self.ahead, self.shown, slot.id);
-            slot.actor.state_at(shown).tick <= tick
-        }) {
-            return None;
-        }
-        let m_idx = slot.model;
+        let m_idx = self.slots[i].model;
         let head = self.models[m_idx]
             .class
             .animation
@@ -3150,7 +3146,7 @@ mod thrown_tests {
     #[test]
     fn space_flag_indicator_uses_network_seats_until_the_exit_pose_is_shown() {
         use crate::local::space::{Counts, History};
-        use crate::online::flags::Flags;
+        use crate::online::flags::{carried_world, worn, Flags};
         use crate::online::space_receiver::{OnlineSpace, SpaceClientMeta};
         use bfe_sim::battle::ctf::FlagSight;
         use bfe_sim::gen::{WireField, WireSnapshot};
@@ -3174,7 +3170,15 @@ mod thrown_tests {
             geometry: None,
         };
         let marker = |flags: &mut Flags, receiver: &Receiver, chars: &mut Characters, flag: &FlagSight| {
-            flags.indicator_world(0, receiver, chars, flag.carrier.map(|_| unit), flag)
+            let carrier = flag.carrier.map(|_| unit);
+            let left_behind = flags.left_behind(0, receiver, chars, carrier, flag);
+            Flags::indicator_world(receiver, chars, carrier, left_behind, flag)
+        };
+        // The drawn flag, where no hull carries it.
+        let model = |flags: &mut Flags, receiver: &Receiver, chars: &mut Characters, flag: &FlagSight| {
+            let left_behind = flags.left_behind(0, receiver, chars, Some(unit), flag);
+            let world = carried_world(None, worn(chars.carrier_pose(unit, None), left_behind), flag.position, [0.; 3]);
+            [12, 13, 14].map(|i| world.elements[i] as f32)
         };
         // Instant Action hides enclosed pilots but still samples their live bodies.
         chars.hidden_crew.push(unit);
@@ -3246,6 +3250,7 @@ mod thrown_tests {
         chars.publish(unit, 0, State { position: [5., 0., -2.], tick: 14, ..State::default() });
         chars.shown = 14.;
         assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.35, 50.]);
+        assert_eq!(model(&mut flags, &receiver, &mut chars, &flag), [94., 0., 50.]);
         chars.publish(unit, 0, State { position: flag.position, tick: 15, discontinuity: true, ..State::default() });
         assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [94., 2.25, 50.]);
 
@@ -3268,14 +3273,34 @@ mod thrown_tests {
         chars.shown = 18.;
         assert_eq!(chars.feet_world(unit), Some([95., 0., 50.]));
         assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 2.35, 50.]);
+        assert_eq!(model(&mut flags, &receiver, &mut chars, &flag), [96., 0., 50.]);
         chars.shown = 21.;
         assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 2.25, 50.]);
+        let worn = model(&mut flags, &receiver, &mut chars, &flag);
+        assert!(worn.iter().zip([96., 1.48, 49.98]).all(|(a, b)| (a - b).abs() < 1e-4), "{worn:?}");
         seats(&mut receiver, 24., &[pilot]);
         assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 2.35, 50.]);
         seats(&mut receiver, 27., &[]);
         let next = (unit.0, unit.1 + 1);
         chars.publish(next, 0, State { position: [97., 0., 50.], tick: 24, ..State::default() });
-        assert_eq!(flags.indicator_world(0, &receiver, &mut chars, Some(next), &flag), [97., 2.25, 50.]);
+        assert!(!flags.left_behind(0, &receiver, &chars, Some(next), &flag));
+        assert_eq!(Flags::indicator_world(&receiver, &mut chars, Some(next), false, &flag), [97., 2.25, 50.]);
+        // A joining player first sees him seated, then the snapshot that cuts
+        // his move away from the boarding pose is lost.
+        let mut flags = Flags::empty();
+        seats(&mut receiver, 30., &[space::SeatEntry { unit_slot: next.0 as u16, ..pilot }]);
+        chars.publish(next, 0, State { position: [97., 0., 50.], tick: 30, ..State::default() });
+        assert!(flags.left_behind(0, &receiver, &chars, Some(next), &flag));
+        // He gets out, boards again and gets out before any of it is drawn.
+        for tick in [33., 36., 39.] {
+            seats(&mut receiver, tick, if tick == 36. { std::slice::from_ref(&pilot) } else { &[] });
+            assert!(flags.left_behind(0, &receiver, &chars, Some(next), &flag));
+        }
+        chars.publish(next, 0, State { position: [150., 0., 50.], tick: 39, ..State::default() });
+        chars.shown = 38.;
+        assert!(flags.left_behind(0, &receiver, &chars, Some(next), &flag));
+        chars.shown = 39.;
+        assert!(!flags.left_behind(0, &receiver, &chars, Some(next), &flag));
         flag.carrier = None;
         flag.dropped = true;
         assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [96., 0.95, 50.]);

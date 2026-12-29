@@ -23,8 +23,14 @@ pub use combat::{InputLockMask, MovementOverride};
 mod tests;
 
 /// Strength required to request a sprint or roll, after controller tuning.
-pub fn strong_input(forward: f64, right: f64) -> bool {
+pub(crate) fn strong_input(forward: f64, right: f64) -> bool {
     forward * forward + right * right >= 0.81
+}
+
+/// Whether the movement is strong enough to roll and points in a roll direction.
+/// The mover still checks footing, locks and stamina when the press arrives.
+pub fn stick_allows_roll(forward: f64, right: f64) -> bool {
+    strong_input(forward, right) && (forward > 0.0 || right.abs() > -0.839 * forward)
 }
 
 // Contact geometry still needs in-game measurements.
@@ -802,8 +808,7 @@ impl Mover {
             && state.unsupported_time.is_some_and(|t| t < SWBF2_UNSUPPORTED_GRACE);
         let f = clamp(input.forward, -1.0, 1.0);
         let s = clamp(input.right, -1.0, 1.0);
-        let directed = strong_input(f, s);
-        let stick_roll = !land_cooling && actions.roll && directed && (f > 0.0 || s.abs() > -0.839 * f);
+        let stick_roll = !land_cooling && actions.roll && stick_allows_roll(f, s);
         let try_roll = on_foot && state.roll.is_none() && (controls.force_roll.is_some() || stick_roll);
         if try_roll && tuning.roll_speed_factor > 0.0 && tuning.roll_frames > 0
             && state.charge(tuning.energy_cost_roll, tuning) {
@@ -869,7 +874,7 @@ impl Mover {
             continuing
         } else {
             free && !land_cooling && !change_stance && !jumping && self.posture == Posture::Stand && actions.sprint
-                && !state.exhausted && tuning.sprint.forward > tuning.stand.forward && directed && f > 0.0
+                && !state.exhausted && tuning.sprint.forward > tuning.stand.forward && strong_input(f, s) && f > 0.0
                 && if continuing { s.abs() < 1.732 * f && forward > 0.2 }
                    else { s.abs() < 0.577 * f && forward > 0.9 * self.max_speed }
         };

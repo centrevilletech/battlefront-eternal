@@ -9,7 +9,7 @@
 //! are colorized in the viewer's friendly blue or enemy red via `vertexTint`.
 use super::{lights::SceneLights, receiver::Receiver, unit_light::UnitLight};
 use crate::{
-    characters::{cloth, Characters},
+    characters::{cloth, CarrierPose, Characters},
     render_bridge::Bridge,
 };
 use bfe_content::Value as Source;
@@ -382,9 +382,14 @@ fn piloted_craft(history: &crate::local::space::History, shown: f64, unit: u32) 
     Some(hull.previous.matrix(&hull.current, alpha))
 }
 
+/// The body a carried flag is drawn on, unless it is hidden or is not where its soldier is.
+pub(crate) fn worn(pose: Option<CarrierPose>, left_behind: bool) -> Option<(Matrix4, bool)> {
+    pose.filter(|pose| !pose.hidden && !left_behind).map(|pose| (pose.matrix, pose.attached))
+}
+
 /// Where a carried flag is drawn: on the craft or vehicle its carrier rides, else on
 /// his drawn body, else at the place the world gives it.
-fn carried_world(
+pub(crate) fn carried_world(
     ridden: Option<Matrix4>,
     worn: Option<(Matrix4, bool)>,
     position: [f64; 3],
@@ -980,7 +985,8 @@ impl Flags {
             let carrier = flag.carrier.and_then(|(slot, _)| {
                 Self::find_carrier_unit(receiver, character_slots, hud, slot)
             });
-            let anchor = self.indicator_world(slot_idx, receiver, characters, carrier, flag);
+            let left_behind = self.left_behind(slot_idx, receiver, characters, carrier, flag);
+            let anchor = Self::indicator_world(receiver, characters, carrier, left_behind, flag);
             self.anchors.push(anchor);
             let carried = flag.carrier.is_some();
             let raw_geom = flag.geometry.as_deref().unwrap_or("");
@@ -1012,8 +1018,7 @@ impl Flags {
                         .then_some(receiver.own.mount)
                         .flatten()
                         .and_then(|(mid, mgen, _)| hulls.drawn((mid, mgen))));
-                let worn = pose.filter(|pose| !pose.hidden).map(|pose| (pose.matrix, pose.attached));
-                carried_world(ridden, worn, flag.position, meta.carried_offset)
+                carried_world(ridden, worn(pose, left_behind), flag.position, meta.carried_offset)
             } else {
                 translation_matrix(flag.position[0], flag.position[1], flag.position[2])
             };
@@ -1211,43 +1216,50 @@ impl Flags {
         &self.anchors
     }
 
-    /// World-space anchor for the 2D HUD on-screen flag indicator above a carrier's head
-    /// (or above a dropped flag), using live character head poses when available.
-    pub(crate) fn indicator_world(
+    /// Whether the carrier's body can still be drawn where he boarded a craft.
+    /// Network snapshots repeat that pose while he is seated, and his body then
+    /// moves from it to where he got out. Local pilots keep a live pose.
+    pub(crate) fn left_behind(
         &mut self,
         slot: usize,
         receiver: &Receiver,
-        characters: &mut Characters,
+        characters: &Characters,
         carrier: Option<(u32, u32)>,
         flag: &FlagSight,
-    ) -> [f32; 3] {
+    ) -> bool {
         let seated = &mut self.seated[slot];
+        if flag.carrier.is_none() {
+            *seated = None;
+        }
+        let Some(unit) = carrier else { return false };
+        let tick = receiver.swbf2_summary_tick() as u32;
+        if receiver.is_space_seated(unit.0) {
+            *seated = Some(SeatedCarrier { epoch: receiver.epoch, unit, tick, leaving: false });
+            return true;
+        }
+        let Some(stay) = seated.as_mut().filter(|s| s.epoch == receiver.epoch && s.unit == unit) else {
+            return false;
+        };
+        // Keep the first tick on foot, even while the delayed hull is still
+        // visible. Later packets must not move it.
+        if !stay.leaving {
+            stay.tick = stay.tick.max(tick.saturating_sub(1));
+            stay.leaving = true;
+        }
+        characters.drawn_tick(unit).is_some_and(|drawn| drawn <= stay.tick)
+    }
+
+    /// World-space anchor for the 2D HUD on-screen flag indicator above a carrier's head
+    /// (or above a dropped flag), using live character head poses when available.
+    pub(crate) fn indicator_world(
+        receiver: &Receiver,
+        characters: &mut Characters,
+        carrier: Option<(u32, u32)>,
+        left_behind: bool,
+        flag: &FlagSight,
+    ) -> [f32; 3] {
         if flag.carrier.is_some() {
             if let Some(unit) = carrier {
-                // Network snapshots freeze a seated soldier at boarding. Local
-                // pilots keep a live pose, even when their cockpit hides them.
-                let in_seat = receiver.is_space_seated(unit.0);
-                if in_seat {
-                    *seated = Some(SeatedCarrier {
-                        epoch: receiver.epoch,
-                        unit,
-                        tick: receiver.swbf2_summary_tick() as u32,
-                        leaving: false,
-                    });
-                }
-                let after = seated
-                    .as_mut()
-                    .filter(|s| s.epoch == receiver.epoch && s.unit == unit)
-                    .map(|s| {
-                        // Record the first unseated tick even while the delayed
-                        // hull is still visible. Later packets must not move it.
-                        if !in_seat && !s.leaving {
-                            let exit = receiver.swbf2_summary_tick() as u32;
-                            s.tick = s.tick.max(exit.saturating_sub(1));
-                            s.leaving = true;
-                        }
-                        s.tick
-                    });
                 // Prefer the pilot's interpolated hull to the newest flag sample.
                 if let Some(craft) = receiver.space.as_ref()
                     .and_then(|history| piloted_craft(history, receiver.clock.shown, unit.0))
@@ -1255,9 +1267,8 @@ impl Flags {
                     let e = &craft.elements;
                     return [e[12] as f32, (e[13] + 2.35) as f32, e[14] as f32];
                 }
-                if !in_seat {
-                    if let Some(head) = characters.flag_carrier_head(unit, after) {
-                        *seated = None;
+                if !left_behind {
+                    if let Some(head) = characters.head_world(unit) {
                         return head.map(|axis| axis as f32);
                     }
                 }
@@ -1268,7 +1279,6 @@ impl Flags {
                 flag.position[2] as f32,
             ];
         }
-        *seated = None;
         [
             flag.position[0] as f32,
             (flag.position[1] + 0.95) as f32,

@@ -953,7 +953,8 @@ two gamepad axes in a command's view give travel to the right and back. With a
 movement key held, the server and prediction use that vector up to unit length.
 A zero vector keeps the digital input. The soldier checks the bounded
 stick direction and strength for sprint, roll and side dive after commands
-for the tick have been combined. A controller requests a roll once per press.
+for the tick have been combined. A controller requests a roll once per press,
+or a crouch when the stick is too weak or too far back to roll.
 Holding the keyboard Roll key keeps requesting one, even if stamina is too low to roll.
 Droidekas keep digital steering. The first two axes and gamepad buttons have
 no effect on foot. In a pilot's seat, and at a 2005 gun, the stick turns
