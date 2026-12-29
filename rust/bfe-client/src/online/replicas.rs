@@ -525,6 +525,7 @@ impl Replicas {
             row[draw::REC_LOOK + 3] = 1.;
             let inverses: Vec<[f64;16]> = actor.bones.iter().map(|b| b.inverse.elements).collect();
             let preview_animation=preview::Animation::new(&input);
+            let walker = input.walker.is_some();
             let id = units.load(input);
             let mut preview = Box::new(Units::preview());
             let preview_content = preview.share(units.content(id));
@@ -553,7 +554,12 @@ impl Replicas {
                     .body_clips
                     .iter()
                     .find(|(n, _)| n == body_key)
-                    .map_or(vec![], |(_, c)| c.list.iter().map(|c| (c.name.clone(), c.fps)).collect()),
+                    .map_or(vec![], |(_, c)| {
+                        let own = c.list.iter().map(|c| (c.name.clone(), c.fps));
+                        // A droideka has its own clips and rides in nothing.
+                        let riding = content.rider_clips.iter().filter(|_| !walker).cloned();
+                        own.chain(riding).collect()
+                    }),
                 head: actor.bone_by_name("bone_head"),
                 chest: actor.bone_by_name("bone_ribcage"),
                 hand: actor.attach.as_ref().and_then(|name| actor.bone_by_name(name)).map(|i| i + 2),
@@ -1368,6 +1374,7 @@ impl Replicas {
                         let mut pick =
                             clips.iter().position(|(name, _)| name == clip).or_else(|| clips.iter().position(|(name, _)| name == anim));
                         let mut fixed = None;
+                        // Data prepared before the riders' own clips (common/riders.json).
                         if pick.is_none() {
                             let standin = match anim {
                                 "man_minigun" => Some(("human_minigun_9pose", 4.)),

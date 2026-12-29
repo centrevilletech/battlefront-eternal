@@ -145,7 +145,9 @@ MAP_IMPORT_VERSION = CONTENT_VERSION["maps"]  # 1: FOLG grid/scatter and painted
 # Map generation 20 keeps the fish each battle's script puts in the water, and
 # their pictures; only drawn, and outside the play digest.
 # What every side shares (the common step) moves with this: 2: the Hoth dish
-# turret gunner's human_dishcannon_9pose clip. Stored as commonVersion.
+# turret gunner's human_dishcannon_9pose clip. 3: the clips vehicle seats name
+# for their riders (riders.json, riders.bin; only drawn, so the files online
+# play compares come out as at 2). Stored as commonVersion.
 COMMON_VERSION = CONTENT_VERSION["common"]
 STATE_VERSION = CONTENT_VERSION["state"]  # 2: sides and common are steps of their own, a map is one step
 # What the installed add-ons (GameData/AddOn, tools/zero_addon.py) change in

@@ -57,6 +57,7 @@ Placed classes the engine draws without a model of their own, which the extracto
 | `sides/<side>/units.json` `items` | The mines and power-ups the side's dispensers throw and its soldiers drop |
 | `sides/<side>/weapons.json`, `weapons.bin`, `weapons_index.bin` | Held weapon and flying ordnance models, droid chunks, items, and recon droids, and each weapon's fire point |
 | `common/anims.json`, `common/anims.bin` | Decoded soldier clips, per bone `[qx qy qz qw tx ty tz]` per frame |
+| `common/riders.json`, `common/riders.bin` | The soldier banks' other clips in the same layout, named by CRC. The client binds the ones its battle's vehicle seats name (`PilotAnimation`, `Pilot9Pose`). Only drawn: the simulation and the content fingerprint read neither |
 | `common/effects.json`, `fxmodels.bin`, `fxmodels_index.bin` | The particle effects the weapons use, decoded, and the meshes they and the muzzle flash draw |
 | `maps/<map>/props.json`, `props.bin`, `props_index.bin` | Recharge droids and turrets: each class's rig (bones, parts in their bone's space, and the model's bounds), its build pad, wreck and hologram, and each placed one's class settings, explosion and weapon |
 | `maps/<map>/props_collision.bin`, `_index.bin`, `_poly.bin` | Each live object's collision as built and as a wreck, as triangle ranges, so it can come and go |

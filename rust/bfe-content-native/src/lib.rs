@@ -25,6 +25,7 @@ pub mod pad;
 
 pub mod fingerprint;
 pub mod mod_play;
+mod riders;
 
 pub mod setup;
 
