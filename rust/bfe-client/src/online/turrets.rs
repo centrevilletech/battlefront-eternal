@@ -212,6 +212,17 @@ fn gunner_eye(camera: &[f64], input: &[f64]) -> ([f64; 3], [f64; 3]) {
     ([eye.x, eye.y, eye.z], [direction.x, direction.y, direction.z])
 }
 
+// The simulation fires the placed weapon, which can come from the side roster.
+// Its class takes precedence over a different weapon that supplied the muzzles.
+fn recoil_weapon<'a>(building: &'a bfe_content::Value, muzzle_weapon: &'a str) -> &'a str {
+    building
+        .get("weapon")
+        .and_then(|weapon| weapon.get("class"))
+        .and_then(bfe_content::Value::as_str)
+        .filter(|name| !name.is_empty())
+        .unwrap_or(muzzle_weapon)
+}
+
 /// The barrels a gun's class kicks, as the pose owner takes them, and the one
 /// each of its muzzles kicks: the barrel the class ties to that fire point,
 /// else, of the barrels it ties to none, the one that carries it, else a lone
@@ -520,8 +531,7 @@ impl Turrets {
             let class_name = desc.get("class").and_then(bfe_content::Value::as_str).unwrap_or("");
             let weapon_name = text("WeaponName");
             let mut muzzles = Vec::new();
-            // The weapon the muzzles belong to: only its barrels kick.
-            let mut fired = weapon_name;
+            let mut muzzle_weapon = weapon_name;
             if let Some(vp) = content
                 .content
                 .battle
@@ -551,7 +561,7 @@ impl Turrets {
                             }
                         }
                         if !muzzles.is_empty() {
-                            fired = &w.class;
+                            muzzle_weapon = &w.class;
                         }
                     }
                 }
@@ -593,6 +603,7 @@ impl Turrets {
                     });
                 let properties =
                     bfe_content::map::read_property_pairs(class.and_then(|c| c.get("properties")));
+                let fired = recoil_weapon(desc, muzzle_weapon);
                 let authored = bfe_content::vehicle_swbf2::kicking_barrels(&properties, fired);
                 link_barrels(&authored, &muzzles, &nodes, |name| {
                     bone(name).map(|id| ids[id as usize])
@@ -1941,6 +1952,11 @@ mod recoil_tests {
         assert_eq!(kicks("zed_second", 6), [Some(0)]);
         // The second weapon's barrel is tied to its own fire point alone.
         assert_eq!(kicks("zed_second", 5), [None]);
+        // A side roster can supply the primary gun while the flattened
+        // settings and the vehicle pack both point at the secondary.
+        let placed = bfe_content::json::parse(r#"{"weapon":{"class":"zed_main"}}"#).unwrap();
+        assert_eq!(kicks(recoil_weapon(&placed, "zed_second"), 6), [None]);
+        assert_eq!(kicks(recoil_weapon(&bfe_content::Value::Null, "zed_second"), 6), [Some(0)]);
     }
 
     /// The gun's record while it aims at `yaw`.
