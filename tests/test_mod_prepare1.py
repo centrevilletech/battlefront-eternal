@@ -146,6 +146,16 @@ class Mod2004(unittest.TestCase):
         write_json(army, {"units": {"gam_inf_guard": {}, "gam_inf_new": {}}})
         self.assertNotEqual(key(), first)
         self.assertEqual(key(()), other, "a mod that leaves the army alone goes on")
+        write_json(army, {"units": {"gam_inf_Guard": {}}})
+        self.assertNotEqual(key(), first, "the spelling becomes a key in the prepared units")
+
+    def test_interrupted_writes_do_not_join_the_finished_files(self):
+        folder = self.public / "audio" / "voice"
+        folder.mkdir(parents=True)
+        for name in (".bfe-bank-" + "a" * 32 + ".part", "voice.bin.123.part", "bank.bin", "keep.part"):
+            (folder / name).write_bytes(b"data")
+        zero_mod1.discard_interrupted_writes(self.public)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["bank.bin", "keep.part"])
 
     def test_the_notes_say_what_a_battle_leaves_out_and_where(self):
         def world(map_id, root, **changes):

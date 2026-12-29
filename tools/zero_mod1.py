@@ -20,6 +20,7 @@ goes on where it was.
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import tempfile
@@ -35,7 +36,7 @@ from zero_mod_replace import (SCRATCH, bad_archives, step_error, build_virtual_g
                               extract_replaced_streams, load_replaces, merge_extra_strings, no_effect_notes, overlay_inventory,
                               prune_manifest_deltas, sound_affected_maps)
 from zero_paths import GAME, PUBLIC, atomic_write, child, resolve
-from zero_retry import replace, rmtree
+from zero_retry import replace, rmtree, unlink
 
 RECEIPT_VERSION = 4
 SHELL = ("common", "shell", "shell.json")
@@ -474,7 +475,7 @@ def resume_key(replaces, maps, own, shared, worlds, audio_maps, sides, base):
     """What a run's finished steps were made from: a stopped run goes on only from the same."""
     from prepare import MAP_IMPORT_VERSION
     # An army the mod replaces also keeps classes only the library's holds (extract.playable_units).
-    kept = {side: names for side in sorted(sides) if (names := sorted(library_units(base, side)))}
+    kept = {side: names for side in sorted(sides) if (names := zero_addon.library_classes(side, base))}
     return hashlib.sha256(json.dumps([
         RECEIPT_VERSION, MAP_IMPORT_VERSION,
         sorted(os.environ.get(zero_addon.MOD_ADDONS, "").split(os.pathsep)),
@@ -505,6 +506,14 @@ def replacement_audio_maps(candidates, game, maps, replace_worlds):
     # (e.g. Jabba's Palace). Those worlds are absent from this mod's game.
     return [m for m in candidates if m not in maps and m not in replace_worlds
             and zero_addon.map_archive(m, game).is_file()]
+
+
+def discard_interrupted_writes(root):
+    """A killed writer can leave an unpublished file beside its output. It is never a mod asset."""
+    for path in root.rglob("*.part"):
+        if (re.fullmatch(r"\.bfe-[a-z-]+-[0-9a-f]{32}\.part|.+\.\d+\.part", path.name)
+                and path.is_file()):
+            unlink(path, missing_ok=True)
 
 
 def prepare_mod(args):
@@ -549,6 +558,8 @@ def prepare_mod(args):
     for left in PUBLIC.glob(f"{SCRATCH}*"):
         if left.is_dir() and not left.is_symlink():
             rmtree(left)
+    if receipt.get("family") == SWBF1:
+        discard_interrupted_writes(PUBLIC)
     scratch = Path(tempfile.mkdtemp(prefix=SCRATCH, dir=PUBLIC))
     try:
         if replaces:
