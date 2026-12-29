@@ -11,7 +11,7 @@ use crate::json;
 use crate::map::{
     materialize_odf_properties, parse_odf_scalar, read_property_pairs, MapAdmission,
 };
-use crate::mission::{select_mission, spawn_policy, utf16_cmp, Policy, Query};
+use crate::mission::{fielded_classes, playable_classes, select_mission, spawn_policy, utf16_cmp, Policy, Query};
 use crate::value::{Object, Value};
 use crate::zero_hash;
 use bfe_family::GameFamily;
@@ -418,12 +418,19 @@ impl Battle {
         // 222-227
         let world = select_mission(&map_data, &query);
         let mission = world.get("mission").filter(|m| !m.is_null());
-        let policy = spawn_policy(&query, mission);
+        let mut policy = spawn_policy(&query, mission);
         let side_name = policy.side.clone();
-        let unit = policy.class_name.clone();
         let side_dir = format!("/sides/{side_name}");
         // 229-247
         let side_units = f.json(&format!("{side_dir}/units.json"))?;
+        // A mod's army may leave out the class a map starts with: the team's next class it has.
+        if let Some(units) = side_units.get("units").filter(|units| units.get(&policy.class_name).is_none()) {
+            let team = mission.and_then(|m| m.get("teams")).and_then(|t| t.get(&policy.team.to_string()));
+            if let Some(name) = playable_classes(team).into_iter().find(|name| units.get(name).is_some()) {
+                policy.class_name = name;
+            }
+        }
+        let unit = policy.class_name.clone();
         let weapons_def = f.json(&format!("{side_dir}/weapons.json"))?;
         let soldier_def = side_units.get("units").and_then(|u| u.get(&unit)).cloned().ok_or_else(|| format!("{unit} isn't in {side_dir}"))?;
         let model = str_or(soldier_def.get("model"), "undefined").to_string();
@@ -550,6 +557,7 @@ impl Battle {
                 sides.push(side);
             }
         }
+        let world = fielded_classes(world, |name| sides.iter().any(|side| side.units.get(name).is_some()));
         // The bodies: the class played, then every soldier and droideka class
         // of every side (prepareSoldiers), with droideka clips.
         let mut bodies: Vec<(String, BodyFiles)> = vec![(format!("{side_name}/{model}"), BodyFiles { def: actor_def, buf: actor_buf, index_buf: actor_index_buf })];

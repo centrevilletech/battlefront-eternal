@@ -26,7 +26,8 @@ or a folder and nothing more.
 Names are matched without regard to case, as the games' own loader does.
 Which game a mod is for comes first from its compiled scripts (the 2004
 game's are Lua 4.0 chunks, the 2005 game's Lua 5.0), then from file names
-only one game has (`ingame.lvl`, `fpm/` for the 2005 game; the language
+only one game has (`ingame.lvl` and the first-person models the 2004 game
+lacks for the 2005 game; the language
 folders of `common/` and `shell/` for the 2004 game; the Shader Patch for
 the 2005 game), then from its smallest game archives' compiled scripts when
 its layout says neither, then from the archive's own name (a year first,
@@ -72,7 +73,8 @@ its own era and mode names through its mission list's `change` table.
   game's own `binkw32`, `eax`, `unicows`, `steam_api`, `galaxy`,
   `galaxypeer`, `mss32`) anywhere in the mod; or any library (`.dll`, `.so`,
   `.dylib`) in a folder where the game's program would be: the top of the
-  mod, a `GameData` folder, or the folder holding a `data/_lvl_pc` tree or an
+  mod (unless it holds a `GameData` folder, where the program is), a
+  `GameData` folder, or the folder holding a `data/_lvl_pc` tree or an
   `addon` folder. The Shader Patch's own library, in the folder holding its
   `shader patch.yml`, is left out instead: it is never loaded.
 - An installer program of a kind not read here (other Inno Setup packages, NSIS,
@@ -89,6 +91,16 @@ its own era and mode names through its mission list's `change` table.
 - A mod for a game the player has not prepared yet (prepare the game first).
 - An archive or folder holding no file either game reads. When it holds
   another archive, the player is asked to unpack that first.
+
+An Inno Setup program with numbered data files beside it (`Setup.exe` with
+`Setup-1.bin`, `Setup-2.bin` and so on) is read by `package/inno_set.rs`, in an
+archive, a folder or by itself. The program's own list must give every file one
+place, in order, in runs packed with LZMA or LZMA2 across the data files. A file
+that depends on a component, task, language or check, a path outside the game's
+folder, a password, or another layout refuses the package. Only the program is
+read to inspect it. At install the data files are taken out of the archive into
+the staging folder, and each file written must match the package's SHA-1. The
+memory rule below for 7z blocks applies to its window too.
 
 The [inno-data reader](https://github.com/centrevilletech/inno-data) handles
 legacy Inno packages with a single unconditional application tree. The
@@ -373,8 +385,30 @@ prepared again from its kept files when the player opens MODS, once a start
 (`ModContext::repairable`). A new generation of the tools prepares the mod
 again. Progress is reported per step with the time left from the steps the run
 has finished; a cancel stops the tools and every program they started.
-Installing an add-on map prepares it straight away; a failed preparation
-keeps the install and its reason, and a cancelled first install leaves nothing.
+Installing an add-on map prepares it straight away. A failed preparation
+keeps the install and its reason. A preparation stopped by the player keeps
+the install too. The manager turns a new mod on and keeps an updated mod's
+previous setting. The server leaves a new mod off. **PREPARE** continues from
+the finished steps. Stopping before the files move into place discards the
+staged files and leaves any earlier install alone.
+
+What an install or a preparation needs (`needs.rs`) is worked out from the
+size of the mod's own files before anything is written: as much again for the
+prepared files (a quarter when the mod replaces armies only), a third more for
+temporary files, and 3 to 10 minutes for each GB. A mod prepared before uses
+the size of its prepared files. Work already done reduces the estimate.
+The temporary game tree is excluded because it can contain links to entire
+archives. The confirm sheet, the Installed tab and `bfeserver mods` show the
+estimate. For preparations estimated at 1 GB or more, the check applies
+even when less than 1 GB remains. If that space is missing the message
+says how much is needed.
+
+Mod receipt 14 separates banks when Battlefront II mod maps use the same
+name for different sound archives. The game's own prepared files do not
+change, so the library keeps generation 25 and is not prepared again.
+Existing compatible mods keep playing. For older packs with several
+missions or add-ons, the mod manager suggests **Prepare Again** if any units
+have missing sounds. This rebuilds the pack from its source files.
 
 Battlefront II generation 24 corrects the weapon pictures on the battle
 display. Nothing a map borrows changed, so mods prepared with generation 23
@@ -433,10 +467,44 @@ Before it finishes, every prepared file must still be as its last writer left
 it, and the error names the first that is not. Maps that share a sound can
 spell its name in different letter case. Preparation counts those spellings
 as one file only if they refer to the same directory entry on disk.
+A step whose files could only be put in place in part ends the run, and the
+next one starts the folder again.
+
+Maps are prepared side by side, so a sound bank's folder name stands for the
+sound archives it was made from (`bank_name` in `tools/zero_mod_sound.py`). A
+mission that opens what the library's bank of that name was made from uses that
+name. Any other set of archives gets a folder of its own, `<sub-level>_<digest>`,
+which `audio/index.json` gives for each mission. Maps that open the same archives
+share it and write the same bytes, and maps that bring different sounds under one
+name each keep theirs. The bank's `sound.json` holds its sound objects and samples
+only. What one mission adds (its class sounds, streams, music, map sounds) is in
+`<mission>.json` beside it, so a bank the mod did not change is left to the
+library, or to an earlier mod that replaced it. Streams are found by the name the
+mission's script gives: when several steps write one, it is the one of the step
+with the greatest key.
 For a 2004 battle, preparation checks both primary teams against the
 soldiers in the finished armies. Missing choices are omitted. If a declared
 roster has no usable soldiers, the notes name the battle, team and army
 files. Missing vehicles leave other choices on the same spawn pad intact.
+
+A 2004 mod written for a patched game can ask for more than a battle holds.
+The server and the client apply the same limits regardless of available memory.
+
+- A mission's unit counts are kept as authored. The roster holds at most 200
+  soldiers a team and a battle then fields up to 32 of them, so the AI's
+  tables are sized for 200 a team where a mod asks for more. When all teams
+  together request at least 3,200 soldiers after battle-size scaling, teams
+  over 200 get spare bodies sized for 64 soldiers per primary team or 200
+  per local team. This also reduces memory use on machines that could
+  already load the battle.
+- Mines and pickups share 256 places. When a mission's two pools ask for more
+  in all, each keeps at most 128.
+- A class that no army of the battle holds leaves the roster of team 1 or 2,
+  and the next one takes its place. Locals keep theirs as authored.
+
+The preparation notes list the missions with larger pools, left out classes or
+spawn paths without points. Preparation runs fewer maps at once when a mod
+replaces large armies, since every map's step reads them.
 
 Replacement mods (sides, sounds, interface, loading screens, loose worlds,
 scripts and extra localization archives) are prepared the same way beside the
@@ -669,10 +737,32 @@ root its own menu catalog listing the mod's maps.
   File lengths come from individual metadata checks. A Windows directory
   listing can have an old length after a write through a hard link.
   Instant Action and Host wait for the updated list before offering maps.
+  Opening Host during the wait leaves the saved rotation alone until the list
+  arrives. A late startup read alone does not prune saved playlists. Scripted
+  starts, benchmarks and command-line replays wait for the full list.
   Returning from Mods without changing anything skips that refresh.
   A server join keeps its request and password while an active reader
   finishes. Even a failed local refresh allows the join to proceed because
   the server selects the map. Back cancels a queued join.
+- The root composed for the menus (no map) holds what the menus read: every
+  file but the worlds of the mods' maps (their JSON manifests stay, the lists of
+  compressed twins do not) and, for the 2005 game, the sound samples under
+  `audio/`. With a mod of many maps that is a small part of its files.
+  Menu copies have a separate cache key and record the sizes and modification
+  times of the main menu and mission catalogs to detect a missing or truncated
+  copy. The mods folder can be a link, but its cache must be a real folder.
+- The client never checks or composes on the drawing thread for its menus. At
+  start the loader waits up to three seconds for that work, then the menus open
+  with the library alone and take the mods' maps and texts when it is done (and,
+  where a 2004 mod changes the menus' own look, load once more at the main menu).
+  Opening Mods or joining a server stops the work at its next file and it starts
+  again afterwards; CLASSIC ONLY on the waiting screens stops it for good. In one
+  such read each mod's prepared files are checked once
+  (`bfe_content::mods_overlay::watched`). What earlier starts left unfinished in
+  `mods/.overlay/` is cleared after the menus have their list.
+- Mods shows its list from the records and lets mods be turned on, off and
+  reordered while their files are still checked. Installing, preparing and
+  removing wait for the check.
 - `mods/.overlay/` keeps the eight roots used last (a root used again counts
   as just used). A battle holds the root it is played from, from the moment
   it is composed until the battle ends (`hold_overlay`, an advisory shared

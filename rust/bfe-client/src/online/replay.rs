@@ -688,6 +688,11 @@ impl Replay {
             _ => None,
         }
     }
+    /// The body that stands for building `index` now.
+    pub(crate) fn built_body(&self, index: usize) -> Option<u32> {
+        self.props.built_body(index)
+    }
+
     /// The client's prediction state, built straight through.
     pub fn new(content: &BattleContent) -> Result<Self, String> {
         crate::loading_work::finish(Self::admit(content))
@@ -995,6 +1000,24 @@ impl Replay {
             return self.local_prediction.then(|| (self.shown_tick, self.displayed_tick()));
         }
         self.body.as_ref().map(|_| (self.shown_tick, self.shown_tick - 1. + self.alpha))
+    }
+    /// Predicted `(newest_tick, displayed_tick)` while a 2005 on-foot soldier body is
+    /// predicted by `swbf2_predict_frame` (Instant Action and online).
+    pub(crate) fn swbf2_predicted_ticks(&self) -> Option<(f64, f64)> {
+        (self.body.is_some()
+            && self.fleet.identity.is_none()
+            && !self.recon_replay.active()
+            && self.owner.swbf2_state().is_some())
+            .then(|| self.predicted_ticks())
+            .flatten()
+    }
+    /// Per-tick predicted 2005 soldier poses from the most recent `swbf2_predict_frame`.
+    pub(crate) fn swbf2_steps(&self) -> &[bfe_sim::client::Swbf2StepPose] {
+        self.owner.swbf2_steps()
+    }
+    /// Predicted 2005 weapon rows and selected slots from the most recent replay.
+    pub(crate) fn swbf2_weapons(&self) -> (&[bfe_sim::gen::Weapon], [f64; 2]) {
+        self.owner.swbf2_weapons()
     }
     /// The predicted zoom factor while the own infantry body is replayed, if any.
     pub fn predicted_zoom(&self) -> Option<f64> {

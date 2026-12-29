@@ -3219,6 +3219,16 @@ mod thrown_tests {
         seats(&mut receiver, 9., &[pilot]);
         assert!(receiver.is_space_seated(unit.0));
         flag.position = [80., 20., 40.];
+        // An available pilot hull wins even while the latest flag sample is ahead.
+        use crate::local::space::{Frame, Hull, Pose};
+        let history = receiver.space.as_mut().unwrap();
+        let pose = |x| Pose { position: [x, 0., 0.], rotation: [0., 0., 0., 1.], ..Default::default() };
+        let mut frame = Frame { tick: 12, prev_tick: Some(9), ..Default::default() };
+        frame.hulls.push(Hull { pilot_unit: Some(unit.0), previous: pose(10.), current: pose(20.), ..Default::default() });
+        history.publish(&mut frame);
+        receiver.clock.shown = 10.5;
+        assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [15., 2.35, 0.]);
+        receiver.space.as_mut().unwrap().reset();
         assert_eq!(marker(&mut flags, &receiver, &mut chars, &flag), [80., 22.35, 40.]);
         seats(&mut receiver, 12., &[space::SeatEntry { seat: 1, ..pilot }]);
         flag.position = [90., 0., 50.];

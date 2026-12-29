@@ -191,7 +191,9 @@ On foot, Use at a gun's interior terminal seats its operator. A terminal or a
 linked gun that has a team admits only that team. The space missions leave
 both neutral, and the rounds belong to the operator's side.
 The turret bindings aim and fire the linked
-gun through the chair and gun receipt. The camera follows its interpolated yaw and pitch. Use releases the
+gun through the chair and gun receipt. The camera follows the gun as a ground
+turret's does, from its class's `TrackCenter`, `TrackOffset`, `TiltValue` and
+`ThirdPersonFOV`, or through its sight from `EyePointOffset`. Use releases the
 chair at the entry position.
 
 For the gunship's guided-rocket station, set `BFE_DEV_SWBF2_GUNNER=1`

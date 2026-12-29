@@ -1027,7 +1027,7 @@ BAD_ARCHIVES = {
 }
 
 
-def bad_archives(replaces, game):
+def bad_archives(replaces, game, family):
     """{target: what is wrong with it} for the mod's archives that are not whole: empty, cut short (an
     unfinished download or unpacking) or no archive at all. What a cut one still holds is prepared."""
     from prepare_check import archive_problem
@@ -1035,6 +1035,10 @@ def bad_archives(replaces, game):
     for target, path in sorted(replaces.items()):
         problem = archive_problem(path, game) if target.endswith(".lvl") else None
         if problem:
+            # BFII mods can leave a numbered script slot empty. no_effect_notes
+            # already explains why the virtual game skips that placeholder.
+            if family == SWBF2 and problem["code"] == "empty" and is_user_script_target(target):
+                continue
             found[target] = (f"The mod's file {target} {BAD_ARCHIVES.get(problem['code'], 'is missing')}. "
                              "Download the mod again and add it again.")
     return found

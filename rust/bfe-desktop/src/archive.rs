@@ -210,6 +210,11 @@ pub fn safe_path(name: &str, content_only: bool) -> Result<Vec<String>, String> 
 ///
 /// Mirrors `hashFile` in the desktop host.
 pub fn hash_file(file_path: &Path) -> Result<(f64, String), String> {
+    hash_file_with(file_path, |_| Ok(()))
+}
+
+/// [`hash_file`] with the bytes read so far given to `report`, whose error stops it.
+pub(crate) fn hash_file_with(file_path: &Path, mut report: impl FnMut(f64) -> Result<(), String>) -> Result<(f64, String), String> {
     // Stream the file in 64 KiB chunks to bound peak memory usage on large audio or map files.
     let mut file = File::open(file_path)
         .map_err(|e| format!("Failed to open {} for hashing: {}", file_path.display(), e))?;
@@ -225,6 +230,7 @@ pub fn hash_file(file_path: &Path) -> Result<(f64, String), String> {
         }
         total += n as f64;
         hasher.update(&buf[..n]);
+        report(total)?;
     }
     Ok((total, hex_encode(&hasher.finalize())))
 }

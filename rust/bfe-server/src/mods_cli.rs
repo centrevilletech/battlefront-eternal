@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bfe_content::mods::{ModPlay, ModRecord};
+use bfe_desktop::mods::archive_io::CANCELLED_MSG;
 use bfe_desktop::mods::{size_text, CancelToken, InstalledMod, ModContext, ModInstallPhase, ModInstallProgress};
 use bfe_family::GameFamily;
 
@@ -32,6 +33,7 @@ Options:
   --game DIR   the folder holding the game's GameData, which preparation reads
                (default: $BFE_GAME_DIR)
 
+Ctrl+C stops an add or a preparation. What is prepared so far is kept: prepare ID goes on.
 Changes take effect from the server's next battle.
 ";
 
@@ -46,6 +48,13 @@ pub enum ModsCommand {
     Disable(String),
     Remove(String),
     Help,
+}
+
+impl ModsCommand {
+    /// Whether it takes long and stops when asked to.
+    pub fn can_stop(&self) -> bool {
+        matches!(self, Self::Add { .. } | Self::Prepare(_))
+    }
 }
 
 /// The `mods` arguments: the command and the game folder preparation reads.
@@ -214,7 +223,8 @@ fn minutes(seconds: f64) -> String {
 }
 
 /// Runs a `mods` command for the server whose state folder is `state_dir`.
-pub fn run(state_dir: &Path, args: ModsArgs, out: &mut dyn Write) -> Result<(), String> {
+/// `cancel` stops an add or a preparation; its finished work is kept.
+pub fn run(state_dir: &Path, args: ModsArgs, cancel: &CancelToken, out: &mut dyn Write) -> Result<(), String> {
     if args.command == ModsCommand::Help {
         let _ = write!(out, "{USAGE}");
         return Ok(());
@@ -246,7 +256,7 @@ pub fn run(state_dir: &Path, args: ModsArgs, out: &mut dyn Write) -> Result<(), 
             let mut waiting: Vec<(String, String)> = Vec::new();
             for path in &paths {
                 w(out, format!("Adding {}", path.display()));
-                let Some(item) = add(&ctx, path, &mut listed, out)? else {
+                let Some(item) = add(&ctx, path, &mut listed, cancel, out)? else {
                     w(out, "  added already, with the other parts of its mod".to_string());
                     continue;
                 };
@@ -279,9 +289,12 @@ pub fn run(state_dir: &Path, args: ModsArgs, out: &mut dyn Write) -> Result<(), 
             }
         }
         ModsCommand::Prepare(id) => {
-            find(&ctx, &id)?;
+            let item = find(&ctx, &id)?;
+            if let Some(needs) = ctx.prepare_needs(&item.record) {
+                w(out, format!("  Preparing needs: {}", needs.text()));
+            }
             let mut progress = Progress { out: &mut *out, label: String::new(), shown: None };
-            let item = ctx.prepare_mod(&id, &CancelToken::new(), |p| progress.report(p))?;
+            let item = ctx.prepare_mod(&id, cancel, |p| progress.report(p)).map_err(|err| stopped(err, &id))?;
             w(out, describe(&ctx, &item));
         }
         ModsCommand::Check(id) => {
@@ -345,7 +358,9 @@ fn find(ctx: &ModContext, id: &str) -> Result<InstalledMod, String> {
 /// the mod its files say it is; preparation follows when the tools and the game are there.
 /// None for a file of a featured mod already added in this run (`listed`): adding one part of
 /// a mod published as several adds the parts beside it too.
-fn add(ctx: &ModContext, path: &Path, listed: &mut Vec<String>, out: &mut dyn Write) -> Result<Option<InstalledMod>, String> {
+fn add(
+    ctx: &ModContext, path: &Path, listed: &mut Vec<String>, cancel: &CancelToken, out: &mut dyn Write,
+) -> Result<Option<InstalledMod>, String> {
     if !path.exists() {
         return Err(format!("{} does not exist.", path.display()));
     }
@@ -354,16 +369,45 @@ fn add(ctx: &ModContext, path: &Path, listed: &mut Vec<String>, out: &mut dyn Wr
     if entry.as_ref().is_some_and(|entry| listed.contains(&entry.id)) {
         return Ok(None);
     }
-    let cancel = CancelToken::new();
     let mut progress = Progress { out, label: String::new(), shown: None };
-    match &entry {
-        Some(entry) => {
-            let _ = writeln!(progress.out, "  {} by {} (from the featured list)", entry.name, entry.authors.join(", "));
-            listed.push(entry.id.clone());
-            ctx.install_catalogue_file(entry, path, &cancel, |p| progress.report(p)).map(Some)
-        }
-        None => ctx.install_from_path(path, None, &cancel, |p| progress.report(p)).map(Some),
+    if let Some(entry) = &entry {
+        let _ = writeln!(progress.out, "  {} by {} (from the featured list)", entry.name, entry.authors.join(", "));
+        listed.push(entry.id.clone());
     }
+    let looked = ctx.inspect_for_install(entry.as_ref(), path, cancel);
+    if let Some(needs) = looked.ok().and_then(|seen| ctx.install_needs(&seen)) {
+        let _ = writeln!(progress.out, "  Needs: {}", needs.text());
+    }
+    let mut preparing: Option<String> = None;
+    let report = |p: &ModInstallProgress| {
+        if p.phase == ModInstallPhase::Preparing {
+            preparing.clone_from(&p.mod_id);
+        }
+        progress.report(p);
+    };
+    let result = match &entry {
+        Some(entry) => ctx.install_catalogue_file(entry, path, cancel, report),
+        None => ctx.install_from_path(path, None, cancel, report),
+    };
+    result.map(Some).map_err(|err| match preparing {
+        Some(id) if err == CANCELLED_MSG => {
+            let message = stopped(err, &id);
+            if find(ctx, &id).is_ok_and(|m| !m.enabled) {
+                format!("{message}. To turn it on: bfeserver mods enable {id}")
+            } else {
+                message
+            }
+        }
+        _ => err,
+    })
+}
+
+/// Says how to go on with a preparation the player stopped.
+fn stopped(err: String, id: &str) -> String {
+    if err != CANCELLED_MSG {
+        return err;
+    }
+    format!("Stopped. What is prepared so far is kept. To continue: bfeserver mods prepare {id}")
 }
 
 /// One mod as `list` shows it.
@@ -558,15 +602,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("config.json"), format!(r#"{{"data":{:?}}}"#, dir.join("data").to_string_lossy())).unwrap();
         let mut out = Vec::new();
-        run(&dir, p(&["list"]).unwrap(), &mut out).unwrap();
+        run(&dir, p(&["list"]).unwrap(), &CancelToken::new(), &mut out).unwrap();
         assert!(String::from_utf8(out).unwrap().starts_with("No mods in "));
         assert!(!dir.join("data").exists() && !dir.join("data/mods").exists(), "listing creates nothing");
         let mut out = Vec::new();
-        assert!(run(&dir, p(&["enable", "missing-one"]).unwrap(), &mut out).unwrap_err().contains("No mod missing-one"));
+        assert!(run(&dir, p(&["enable", "missing-one"]).unwrap(), &CancelToken::new(), &mut out).unwrap_err().contains("No mod missing-one"));
         // A removal that was stopped is finished by the next command.
         let old = dir.join("data/mods/.removing-ridge-0123456789abcdef");
         std::fs::create_dir_all(old.join("source")).unwrap();
-        run(&dir, p(&["list"]).unwrap(), &mut Vec::new()).unwrap();
+        run(&dir, p(&["list"]).unwrap(), &CancelToken::new(), &mut Vec::new()).unwrap();
         assert!(!old.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

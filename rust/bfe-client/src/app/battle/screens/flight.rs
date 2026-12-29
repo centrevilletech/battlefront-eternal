@@ -118,7 +118,10 @@ impl FlightMap {
                 });
             } else {
                 contacts.push(Contact {
-                    yaw: None,
+                    yaw: Some(Sample {
+                        previous: heading(hull.previous),
+                        current: heading(hull.current),
+                    }),
                     post_number: None,
                     icon_scale: 1.,
                     subject: id,
@@ -395,6 +398,98 @@ mod tests {
         let ahead = bearing(&camera, [1., -1., -4.], true).unwrap();
         assert_eq!((ahead.at, ahead.covered), ([0.25, 0.25], true));
         assert!(ahead.facing > 0.9);
+    }
+
+    #[test]
+    fn space_fighter_contacts_turn_with_their_hull_headings() {
+        use crate::local::space::{instruments, Counts, Frame, Hull};
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+        let pose_at = |x: f64, z: f64, yaw: f64, pitch: f64, roll: f64| -> Pose {
+            let mut q = three::Quaternion::default();
+            q.set_from_euler(&three::Euler::new(pitch, yaw, roll, three::EulerOrder::YXZ));
+            Pose { position: [x, 0., z], rotation: [q.x, q.y, q.z, q.w], bank: 0., gear: 0. }
+        };
+
+        let mut frame = Frame {
+            tick: 1,
+            radar: [0., 0., 1000.],
+            labels: Some(std::sync::Arc::new(instruments::Names {
+                craft: Vec::new(),
+                weapons: Vec::new(),
+                turret_weapons: Vec::new(),
+                objects: Vec::new(),
+                mission: Default::default(),
+            })),
+            cockpit: Some(instruments::Cockpit {
+                mount: Mount::Fighter(0),
+                slot: 1,
+                generation: 1,
+                seat: 0,
+                can_land: false,
+                flight_state: 2,
+                team: 1,
+                hull: 100.,
+                hull_max: 100.,
+                speed: 0.,
+                speed_max: 100.,
+                energy: 100.,
+                energy_max: 100.,
+                weapons: [None, None],
+                target: None,
+            }),
+            hulls: vec![
+                Hull {
+                    id: 1,
+                    generation: 1,
+                    class: 10,
+                    team: 1,
+                    previous: pose_at(0., 0., f64::from(PI), 0., 0.),
+                    current: pose_at(0., 0., f64::from(PI), 0., 0.),
+                    ..Hull::default()
+                },
+                Hull {
+                    id: 2,
+                    generation: 1,
+                    class: 10,
+                    team: 1,
+                    previous: pose_at(200., 0., f64::from(3. * FRAC_PI_4), 0.1, -0.15),
+                    current: pose_at(220., 0., f64::from(-3. * FRAC_PI_4), 0.1, -0.15),
+                    ..Hull::default()
+                },
+                Hull {
+                    id: 3,
+                    generation: 1,
+                    class: 11,
+                    team: 2,
+                    previous: pose_at(-200., 100., 0.0, -0.08, 0.2),
+                    current: pose_at(-210., 120., f64::from(FRAC_PI_2), -0.08, 0.2),
+                    ..Hull::default()
+                },
+            ],
+            ..Frame::default()
+        };
+
+        let mut history = History::new(Counts::default());
+        history.publish(&mut frame);
+
+        let mut map = FlightMap::default();
+        map.symbols.insert(10, "ally_ship".into());
+        map.symbols.insert(11, "enemy_ship".into());
+        let catalog = bfe_render::hud_model2::catalog::Catalog::default();
+        let cockpit = map.sample(&history, 1.0, None, &catalog).expect("cockpit sample");
+
+        let ally = cockpit.contacts.iter().find(|c| c.subject == Subject { id: 2, generation: 1 }).expect("ally fighter");
+        let ally_yaw = ally.yaw.expect("ally fighter contact should carry heading");
+        assert!((ally_yaw.previous - 3. * FRAC_PI_4).abs() < 1e-4);
+        assert!((ally_yaw.current - (-3. * FRAC_PI_4)).abs() < 1e-4);
+        assert!(ally_yaw.angle_at(0.5).abs() > 3.1, "expected north wrap at midpoint: {}", ally_yaw.angle_at(0.5));
+
+        let enemy = cockpit.contacts.iter().find(|c| c.subject == Subject { id: 3, generation: 1 }).expect("enemy fighter");
+        let enemy_yaw = enemy.yaw.expect("enemy fighter contact should carry heading");
+        assert!(enemy_yaw.previous.abs() < 1e-4);
+        assert!((enemy_yaw.current - FRAC_PI_2).abs() < 1e-4);
+        assert!((enemy_yaw.angle_at(0.5) - FRAC_PI_4).abs() < 1e-4);
     }
 }
 
