@@ -1434,6 +1434,25 @@ impl Sound {
         if let Some(prediction) = prediction {
             for shot in &prediction.shots {
                 if shot.suppressed.get() { continue; }
+                if let Some(recon) = shot.recon {
+                    let class = self
+                        .turret_fire
+                        .get(recon.round)
+                        .copied()
+                        .filter(|&c| c != usize::MAX && self.definition_known(recon.round));
+                    if let Some(class) = class {
+                        if self.pending_effects.len() == self.pending_effects.capacity() {
+                            self.pending_effects.remove(0);
+                            self.refused += 1;
+                        }
+                        self.pending_effects.push(super::sound_events::placed(
+                            event_kind::TURRET_FIRE,
+                            class,
+                            recon.origin,
+                        ));
+                    }
+                    continue;
+                }
                 let weapon = self.ahead.1.get(shot.weapon).copied().unwrap_or(0);
                 if self.ahead.0.get(weapon) == Some(&true) && self.pending.len() < self.pending.capacity() {
                     // A 2005 fire sound plays where the round leaves the gun, as the world fires it
@@ -1560,13 +1579,18 @@ impl Sound {
                 && bfe_sim::wire::cosmetics::decode_bolt_into(1., field.row[r::TICK], &field.bytes[..field.length], &mut self.cosmetic).is_ok()
             {
                 let definition = self.cosmetic.definition as usize;
-                let class = self.turret_fire.get(definition).copied().filter(|&c| c != usize::MAX && self.definition_known(definition));
-                if let (Some(class), Some(at)) = (class, self.cosmetic.view.position) {
-                    if self.pending_effects.len() == self.pending_effects.capacity() {
-                        self.pending_effects.remove(0);
-                        self.refused += 1;
+                // His own droid's round was heard at his trigger press.
+                let key = (field.row[r::ID] as u32, field.row[r::GENERATION] as u32);
+                let claimed = prediction.is_some_and(|p| p.recon_shots.answers(key));
+                if !claimed {
+                    let class = self.turret_fire.get(definition).copied().filter(|&c| c != usize::MAX && self.definition_known(definition));
+                    if let (Some(class), Some(at)) = (class, self.cosmetic.view.position) {
+                        if self.pending_effects.len() == self.pending_effects.capacity() {
+                            self.pending_effects.remove(0);
+                            self.refused += 1;
+                        }
+                        self.pending_effects.push(super::sound_events::placed(event_kind::TURRET_FIRE, class, at));
                     }
-                    self.pending_effects.push(super::sound_events::placed(event_kind::TURRET_FIRE, class, at));
                 }
             }
             // NetworkCombatViews dispatches the terminal's sound as well as
@@ -5333,9 +5357,13 @@ mod batch_tests {
     }
 
     fn step(sound: &mut Sound, receiver: &mut Receiver) {
+        step_with(sound, receiver, None);
+    }
+
+    fn step_with(sound: &mut Sound, receiver: &mut Receiver, prediction: Option<&super::super::replay::Replay>) {
         let listener = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
         sound.advance_test_clock(800);
-        sound.frame_for_test(receiver, &listener, 1.0 / 60.0, None, ([100.; 4], false, 0));
+        sound.frame_for_test(receiver, &listener, 1.0 / 60.0, prediction, ([100.; 4], false, 0));
         receiver.publications.clear();
         sound.drain_test_mailbox();
     }
@@ -5372,6 +5400,52 @@ mod batch_tests {
         assert_eq!(sound.event_counts[event_kind::FIRE], 0);
         drop(sound);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_droid_round_shown_at_the_trigger_is_heard_once_however_late_it_returns() {
+        use super::super::replay::{recon_shots::tests::launch, Replay, ReconShot, Shot};
+        let dir = std::env::temp_dir().join(format!("bfe-client-recon-sound-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        super::super::replay::invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = Replay::new(&content).unwrap();
+        let (mut sound, mut receiver, path) = hero_fixture(true, true, "recon-claim");
+        sound.turret_fire = vec![usize::MAX, usize::MAX, 1];
+        sound.combat_count = 2;
+        (receiver.own.id, receiver.own.generation, receiver.own.alive) = (7., 2., true);
+        let mut heard = |receiver: &mut Receiver, replay: &mut Replay| {
+            replay.recon_shots.frame(receiver);
+            step_with(&mut sound, receiver, Some(replay));
+            replay.shots.clear();
+            sound.event_counts[event_kind::TURRET_FIRE]
+        };
+        receiver.latest = 100.;
+        assert_eq!(heard(&mut receiver, &mut replay), 0);
+        let serial = replay.recon_shots.fired(&receiver, 2, 0, 105., 40.);
+        replay.shots.push(Shot {
+            tick: 105., weapon: 0, level: 0, button: 0, spread: [0.; 2], position: [0.; 3], aim: [0.; 2], fire: [0.; 2],
+            posture: 0, air: false, walker: false, gun: 0., vehicle: None,
+            recon: Some(ReconShot { serial, round: 2, channel: 0, origin: [0.; 3], direction: [0., 0., 1.] }),
+            suppressed: Default::default(), origin: Default::default(), direction: Default::default(),
+        });
+        assert_eq!(heard(&mut receiver, &mut replay), 1, "at the trigger");
+        // The world fires it 40 ticks later, and sends it twice.
+        for _ in 0..2 {
+            let (row, bolt) = launch(1, 2, [7, 2], 145);
+            receiver.publications.push(&row, &bolt);
+            assert_eq!(heard(&mut receiver, &mut replay), 1, "his own round again");
+        }
+        // One he was not shown, and another player's, are heard as they come.
+        for (id, owner, total) in [(2, 7, 2), (3, 9, 3)] {
+            let (row, bolt) = launch(id, 2, [owner, 2], 146);
+            receiver.publications.push(&row, &bolt);
+            assert_eq!(heard(&mut receiver, &mut replay), total);
+        }
+        drop(sound);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

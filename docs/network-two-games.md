@@ -1,7 +1,7 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-64`. The previous revision was `bfe-sim-63`. Preview 500 used `bfe-sim-62`. Preview 499 used `bfe-sim-61`. Previews 497 and 498 used `bfe-sim-60`. Preview 496 used `bfe-sim-59`. Preview 495 used `bfe-sim-58`. Preview 494 used `bfe-sim-57`. Previews 490 to 493 used `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
+and simulation revision `bfe-sim-65`. The previous revision was `bfe-sim-64`. Preview 501 used `bfe-sim-63`. Preview 500 used `bfe-sim-62`. Preview 499 used `bfe-sim-61`. Previews 497 and 498 used `bfe-sim-60`. Preview 496 used `bfe-sim-59`. Preview 495 used `bfe-sim-58`. Preview 494 used `bfe-sim-57`. Previews 490 to 493 used `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
 `bfe-sim-46`, the one before that (Preview 462) protocol 5 and `bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
@@ -33,7 +33,7 @@ features will fill in without another protocol change.
 ## A 2004 battle
 
 A 2004 battle keeps its input and snapshot formats with protocol 5 and
-`bfe-sim-64`. This applies to
+`bfe-sim-65`. This applies to
 every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
@@ -202,7 +202,12 @@ hexadecimal digits (the same token the match announcement and the sit-out
 records carry), `records` the table. `fingerprint` is the match's verified
 content digest, `bfe-content-sha256-` and 64 lowercase hexadecimal digits,
 and so is `content` in a 2005 match's answer: an operator's content label
-never enters it. The client hello keeps `protocol`, `profile`, `simulation`,
+never enters it. The answer may carry one more key, `data`: what the server's
+copy tells of itself, `{"prepared": <generation>, "parts": {...}}`, with 12
+hexadecimal digits for each of `maps`, `armies`, `vehicles`, `bots`, `shared`
+and `rules`. The server omits `prepared` if it cannot read a positive
+generation number. The `data` field never decides a role, and a client that
+does not know it ignores it. The client hello keeps `protocol`, `profile`, `simulation`,
 `content` (the client's own digest for that map, or null without it) and
 `name` (control characters removed, at most 32 characters), and adds
 `battle` with the same first four keys and `supports`, the client's offer.
@@ -231,6 +236,17 @@ The server's admission of a 2005 match runs in this order:
    Any other client sits the battle out: `missing-content` without a digest,
    `content-mismatch` with another one. An operator's configured content
    label never stands in for the digest.
+
+A client sitting out for another digest compares `data` with its own
+(`fingerprint::compare`) and names the parts that differ. It calls a copy out
+of date only when that copy's generation is below the one this version
+prepares: the player's, the host's or both. An older copy is the first thing to
+update, not proof of the cause. When neither is known to be old it asks about
+mods if the mod rules differ, and otherwise says that nothing tells whose copy
+changed. A generation or part that is missing or malformed counts as unknown.
+The screen opens YOUR GAME CONTENT, which lists what this copy can do, only
+when this copy may need something. Without `data`, or when no part differs, it
+shows the general text.
 
 The client checks the signed answer before any of the match's messages is
 read. It holds at most 64 messages and 256 KiB meanwhile, each reliable
@@ -381,13 +397,19 @@ version refusal, whatever else the rotation holds.
 
 ## Content digest
 
+A 2004 battle's digest is the released one.
+
 A 2005 battle's digest is `fingerprint::hash_for_family` with the 2005
 family, computed once over the 2005 content folder for the battle's content
 query, on the server and on a joining client alike. It covers what the
 battle's gameplay consumes as the approved loader reads it: the map's
 gameplay data, collision and masks, classes and animation banks, the
 selected mission and its lookup order, the mission scripts, and each side's
-classes, weapons and bot data. A 2004 battle's digest is the released one.
+classes, weapons and bot data. The 2005 digest leaves out what only draws
+or names things in the shared file and, since Preview 503, the number of
+the font reader that wrote it. A recording made before that may name the
+earlier digest, so playback accepts either (`fingerprint::plays_recorded`).
+A 2005 join accepts only the current one.
 
 A 2005 battle's soldier classes take their movement numbers from the content
 the digest covers: each class record's properties in its side's `units.json`

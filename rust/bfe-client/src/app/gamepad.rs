@@ -1187,7 +1187,7 @@ impl StandaloneWindowApp {
                 self.leave_sit_out_to_mods(launch);
             }
             AppState::SitOut { session, .. }
-                if down && code == "Enter" && session.is_content_mismatch() =>
+                if down && code == "Enter" && session.offers_content() =>
             {
                 let note = session.mismatch_notice();
                 self.leave_sit_out_to_content(note);

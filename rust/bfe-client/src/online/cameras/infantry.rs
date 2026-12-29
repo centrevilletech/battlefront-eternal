@@ -73,7 +73,7 @@ impl Cameras {
     ) -> f64 {
         let lease = receiver.own.mount;
         self.frame_after_flight(
-            receiver, replay, hulls, turrets, camera, rider_eye, drawn, dt, lease, Some(views),
+            receiver, replay, Some(hulls), Some(turrets), camera, rider_eye, drawn, dt, lease, Some(views),
         )
     }
 

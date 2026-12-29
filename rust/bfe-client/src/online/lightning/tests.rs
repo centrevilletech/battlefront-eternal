@@ -450,6 +450,8 @@ fn guns_firing(shooters: Vec<Vec<(usize, usize)>>) -> Guns {
         flash_lights: vec![None; weapons],
         mounted_flashes: vec![None; weapons],
         mounted_rounds: vec![0; weapons],
+        recon_flashes: Vec::new(),
+        recon_rounds: Vec::new(),
         colors: vec![None; weapons],
         holds: vec![0.; weapons],
         casters: vec![None; 3],

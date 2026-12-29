@@ -219,6 +219,11 @@ impl Fleet {
         Ok(fleet)
     }
 
+    /// The simulated water's level this frame, on a map that has water.
+    pub(super) fn water_level(&self) -> Option<f64> {
+        self.water.as_ref().map(|water| water.level())
+    }
+
     /// A 2005 match's flight ceiling, as its welcome names it: every hull's
     /// environment is built with it where this client's files built one with
     /// the mission's (the ceiling and the fly height), and the map's own
@@ -465,7 +470,7 @@ impl Fleet {
     }
 }
 
-fn build_map_rules(world: &bfe_content::Value, kill_y: f64) -> Result<MapRules, String> {
+pub(super) fn build_map_rules(world: &bfe_content::Value, kill_y: f64) -> Result<MapRules, String> {
     let text = bfe_sim::world::admit::rows::fleet::map_rules(world)
         .map_err(|e| format!("hull replay map rules: {e:?}"))?;
     let parsed = bfe_content::json::parse(&text)
