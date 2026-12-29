@@ -114,36 +114,102 @@ fn standing() -> Soldier {
     }
 }
 
-#[test]
-fn foot_stick_sprint_starts_and_continues_at_half_and_nine_tenths_travel() {
-    for raw in [0.5, 0.9] {
-        // Straight ahead, after the default 18% dead zone and 10% threshold.
-        let travel = (raw - 0.262) / (1. - 0.262);
-        let run = |tick, amount| {
-            (
-                ClientCommand {
-                    tick,
-                    held: FORWARD,
-                    foot_axes: [amount, 0.],
-                    ..Default::default()
-                },
-                Controls {
-                    sprint: true,
-                    ..Default::default()
-                },
-            )
-        };
-        let replay = replay_commands(
-            GameFamily::Swbf2,
-            UnitBody::Soldier(standing()),
-            &[run(1., travel), run(30., travel), run(31., travel * 0.5)],
-        );
-        let UnitBody::Soldier(body) = &replay.actor.unit.soldier else {
-            unreachable!()
-        };
-        assert!(replay.swbf2_state().unwrap().sprint_time.is_some(), "{raw}");
-        assert!(body.velocity[2] > body.max_speed, "{raw}");
+// Start sprint tests above the separate velocity gate. At rest the soldier
+// would have to accelerate first, which hides the stick threshold.
+fn gesture_start(sprint: bool) -> Soldier {
+    let mut body = standing();
+    if sprint {
+        body.velocity[2] = body.max_speed;
     }
+    body
+}
+
+fn gesture_cases(mut check: impl FnMut(GameFamily, bool, [f64; 2], bool)) {
+    for amount in [0.5, 0.9_f64.next_down(), 0.9, 0.9_f64.next_up(), 1.] {
+        check(GameFamily::Swbf1, false, [0., amount], amount > 0.9);
+        check(GameFamily::Swbf2, false, [0., amount], amount >= 0.9);
+        check(GameFamily::Swbf2, true, [amount, 0.], amount >= 0.9);
+    }
+    // Both direction keys are down. A digital diagonal would roll forward.
+    check(GameFamily::Swbf2, false, [0.3, 0.9], true);
+}
+
+#[test]
+fn foot_stick_prediction_checks_gesture_strength_and_direction() {
+    use crate::movement::soldier::swbf2::RollDirection;
+    gesture_cases(|family, sprint, axes, expected| {
+        let second = family == GameFamily::Swbf2;
+        let held = if axes[0] > 0. { FORWARD } else { 0 }
+            | if axes[1] > 0. { RIGHT } else { 0 };
+        let cmd = ClientCommand {
+            tick: 1., held, foot_axes: axes,
+            actions: if second { 0 } else { 1 << ClientAction::Jump as u8 },
+            ..Default::default()
+        };
+        let controls = Controls { sprint, roll: second && !sprint, ..Default::default() };
+        let replay = replay_commands(family, UnitBody::Soldier(gesture_start(sprint)), &[(cmd, controls)]);
+        if second {
+            let state = replay.swbf2_state().unwrap();
+            assert_eq!(state.sprint_time.is_some(), sprint && expected, "{axes:?}");
+            assert_eq!(state.roll.map(|r| r.direction), (!sprint && expected).then_some(RollDirection::Right), "{axes:?}");
+        } else {
+            let UnitBody::Soldier(body) = &replay.actor.unit.soldier else { unreachable!() };
+            assert_eq!(body.dive == 1., expected, "{axes:?}");
+            assert_eq!(body.air.is_some(), !expected, "{axes:?}");
+        }
+    });
+}
+
+#[test]
+fn foot_stick_server_checks_gesture_strength_and_direction() {
+    use crate::gen::Unit;
+    use crate::movement::soldier::swbf2::RollDirection;
+    use crate::players::commands::{apply, Command};
+    use crate::players::owner::{Player, Players, Swbf2Names};
+
+    gesture_cases(|family, sprint, [forward, right], expected| {
+        let second = family == GameFamily::Swbf2;
+        let mut world = crate::world::owner::World::new();
+        world.movement.select_family(family).unwrap();
+        crate::units::f3::f3_init_in(&mut world, 0, 0., 0);
+        let unit = world.sim.store.unit.insert(Unit {
+            generation: 1., alive: true, human: true, network_human: Some(true), ..Default::default()
+        });
+        crate::units::f3::adopt_for_test_in(&mut world, unit);
+        let mut players = Players::new();
+        players.activate(&mut world.sim.strings, 1);
+        let strings = &mut world.sim.strings;
+        if second {
+            players.names.as_mut().unwrap().swbf2 = Some(Swbf2Names::new(strings));
+        }
+        let mut keys = Vec::new();
+        if forward > 0. { keys.push(strings.intern_str("KeyW")); }
+        if right > 0. { keys.push(strings.intern_str("KeyD")); }
+        if sprint { keys.push(strings.intern_str("ShiftLeft")); }
+        let presses = if sprint { vec![] } else { vec![strings.intern_str(if second { "roll" } else { "jump" })] };
+        let mut player = Player::new(0, 0., 4);
+        assert!(player.controls.accept(1., 1., 1., &keys, &presses));
+        let key = players.admit(player).unwrap();
+        let command = Command { gamepad: Some(([0., 0., right, -forward], 0)), ..Default::default() };
+        apply(&mut world, &mut players, key, unit, &command, &[], 1., 1., 0.);
+        let shadow = &players.shadows[unit.slot as usize];
+        let intent = shadow.intent.as_ref().unwrap();
+        let input = MoveInput { forward: intent.forward, right: intent.right, jump: intent.jump, ..Default::default() };
+        let (floor, mut collision) = floor();
+        let mut body = gesture_start(sprint);
+        let tuning = tuning();
+        let mut state = State::new(&tuning);
+        let profile = second.then_some(Step {
+            actions: Actions { sprint: shadow.swbf2.sprint, roll: shadow.swbf2.roll, ai: false },
+            tuning: &tuning, state: &mut state, override_: None,
+        });
+        tick_soldier_in(&mut world.movement, &mut collision, &mut body, &input, DT, floor as usize, -1, profile).unwrap();
+        assert_eq!(state.sprint_time.is_some(), sprint && expected);
+        assert_eq!(state.roll.map(|r| r.direction), (second && !sprint && expected).then_some(RollDirection::Right));
+        assert_eq!(body.dive == 1., !second && expected);
+        assert_eq!(body.air.is_some(), !second && !expected);
+        assert_eq!([intent.forward, intent.right], [forward, right]);
+    });
 }
 
 #[test]
@@ -154,7 +220,7 @@ fn foot_stick_side_dive_and_roll_survive_two_commands_on_one_tick() {
         let side = ClientCommand {
             tick: 1.,
             held: RIGHT,
-            foot_axes: [0.02, 0.35],
+            foot_axes: [0.02, 0.95],
             ..Default::default()
         };
         let press = ClientCommand {

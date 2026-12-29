@@ -22,6 +22,11 @@ pub use combat::{InputLockMask, MovementOverride};
 #[cfg(test)]
 mod tests;
 
+/// Strength required to request a sprint or roll, after controller tuning.
+pub fn strong_input(forward: f64, right: f64) -> bool {
+    forward * forward + right * right >= 0.81
+}
+
 // Contact geometry still needs in-game measurements.
 const PROVISIONAL_FORWARD_ROLL_SIDE_RATIO: f64 = 1.0;
 const PROVISIONAL_STANDING_BRAKE: f64 = STAND_MODE.brake;
@@ -797,7 +802,7 @@ impl Mover {
             && state.unsupported_time.is_some_and(|t| t < SWBF2_UNSUPPORTED_GRACE);
         let f = clamp(input.forward, -1.0, 1.0);
         let s = clamp(input.right, -1.0, 1.0);
-        let directed = f * f + s * s >= 0.81;
+        let directed = strong_input(f, s);
         let stick_roll = !land_cooling && actions.roll && directed && (f > 0.0 || s.abs() > -0.839 * f);
         let try_roll = on_foot && state.roll.is_none() && (controls.force_roll.is_some() || stick_roll);
         if try_roll && tuning.roll_speed_factor > 0.0 && tuning.roll_frames > 0

@@ -314,7 +314,7 @@ impl PendingInfantry {
             melee_held: self.controls.melee_held,
             ..Default::default()
         };
-        let [forward, right] = bfe_sim::client::infantry_movement(self.held, self.foot_axes, &controls);
+        let [forward, right] = bfe_sim::client::infantry_movement(self.held, self.foot_axes);
         HeldInfantry { forward, right, controls }
     }
 }
@@ -1491,6 +1491,8 @@ impl Sender {
                 let mut prev = self.last_acked_infantry;
                 let mut pending_mouse_yaw = 0.;
                 let mut earlier = None;
+                let mut group_end = 0;
+                let mut analog = false;
                 for i in 0..self.infantry_count {
                     let idx = ((self.infantry_at + i) % 128) as usize;
                     let mut p = self.infantry_pending[idx];
@@ -1511,19 +1513,23 @@ impl Sender {
                     let dy = wrap_delta(body.aim_yaw - yaw_before);
                     self.infantry_pending[idx].mouse_yaw = dy;
                     pending_mouse_yaw += dy;
-                    // Every command owns its look. Only the last command at
-                    // a tick steps the soldier, with all that tick's presses.
-                    if i + 1 < self.infantry_count && self.infantry_pending[(idx + 1) % 128].tick == p.tick {
+                    // Fold a shared stamp only for stick movement. Keyboard-only
+                    // turns keep the posture reached after each command.
+                    if i == group_end {
+                        analog = false;
+                        while group_end < self.infantry_count {
+                            let next = &self.infantry_pending[((self.infantry_at + group_end) % 128) as usize];
+                            if next.tick != p.tick { break; }
+                            analog |= next.foot_axes != [0.; 2];
+                            group_end += 1;
+                        }
+                    }
+                    if analog && i + 1 < group_end {
                         earlier = Some(p);
                         continue;
                     }
                     prev = p.held_only();
-                    let [forward, right] = if p.controls.roll {
-                        bfe_sim::client::infantry_movement(p.held, p.foot_axes, &p.controls)
-                    } else {
-                        [prev.forward, prev.right]
-                    };
-                    pred.step(model, forward, right, p.jump, p.crouch, p.controls, body.aim_yaw, 1. / 60.);
+                    pred.step(model, prev.forward, prev.right, p.jump, p.crouch, p.controls, body.aim_yaw, 1. / 60.);
                     cur_tick = p.tick.max(cur_tick + 1.);
                 }
                 let current_scale = pred.scale(model);
@@ -2711,7 +2717,7 @@ mod tests {
         receiver.own.air = 0;
         let mut auth_pred = TurnPredictor::from_sample(Posture::Stand, None, [0.; 3], 0., &sample(false, false));
         receiver.infantry = Some(sample(false, false));
-        // A tap and a light side push on one stamp. Both looks use the
+        // A tap and a strong side push on one stamp. Both looks use the
         // standing turn speed. Only the next tick sees the roll's speed.
         sender.infantry_pending[0] = PendingInfantry {
             tick: 1., x: 2., zoom: 1., scale: 1.,
@@ -2720,13 +2726,19 @@ mod tests {
         };
         sender.infantry_pending[1] = PendingInfantry {
             tick: 1., x: 3., zoom: 1., scale: 1.,
-            held: bfe_sim::client::RIGHT, foot_axes: [0.01, 0.35],
+            held: bfe_sim::client::RIGHT, foot_axes: [0.01, 0.95],
             ..Default::default()
         };
         sender.infantry_count = 2;
         sender.preview(&receiver);
         assert!((-sender.yaw - rate * 5.).abs() < 1e-12);
         assert!((-sender.per_count - rate * scales.roll).abs() < 1e-12);
+        // Keyboard-only commands still preview each turn with the posture
+        // reached after the preceding command, even on a shared stamp.
+        sender.infantry_pending[0].held = bfe_sim::client::RIGHT;
+        sender.infantry_pending[1].foot_axes = [0.; 2];
+        sender.preview(&receiver);
+        assert!((-sender.yaw - rate * (2. + 3. * scales.roll)).abs() < 1e-12);
         sender.infantry_count = 0;
         sender.preview(&receiver);
         let mut auth = Soldier { max_turn, pitch_limits: [-0.8, 1.1], ..Default::default() };

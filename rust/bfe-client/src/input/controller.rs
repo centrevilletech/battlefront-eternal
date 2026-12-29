@@ -534,10 +534,10 @@ impl Controller {
                         cmd.held |= 1 << Held::Space as u8;
                     }
                     if a == Action::Crouch && tap {
-                        // The original roll accepts any push outside the dead zone. When the
-                        // player raises the threshold, an ignored push should still crouch.
-                        let roll_cutoff = if threshold > DEFAULT_MOVEMENT_THRESHOLD { cutoff } else { 0. };
-                        if second && travel.iter().any(|v| v.abs() > roll_cutoff) {
+                        // A light push still crouches. Use the same strength
+                        // check as the soldier for the shared crouch/roll button.
+                        let [forward, right] = cmd.foot_axes;
+                        if second && bfe_sim::movement::soldier::swbf2::strong_input(forward, right) {
                             extra.roll = true;
                             continue;
                         }
@@ -690,8 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn foot_stick_sprint_uses_full_travel_and_releasing_it_restores_the_push() {
-        use bfe_sim::units::infantry::Controls;
+    fn foot_stick_sprint_keeps_the_requested_travel() {
         for y in [-0.263, -0.5, -0.9] {
             let mut input = BattleInput::default();
             input.controller.occupy(Swbf2, Infantry);
@@ -700,12 +699,11 @@ mod tests {
                 input.pad_button(PadKey::Ls, sprint);
                 let ((mut cmd, ..), extra) = input.sample_battle(tick, 1, true, 1., 1., false);
                 assert_eq!(extra.sprint, sprint);
-                let controls = Controls { sprint: extra.sprint, ..Default::default() };
-                let movement = bfe_sim::client::infantry_movement(cmd.held, cmd.foot_axes, &controls);
+                let movement = bfe_sim::client::infantry_movement(cmd.held, cmd.foot_axes);
                 extra.put(&mut cmd);
                 assert_eq!(cmd.held & bfe_sim::client::SPRINT != 0, sprint);
                 assert!(cmd.foot_axes[0] > 0. && cmd.foot_axes[0] < 0.9);
-                assert_eq!(movement, if sprint { [1., 0.] } else { cmd.foot_axes });
+                assert_eq!(movement, cmd.foot_axes);
             }
         }
     }
@@ -715,7 +713,7 @@ mod tests {
         for (game, button) in [(Swbf1, PadKey::South), (Swbf2, PadKey::East)] {
             let mut input = BattleInput::default();
             input.controller.occupy(game, Infantry);
-            input.controller.axes[0] = 0.5;
+            input.controller.axes[0] = 0.97;
             input.pad_button(button, true);
             let ((cmd, ..), extra) = input.sample_battle(1, 1, true, 1., 1., false);
             assert_eq!(extra.roll, game == Swbf2);
@@ -723,7 +721,7 @@ mod tests {
             assert_ne!(cmd.held & (1 << Held::Right as u8), 0);
             let ((next, ..), _) = input.sample_battle(2, 1, true, 1., 1., false);
             assert_eq!(cmd.foot_axes, next.foot_axes);
-            assert!(next.foot_axes[1] > 0. && next.foot_axes[1] < 0.5);
+            assert!(next.foot_axes[1] > 0.9 && next.foot_axes[1] < 1.);
         }
     }
 
@@ -741,15 +739,17 @@ mod tests {
         };
         let forward = 1 << Held::Forward as u8;
         // 18% dead zone plus 10% of the remaining travel. A light push used to allow a roll.
-        assert_eq!(sample(&mut input, -0.261), (0, false, true, false));
-        assert_eq!(sample(&mut input, -0.263), (forward, true, true, false));
+        assert_eq!(sample(&mut input, -0.261), (0, false, false, true));
+        assert_eq!(sample(&mut input, -0.263), (forward, true, false, true));
+        assert_eq!(sample(&mut input, -0.926), (forward, true, false, true));
+        assert_eq!(sample(&mut input, -0.927), (forward, true, true, false));
         input.controller.tuning.dead_zone = 25;
         input.controller.tuning.movement_threshold = 50;
         assert_eq!(sample(&mut input, -0.625), (0, false, false, true));
-        assert_eq!(sample(&mut input, -0.626), (forward, true, true, false));
+        assert_eq!(sample(&mut input, -0.626), (forward, true, false, true));
         input.controller.tuning.movement_threshold = 0;
         assert_eq!(sample(&mut input, -0.25), (0, false, false, true));
-        assert_eq!(sample(&mut input, -0.251), (forward, true, true, false));
+        assert_eq!(sample(&mut input, -0.251), (forward, true, false, true));
     }
 
     #[test]

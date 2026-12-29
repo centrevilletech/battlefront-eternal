@@ -59,8 +59,9 @@ fn a_claimed_controller_changes_only_bounded_foot_movement_in_either_game() {
 
 #[test]
 fn foot_stick_never_revives_cleared_holds_or_accepts_invalid_axes() {
-    use crate::players::commands::{foot_movement, FootAction};
-    let run = |keys, stick| foot_movement(keys, stick, FootAction::Swbf2 { sprint: true, roll: false });
+    use crate::players::commands::foot_movement as run;
+    let tiny = 0.0_f64.next_up();
+    assert_eq!(run([1., 0.], [tiny, -tiny]), [tiny, -tiny]);
     assert_eq!(run([0.; 2], [1., 0.]), [0.; 2]);
     let keys = [1., -1.];
     for axis in [f64::NAN, f64::INFINITY, -1.01, 1.01] {
@@ -143,10 +144,12 @@ fn foot_stick_commands_keep_the_merged_gesture_in_local_and_network_play() {
             if droid {
                 assert_eq!(movement, [1., 0.]);
             } else if sprint {
-                assert!((jsrt::js_hypot2(intent.forward, intent.right) - 1.).abs() < 1e-12);
-                assert!((intent.right / intent.forward - 0.075).abs() < 1e-12);
+                assert_eq!(movement, [0.4, 0.03]);
+                let mut controls = world.input.mailboxes.get_mut(slot).unwrap().infantry_controls(life);
+                shadow.swbf2.take_into(&mut controls);
+                assert!(controls.sprint);
             } else {
-                assert_eq!(movement, [0., 1.]);
+                assert_eq!(movement, [0.03, 0.4]);
                 if second {
                     let mailbox = world.input.mailboxes.get_mut(slot).unwrap();
                     for expected in [true, false] {
