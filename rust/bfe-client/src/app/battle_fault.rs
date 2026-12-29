@@ -51,6 +51,11 @@ fn prepared_files(error: &str) -> bool {
     if detail.contains("geometry index exceeds vertex storage") {
         return true;
     }
+    // The system refused for want of memory or open files, or another program holds the file
+    // (32 is Windows' sharing violation): the file itself is fine.
+    if [8, 12, 23, 24, 32, 1450, 1455].iter().any(|code| detail.contains(&format!("(os error {code})"))) {
+        return false;
+    }
     let path = detail.strip_prefix("404 ").or_else(|| detail.strip_prefix("asset ")).unwrap_or(detail);
     let path = path.trim_start_matches('/');
     ["maps/", "sides/", "common/", "firstperson/"].iter().any(|root| path.starts_with(root))
@@ -62,7 +67,15 @@ fn prepared_files(error: &str) -> bool {
             | "mission entry is absent from the selected world" | "executed mission setup differs from prepared chain")
 }
 
-const PREPARED_FILES: &str = "Some prepared files may be missing, damaged or out of date. If you use mods, try Classic Only in Mods. If that works, prepare your mods again. Otherwise, open Game Content. Choose Repair Content if offered, or prepare the game again. Details are in battle-errors.log.";
+/// The file check compares names and sizes, so it can find nothing wrong with a damaged file, and a
+/// mod's own map is not there with Classic Only on: the advice says what is next in both cases.
+const PREPARED_FILES: &str = "Some prepared files may be missing, damaged or out of date. If you use mods, try Classic Only in Mods. If that helps, or this map comes from a mod, prepare your mods again. Otherwise, open Game Content and choose Repair Content. If that is not offered or does not help, prepare the game again. If it still fails, please report it with the latest entry in battle-errors.log.";
+
+/// `opening` and the advice for unreadable files, both in the menus' language: it names their buttons.
+fn prepared_message(opening: &str, name: &str) -> String {
+    use super::text_language::caption;
+    format!("{} {}", caption(opening).replace("{name}", name), caption(PREPARED_FILES))
+}
 
 const GRAPHICS: &str = "the graphics driver of this computer refused part of the game's drawing code. Your game files are fine: this is a fault in Battlefront Eternal. Please report it with the file battle-errors.log from the game's log folder. A newer graphics driver may also help.";
 
@@ -72,7 +85,7 @@ const GRAPHICS: &str = "the graphics driver of this computer refused part of the
 pub fn battle_message(fault: Fault, name: &str) -> String {
     match fault {
         Fault::Graphics => format!("{name} could not start: {GRAPHICS}"),
-        Fault::PreparedFiles => format!("{name} could not start. {PREPARED_FILES}"),
+        Fault::PreparedFiles => prepared_message("{name} could not start.", name),
         Fault::Other => format!(
             "{name} could not start. Try again. If it happens again, please report it with the latest entry in battle-errors.log from {LOGS}."
         ),
@@ -84,7 +97,7 @@ pub fn battle_message(fault: Fault, name: &str) -> String {
 pub fn join_message(fault: Fault, error: &str) -> String {
     match fault {
         Fault::Graphics => format!("The battle could not start: {GRAPHICS}"),
-        Fault::PreparedFiles => format!("Could not join the battle. {PREPARED_FILES}"),
+        Fault::PreparedFiles => prepared_message("Could not join the battle.", ""),
         Fault::Other => format!("Could not join the battle: {error}"),
     }
 }
@@ -101,7 +114,7 @@ const LOGS: &str = if cfg!(windows) {
 pub fn stopped_message(fault: Fault) -> String {
     match fault {
         Fault::Graphics => format!("The battle stopped: {GRAPHICS}"),
-        Fault::PreparedFiles => format!("The battle stopped. {PREPARED_FILES}"),
+        Fault::PreparedFiles => prepared_message("The battle stopped.", ""),
         Fault::Other => format!("The battle stopped because of a fault in Battlefront Eternal. The reason is saved in {LOGS}. Please report it with the files battle-errors.log and client.log."),
     }
 }
@@ -203,8 +216,31 @@ mod tests {
             assert!(message.contains("Game Content") && message.contains("Repair Content"), "{error}: {message}");
             assert!(message.contains("Classic Only") && !message.contains(error), "{message}");
         }
-        for error in ["Content: invalid mission preferences", "the server is full", "HTTP 404 /join"] {
+        for error in [
+            "Content: invalid mission preferences", "the server is full", "HTTP 404 /join",
+            "asset maps/cor1/geom.bin: Too many open files (os error 24)",
+            "asset maps/cor1/geom.bin: Cannot allocate memory (os error 12)",
+        ] {
             assert_eq!(fault(error), Fault::Other);
+        }
+    }
+
+    /// The advice names buttons, so it is told in the language they are drawn in.
+    #[test]
+    fn the_repair_advice_is_in_every_menu_language() {
+        for (raw, content, classic) in [
+            (include_str!("catalogue-de.json"), "Spielinhalte", "Nur Originalspiel"),
+            (include_str!("catalogue-fr.json"), "Contenu du jeu", "Mode classique uniquement"),
+        ] {
+            let words: std::collections::HashMap<String, String> = serde_json::from_str(raw).unwrap();
+            let advice = &words[PREPARED_FILES];
+            assert!(advice.contains(content) && advice.contains(classic) && advice.contains("Repair Content"), "{advice}");
+            assert_eq!(words["GAME CONTENT"], content.to_uppercase());
+            assert_eq!(words["CLASSIC ONLY"], classic.to_uppercase());
+            assert!(words["{name} could not start."].contains("{name}"));
+            for opening in ["Could not join the battle.", "The battle stopped."] {
+                assert!(words.contains_key(opening), "{opening}");
+            }
         }
     }
 

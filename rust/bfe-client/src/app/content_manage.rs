@@ -478,7 +478,7 @@ impl ContentManager {
             if needs_attention {
                 v.detail = "Content check found items that need attention below. REPAIR CONTENT rebuilds only what is missing or out of date; PREPARE AGAIN rebuilds a game fresh from your copy beside your current library and swaps it in when done.".into();
             } else {
-                v.detail = "All prepared files matched their receipts. You can still prepare either game or both again fresh from your copy (rebuilt beside your current library and swapped in when done; nothing is changed in your game folder).".into();
+                v.detail = "The check found nothing wrong. It does not read every file in full, so if a battle still cannot read its files, prepare that game again. You can prepare either game or both again fresh from your copy (rebuilt beside your current library and swapped in when done; nothing is changed in your game folder).".into();
             }
         } else if needs_attention {
             v.detail = "Some prepared game files need attention below. Check or repair them, or prepare again fresh from your copy beside your current library.".into();
