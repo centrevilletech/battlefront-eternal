@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from threading import Lock
 
 from zero_hash import fnv1a
 from zero_hud2 import ConfigError, _write_family_hud, config_chunks, read_archive, to_jsonable, write_json
@@ -22,6 +23,7 @@ from zero_mod_replace import (
     extract_replaced_streams,
     sound_affected_maps,
 )
+from zero_mod_sound import settle
 from zero_paths import child, resolve
 from zero_retry import replace, rmtree
 
@@ -451,6 +453,8 @@ def _prepare_audio_subset(
                 mpaths.append(p)
             work_items.append((map_id, mpaths))
 
+        written, install_lock = [], Lock()
+
         def run_one(item):
             map_id, mpaths = item
             work = scratch / f"work-{map_id}"
@@ -460,14 +464,19 @@ def _prepare_audio_subset(
             res = run_tool("extract.py", map_id, "--only", "audio", *flags, env=env)
             if not res:
                 return False
-            for src in sorted(p for p in work.rglob("*") if p.is_file()):
-                rel = src.relative_to(work).as_posix()
-                # Skip shared index.json and streams (only per-bank sound.json/bank.bin needed).
-                if rel == "audio/index.json" or rel.startswith("audio/streams/"):
-                    continue
-                target = dest_dir / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                replace(src, target)
+            with install_lock:
+                settle(work, dest_dir, map_id, written)
+                files = []
+                for src in sorted(p for p in work.rglob("*") if p.is_file()):
+                    rel = src.relative_to(work).as_posix()
+                    # Skip shared index.json and streams (only per-bank sound.json/bank.bin needed).
+                    if rel == "audio/index.json" or rel.startswith("audio/streams/"):
+                        continue
+                    target = dest_dir / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    replace(src, target)
+                    files.append(rel)
+                written.append((map_id, files))
             return True
 
         workers = max(1, min(int(jobs or 1), len(work_items)))

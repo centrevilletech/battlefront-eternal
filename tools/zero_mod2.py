@@ -80,7 +80,8 @@ RECEIPT = ".prepare-mod.json"
 # 10 resolves nested side archives and the classes a mission selects from its packages.
 # 11 keeps direct Entity armies and whole-file reads alongside named packages.
 # 13 prepares an unfinished mod's models again: some held normals that are not numbers.
-RECEIPT_VERSION = 13
+# 14 keeps every map's sounds in a sound bank several maps write.
+RECEIPT_VERSION = 14
 # The Shader Patch settings a mod ships, and the post effects prepared from them.
 SHADER_PATCH = "BFE_MOD_SHADER_PATCH"
 MOD_NAME = "BFE_MOD_NAME"
@@ -1400,9 +1401,12 @@ def menu_missions(rows, finished, locl, unavailable=()):
     return list(missions.values())
 
 
-def install(work, root):
-    """Move what one step wrote into the mod's folder, its sound index merged with the others'."""
+def install(work, root, key="", written=()):
+    """Move what one step wrote into the mod's folder, its sound index merged with the others'. Maps
+    prepared side by side can write the same sound: `written` has the files of the steps before it."""
     from zero_outputs2 import SOUND_INDEX, merge_sound_index
+    if key.startswith(("map:", "audio:")) or key == "sound-streams":
+        zero_mod_sound.settle(work, root, key, written)
     installed = []
     for path in sorted(p for p in work.rglob("*") if p.is_file()):
         rel = path.relative_to(work).as_posix()
@@ -1946,7 +1950,7 @@ def prepare_mod(args):
                     result = action(work)
                     if result:
                         with install_lock:
-                            products.append([STEP.item[0], install(work, PUBLIC)])
+                            products.append([STEP.item[0], install(work, PUBLIC, STEP.item[0], products)])
                     elif optional and addon_content_error(result):
                         return Skipped(True, [why(result)])
                     return result

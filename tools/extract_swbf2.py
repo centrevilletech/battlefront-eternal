@@ -3190,6 +3190,7 @@ def write_mission_audio(map_id, manifest, sides):
     from extract import map_archive, side_archive
     from zero_sound import write_audio
     import zero_sound2
+    from zero_mod_sound import combine_with
 
     if not manifest or not manifest.get("script"):
         raise ValueError("A recorded mission is required for audio")
@@ -3218,6 +3219,8 @@ def write_mission_audio(map_id, manifest, sides):
                          class_sections=sources, world_spans=world_spans, mission_reader=zero_sound2.mission_audio,
                          config_reader=zero_sound2.config_objects,
                          class_reader=lambda *read: zero_sound2.class_sounds(*read, memo=CLASSES),
-                         own_record=True)
+                         own_record=True,
+                         # A mod's map can name one bank for missions that add different ones to it.
+                         combine=combine_with if os.environ.get("BFE_BASE_CONTENT") else None)
     if result is None:
         raise ValueError(f"{map_id}: could not extract the mission's sound bank {', '.join(assets['sound'])}")

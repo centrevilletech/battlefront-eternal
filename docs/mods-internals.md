@@ -433,6 +433,12 @@ Before it finishes, every prepared file must still be as its last writer left
 it, and the error names the first that is not. Maps that share a sound can
 spell its name in different letter case. Preparation counts those spellings
 as one file only if they refer to the same directory entry on disk.
+Maps are prepared side by side and several can write one sound bank. The bank's
+`sound.json` and `bank.bin` then hold the sound objects, samples, streams and
+class sounds of all of them, the same whichever map finishes first and after a
+resumed run (`settle` in `tools/zero_mod_sound.py`). Two maps that give one name
+different content share one of the two, chosen by the content alone. A stream
+that several steps write is the one of the step with the greatest key.
 For a 2004 battle, preparation checks both primary teams against the
 soldiers in the finished armies. Missing choices are omitted. If a declared
 roster has no usable soldiers, the notes name the battle, team and army

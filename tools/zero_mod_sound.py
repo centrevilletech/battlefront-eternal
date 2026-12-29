@@ -62,6 +62,146 @@ def bank_streams(audio, bank):
     return [name for name in manifest.get("streams", []) if isinstance(name, str) and name]
 
 
+def _plain(value, sort=False):
+    return json.dumps(value, sort_keys=sort)
+
+
+def _later(one, other):
+    """The same one of two different values, whichever comes first."""
+    return max(one, other, key=lambda value: (_plain(value, True), _plain(value)))
+
+
+def _union(one, other, choose=_later):
+    """Both records' entries. A pair written alike stays as written."""
+    if _plain(one) == _plain(other):
+        return one
+    return {key: choose(one[key], other[key]) if key in one and key in other else (one if key in one else other)[key]
+            for key in sorted(one.keys() | other.keys())}
+
+
+def _all_objects(one, other):
+    """Both banks' sound objects by type and name. The battle finds what an object inherits only
+    among those before it, and keeps the first of a name a bank repeats."""
+    if _plain(one) == _plain(other):
+        return one
+    found = {}
+    for objects in (one, other):
+        own = {}
+        for item in objects:
+            name = item.get("Name")
+            own.setdefault((str(item.get("type")), _plain(name), _plain(item, True) if name is None else ""), item)
+        found = {**found, **{key: _later(found[key], item) if key in found else item for key, item in own.items()}}
+    parents = {}
+    for (kind, _, _), item in sorted(found.items(), key=lambda row: row[0]):
+        for name in item["Name"] if isinstance(item.get("Name"), list) else [item.get("Name")]:
+            parents.setdefault((kind, _plain(name)), item)
+
+    def depth(key):
+        seen, item = set(), found[key]
+        while item is not None and id(item) not in seen:
+            seen.add(id(item))
+            item = parents.get((key[0], _plain(item["Inherit"]))) if item.get("Inherit") else None
+        return len(seen)
+    return [found[key] for key in sorted(found, key=lambda key: (depth(key), key))]
+
+
+def _all_samples(one, one_pcm, other, other_pcm):
+    """Both banks' samples and the bank that holds them. Two equal banks stay as they are, so one
+    the library has is still found to be the library's."""
+    if _plain(one) == _plain(other) and one_pcm == other_pcm:
+        return one, one_pcm
+    found = {}
+    for samples, pcm in ((one, one_pcm), (other, other_pcm)):
+        for ident, (offset, frames, rate) in samples.items():
+            row = (frames, rate, bytes(pcm[offset:offset + frames * 2]))
+            found[ident] = max(found.get(ident, row), row, key=lambda r: (r[0], r[2], _plain(r[1])))
+    pcm, spans, samples = bytearray(), {}, {}
+    for ident, (frames, rate, data) in sorted(found.items()):
+        if data not in spans:
+            spans[data] = len(pcm)
+            pcm += data
+            pcm += bytes(-len(pcm) % 4)
+        samples[ident] = [spans[data], frames, rate]
+    return samples, bytes(pcm)
+
+
+def combine(one, one_pcm, other, other_pcm):
+    """One sound record and bank with all that two missions' records of one sub-level hold.
+
+    The result depends on neither the order of the two nor, for more of them, the order they are
+    combined in: maps finish in any order, and a resumed preparation adds to what is there. Where
+    two give one name different content, one is chosen by the content alone. The parts that describe
+    a single battle (its map, armies, mission and world) are the greatest map ID's together."""
+    one, other = (json.loads(_plain(record)) for record in (one, other))
+    battle = lambda record: {key: record.get(key) for key in ("sublevel", "map", "sides", "mission", "world")}
+    own = max(one, other, key=lambda record: (str(record.get("map")), _plain(battle(record), True), _plain(battle(record))))
+    samples, pcm = _all_samples(one["samples"], one_pcm, other["samples"], other_pcm)
+    return {**own,
+            "objects": _all_objects(one["objects"], other["objects"]),
+            "samples": samples,
+            "streams": sorted(set(one["streams"]) | set(other["streams"])),
+            "classes": _union(one["classes"], other["classes"], _union),
+            "names": _union(one["names"], other["names"])}, pcm
+
+
+def combine_with(folder, record, pcm):
+    """`record` and `pcm` with the sound already in `folder`, if it holds any."""
+    there = _read_json(folder / "sound.json")
+    if there is None or not (folder / "bank.bin").is_file():
+        return record, pcm
+    return combine(there, (folder / "bank.bin").read_bytes(), record, pcm)
+
+
+def _same_entry(one, other):
+    try:
+        return one.samefile(other)
+    except OSError:
+        return False
+
+
+def settle(work, root, key, written):
+    """Make what step `key` wrote under `work` independent of the order the steps end in, before it
+    is moved into `root`. Call it under the lock the move is made under.
+
+    A sound bank several maps play gets all their sounds. Of any other sound file (a stream, its
+    index) the step with the greatest key keeps its own. `written` has each earlier step's files."""
+    from zero_sound import write_bank, write_manifest
+    audio = work / "audio"
+    if not audio.is_dir():
+        return
+    for folder in sorted(p for p in audio.iterdir() if p.is_dir() and p.name not in SKIP_BANKS):
+        target = root / "audio" / folder.name
+        if not target.is_dir():
+            continue
+        # Maps can spell one bank in different letter case. Where the disk has one folder for them,
+        # its name must not be that of the map that ended first.
+        for path in target.parent.iterdir():
+            if path.name.casefold() == folder.name.casefold() and path.name < folder.name and _same_entry(path, target):
+                replace(path, target)
+        if not all((folder / name).is_file() for name in ("sound.json", "bank.bin")) or all(
+                _same_file(folder / name, target / name) for name in ("sound.json", "bank.bin")):
+            continue
+        record, pcm = combine_with(target, _read_json(folder / "sound.json"), (folder / "bank.bin").read_bytes())
+        write_bank(folder / "bank.bin", pcm)
+        write_manifest(folder / "sound.json", record)
+    mine = {}
+    for path in audio.rglob("*"):
+        parts = path.relative_to(audio).parts
+        if (path.is_file() and len(parts) > 1 and parts[0] != "enhanced"
+                and (parts[0] == "streams" or parts[-1] not in ("sound.json", "bank.bin"))):
+            mine[path.relative_to(work).as_posix()] = path
+    folded = {}
+    for rel in mine:
+        folded.setdefault(rel.casefold(), []).append(rel)
+    for other, files in written:
+        if other <= key:
+            continue
+        for theirs in files:
+            for rel in folded.get(theirs.casefold(), ()):
+                if rel in mine and (rel == theirs or _same_entry(root / rel, root / theirs)):
+                    mine.pop(rel).unlink()
+
+
 def _segment_length(index, key):
     offset, size, frames, rate = index["segments"][key]
     count = index.get("substreams", 1)
