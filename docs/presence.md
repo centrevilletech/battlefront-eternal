@@ -169,8 +169,10 @@ Open the existing application so installed copies keep using the same ID.
 
 Use the [approved app icon](https://battlefronteternal.com/images/app-icon.png),
 the gold-framed battle droid on a blue and red background. The packaging
-icons under `build/native/assets/` may still show the old chevrons. Check both
-places below and replace any outdated artwork with the full-size approved PNG.
+icons under `build/native/assets/` still show the old chevrons. Discord asks for
+images of at least 1024 × 1024 pixels and the linked copy is 256 × 256, so use
+it to recognize the artwork and upload the full-size original. Check both places
+below and replace any outdated artwork.
 
 - **General Information** holds the application icon.
 - **Rich Presence > Art Assets** holds the large image the client requests
