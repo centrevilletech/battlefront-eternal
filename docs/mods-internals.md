@@ -289,6 +289,7 @@ and reopening Mods retry interrupted removals, as does the next `bfeserver
 mods` command. They only clear profile entries if the original folder is still
 absent, and skip links and junctions in `mods/`, which may be a link itself.
 If another program holds a file open, close it and reopen Mods to retry.
+Removing another mod in the client retries it too.
 
 What two or more enabled mods both bring is listed as a conflict with the
 load order that decides it; nothing is guessed: a file they replace (the
