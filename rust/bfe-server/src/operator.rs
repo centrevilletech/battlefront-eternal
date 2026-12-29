@@ -457,6 +457,10 @@ pub trait OperatorControl: Send + Sync {
     fn announce(&self, text: &str);
     /// Triggers a battle restart on the current map rotation entry (`RESTART_DELAY_MS = 3000`).
     fn restart(&self) -> Result<(), String>;
+    /// Check occupancy and, if requested, close admission before initiating shutdown.
+    fn idle_for_update(&self, _stop: bool) -> bool {
+        false
+    }
     /// Initiates graceful server shutdown.
     fn stop(&self);
 }
@@ -658,7 +662,7 @@ fn handle_operator_connection(
 
 /// Dispatches a parsed `/admin` JSON command (`handleOperator`).
 ///
-/// Supported actions: `status`, `tunnel-offers`, `stop`, `restart`, `stats`, `metrics`,
+/// Supported actions include `status`, `tunnel-offers`, `idle`, `stop-if-empty`, `stop`, `restart`, `stats`, `metrics`,
 /// `reset-metrics`, `unban`, `ban`, `kick`, and `message`.
 pub fn execute_admin_command(
     cmd: &Value,
@@ -691,6 +695,13 @@ pub fn execute_admin_command(
             control.set_tunnel_offers(enabled)?;
             store.audit("tunnel-offers", None, if enabled { "resumed" } else { "paused" });
             Ok(json!({"ok": true, "tunnelOffersEnabled": enabled}))
+        }
+        "idle" | "stop-if-empty" => {
+            // A supervisor may only switch the exact child it is watching.
+            if cmd["pid"] != std::process::id() {
+                return Err("The server process has changed".into());
+            }
+            Ok(json!({"ok": true, "idle": control.idle_for_update(action == "stop-if-empty")}))
         }
         "stop" => {
             control.stop();

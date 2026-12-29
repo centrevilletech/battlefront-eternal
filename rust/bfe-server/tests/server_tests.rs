@@ -3940,6 +3940,82 @@ impl Drop for StartupService {
 fn operator_status_answers_without_configured_content() {
     let mut service = StartupService::spawn(temp_dir("startup-empty"));
     service.wait_status("setup");
+    let command = json!({"action":"stop-if-empty", "pid":service.child.id()});
+    assert_eq!(operator_request(&service.directory, &command, service.port).unwrap()["idle"], false);
+    service.wait_status("setup");
+}
+
+#[test]
+fn idle_update_waits_for_players_and_spectators_and_rechecks_before_stopping() {
+    use bfe_sim::wire::revisions::{Request, Supports, SUPPORTS};
+    let dir = temp_dir("idle-update");
+    let root = minimal_content_dir(&dir);
+    common::invented_battle(&bfe_family::GameFamily::Swbf2.content_dir(&root));
+    let game = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = game.local_addr().unwrap();
+    drop(game);
+    ServerConfig {
+        data: root.to_string_lossy().into_owned(),
+        rotation: vec!["swbf2/yard:cw:duel".into()],
+        game_port: Some(address.port()),
+        discovery: false,
+        master: String::new(),
+        ..Default::default()
+    }
+    .save_to_dir(&dir)
+    .unwrap();
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let mut service = StartupService::spawn(dir);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !service.status().is_ok_and(|s| s["multiplayerReady"] == true) {
+        assert!(Instant::now() < deadline, "{}", fs::read_to_string(service.directory.join("service.log")).unwrap());
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let pid = service.child.id();
+    let admin = |action: &str| {
+        let cmd = json!({"action":action, "pid":pid});
+        operator_request(&service.directory, &cmd, service.port).unwrap()["idle"].clone()
+    };
+    let wrong = json!({"action":"stop-if-empty", "pid":0});
+    assert!(operator_request(&service.directory, &wrong, service.port).is_err());
+
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.write_all(b"GET /info HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n").unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let info: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let token = bfe_content::mission::Query::parse(info["query"].as_str().unwrap()).get("match").to_string();
+    let request = Request { mode: "duel".into(), map: "swbf2/yard".into(), token, supports: Supports::of(SUPPORTS) };
+    for spectator in [false, true] {
+        assert_eq!(admin("idle"), true);
+        let mut hello = json!({
+            "name":"Late join", "protocol":layout_contract::PROTOCOL, "profile":layout_contract::PROFILE,
+            "simulation":layout_contract::SIMULATION, "content":info["fingerprint"], "battle":request.json()
+        });
+        if spectator {
+            hello["spectate"] = json!("scores");
+        }
+        let mut client = Endpoint::connect(&address.to_string(), Identity::generate().unwrap(),
+            identity.inner.id, &serde_json::to_vec(&hello).unwrap()).unwrap();
+        client.establish(Duration::from_secs(4), &mut |_, _, _, _| {}).unwrap();
+        assert_eq!(admin("stop-if-empty"), false);
+        assert_eq!(admin("idle"), false);
+        client.close(0, b"leaving");
+        let until = Instant::now() + Duration::from_secs(6);
+        while admin("idle") != true {
+            assert!(Instant::now() < until, "server never emptied");
+            let _ = client.pump(&mut |_, _, _, _| {});
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert_eq!(admin("stop-if-empty"), true);
+    let until = Instant::now() + Duration::from_secs(5);
+    while service.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < until, "idle server did not stop");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(service.child.wait().unwrap().success());
 }
 
 // The build plays both games: what refuses a 2005 rotation is game data that
