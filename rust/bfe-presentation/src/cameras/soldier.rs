@@ -305,7 +305,7 @@ impl Soldier {
                     // the followed point (TrackCenter) trails him at that rate, while turning the view stays
                     // immediate.
                     let rate = SWBF2_MOVE_TENSION * if input.posture == 2 { 0.5 } else { 1.0 };
-                    if fresh || self.tracked.distance_to(&pivot) > SNAP_DISTANCE {
+                    if fresh || self.tracked.distance_to(&pivot) > SWBF2_SNAP_DISTANCE {
                         self.tracked = pivot;
                     } else {
                         self.tracked = mix(self.tracked, pivot, 1.0 - M::exp(-rate * dt));
@@ -317,7 +317,7 @@ impl Soldier {
                     // looks past, eases to where the soldier and the aim put it.
                     let wanted = plus(pivot, boom, 1.0);
                     if fresh || input.zoom > 1.0 || input.tension <= 0.0
-                        || self.place.distance_to(&wanted) > SNAP_DISTANCE
+                        || self.place.distance_to(&wanted) > TETHER_SNAP_DISTANCE
                     {
                         self.place = wanted;
                     } else {
@@ -470,8 +470,10 @@ pub fn clearance<C: Cast>(
 const PARALLEL_RAY_OFFSET: f64 = 0.4;
 /// 2005 game chase-camera place easing rate per camera axis (1/s): the section's MoveTension default.
 const SWBF2_MOVE_TENSION: f64 = 30.0;
-/// Chase camera: a target farther than this from the camera's place is taken at once (m).
-const SNAP_DISTANCE: f64 = 250.0;
+/// 2005 game chase camera: a target farther than this from the camera's place is taken at once (m).
+const SWBF2_SNAP_DISTANCE: f64 = 250.0;
+/// The same for the 2004 soldier's tethered camera (m).
+const TETHER_SNAP_DISTANCE: f64 = 80.0;
 /// 2004 soldier's unzoomed camera: the rate at which its view eases to the aim (1/s).
 const TETHER_AIM_TENSION: f64 = 30.0;
 /// Obstruction-fraction hold band while obstructed.

@@ -359,6 +359,46 @@ fn a_2004_soldier_camera_is_tethered_in_movement_and_turning() {
     assert!(cam.p.distance_to(&wanted.p) < 1e-9, "no trail when zoomed");
 }
 
+// The tether works both ways: he climbs up the screen as he leaves the ground,
+// and lands below his place before the camera comes down to him. What is left
+// to close does not depend on the frame rate, and closes half as fast prone.
+#[test]
+fn a_2004_soldier_camera_trails_a_jump_up_and_down_at_any_frame_rate() {
+    use bfe_presentation::cameras::{motion::Motion, soldier, Camera};
+    let (def, motion) = (soldier::Def::default(), Motion::default());
+    let mut world = World { casts: 0, random: 0, wall: false };
+    let input = |x: f64, y: f64, posture: usize| soldier::Input {
+        feet: Vector3::new(x, y, 0.), yaw: 0., pitch: 0., posture, zoom: 1., first: false, responsive: true, eye: None, crouch: 0., follow: 0., tension: 15.,
+    };
+    for hz in [30., 60., 144.] {
+        let mut cam = Camera { p: Vector3::new(0., 0., 0.), q: three::Quaternion::default(), up: Vector3::new(0., 1., 0.), fov: 65., aspect: 1.5, near: 0.3, far: 1000. };
+        let mut camera = soldier::Soldier::new();
+        camera.chase = Some(1.);
+        camera.frame::<V8, _>(1. / hz, &input(0., 0., 0), &def, &motion, &mut cam, &mut world);
+        let rest = cam.p;
+        // Take-off at 8 m/s under 18 m/s/s.
+        let (mut low, mut high, mut t, mut y) = (0_f64, 0_f64, 0., 1.);
+        while y > 0. {
+            t += 1. / hz;
+            y = (8. * t - 9. * t * t).max(0.);
+            camera.frame::<V8, _>(1. / hz, &input(0., y, 0), &def, &motion, &mut cam, &mut world);
+            let gap = cam.p.y - rest.y - y;
+            (low, high) = (low.min(gap), high.max(gap));
+        }
+        assert!((-0.4..-0.25).contains(&low), "{hz} Hz: behind him on the way up: {low}");
+        assert!((0.25..0.45).contains(&high), "{hz} Hz: above him on the way down: {high}");
+        for (posture, rate) in [(0, 15.), (2, 7.5)] {
+            camera.reset(&def);
+            camera.frame::<V8, _>(1. / hz, &input(0., 0., posture), &def, &motion, &mut cam, &mut world);
+            for _ in 0..(hz / 6.) as usize {
+                camera.frame::<V8, _>(1. / hz, &input(1., 0., posture), &def, &motion, &mut cam, &mut world);
+            }
+            let left = 1. - cam.p.x;
+            assert!((left - (-rate / 6_f64).exp()).abs() < 1e-9, "{hz} Hz posture {posture}: {left} left");
+        }
+    }
+}
+
 struct BoxWorld {
     boxes: Vec<([f64; 3], [f64; 3])>,
 }
@@ -1130,23 +1170,27 @@ fn prone_chase_clears_the_floor_but_still_sees_low_cover() {
         camera.lens = lens;
         let mut ground = Slope(x, z);
         camera.reset(&def);
-        // Settled, then tethered: the eye trails the pitch, and still keeps clear of the ground.
+        // At once, then tethered: the eye trails the pitch, keeps clear of the
+        // ground on every frame of it, and settles on the same near plane.
         for (tension, pitch) in [0., 15.].into_iter().flat_map(|t| [0.4, 0.25, 0.05, 0., -0.4].map(|p| (t, p))) {
             (input.pitch, input.tension) = (pitch, tension);
-            camera.frame::<V8, _>(1. / 60., &input, &def, &motion, &mut cam, &mut ground);
-            let top = cam.near * v8math::tan(cam.fov * DEG * 0.5);
-            let height = |p: Vector3| p.y - x * p.x - z * p.z;
-            assert!(cam.near > 0.);
-            if tension == 0. && (z != 0. || pitch == -0.4) {
-                assert_eq!(cam.near, soldier::CHASE_NEAR);
-            } else if tension == 0. && pitch == 0.4 {
-                assert!(cam.near < soldier::CHASE_NEAR);
-            }
-            assert!(cam.p.z < -0.5, "pitch {pitch}: pulled into the soldier");
-            assert!(height(cam.p) >= -1e-8, "pitch {pitch}: eye {} m above ground", height(cam.p));
-            for dx in [-top * cam.aspect, top * cam.aspect] {
-                let corner = add(cam.p, rotate(Vector3::new(dx, -top, -cam.near), cam.q));
-                assert!(height(corner) >= -1e-8, "pitch {pitch}: corner {} m above ground", height(corner));
+            let frames = if tension == 0. { 1 } else { 90 };
+            for frame in 1..=frames {
+                camera.frame::<V8, _>(1. / 60., &input, &def, &motion, &mut cam, &mut ground);
+                let top = cam.near * v8math::tan(cam.fov * DEG * 0.5);
+                let height = |p: Vector3| p.y - x * p.x - z * p.z;
+                assert!(cam.near > 0.);
+                if frame == frames && (z != 0. || pitch == -0.4) {
+                    assert_eq!(cam.near, soldier::CHASE_NEAR);
+                } else if frame == frames && pitch == 0.4 {
+                    assert!(cam.near < soldier::CHASE_NEAR);
+                }
+                assert!(cam.p.z < -0.5, "pitch {pitch}: pulled into the soldier");
+                assert!(height(cam.p) >= -1e-8, "pitch {pitch}: eye {} m above ground", height(cam.p));
+                for dx in [-top * cam.aspect, top * cam.aspect] {
+                    let corner = add(cam.p, rotate(Vector3::new(dx, -top, -cam.near), cam.q));
+                    assert!(height(corner) >= -1e-8, "pitch {pitch}: corner {} m above ground", height(corner));
+                }
             }
         }
     }
