@@ -25,15 +25,6 @@ pub(super) struct TargetMemory {
 }
 
 impl TargetMemory {
-    /// An unmarked Space sighting lasts only as long as the visible surface is hit.
-    pub(super) fn panel<'a>(&'a mut self, unit: Option<Target<'a>>, space: Option<Target<'a>>, tick: u32, fraction: f32) -> Option<Target<'a>> {
-        if space.is_some() {
-            self.held = None;
-            return space;
-        }
-        self.observe(unit.as_ref(), tick, fraction).or(unit)
-    }
-
     /// The panel's target at `tick` (plus `fraction` of the next): none to add while the reticle
     /// holds one (the frame's own target is drawn), else the target it last held while that
     /// panel fades. A lock's own group is not this panel and is not kept.

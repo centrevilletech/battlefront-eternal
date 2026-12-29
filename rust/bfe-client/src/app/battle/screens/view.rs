@@ -1018,9 +1018,14 @@ mod tests {
         history.publish(&mut frame);
         receiver.space = Some(history);
         let mut memory = super::super::linger::TargetMemory::default();
+        let mut held = false;
         let mut read = |hud: &Hud, receiver: &Receiver, systems: &[mission::System]| {
             let target = space_target(hud, receiver, systems, &names, &catalog);
-            let t = memory.panel(None, target, 12, 0.)?;
+            // Lost, the panel only fades out as it last was, whatever became of the target since.
+            let fading = memory.observe(target.as_ref(), 12, 0.);
+            assert_eq!(fading.is_some_and(|t| t.fading.is_some()), target.is_none() && held);
+            held |= target.is_some();
+            let t = target?;
             let g = t.health?;
             Some((t.team, g.value.current, g.maximum, t.shielded))
         };
@@ -1031,7 +1036,7 @@ mod tests {
         assert_eq!(changed, Some((2, 17., 80., false)));
         assert_eq!(allocations, 0);
         let hit = hud.aimed_space.take();
-        assert_eq!(read(&hud, &receiver, &[]), None, "no stale panel");
+        assert_eq!(read(&hud, &receiver, &[]), None, "no stale reading");
         hud.aimed_space = hit;
         receiver.space.as_mut().unwrap().latest_mut().unwrap().mount = Some(0);
         assert_eq!(read(&hud, &receiver, &[]), None, "own craft");

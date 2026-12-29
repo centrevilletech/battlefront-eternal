@@ -779,6 +779,11 @@ mod tests {
         assert_eq!(sight(&mut collision, &bounds, &ships), Some(Surface::Craft(5, 8)));
         assert_eq!(sight(&mut collision, &bounds, &[]), Some(Surface::Body(building)));
         assert_eq!(sight(&mut collision, &bounds, &hidden), Some(Surface::Body(building)));
+        // A gunner looks past the gun he works, which stands in this world too.
+        let own_gun = i32::try_from(building).unwrap();
+        let past = aimed_surface(&mut collision, world, own_gun, &bounds,
+            Sight { eye, aim: [0.5, 1., -9.], weapon_origin: eye, far: 60. }, &hidden);
+        assert_eq!(past, Some(Surface::Craft(5, 8)));
 
         // With a solid mask it blocks both, unless the authored opening identifies
         // it as a shield. The craft lies beyond the remaining distance after that step.

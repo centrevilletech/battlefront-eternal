@@ -655,7 +655,9 @@ impl Live {
                 let space = (v.phase == Phase::Playing && v.target.is_none() && hud.aimed_space.is_some())
                     .then(|| view::space_target(hud, receiver, &state.systems, &self.names, &self.screens.catalog))
                     .flatten();
-                let target = self.target_memory.panel(v.target, space, state.tick, fraction);
+                let held = v.target.or(space);
+                // A target the reticle has just left keeps its panel while that fades.
+                let target = self.target_memory.observe(held.as_ref(), state.tick, fraction).or(held);
                 let aim = self.demo.apply(v.aim, state.tick);
                 let shown = bfe_battle_ui::battle2::BattleView { target, tooltip, aim, ..*v };
                 self.art
