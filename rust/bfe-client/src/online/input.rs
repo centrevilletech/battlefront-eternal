@@ -2763,6 +2763,27 @@ mod tests {
                 assert!((shown.aim_yaw - time.min(8.) * per_tick[0]).abs() < 1e-12, "{dt} frame {frame}");
                 assert!((shown.aim_pitch - time.min(8.) * per_tick[1]).abs() < 1e-12, "{dt} frame {frame}");
             }
+
+            // The world advanced over a hitch. Two commands now share a
+            // stamp. Only the second command's stick turn can be delayed.
+            sender.feedback(&mut r);
+            sender.local_next_tick(r.latest + 6.);
+            input.controller.axes = [0.; 4];
+            input.device.motion(7., 0.);
+            let ((cmd, look, flight, _), _) = input.sample_battle(30, 1, true, 1., 0.5, true);
+            assert_ne!(look.x, 0.);
+            sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+            let stamp = sender.command_tick();
+            let mouse_yaw = sender.fire_aim.unwrap()[0];
+            input.controller.axes = [0., 0., 0.3, 0.];
+            let ((cmd, look, flight, _), _) = input.sample_battle(31, 1, true, 1., 0.5, true);
+            sender.tick_local(&cmd, &look, &flight, None, input.controller.mouse_before_stick, &r, 0.);
+            assert_eq!(sender.command_tick(), stamp);
+            let end_yaw = sender.fire_aim.unwrap()[0];
+            assert_ne!(end_yaw, mouse_yaw);
+            sender.set_loose(&input.device.loose_look(), 0.5, true, 0.5);
+            sender.preview_local(&r, dt);
+            assert!((sender.yaw - (mouse_yaw + end_yaw) * 0.5).abs() < 1e-12);
         }
     }
 
