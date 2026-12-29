@@ -443,3 +443,22 @@ test("waitHealthy accepts a live server waiting for players and still rejects a 
     );
   }
 });
+
+test("waitHealthy needs fresh progress after loading, a reset or a tick wrap", async () => {
+  const contract = { schema: 1 };
+  const config = { health: "http://127.0.0.1:18450/healthz", healthTimeoutMs: 2000 };
+  // Older servers have no waitingForPlayers field.
+  const running = (tick) => ({ ok: true, status: "running", tick, multiplayerReady: true, networkContract: contract });
+  for (const samples of [
+    [running(1), { status: "loading" }, running(20), running(21)],
+    [running(1), running("2"), running(20), running(21)],
+    [running(100), running(0), running(21)],
+    [running(0xffff_ffff), running(0), running(21)],
+  ]) {
+    const result = await waitHealthy({
+      config, contract, pauseMs: 1,
+      fetchImpl: async () => Response.json(samples.shift()),
+    });
+    assert.equal(result.tick, 21);
+  }
+});
