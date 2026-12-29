@@ -54,11 +54,6 @@ everything protocol 4 adds for the 2005 game is in
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
-**Space crews after Preview 503.** In `bfe-sim-66`, a Battlefront II bot
-gunner can fly a ship that loses its pilot in flight once all human crew
-have left. This changes space battles in both AI modes. The wire format
-and 2004 battles are unchanged.
-
 **Bots, mods and matching copies after Preview 502.** Revision `bfe-sim-65`
 changes these results:
 - In Enhanced Battlefront (2004), bots choose command posts by walking distance
@@ -439,6 +434,11 @@ Direct damage blends linearly between steps. Each bolt keeps the damage
 set at release through any salvo delay and flight. The Hoth dish deals
 1,250 direct damage after one second and 1,800 after two, plus the same
 blast on impact. Update clients and servers together.
+
+**Space crews after Preview 503.** In `bfe-sim-66`, a Battlefront II bot
+gunner can fly a ship that loses its pilot in flight once all human crew
+have left. This changes space battles in both AI modes. The wire format
+and 2004 battles are unchanged.
 
 **Parked ships in Battlefront II.** Revision `bfe-sim-60` lets shots pass
 through a landed ship where nothing is drawn, such as a gunship's open bay,
