@@ -61,6 +61,11 @@ pilot in flight, the last eligible bot gunner takes the stick. Other riders
 keep their seats. These changes affect both AI modes. Ground battles,
 Battlefront (2004) and the wire layout are unchanged.
 
+**Space Capture the Flag after Preview 504.** In `bfe-sim-67`, Enhanced
+Battlefront II pilots can fly for a free flag and carry it to their
+team's scoring area. Classic flight orders, the mission's scoring rules
+and the wire format are unchanged.
+
 **The Bothan Spy after Preview 504.** Revision `bfe-sim-67` changes the
 Battlefront II stealth field.
 

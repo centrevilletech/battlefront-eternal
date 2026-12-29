@@ -1785,6 +1785,29 @@ tick's flight step consumes them. Nothing else of a craft is written.
   A pilot that has had no shot at a craft for 20 s (two craft circling each
   other) gives it up and leaves it alone for 15 s; an object no side reaches
   is left alone for as long. A sharp hull loss starts a barrel roll.
+- **Flags (Enhanced only).** In one-flag and two-flag space battles, one
+  bot per army flies for the flag. A carrier takes priority.
+  Otherwise the nearest pilot in the fight goes for a free flag the team
+  can take. Pilots repairing or evading fire stay on their current course.
+  The other pilots continue fighting. To avoid circling a nearby flag, the
+  pilot flies straight until the turn can pass through it, allowing 25%
+  extra turning room. If both armies approach the same flag, the farther
+  pilot gives way within 150 m. They trade priority after every ten seconds
+  spent giving way. This is an Eternal steering rule. The mission still
+  controls pickup, drops, returns and scoring.
+
+  The carrier aims for the first active region named by the team's
+  `CTFOffense` goals. A single active region marked for the team or for
+  everyone takes priority over inactive goals. If no active region is
+  marked directly, the pilot checks for a marked prop, as used in stock
+  space missions after pickup. The pilot aims for the centre of the one
+  active region containing the prop. A marker on the flag itself gives no
+  delivery order. With no active destination, the pilot uses the first
+  named goal or a single marked region. Without a destination the pilot
+  keeps fighting. On a delivery run the pilot skips repairs and
+  landing. A hull beyond the objective only diverts the craft when it needs
+  room to turn. The pilot still avoids moving asteroids. Classic pilots
+  keep their normal flight orders even if they happen to pick up a flag.
 - **Avoidance.** One flyer ray a tick alternates between the flight path (from
   the centre or a hull edge in turn: its widest point either side, and its own
   top and bottom, which every craft's hull has further over its middle than
