@@ -43,7 +43,7 @@ fn camera_angles(quaternion: &three::Quaternion, flying: bool) -> three::Euler {
     angles.set_from_quaternion(quaternion, Some(order));
     angles
 }
-pub(super) fn hull_heading(row: &[f64]) -> f64 {
+pub(crate) fn hull_heading(row: &[f64]) -> f64 {
     // Vehicle records carry a quaternion, not the soldier yaw field.
     let q = &row[r::QUATERNION..r::QUATERNION + 4];
     let mut angles = three::Euler::default();
