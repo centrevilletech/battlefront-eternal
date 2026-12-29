@@ -1651,8 +1651,9 @@ Several paths can share a name. The game uses the first one it loads: the
 base world's, then each mission layer's, in any letter case. The compact
 `spawns` table holds the last, so the reader takes a command post's points
 from the ordered `paths` lists when a later path of the name differs.
-Spawn yaw is twice `atan2(y, w)`. A region named in a post or by a script
-is likewise the first of its name.
+Spawn yaw is twice `atan2(y, w)`. A post's capture and kill regions,
+asteroid fields and bot goals likewise use the first matching region.
+`AddDeathRegion` and `RemoveRegion` still toggle every region of that name.
 
 A command post can name a spawn path or a capture region its mission does
 not have. The game keeps such a post: nobody spawns there without the path,
