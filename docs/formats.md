@@ -1647,11 +1647,19 @@ Path rotations `[a,b,c,d]` become `[c,d,a,-b]` in the same wxyz order
 as the binary spawn paths. Light and portal rotations become
 `[c,-d,a,-b]`. The format conventions come from swbf-unmunge.
 
-When a second path of the same name leaves a command post's `spawns`
-entry empty, the reader gets the first definition's points from that
-layer's ordered `paths` list, or from the base world's when the layer has
-no path of that name. Names match in any letter case. Spawn yaw is twice
-`atan2(y, w)`.
+Several paths can share a name. The game uses the first one it loads: the
+base world's, then each mission layer's, in any letter case. The compact
+`spawns` table holds the last, so the reader takes a command post's points
+from the ordered `paths` lists when a later path of the name differs.
+Spawn yaw is twice `atan2(y, w)`. A post's capture and kill regions,
+asteroid fields and bot goals likewise use the first matching region.
+`AddDeathRegion` and `RemoveRegion` still toggle every region of that name.
+
+A command post can name a spawn path or a capture region its mission does
+not have. The reader keeps the post and its owner. Without the path the
+post supplies no spawn points. Without the region it cannot be captured,
+but its owner can still use a valid spawn path. If a post names a spawn
+path and the map has no spawn paths at all, the reader refuses the map.
 
 | Chunk | Layout |
 | --- | --- |

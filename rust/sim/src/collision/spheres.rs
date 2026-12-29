@@ -755,7 +755,7 @@ fn overlaps_triangle(a: [f64; 3], b: [f64; 3], c: [f64; 3], center: [f64; 3], ra
 
 /// bvh.shapecast(overlapQuery): whether a triangle of the tree whose node
 /// bounds meet `bounds` comes within the radius of the center.
-fn tree_overlaps(s: &State, tree: usize, bounds: &Bounds, center: [f64; 3], radius_sq: f64, category: u8) -> bool {
+pub(crate) fn tree_overlaps(s: &State, tree: usize, bounds: &Bounds, center: [f64; 3], radius_sq: f64, category: u8) -> bool {
     visit_tree(s, tree, bounds, category, |a, b, c| overlaps_triangle(a, b, c, center, radius_sq))
 }
 

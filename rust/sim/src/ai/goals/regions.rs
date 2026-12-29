@@ -36,7 +36,7 @@ pub struct GoalRegions {
 }
 
 impl GoalRegions {
-    /// From named centres. A name given twice is ambiguous and never found.
+    /// From named centres. The first of a repeated name is the one found (a stable sort keeps their order).
     pub fn new(mut rows: Vec<(Box<[u8]>, Vec3)>) -> Self {
         rows.sort_by(|a, b| name_order(&a.0, &b.0));
         Self { rows }
@@ -60,10 +60,6 @@ impl GoalRegions {
 
     pub fn find(&self, name: &[u8]) -> Option<Vec3> {
         let start = self.rows.partition_point(|row| name_order(&row.0, name).is_lt());
-        let found = self.rows.get(start).filter(|row| name_order(&row.0, name).is_eq())?;
-        if self.rows.get(start + 1).is_some_and(|row| name_order(&row.0, name).is_eq()) {
-            return None;
-        }
-        Some(found.1)
+        self.rows.get(start).filter(|row| name_order(&row.0, name).is_eq()).map(|row| row.1)
     }
 }

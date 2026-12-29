@@ -639,12 +639,12 @@ fn regions_read_the_prepared_matrix_the_older_transform_and_a_centre() {
         "[{},{},{},{}]",
         r#"{"name":"Gate","matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 10.5,2.25,-3.0,1]}"#,
         r#"{"name":"yard","xfrm":[1,0,0, 0,1,0, 0,0,1, 4.0,1.0,6.0]}"#,
-        r#"{"name":"twice","center":[0,0,0]}"#,
+        r#"{"name":"twice","center":[7,2,-6]}"#,
         r#"{"name":"TWICE","center":[1,1,1]}"#
     )));
     assert_eq!(regions.find(b"gate"), Some(Vec3::new(10.5, 2.25, -3.0)));
     assert_eq!(regions.find(b"YARD"), Some(Vec3::new(4.0, 1.0, -6.0)));
-    assert_eq!(regions.find(b"twice"), None, "an ambiguous name is never found");
+    assert_eq!(regions.find(b"Twice"), Some(Vec3::new(7.0, 2.0, -6.0)), "the first of a name");
     assert_eq!(regions.find(b"absent"), None);
 }
 

@@ -279,16 +279,6 @@ pub fn read_property_pairs(value: Option<&Value>) -> Vec<(String, String)> {
     out
 }
 
-/// Space maps can place hidden control zones for auxiliary teams with no
-/// capture area or spawn points. Their named path may be absent on this map.
-fn auxiliary_control_zone(post: &Value) -> bool {
-    post.get("class").and_then(Value::as_str)
-        .is_some_and(|name| name.eq_ignore_ascii_case("com_bldg_invisible_controlzone"))
-        && post.get("team").and_then(Value::as_f64).is_some_and(|t| t == 3.0 || t == 4.0)
-        && ["capture", "captureRegion", "controlRegion", "spawnPoints"].iter()
-            .all(|key| post.get(key).is_none_or(Value::is_null))
-}
-
 /// The class supplies a 2005 post's defaults. Its placement can override each setting.
 fn post_settings(post: &mut Object, tables: [Option<&Object>; 2]) {
     let class = post.get("class").and_then(Value::as_str).and_then(|name| {
@@ -455,37 +445,34 @@ fn optional_object_strict<'a>(
     }
 }
 
-/// The compact table keeps the last path of a given name. If that left
-/// a post with no points, look up the first definition in the ordered paths,
-/// as the game does, in any letter case. `sources` holds the owning layer,
-/// then the base world: a layer's post may name a path only the base has.
-fn post_spawn_points(name: &str, points: &Value, sources: [&Object; 2], label: &str) -> Result<Value, String> {
-    if !matches!(points.as_array(), Some([])) {
+/// The compact `spawns` table holds the points of the last path of a name.
+/// The game takes the first, in any letter case, so read that one from
+/// `paths` (the base world's, then each active layer's, as the game loads
+/// them) wherever a later path of the name differs.
+fn first_path_points(name: &str, points: &Value, paths: &[Value], label: &str) -> Result<Value, String> {
+    let named: Vec<&Value> = paths.iter()
+        .filter(|path| path.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        .collect();
+    let [first, later @ ..] = named.as_slice() else { return Ok(points.clone()) };
+    if later.is_empty() {
         return Ok(points.clone());
     }
-    let mut first = None;
-    for source in sources {
-        if first.is_none() {
-            first = optional_array_strict(source, "paths", label)?.iter()
-                .find(|path| path.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name)));
-        }
-    }
-    let Some(nodes) = first.and_then(|p| p.get("nodes")).and_then(Value::as_array) else {
+    let first = path_points(first).ok_or_else(|| format!("{label}.paths: invalid spawn node in '{name}'"))?;
+    if later.iter().all(|path| path_points(path).as_ref() == Some(&first)) {
         return Ok(points.clone());
-    };
-    let mut recovered = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        let invalid = || format!("{label}.paths: invalid spawn node in '{name}'");
-        let position = node.get("position").and_then(Value::as_array).filter(|v| v.len() == 3).ok_or_else(invalid)?;
-        let rotation = node.get("rotation").and_then(Value::as_array).filter(|v| v.len() == 4).ok_or_else(invalid)?;
-        let [Some(w), Some(y)] = [0, 2].map(|i| rotation[i].as_f64().filter(|v| v.is_finite())) else {
-            return Err(invalid());
-        };
-        let mut point = position.to_vec();
-        point.push(Value::Number(2. * crate::js::js_atan2(y, w)));
-        recovered.push(Value::Array(Rc::new(point)));
     }
-    Ok(Value::Array(Rc::new(recovered)))
+    let numbers = |point: [f64; 4]| Value::Array(Rc::new(point.map(Value::Number).to_vec()));
+    Ok(Value::Array(Rc::new(first.into_iter().map(numbers).collect())))
+}
+
+/// A path's nodes as spawn points: position, then yaw. None when one is malformed.
+fn path_points(path: &Value) -> Option<Vec<[f64; 4]>> {
+    let number = |v: &Value| v.as_f64().filter(|n| n.is_finite());
+    path.get("nodes").and_then(Value::as_array).unwrap_or(&[]).iter().map(|node| {
+        let [x, y, z] = node.get("position")?.as_array()? else { return None };
+        let [turn_w, _, turn_y, _] = node.get("rotation")?.as_array()? else { return None };
+        Some([number(x)?, number(y)?, number(z)?, 2. * crate::js::js_atan2(number(turn_y)?, number(turn_w)?)])
+    }).collect()
 }
 
 fn validate_spawns_strict(spawns: &Object, label: &str) -> Result<(), String> {
@@ -2026,12 +2013,15 @@ impl MapAdmission {
                     if !cp_spawn_keys.iter().any(|k| k == &canon) {
                         cp_spawn_keys.push(canon);
                     }
-                } else if auxiliary_control_zone(&cp) {
-                    cp_obj.set(Rc::from("spawnPath"), Value::Null);
                 } else {
-                    return Err(format!(
-                        "{map_json_path}: command post '{cp_name}' references missing spawnPath '{sp}'"
-                    ));
+                    // The game keeps a post naming a path the mission lacks: nobody spawns there.
+                    // A map with no paths at all is damaged, not authored that way.
+                    if spawns_obj.keys().next().is_none() {
+                        return Err(format!(
+                            "{map_json_path}: command post '{cp_name}' references missing spawnPath '{sp}'"
+                        ));
+                    }
+                    cp_obj.set(Rc::from("spawnPath"), Value::Null);
                 }
             }
             // The path a friend's locals spawn on while a friend holds the post (Kashyyyk's Wookiees at
@@ -2051,12 +2041,10 @@ impl MapAdmission {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    let Some(reg) = region_by_lower.get(&cap_name.to_ascii_lowercase()) else {
-                        return Err(format!(
-                            "{map_json_path}: command post '{cp_name}' references missing captureRegion '{cap_name}'"
-                        ));
-                    };
-                    cp_obj.set(Rc::from("capture"), reg.clone());
+                    // Without its region the post stays with its team and cannot be captured, as in the game.
+                    if let Some(reg) = region_by_lower.get(&cap_name.to_ascii_lowercase()) {
+                        cp_obj.set(Rc::from("capture"), reg.clone());
+                    }
                 }
             }
             // Simulation expects `killRegion` to be either Null or a region object,
@@ -2093,11 +2081,7 @@ impl MapAdmission {
             let mut only_cp = Object::new();
             for key in &cp_spawn_keys {
                 if let Some(val) = spawns_obj.get(key) {
-                    let source = active_layers.iter().rev()
-                        .filter_map(|layer| layers_obj?.get(layer)?.as_object())
-                        .find(|layer| layer.get("spawns").is_some_and(|sp| sp.get(key).is_some()))
-                        .unwrap_or(map_obj);
-                    only_cp.set(Rc::from(key.as_str()), post_spawn_points(key, val, [source, map_obj], &map_json_path)?);
+                    only_cp.set(Rc::from(key.as_str()), first_path_points(key, val, &paths, &map_json_path)?);
                 }
             }
             validate_spawns_strict(&only_cp, &format!("{map_json_path}.spawns"))?;
@@ -2817,7 +2801,7 @@ mod tests {
         let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("m1_a"), &[]).err().unwrap();
         assert!(err.contains("exceeds buffer"), "expected range error: {err}");
 
-        // 8. Dangling captureRegion on a command post must error.
+        // 8. A post naming a region the mission lacks loads and cannot be captured.
         let mut f = base_files();
         f.insert(
             "maps/m1/map.json",
@@ -2829,8 +2813,8 @@ mod tests {
                 "missions": {"m1_a": {"layers": [], "sides": {}}}, "layers": {}
             }"#.to_vec(),
         );
-        let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("m1_a"), &[]).err().unwrap();
-        assert!(err.contains("missing_cap"), "expected region name in error: {err}");
+        let battle = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("m1_a"), &[]).unwrap();
+        assert!(battle.command_posts[0].get("capture").is_none_or(Value::is_null));
 
         // 9. Path traversal in layer collision path must error.
         let mut f = base_files();
@@ -3072,15 +3056,15 @@ mod tests {
         let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("ground"), &[]).err().unwrap();
         assert!(err.contains("unknown animation clip lift"), "{err}");
 
-        // A hidden auxiliary zone without its own path remains a post. Keep
-        // both playable spawns and a sibling zone's existing path in order.
+        // A post naming a path or a region the mission lacks remains a post:
+        // no spawns, no capture. The other posts keep theirs, in order.
         let mut f = base_files();
         let map = r#"{
             "family":"swbf2","bounds":{"min":[-50,-50,-50],"max":[50,50,50]},
             "missions":{"space":{"layers":[]}},
             "spawns":{"red":[[1,0,0,0]],"blue":[[2,0,0,0]],"dock":[[3,0,0,0]],"camera":[[4,0,0,0]]},
             "commandPosts":[
-                {"class":"com_bldg_invisible_controlzone","team":3,"spawnPath":"absent"},
+                {"name":"cp1","team":1,"spawnPath":"absent","captureRegion":"cp1_capture"},
                 {"team":1,"spawnPath":"red"},{"team":2,"spawnPath":"blue"},
                 {"class":"com_bldg_invisible_controlzone","team":4,"spawnPath":"DOCK"}
             ]
@@ -3091,18 +3075,15 @@ mod tests {
         assert!(battle.command_posts[0].get("spawnPath").unwrap().is_null());
         assert_eq!(battle.command_posts[3].get("spawnPath").and_then(Value::as_str), Some("dock"));
         assert_eq!(battle.spawns.as_object().unwrap().keys().collect::<Vec<_>>(), ["red", "blue", "dock"]);
-        for invalid in [
-            map.replace(r#""team":3"#, r#""team":1"#),
-            map.replace("com_bldg_invisible_controlzone", "com_bldg_controlzone"),
-            map.replace(r#""team":3"#, r#""team":3,"controlRegion":"hangar""#),
-        ] {
-            f.insert("maps/m1/map.json", invalid.into_bytes());
-            let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).err().unwrap();
-            assert!(err.contains("missing spawnPath 'absent'"), "{err}");
-        }
+        assert!(battle.command_posts[0].get("capture").is_none_or(Value::is_null));
+        // A map that lost all its paths is still refused.
+        let lost = map.replace(r#""spawns":{"red""#, r#""spawns":{},"unread":{"red""#);
+        f.insert("maps/m1/map.json", lost.into_bytes());
+        let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).err().unwrap();
+        assert!(err.contains("missing spawnPath 'absent'"), "{err}");
 
-        // The compact table kept the last path, but the earlier definition
-        // still supplies the post's points, in order and with their yaw.
+        // The compact table holds the last path of a name. The first one
+        // supplies the post's points, in order and with their yaw.
         let duplicate = map.replace(r#""red":[[1,0,0,0]]"#, r#""red":[]"#)
             .replace(r#""spawns":"#, r#""paths":[{"name":"red","nodes":[
                 {"position":[1,2,3],"rotation":[0,0,1,0]},
@@ -3115,21 +3096,34 @@ mod tests {
         assert_eq!(red[0].at(3).unwrap().as_f64(), Some(std::f64::consts::PI));
         assert_eq!(red[1].at(0).unwrap().as_f64(), Some(4.));
 
-        // The game matches path names in any letter case. A layer's post can
-        // name a path only the base world has, and a layer's own empty path
-        // stays empty. A malformed point is never admitted.
-        let layered = |paths: &str| duplicate.replace(r#""name":"red","nodes":[
-                {"#, r#""name":"RED","nodes":[
-                {"#).replace(r#""missions":{"space":{"layers":[]}}"#,
-            &format!(r#""missions":{{"space":{{"layers":["overlay"]}}}},"layers":{{"overlay":{{"spawns":{{"red":[]}}{paths}}}}}"#));
-        for (paths, count) in [("", 2), (r#","paths":[{"name":"red","nodes":[]}]"#, 0)] {
-            f.insert("maps/m1/map.json", layered(paths).into_bytes());
+        // The first path wins when the later one has points too, whatever the
+        // letter case, and the base world's comes before a layer's. An ally
+        // path follows the same rule. Equal paths keep the prepared points.
+        let last = "[[9,9,9,0.5]]";
+        let named = |first: &str, map: &str| map.replacen(r#""name":"red""#, &format!(r#""name":"{first}""#), 1);
+        let twice = duplicate.replace(r#""red":[]"#, &format!(r#""red":{last}"#))
+            .replace(r#"{"name":"red","nodes":[]}"#, r#"{"name":"red","nodes":[{"position":[9,9,9],"rotation":[1,0,0,0]}]}"#);
+        let layered = named("RED", &duplicate).replace(r#""missions":{"space":{"layers":[]}}"#, &format!(
+            r#""missions":{{"space":{{"layers":["overlay"]}}}},"layers":{{"overlay":{{"spawns":{{"red":{last}}},
+                "paths":[{{"name":"red","nodes":[{{"position":[9,9,9],"rotation":[1,0,0,0]}}]}}]}}}}"#));
+        let ally = twice.replace(r#""spawnPath":"red""#, r#""spawnPath":"blue","allyPath":"RED""#);
+        for map in [&twice, &named("Red", &twice), &layered, &ally] {
+            f.insert("maps/m1/map.json", map.as_bytes().to_vec());
             let battle = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).unwrap();
-            assert_eq!(battle.spawns.get("red").unwrap().as_array().unwrap().len(), count, "{paths}");
+            let red = battle.spawns.get("red").unwrap().as_array().unwrap();
+            assert_eq!(red.iter().map(|p| p.at(0).unwrap().as_f64().unwrap()).collect::<Vec<_>>(), [1., 4.], "{map}");
         }
+        let same = twice.replace(r#"[
+                {"position":[1,2,3],"rotation":[0,0,1,0]},
+                {"position":[4,5,6],"rotation":[1,0,0,0]}]"#, r#"[{"position":[9,9,9],"rotation":[1,0,0,0]}]"#);
+        assert_ne!(same, twice);
+        f.insert("maps/m1/map.json", same.into_bytes());
+        let battle = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).unwrap();
+        assert_eq!(battle.spawns.get("red").unwrap().at(0).unwrap().at(3).unwrap().as_f64(), Some(0.5));
+        // A malformed point is never admitted.
         f.insert("maps/m1/map.json", duplicate.replace("[1,2,3]", "[1,null,3]").into_bytes());
         let err = MapAdmission::load(&f, GameFamily::Swbf2, "m1", Some("space"), &[]).err().unwrap();
-        assert!(err.contains("expected finite number"), "{err}");
+        assert!(err.contains("invalid spawn node in 'red'"), "{err}");
 
         // 21. Void map (no terrain) missing bounds must error, while a terrain map missing bounds succeeds.
         let no_bounds_map = br#"{"family":"swbf2","meshes":[],"lights":[],"regions":[],"deathRegions":[],"paths":[],"spawns":{},"commandPosts":[],"missions":{"m1_a":{"layers":[],"sides":{}}},"layers":{}}"#;
