@@ -739,6 +739,9 @@ fn sync_detail(
             };
             list.push(warn("NOT PREPARED", note.to_string()));
         }
+        if let Some(needs) = Some(mgr.footer_labels().1).filter(|label| label.starts_with("PREPARE")).and_then(|_| mgr.prepare_needs(m)) {
+            list.push(fact(if m.needs_prepare() { "TO PREPARE" } else { "TO PREPARE AGAIN" }, needs));
+        }
         let mut size = Vec::new();
         if r.archive_bytes > 0.0 {
             size.push(format!("{} download", size_text(r.archive_bytes)));

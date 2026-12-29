@@ -12,7 +12,7 @@ use bfe_render::{
     },
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::Arc};
 use three::{CoordinateSystem, Matrix4};
 // store_summaries.rs battle payload: four booleans, loser team, then
 // overTime and the two nullable clocks. The preceding team table is variable.
@@ -586,6 +586,8 @@ pub struct Hud {
     /// weapon's scope picture shows zoomed through the eyes, whether the
     /// weapon itself forces that view or the player chose it.
     pub scope_view: bool,
+    /// The picture of the gun sight the player looks through, on the ground or aboard a ship.
+    pub gun_scope: Option<Arc<str>>,
     pub(crate) sight: crate::graphics::eye_hud::Sight,
     pub reticle_at: [f64; 2],
     pub reticle_visible: bool,
@@ -1616,6 +1618,7 @@ impl Prepared {
             zoom_first_person: false,
             scoped: false,
             scope_view: false,
+            gun_scope: None,
             sight: Default::default(),
             reticle_at: [0.5, 0.5],
             reticle_visible: true,
@@ -1921,6 +1924,23 @@ impl Hud {
         let Some(icon) = self.map_icons.get(class) else { return ("", 1.) };
         let scale = self.unit_defs[class][U::SCALE] as f32;
         (icon, if scale.is_finite() && scale > 0. { scale } else { 1. })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn empty_for_test() -> Self {
+        heading_tests::empty_hud()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_map_icon_for_test(&mut self, class: usize, icon: &str, scale: f64) {
+        if self.map_icons.len() <= class {
+            self.map_icons.resize(class + 1, String::new());
+        }
+        if self.unit_defs.len() <= class {
+            self.unit_defs.resize(class + 1, [0.; U::WORDS]);
+        }
+        self.map_icons[class] = icon.to_owned();
+        self.unit_defs[class][U::SCALE] = scale;
     }
 
     /// A class's CollisionRootScale as the reticle's targets take it (1 for one it does not know).
@@ -2763,6 +2783,9 @@ impl Hud {
     }
 
     pub fn active_scope(&self) -> Option<&str> {
+        if let Some(scope) = &self.gun_scope {
+            return Some(scope);
+        }
         // Zoomed through the eyes: the player's own first-person view counts
         // beside a weapon that forces it, as the 2004 HUD's scope does. A
         // launcher or mortar sight therefore shows in first person even
@@ -2776,15 +2799,15 @@ impl Hud {
 
     /// Refresh the panel every draw. Craft can cross the sight between corrections.
     /// Keep this separate from the weapon search, which also feeds controller assist.
-    pub(crate) fn space_hit(&self, receiver: &Receiver, replay: &Replay, eye: [f64; 3], far: f64,
-        ray: Option<([f64; 3], [f64; 3])>, chase_origin: Option<[f64; 3]>) -> Option<SpaceHit> {
+    pub(crate) fn space_hit(&self, receiver: &Receiver, replay: &Replay, camera: &crate::scene::MapCamera,
+        ray: Option<([f64; 3], [f64; 3])>, chase_origin: Option<[f64; 3]>, ignore: i32) -> Option<SpaceHit> {
         use super::space_hulls::{aimed_surface, shown_craft, Sight, Surface};
         let ray = ray.filter(|_| receiver.own.alive && self.reticle_visible && receiver.space.is_some())?;
         let meta = &replay.space.as_ref()?.meta;
         let ships = shown_craft(receiver, Some(meta));
-        let ignore = replay.mounted_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
         // Mounted rays start at the camera. Only the panel's near cutoff
         // follows the displayed seat, leaving the weapon and cover rays intact.
+        let (eye, far) = (camera.position, camera.far());
         let sight = Sight { eye, aim: self.sight.aim?, weapon_origin: chase_origin.unwrap_or(ray.0), far };
         let hit = aimed_surface(&mut replay.collision.borrow_mut(), replay.world, ignore, &meta.data.bounds, sight, &ships)?;
         match hit {
@@ -2793,7 +2816,7 @@ impl Hud {
                 let profile = meta.profile_hashes.iter().position(|&class| class == ship.hull.class)?;
                 Some(SpaceHit::Craft { slot, generation, profile })
             }
-            Surface::Body(body) => replay.aimed_building(receiver, ray, far, body).map(SpaceHit::Building),
+            Surface::Body(body) => replay.aimed_building(ray, far, ignore, body).map(SpaceHit::Building),
         }
     }
 
@@ -4118,6 +4141,7 @@ mod heading_tests {
             zoom_first_person: false,
             scoped: false,
             scope_view: false,
+            gun_scope: None,
             sight: Default::default(),
             reticle_at: [0., 0.],
             reticle_visible: false,

@@ -124,8 +124,9 @@ fn spawn_point(cx: &Cx) -> Result<([f64; 3], f64), AdmitError> {
     let world = &cx.battle.world;
     let spawns = world.get("spawns");
     let descs = world.get("commandPosts").and_then(Value::as_array).unwrap_or(&[]);
-    let path_of = |desc: &Value| desc.get("spawnPath").and_then(Value::as_str).and_then(|p| spawns.and_then(|s| s.get(p))).filter(|v| v.truthy()).cloned();
-    // Posts start active; only their team and their path select them.
+    let path_of = |desc: &Value| desc.get("spawnPath").and_then(Value::as_str).and_then(|p| spawns.and_then(|s| s.get(p)))
+        .filter(|v| v.truthy() && v.as_array().is_none_or(|points| !points.is_empty())).cloned();
+    // Posts start active; only their team and their path select them. A mod's path may have no points.
     let own: Vec<Value> = descs.iter().filter(|d| to_number(d.get("team")) == cx.battle.policy.team).filter_map(|d| path_of(d)).collect();
     let choices: Vec<Value> = if own.is_empty() { descs.iter().filter_map(|d| path_of(d)).collect() } else { own };
     let points: Vec<[f64; 4]> = match choices.first().or_else(|| spawns.and_then(Value::as_object).and_then(|o| o.entries().next()).map(|(_, v)| v)) {
@@ -212,6 +213,23 @@ pub fn id_limit(world: &World, family: bfe_family::GameFamily) -> u32 {
     reserved.min(crate::wire::bounds::Capacity::for_battle(family).known.saturating_sub(unborn) as u32)
 }
 
+/// Total scaled requests at which a 2004 battle limits spare bodies. Memory
+/// use also depends on the classes available. Every host uses the same cutoff.
+const SPARE_BODY_THRESHOLD: f64 = 3200.0;
+
+/// Above the roster capacity, allow twice the field limit per primary team
+/// and a full roster per local team when planning the spare body pool.
+fn stocked_places(team: &crate::gen::SpawnTeam, asked: f64, family: bfe_family::GameFamily) -> f64 {
+    let most = super::super::ai::ROSTER_CAPACITY;
+    if family != bfe_family::GameFamily::Swbf1 || asked < SPARE_BODY_THRESHOLD || team.unit_count <= most {
+        team.unit_count
+    } else if matches!(team.index, 1.0 | 2.0) {
+        2.0 * f64::from(super::MAX_TEAM_SIZE)
+    } else {
+        most
+    }
+}
+
 /// `calls` receives every call as it is made and `stages` the typed stages of
 /// the prepared stock (Rows::cold_stages), even when a later body refuses.
 pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls, stages: &mut Vec<F3ColdStage>) -> Result<(), AdmitError> {
@@ -241,6 +259,7 @@ pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls, stages: &mut Vec<F
     // Every prepared class of every side gets stock for its possible
     // population: max(2, 2 * the roster's count for it - its warm bodies).
     let prepared = prepared_classes(cx);
+    let asked: f64 = world.sim.store.spawning.teams.iter().map(|team| team.unit_count).sum();
     let mut plan = Vec::new();
     for side in &cx.battle.sides {
         let Some(units) = side.units.as_object() else { continue };
@@ -249,7 +268,7 @@ pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls, stages: &mut Vec<F
             let mut population = 0.0;
             for team in &world.sim.store.spawning.teams {
                 if team.classes.iter().any(|class| String::from_utf16_lossy(world.sim.strings.units(class.name)) == name) {
-                    population += team.unit_count;
+                    population += stocked_places(team, asked, cx.options.family);
                 }
             }
             let warm = world.sim.store.units.list.iter().filter(|m| match m {
@@ -272,4 +291,19 @@ pub fn run(world: &mut World, cx: &mut Cx, calls: &mut Calls, stages: &mut Vec<F
     }
     cx.ids.battle = Some(facts(world, cx)?);
     Ok(())
+}
+
+#[test]
+fn only_large_2004_rosters_use_fewer_spare_bodies() {
+    use bfe_family::GameFamily::{Swbf1, Swbf2};
+    let team = |index: f64, unit_count: f64| crate::gen::SpawnTeam { index, unit_count, ..Default::default() };
+    for count in [28., 40., 200., 400., 800., 1200.] {
+        assert_eq!(stocked_places(&team(1., count), count * 2., Swbf1), count);
+    }
+    assert_eq!(stocked_places(&team(1., 1600.), 3199., Swbf1), 1600.);
+    assert_eq!(stocked_places(&team(1., 1600.), 3200., Swbf1), 64.);
+    assert_eq!(stocked_places(&team(2., 2300.), 4600., Swbf1), 64.);
+    assert_eq!(stocked_places(&team(3., 2300.), 6900., Swbf1), 200.);
+    assert_eq!(stocked_places(&team(3., 7.), 4607., Swbf1), 7.);
+    assert_eq!(stocked_places(&team(2., 2300.), 4600., Swbf2), 2300.);
 }

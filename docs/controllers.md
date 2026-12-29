@@ -73,7 +73,7 @@ triggers; LS and RS a click of the left and right stick.
 | LS (click) | Sprint | Sprint | Boost | Zoom | Zoom |
 | RS (click) | Zoom | Zoom | Zoom | Thrusters (boost) | Zoom |
 | D-pad up | Squad order | | Squad order | Squad order | |
-| D-pad down | Target an enemy | | | | |
+| D-pad down | Target an enemy | | | Change view | |
 | D-pad left / right | Accept / decline a hero offer | same | same | same | same |
 
 ## Feel

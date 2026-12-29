@@ -135,13 +135,24 @@ class ExtraStringsAndPruning(unittest.TestCase):
             self.assertEqual((changed["name"], changed["extracted"], changed["eras"]["cw"]["extracted"]), ("NEW NAME", True, True))
             self.assertFalse(changed["eras"]["gcw"]["extracted"], "a mission of the mod's own is not the library's")
 
+    def test_only_an_empty_bfii_root_script_slot_can_skip_the_download_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            slot = "user_script_7.lvl"
+            files = {slot: b"", "side/user_script_7.lvl": b"", "user_script_x.lvl": b"",
+                     "user_script_8.lvl": chunk(b"ucfb", b"data")[:-1], "user_script_9.lvl": b"<html></html>"}
+            replaces = {name: touch(root / name, data) for name, data in files.items()}
+            bad = zero_mod_replace.bad_archives(replaces, root, zero_family.SWBF2)
+            self.assertEqual(set(bad), set(files) - {slot})
+            self.assertEqual(set(zero_mod_replace.bad_archives(replaces, root, zero_family.SWBF1)), set(files))
+
     def test_a_mods_archive_that_is_not_whole_is_named_in_plain_words(self):
         with tempfile.TemporaryDirectory() as tmp:
             whole = chunk(b"ucfb", b"abcdefgh")
             files = {"side/ok.lvl": whole, "side/cut.lvl": whole[:-3], "side/empty.lvl": b"", "side/page.lvl": b"<html></html>",
                      "sound/common.bnk": b"not checked"}
             replaces = {target: touch(Path(tmp) / target, data) for target, data in files.items()}
-            bad = zero_mod_replace.bad_archives(replaces, Path(tmp))
+            bad = zero_mod_replace.bad_archives(replaces, Path(tmp), zero_family.SWBF1)
             self.assertEqual(sorted(bad), ["side/cut.lvl", "side/empty.lvl", "side/page.lvl"])
             self.assertEqual(bad["side/cut.lvl"], "The mod's file side/cut.lvl is cut short. Download the mod again and add it again.")
             self.assertIn("is empty", bad["side/empty.lvl"])

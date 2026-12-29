@@ -18,7 +18,11 @@ impl Second {
             .second
             .as_mut()
             .expect("2005 presentation selected at admission");
-        world.poll_infantry(receiver, now, |observed| second.arms.observe(observed))
+        world.poll_infantry(receiver, now, |observed| {
+            if !second.arms.is_predicted() {
+                second.arms.observe(observed);
+            }
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -36,7 +40,9 @@ impl Second {
             .second
             .as_mut()
             .expect("2005 presentation selected at admission");
-        state.arms.observe(receiver);
+        state
+            .arms
+            .observe_predicted(receiver, replay, Some(resources.shot_weapons()));
         resources.cameras.frame_infantry(
             receiver,
             replay,
@@ -70,7 +76,7 @@ impl Second {
         state.arms.look = resources.infantry_view_light(receiver, world);
         state
             .arms
-            .frame_zoomed(receiver, replay.displayed.as_ref(), world, cue, dt, replay.display_zoom(&receiver.own) > 1.0);
+            .frame_predicted(receiver, replay, world, cue, dt, replay.display_zoom(&receiver.own) > 1.0);
     }
 
     fn present_ordnance_and_flash<S>(
@@ -262,7 +268,7 @@ impl Scene {
             let cockpit = if fixed || !receiver.own.alive || receiver.own.remote.is_some() {
                 None
             } else if piloting {
-                resources.space_fleet.as_ref().and_then(|fleet| fleet.cockpit)
+                resources.space_fleet.as_ref().and_then(|fleet| fleet.cockpit).filter(|_| !resources.cameras.sighted())
             } else {
                 resources.cameras.mounted_view(&resources.hulls, &resources.turrets)
             };
@@ -299,6 +305,9 @@ impl Scene {
                 resources.cameras.eye_view
             };
             resources.hud.scope_view = scope_view;
+            resources.hud.gun_scope = resources.cameras.gun()
+                .filter(|_| resources.cameras.sighted() && !fixed && receiver.own.alive)
+                .map(|gun| resources.turrets.scope(gun).clone());
             self.bridge.hud_model.input[bfe_render::hud_model::layout::HudFrame::SCOPE] =
                 if resources.hud.scoped && scope_view {
                     resources.hud.scope as f64
@@ -445,14 +454,13 @@ impl Scene {
             resources
                 .hud
                 .aim(&mut self.bridge, camera.snapshot(), reticle, &resources.hulls);
-            let chase_origin = if piloting {
-                resources.space_fleet.as_ref().and_then(|fleet| fleet.chase_origin)
-            } else if receiver.space.is_some() && mounted.is_some() {
-                resources.cameras.mounted_chase_origin()
-            } else {
-                None
-            };
-            resources.hud.aimed_space = resources.hud.space_hit(receiver, replay, camera.position, camera.far(), ray, chase_origin);
+            // A ship gun is flown with the craft but drawn by the gunner's camera.
+            let chase_origin = mounted.filter(|_| receiver.space.is_some()).and_then(|_| {
+                let craft = resources.space_fleet.as_ref().and_then(|fleet| fleet.chase_origin);
+                craft.or_else(|| resources.cameras.mounted_chase_origin())
+            });
+            let ignored = resources.cameras.subject();
+            resources.hud.aimed_space = resources.hud.space_hit(receiver, replay, camera, ray, chase_origin, ignored);
             if let Some((frame, alpha)) = receiver
                 .space
                 .as_ref()

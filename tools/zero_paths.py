@@ -7,6 +7,7 @@ BFE_CONTENT_DIR moves the output, public/ by default, to another folder
 (the desktop app's game data folder). The desktop app sets both.
 """
 
+import json
 import ntpath
 import os
 import stat
@@ -131,6 +132,12 @@ def read_archive(path):
         if os.fstat(handle.fileno()).st_size == 0:
             return b""
         return Mapped(mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ))
+
+
+def step_progress(fraction):
+    """A tool that a preparation step runs says how far it is, when asked to (tools/prepare.py)."""
+    if os.environ.get("BFE_STEP_PROGRESS"):
+        print("@@" + json.dumps({"event": "progress", "progress": round(fraction, 3)}), flush=True)
 
 
 def write_text_lf(path, text):

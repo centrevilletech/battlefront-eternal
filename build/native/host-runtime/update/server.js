@@ -28,6 +28,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fsSync, { promises as fs } from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FEED, fetchRelease, fetchTree, readBody } from "./feed.js";
 import { readTextFile } from "./fs.js";
@@ -146,6 +147,21 @@ function writeUpdateState(root, state) {
   fsSync.renameSync(temp, file);
 }
 
+// Shared by the systemd timer and panel hosts. Both install only the server
+// subset of the client's signed Linux release.
+export async function installServer({ root, release, platform, fetchImpl, base, signal }) {
+  const tree = await fetchTree({ release, platform, fetch: fetchImpl, base, signal });
+  if (!tree) throw Error(`${release.version} has no ${platform} build`);
+  const wanted = serverTree(tree);
+  const sources = installedVersions(root).map((item) => item.dir);
+  const installed = await installRelease({ root, release, tree: wanted, sources, fetch: fetchImpl, base, platform: "linux", signal });
+  const versionDir = installed.dir;
+  if (installed.downloaded) log(`installed ${release.version} (${Math.round(installed.downloaded / 1e6)} MB downloaded)`);
+  const revisionFile = path.join(versionDir, RUNTIME.engine, "engine-revision.json");
+  if (release.revision && !exists(revisionFile)) await fs.writeFile(revisionFile, JSON.stringify({ revision: release.revision }));
+  return { versionDir, wanted };
+}
+
 // Where each of a server's links in dir points now: { engine, server,
 // game-data, update } as absolute targets, null for a folder of its own (a
 // manual deploy) or nothing there.
@@ -180,7 +196,7 @@ function userIds(user) {
 // Runs a release's tools/prepare.py from its own toolchain into a new,
 // empty folder; resolves the folder's prepared state. Progress lines go to
 // the log, everything to <folder>/prepare.log.
-export async function runPreparation({ version, retail, out, jobs, user, spawnImpl = spawn }) {
+export async function runPreparation({ version, retail, out, jobs, user, spawnImpl = spawn, signal }) {
   const tools = path.join(version, "resources", "tools"), toolchain = path.join(version, "resources", "toolchain");
   const python = path.join(toolchain, "python", "bin", "python3");
   if (!exists(path.join(tools, "prepare.py")) || !exists(python)) throw Error("The release has no preparation tools");
@@ -199,9 +215,19 @@ export async function runPreparation({ version, retail, out, jobs, user, spawnIm
     ? ["-u", helper, "prepare", "--game", retail, "--data", out, "--jobs", String(jobs),
        "--server", path.join(version, RUNTIME.server, "bfeserver")]
     : ["-u", path.join(tools, "prepare.py"), "--core-only", "--jobs", String(jobs)];
+  signal?.throwIfAborted();
   const logFile = fsSync.createWriteStream(path.join(out, "prepare.log"), { flags: "a" });
   const code = await new Promise((resolve, reject) => {
-    const child = spawnImpl(python, args, { cwd: tools, env, ...ids, stdio: ["ignore", "pipe", "pipe"] });
+    // A panel stop during preparation also stops the recorder and workers.
+    const child = spawnImpl(python, args, { cwd: tools, env, ...ids, detached: !!signal, stdio: ["ignore", "pipe", "pipe"] });
+    const cancel = () => {
+      if (!child.pid) return;
+      try { process.kill(signal ? -child.pid : child.pid, "SIGTERM"); } catch {}
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    // Do not remove a failed library while its writers are still running.
+    let logError;
+    logFile.on("error", (error) => { logError = error; cancel(); });
     let buffer = "";
     const line = (text) => {
       if (!text.startsWith("@@")) return;
@@ -212,7 +238,7 @@ export async function runPreparation({ version, retail, out, jobs, user, spawnIm
       } catch {}
     };
     const read = (chunk) => {
-      logFile.write(chunk);
+      if (!logError) logFile.write(chunk);
       buffer += chunk;
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop();
@@ -221,9 +247,13 @@ export async function runPreparation({ version, retail, out, jobs, user, spawnIm
     child.stdout.setEncoding("utf8").on("data", read);
     child.stderr.setEncoding("utf8").on("data", read);
     child.on("error", reject);
-    child.on("close", resolve);
-  });
-  await new Promise((resolve) => logFile.end(resolve));
+    child.on("close", (code) => {
+      signal?.removeEventListener("abort", cancel);
+      if (logError) reject(logError);
+      else resolve(code);
+    });
+  }).finally(() => new Promise((resolve) => logFile.end(resolve)));
+  signal?.throwIfAborted();
   let state = null;
   for (const file of [".prepare.json", "swbf2/.content/.prepare-swbf2.json"]) {
     try { state = JSON.parse(readTextFile(path.join(out, file), 32 << 20)); break; }
@@ -308,10 +338,15 @@ export async function checkRelease({ engine, data, queries = [], stateDirs = [] 
 
 // ---- The server ----
 
-async function getJson(url, fetchImpl, timeoutMs = 3000) {
-  const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
-  if (!response.ok) throw Error(`${url} answered ${response.status}`);
-  return JSON.parse((await readBody(response, 131072)).toString("utf8"));
+async function getJson(url, fetchImpl, { signal, health = false } = {}) {
+  const deadline = AbortSignal.timeout(3000);
+  const response = await fetchImpl(url, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+  // Native startup faults carry a useful JSON error with HTTP 503.
+  if (response.ok || (health && response.status === 503)) {
+    const body = JSON.parse((await readBody(response, 131072)).toString("utf8"));
+    if (response.ok || body.status === "fault") return body;
+  }
+  throw Error(`${url} answered ${response.status}`);
 }
 
 // How many players are on the server: a number, or null when that cannot be
@@ -334,20 +369,23 @@ export async function playersOnServer({ config, fetchImpl = fetch, tries = 3, pa
   return null;
 }
 
-export async function waitHealthy({ config, contract, fetchImpl = fetch, timeoutMs = config.healthTimeoutMs, pauseMs = 1000 }) {
+export async function waitHealthy({ config, contract, fetchImpl = fetch, timeoutMs = config.healthTimeoutMs, pauseMs = 1000, signal }) {
   const deadline = Date.now() + timeoutMs;
   let last = null, seen = null;
   while (Date.now() < deadline) {
-    const health = await getJson(config.health, fetchImpl).catch(() => null);
+    signal?.throwIfAborted();
+    const health = await getJson(config.health, fetchImpl, { signal, health: true }).catch(() => null);
     if (health) seen = health;
     if (health?.status === "fault") throw Error(`The server reports a fault: ${health.error}`);
     if (health?.ok && health.status === "running" && health.multiplayerReady && JSON.stringify(health.networkContract) === JSON.stringify(contract)) {
       if (last !== null && health.tick > last) return health;
       last = health.tick;
     }
-    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+    await sleep(pauseMs, undefined, { signal });
   }
-  throw Error(`The server did not become healthy${seen ? ` (last: ${seen.status}${seen.error ? `, ${seen.error}` : ""})` : ""}`);
+  const error = Error(`The server did not become healthy${seen ? ` (last: ${seen.status}${seen.error ? `, ${seen.error}` : ""})` : ""}`);
+  error.code = "HEALTH_TIMEOUT";
+  throw error;
 }
 
 const systemctl = (action, service) => new Promise((resolve, reject) => {
@@ -507,15 +545,7 @@ async function updateLocked({ config, fetchImpl, keys, platform, control, prepar
     if (state.bad.includes(release.version)) { log(`${release.version} failed here before; waiting for a newer release`); return { action: "bad", version: release.version }; }
 
     // 1. Install.
-    const tree = await fetchTree({ release, platform, fetch: fetchImpl, base: config.feed });
-    if (!tree) throw Error(`${release.version} has no ${platform} build`);
-    const wanted = serverTree(tree);
-    const sources = installedVersions(root).map((item) => item.dir);
-    const installed = await installRelease({ root, release, tree: wanted, sources, fetch: fetchImpl, base: config.feed, platform: "linux" });
-    const versionDir = installed.dir;
-    if (installed.downloaded) log(`installed ${release.version} (${Math.round(installed.downloaded / 1e6)} MB downloaded)`);
-    const revisionFile = path.join(versionDir, RUNTIME.engine, "engine-revision.json");
-    if (release.revision && !exists(revisionFile)) await fs.writeFile(revisionFile, JSON.stringify({ revision: release.revision }));
+    const { versionDir, wanted } = await installServer({ root, release, platform, fetchImpl, base: config.feed });
 
     // 2. Game data.
     const helper = path.join(versionDir, "resources", "tools", "prepare_server.py");

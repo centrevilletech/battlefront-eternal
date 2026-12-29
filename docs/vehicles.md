@@ -508,8 +508,14 @@ in the view depends on where the walker faces. Two movements of the originals
 are not drawn: the walker pilot's own eye swaying with the steps, and a 2005
 flyer's cockpit sliding closer with its speed. VIEWPOINT in the pause menu and the
 perspective key change the same view, and each shows what the other chose.
-A flown craft has its own view (STARFIGHTER COCKPIT VIEW). Leaving it
-keeps the view then in use.
+A flown craft has its own view (STARFIGHTER COCKPIT VIEW). In Battlefront
+(2004), leaving it keeps the view then in use. In Battlefront II, leaving
+restores the view on foot. The next craft uses the last flight view.
+
+In Battlefront II, press V, End or D-pad down as pilot to switch between
+chase and first person. Without a cockpit model the pilot looks straight
+out from the craft's eye, with the hull hidden and the flight HUD still
+visible. A seat with a forced view keeps it.
 The next battle starts in the view last used on foot (`groundFirstPerson` in the profile).
 
 - What is struck (`Vehicle.exposedSeat`, `SeatLease.exposed`,

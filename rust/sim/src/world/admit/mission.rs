@@ -288,7 +288,12 @@ impl MissionSelection {
         files: &dyn Files,
         map: &Value,
     ) -> Result<(ScriptChain, Vec<String>), AdmitError> {
-        self.read_scripts(files, Some(map))
+        self.read_scripts(files, Some(map)).map_err(|failure| match failure {
+            AdmitError::Content { stage, message } => AdmitError::Content {
+                stage, message: format!("prepared mission scripts: {message}"),
+            },
+            other => other,
+        })
     }
 
     fn read_scripts(
@@ -848,13 +853,19 @@ pub fn team_factions(files: &dyn Files, selection: &MissionSelection) -> Result<
     Ok(scene_setup(files, selection)?.factions)
 }
 
-/// A joined client loads its scene from the same fingerprinted mission scripts as the authority.
-pub fn scene_setup(files: &dyn Files, selection: &MissionSelection) -> Result<SceneSetup, AdmitError> {
-    let raw = files.read(&format!("maps/{}/map.json", selection.map)).ok_or_else(|| error("missing mission world"))?;
-    let map: Value = serde_json::from_slice(&raw).map_err(|e| error(e.to_string()))?;
+fn mission_world(files: &dyn Files, selection: &MissionSelection) -> Result<Value, AdmitError> {
+    let path = format!("maps/{}/map.json", selection.map);
+    let raw = files.read(&path).ok_or_else(|| error("missing mission world"))?;
+    let map: Value = serde_json::from_slice(&raw).map_err(|e| error(format!("{path}: {e}")))?;
     if map["family"] != "swbf2" || map["name"] != selection.map {
         return Err(error("mission entry is absent from the selected world"));
     }
+    Ok(map)
+}
+
+/// A joined client loads its scene from the same fingerprinted mission scripts as the authority.
+pub fn scene_setup(files: &dyn Files, selection: &MissionSelection) -> Result<SceneSetup, AdmitError> {
+    let map = mission_world(files, selection)?;
     let (chain, order) = selection.read_chain(files, &map)?;
     let mut fresh = World::new();
     let mut rules = ScriptRules::with_goal_handles(
@@ -961,14 +972,7 @@ pub(super) fn prepare<T>(
         files,
         reads: RefCell::new(BTreeMap::new()),
     };
-    let map_path = format!("maps/{}/map.json", selection.map);
-    let raw = tracked
-        .read(&map_path)
-        .ok_or_else(|| error("missing mission world"))?;
-    let map: Value = serde_json::from_slice(&raw).map_err(|e| error(e.to_string()))?;
-    if map["family"] != "swbf2" || map["name"] != selection.map {
-        return Err(error("mission entry is absent from the selected world"));
-    }
+    let map = mission_world(&tracked, selection)?;
     let (chain, order) = selection.read_chain(&tracked, &map)?;
     let mut fresh = World::new();
     if !network && preferences.direct_spawn {
@@ -1476,6 +1480,17 @@ mod tests {
     use bfe_content::files::MemFiles;
 
     #[test]
+    fn a_truncated_mission_world_names_the_prepared_file() {
+        let mut files = MemFiles::default();
+        files.insert("maps/bay1/map.json", b"{".to_vec());
+        let selection = MissionSelection {
+            family: GameFamily::Swbf2, map: "bay1".into(), era: "cw".into(), mode: "con".into(), seed: 1,
+        };
+        let message = scene_setup(&files, &selection).err().unwrap().to_string();
+        assert!(message.contains("maps/bay1/map.json") && message.contains("EOF"), "{message}");
+    }
+
+    #[test]
     fn a_seeded_army_read_selects_the_same_soldier_model_for_the_host_join_and_local_scene() {
         let mut files = super::super::bot_settings::bay_files();
         let entry = "bay1c_ass";
@@ -1981,7 +1996,8 @@ mod tests {
         }
         files.insert(path, serde_json::to_vec(&manifest).unwrap());
         files.insert(&body_path, vec![0u8; bytes.len()]);
-        assert!(selection.read_chain(&files, &map).is_err());
+        let failure = selection.read_chain(&files, &map).err().unwrap().to_string();
+        assert!(failure.contains("prepared mission scripts: mission script size or digest mismatch"), "{failure}");
     }
 
     #[test]

@@ -7,7 +7,7 @@
     "f64::round": 1,
     "f64::sin": 1,
     "f64::tan": 1,
-    "std::collections::HashMap::values": 2,
+    "std::collections::HashMap::values": 1,
     "std::time::Instant::elapsed": 2,
     "std::time::Instant::now": 12
   },

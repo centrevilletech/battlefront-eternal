@@ -1571,7 +1571,7 @@ def prepare_mod(args):
 
     plan = classify_replaces(replaces, interface_addon=interface_addon) if replaces else None
     contributed_strings = _extra_string_targets_with_locl(replaces, interface_addon=interface_addon) if replaces else []
-    bad = bad_archives(replaces, GAME)
+    bad = bad_archives(replaces, GAME, SWBF2)
     problems = [*bad.values()]
     if replaces:
         problems.extend(no_effect_notes(

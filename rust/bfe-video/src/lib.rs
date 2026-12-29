@@ -4,6 +4,7 @@
 //! on a worker thread by the bink-decoder crate. Nothing is converted or copied.
 pub mod archive;
 pub mod library;
+pub mod still;
 pub mod swbf2_audio;
 
 pub use library::{MovieLibrary, Source};
@@ -78,6 +79,10 @@ impl Seek for Entry {
 }
 
 fn open_decoder(source: &Source) -> Result<Decoder<Entry>, String> {
+    decoder(source, false)
+}
+
+fn decoder(source: &Source, preview: bool) -> Result<Decoder<Entry>, String> {
     let fail = |e: io::Error| format!("{}: {e}", source.path.display());
     let mut file = File::open(&source.path).map_err(fail)?;
     file.seek(SeekFrom::Start(source.offset)).map_err(fail)?;
@@ -85,7 +90,7 @@ fn open_decoder(source: &Source) -> Result<Decoder<Entry>, String> {
     // The decoder reads (and allocates for) as many bytes as the movie's header names. A header
     // naming more than its archive entry holds is a damaged archive, not a movie to read on into
     // whatever follows it.
-    let mut head = [0u8; 8];
+    let mut head = [0u8; 44];
     entry.read_exact(&mut head).map_err(fail)?;
     let size = u64::from(u32::from_le_bytes(head[4..8].try_into().unwrap())) + 8;
     if size > source.length {
@@ -94,6 +99,9 @@ fn open_decoder(source: &Source) -> Result<Decoder<Entry>, String> {
             source.path.display(),
             source.offset
         ));
+    }
+    if preview && !still::fits_preview(&head) {
+        return Err("Movie exceeds map preview limits".into());
     }
     entry.seek(SeekFrom::Start(0)).map_err(fail)?;
     let mut movie = Decoder::new(entry).map_err(|e| e.to_string())?;

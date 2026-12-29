@@ -86,6 +86,7 @@
   "CANCEL": "ANNULER",
   "CAPTURE": "CAPTURE",
   "CAPTURE THE FLAG": "CAPTURE DU DRAPEAU",
+  "CHANGE VIEW": "CHANGER DE VUE",
   "CHANGE VIEW:": "CHANGER DE VUE :",
   "CHAT:": "DISCUSSION :",
   "CHECK": "VÉRIFICATION",
@@ -699,5 +700,9 @@
   "Compare with the host which mods are on, and their options.": "Comparez avec l'hôte les mods activés et leurs options.",
   "Ask the host to check theirs, and compare your game files and mods. Nothing tells whose copy changed.": "Demandez à l'hôte de vérifier les siennes et comparez vos fichiers de jeu et vos mods. Rien n'indique quelle copie a changé.",
   "SITTING OUT: mods or mod options differ from the host's.": "EN ATTENTE : mods ou options différents de l'hôte.",
-  "SITTING OUT: the host's Battlefront II data is outdated.": "EN ATTENTE : données Battlefront II de l'hôte périmées."
+  "SITTING OUT: the host's Battlefront II data is outdated.": "EN ATTENTE : données Battlefront II de l'hôte périmées.",
+  "Some prepared files may be missing, damaged or out of date. If you use mods, try Classic Only in Mods. If that helps, or this map comes from a mod, prepare your mods again. Otherwise, open Game Content and choose Repair Content. If that is not offered or does not help, prepare the game again. If it still fails, please report it with the latest entry in battle-errors.log.": "Des fichiers préparés sont peut-être manquants, endommagés ou obsolètes. Si vous utilisez des mods, essayez « Mode classique uniquement » dans « Mods ». Si cela aide, ou si cette carte vient d'un mod, préparez à nouveau vos mods. Sinon, ouvrez « Contenu du jeu » et choisissez « Repair Content ». Si ce choix n'est pas proposé ou ne suffit pas, préparez à nouveau le jeu. Si l'échec persiste, signalez-le avec la dernière entrée de battle-errors.log.",
+  "{name} could not start.": "{name} n'a pas pu démarrer.",
+  "Could not join the battle.": "Impossible de rejoindre la bataille.",
+  "The battle stopped.": "La bataille s'est arrêtée."
 }

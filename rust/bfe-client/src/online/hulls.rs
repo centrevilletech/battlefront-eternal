@@ -43,7 +43,7 @@ fn camera_angles(quaternion: &three::Quaternion, flying: bool) -> three::Euler {
     angles.set_from_quaternion(quaternion, Some(order));
     angles
 }
-pub(super) fn hull_heading(row: &[f64]) -> f64 {
+pub(crate) fn hull_heading(row: &[f64]) -> f64 {
     // Vehicle records carry a quaternion, not the soldier yaw field.
     let q = &row[r::QUATERNION..r::QUATERNION + 4];
     let mut angles = three::Euler::default();
@@ -888,6 +888,13 @@ impl Hulls {
     pub(crate) fn cockpit_class(&self, id: u32, generation: u32) -> Option<u32> {
         let slot = &self.slots[*self.bound.get(&(id, generation))?];
         Some(self.models[slot.model].class_hash)
+    }
+
+    /// The seat whose view needs a cockpit model. A pilot over a ground map looks
+    /// straight out from the craft's eye without one, as in Space.
+    pub(crate) fn overlaid_seat(&self, key: (u32, u32), seat: usize) -> Option<(u32, usize)> {
+        let model = &self.models[self.slots[*self.bound.get(&key)?].model];
+        (seat != 0 || !model.flying).then_some((model.class_hash, seat))
     }
 
     pub fn camera(&self, id: f64, generation: f64, seat: usize, x: &mut [f64]) -> Option<usize> {
@@ -2669,6 +2676,22 @@ mod recoil_tests {
         assert!((blend - 0.6).abs() < 1e-9);
         assert_eq!(walker, (20, 1));
         assert!(at.iter().zip([-1.5, 1., 0.]).all(|(a, b)| (a - b).abs() < 1e-9), "{at:?}");
+    }
+
+    #[test]
+    fn only_a_pilot_needs_no_cockpit_model_to_look_out() {
+        let (mut hulls, collision, world) = test_hulls(1);
+        let mut receiver = Receiver::new(Value::Null);
+        let fleet = Fleet::empty_for_test(&mut collision.borrow_mut(), world);
+        let history = History::default();
+        let sight = MountedSight::for_test(&history, &collision, world, 10, &[]);
+        receiver.set_test_row(0, vehicle_row(20, 1, [0.; 3], 0.));
+        hulls.frame(&receiver, 0., 1. / 60., &fleet, &mut HullEffects::default(), &sight);
+        for (flying, pilot) in [(false, Some((1, 0))), (true, None)] {
+            hulls.models[0].flying = flying;
+            assert_eq!(hulls.overlaid_seat((20, 1), 0), pilot);
+            assert_eq!(hulls.overlaid_seat((20, 1), 1), Some((1, 1)), "a gunner or passenger");
+        }
     }
 
     #[test]

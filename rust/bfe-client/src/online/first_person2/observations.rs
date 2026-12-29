@@ -47,6 +47,7 @@ pub(super) struct Pose {
     pub rot: [Quaternion; MAX_BONES],
     pub lag: Quaternion,
     pub roll: Option<Roll>,
+    pub roll_start: Option<f64>,
     pub flash: Option<(usize, f64)>,
 }
 
@@ -71,7 +72,21 @@ impl Poses {
         self.0
             .back()
             .and_then(|p| p.roll)
-            .is_some_and(|p| p.direction == roll.direction && p.elapsed <= roll.elapsed)
+            .is_some_and(|p| p.direction == roll.direction && roll.elapsed + 0.15 >= p.elapsed)
+    }
+
+    pub fn next_roll_start(&self, tick: f64, roll: Option<Roll>) -> Option<f64> {
+        let roll = roll?;
+        if let Some(start) = self.0.back().and_then(|p| p.roll_start).filter(|_| self.same_roll(roll)) {
+            return Some(start);
+        }
+        Some(tick - roll.elapsed * 60.)
+    }
+
+    pub fn set_last_flash(&mut self, flash: Option<(usize, f64)>) {
+        if let Some(last) = self.0.back_mut() {
+            last.flash = flash;
+        }
     }
 
     pub fn discontinuity(&self, tick: f64, feet: [f64; 3]) -> bool {

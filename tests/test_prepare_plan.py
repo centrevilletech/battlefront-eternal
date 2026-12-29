@@ -339,6 +339,21 @@ class ExtractionMemoryTests(unittest.TestCase):
             # Nearly nothing free: two, as always.
             self.assertEqual(prepare.extraction_workers(12, free=GB, total=16 * GB), 2)
 
+    def test_a_mod_with_huge_armies_prepares_fewer_maps_at_once(self):
+        GB = prepare.zero_memory.GB
+        with (tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(prepare.zero_family, "is_swbf2", return_value=False),
+              unittest.mock.patch.dict(prepare.EXTRACTION_MB)):
+            army = Path(folder) / "imp.lvl"
+            with army.open("wb") as file:
+                file.truncate(5 * GB)
+            prepare.plan_armies({"sound/imp.lvl": army})
+            self.assertEqual(prepare.extraction_workers(16, free=11 * GB, total=16 * GB), 6)
+            prepare.plan_armies({"side/imp.lvl": army})
+            self.assertEqual(prepare.extraction_workers(32, free=40 * GB, total=64 * GB), 2)
+            self.assertEqual(prepare.extraction_workers(16, free=11 * GB, total=16 * GB), 1)
+            # Little free memory: one such map at a time, not two that do not fit.
+            self.assertEqual(prepare.extraction_workers(16, free=3 * GB, total=16 * GB), 1)
+
 
 class RunOrderTests(unittest.TestCase):
     def test_the_2005_core_starts_the_armies_first_and_the_effect_packs_last(self):

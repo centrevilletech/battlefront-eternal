@@ -656,12 +656,11 @@ impl Replay {
 
     /// The first visible surface in the 2005 weapon's line of sight. A wall or another
     /// collision body in front of the building prevents its identification.
-    pub(crate) fn aimed_building(&self, receiver: &Receiver, (from, dir): ([f64; 3], [f64; 3]), far: f64, visible: u32) -> Option<usize> {
+    pub(crate) fn aimed_building(&self, (from, dir): ([f64; 3], [f64; 3]), far: f64, ignore: i32, visible: u32) -> Option<usize> {
         let length = dir[0].hypot(dir[1]).hypot(dir[2]);
         if !length.is_finite() || length <= f64::EPSILON {
             return None;
         }
-        let ignore = self.mounted_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
         // A hangar membrane stops infantry rounds but leaves the ship beyond it visible.
         let (body, _, _) = bfe_sim::space::flight::cast_flyer_ray(
             from, dir.map(|v| v / length), far, ignore, &self.space.as_ref()?.meta.data.bounds,
@@ -692,6 +691,11 @@ impl Replay {
             _ => None,
         }
     }
+    /// The body that stands for building `index` now.
+    pub(crate) fn built_body(&self, index: usize) -> Option<u32> {
+        self.props.built_body(index)
+    }
+
     /// The client's prediction state, built straight through.
     pub fn new(content: &BattleContent) -> Result<Self, String> {
         crate::loading_work::finish(Self::admit(content))
@@ -999,6 +1003,24 @@ impl Replay {
             return self.local_prediction.then(|| (self.shown_tick, self.displayed_tick()));
         }
         self.body.as_ref().map(|_| (self.shown_tick, self.shown_tick - 1. + self.alpha))
+    }
+    /// Predicted `(newest_tick, displayed_tick)` while a 2005 on-foot soldier body is
+    /// predicted by `swbf2_predict_frame` (Instant Action and online).
+    pub(crate) fn swbf2_predicted_ticks(&self) -> Option<(f64, f64)> {
+        (self.body.is_some()
+            && self.fleet.identity.is_none()
+            && !self.recon_replay.active()
+            && self.owner.swbf2_state().is_some())
+            .then(|| self.predicted_ticks())
+            .flatten()
+    }
+    /// Per-tick predicted 2005 soldier poses from the most recent `swbf2_predict_frame`.
+    pub(crate) fn swbf2_steps(&self) -> &[bfe_sim::client::Swbf2StepPose] {
+        self.owner.swbf2_steps()
+    }
+    /// Predicted 2005 weapon rows and selected slots from the most recent replay.
+    pub(crate) fn swbf2_weapons(&self) -> (&[bfe_sim::gen::Weapon], [f64; 2]) {
+        self.owner.swbf2_weapons()
     }
     /// The predicted zoom factor while the own infantry body is replayed, if any.
     pub fn predicted_zoom(&self) -> Option<f64> {

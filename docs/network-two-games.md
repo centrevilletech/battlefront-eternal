@@ -994,7 +994,12 @@ Space matches). Two carriers:
   `PilotControls` tick by tick on the server's 60 Hz schedule (`ack_tick + 1`
   through the newest stamped command, merging same-tick commands and repeating
   held controls across gaps) through the same flight, chair, and attitude
-  extrapolation math, feeding the same cockpit builder used locally. Steady
+  extrapolation math, feeding the same cockpit builder used locally. A gun
+  worked from a chair runs the server's own aim and fire steps on those
+  controls (`rust/bfe-client/src/online/ship_gun.rs`): the drawn barrel turns
+  after the player's aim at the gun's speed, his shot, its flash and its sound
+  leave that barrel at once, and the server's copy of the same shot is not
+  shown again. What a shot hits is the server's to say. Steady
   Space field validation, decoding, snapshot publication, and prediction run
   with zero heap allocations into pre-reserved buffers.
 
@@ -1012,13 +1017,15 @@ matches). Two shared world fields:
 - `id = 0` (`tag = 0`, live guided, homing, bomb and timebomb rounds):
   `rev:u16`, `tag:u8 = 0`, `count:u8` (at most 44), then 19 bytes per round
   (`slot:u8`, `serial:u16`, `weapon_idx:u8`, `position:[u24; 3]`,
-  `velocity:[i16; 3]` at 0.125 m/s).
+  `velocity:[i16; 3]` at 0.125 m/s; a faster round's velocity is scaled whole
+  to fit, so it keeps its direction).
 - `id = 1` (`tag = 1`, launches, impacts and destruction bursts across the
   current and preceding 20 Hz publication windows, capped at 896 bytes):
   `rev:u16`, `tag:u8 = 1`, `launch_count:u8` (at most 32), `impact_count:u8`
   (at most 32), `death_count:u8` (at most 8), followed by 19-byte launches
   (`flags` bits 0..2 `tick_offset` 0..=5, bit 3 beam, bits 4..6 team, bit 7
-  zero), 13- or 15-byte impacts (`flags` bits 0..2 `tick_offset` 0..=5, bit 3
+  zero, followed by the origin and the same velocity codes as guided
+  rounds), 13- or 15-byte impacts (`flags` bits 0..2 `tick_offset` 0..=5, bit 3
   shield, bit 4 rigid, bit 5 normal present, bit 6 blast, bit 7 zero, with
   optional 2-byte octahedral surface normal), and 12-byte fighter/building
   destruction bursts. The authority samples `0x0214` only on 20 Hz publication
