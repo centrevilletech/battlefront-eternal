@@ -10,8 +10,6 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use sha2::{Digest, Sha256};
-
 use bfe_family::GameFamily;
 
 use crate::layout::family_dir;
@@ -28,28 +26,41 @@ pub trait Files {
 
 const LARGE: usize = 1024 * 1024;
 
-/// Only the renderer reads placed plants. Keep up to 64 reduced maps of less than
-/// one MiB each. Installers can preserve file times, so identify the bytes themselves.
+/// Only the renderer reads placed plants.
 pub fn played(bytes: Rc<[u8]>) -> Rc<[u8]> {
-    if bytes.len() < LARGE { return bytes; }
-    static PLAYED: Mutex<BTreeMap<[u8; 32], Arc<[u8]>>> = Mutex::new(BTreeMap::new());
-    let held = || PLAYED.lock().unwrap_or_else(PoisonError::into_inner);
-    let key: [u8; 32] = Sha256::digest(&bytes).into();
-    if let Some(hit) = held().get(&key) {
-        return Rc::from(&**hit);
+    reduced(&bytes).unwrap_or(bytes)
+}
+
+/// Installers can preserve file times. Compare every byte, which costs less
+/// than hashing a large map again at each side check and admission step.
+/// Bound the combined size of originals and reduced copies, across all mods.
+fn reduced(bytes: &[u8]) -> Option<Rc<[u8]>> {
+    const LIMIT: usize = 96 * LARGE;
+    struct Map {
+        original: Box<[u8]>,
+        view: Box<[u8]>,
     }
-    let Some(kept) = crate::json::without_placements(&bytes) else { return bytes };
-    if kept.len() < LARGE {
+    static MAPS: Mutex<Vec<Map>> = Mutex::new(Vec::new());
+    if bytes.len() < LARGE { return None; }
+    let held = || MAPS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(hit) = held().iter().find(|map| map.original.as_ref() == bytes) {
+        return Some(Rc::from(&*hit.view));
+    }
+    let view = crate::json::without_placements(bytes)?;
+    let size = bytes.len() + view.len();
+    if size <= LIMIT && view.len() < LARGE {
         let mut cache = held();
-        if cache.len() >= 64 { cache.clear(); }
-        cache.insert(key, Arc::from(&*kept));
+        let used: usize = cache.iter().map(|map| map.original.len() + map.view.len()).sum();
+        if used + size > LIMIT { cache.clear(); }
+        cache.push(Map { original: Box::from(bytes), view: Box::from(&*view) });
     }
-    Rc::from(kept)
+    Some(Rc::from(view))
 }
 
 /// A bounded map read for the rotation's side check.
 pub fn read_played_file(path: &Path, limit: u32) -> io::Result<Rc<[u8]>> {
-    read_file(path, limit).map(|bytes| played(Rc::from(bytes)))
+    let bytes = read_file(path, limit)?;
+    Ok(reduced(&bytes).unwrap_or_else(|| Rc::from(bytes)))
 }
 
 /// Files handed over by the host, by path.
