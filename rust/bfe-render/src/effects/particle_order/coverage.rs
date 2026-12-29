@@ -29,6 +29,13 @@ impl Rect {
         }
     }
 
+    fn intersects(self, other: Self) -> bool {
+        self.x[0] < other.x[1]
+            && self.x[1] > other.x[0]
+            && self.y[0] < other.y[1]
+            && self.y[1] > other.y[0]
+    }
+
     fn mask(self) -> u32 {
         if self.empty() {
             return 0;
@@ -96,44 +103,56 @@ impl Projection {
     }
 }
 
-// Ranks alternate between bolts and smoke. Rank two is ordinary material
-// order. Rank one is a bolt behind the first smoke in a tile.
-pub(super) const ORDINARY: u32 = 2;
-pub(super) const FRONT: u32 = u32::MAX;
+// Keep the puffs in draw order. The mask rejects unrelated shots and
+// each block lets a long search skip puffs that are all farther away.
+const BLOCK: usize = 32;
 
-#[derive(Clone, Copy, Default)]
-struct Tile {
-    air: u32,
-    smoke: u32,
-    shot: u32,
-    nearest: f32,
-    under: bool,
+struct Puff {
+    screen: Rect,
+    depth: f32,
+    before: usize,
 }
 
 #[derive(Default)]
 pub(super) struct Grid {
     mask: [u32; SIDE],
-    cells: Vec<Tile>,
+    puffs: Vec<Puff>,
+    nearest: Vec<f32>,
 }
 
 impl Grid {
-    pub fn new() -> Self {
+    pub fn new(capacity: usize) -> Self {
         Self {
-            cells: vec![Tile::default(); SIDE * SIDE],
+            puffs: Vec::with_capacity(capacity),
+            nearest: Vec::with_capacity(capacity.div_ceil(BLOCK)),
             ..Self::default()
         }
     }
 
     pub fn clear(&mut self) {
         self.mask.fill(0);
-        self.cells.fill(Tile::default());
+        self.puffs.clear();
+        self.nearest.clear();
     }
 
-    pub fn mark(&mut self, rect: Rect) {
-        let mask = rect.mask();
-        for y in rect.rows() {
+    pub fn push(&mut self, screen: Rect, depth: f32, before: usize) {
+        if screen.empty() {
+            return;
+        }
+        let mask = screen.mask();
+        for y in screen.rows() {
             self.mask[y] |= mask;
         }
+        if self.puffs.len().is_multiple_of(BLOCK) {
+            self.nearest.push(depth);
+        } else if let Some(z) = self.nearest.last_mut() {
+            *z = z.max(depth);
+        }
+        self.puffs.push(Puff {
+            screen,
+            depth,
+            before,
+        });
     }
 
     pub fn overlaps(&self, rect: Rect) -> bool {
@@ -141,60 +160,16 @@ impl Grid {
         rect.rows().any(|y| self.mask[y] & mask != 0)
     }
 
-    fn tiles(&mut self, rect: Rect) -> impl Iterator<Item = &mut Tile> {
-        let start = rect.x[0] as usize;
-        let end = rect.x[1] as usize;
-        self.cells[rect.y[0] as usize * SIDE..rect.y[1] as usize * SIDE]
-            .as_chunks_mut::<SIDE>()
-            .0
-            .iter_mut()
-            .flat_map(move |row| row[start..end].iter_mut())
-    }
-
-    // Carry a raised puff's rank across its whole footprint and on to
-    // nearer sprites. A flash shares the order but cannot hide a shot.
-    pub fn airborne(&mut self, rect: Rect, smoke_depth: Option<f32>) -> u32 {
-        let rank = self
-            .tiles(rect)
-            .map(|t| if smoke_depth.is_some() { t.air.max(t.shot + 1) } else { t.air })
-            .max()
-            .unwrap_or(0)
-            .max(ORDINARY);
-        for t in self.tiles(rect) {
-            t.air = rank;
-            if let Some(depth) = smoke_depth {
-                t.smoke = rank;
-                t.nearest = depth;
-            }
-        }
-        rank
-    }
-
-    pub fn shot(&mut self, rect: Rect) -> u32 {
-        let rank = self.tiles(rect).map(|t| t.smoke + 1).max().unwrap_or(1);
-        for t in self.tiles(rect) {
-            t.shot = t.shot.max(rank);
-        }
-        rank
-    }
-
-    pub fn finish_shot(&mut self, rect: Rect, depth: f32, rank: u32) -> u32 {
-        if !self.tiles(rect).any(|t| t.smoke != 0 && t.nearest > depth) {
-            return FRONT;
-        }
-        if rank == 1 {
-            for t in self.tiles(rect) {
-                t.under = true;
-            }
-        }
-        rank
-    }
-
-    pub fn ground(&mut self, rect: Rect) -> u32 {
-        if self.tiles(rect).any(|t| t.under) {
-            0
-        } else {
-            ORDINARY
-        }
+    pub fn first_nearer(&self, rect: Rect, depth: f32) -> Option<usize> {
+        self.puffs
+            .chunks(BLOCK)
+            .zip(&self.nearest)
+            .filter(|&(_, &nearest)| nearest > depth)
+            .find_map(|(puffs, _)| {
+                puffs
+                    .iter()
+                    .find(|p| p.depth > depth && p.screen.intersects(rect))
+                    .map(|p| p.before)
+            })
     }
 }

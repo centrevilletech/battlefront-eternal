@@ -46,6 +46,89 @@ fn orthographic() -> [f64; 16] {
     m
 }
 
+// Walk the actual material ranges, including the no-crossing fallback.
+fn submitted(frame: &Frame, order: &Order) -> Vec<(u16, u16)> {
+    let mut result = Vec::new();
+    for draw in &frame.draws {
+        if order.includes(draw.record) {
+            for row in order.for_draw(draw.record) {
+                result.push((row.draw, row.index));
+            }
+        } else {
+            for i in 0..draw.instances.len() {
+                result.push((draw.record as u16, i as u16));
+            }
+        }
+    }
+    result
+}
+
+#[test]
+fn passing_bolts_never_change_the_order_of_other_particles() {
+    for swbf2 in [false, true] {
+        let mut frame = Frame::new(swbf2, &[0.; 256]);
+        let mut input = [0.; fx::INPUT_LEN];
+        input[fx::IN_OWNERS] = 1.;
+        input[fx::OWNER_AT + 2] = 1.;
+        // First use differs from packet order. The flash precedes the
+        // nearer puff, which itself precedes a farther puff and a decal.
+        let mut data = vec![0.; 12];
+        for (i, (order, depths)) in [
+            (4, &[-4., -8., -3.][..]), // smoke and a ground effect
+            (2, &[-2., -9.][..]),      // fire
+            (6, &[-7., -3.][..]),      // analytic smoke
+            (5, &[-6., -1.][..]),      // another flash material
+            (1, &[-5.][..]),           // glow
+            (3, &[-5.][..]),           // core
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut material = recipe(i >= 4, matches!(i, 1 | 3 | 4) || (i == 5 && swbf2));
+            material.analytic = i == 2;
+            frame.register(i as u32, material);
+            batch(&mut input, i, data.len(), depths.len(), order);
+            for (j, &z) in depths.iter().enumerate() {
+                let mut row = [0.; 21];
+                row[2] = z;
+                row[7] = 0.2;
+                if i == 0 && j == 2 {
+                    row[10] = 2.;
+                }
+                data.extend_from_slice(&row[..if i == 2 { 18 } else { 21 }]);
+            }
+        }
+        input[fx::IN_DRAWS] = 4.;
+        frame.publish(&input, &data);
+        let baseline = submitted(&frame, &frame.order);
+        assert_eq!(baseline.len(), 9);
+        let mut mirror = Order::new(&[], 11);
+        input[fx::IN_DRAWS] = 6.;
+        for (x, z) in [(6., -5.), (0., -5.), (0., -9.), (0., -1.), (6., -5.)] {
+            let at = data.len() - 42;
+            for strip in data[at..].as_chunks_mut::<21>().0 {
+                strip[0] = x;
+                strip[2] = z;
+            }
+            frame.publish(&input, &data);
+            frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
+            frame.pack_sorted();
+            mirror.copy_frame(&frame.order);
+            mirror.sort_view([0., 0., -1.], 0., &orthographic(), 0.);
+            for view in [&frame.order, &mirror] {
+                let mut rows = submitted(&frame, view);
+                assert_eq!(view.includes(0), x == 0.);
+                if x == 0. {
+                    assert_eq!(rows, sequence(view));
+                    assert!(rows.windows(2).any(|w| w == [(4, 0), (5, 0)]));
+                }
+                rows.retain(|&(draw, _)| draw < 4);
+                assert_eq!(rows, baseline);
+            }
+        }
+    }
+}
+
 #[test]
 fn both_games_interleave_classic_bolts_and_smoke_in_either_first_use_order() {
     for swbf2 in [false, true] {
@@ -69,9 +152,12 @@ fn both_games_interleave_classic_bolts_and_smoke_in_either_first_use_order() {
             frame.publish(&input, data.as_flattened());
             frame.pack([0., 0., 1.]);
             assert_eq!(frame.sprites[2].position[2], -5.); // original publication
+
+            // The near puff was born first. Both shots must precede it,
+            // even though one is in front of the second puff.
             assert_eq!(
                 sequence(&frame.order),
-                [(1, 1), (2, 1), (0, 1), (1, 0), (2, 0), (0, 0)]
+                [(1, 0), (1, 1), (2, 0), (2, 1), (0, 0), (0, 1)]
             );
             // Same upload, opposite camera. The two glows still precede
             // their cores and every instance is drawn exactly once.
@@ -143,21 +229,19 @@ fn scattered_smoke_still_draws_in_two_runs_around_one_bolt() {
     let mut data = [[0.; 21]; 8];
     for (row, z) in data
         .iter_mut()
-        .zip([-1., -7., -4., -9., -2., -6., -5., -8.])
+        .zip([-7., -1., -4., -9., -2., -6., -5., -8.])
     {
         row[2] = z;
     }
     frame.publish(&input, data.as_flattened());
     frame.pack([0., 0., 1.]);
-    assert_eq!(runs(&frame.order), [1, 3, 1, 3]);
+    assert_eq!(runs(&frame.order), [1, 1, 1, 5]);
     let depths: Vec<_> = frame.sprites.iter().map(|s| s.position[2]).collect();
-    assert_eq!(&depths[..8], &[-1., -7., -4., -9., -2., -6., -5., -8.]);
-    assert_eq!(&depths[8..], &[-7., -9., -6., -1., -4., -2.]);
+    assert_eq!(depths, [-7., -1., -4., -9., -2., -6., -5., -8.]);
     assert_eq!(frame.counts(), [8, 0]);
     assert!(frame.order.includes(2)); // flash retains its place before smoke
 
-    // All smoke now clears the bolt. The second view uses contiguous
-    // original slots even though the main view packed every other birth.
+    // All smoke now clears the bolt. Both views use the same original slots.
     data[6][0] = 1.;
     frame.publish(&input, data.as_flattened());
     frame.pack([0., 0., 1.]);
@@ -213,7 +297,7 @@ fn a_bolt_preserves_dust_flash_smoke_order_and_additive_alone_does_not_group() {
         data[74] = z;
         frame.publish(&input, &data);
         frame.pack([0., 0., 1.]);
-        assert_eq!(frame.order.anchor(), 0);
+        assert_eq!(frame.order.for_draw(0).last().unwrap().draw, 0);
         let expected = [(0, 0), (1, 0), (2, 0)];
         let start = usize::from(z < -6.);
         assert_eq!(&sequence(&frame.order)[start..start + 3], &expected);
@@ -309,6 +393,10 @@ fn sniper_bolts_and_lines_cross_smoke_without_moving_vapour_or_sparks() {
         assert_eq!(sequence(&frame.order), [(1, 0), (1, 1), (0, 0)]);
         let front = frame.order.split().1;
         assert_eq!(front.len(), if count == 3. { 4 } else { 3 });
+        // GL keeps separate transparent entries for the two front materials.
+        assert_eq!(frame.order.for_draw(0).len(), 3);
+        assert_eq!(frame.order.for_draw(1).len(), 3);
+        assert_eq!(frame.order.for_draw(2).len(), usize::from(count == 3.));
         assert_eq!(
             front[..3].iter().map(|r| r.slot).collect::<Vec<_>>(),
             [2, 3, 4]
@@ -343,7 +431,7 @@ fn offscreen_bolts_do_not_split_smoke_but_remain_available_to_another_view() {
     batch(&mut input, 0, 0, 3, 1);
     batch(&mut input, 1, 63, 2, 2);
     let mut data = [[0.; 21]; 5];
-    for (row, z) in data.iter_mut().zip([-2., -4., -6., -3., -5.]) {
+    for (row, z) in data.iter_mut().zip([-6., -4., -2., -3., -5.]) {
         row[2] = z;
     }
     data[3][0] = 20.;
@@ -355,14 +443,14 @@ fn offscreen_bolts_do_not_split_smoke_but_remain_available_to_another_view() {
     let mut eye = Order::new(&[], 5);
     eye.copy_frame(&frame.order);
     eye.sort([0., 0., 1.]);
-    assert_eq!(sequence(&eye), [(0, 2), (1, 1), (0, 1), (1, 0), (0, 0)]);
+    assert_eq!(sequence(&eye), [(0, 0), (1, 1), (0, 1), (1, 0), (0, 2)]);
     // A head beyond the plane can still have an in-view tail.
     data[4][9] = 20.;
     data[4][10] = 1.;
     data[4][11] = 1.;
     frame.publish(&input, data.as_flattened());
     frame.order.sort_view([0., 0., 1.], 0., &clip, 0.);
-    assert_eq!(sequence(&frame.order), [(0, 2), (1, 1), (0, 0), (0, 1)]);
+    assert_eq!(sequence(&frame.order), [(0, 0), (1, 1), (0, 1), (0, 2)]);
 }
 
 #[test]
@@ -397,7 +485,7 @@ fn a_crossing_in_one_cloud_keeps_other_puffs_flash_and_decal_in_order() {
     frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
     assert_eq!(
         sequence(&frame.order),
-        [(0, 0), (1, 0), (1, 1), (1, 3), (2, 0), (3, 0), (1, 2)]
+        [(0, 0), (1, 0), (1, 1), (3, 0), (1, 2), (1, 3), (2, 0)]
     );
 }
 
@@ -448,7 +536,10 @@ fn a_crossing_keeps_nearer_flashes_and_overlapping_puffs_above_the_cloud() {
         frame.publish(&input, data.as_flattened());
         frame.order.sort_view([0., 0., 1.], 0., &orthographic(), 0.);
         let near = if flash { (1, 0) } else { (0, 2) };
-        assert_eq!(sequence(&frame.order), [(0, 0), (bolt as u16, 0), (0, 1), near]);
+        assert_eq!(
+            sequence(&frame.order),
+            [(0, 0), (bolt as u16, 0), (0, 1), near]
+        );
     }
 }
 
@@ -515,6 +606,24 @@ fn analytic_size_keys_and_emitter_scale_expand_coverage_as_smoke_grows() {
     }
 }
 
+fn check_sprite_ranges(frame: &Frame, view: &Order) {
+    for run in view.split().0.chunk_by(|a, b| a.draw == b.draw) {
+        let base = frame
+            .draws
+            .iter()
+            .find(|d| d.record == run[0].draw as usize)
+            .unwrap()
+            .instances
+            .start as usize;
+        let mut slots = ranges(run).flatten();
+        for r in run {
+            let actual = frame.sprites[base + slots.next().unwrap() as usize].position;
+            assert_eq!(actual, frame.sprites[base + r.index as usize].position);
+        }
+        assert_eq!(slots.next(), None);
+    }
+}
+
 #[test]
 fn sparse_crossings_keep_runs_local_in_two_views() {
     const CLOUDS: usize = 1000;
@@ -576,23 +685,15 @@ fn sparse_crossings_keep_runs_local_in_two_views() {
             continue;
         }
         assert_ne!(sequence(&frame.order), sequence(&eye));
-        for (view, limit) in [(&frame.order, 30), (&eye, 180)] {
+        for view in [&frame.order, &eye] {
             let rows = view.split().0;
             assert_eq!(rows.len(), N);
             let groups = rows.chunk_by(|a, b| a.draw == b.draw).count();
             let draws = runs(view).len();
             eprintln!("four crossings: {groups} material runs, {draws} wgpu ranges");
             assert!((11..=30).contains(&groups));
-            assert!(draws <= limit);
-            for run in rows.chunk_by(|a, b| a.draw == b.draw) {
-                let base = frame.draws[run[0].draw as usize].instances.start as usize;
-                let mut slots = ranges(run).flatten();
-                for r in run {
-                    let actual = frame.sprites[base + slots.next().unwrap() as usize].position;
-                    assert_eq!(actual, frame.sprites[base + r.index as usize].position);
-                }
-                assert_eq!(slots.next(), None);
-            }
+            assert!(draws <= 30);
+            check_sprite_ranges(&frame, view);
         }
     }
 }

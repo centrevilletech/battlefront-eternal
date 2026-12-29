@@ -1279,7 +1279,7 @@ impl<C: HasContext> EffectsPass<C> {
         self.draw_batch_rows(core, e, &[]);
     }
 
-    // Gather each material once, before any of this view's runs draw.
+    // Gather bolt materials once, before any of this view's runs draw.
     // Batch values (including pixelAngle) stay after the original planes.
     fn pack_particles(&mut self) {
         let draws = self.input[DRAW_AT..].as_chunks::<DRAW_STRIDE>().0;
@@ -1343,7 +1343,7 @@ impl<C: HasContext> EffectsPass<C> {
             if first == 0 && !b.fixed_instances && from < count && b.stride > 0 {
                 let n = count - from;
                 let upload = &mut b.retained[from * b.stride..count * b.stride];
-                if rows.is_empty() {
+                if rows.is_empty() || !rows[0].kind.bolt() {
                     if b.interleaved {
                         upload.copy_from_slice(&self.data[at..at+n*b.stride]);
                     } else {
@@ -1640,22 +1640,10 @@ impl<C: HasContext, M: MultiDraw> Source<C, M> for EffectsPass<C> {
         let v = &view.camera.view;
         self.particle_order.sort_view([v[2] as f32, v[6] as f32, v[10] as f32], v[14] as f32, &view.view_projection, 0.);
         self.pack_particles();
-        // Keep the two scene-copy boundaries and the bounded transparent
-        // list. Each placeholder draws its runs from the same publication.
-        let (sprites, front) = self.particle_order.split();
-        for (part, rows, order) in [(0, sprites, 10.), (1, front, 11.)] {
-            if let Some(first) = rows.first() {
-                let draw = if part == 0 { self.particle_order.anchor() } else { first.draw as usize };
-                let at = DRAW_AT + draw * DRAW_STRIDE + DRAW_KEY;
-                items.push(Item {
-                    group_order: self.input[at], render_order: order,
-                    z: three_z(&view.view_projection, None, &[0.; 3]), id: self.input[at + 5],
-                    source, batch: 0, record: MAX_DRAWS as u32 + part,
-                });
-            }
-        }
+        // Keep every non-bolt item's original sort key, including ties
+        // with transparent effects that do not participate in ordering.
         for d in 0..draws {
-            if self.particle_order.includes(d) {
+            if self.particle_order.includes(d) && self.particle_order.for_draw(d).is_empty() {
                 continue;
             }
             // A model three culls by its bounding sphere, through its world
@@ -1687,10 +1675,9 @@ impl<C: HasContext, M: MultiDraw> Source<C, M> for EffectsPass<C> {
         self.common(core);
         for item in run {
             self.scene_depth(core);
-            if item.record as usize >= MAX_DRAWS {
+            if self.particle_order.includes(item.record as usize) {
                 let order = std::mem::take(&mut self.particle_order);
-                let (sprites, front) = order.split();
-                let rows = if item.record as usize == MAX_DRAWS { sprites } else { front };
+                let rows = order.for_draw(item.record as usize);
                 for group in rows.chunk_by(|a, b| a.draw == b.draw) {
                     let (_, entry) = self.entry(group[0].draw as usize);
                     self.draw_batch_rows(core, entry, group);

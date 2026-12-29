@@ -281,9 +281,7 @@ impl Resident {
         let mut count = 0;
         for (record, add, group, instances) in &self.draws {
             if order.includes(*record) {
-                if *record == order.anchor() {
-                    count += self.draw_rows(pass, pipes, layers, order.split().0);
-                }
+                count += self.draw_rows(pass, pipes, layers, order.for_draw(*record));
             } else {
                 pass.set_pipeline(&pipes.variants[usize::from(layers.wide)][usize::from(*add)]);
                 pass.set_bind_group(2, group, &[]);

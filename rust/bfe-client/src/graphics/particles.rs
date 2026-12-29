@@ -241,8 +241,8 @@ impl Frame {
         self.pack_sorted();
     }
 
-    /// Scattered births on either side of one bolt should still take
-    /// only two smoke draws. Preserve the original range for other views.
+    /// Gather scattered bolt strips in each gap between smoke rows.
+    /// Preserve the original ranges for other views.
     fn pack_sorted(&mut self) {
         self.sprites.truncate(self.live);
         if self.order.split().0.is_empty() {
