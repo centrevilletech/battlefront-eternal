@@ -941,7 +941,10 @@ impl Flags {
         let own_unit = (receiver.own.id as u32, receiver.own.generation as u32);
 
         for (slot_idx, flag) in flags.iter().take(MAX_FLAGS).enumerate() {
-            let anchor = Self::indicator_world(receiver, characters, character_slots, hud, flag);
+            let carrier = flag.carrier.and_then(|(slot, _)| {
+                Self::find_carrier_unit(receiver, character_slots, hud, slot)
+            });
+            let anchor = Self::indicator_world(characters, carrier, receiver.space.is_some(), flag);
             self.anchors.push(anchor);
             let carried = flag.carrier.is_some();
             let raw_geom = flag.geometry.as_deref().unwrap_or("");
@@ -960,9 +963,7 @@ impl Flags {
                     // Own carried flag is hidden in first person (`player1_1stperson_hastheflag`).
                     continue;
                 }
-                if let Some(unit_id) =
-                    Self::find_carrier_unit(receiver, character_slots, hud, roster_slot)
-                {
+                if let Some(unit_id) = carrier {
                     if let Some(pose) =
                         characters.carrier_pose(unit_id, meta.attach_bone.as_deref())
                     {
@@ -1200,20 +1201,15 @@ impl Flags {
 
     /// World-space anchor for the 2D HUD on-screen flag indicator above a carrier's head
     /// (or above a dropped flag), using live character head poses when available.
-    fn indicator_world(
-        receiver: &Receiver,
+    pub(crate) fn indicator_world(
         characters: &mut Characters,
-        character_slots: &std::collections::HashMap<u32, (u32, u16)>,
-        hud: &super::hud::Hud,
+        carrier: Option<(u32, u32)>,
+        in_space: bool,
         flag: &FlagSight,
     ) -> [f32; 3] {
-        if let Some((roster_slot, _)) = flag.carrier {
-            if let Some(unit_id) =
-                Self::find_carrier_unit(receiver, character_slots, hud, roster_slot)
-            {
-                if let Some(head) = characters.head_world(unit_id) {
-                    return [head[0] as f32, head[1] as f32, head[2] as f32];
-                }
+        if flag.carrier.is_some() {
+            if let Some(head) = carrier.and_then(|id| characters.flag_carrier_head(id, in_space)) {
+                return head.map(|axis| axis as f32);
             }
             return [
                 flag.position[0] as f32,

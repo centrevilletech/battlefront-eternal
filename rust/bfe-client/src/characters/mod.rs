@@ -1899,7 +1899,12 @@ impl Characters {
             })
         }
     }
-    pub(crate) fn head_world(&mut self, id: (u32, u32)) -> Option<[f64; 3]> {
+    pub(crate) fn flag_carrier_head(&mut self, id: (u32, u32), in_space: bool) -> Option<[f64; 3]> {
+        // A hidden pilot's soldier record can stay at boarding while the craft
+        // moves. Use the published flag position until the pilot gets out.
+        if in_space && self.hidden_crew.contains(&id) {
+            return None;
+        }
         let &i = self.leases.get(&id)?;
         if self.slots[i].id != Some(id) {
             return None;
@@ -3055,8 +3060,7 @@ mod thrown_tests {
         assert!(chars.weapon_fire_point_world(unit, 11, None).is_none());
     }
 
-    #[test]
-    fn carrier_pose_attaches_to_ribcage_or_named_bone_and_hides_in_first_person() {
+    fn flag_carrier() -> (Characters, (u32, u32)) {
         use bfe_content::{actor::build_actor, json, zero_hash};
         use bfe_content_native::animation2::{state::Tables, Archive, Character, Class};
         use bfe_content_native::geometry::Geometry;
@@ -3136,6 +3140,52 @@ mod thrown_tests {
         };
         chars.publish(unit, 0, state);
         chars.shown = 4.0;
+        (chars, unit)
+    }
+
+    #[test]
+    fn space_flag_indicator_follows_the_craft_while_the_pilots_body_is_hidden() {
+        use crate::online::flags::Flags;
+        use bfe_sim::battle::ctf::FlagSight;
+        let (mut chars, unit) = flag_carrier();
+        let mut flag = FlagSight {
+            team: 0,
+            position: [5., 0., -2.],
+            carrier: Some((3, 1)),
+            dropped: false,
+            home_in: None,
+            map_icon: None,
+            map_scale: None,
+            geometry: None,
+        };
+        let marker = |chars: &mut Characters, flag: &FlagSight| Flags::indicator_world(chars, Some(unit), true, flag);
+        let boarding = marker(&mut chars, &flag);
+        assert_eq!(boarding, [5., 2.25, -2.]);
+        chars.hidden_crew.push(unit);
+        flag.position = [80., 20., 40.];
+        assert_eq!(marker(&mut chars, &flag), [80., 22.35, 40.]);
+        flag.position = [90., 0., 50.];
+        let (landed, calls) = bfe_test_alloc::measure_thread(|| marker(&mut chars, &flag));
+        assert_eq!(calls, 0);
+        assert_eq!(landed, [90., 2.35, 50.]);
+        assert_eq!(Flags::indicator_world(&mut chars, Some(unit), false, &flag), boarding);
+
+        // Leaving the craft restores the head anchor. A previous life hidden
+        // in the same slot must not suppress this one.
+        chars.hidden_crew.clear();
+        chars.hidden_crew.push((unit.0, 0));
+        flag.position = [94., 0., 50.];
+        chars.publish(unit, 0, State { position: flag.position, tick: 5, ..State::default() });
+        chars.shown = 5.;
+        assert_eq!(marker(&mut chars, &flag), [94., 2.25, 50.]);
+        flag.carrier = None;
+        flag.dropped = true;
+        assert_eq!(Flags::indicator_world(&mut chars, None, true, &flag), [94., 0.95, 50.]);
+    }
+
+    #[test]
+    fn carrier_pose_attaches_to_ribcage_or_named_bone_and_hides_in_first_person() {
+        let (mut chars, unit) = flag_carrier();
 
         // Default attaches to bone_ribcage (y = 1.48, z = -2.02).
         let rib = chars.carrier_pose(unit, None).expect("ribcage pose");

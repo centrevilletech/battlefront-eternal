@@ -524,6 +524,39 @@ mod tests {
     }
 
     #[test]
+    fn a_space_flag_stays_with_the_landing_pilot_until_lost_and_can_be_recovered() {
+        let mut ctf = field();
+        ctf.space = true;
+        ctf.gameplay = Gameplay::OneFlag;
+        ctf.flags[0].team = 0.0;
+        let mut events = Vec::new();
+        let mut pilot = Walker {
+            seat: Seat::Craft, reach: PICKUP_REACH + 6.0, ..walker(4, 1.0, [-40.0, 7.0, 0.0])
+        };
+        let mut other = walker(5, 2.0, [0.0; 3]);
+        let mut step = |ctf: &mut Ctf, pilot, other| ctf.step(0.5, &[pilot, other], &mut events);
+        step(&mut ctf, pilot, other);
+        pilot.position = [0.0, 1.0, 0.0];
+        step(&mut ctf, pilot, other);
+        assert_eq!(ctf.flags[0].position, pilot.position);
+        assert_eq!(ctf.flags[0].carrier, Some(pilot.character), "no pickup under a live carrier");
+
+        pilot = walker(4, 1.0, [8.0, 0.0, 0.0]);
+        step(&mut ctf, pilot, other);
+        assert_eq!(ctf.flags[0].position, pilot.position);
+        assert_eq!(ctf.flags[0].hold_left, ONE_FLAG_HOLD - 1.0, "leaving does not restart the hold");
+        pilot.alive = false;
+        step(&mut ctf, pilot, other);
+        assert_eq!(ctf.flags[0].position, [8.0, DROP_RAISE, 0.0]);
+        assert_eq!(ctf.flags[0].dropped_left, DROPPED_RETURN);
+        other.position = pilot.position;
+        step(&mut ctf, pilot, other);
+        assert_eq!(ctf.flags[0].carrier, Some(other.character));
+        assert!(!ctf.flags[0].dropped);
+        assert_eq!(ctf.flags[0].hold_left, ONE_FLAG_HOLD);
+    }
+
+    #[test]
     fn a_flag_drops_above_where_its_carrier_falls_and_without_a_home_region_goes_home_after_sixty_seconds() {
         let mut ctf = field();
         let mut events = Vec::new();
