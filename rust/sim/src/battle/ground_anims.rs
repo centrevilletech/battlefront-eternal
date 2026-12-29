@@ -1402,7 +1402,7 @@ mod call_tests {
 
         // A sloped ramp can meet the body well inside its bounding box.
         let mut ramp = bpos.clone();
-        for vertex in ramp.chunks_exact_mut(3) {
+        for vertex in ramp.as_chunks_mut::<3>().0 {
             vertex[1] += vertex[0] * 0.25;
         }
         let mut deck = setup_world(&ramp, &bidx, [-3., -1.09, -3.], [3., 0.75, 3.], [0.; 3], [0., -0.12, 0.]);
