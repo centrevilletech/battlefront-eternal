@@ -1340,6 +1340,38 @@ class Vehicles(unittest.TestCase):
 
 
 class InterruptedMod(unittest.TestCase):
+    def test_missing_spelling_in_a_case_sensitive_subfolder_cannot_pass(self):
+        import zero_mod_resume as resume
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / ".content"
+            first = touch(root / "audio/streams/VOICE.json", b"one")
+            second = first.with_name("voice.json")
+            if second.exists():
+                self.skipTest("this folder keeps one spelling")
+            rows = [["first", resume.products(root, [first])]]
+            touch(second, b"two")
+            rows.append(["last", resume.products(root, [second])])
+            # The parent accepts .CONTENT too, but streams keeps both files.
+            with mock.patch.object(Path, "samefile", return_value=True):
+                first.unlink()
+                self.assertEqual(resume.mismatch(root, rows), "audio/streams/VOICE.json from first is missing")
+
+    def test_stream_alias_uses_the_disk_and_the_last_install_even_when_lower_disagrees(self):
+        import zero_mod_resume as resume
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "123"
+            touch(root / "audio/streams/É.JSON", b"one")
+            actual = next((root / "audio/streams").iterdir())
+            alias = actual.with_name("e\u0301.json")
+            rows = [["map:z", resume.products(root, [actual])]]
+            touch(actual, b"two")
+            rows.append(["map:a", {"audio/streams/" + alias.name: [3, resume.digest(actual)]}])
+            # A volume accepting both Unicode spellings with the first name retained.
+            lstat = Path.lstat
+            with mock.patch.object(Path, "lstat", lambda p: lstat(actual if p.name == alias.name else p)):
+                self.assertEqual(resume.mismatch(root, rows), "")
+                self.assertEqual(resume.mismatch(root, rows[::-1]), f"audio/streams/{actual.name} changed after map:z")
+
     def test_a_failed_prerequisite_also_skips_indirect_dependents_in_any_order(self):
         from prepare import run_steps, step
         ran, finished = [], {}
@@ -1397,9 +1429,11 @@ class InterruptedMod(unittest.TestCase):
 
     def test_two_battles_that_spell_one_sound_bank_differently_finish_on_a_disk_that_ignores_case(self):
         """The Conversion Pack's failure (#357): the last step passes, then the inventory cannot find both spellings."""
+        from threading import Event
         from prepare import Ran
         import zero_mod_resume
-        replace, products = zero_mod2.replace, zero_mod_resume.products
+        replace, products, lstat = zero_mod2.replace, zero_mod_resume.products, Path.lstat
+        rep_installed = Event()
 
         # Windows' and macOS's rule on any test disk: every spelling of a name is the file already there.
         def on_disk(path):
@@ -1410,18 +1444,27 @@ class InterruptedMod(unittest.TestCase):
             return here
 
         def one_file(source, target):
+            # install() already made the requested parent. On a case-sensitive
+            # test disk that can leave a second, empty directory.
+            if target.parent.parent == out / "audio" and not any(target.parent.iterdir()):
+                target.parent.rmdir()
             target = on_disk(target)
             target.parent.mkdir(parents=True, exist_ok=True)
             return replace(source, target)
 
         def stamped(root, paths):
-            return {path.relative_to(root).as_posix(): row for path in paths
+            rows = {path.relative_to(root).as_posix(): row for path in paths
                     for row in products(root, [on_disk(path)]).values()}
+            if "sides/rep/units.json" in rows:
+                rep_installed.set()
+            return rows
 
         def produce(tool, *args, env):
             work = Path(env["BFE_CONTENT_DIR"])
             if tool == "extract.py":
                 side = args[args.index("--side") + 1]
+                if side == "cis":  # Install in the opposite order from the plan.
+                    self.assertTrue(rep_installed.wait(10))
                 bank = {"cis": "Isle1CW", "rep": "isle1cw"}[side]
                 touch(work / "sides" / side / "units.json", b'{"units":{"droid":{}}}')
                 touch(work / "audio" / bank / "sound.json", json.dumps({"map": side}).encode())
@@ -1433,7 +1476,8 @@ class InterruptedMod(unittest.TestCase):
             return Ran(True)
 
         def attempt():
-            return zero_mod2.prepare_mod(SimpleNamespace(jobs=1, no_enhanced_sound=True))
+            rep_installed.clear()
+            return zero_mod2.prepare_mod(SimpleNamespace(jobs=2, no_enhanced_sound=True))
 
         def bank_file(name):
             return next(p for p in out.rglob(name) if p.parent.name.lower() == "isle1cw")
@@ -1453,9 +1497,11 @@ class InterruptedMod(unittest.TestCase):
                     mock.patch("zero_mod2.load_replaces", return_value=replaces), mock.patch("zero_addon.localization", return_value={}), \
                     mock.patch("zero_mod2.read_mission_list_tables", return_value={}), mock.patch("zero_mod2.listed_missions", return_value=[]), \
                     mock.patch("prepare.run_tool", side_effect=produce), mock.patch("zero_mod2.replace", side_effect=one_file), \
+                    mock.patch("prepare.extraction_workers", return_value=2), \
                     mock.patch.object(zero_mod_resume, "products", side_effect=stamped), \
-                    mock.patch.object(zero_mod_resume, "ignores_case", return_value=True, create=True):
+                    mock.patch.object(Path, "lstat", lambda p: lstat(on_disk(p) if p.is_relative_to(out) else p)):
                 self.assertEqual(attempt(), 0)
+                self.assertEqual(bank_file("bank.bin").read_bytes(), b"cis")
                 # A file harmed by no step still stops the run, whichever spelling it has, and is named.
                 for harm, wrong in (
                         (lambda: bank_file("bank.bin").write_bytes(b"short"), r"\(audio/\S+/bank\.bin changed after side:"),
@@ -1476,8 +1522,7 @@ class InterruptedMod(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / ".content"
             touch(root / "audio/Isle/bank.bin", b"one")
-            self.assertEqual(resume.ignores_case(root), (Path(folder) / ".CONTENT").exists())
-            if resume.ignores_case(root):
+            if (root / "audio/isle/bank.bin").exists():
                 self.skipTest("this disk keeps one of them")
             touch(root / "audio/isle/bank.bin", b"other")
             rows = [[key, resume.products(root, [root / f"audio/{key}/bank.bin"])] for key in ("Isle", "isle")]
@@ -1541,8 +1586,13 @@ class InterruptedMod(unittest.TestCase):
                 self.assertEqual(ran, ["extract.py"])
                 self.assertNotIn("skins", receipt["done"])
                 self.assertNotIn("firstperson", receipt["done"])
-                attempt("zero_fp2.py")
+                # An unfinished preparation from Preview 501 or 502 must
+                # rebuild even intact side files that can contain NaN normals.
+                with mock.patch.object(zero_mod2, "RECEIPT_VERSION", 12):
+                    attempt("zero_fp2.py")
                 self.assertIn(b"model1", (out / "zero_mod_skins.py.txt").read_bytes())
+                attempt("zero_fp2.py")
+                self.assertIn("extract.py", ran)
                 attempt("zero_fp2.py")
                 self.assertEqual(ran, ["zero_fp2.py"])
                 (out / side).unlink()

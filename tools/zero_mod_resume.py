@@ -1,9 +1,10 @@
 """Checkpoints for interrupted 2005 mod preparation. Only unpruned work can resume."""
 
 import hashlib
+import os
 from pathlib import Path
 
-from zero_paths import plain
+from zero_paths import is_link, plain
 from zero_retry import rmtree, unlink
 
 
@@ -31,7 +32,7 @@ def input_files(base, add_ons, replaces):
 
 def stamp(path):
     info = path.stat()
-    return [info.st_size, digest(path) if path.suffix == ".json" else info.st_mtime_ns]
+    return [info.st_size, digest(path) if path.suffix.lower() == ".json" else info.st_mtime_ns]
 
 
 def products(root, paths):
@@ -58,37 +59,60 @@ def check_destination(root, receipt):
         raise ValueError(f"Use a dedicated mod output folder. Unrecognized existing files in {plain(root)}.")
 
 
-def ignores_case(root):
-    """Whether this disk takes two spellings of a name for one file, as Windows and macOS do."""
-    other = root.with_name(root.name.swapcase())
+def _disk_name(root, rel):
+    """Find a receipt spelling absent from the listing. Check the lookup in each
+    folder itself: its case and Unicode rules need not be its parent's."""
+    from zero_outputs2 import relative_name
+    here = root
     try:
-        return other.name != root.name and other.samefile(root)
-    except OSError:
-        return False
+        for part in relative_name(rel).split("/"):
+            info = (here / part).lstat()
+            if is_link(info):
+                return None
+            names = {p.name: p for p in here.iterdir()}
+            if part in names:
+                here = names[part]
+                continue
+            # Some shares return no file IDs. Even there require a successful
+            # lookup above and a unique matching entry in this directory.
+            matches = [p for p in names.values() if (info.st_ino or p.name.casefold() == part.casefold())
+                       and os.path.samestat(info, p.lstat())]
+            if len(matches) != 1:
+                return None
+            here = matches[0]
+        return here.relative_to(root).as_posix()
+    except (OSError, ValueError):
+        return None
 
 
 def mismatch(root, outputs):
     """The first file that is not as its last successful writer left it, or "". Steps share outputs
     (audio/index.json, a sound bank several maps play), and their mission scripts can spell one
     name in different letter case: on a disk that ignores case the last writer's file is the only one."""
-    name = str.lower if ignores_case(root) else str
-    expected = {}
-    for key, files in outputs:
-        expected.update((name(rel), (rel, key, row)) for rel, row in files.items())
+    actual = {}
     for entry in root.iterdir():
         if entry.name in _CONTROL or entry.name == "missions.json":
             continue
         for path in entry.rglob("*") if entry.is_dir() else [entry]:
-            if not path.is_file():
-                continue
-            rel = path.relative_to(root).as_posix()
-            _, key, row = expected.pop(name(rel), (rel, "", None))
-            if row is None:
-                return f"{rel} was not written by a finished step"
-            if row != stamp(path):
-                return f"{rel} changed after {key}"
-    for rel, key, _ in expected.values():
-        return f"{rel} from {key} is missing"
+            if path.is_file():
+                actual[path.relative_to(root).as_posix()] = path
+    expected, aliases = {}, {}
+    # A stream can be written by dozens of maps. Resolve each spelling
+    # once and keep the last writer, even when reporting a missing file.
+    for key, files in reversed(outputs):
+        for rel, row in files.items():
+            if rel not in actual and rel not in aliases:
+                aliases[rel] = _disk_name(root, rel)
+            name = aliases.get(rel, rel)
+            if name not in actual:
+                return f"{rel} from {key} is missing"
+            expected.setdefault(name, (key, row))
+    for rel, path in actual.items():
+        if rel not in expected:
+            return f"{rel} was not written by a finished step"
+        key, row = expected[rel]
+        if row != stamp(path):
+            return f"{rel} changed after {key}"
     return ""
 
 
