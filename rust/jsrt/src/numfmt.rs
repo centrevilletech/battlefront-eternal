@@ -5,7 +5,7 @@
 //! JSON, so these bytes are part of bit-identity.
 
 mod buffered;
-pub use buffered::{json_number_into, fixed_four_number};
+pub use buffered::{json_number_into, fixed_four_number, plain_number};
 
 /// The shortest digits of a finite positive double: a digit string
 /// with no point and no leading or trailing zeros (except "0"
