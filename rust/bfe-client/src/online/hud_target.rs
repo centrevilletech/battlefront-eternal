@@ -807,6 +807,87 @@ mod tests {
         }
     }
 
+    // One full push turns more than five degrees in a tick, from beside an enemy onto him. At any point of
+    // that tick a shot and the reticle's search find him only once the drawn crosshair does.
+    #[test]
+    fn local_stick_look_hovers_and_shoots_what_its_drawn_crosshair_is_on() {
+        use crate::input::{controller::StickTurn, BattleInput};
+        use crate::online::{input::{ClassTurn, Sender}, replicas::crosshair_ray, shot_aim::{Class, Scene}};
+        use bfe_family::GameFamily::Swbf2;
+        use bfe_interface::hotkeys::ControlContext::Infantry;
+        use bfe_presentation::cameras::soldier::Section;
+        use std::{cell::RefCell, rc::Rc};
+
+        let collision = Rc::new(RefCell::new(Box::new(CollisionOwner::new())));
+        let (_, world) = low_wall(&mut collision.borrow_mut(), [1.; 2]);
+        let bodies = Bodies::new(&mut collision.borrow_mut(), world, &[], 0);
+        let mut relations = [[0.; 8]; 8];
+        relations[1][2] = -1.;
+        let teams = Teams::fixture(relations, [false; 8]);
+        let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
+        receiver.enable_local_infantry_view();
+        receiver.control_family = Swbf2;
+        receiver.welcomed = true;
+        receiver.corrections = 1;
+        receiver.own.alive = true;
+        receiver.own.id = 1.;
+        receiver.own.team = 1;
+        receiver.own.generation = 1.;
+        receiver.own.zoom = 1.;
+        receiver.own.position = [0., 0., 2.];
+        let mut row = [0.; r::STRIDE];
+        (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::TEAM]) = (k::SOLDIER as f64, 3., 1., 2.);
+        row[r::HEALTH] = 100.;
+        row[r::POSITION..r::POSITION + 3].copy_from_slice(&[0.2, 0.6, 42.]);
+        receiver.set_test_row(1, row);
+        let mut targets = Targets::new(vec![], vec![]);
+        let def = bfe_content::json::parse(r#"{"ReticleRange":60}"#).unwrap();
+        let aimed = Aimed { reticle: Reticle { angle: 1., ..Reticle::new_for_family(Swbf2, &def) }, lock: (-1., 0.) };
+        let sections = [Section { center: [0., 1.6, 0.], tilt: 0., ..Default::default() }; 6];
+        let scene = Scene::new(collision.clone(), world, vec![Class { track: [3.5; 3], scale: 1., walker: None, sections: Some(sections) }]);
+        scene.borrow_mut().position = receiver.own.position;
+        scene.borrow_mut().targets.push((3, HitShape {
+            r#type: ShapeType::Sphere, part: ShapePart::Body, center: [0.2, 1.6, 42.], radius: 0.65, ..Default::default()
+        }));
+
+        for first in [true, false] {
+            for (alpha, on) in [(0., false), (0.2, false), (0.4, false), (0.96, true), (1., true)] {
+                let mut input = BattleInput::default();
+                input.controller.occupy(Swbf2, Infantry);
+                input.controller.axes = [0., 0., 1., 0.];
+                input.controller.tuning.acceleration = 0;
+                let ((mut cmd, mut look, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
+                cmd.held |= 1 << bfe_sim::gen::ClientHeld::Primary as u8;
+                cmd.first_person = Some(first);
+                // The whole turn ends at the enemy.
+                receiver.own.yaw = look.x * 8. / 2048.;
+                assert!(receiver.own.yaw.to_degrees() > 5.);
+                let mut sender = Sender::new(&[ClassTurn::classic(8., [-0.8, 1.1])]);
+                sender.aim_scene = Some(scene.clone());
+                sender.feedback(&mut receiver);
+                let mut stick = StickTurn::default();
+                stick.take(std::iter::once((&mut look, input.controller.mouse_before_stick)), alpha);
+                sender.tick(&cmd, &look, &flight, &receiver, 0., 0.);
+                let shot = sender.fire_aim.unwrap();
+                // The frame that sends the command, then the rest of its tick.
+                for (frame, on) in [(alpha, on), (1., true)] {
+                    let [x, y] = stick.loose(frame);
+                    sender.set_loose(&crate::generated_input::ClientLook { x, y }, 1., false, frame);
+                    sender.preview(&receiver);
+                    let drawn = (receiver.own.position, sender.yaw, sender.pitch, 0, false);
+                    let ray = crosshair_ray(drawn, first, 1., (!first).then_some(&sections));
+                    let found = targets.find(&receiver, &teams, &bodies, &mut collision.borrow_mut(), world, ray, (0, 1), [Some(aimed), None], &[]);
+                    assert_eq!(found.hover.map(|h| h.key), on.then_some((3, 1)), "first {first} alpha {alpha} frame {frame}");
+                    let (aim, _, struck) = scene.borrow().sample(&receiver.own, sender.yaw, sender.pitch, first, 1.);
+                    assert_eq!(struck, on.then_some(3), "first {first} alpha {alpha} frame {frame}");
+                    if frame == alpha {
+                        assert_eq!(shot, [aim.yaw, aim.pitch], "first {first} alpha {alpha}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_reticle_reads_its_range_cone_and_lock_from_the_definition() {
         let def = |text: &str| bfe_content::json::parse(text).unwrap();
