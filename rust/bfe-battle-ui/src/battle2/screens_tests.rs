@@ -1650,6 +1650,28 @@ fn wrapped_deploy_chat_keeps_the_sender_and_last_word_until_the_live_line_expire
     }
 }
 
+#[test]
+fn deploy_chat_column_holds_the_longest_announcement_and_player_line() {
+    let (mut screens, mut surface) = chat_hud();
+    // The 2005 launcher at 1280x720, and 1280x800 at 1.25 scale, in physical pixels.
+    let announcement = format!("{}S", "x".repeat(239));
+    let name = format!("C{}", "n".repeat(47));
+    let player = format!("{}S", "x".repeat(61));
+    for (size, width) in [([1280., 720.], 488.), ([1280., 800.], 452.)] {
+        for enhanced in [false, true] {
+            screens.reticle.enhanced = enhanced;
+            for (sender, text, first) in [(None, announcement.as_str(), 964), (Some(name.as_str()), player.as_str(), 962)] {
+                let events = [said(0, 100, Message::Chat { sender, text })];
+                surface.batch.begin();
+                screens.draw_page_chat(&mut surface, size, &events, 120, 0., Some(width));
+                let [sender, end] = [first, 963].map(|page| inked(&surface, page));
+                assert_eq!((sender.2, end.2), (1, 1), "{size:?} {enhanced}");
+                assert!(end.0 < sender.1);
+            }
+        }
+    }
+}
+
 /// The clip-space top and bottom of all glyphs drawn from `page`, and how many there are.
 fn inked(surface: &OwnedUiSurface, page: u32) -> (f32, f32, usize) {
     let mut found = (f32::MIN, f32::MAX, 0);
