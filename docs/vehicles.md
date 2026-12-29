@@ -1693,8 +1693,9 @@ tick's flight step consumes them. Nothing else of a craft is written.
   flying a fighter.
 - **A lost pilot.** When the pilot of a craft in flight dies, leaves the match
   or gets out, and no person is aboard, a bot gunner takes the stick within
-  half a second: in its own hangar he flies it out, elsewhere he joins the
-  fight. A craft with anyone aboard never expires, so without this it would
+  half a second. The gunner flies out of the home hangar, continues a
+  transport's boarding run or joins the fight in another craft.
+  A craft with anyone aboard never expires, so without this it would
   drift on and hold its vehicle spawn's place. While a person rides in it,
   the free pilot's seat is left to them.
 - **Whose craft.** A hangar's vehicle spawn serves a team read in its

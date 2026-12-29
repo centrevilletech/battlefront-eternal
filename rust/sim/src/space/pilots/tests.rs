@@ -3275,6 +3275,24 @@ fn a_gunner_left_alone_in_flight_takes_the_stick() {
 }
 
 #[test]
+fn a_replacement_transport_pilot_continues_the_boarding_run() {
+    let (mut w, keys) = crewed_by_a_person([0.0, 300.0, 0.0], false);
+    let profile = &mut w.space_mut().unwrap().profiles[0];
+    profile.is_command_flyer = true;
+    profile.spawn_point_count = 3;
+    die(&mut w, &keys[1]);
+    for _ in 0..THINK_TICKS + 2 {
+        fly_on(&mut w, 1);
+        if seat_of(&w, &keys[0]) == Some(0) {
+            let bot = w.space().unwrap().pilots.bots[keys[0].reference().slot as usize];
+            assert_eq!(bot.phase, PilotPhase::Raid);
+            return;
+        }
+    }
+    panic!("no pilot took the transport");
+}
+
+#[test]
 fn a_gunner_leaves_a_drifting_craft_to_a_person_aboard() {
     let (mut w, keys) = crewed_by_a_person([0.0, 300.0, 0.0], true);
     let bot = &keys[0];

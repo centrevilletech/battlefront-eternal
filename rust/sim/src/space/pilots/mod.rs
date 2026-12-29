@@ -2830,19 +2830,27 @@ impl PilotBots {
         // aboard: the gunner takes the stick. A craft with anyone aboard never
         // expires, so it would drift on and keep its pad from making the next.
         if think {
-            let alone_at_home = world.space().and_then(|space| {
+            let takeover = world.space().and_then(|space| {
                 let f = space.fighters.get(seat.fighter)?;
-                let alone = f.state == SpaceFlightState::Flying && f.pilot.is_none() && f.gunners.iter().flatten().all(|g| !g.is_human);
-                alone.then(|| space.bounds.landing_zones.iter().find(|z| z.contains(f.position)).is_some_and(|z| zone_team(&self.routes, z) == f.team))
+                if f.state != SpaceFlightState::Flying || f.pilot.is_some() || f.gunners.iter().flatten().any(|g| g.is_human) {
+                    return None;
+                }
+                let home = space.bounds.landing_zones.iter().find(|z| z.contains(f.position))
+                    .is_some_and(|z| zone_team(&self.routes, z) == f.team);
+                Some(if home {
+                    // Fly through the opening as after repairs on this deck.
+                    PilotPhase::Parked
+                } else if ProfileView::of(&space.profiles[f.profile_index]).transport {
+                    PilotPhase::Raid
+                } else {
+                    PilotPhase::Fight
+                })
             });
-            if let Some(at_home) = alone_at_home {
+            if let Some(phase) = takeover {
                 if let Some(stick) = world.space_trade_seat(seat, 0) {
                     self.reseat(slot, Some(stick), SpaceFlightState::Flying);
                     *bot = self.bots[slot];
-                    if at_home {
-                        // Still in its own hangar: the way out, as after repairs there.
-                        bot.phase = PilotPhase::Parked;
-                    }
+                    bot.phase = phase;
                     bump(&mut self.census.gunner_takeovers, 1);
                     return;
                 }
