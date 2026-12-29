@@ -295,7 +295,7 @@ impl Work {
                             let scene = tx.clone();
                             let planned = request.battle_at(playlist_index);
                             let language = snapshot.audio_language(planned.family);
-                            let played = played.unwrap_or_else(|| super::instant::battle_root(&content_root, planned.family, planned.map));
+                            let played = played.unwrap_or_else(|| super::instant::battle_root(&content_root, planned));
                             let result = BattleController::prepare_instant_action(
                                 played,
                                 request,

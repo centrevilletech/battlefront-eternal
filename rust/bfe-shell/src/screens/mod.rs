@@ -358,6 +358,9 @@ pub struct ShellApp {
     pub mp_needs_notice: bool,
     /// The installed mods' names and authors, for CREDITS (empty without mods: the stock text).
     pub mod_credits: Vec<String>,
+    /// The game's Battlefront II maps an enabled mod remade for its own missions alone, with the
+    /// names of those mods (`bfe_content::mods::own_worlds`).
+    pub remade_maps: BTreeMap<String, Vec<String>>,
     /// Direct connect draft address (`"127.0.0.1:18451"`).
     pub direct_connect_draft: String,
     pub direct_port_draft: String,
@@ -438,6 +441,7 @@ impl ShellApp {
             mp_status: None,
             mp_needs_notice: false,
             mod_credits: Vec::new(),
+            remade_maps: BTreeMap::new(),
             direct_connect_draft: String::new(),
             direct_port_draft: bfe_online::direct::DEFAULT_DIRECT_PORT.to_string(),
             direct_field: 0,
@@ -1530,7 +1534,9 @@ mod tests {
         assert!(!app.host_config.playlist.contains(&entry("con")));
         app.ia_entries = vec![entry("con")];
         app.data.maps.retain(|map| map.name != "FIELD OF ASH");
+        app.remade_maps.insert("zq1a".into(), vec!["Old pack".into()]);
         app.settle_mod_maps();
+        assert!(app.remade_maps.is_empty(), "a new map list must drop the previous mods' map notes");
         assert!(app.ia_entries.is_empty());
         assert!(!app.host_config.playlist.contains(&entry("ctf")));
     }

@@ -1494,7 +1494,11 @@ impl SlintHost {
             picker::description(picker, &maps)
         };
         mp.set_host_desc_title(browser_label(&title));
-        mp.set_host_desc_line(browser_label(&line));
+        let mut line = browser_label(&line).to_string();
+        if let Some(note) = super::shell::remade_note(app, maps.get(picker.map).filter(|_| !picker.all)) {
+            line = format!("{note} {line}");
+        }
+        mp.set_host_desc_line(line.trim_end().into());
         let picture = picker::picture(picker, &maps);
         // Without a picture, the frame names the map's game (as GAME INFO does), never an empty box.
         let mark = match (&picture, maps.get(picker.map)) {

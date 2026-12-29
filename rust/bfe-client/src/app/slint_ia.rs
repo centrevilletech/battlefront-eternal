@@ -389,7 +389,11 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
         _ => line,
     };
     ia.set_setup_desc_title(browser_label(&title));
-    ia.set_setup_desc_line(browser_label(&line));
+    let mut line = browser_label(&line).to_string();
+    if let Some(note) = super::shell::remade_note(app, maps.get(picker.map).filter(|_| !picker.all)) {
+        line = format!("{note} {line}");
+    }
+    ia.set_setup_desc_line(line.trim_end().into());
     let picture = picker::picture(picker, &maps);
     let mut shown = models.picture.borrow_mut();
     match picture {

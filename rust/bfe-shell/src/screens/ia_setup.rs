@@ -155,6 +155,8 @@ impl ShellApp {
 
     /// A disabled map, era or mode must also leave any saved playlist.
     pub fn settle_mod_maps(&mut self) {
+        // The background comparison for this list may still be running.
+        self.remade_maps.clear();
         let (first, second) = self.ia_offers();
         self.ia_entries.retain(|entry| first.contains(entry) || second.contains(entry));
         self.finish_mod_read();
