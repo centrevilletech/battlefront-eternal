@@ -966,7 +966,10 @@ impl Flags {
         let own_unit = (receiver.own.id as u32, receiver.own.generation as u32);
 
         for (slot_idx, flag) in flags.iter().take(MAX_FLAGS).enumerate() {
-            let anchor = Self::indicator_world(receiver, characters, character_slots, hud, flag);
+            let unit = flag.carrier.and_then(|(roster_slot, _)| {
+                Self::find_carrier_unit(receiver, character_slots, hud, roster_slot)
+            });
+            let anchor = Self::indicator_world(receiver, characters, unit, flag);
             self.anchors.push(anchor);
             let carried = flag.carrier.is_some();
             let raw_geom = flag.geometry.as_deref().unwrap_or("");
@@ -985,7 +988,6 @@ impl Flags {
                     // Own carried flag is hidden in first person (`player1_1stperson_hastheflag`).
                     continue;
                 }
-                let unit = Self::find_carrier_unit(receiver, character_slots, hud, roster_slot);
                 let pose = unit.and_then(|id| characters.carrier_pose(id, meta.attach_bone.as_deref()));
                 let hidden = pose.as_ref().is_some_and(|pose| pose.hidden);
                 if hidden && unit == Some(own_unit) && own_first_person && !spectator {
@@ -998,7 +1000,9 @@ impl Flags {
                         .then_some(receiver.own.mount)
                         .flatten()
                         .and_then(|(mid, mgen, _)| hulls.drawn((mid, mgen))));
-                let worn = pose.filter(|pose| !pose.hidden).map(|pose| (pose.matrix, pose.attached));
+                let worn = pose
+                    .filter(|pose| !pose.hidden && !unit.is_some_and(|id| Self::left_behind(receiver, characters, id)))
+                    .map(|pose| (pose.matrix, pose.attached));
                 carried_world(ridden, worn, flag.position, meta.carried_offset)
             } else {
                 translation_matrix(flag.position[0], flag.position[1], flag.position[2])
@@ -1197,19 +1201,22 @@ impl Flags {
         &self.anchors
     }
 
+    /// Whether the carrier's body is drawn where he boarded a craft and not where he is: his
+    /// record waits there while he rides, and is drawn moving from there to where he got out.
+    fn left_behind(receiver: &Receiver, characters: &Characters, unit: (u32, u32)) -> bool {
+        characters.drawn_tick(unit).is_some_and(|tick| receiver.space_boarding_pose_at(unit.0, tick))
+    }
+
     /// World-space anchor for the 2D HUD on-screen flag indicator above a carrier's head
     /// (or above a dropped flag), using live character head poses when available.
-    fn indicator_world(
+    pub(crate) fn indicator_world(
         receiver: &Receiver,
         characters: &mut Characters,
-        character_slots: &std::collections::HashMap<u32, (u32, u16)>,
-        hud: &super::hud::Hud,
+        carrier: Option<(u32, u32)>,
         flag: &FlagSight,
     ) -> [f32; 3] {
-        if let Some((roster_slot, _)) = flag.carrier {
-            if let Some(unit_id) =
-                Self::find_carrier_unit(receiver, character_slots, hud, roster_slot)
-            {
+        if flag.carrier.is_some() {
+            if let Some(unit_id) = carrier {
                 let craft = receiver.space.as_ref()
                     .and_then(|history| piloted_craft(history, receiver.clock.shown, unit_id.0));
                 if let Some(craft) = craft {
@@ -1217,8 +1224,10 @@ impl Flags {
                     let e = &craft.elements;
                     return [e[12] as f32, (e[13] + 2.35) as f32, e[14] as f32];
                 }
-                if let Some(head) = characters.head_world(unit_id) {
-                    return [head[0] as f32, head[1] as f32, head[2] as f32];
+                if !Self::left_behind(receiver, characters, unit_id) {
+                    if let Some(head) = characters.head_world(unit_id) {
+                        return [head[0] as f32, head[1] as f32, head[2] as f32];
+                    }
                 }
             }
             return [

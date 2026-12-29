@@ -212,6 +212,9 @@ pub struct OnlineSpace {
     fighters: Vec<Option<FighterWireState>>,
     prev_fighters: Vec<Option<(u32, Pose)>>,
     seated: [Option<(u8, u8)>; 512],
+    /// The first and last tick each unit's latest stay in a craft's seats is
+    /// known for (`u32::MAX`: he is still in one).
+    aboard: [Option<(u32, u32)>; 512],
     turret_aims: Vec<[f64; 2]>,
     prev_turret_aims: Vec<[f64; 2]>,
     pilots: [Option<u32>; MAX_FIGHTERS],
@@ -362,6 +365,7 @@ impl OnlineSpace {
             fighters: vec![None; slot_cap],
             prev_fighters: vec![None; slot_cap],
             seated: [None; 512],
+            aboard: [None; 512],
             turret_aims: vec![[0.0; 2]; turret_count],
             prev_turret_aims: vec![[0.0; 2]; turret_count],
             pilots: [None; MAX_FIGHTERS],
@@ -427,6 +431,7 @@ impl OnlineSpace {
         self.fighters.fill(None);
         self.prev_fighters.fill(None);
         self.clear_seats();
+        self.aboard.fill(None);
         self.turret_aims.fill([0.0; 2]);
         self.prev_turret_aims.fill([0.0; 2]);
         self.building_states.fill(None);
@@ -474,6 +479,25 @@ impl OnlineSpace {
         self.seated.fill(None);
         self.pilots.fill(None);
         self.occupied_guns.fill(false);
+    }
+
+    /// Notes who took or left a craft's seat with the seats of snapshot `tick`,
+    /// given the seats held before it.
+    fn note_aboard(&mut self, tick: u32, before: &[Option<(u8, u8)>; 512]) {
+        for ((aboard, before), now) in self.aboard.iter_mut().zip(before).zip(&self.seated) {
+            match (before, now) {
+                (None, Some(_)) => *aboard = Some((tick, u32::MAX)),
+                (Some(_), None) => if let Some((_, last)) = aboard { *last = tick.saturating_sub(1) },
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the pose this unit's soldier record has at `tick` is only where he
+    /// boarded: the server repeats that pose for as long as he is in a craft.
+    pub(crate) fn boarding_pose_at(&self, unit_slot: u32, tick: u32) -> bool {
+        self.aboard.get(unit_slot as usize).copied().flatten()
+            .is_some_and(|(first, last)| (first..=last).contains(&tick))
     }
 
     /// Whether the soldier in unit slot `unit_slot` holds a craft's seat (a
@@ -531,7 +555,11 @@ impl OnlineSpace {
         }
         if payload.is_empty() {
             match schema {
-                FIGHTER_SCHEMA if id == 256 => self.clear_seats(),
+                FIGHTER_SCHEMA if id == 256 => {
+                    let before = self.seated;
+                    self.clear_seats();
+                    self.note_aboard(tick, &before);
+                }
                 FIGHTER_SCHEMA if (id as usize) < 16 => {
                     let base = (id as usize) * FIGHTERS_PER_CHUNK;
                     for slot in base..(base + FIGHTERS_PER_CHUNK).min(self.fighters.len()) {
@@ -609,6 +637,7 @@ impl OnlineSpace {
                         }
                     }
                     FighterFieldKind::Seats(count) => {
+                        let before = self.seated;
                         self.clear_seats();
                         for s in &seats_buf[..count] {
                             let mount = usize::from(s.mount_index);
@@ -628,6 +657,7 @@ impl OnlineSpace {
                                 self.seated[idx] = Some((s.mount_index, s.seat));
                             }
                         }
+                        self.note_aboard(tick, &before);
                     }
                 }
             }
