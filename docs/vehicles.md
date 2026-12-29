@@ -501,7 +501,8 @@ view's frame (a 2005 flyer's 1.7 m ahead). It follows the view's turn at
 the whole 4:3 picture (a viewfinder, a walker's window) is widened to reach the
 edges of a wider window. A 2004 walker's (not an
 AT-AT's or AT-TE's) also moves with its steps, by a fifth of its body bone's
-travel from where that stood when the seat was first looked out of. The travel
+travel from its position on boarding or at rest. This fades with the walk,
+so a standing walker's idle motion leaves the cockpit still. The travel
 is taken along the map's axes, as in the original, so which way it sways
 in the view depends on where the walker faces. Two movements of the originals
 are not drawn: the walker pilot's own eye swaying with the steps, and a 2005

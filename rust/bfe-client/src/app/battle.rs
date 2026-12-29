@@ -4177,6 +4177,7 @@ impl BattleController {
         // welcome-snapshot presentation warm-up completes before steady counting starts.
         // The cameras are admitted with the scene, after the settings were first read.
         if let Some(online) = &mut self.scene.online {
+            online.first_person.pause_steps = self.pause_menu.is_open || self.playback.as_ref().is_some_and(|p| p.paused);
             online.cameras.death_classic = self.death_classic;
             online.cameras.lens = self.lens;
             online.cameras.weapon_scales = self.weapon_scales;

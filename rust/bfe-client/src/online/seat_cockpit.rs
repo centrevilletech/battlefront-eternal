@@ -30,7 +30,20 @@ impl Default for Fit {
 }
 
 /// A 2004 walker as this frame draws it: which one, and where its body bone (`bone_root`) stands on it.
-pub(crate) type Body = ((u32, u32), [f64; 3]);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Body {
+    pub walker: (u32, u32),
+    pub at: [f64; 3],
+    pub blend: f64,
+}
+
+struct Step {
+    seat: Seat,
+    walker: (u32, u32),
+    rest: [f64; 3],
+    offset: [f64; 3],
+}
+
 /// The share of the body's travel in its steps that the walker's cockpit takes.
 const STEP_SHARE: f64 = 0.2;
 
@@ -74,14 +87,13 @@ pub(crate) struct Cockpits<T> {
     pub(crate) models: Vec<T>,
     seat: Option<Seat>,
     turn: Quaternion,
-    /// The body the seat was first looked out of on, and where it stood then.
-    rest: Option<(Seat, Body)>,
+    step: Option<Step>,
     pub(crate) world: Matrix4,
 }
 
 impl<T> Default for Cockpits<T> {
     fn default() -> Self {
-        Self { seats: HashMap::new(), models: Vec::new(), seat: None, turn: Quaternion::default(), rest: None, world: Matrix4::default() }
+        Self { seats: HashMap::new(), models: Vec::new(), seat: None, turn: Quaternion::default(), step: None, world: Matrix4::default() }
     }
 }
 
@@ -100,7 +112,7 @@ impl<T> Cockpits<T> {
 
     /// The same seats with their models made ready to draw, in the same order.
     pub(crate) fn with_models<U>(self, models: Vec<U>) -> Cockpits<U> {
-        Cockpits { seats: self.seats, models, seat: None, turn: self.turn, rest: None, world: self.world }
+        Cockpits { seats: self.seats, models, seat: None, turn: self.turn, step: None, world: self.world }
     }
 
     pub(crate) fn has(&self, seat: Seat) -> bool {
@@ -128,19 +140,27 @@ impl<T> Cockpits<T> {
         self.world.multiply(&place);
     }
 
-    /// Moves the placed model with a walker's steps, by its body's travel since the seat was first looked out of.
-    /// As in the 2004 game that travel is taken along the map's axes, whichever way the walker faces.
-    pub(crate) fn step(&mut self, body: Option<Body>) {
-        let (Some(seat), Some((walker, at))) = (self.seat, body) else { return };
-        let rest = match self.rest {
-            Some((of, (same, rest))) if of == seat && same == walker => rest,
-            _ => {
-                self.rest = Some((seat, (walker, at)));
-                at
-            }
+    /// Only move the cockpit frame. The camera and its aim stay put.
+    pub(crate) fn step(&mut self, body: Option<Body>, paused: bool) {
+        let Some(Body { walker, at, blend }) = body else {
+            self.step = None;
+            return;
         };
-        for axis in 0..3 {
-            self.world.elements[12 + axis] += (at[axis] - rest[axis]) * STEP_SHARE;
+        let Some(seat) = self.seat else { return };
+        if self.step.as_ref().is_none_or(|s| s.seat != seat || s.walker != walker) {
+            self.step = Some(Step { seat, walker, rest: at, offset: [0.; 3] });
+        }
+        let step = self.step.as_mut().unwrap();
+        if !paused {
+            // The idle clip moves too. Track it at rest and ease back to centre as the walk fades.
+            if blend <= 0.0001 {
+                step.rest = at;
+            }
+            step.offset = std::array::from_fn(|i| (at[i] - step.rest[i]) * STEP_SHARE * blend);
+        }
+        // The 2004 game takes this travel along the map's axes, whichever way the walker faces.
+        for (axis, offset) in step.offset.iter().enumerate() {
+            self.world.elements[12 + axis] += offset;
         }
     }
 
@@ -229,7 +249,7 @@ mod tests {
         let mut views = cockpits();
         let mut shown = |seat, walker, at: [f64; 3]| {
             views.select(seat, &turned(0.), 0.59, 0.1);
-            views.step(Some(((walker, 1), at)));
+            views.step(Some(Body { walker: (walker, 1), at, blend: 1. }), false);
             [0, 1, 2].map(|axis| views.world.elements[12 + axis] - [5., 4.5, 5.5][axis])
         };
         let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
@@ -240,6 +260,37 @@ mod tests {
         shown(None, 7, [0.6, 5., 0.5]);
         assert!(near(shown(seat, 7, [0.6, 5., 0.5]), [0.1, 0., 0.]), "a look from outside keeps its rest");
         assert!(near(shown(seat, 8, [0.6, 5., 0.5]), [0.; 3]), "another walker has its own");
+    }
+
+    #[test]
+    fn steps_follow_the_drawn_stride_at_any_frame_rate_and_stop_at_rest_or_pause() {
+        for hz in [15, 60, 144] {
+            let mut views = cockpits();
+            let mut shown = |x: f64, blend, yaw, paused| {
+                views.select(Some((10, 0)), &turned(yaw), 0.59, 1. / f64::from(hz));
+                let base = views.world.elements;
+                views.step(Some(Body { walker: (7, 1), at: [x, 5., 0.], blend }), paused);
+                assert_eq!(&views.world.elements[..12], &base[..12]);
+                views.world.elements[12] - base[12]
+            };
+            for frame in 0..=hz {
+                let t = f64::from(frame) / f64::from(hz);
+                assert_eq!(shown(0.1 * t, 0., t, false), 0., "idle while turning");
+            }
+            for frame in 0..=hz {
+                let t = f64::from(frame) / f64::from(hz);
+                let x = 0.6 * (t * std::f64::consts::TAU).sin();
+                let offset = shown(0.1 + x, 1., t, false);
+                assert!((offset - 0.2 * x).abs() < 1e-9);
+                assert_eq!(shown(0., 0., t, true), offset, "paused");
+            }
+            assert_eq!(shown(0.2, 0., 0., false), 0.);
+            views.select(None, &turned(0.), 0.59, 0.1);
+            views.step(None, false);
+            views.select(Some((10, 0)), &turned(0.), 0.59, 0.1);
+            views.step(Some(Body { walker: (7, 1), at: [-0.6, 5., 0.], blend: 1. }), false);
+            assert_eq!(views.world.elements[12], 5., "reboarding mid-stride");
+        }
     }
 
     #[test]

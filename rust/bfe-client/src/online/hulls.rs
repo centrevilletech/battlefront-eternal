@@ -804,7 +804,7 @@ impl Hulls {
                 death_span,
                 feet: walker_feet(&class.record, &records, &bones, clips.as_ref(), walk_length, &effect),
                 fx,
-                walker_body: body.filter(|_| base == "walker").map(|bone| bone + 1),
+                walker_body: body.filter(|_| content.family == bfe_family::GameFamily::Swbf1 && base == "walker").map(|bone| bone + 1),
             });
         }
         // The fixed hull pool is shared by class, with a minimum reservation
@@ -1046,7 +1046,7 @@ impl Hulls {
         let at = node * n::STRIDE + n::WORLD + 12;
         let mut body = Vector3::new(nodes[at], nodes[at + 1], nodes[at + 2]);
         body.apply_matrix4(&hull);
-        Some((slot.identity?, [body.x, body.y, body.z]))
+        Some(super::seat_cockpit::Body { walker: slot.identity?, at: [body.x, body.y, body.z], blend: slot.walk[1] })
     }
     /// A hull's frame as this frame draws it (its root: the player's own
     /// predicted hull, a hover's bob and lean).
@@ -2656,15 +2656,17 @@ mod recoil_tests {
         let history = History::default();
         let sight = MountedSight::for_test(&history, &collision, world, 10, &[]);
         let mut row = vehicle_row(20, 1, [30., 2., -8.], 0.);
-        row[r::QUATERNION + 1] = 0.6;
-        row[r::QUATERNION + 3] = 0.8;
+        // A turn on a slope moves the hull and the body together.
+        row[r::QUATERNION..r::QUATERNION + 4].copy_from_slice(&[0.48, 0.48, -0.36, 0.64]);
+        row[r::WALK_BLEND] = 153.;
         receiver.set_test_row(0, row);
         hulls.frame(&receiver, 0., 1. / 60., &fleet, &mut fx, &sight);
         let rig = hulls.slots[0].rig;
         assert_eq!(hulls.walker_body(rig), None, "only a walker's cockpit steps");
         // The second bone of the test rig stands 1.5 m to one side of the hull and 1 m up.
         hulls.models[0].walker_body = Some(2);
-        let (walker, at) = hulls.walker_body(rig).unwrap();
+        let super::super::seat_cockpit::Body { walker, at, blend } = hulls.walker_body(rig).unwrap();
+        assert!((blend - 0.6).abs() < 1e-9);
         assert_eq!(walker, (20, 1));
         assert!(at.iter().zip([-1.5, 1., 0.]).all(|(a, b)| (a - b).abs() < 1e-9), "{at:?}");
     }

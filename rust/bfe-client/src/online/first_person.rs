@@ -52,6 +52,7 @@ pub struct Views {
     predicted_throw: Option<(f64, f64, f64, usize, f64)>,
     pub active: Option<usize>,
     pub enabled: bool,
+    pub pause_steps: bool,
     pub frames: u64,
     /// FirstPersonView.light: the player's light, its sun seen from the gun.
     pub look: [f64; 4],
@@ -182,6 +183,7 @@ impl Prepared {
             predicted_throw: None,
             active: None,
             enabled: false,
+            pause_steps: false,
             frames: 0,
             look: [1., 0., 0., 1.],
             cockpits,
@@ -193,7 +195,7 @@ impl Views {
     /// body whose steps move its cockpit.
     pub(crate) fn select_cockpit(&mut self, seat: Option<Seat>, camera: &three::Matrix4, wide: f64, dt: f64, body: Option<Body>) {
         self.cockpits.select(seat, camera, wide, dt);
-        self.cockpits.step(body);
+        self.cockpits.step(body, self.pause_steps);
     }
 
     pub(crate) fn cockpit_active(&self) -> bool {
