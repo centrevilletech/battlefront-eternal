@@ -131,12 +131,19 @@ SET GAME OPTIONS -> LAUNCH`):
 
 - **What runs**: `HostController::start` writes `<state>/config.json` (mode
   `0600`, where `<state>` is `<userData>/server`) using the server's configuration
-  schema (`name`, `engine`, `data`, `rotation`, `maxPlayers`,
+  schema (`name`, `engine`, `data`, `modsDir`, `rotation`, `maxPlayers`,
   `onlineNoticeAccepted`, `master`, `relayPolicy`, `honorGlobalBans`, and
   `gamePort`) and spawns the bundled `bfeserver --serve` binary detached from
   the client (`process_group(0)` on Unix; `DETACHED_PROCESS |
   CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` on Windows; or a transient
   `systemd-run --user` unit when launched under native Linux Steam).
+- **Playlist checks** use the prepared library and the player's enabled mods
+  in `<userData>/mods`. The server reads that same folder through `modsDir`.
+  The saved playlist is kept until the enabled mods have been read.
+  A playlist entry specifies the mission, including any custom era. The
+  selected map and side supply a fallback only when there is no playlist.
+  The client allows up to ten minutes for a server that reports it is
+  loading the playlist. An unresponsive server still gets one minute.
 - **Ports and environment overrides**:
   - Loopback operator HTTP port (`/admin` and `/healthz`): `18460` by default,
     overridable with `BFE_HOST_ADMIN_PORT`.

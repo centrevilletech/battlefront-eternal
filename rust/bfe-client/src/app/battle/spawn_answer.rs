@@ -113,7 +113,7 @@ pub(crate) struct Facts {
     pub any_post: bool,
     /// The battle has him on the team he picked (or on none yet).
     pub team_ours: bool,
-    /// The battle is decided.
+    /// The battle is decided, or its host still holds its start: nothing answers a pick then.
     pub over: bool,
 }
 

@@ -452,6 +452,7 @@ impl PersistedPlayerSettings {
         self.pause_kv.remove("enhanceModAudio");
         self.pause_kv.remove("gameplayTips");
         self.pause_kv.remove("killFeed");
+        self.pause_kv.remove("chatDuration");
         self.pause_kv.remove("utilityBindings");
         self.pause_kv.extend(Self::interface_to_pause_kv(interface, &self.shell));
     }
@@ -1662,6 +1663,28 @@ mod tests {
             assert_eq!(saved.interface.get_string("shadows"), "medium");
             assert_eq!(saved.player.values.contains_key("killFeed"), mode == "own");
             assert_eq!(saved.player.pause_kv.contains_key("killFeed"), mode == "own");
+        }
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    #[test]
+    fn chat_duration_survives_restarts_and_leaves_an_old_profile_alone_until_changed() {
+        let paths = test_paths();
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        let old = br#"{"complete":false,"values":{"shadows":"medium"}}"#;
+        fs::write(&paths.player_settings_file, old).unwrap();
+        assert_eq!(AppSettingsStore::load(paths.clone()).interface.get_string("chatDuration"), "standard");
+        assert_eq!(fs::read(&paths.player_settings_file).unwrap(), old);
+        for value in ["long", "standard", "long"] {
+            let mut store = AppSettingsStore::load(paths.clone());
+            let mut page = store.interface.clone();
+            page.set("chatDuration", value);
+            assert!(store.capture_from_interface_settings(&page, &mut app).unwrap());
+            let saved = AppSettingsStore::load(paths.clone());
+            assert_eq!(saved.interface.get_string("chatDuration"), value);
+            assert_eq!(saved.interface.get_string("shadows"), "medium");
+            assert_eq!(saved.player.values.contains_key("chatDuration"), value == "long");
+            assert_eq!(saved.player.pause_kv.contains_key("chatDuration"), value == "long");
         }
         fs::remove_dir_all(paths.user_data_dir).unwrap();
     }

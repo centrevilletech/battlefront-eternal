@@ -3942,19 +3942,25 @@ mod tests {
         ctx.toolchain = repair_context(&dir).toolchain;
         let source = ctx.mods_dir.join("ember-ridge/source/data/_lvl_pc/sound");
         std::fs::create_dir_all(&source).unwrap();
-        std::fs::File::create(source.join("rep.lvl")).unwrap().set_len(20 << 30).unwrap();
+        // An empty file of 20 GB takes no room, except on Windows, where a build machine cannot hold it.
+        let (gb, prepares, installs) = if cfg!(windows) {
+            (1, "About 1.3 GB of free disk space and 5 to 10 minutes.", "About 2.3 GB of free disk space and 5 to 10 minutes.")
+        } else {
+            (20, "About 26.0 GB of free disk space and 1 to 3 hours.", "About 46.0 GB of free disk space and 1 to 3 hours.")
+        };
+        std::fs::File::create(source.join("rep.lvl")).unwrap().set_len(gb << 30).unwrap();
         install_record(&ctx, &record("ember-ridge", "Ember Ridge", GameFamily::Swbf2, &["sound/rep.lvl"]));
         let inspection = ctx.inspect_source(&ctx.mods_dir.join("ember-ridge/source")).unwrap();
         let mut manager = ModsManager::new(ctx, [true, true]);
         let shown = manager.prepare_needs(&manager.installed[0]).unwrap();
-        assert_eq!(shown, "About 26.0 GB of free disk space and 1 to 3 hours. You can stop and continue later.");
+        assert_eq!(shown, format!("{prepares} You can stop and continue later."));
         manager.sheet = Some(Sheet::Confirm {
             source: Source::Path(dir.clone()), inspection: Box::new(inspection), meta: None, catalogue_entry: None, found: None,
             choose_game: false, button: 0,
         });
         let facts = manager.confirm_facts().0;
         let needs = facts.iter().find(|f| f.label == "NEEDS").unwrap();
-        assert!(needs.value.starts_with("About 46.0 GB of free disk space and 1 to 3 hours."), "{}", needs.value);
+        assert!(needs.value.starts_with(installs), "{}", needs.value);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
