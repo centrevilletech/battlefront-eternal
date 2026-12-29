@@ -1204,7 +1204,7 @@ impl Flags {
     /// Whether the carrier's body is drawn where he boarded a craft and not where he is: his
     /// record waits there while he rides, and is drawn moving from there to where he got out.
     fn left_behind(receiver: &Receiver, characters: &Characters, unit: (u32, u32)) -> bool {
-        characters.drawn_tick(unit).is_some_and(|tick| receiver.space_boarding_pose_at(unit.0, tick))
+        characters.drawn_span(unit).is_some_and(|(span, shown)| receiver.space_body_left_behind(unit.0, span, shown))
     }
 
     /// World-space anchor for the 2D HUD on-screen flag indicator above a carrier's head

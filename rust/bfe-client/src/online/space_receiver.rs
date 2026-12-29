@@ -196,6 +196,45 @@ struct BuildingWireState {
     max_health: f32,
 }
 
+/// A unit's latest stays in craft seats, oldest first, each its first and last
+/// tick (`u32::MAX`: he is still in one).
+#[derive(Clone, Copy, Debug, Default)]
+struct Stays {
+    ticks: [(u32, u32); 4],
+    len: usize,
+}
+
+impl Stays {
+    fn board(&mut self, tick: u32) {
+        if self.len == self.ticks.len() {
+            // The two oldest become one. The time on foot between them counts
+            // as aboard, so a pose from either stay is still known.
+            self.ticks[0].1 = self.ticks[1].1;
+            self.ticks.copy_within(2.., 1);
+            self.len -= 1;
+        }
+        self.ticks[self.len] = (tick, u32::MAX);
+        self.len += 1;
+    }
+
+    /// He is on foot in the snapshot of `tick`.
+    fn leave(&mut self, tick: u32) {
+        if let Some((_, last)) = self.ticks[..self.len].last_mut() {
+            *last = tick.saturating_sub(1);
+        }
+    }
+
+    /// See [`OnlineSpace::body_left_behind`]. A stay matters unless it ended
+    /// before the pose drawn. It does if that pose is from the stay, if it has
+    /// begun by `shown`, or if the body moves past it to where he got out. Until
+    /// then he is on foot, walking to his craft.
+    fn displace(&self, [from, to]: [u32; 2], shown: f64) -> bool {
+        self.ticks[..self.len].iter().any(|&(first, last)| {
+            last >= from && (first <= from || f64::from(first) <= shown || last < to)
+        })
+    }
+}
+
 /// Online Space snapshot assembler owned by [`Receiver`].
 pub struct OnlineSpace {
     pub meta: Arc<SpaceClientMeta>,
@@ -212,9 +251,10 @@ pub struct OnlineSpace {
     fighters: Vec<Option<FighterWireState>>,
     prev_fighters: Vec<Option<(u32, Pose)>>,
     seated: [Option<(u8, u8)>; 512],
-    /// The first and last tick each unit's latest stay in a craft's seats is
-    /// known for (`u32::MAX`: he is still in one).
-    aboard: [Option<(u32, u32)>; 512],
+    /// When each unit was in a craft's seats.
+    aboard: [Stays; 512],
+    /// Whether a seat list has arrived since the last reset.
+    seats_heard: bool,
     turret_aims: Vec<[f64; 2]>,
     prev_turret_aims: Vec<[f64; 2]>,
     pilots: [Option<u32>; MAX_FIGHTERS],
@@ -365,7 +405,8 @@ impl OnlineSpace {
             fighters: vec![None; slot_cap],
             prev_fighters: vec![None; slot_cap],
             seated: [None; 512],
-            aboard: [None; 512],
+            aboard: [Stays::default(); 512],
+            seats_heard: false,
             turret_aims: vec![[0.0; 2]; turret_count],
             prev_turret_aims: vec![[0.0; 2]; turret_count],
             pilots: [None; MAX_FIGHTERS],
@@ -431,7 +472,8 @@ impl OnlineSpace {
         self.fighters.fill(None);
         self.prev_fighters.fill(None);
         self.clear_seats();
-        self.aboard.fill(None);
+        self.aboard.fill(Stays::default());
+        self.seats_heard = false;
         self.turret_aims.fill([0.0; 2]);
         self.prev_turret_aims.fill([0.0; 2]);
         self.building_states.fill(None);
@@ -484,20 +526,23 @@ impl OnlineSpace {
     /// Notes who took or left a craft's seat with the seats of snapshot `tick`,
     /// given the seats held before it.
     fn note_aboard(&mut self, tick: u32, before: &[Option<(u8, u8)>; 512]) {
+        // The first seats heard do not tell when their holders took them.
+        let boarded = if self.seats_heard { tick } else { 0 };
+        self.seats_heard = true;
         for ((aboard, before), now) in self.aboard.iter_mut().zip(before).zip(&self.seated) {
             match (before, now) {
-                (None, Some(_)) => *aboard = Some((tick, u32::MAX)),
-                (Some(_), None) => if let Some((_, last)) = aboard { *last = tick.saturating_sub(1) },
+                (None, Some(_)) => aboard.board(boarded),
+                (Some(_), None) => aboard.leave(tick),
                 _ => {}
             }
         }
     }
 
-    /// Whether the pose this unit's soldier record has at `tick` is only where he
-    /// boarded: the server repeats that pose for as long as he is in a craft.
-    pub(crate) fn boarding_pose_at(&self, unit_slot: u32, tick: u32) -> bool {
-        self.aboard.get(unit_slot as usize).copied().flatten()
-            .is_some_and(|(first, last)| (first..=last).contains(&tick))
+    /// Whether a unit's body drawn at `shown` between the publications of ticks
+    /// `span` is off his true place because of a stay in a craft: the server
+    /// repeats the pose he boarded with for as long as he is in one.
+    pub(crate) fn body_left_behind(&self, unit_slot: u32, span: [u32; 2], shown: f64) -> bool {
+        self.aboard.get(unit_slot as usize).is_some_and(|stays| stays.displace(span, shown))
     }
 
     /// Whether the soldier in unit slot `unit_slot` holds a craft's seat (a
@@ -2308,6 +2353,30 @@ mod tests {
         let empty_pos = coll.positions(&[]);
         let empty_tree = coll.tree(empty_pos, &[], &empty_bvh);
         coll.world_new(empty_tree, -1, -1) as usize
+    }
+
+    #[test]
+    fn stays_in_craft_seats_are_bounded_and_never_forget_a_boarding_pose() {
+        let mut stays = Stays::default();
+        assert!(!stays.displace([5, 8], 6.));
+        // Aboard for ticks 10 to 12, 16 to 18 and so on.
+        let boarded = |i: u32| 10 + 6 * i;
+        for i in 0..20 {
+            stays.board(boarded(i));
+            stays.leave(boarded(i) + 3);
+        }
+        for i in 0..20 {
+            let at = boarded(i);
+            assert!(stays.displace([at; 2], f64::from(at)), "a pose of stay {i}");
+            assert!(stays.displace([at + 2, at + 3], f64::from(at) + 2.5), "moving out of stay {i}");
+        }
+        for i in 17..20 {
+            let out = boarded(i) + 3;
+            assert!(!stays.displace([out; 2], f64::from(out)), "on foot after stay {i}");
+        }
+        assert!(!stays.displace([boarded(18) + 5, boarded(19)], f64::from(boarded(19)) - 0.5), "walking to his craft");
+        assert!(stays.displace([boarded(18) + 5, boarded(19) + 3], f64::from(boarded(19)) - 0.5), "moving past the ride");
+        assert!(stays.displace([boarded(18) + 5; 2], f64::from(boarded(19)) + 1.), "aboard, his body not confirmed since");
     }
 
     #[test]

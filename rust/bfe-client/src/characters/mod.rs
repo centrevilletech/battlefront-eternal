@@ -1899,10 +1899,11 @@ impl Characters {
             })
         }
     }
-    /// The tick of the publication his drawn pose is of, or moves on from.
-    pub(crate) fn drawn_tick(&self, id: (u32, u32)) -> Option<u32> {
+    /// The ticks of the publications his drawn pose is between, and the clock he is shown at.
+    pub(crate) fn drawn_span(&self, id: (u32, u32)) -> Option<([u32; 2], f64)> {
         let s = &self.slots[*self.leases.get(&id)?];
-        (s.id == Some(id)).then(|| s.actor.state_at(clock_of(self.ahead, self.shown, s.id)).tick)
+        let shown = clock_of(self.ahead, self.shown, s.id);
+        (s.id == Some(id)).then(|| (s.actor.span_at(shown), shown))
     }
     pub(crate) fn head_world(&mut self, id: (u32, u32)) -> Option<[f64; 3]> {
         let &i = self.leases.get(&id)?;
@@ -3143,24 +3144,21 @@ mod thrown_tests {
         (chars, unit)
     }
 
-    /// Online the soldier record of a craft's crew waits where he boarded. A gunner's marker, and the
-    /// marker of a pilot who just got out, must not go back there. The craft as drawn still leads.
-    #[test]
-    fn a_flag_marker_never_returns_to_where_its_carrier_boarded_a_craft() {
-        use crate::local::space::{Counts, Frame, History, Hull, Pose};
-        use crate::online::flags::Flags;
-        use crate::online::space_receiver::{OnlineSpace, SpaceClientMeta};
-        use bfe_sim::battle::ctf::FlagSight;
-        use bfe_sim::gen::{WireField, WireSnapshot};
-        use bfe_sim::space::{bounds::SpaceBounds, SpaceClientData};
-        use bfe_sim::wire::{buffered::Encoder, space, PositionBounds};
+    use crate::online::space_receiver::{OnlineSpace, SpaceClientMeta};
+    use bfe_sim::battle::ctf::FlagSight;
+    use bfe_sim::wire::{space, PositionBounds};
 
-        let (mut chars, unit) = flag_carrier();
-        let size = Counts { fighters: 1, ..Default::default() };
+    /// Where every carrier below boards.
+    const BOARDED: [f64; 3] = [5., 0., -2.];
+
+    /// A receiver joined to a space battle with one craft.
+    fn space_receiver() -> Receiver {
+        use crate::local::space::{Counts, History};
+        use bfe_sim::space::{bounds::SpaceBounds, SpaceClientData};
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.control_family = bfe_family::GameFamily::Swbf2;
         (receiver.registry, receiver.welcomed) = (true, true);
-        receiver.space = Some(History::new(size));
+        receiver.space = Some(History::new(Counts { fighters: 1, ..Default::default() }));
         let data = SpaceClientData {
             bounds: SpaceBounds::from_world_json(&bfe_content::Value::Null),
             world_anims: Default::default(),
@@ -3176,88 +3174,163 @@ mod thrown_tests {
         receiver.space_online = Some(Box::new(OnlineSpace::new(
             SpaceClientMeta::from_client_data(data, None), PositionBounds::LEGACY,
         )));
-        let seats = |receiver: &mut Receiver, tick: f64, entries: &[space::SeatEntry]| {
-            let mut payload = space::REVISION.to_le_bytes().to_vec();
-            space::write_seats(entries, &mut payload).unwrap();
-            let field = WireField {
-                id: f64::from(space::SEATS_FIELD_ID),
-                schema: f64::from(space::FIGHTER_SCHEMA),
-                generation: 1.,
-                payload,
-            };
-            let snapshot = WireSnapshot { tick, epoch: 1., slots: vec![], world: vec![field] };
-            let mut encoder = Encoder::new(8);
-            for part in encoder.encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
-                receiver.message(false, part, tick * 1000. / 60.);
-            }
-            assert_eq!(receiver.error(), None);
-            assert_eq!(receiver.swbf2_summary_tick(), tick);
+        receiver
+    }
+
+    /// The whole snapshot of `tick`, with these seats taken.
+    fn hear_seats(receiver: &mut Receiver, tick: u32, entries: &[space::SeatEntry]) {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        let mut payload = space::REVISION.to_le_bytes().to_vec();
+        space::write_seats(entries, &mut payload).unwrap();
+        let field = WireField {
+            id: f64::from(space::SEATS_FIELD_ID),
+            schema: f64::from(space::FIGHTER_SCHEMA),
+            generation: 1.,
+            payload,
         };
-        let body = |chars: &mut Characters, tick, position, discontinuity| {
-            chars.publish(unit, 0, State { position, tick, discontinuity, ..State::default() });
-        };
-        let mut flag = FlagSight {
+        let tick = f64::from(tick);
+        let snapshot = WireSnapshot { tick, epoch: 1., slots: vec![], world: vec![field] };
+        let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+        for part in encoder.encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+            receiver.message(false, part, tick * 1000. / 60.);
+        }
+        assert_eq!(receiver.error(), None);
+        assert_eq!(receiver.swbf2_summary_tick(), tick);
+    }
+
+    fn craft_seat(unit: (u32, u32), seat: u8) -> space::SeatEntry {
+        space::SeatEntry { unit_slot: unit.0 as u16, is_chair: false, seat, mount_index: 0 }
+    }
+
+    fn hear_body(chars: &mut Characters, unit: (u32, u32), tick: u32, position: [f64; 3]) {
+        chars.publish(unit, 0, State { position, tick, ..State::default() });
+    }
+
+    fn carried_flag(position: [f64; 3]) -> FlagSight {
+        FlagSight {
             team: 0,
-            position: [80., 20., 40.],
+            position,
             carrier: Some((3, 1)),
             dropped: false,
             home_in: None,
             map_icon: None,
             map_scale: None,
             geometry: None,
-        };
-        let marker = |receiver: &mut Receiver, chars: &mut Characters, id, shown, flag: &FlagSight| {
-            (receiver.clock.shown, chars.shown) = (shown, shown);
-            Flags::indicator_world(receiver, chars, Some(id), flag)
-        };
-        let boarded = [5., 0., -2.];
-        let pilot = space::SeatEntry { unit_slot: unit.0 as u16, is_chair: false, seat: 0, mount_index: 0 };
+        }
+    }
+
+    /// The marker of a flag this unit carries, everything drawn at `shown`.
+    fn flag_marker(receiver: &mut Receiver, chars: &mut Characters, unit: (u32, u32), shown: f64, flag: &FlagSight) -> [f32; 3] {
+        (receiver.clock.shown, chars.shown) = (shown, shown);
+        crate::online::flags::Flags::indicator_world(receiver, chars, Some(unit), flag)
+    }
+
+    /// Online the soldier record of a craft's crew waits where he boarded. A gunner's marker, and the
+    /// marker of a pilot who just got out, must not go back there. The craft as drawn still leads.
+    #[test]
+    fn a_flag_marker_never_returns_to_where_its_carrier_boarded_a_craft() {
+        use crate::local::space::{Counts, Frame, Hull, Pose};
+        let (mut chars, unit) = flag_carrier();
+        let mut receiver = space_receiver();
+        let mut flag = carried_flag([80., 20., 40.]);
 
         // A chair's operator has a live body.
-        seats(&mut receiver, 6., &[space::SeatEntry { is_chair: true, ..pilot }]);
-        body(&mut chars, 6, boarded, false);
-        assert_eq!(marker(&mut receiver, &mut chars, unit, 6., &flag), [5., 2.25, -2.]);
+        hear_seats(&mut receiver, 6, &[space::SeatEntry { is_chair: true, ..craft_seat(unit, 0) }]);
+        hear_body(&mut chars, unit, 6, BOARDED);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 6., &flag), [5., 2.25, -2.]);
 
         // A gunner: on foot until the shown time reaches his boarding, then with the flag.
-        seats(&mut receiver, 9., &[space::SeatEntry { seat: 1, ..pilot }]);
-        body(&mut chars, 9, boarded, false);
-        assert_eq!(marker(&mut receiver, &mut chars, unit, 7.5, &flag), [5., 2.25, -2.]);
-        let (at, calls) = bfe_test_alloc::measure_thread(|| marker(&mut receiver, &mut chars, unit, 9., &flag));
+        hear_seats(&mut receiver, 9, &[craft_seat(unit, 1)]);
+        hear_body(&mut chars, unit, 9, BOARDED);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 7.5, &flag), [5., 2.25, -2.]);
+        let (at, calls) = bfe_test_alloc::measure_thread(|| flag_marker(&mut receiver, &mut chars, unit, 9., &flag));
         assert_eq!((at, calls), ([80., 22.35, 40.], 0));
 
         // He takes the controls: the marker is on the craft as it is drawn, up to the last frame he flies it.
-        seats(&mut receiver, 12., &[pilot]);
-        body(&mut chars, 12, boarded, false);
+        hear_seats(&mut receiver, 12, &[craft_seat(unit, 0)]);
+        hear_body(&mut chars, unit, 12, BOARDED);
         let pose = |x| Pose { position: [x, 0., 50.], rotation: [0., 0., 0., 1.], ..Default::default() };
-        let mut frame = Frame::reserved(size);
+        let mut frame = Frame::reserved(Counts { fighters: 1, ..Default::default() });
         (frame.tick, frame.prev_tick) = (12, Some(9));
         frame.hulls.push(Hull { pilot_unit: Some(unit.0), previous: pose(90.), current: pose(96.), ..Default::default() });
         receiver.space.as_mut().unwrap().publish(&mut frame);
-        assert_eq!(marker(&mut receiver, &mut chars, unit, 10.5, &flag), [93., 2.35, 50.]);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 10.5, &flag), [93., 2.35, 50.]);
 
         // He gets out at tick 15. His body is not yet confirmed there, then is drawn moving there from where he
         // boarded: the one snapshot that marks the move as a cut can be lost.
-        seats(&mut receiver, 15., &[]);
+        hear_seats(&mut receiver, 15, &[]);
         flag.position = [97., 0., 50.];
-        assert_eq!(marker(&mut receiver, &mut chars, unit, 12., &flag), [96., 2.35, 50.]);
-        assert_eq!(marker(&mut receiver, &mut chars, unit, 13.5, &flag), [97., 2.35, 50.]);
-        body(&mut chars, 15, flag.position, false);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 12., &flag), [96., 2.35, 50.]);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 13.5, &flag), [97., 2.35, 50.]);
+        hear_body(&mut chars, unit, 15, flag.position);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 13.5, &flag), [97., 2.35, 50.]);
         assert_eq!(chars.feet_world(unit), Some([51., 0., 24.]), "the drawn body is halfway from where he boarded");
-        assert_eq!(marker(&mut receiver, &mut chars, unit, 13.5, &flag), [97., 2.35, 50.]);
-        assert_eq!(marker(&mut receiver, &mut chars, unit, 15., &flag), [97., 2.25, 50.]);
+
+        // He boards again before that is drawn. The first stay still counts, and so does his time on foot after it.
+        hear_seats(&mut receiver, 18, &[craft_seat(unit, 1)]);
+        flag.position = [150., 0., 50.];
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 13.5, &flag), [150., 2.35, 50.]);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 15., &flag), [97., 2.25, 50.]);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 18., &flag), [150., 2.35, 50.], "his body is yet to be confirmed");
+        hear_body(&mut chars, unit, 18, [97., 0., 50.]);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 13.5, &flag), [150., 2.35, 50.]);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 16.5, &flag), [97., 2.25, 50.]);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 18., &flag), [150., 2.35, 50.]);
 
         // A move that does arrive as a cut has no old pose left to avoid.
-        seats(&mut receiver, 18., &[pilot]);
-        body(&mut chars, 18, flag.position, false);
-        seats(&mut receiver, 21., &[]);
+        hear_seats(&mut receiver, 21, &[]);
         flag.position = [200., 0., 50.];
-        body(&mut chars, 21, flag.position, true);
-        assert_eq!(marker(&mut receiver, &mut chars, unit, 19.5, &flag), [200., 2.25, 50.]);
+        chars.publish(unit, 0, State { position: flag.position, tick: 21, discontinuity: true, ..State::default() });
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 19.5, &flag), [200., 2.25, 50.]);
 
         // The slot's next life is on foot.
         let next = (unit.0, unit.1 + 1);
-        chars.publish(next, 0, State { position: [97., 0., 50.], tick: 24, ..State::default() });
-        assert_eq!(marker(&mut receiver, &mut chars, next, 24., &flag), [97., 2.25, 50.]);
+        hear_body(&mut chars, next, 24, [97., 0., 50.]);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, next, 24., &flag), [97., 2.25, 50.]);
+    }
+
+    /// Several snapshots can arrive between two drawn frames, so a body may never be published while its soldier is
+    /// aboard, even when he gets out with the next snapshot.
+    #[test]
+    fn a_flag_marker_skips_a_ride_no_body_was_published_in() {
+        for out in [12u32, 18] {
+            let (mut chars, unit) = flag_carrier();
+            let mut receiver = space_receiver();
+            let flag = carried_flag([97., 0., 50.]);
+            hear_seats(&mut receiver, 6, &[]);
+            hear_body(&mut chars, unit, 6, BOARDED);
+            hear_seats(&mut receiver, 9, &[craft_seat(unit, 1)]);
+            assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 7.5, &flag), [5., 2.25, -2.], "not yet aboard");
+            assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 9., &flag), [97., 2.35, 50.]);
+
+            hear_seats(&mut receiver, out, &[]);
+            let shown = f64::from(out) - 1.5;
+            assert_eq!(flag_marker(&mut receiver, &mut chars, unit, shown, &flag), [97., 2.35, 50.]);
+            hear_body(&mut chars, unit, out, flag.position);
+            assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 6., &flag), [5., 2.25, -2.], "still on foot");
+            for shown in [7.5, 9., shown] {
+                assert_eq!(flag_marker(&mut receiver, &mut chars, unit, shown, &flag), [97., 2.35, 50.], "out at {out}, shown {shown}");
+            }
+            assert_eq!(flag_marker(&mut receiver, &mut chars, unit, f64::from(out), &flag), [97., 2.25, 50.]);
+        }
+    }
+
+    /// The first seats a joining player hears do not tell how long their holders have been aboard.
+    #[test]
+    fn a_flag_marker_skips_the_boarding_pose_of_a_carrier_already_aboard_at_joining() {
+        let (mut chars, unit) = flag_carrier();
+        let mut receiver = space_receiver();
+        let flag = carried_flag([97., 0., 50.]);
+        // The part with his body can arrive a snapshot before the part with the seats.
+        hear_body(&mut chars, unit, 9, BOARDED);
+        hear_seats(&mut receiver, 12, &[craft_seat(unit, 1)]);
+        for shown in [3., 7.5, 9., 10.5, 12.] {
+            assert_eq!(flag_marker(&mut receiver, &mut chars, unit, shown, &flag), [97., 2.35, 50.], "shown {shown}");
+        }
+        hear_seats(&mut receiver, 15, &[]);
+        hear_body(&mut chars, unit, 15, flag.position);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 13.5, &flag), [97., 2.35, 50.]);
+        assert_eq!(flag_marker(&mut receiver, &mut chars, unit, 15., &flag), [97., 2.25, 50.]);
     }
 
     #[test]

@@ -690,6 +690,14 @@ impl Player {
         self.take_off_height(tick, &state).map_or(0., |y| (y - state.position[1]).min(0.))
     }
 
+    /// The ticks of the publications drawn at display clock `tick`: the one the pose is of, or moves on from, and
+    /// the one it moves to (the same one twice when it is not between two).
+    pub fn span_at(&self, tick: f64) -> [u32; 2] {
+        let (left, right, a) = self.bracket(tick);
+        let from = if a >= 1. { right } else { left };
+        [from, if a > 0. { right } else { left }].map(|i| self.states[i].tick)
+    }
+
     /// Discrete fields take effect at their tick. The root follows the same
     /// two publications as the joints, including across the yaw wrap.
     pub fn state_at(&self, tick: f64) -> State {

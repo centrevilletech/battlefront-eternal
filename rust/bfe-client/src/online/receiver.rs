@@ -2041,9 +2041,10 @@ impl Receiver {
     pub fn is_space_seated(&self, unit_slot: u32) -> bool {
         self.space_online.as_ref().is_some_and(|s| s.is_seated(unit_slot))
     }
-    /// Whether a replicated soldier's pose at `tick` is only where he boarded a craft.
-    pub(crate) fn space_boarding_pose_at(&self, unit_slot: u32, tick: u32) -> bool {
-        self.space_online.as_ref().is_some_and(|s| s.boarding_pose_at(unit_slot, tick))
+    /// Whether a replicated body drawn at `shown` between the publications of ticks `span` is off its
+    /// soldier's true place because of a stay in a craft.
+    pub(crate) fn space_body_left_behind(&self, unit_slot: u32, span: [u32; 2], shown: f64) -> bool {
+        self.space_online.as_ref().is_some_and(|s| s.body_left_behind(unit_slot, span, shown))
     }
     pub fn space_mounted(&self) -> bool {
         self.space_online.as_ref().is_some_and(|s| s.own_body.is_some())
