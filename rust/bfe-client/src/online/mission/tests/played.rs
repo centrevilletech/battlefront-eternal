@@ -1143,6 +1143,104 @@ fn rolls_with_the_button_held(way: &str, down_ms: f64, up_ms: f64, batch_ms: f64
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn first_person_arms_and_side_roll_follow_predicted_camera_online() {
+    use crate::input_family::SoldierInput;
+    use crate::online::first_person2::{synthetic_roll_curves, synthetic_views_for_class, RollInput};
+    use bfe_presentation::cameras::motion::Motion;
+    let dir = std::env::temp_dir().join(format!("bfe-client-366-online-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = common::minimal_content_dir(&dir);
+    common::invented_mission(&GameFamily::Swbf2.content_dir(&root), &["cw"]);
+    let mut battle = SteppedBattle::start(&root, "swbf2/yard:cw:eli", "off");
+    battle.join(&root, "swbf2/yard:cw:eli", "off", "one", true, false, 100., false);
+    let press = |action: ClientAction| 1u32 << action as u8;
+    let hold = |held: ClientHeld| 1u32 << held as u8;
+    let mut views = None;
+    let mut roll_input = RollInput::default();
+    let mut motion = Motion::new();
+    let keys = synthetic_roll_curves();
+    let identity = three::Matrix4::default().elements;
+    let (mut lived, mut settled_at) = (0u32, None::<u32>);
+    let mut baseline: Option<([f64; 3], [f64; 16])> = None;
+    let mut first = [None::<u32>; 3]; // [camera, arms, roll_tilt]
+    let mut peak_tilt = 0.0_f64;
+    let mut prev_tilt = three::Vector3::default();
+    for _ in 0..800u32 {
+        let alive = battle.clients[0].receiver.own.alive;
+        let l = lived;
+        let trigger = settled_at.is_some_and(|at| l == at);
+        let rolling_hold = settled_at.is_some_and(|at| (at..at + 6).contains(&l));
+        battle.clients[0].sender.soldier = SoldierInput { roll: rolling_hold, ..Default::default() };
+        battle.step(|_, _| {
+            let mut command = ClientCommand::default();
+            if rolling_hold { command.held |= hold(ClientHeld::Left); }
+            if trigger { command.actions |= press(ClientAction::Roll); }
+            (command, ClientLook::default())
+        });
+        let player = &mut battle.clients[0];
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.replay.present(0.5, 1. / 60., &player.sender.history.loose, &player.receiver.own);
+        if !alive || player.receiver.own.class == 0 {
+            player.receiver.publications.clear();
+            continue;
+        }
+        let v = views.get_or_insert_with(|| synthetic_views_for_class(player.receiver.own.class));
+        v.observe_predicted(&player.receiver, &player.replay, None);
+        let shown = player
+            .replay
+            .swbf2_predicted_ticks()
+            .map_or(player.receiver.clock.shown, |(_, s)| s);
+        let (dive, clock) = roll_input.frame(v.side_roll(shown));
+        motion.roll = clock;
+        if let Some(body) = &player.replay.displayed {
+            motion.update(
+                1. / 60.,
+                body.posture as usize,
+                body.air.map_or(0, |a| a as usize + 1),
+                dive,
+                three::Vector3::new(body.velocity[0], body.velocity[1], body.velocity[2]),
+                true,
+                &keys,
+            );
+        }
+        v.frame_predicted(&player.receiver, &player.replay, &identity, 0., 1. / 60., false);
+        player.receiver.publications.clear();
+        lived += 1;
+        if let Some((body, hand)) = (settled_at.is_none() && lived >= 60)
+            .then(|| player.replay.displayed.as_ref().zip(v.hand_world()))
+            .flatten()
+        {
+            settled_at = Some(lived);
+            baseline = Some((body.position, hand));
+            prev_tilt = motion.offset();
+            continue;
+        }
+        if let (Some(at), Some((cam0, hand0))) = (settled_at, baseline) {
+            let elapsed = l.saturating_sub(at);
+            let cam = player.replay.displayed.as_ref().unwrap().position;
+            let cam_moved = (cam[0] - cam0[0]).hypot(cam[2] - cam0[2]) > 0.001;
+            let hand = v.hand_world().unwrap();
+            let arms_moved = (0..16).any(|i| (hand[i] - hand0[i]).abs() > 1e-4);
+            let tilt = motion.offset();
+            let tilted = tilt.length() > 1e-4;
+            peak_tilt = peak_tilt.min(tilt.y);
+            assert!(tilt.distance_to(&prev_tilt) < 0.2, "online roll tilt jumped at elapsed {elapsed}");
+            prev_tilt = tilt;
+            for (slot, changed) in first.iter_mut().zip([cam_moved, arms_moved, tilted]) {
+                if changed && slot.is_none() { *slot = Some(elapsed); }
+            }
+            if elapsed >= 50 { break; }
+        }
+    }
+    drop(battle);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(first, [Some(0), Some(0), Some(0)], "online [camera, arms, roll_tilt] tick lag: {first:?}");
+    assert!(peak_tilt < -0.35, "online roll camera tilt did not reach peak: {peak_tilt}");
+    assert!(prev_tilt.length() < 1e-9, "online roll camera tilt did not settle cleanly: {}", prev_tilt.length());
+}
+
 /// One press of a 2005 soldier's primary fire, as his own prediction and the
 /// server answered it.
 #[derive(Debug, Default)]
