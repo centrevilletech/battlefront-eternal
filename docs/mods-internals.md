@@ -403,6 +403,13 @@ estimate. For preparations estimated at 1 GB or more, the check applies
 even when less than 1 GB remains. If that space is missing the message
 says how much is needed.
 
+Mod receipt 14 separates banks when Battlefront II mod maps use the same
+name for different sound archives. The game's own prepared files do not
+change, so the library keeps generation 25 and is not prepared again.
+Existing compatible mods keep playing. For older packs with several
+missions or add-ons, the mod manager suggests **Prepare Again** if any units
+have missing sounds. This rebuilds the pack from its source files.
+
 Battlefront II generation 24 corrects the weapon pictures on the battle
 display. Nothing a map borrows changed, so mods prepared with generation 23
 keep playing; their own weapon pictures are corrected when they are next
@@ -460,6 +467,21 @@ Before it finishes, every prepared file must still be as its last writer left
 it, and the error names the first that is not. Maps that share a sound can
 spell its name in different letter case. Preparation counts those spellings
 as one file only if they refer to the same directory entry on disk.
+A step whose files could only be put in place in part ends the run, and the
+next one starts the folder again.
+
+Maps are prepared side by side, so a sound bank's folder name stands for the
+sound archives it was made from (`bank_name` in `tools/zero_mod_sound.py`). A
+mission that opens what the library's bank of that name was made from uses that
+name. Any other set of archives gets a folder of its own, `<sub-level>_<digest>`,
+which `audio/index.json` gives for each mission. Maps that open the same archives
+share it and write the same bytes, and maps that bring different sounds under one
+name each keep theirs. The bank's `sound.json` holds its sound objects and samples
+only. What one mission adds (its class sounds, streams, music, map sounds) is in
+`<mission>.json` beside it, so a bank the mod did not change is left to the
+library, or to an earlier mod that replaced it. Streams are found by the name the
+mission's script gives: when several steps write one, it is the one of the step
+with the greatest key.
 For a 2004 battle, preparation checks both primary teams against the
 soldiers in the finished armies. Missing choices are omitted. If a declared
 roster has no usable soldiers, the notes name the battle, team and army
