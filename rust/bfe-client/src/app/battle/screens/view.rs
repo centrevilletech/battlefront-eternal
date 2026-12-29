@@ -679,7 +679,7 @@ pub(super) fn observed<R>(
             if phase != Phase::Playing || (body.is_none() && !in_hull) {
                 return None;
             }
-            let h = panel_hover(hud, receiver)?;
+            let h = hud.panel_hover(receiver)?;
             if h.relation == 4. {
                 return None;
             }
@@ -873,13 +873,6 @@ pub(super) fn observed<R>(
         }
     }
     consume(&shown)
-}
-
-/// The unit whose panel the reticle search asks for. That search takes a building by the ball round
-/// it, and the ball of a capital ship holds its whole hangar: in Space, where it would hide the craft
-/// on the deck, a building is named by the direct sighting alone.
-fn panel_hover(hud: &Hud, receiver: &Receiver) -> Option<crate::online::hud_target::Hovered> {
-    hud.hover_target.filter(|h| h.kind != k::TURRET || receiver.space.is_none())
 }
 
 /// A direct sighting in Space. Resolve the current life again at draw time, without
@@ -1103,20 +1096,6 @@ mod tests {
         assert_eq!(read(&mut receiver, 0, 450.), Some((2, 450., 3000., false)));
         assert_eq!(read(&mut receiver, 0, 0.), None, "destroyed");
         assert_eq!(read(&mut receiver, 1, 999_999.), None, "a ship's hull has no health to show");
-    }
-
-    #[test]
-    fn in_space_the_ship_round_the_player_does_not_hide_what_he_looks_at() {
-        use crate::local::space::{Counts, History};
-        let mut hud = Hud::test_repair_hud(vec![], vec![], vec![(999_999., 0)], 0);
-        let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
-        for (kind, in_space) in [(k::TURRET, false), (k::SOLDIER, true), (k::VEHICLE, true)] {
-            hud.hover_target = Some(crate::online::hud_target::Hovered { key: (7, 2), kind, source: 0, team: 0, health: 65_535., relation: 0. });
-            receiver.space = None;
-            assert!(panel_hover(&hud, &receiver).is_some(), "on the ground");
-            receiver.space = Some(History::new(Counts::default()));
-            assert_eq!(panel_hover(&hud, &receiver).is_some(), in_space, "{kind}");
-        }
     }
 
     #[test]

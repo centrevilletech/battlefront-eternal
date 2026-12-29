@@ -1735,6 +1735,13 @@ impl Hud {
         self.targets.turrets().iter().find(|t| t.0 == building).map(|t| (t.1, t.2))
     }
 
+    /// The unit whose panel the reticle search asks for. That search takes a building by the ball
+    /// round it, and the ball of a capital ship holds its whole hangar: in Space, where it would hide
+    /// the craft on the deck, a building is named by the direct sighting alone.
+    pub(crate) fn panel_hover(&self, receiver: &Receiver) -> Option<super::hud_target::Hovered> {
+        self.hover_target.filter(|h| h.kind != k::TURRET || receiver.space.is_none())
+    }
+
     pub(crate) fn controller_enemy(&self) -> Option<(super::hud_target::Hovered, [f64; 3])> {
         let enemy = self.hover_target.filter(|e| e.relation == 2. && e.health > 0.)?;
         Some((enemy, self.targets.point(enemy.key)?))
@@ -4167,6 +4174,21 @@ mod heading_tests {
         assert_eq!(hud.target_max_health(&receiver, target(k::VEHICLE, 1)), Some(320.));
         assert_eq!(hud.target_max_health(&receiver, target(k::TURRET, 0)), None);
         assert_eq!(hud.target_max_health(&receiver, target(k::TURRET, 2)), None);
+    }
+
+    #[test]
+    fn in_space_the_ship_round_the_player_does_not_hide_what_he_looks_at() {
+        use super::{k, Hovered, Receiver};
+        use crate::local::space::{Counts, History};
+        let mut hud = empty_hud();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        for (kind, in_space) in [(k::TURRET, false), (k::SOLDIER, true), (k::VEHICLE, true)] {
+            hud.hover_target = Some(Hovered { key: (7, 2), kind, source: 0, team: 0, health: 65_535., relation: 0. });
+            receiver.space = None;
+            assert!(hud.panel_hover(&receiver).is_some(), "on the ground");
+            receiver.space = Some(History::new(Counts::default()));
+            assert_eq!(hud.panel_hover(&receiver).is_some(), in_space, "{kind}");
+        }
     }
 
     #[test]
