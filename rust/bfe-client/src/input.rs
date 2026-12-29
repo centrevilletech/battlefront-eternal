@@ -836,7 +836,9 @@ impl Input {
     }
 
     pub(crate) fn limit_pitch(&mut self, [a, b]: [f64; 2]) {
-        self.look[1] = self.look[1].clamp(a.min(b), a.max(b));
+        if a.is_finite() && b.is_finite() {
+            self.look[1] = self.look[1].clamp(a.min(b), a.max(b));
+        }
     }
 
     // uses a separate scheme over the same physical keys.

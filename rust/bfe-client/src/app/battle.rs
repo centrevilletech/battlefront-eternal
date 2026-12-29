@@ -1690,10 +1690,6 @@ fn trace_input(cmd: &ClientCommand, flight: &ClientFlightCommand, look: &ClientL
 
 fn swbf2_context(receiver: &Receiver, classes: &[HudClassMeta]) -> ControlContext {
     let own = &receiver.own;
-    // The gunner flies a guided rocket until it hits or expires.
-    if receiver.space.as_ref().and_then(|s| s.latest()?.own_rocket).is_some() {
-        return ControlContext::Starfighter;
-    }
     // An online Space seat or chair (the own body the server sends) first;
     // a local Space battle's chair and seats follow below.
     if receiver.in_space_chair() || receiver.in_space_gunner() {
@@ -3910,9 +3906,10 @@ impl BattleController {
         } else {
             self.input.sample_battle(self.input_tick, generation, active_gameplay, self.aspect, scale, invert)
         };
-        // Online corrections name the gunner's seat but not the rocket
-        // it controls. Keep the turret bindings and pass the boost hold
-        // alongside them for the server to apply to that seat's rocket.
+        // A gunner steers his rocket with the controls that aim the gun, so the
+        // seat keeps its bindings (and the pad its look stick). The turret has no
+        // boost of its own: the pilot's hold goes beside them, in every battle,
+        // for the world to apply to that seat's rocket.
         if active_gameplay && self.authority.receiver().in_space_gunner()
             && self.input.context() == Some(ControlContext::Turret)
         {
@@ -5412,7 +5409,16 @@ impl BattleController {
             Utility::Screenshot => self.screenshots.request(),
             Utility::Pause => self.handle_key("Escape", down, repeat, settings),
             Utility::Consume => {}
-            Utility::Pass => self.handle_key(code, down, repeat, settings),
+            Utility::Pass => {
+                // Only a real key moves the soldier after the deployment: a pad's
+                // menu buttons arrive as arrow keys through `handle_key`.
+                if self.spawn_ctrl.is_open() && !self.pause_menu.is_open && !self.chat.is_open() && !self.any_board_open() {
+                    if let Some(key) = dom_code_to_keycode(code) {
+                        self.input.deployment_button(InputTrigger::Key(key), down);
+                    }
+                }
+                self.handle_key(code, down, repeat, settings);
+            }
         }
     }
 
@@ -5656,12 +5662,6 @@ impl BattleController {
             if self.pause_menu.is_open {
                 self.input.clear();
                 return;
-            }
-        }
-
-        if self.spawn_ctrl.is_open() && !self.any_board_open() {
-            if let Some(key) = dom_code_to_keycode(code) {
-                self.input.deployment_button(InputTrigger::Key(key), down);
             }
         }
 
@@ -6331,27 +6331,32 @@ mod tests {
         let mut frame = Frame { tick: 1, mount: Some(3), mount_seat: 1,
             own_rocket: Some([[0.; 3]; 3]), ..Frame::default() };
         receiver.space.as_mut().unwrap().publish(&mut frame);
+        let seat = swbf2_context(&receiver, &[]);
+        assert_eq!(seat, ControlContext::Turret, "steering keeps the gun's controls");
         let mut input = BattleInput::default();
         input.set_profile(bfe_family::GameFamily::Swbf2, &bfe_interface::Settings::new());
-        input.set_context(swbf2_context(&receiver, &[]));
-        input.key(KeyCode::ShiftLeft, true);
-        let ((cmd, look, flight, _), _) = input.sample_battle(1, 1, true, 1., 1., false);
-        assert!(space::controls(&cmd, &look, &flight, Default::default()).flight.boost);
-
-        input.key(KeyCode::ShiftLeft, false);
-        input.controller.occupy(GameFamily::Swbf2, ControlContext::Starfighter);
-        input.pad_button(crate::input::controller::PadKey::Rs, true);
-        let ((cmd, look, flight, _), _) = input.sample_battle(2, 1, true, 1., 1., false);
-        assert!(space::controls(&cmd, &look, &flight, Default::default()).flight.boost);
-        input.controller.occupy(GameFamily::Swbf2, ControlContext::Turret);
-        input.set_context(ControlContext::Turret);
-        for down in [true, false] {
-            input.key(KeyCode::ShiftLeft, down);
-            let ((cmd, look, mut flight, _), _) = input.sample_battle(3, 1, true, 1., 1., false);
-            input.gunner_boost(&mut flight);
-            assert_eq!(space::controls(&cmd, &look, &flight, Default::default()).flight.boost, down);
-            assert_eq!(flight.actions, 0);
+        input.set_context(seat);
+        input.controller.occupy(GameFamily::Swbf2, seat);
+        input.controller.axes = [0., 0., 0.8, 0.];
+        for pad in [false, true] {
+            for down in [true, false] {
+                if pad {
+                    input.controller.gunner_boost = down;
+                } else {
+                    input.key(KeyCode::ShiftLeft, down);
+                }
+                let ((cmd, look, mut flight, _), _) = input.sample_battle(3, 1, true, 1., 1., false);
+                input.gunner_boost(&mut flight);
+                let controls = space::controls(&cmd, &look, &flight, Default::default());
+                assert_eq!(controls.flight.boost, down);
+                assert!(controls.mouse[0] != 0., "the look stick still steers");
+                assert_eq!(flight.actions, 0);
+            }
         }
+        // Another seat, a menu or a lost window lets go of it.
+        input.controller.gunner_boost = true;
+        input.release_controller();
+        assert!(!input.controller.gunner_boost);
     }
 
     #[test]
