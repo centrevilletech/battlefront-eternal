@@ -183,3 +183,34 @@ Players with existing custom button rebinds in `controller-settings.json` keep t
 ## Tried so far
 
 The controller support has been played with virtual Xbox and Nintendo Switch Pro controllers on Linux (`uinput`, including kernel `EV_FF` rumble verification): the menus in both themes, both games' spawn screens and battles on foot, in vehicles and in starfighters, and the controller options and button layout pages. Real physical controllers on Linux, Windows, macOS and the Steam Deck have not been tried yet; reports of how yours behaves are welcome ([how to report](../CONTRIBUTING.md)). The settings are saved in `controller-settings.json` beside the player's other settings, only once one changes ([desktop app](desktop.md#controllers)).
+
+## Touch screens
+
+In a battle on Windows or Linux (X11 and Wayland), touching the screen shows controls over the picture.
+They go away as soon as you use a key, a mouse button, the wheel or a controller, and never appear without
+a touch.
+
+- **Left side of the screen:** a stick, placed where the thumb goes down. It moves you on foot and drives; a
+  light push walks. In a starfighter it is the throttle (up and down) and roll (left and right).
+- **Anywhere else:** drag to turn the view, or to steer a starfighter. The mouse sensitivity and invert settings
+  apply. A finger that holds a button can drag as well, so the thumb that fires can aim.
+- **Buttons:** the actions of the default controller layout for the seat you are in: fire, alt fire, jump, crouch,
+  reload, use, zoom, weapon and seat changes, and in the 2005 game sprint, boost, brake, block, target and the
+  flight moves. Double taps work as they do on a controller.
+- **PAUSE**, at the top right, opens the pause menu. While you watch a battle it is the only button.
+- **Menus over a battle** (the spawn screen, the pause menu, its options): one finger is the mouse pointer. Fingers
+  that were down when a menu opened press nothing on it.
+
+On X11, a touch that follows mouse or keyboard play may only show the controls. The next one plays.
+
+What it does not do yet:
+
+- The main menu, the server list and the other screens outside a battle do not take touch.
+- There is no button for the map, the scoreboard, chat, squad commands or 2005 hero offers.
+- The buttons cannot be moved, resized or rebound, they are labelled in English, and they can lie over
+  parts of the HUD.
+- There is no aim assist for touch.
+- macOS sends no touch-screen events to the game, so nothing changes there.
+
+Touch has been tested with made-up touch events only, not with a real touch screen. If it does not work on yours,
+please report the system, the desktop (X11 or Wayland on Linux) and the screen.

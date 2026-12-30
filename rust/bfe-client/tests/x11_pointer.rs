@@ -143,6 +143,21 @@ impl ApplicationHandler<AuditEvent> for Audit {
     }
 }
 
+// An unknown event in a grab's mask is refused, and with it the mouse.
+#[test]
+fn a_grab_asks_for_touches_only_where_the_server_has_them() {
+    use x11_dl::xinput2::{XI_TouchBegin, XI_TouchEnd, XI_TouchUpdate};
+    for old in [[2, 0], [2, 1]] {
+        assert!(x11_pointer::touch_events(old).is_empty());
+    }
+    for new in [[2, 2], [2, 3], [2, 4], [3, 0]] {
+        assert_eq!(
+            x11_pointer::touch_events(new),
+            [XI_TouchBegin, XI_TouchUpdate, XI_TouchEnd]
+        );
+    }
+}
+
 #[test]
 fn confined_motion_is_not_duplicated_after_grab_or_resume() {
     if Command::new("xdotool").arg("--version").output().is_err() {

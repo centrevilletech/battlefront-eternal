@@ -1008,6 +1008,123 @@ fn a_scroll_bar_stays_in_hand_outside_the_window_until_its_release_or_a_lost_foc
     );
 }
 
+// A finger's drag ends without its release: a cancelled touch, a lost focus, another device or a
+// second finger. The setting keeps the last place the finger was.
+#[test]
+fn a_cancelled_slider_drag_keeps_its_last_value_and_the_next_tap_works() {
+    use super::super::{
+        slint_ui::focus_lost,
+        touch::{claim, Claim},
+    };
+
+    let menu = Menu::new();
+    menu.resize([1280, 720], 1.);
+    menu.page("options-game", 1, 0);
+    let slider = OptionsRowItem {
+        label: "VOLUME".into(),
+        kind: SlintOptionKind::Slider,
+        fraction: 0.5,
+        ..Default::default()
+    };
+    sync_rows(&menu.models.option_rows, &[slider]);
+    menu.settle();
+    let value = Rc::new(Cell::new(-1.));
+    let set = value.clone();
+    menu.root
+        .global::<OptionsModel>()
+        .on_option_slider_changed(move |_, v| set.set(v));
+    let send = |event| {
+        menu.root.window().dispatch_event(event);
+        menu.settle();
+    };
+    let at = slint::LogicalPosition::new;
+    let button = PointerEventButton::Left;
+    let press = |x, y| {
+        send(WindowEvent::PointerMoved { position: at(x, y) });
+        send(WindowEvent::PointerPressed {
+            position: at(x, y),
+            button,
+        });
+    };
+    // The track, found as the pointer finds it: the places a click gives a value strictly inside.
+    let mut track = Vec::new();
+    for y in (100..600).step_by(12) {
+        for x in (400..1270).step_by(20) {
+            value.set(-1.);
+            menu.click(x as f32, y as f32);
+            if value.get() > 0. && value.get() < 1. {
+                track.push([x as f32, value.get()]);
+            }
+        }
+        if !track.is_empty() {
+            track.insert(0, [y as f32, 0.]);
+            break;
+        }
+    }
+    let y = track.remove(0)[0];
+    assert!(track.len() > 8, "no slider: {track:?}");
+    let (low, high) = (track[1], track[track.len() - 2]);
+
+    // Another pointer's motion, as the window routes it while the finger is down.
+    let other = |x: f32, from_pad: bool, held: &mut u8| {
+        let motion = winit::event::WindowEvent::CursorMoved {
+            device_id: winit::event::DeviceId::dummy(),
+            position: [f64::from(x), f64::from(y)].into(),
+        };
+        match claim(&motion, from_pad, *held != 0) {
+            Claim::Drop => return,
+            Claim::TakeOver => focus_lost(menu.root.window(), held),
+            Claim::Nothing => {}
+        }
+        send(WindowEvent::PointerMoved { position: at(x, y) });
+    };
+    // Cancelled as it is, after the mouse moved (once to the far end), and by the pad's stick.
+    for (moves, from_pad) in [
+        (Vec::new(), false),
+        (vec![low[0], 0.], false),
+        (vec![low[0]], true),
+    ] {
+        press(low[0], y);
+        send(WindowEvent::PointerMoved {
+            position: at(high[0], y),
+        });
+        assert_eq!(value.get(), high[1]);
+        let mut held = 1;
+        for x in moves {
+            other(x, from_pad, &mut held);
+            assert_eq!(
+                value.get(),
+                high[1],
+                "another pointer's place, pad {from_pad}"
+            );
+            assert_eq!(held, u8::from(!from_pad), "only the pad's stick takes over");
+        }
+        if held != 0 {
+            // The finger still has its slider.
+            send(WindowEvent::PointerMoved {
+                position: at(low[0], y),
+            });
+            assert_eq!(value.get(), low[1]);
+            send(WindowEvent::PointerMoved {
+                position: at(high[0], y),
+            });
+        }
+        focus_lost(menu.root.window(), &mut held);
+        menu.settle();
+        assert_eq!((held, value.get()), (0, high[1]), "the drag's last place");
+        // Nothing follows a pointer now. A second finger or the next tap has a press of its own.
+        other(low[0], from_pad, &mut held);
+        assert_eq!(value.get(), high[1]);
+        press(low[0], y);
+        assert_eq!(value.get(), low[1]);
+        send(WindowEvent::PointerReleased {
+            position: at(low[0], y),
+            button,
+        });
+        assert_eq!(value.get(), low[1]);
+    }
+}
+
 #[test]
 fn the_d_pad_brings_its_row_back_after_a_drag() {
     use super::super::gamepad::ready_list_key;
