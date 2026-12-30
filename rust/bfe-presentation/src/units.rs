@@ -301,7 +301,17 @@ impl Units {
     /// Native resource pools can lend a skeleton to another identity whose
     /// generation happens to equal the previous body's. Force the ordinary
     /// life-boundary path without constructing another rig or animator.
-    pub fn reset_binding(&mut self,id:usize){if let Some(actor)=self.actors.get_mut(id){actor.generation = -1.0;}}
+    pub fn reset_binding(&mut self, id: usize) {
+        if let Some(actor) = self.actors.get_mut(id) {
+            actor.generation = -1.0;
+            actor.placed = false;
+            actor.stale = true;
+        }
+        if let Some(out) = self.output.get_mut(id * o::STRIDE..(id + 1) * o::STRIDE) {
+            out[o::GENERATION] = -1.0;
+            out[o::STALE] = 1.0;
+        }
+    }
     /// Held sampling snapshots the native local pose at first seizure.
     /// Immutable bind lengths remain the class's; unkeyed joints keep the
     /// current pose, as riderPoints read them without another JS bone copy.
@@ -598,6 +608,7 @@ impl Units {
             let content = &self.contents[a.content];
             if a.generation != input[i::GENERATION] {
                 a.generation = input[i::GENERATION];
+                a.placed = false;
                 a.pose_clock = 0.0;
                 if let Some(g) = &mut a.guns {
                     g.restart();

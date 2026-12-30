@@ -469,6 +469,8 @@ pub struct Receiver {
     /// the other parts arrived, and the latest whole world checked.
     combat_changed: Vec<u32>,
     combat_complete: Option<u32>,
+    /// Newest completed snapshot tick whose entity table was reconciled into `facts`.
+    facts_complete: Option<u32>,
     /// Latest `0x0206` thrown lightsaber state by unit slot.
     swbf2_throws: std::collections::HashMap<u32, (u32, bfe_sim::wire::thrown::Throw)>,
     /// Newest shared snapshot (`BNS1`) tick processed in this epoch.
@@ -619,6 +621,7 @@ impl Receiver {
             swbf2_combat_displays: std::collections::HashMap::with_capacity(l::SLOTS),
             combat_changed: vec![0; l::SLOTS],
             combat_complete: None,
+            facts_complete: None,
             swbf2_throws: std::collections::HashMap::with_capacity(64),
             swbf2_summary_tick: 0.,
             roster: Default::default(),
@@ -753,6 +756,7 @@ impl Receiver {
             self.free.clear();
             self.free.extend((0..l::SLOTS).rev());
             self.facts.fill([0.; r::STRIDE]);
+            self.facts_complete = None;
             self.complete = false;
             self.estimator.reset();
             self.clock.reset();
@@ -1076,6 +1080,64 @@ impl Receiver {
                 }
             }
         }
+        drop(owner);
+        self.reconcile_completed_facts();
+    }
+    /// Reconciles soldier and droideka life/death state in `indices`/`facts`
+    /// against the newest completed snapshot. Under packet loss, a keyframe
+    /// emits no tombstones for vanished bodies, and a late part completing an
+    /// earlier baseline skips gameplay emission; reconciling clears vanished
+    /// bodies and applies missed death or generation transitions without
+    /// overwriting newer partial-tick rows or vehicle/seat state.
+    fn reconcile_completed_facts(&mut self) {
+        let network = self.network.clone();
+        let owner = network.borrow();
+        let Some(world) = owner.recorded_snapshot() else { return };
+        let at = world.tick();
+        if f64::from(world.epoch()) != self.epoch || self.facts_complete.is_some_and(|checked| at <= checked) {
+            return;
+        }
+        self.facts_complete = Some(at);
+        let world_tick = f64::from(at);
+        let mut seen = [false; l::SLOTS];
+        for row in world.semantic_rows(&self.bounds) {
+            let kind = row[r::KIND] as u32;
+            if !matches!(kind, k::SOLDIER | k::DROIDEKA) {
+                continue;
+            }
+            let id = row[r::ID] as u32;
+            let Some(&index) = self.indices.get(&(kind, id)) else {
+                continue;
+            };
+            seen[index] = true;
+            let existing = &mut self.facts[index];
+            if existing[r::TICK] >= world_tick {
+                continue;
+            }
+            let life_ended = existing[r::GENERATION] != row[r::GENERATION]
+                || (crate::online::mission::snapshot_body_alive(existing)
+                    && !crate::online::mission::snapshot_body_alive(&row));
+            if life_ended {
+                existing.copy_from_slice(&row);
+            }
+        }
+        let mut stale = Vec::new();
+        for &index in self.indices.values() {
+            let kind = self.facts[index][r::KIND] as u32;
+            if matches!(kind, k::SOLDIER | k::DROIDEKA)
+                && !seen[index]
+                && self.facts[index][r::TICK] > 0.
+                && self.facts[index][r::TICK] <= world_tick
+            {
+                stale.push((kind, self.facts[index][r::ID] as u32));
+            }
+        }
+        for key in stale {
+            if let Some(index) = self.indices.remove(&key) {
+                self.facts[index].fill(0.);
+                self.free.push(index);
+            }
+        }
     }
     /// Whether the server names the world animation record: then a map
     /// without terrain's props are placed from it, not from the Space record.
@@ -1112,6 +1174,7 @@ impl Receiver {
             self.swbf2_combat_displays.clear();
             self.combat_changed.fill(0);
             self.combat_complete = None;
+            self.facts_complete = None;
             self.swbf2_throws.clear();
             self.own.turret_ask = None;
             self.own.hero_combo = None;
@@ -1683,7 +1746,10 @@ impl Receiver {
                 }
             }
         }
-        if owner.header[h::COMPLETE] != 0. {
+        let complete = owner.header[h::COMPLETE] != 0.;
+        drop(owner);
+        self.reconcile_completed_facts();
+        if complete {
             if let (Some(space), Some(history)) = (self.space_online.as_mut(), self.space.as_mut()) {
                 space.publish_snapshot(tick as u32, self.own.team, self.mission.as_deref(), history);
             }
@@ -3327,6 +3393,128 @@ mod tests {
         assert_eq!(receiver.combat_complete, Some(3));
         assert_eq!(receiver.swbf2_combat_display(8, 2), Some(down));
         assert_eq!(receiver.swbf2_combat_display(7, 2), None);
+    }
+
+    #[test]
+    fn packet_loss_keyframe_and_late_baseline_clear_dead_and_removed_soldiers_in_both_games() {
+        use bfe_sim::gen::{WireClass, WireEntry, WireSlot, WireSnapshot};
+        use bfe_sim::wire::{buffered::Encoder, codec::{own_datagram_into, OwnParts, Writer}, revisions as rev};
+
+        let soldier = |slot: f64, entity_id: f64, generation: f64, team: f64, state: f64, x: f64| WireSlot {
+            slot,
+            entry: WireEntry {
+                cls: WireClass::Soldier,
+                entity_id,
+                generation,
+                team,
+                class_id: 1.,
+                pos: PositionBounds::LEGACY.encode([x, 0., 0.]),
+                state,
+                health: if state == 7. { 0. } else { 100. },
+                seat_slot: -1.,
+                ..Default::default()
+            },
+        };
+        let own = |tick: f64, baseline: f64, epoch: f64| {
+            let mut out = Writer::default();
+            own_datagram_into(&mut out, OwnParts {
+                epoch, tick, interval: 3., baseline, ack: 0., second: false, count: 1.,
+                correction: None, summaries: None, cosmetics: None,
+            }).unwrap();
+            out.0
+        };
+        // Padding soldiers push multi-part splits so high-numbered slots land in the last part.
+        let padding = |x: f64| (1..75).map(move |i| soldier(i as f64, 100. + i as f64, 1., 1., 0., x + i as f64));
+
+        for swbf2 in [false, true] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            (receiver.registry, receiver.welcomed) = (true, true);
+            if swbf2 {
+                receiver.control_family = bfe_family::GameFamily::Swbf2;
+                receiver.network.borrow_mut().admit_swbf2();
+                receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(rev::WRITES), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+            }
+            let mut encoder = Encoder::new(8);
+            let mut send = |s: &WireSnapshot, base: Option<&WireSnapshot>| -> Vec<Vec<u8>> {
+                encoder.encode(s, base, 3., PositionBounds::LEGACY.width()).unwrap().to_vec()
+            };
+
+            // 1. Keyframe after packet loss omits a teammate (id 7) and enemy (id 8) who died
+            // and vanished: both must disappear from receiver.indices without tombstones.
+            let initial = WireSnapshot {
+                tick: 3., epoch: 1., world: vec![],
+                slots: vec![soldier(0., 7., 1., 1., 0., 10.), soldier(1., 8., 1., 2., 0., 20.)],
+            };
+            for part in send(&initial, None) {
+                receiver.message(false, &part, 50.);
+            }
+            receiver.message(false, &own(3., 0., 1.), 50.);
+            assert!(receiver.record(k::SOLDIER, 7., 1.).is_some());
+            assert!(receiver.record(k::SOLDIER, 8., 1.).is_some());
+
+            let keyframe = WireSnapshot {
+                tick: 12., epoch: 1., world: vec![],
+                slots: vec![soldier(80., 9., 1., 1., 0., 30.)],
+            };
+            for part in send(&keyframe, None) {
+                receiver.message(false, &part, 200.);
+            }
+            receiver.message(false, &own(12., 0., 1.), 200.);
+            assert_eq!(receiver.fault, None, "swbf2={swbf2}");
+            assert_eq!(receiver.record(k::SOLDIER, 7., 1.), None, "vanished ally cleared by keyframe swbf2={swbf2}");
+            assert_eq!(receiver.record(k::SOLDIER, 8., 1.), None, "vanished enemy cleared by keyframe swbf2={swbf2}");
+            assert!(receiver.record(k::SOLDIER, 9., 1.).is_some());
+
+            // 2. Late last part completes tick 18 where ally 9 (slot 80) dies (state=7) and
+            // enemy 10 (slot 81) vanishes, after partial tick 21 already updated soldier 11 (slot 0).
+            let base = WireSnapshot {
+                tick: 15., epoch: 1., world: vec![],
+                slots: vec![
+                    soldier(0., 11., 1., 1., 0., 50.),
+                    soldier(80., 9., 1., 1., 0., 30.),
+                    soldier(81., 10., 1., 2., 0., 40.),
+                ],
+            };
+            for part in send(&base, Some(&keyframe)) {
+                receiver.message(false, &part, 250.);
+            }
+            receiver.message(false, &own(15., 12., 1.), 250.);
+
+            let mut delayed_slots = vec![soldier(0., 11., 1., 1., 0., 50.)];
+            delayed_slots.extend(padding(100.));
+            delayed_slots.push(soldier(80., 9., 1., 1., 7., 30.));
+            let delayed_snap = WireSnapshot { tick: 18., epoch: 1., world: vec![], slots: delayed_slots };
+            let delayed_parts = send(&delayed_snap, Some(&base));
+            assert!(delayed_parts.len() > 1);
+            for part in &delayed_parts[..delayed_parts.len() - 1] {
+                receiver.message(false, part, 300.);
+            }
+            // Before the late last part arrives, ally 9 is still seen alive and enemy 10 still present.
+            assert_eq!(receiver.record(k::SOLDIER, 9., 1.).unwrap()[r::STATE], 0., "slot 80 must be in last part");
+            assert!(receiver.record(k::SOLDIER, 10., 1.).is_some(), "slot 81 removal must be in last part");
+
+            let mut newer_slots = vec![soldier(0., 11., 1., 1., 0., 80.)];
+            newer_slots.extend(padding(200.));
+            newer_slots.push(soldier(80., 9., 1., 1., 0., 30.));
+            newer_slots.push(soldier(81., 10., 1., 2., 0., 40.));
+            let newer_snap = WireSnapshot { tick: 21., epoch: 1., world: vec![], slots: newer_slots };
+            let newer_parts = send(&newer_snap, Some(&base));
+            assert!(newer_parts.len() > 1);
+            receiver.message(false, &newer_parts[0], 350.);
+
+            // Deliver the late last part of tick 18: gameplay emission is skipped,
+            // so reconciliation must mark ally 9 dead, remove enemy 10, and preserve
+            // soldier 11's newer tick-21 position.
+            receiver.message(false, delayed_parts.last().unwrap(), 351.);
+            receiver.message(false, &own(18., 15., 1.), 352.);
+            assert_eq!(receiver.fault, None, "swbf2={swbf2}");
+            let ally = receiver.record(k::SOLDIER, 9., 1.).expect("dying corpse row retained");
+            assert_eq!(ally[r::STATE], 7., "late part death reconciled swbf2={swbf2}");
+            assert!(!crate::online::mission::snapshot_body_alive(ally), "dead ally cannot hold a tag swbf2={swbf2}");
+            assert_eq!(receiver.record(k::SOLDIER, 10., 1.), None, "late part removal reconciled swbf2={swbf2}");
+            let untouched = receiver.record(k::SOLDIER, 11., 1.).expect("newer partial soldier kept");
+            assert!(untouched[r::POSITION] > 70., "newer partial tick preserved swbf2={swbf2}");
+        }
     }
 
     #[test]
