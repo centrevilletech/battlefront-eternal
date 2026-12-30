@@ -1839,6 +1839,14 @@ impl Swbf2GotoWorld for World<'_> {
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         crate::battle::f4_tail::enhanced(&self.w.battle)
     }
+    fn enhanced_post_walk(&self, unit: &NavUnit, point: Vec3) -> bool {
+        self.w.space.is_none()
+            && crate::battle::f4_tail::enhanced(&self.w.battle)
+            && self.w.event_rules().and_then(|rules| rules.ctf()).is_none()
+            // The order keeps the objective's height, even across floors.
+            // Posts without a capture region draw offsets around the post itself.
+            && self.objective_approach_radius(unit, point).is_some()
+    }
     fn objective_area(&self, unit: &NavUnit, point: Vec3) -> bool {
         let store = &self.w.sim.store;
         let post = (|| {
@@ -2052,4 +2060,73 @@ fn write_seat_intent(
 fn classic_navigation_storage() {
     assert_eq!(std::mem::size_of::<HelperRow>(), 416);
     assert_eq!(std::mem::size_of::<Nav>(), 1184);
+}
+
+#[test]
+fn enhanced_post_walk_requires_the_assigned_ground_post_and_excludes_flag_battles() {
+    use crate::ai::goals::tests::arena::{Arena, ArenaRules, BotSpec};
+    use crate::ai::nav::units::kind;
+    use crate::battle::{ctf::Ctf, f4_tail};
+    use crate::gen::{Built, Post, PostRef, RegionType, KIND_UNIT};
+
+    let soldier = BotSpec {
+        team: 1., pos: [0.; 3], yaw: 0., health: 100., hero: false,
+        melee: false, mixed: false, human: false,
+    };
+    let mut arena = Arena::build_ai(&[soldier], ArenaRules::Goals(Vec::new()), true, 2.);
+    let w = &mut arena.w;
+    let store = &mut w.sim.store;
+    let centre = [80., 12., 0.];
+    let post = store.post.insert(Post {
+        active: true,
+        team: 2.,
+        position: [80., -6., 0.],
+        capture: Some(Built {
+            r#type: RegionType::Cylinder,
+            center: centre,
+            radius: 4.,
+            half: [4.; 3],
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let r = arena.units[0];
+    let body = store.unit.get(r).unwrap();
+    let handle = AiLifeHandle {
+        kind: u32::from(KIND_UNIT), slot: r.slot, generation: r.gen, life: body.generation,
+    };
+    store.character.get_mut(body.character.unwrap()).unwrap().objective = PostRef::Post(post);
+    let mut nav = Navigation::new(Nav::empty(Default::default()), 1);
+    let class = nav.class(ClassDef::default());
+    let actor = nav.register(store, handle, class).unwrap();
+    let mut env = super::tests::phase::NavigationEnvironment { now: 0. };
+    let unit = project(w, &nav.classes, &nav.actors, actor, &mut env).unwrap();
+    assert_eq!(unit.kind, kind::SOLDIER);
+    let point = Vec3::new(81., 12., 1.);
+    let world = World {
+        w, classes: &nav.classes, actors: &nav.actors,
+        random: &mut RandomState::new(1),
+        env: &mut env,
+        jet: true,
+    };
+    f4_tail::set_enhanced(&mut world.w.battle, false);
+    assert!(!world.enhanced_post_walk(&unit, point));
+    f4_tail::set_enhanced(&mut world.w.battle, true);
+    let speed = unit.soldier.unwrap().max_speed.unwrap();
+    assert_eq!(world.objective_approach_radius(&unit, point), Some(0.5 * speed));
+    assert!(world.enhanced_post_walk(&unit, point));
+    assert!(!world.enhanced_post_walk(&unit, Vec3::new(90., 12., 0.)));
+    let panel = Vec3::new(77., -6., 3.);
+    assert!(!world.enhanced_post_walk(&unit, panel));
+
+    // Without a capture region both axes may be up to 3 m from the post.
+    // The order must match the lower post while the soldier stays at y=0.
+    world.w.sim.store.post.get_mut(post).unwrap().capture = None;
+    assert_eq!(world.objective_approach_radius(&unit, panel), Some(10.));
+    assert!(world.enhanced_post_walk(&unit, panel));
+    assert!(!world.enhanced_post_walk(&unit, point));
+    assert!(!world.enhanced_post_walk(&unit, Vec3::new(76.9, -6., 3.)));
+    assert!(!world.enhanced_post_walk(&unit, Vec3::new(77., -6., 3.1)));
+    world.w.event_rules_mut().unwrap().admit_ctf(Some(Box::new(Ctf::new(vec![], vec![]))));
+    assert!(!world.enhanced_post_walk(&unit, panel));
 }
