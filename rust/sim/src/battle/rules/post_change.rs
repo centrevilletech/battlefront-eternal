@@ -389,7 +389,7 @@ fn plan(w: &mut World, character: Ref<Character>, unit: Ref<Unit>, class: StrId,
     Ok(Plan { character, old_unit: unit, old_class, old_life, post, class, team, tick, carry, water_contact })
 }
 
-/// The spawn point of `post` a Classic 2005 change sets the new soldier down at (the one nearest `near`, where
+/// The spawn point of `post` a Classic 2005 change sets the new soldier down at (the nearest clear point to `near`, where
 /// the old one stands); none in Enhanced and in a 2004 battle (there he stays where he stood).
 fn classic_at_post(w: &mut World, post: StrId, near: [f64; 3]) -> Option<[f64; 3]> {
     // The 2005 game's rule, online and in Instant Action alike.
@@ -398,9 +398,7 @@ fn classic_at_post(w: &mut World, post: StrId, near: [f64; 3]) -> Option<[f64; 3
     }
     let s = &w.sim.store;
     let post = s.command_posts.posts.iter().copied().find(|&r| s.post.get(r).is_some_and(|p| p.name == post))?;
-    let mut held = crate::battle::spawning::change_points(s, post).to_vec();
-    held.retain(|p| crate::battle::native_actions::spawn_lands_wedged(w, [p[0], p[1], p[2]]));
-    Some(crate::battle::spawning::change_point(&w.sim.store, post, near, &held))
+    Some(crate::battle::spawning::change_point(w, post, near))
 }
 
 /// Applies an already-validated `Plan`: replaces the old body at its exact feet and carries every measured share

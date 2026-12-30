@@ -559,10 +559,9 @@ fn spawn_intersects_wall(w: &mut Root, [x, y, z]: [f64; 3]) -> bool {
         || spawn_lands_wedged(w, [x, y, z])
 }
 
-/// Whether a soldier made at this 2005 spawn point comes down wedged between fixed scenery. The body is set on the
-/// floor under the point, which can lie well below it: a point of Tantive IV over the narrow gap between two
-/// consoles is clear itself, but the soldier lands in the gap and cannot leave. Scenery on one side alone pushes
-/// him clear of it, so only scenery close on two opposite sides counts. False in a 2004 battle.
+/// A clear Battlefront II spawn point can be above a narrow gap, as on Tantive IV.
+/// Check for fixed scenery on opposite sides at the landing height. A single wall
+/// can push the soldier clear, so a hit on only one side does not count.
 pub(crate) fn spawn_lands_wedged(w: &mut Root, [x, y, z]: [f64; 3]) -> bool {
     use crate::units::native::{cast_in, fixed_cast_in};
     use bfe_content::collision::mask::SOLDIER;
@@ -678,8 +677,7 @@ mod settle_tests {
         assert!(!super::spawn_intersects_wall(&mut w, [0., 1.7, 0.]), "clear on top");
     }
 
-    #[test]
-    fn a_2005_spawn_is_refused_where_the_soldier_would_land_wedged_between_props() {
+    fn consoles() -> Box<crate::world::owner::World> {
         use bfe_content::install::CollisionKernel;
         let mut w = crate::world::owner::World::new();
         // Tantive IV: a floor, and two consoles 1.4 m high 0.2 m apart, under a ceiling. The point lies 1.9 m up.
@@ -703,6 +701,12 @@ mod settle_tests {
         let tree = w.collision.tree(pos, &indices, &bvh);
         let world = w.collision.world_new(tree, -1, -1);
         crate::units::f3::f3_init_in(&mut w, world, f64::NAN, 0);
+        w
+    }
+
+    #[test]
+    fn a_2005_spawn_is_refused_where_the_soldier_would_land_wedged_between_props() {
+        let mut w = consoles();
         let gap = [0., 1.9, 0.];
         assert!(!super::spawn_intersects_wall(&mut w, gap), "2004 placement stays unchanged");
         w.battle.rule_events = Some(crate::battle::rules::events::EventQueue::new(1));
@@ -710,7 +714,25 @@ mod settle_tests {
         assert!(super::spawn_intersects_wall(&mut w, gap));
         assert!(!super::spawn_intersects_wall(&mut w, [1., 1.9, 0.]), "clear on top of a console");
         assert!(!super::spawn_intersects_wall(&mut w, [0., 1.9, 2.]), "clear beside them");
-        assert!(!super::spawn_intersects_wall(&mut w, [2.3, 1.9, 0.]), "one side alone pushes him clear");
+        assert!(!super::spawn_intersects_wall(&mut w, [2.3, 1.9, 0.]), "one side alone is allowed");
+    }
+
+    #[test]
+    fn a_change_of_unit_skips_a_gap_but_never_prefers_a_covered_point() {
+        use crate::battle::spawning::change_point;
+        use crate::gen::{Post, PostAi, SpawnPath, Vehicle};
+        let mut w = consoles();
+        w.battle.rule_events = Some(crate::battle::rules::events::EventQueue::new(1));
+        let path = SpawnPath { present: true, points: vec![[7., 1.9, 0., 0.], [0., 1.9, 0., 0.]] };
+        let ai = PostAi { spawn_path: Some(path), ..Default::default() };
+        let post = w.sim.store.post.insert(Post { ai: Some(ai), ..Default::default() });
+        let gap = [0., 1.9, 0.];
+        assert_eq!(change_point(&mut w, post, gap), [7., 1.9, 0.]);
+        let mut matrix = [0.; 16];
+        for i in [0, 5, 10, 15] { matrix[i] = 1.; }
+        matrix[12] = 7.;
+        w.sim.store.vehicle.insert(Vehicle { alive: true, matrix, size: [2., 4., 2.], ..Default::default() });
+        assert_eq!(change_point(&mut w, post, gap), gap, "only the gap is clear of the hull");
     }
 
     #[test]
