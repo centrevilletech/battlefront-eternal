@@ -4,11 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Controllers walk or run with how far you push the stick in both games, and turn smoothly in Battlefront II.
-New: Enhanced pilots in Battlefront II space battles go for the flag, score with it and repair station droids (thanks Levia).
-New: Aim at a ship, ship system or gun in Battlefront II space battles to see its health (thanks Levia).
-New: Hosts can reserve Battlefront II heroes for human players (thanks Levia).
-Fixed: Count Dooku and Darth Vader wear their capes in Battlefront (2004), and snowspeeder crews sit inside (thanks TheNobleMenace).
-Fixed: Battlefront II space missiles keep following their target while you hold fire, and turrets turn all the way round (thanks Levia).
-Fixed: Battlefront II bots no longer crowd the empty flag stand, get stuck on Kamino's flag route or spawn inside rocks on Geonosis.
-Fixed: More Conversion Pack maps start, and original missions work again on maps a mod has remade.
+New: Pause Battlefront II Instant Action on foot and look around the frozen battle with FREE CAMERA (thanks nalyDzzz).
+New: Hosts can name playlist entries, set Battlefront II heroes or a capture limit for each, and results show the next battle (thanks Valzhar, nalyDzzz).
+New: Enhanced bots defend a command post under attack together, and fire fewer rockets that would hit their own side (thanks nalyDzzz).
+New: Enhanced Emperor and Count Dooku can hold an enemy with Force Choke and switch to Force Lightning in Battlefront II.
+Fixed: See the muzzle flash when bots and other players fire rockets, shotguns and the clone chaingun in Battlefront II.
+Fixed: Hoth's fixed guns in Battlefront II fire from their barrels, and parts of turrets and vehicles no longer vanish at some angles.
+Fixed: When you join someone's Battlefront II space battle, the view from your ship stays in step with it in turns (thanks Levia and nalyDzzz).
+Fixed: In Battlefront (2004) bot AT-ATs no longer turn on the spot, and the AT-TE stops at Rhen Var Harbor's ridge (thanks Xyifer).

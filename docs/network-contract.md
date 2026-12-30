@@ -91,6 +91,26 @@ which bots Enhanced sends to a command post, in both games:
 
 Classic battles and the wire layout are unchanged.
 
+**Other changes after Preview 505.** Revision `bfe-sim-68` also covers these.
+The wire layout is unchanged.
+- **Spawning in Battlefront II:** where a mission repeats a spawn path name, the
+  first path is used. A command post that names a missing region or path no
+  longer stops the mission. On Tantive IV in one-flag Capture the Flag, a
+  soldier who would land in the gap between two consoles takes the next
+  spawn point.
+- **Hero offers in Battlefront II:** with the return rule set to Never, a hero who
+  dies or whose player leaves is not replaced.
+- **Thermal detonators in Battlefront II space battles** stick to starfighters
+  and gunships and move with them.
+- **Fixed guns in Battlefront II:** shots start at the barrel ends the game data
+  gives, or at the base of the barrel when something is in the way. The Hoth
+  laser cannon and the Geonosis sonic turret kick back.
+- **Enhanced heroes in Battlefront II:** the Emperor and Count Dooku can hold an
+  enemy with Force Choke and switch to Force Lightning.
+- **Vehicles in Battlefront (2004):** an AT-TE stops at the steep ridge on Rhen
+  Var Harbor, and bots driving AT-ATs no longer turn on the spot at a
+  waypoint.
+
 **Battlefront II space battles after Preview 504.** In `bfe-sim-67`, remote
 guns with a full turn of yaw can track and fire through the rear heading
 in either direction. Narrow arcs keep their stops. When a ship loses its
