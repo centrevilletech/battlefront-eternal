@@ -296,6 +296,19 @@ fn destructible_posts_know_their_buildings() {
     context.dispose().unwrap();
 }
 
+/// The damage records the host publishes for this step. None of them may
+/// reach the journal the bots hear.
+fn hit_records(context: &Context) -> Vec<crate::wire::cosmetics::Record> {
+    let combat = context.host(|host| {
+        host.acknowledge(context, 2., 0).unwrap();
+        assert!(!host.journal.records().any(|r| matches!(r.event, super::journal::Event::PropDamage { .. })));
+        host.capture.as_ref().unwrap().combat
+    }).unwrap();
+    let mut events = crate::wire::journal::Events::default();
+    context.owned(|w| w.wire.as_ref().unwrap().combat.get(combat as usize).unwrap().publish(&mut events)).unwrap();
+    events.gameplay().iter().filter(|r| r.schema == 3.).cloned().collect()
+}
+
 /// The cockpit and infantry reticles read the same damage record. A direct
 /// hit and its blast can both take health from one post in the same step.
 #[test]
@@ -340,21 +353,55 @@ fn only_enemy_damage_to_a_destructible_post_marks_the_shooters_hit() {
         assert_eq!(f3_props::wire_building_in(&w.units, &w.battle, other).unwrap().health, other_health);
         (shooter.slot, life as u32, target)
     }).unwrap();
-    let combat = context.host(|host| {
-        host.acknowledge(context, 2., 0).unwrap();
-        assert!(!host.journal.records().any(|r| matches!(r.event, super::journal::Event::PropDamage { .. })));
-        host.capture.as_ref().unwrap().combat
-    }).unwrap();
-    let mut events = crate::wire::journal::Events::default();
-    context.owned(|w| w.wire.as_ref().unwrap().combat.get(combat as usize).unwrap().publish(&mut events)).unwrap();
-    let marks: Vec<_> = events.gameplay().iter().filter(|r| r.schema == 3.).collect();
+    let marks = hit_records(context);
     assert_eq!(marks.len(), 1);
-    let record = marks[0];
+    let record = &marks[0];
     assert!(crate::wire::journal::concerns(record, shooter.into()));
     let word = |i| u32::from_le_bytes(record.payload[i..i + 4].try_into().unwrap());
     assert_eq!((word(4), word(8), word(12), word(16)), (target, 1, shooter, life));
     assert_eq!((word(44), word(48)), (2, 1));
     assert!(!crate::wire::journal::concerns(record, (shooter + 1).into()));
+    battle.context.dispose().unwrap();
+}
+
+/// A round or a thrown charge keeps the life that launched it. Its last hit
+/// on a post marks that life. A bot's hit and a hit on the wreck mark nobody.
+#[test]
+fn the_hit_that_destroys_a_post_marks_the_life_that_launched_it() {
+    use crate::units::{f3, f3_props};
+    let Some(content) = std::env::var_os("BFE_CONTENT_DIR") else { return };
+    let mut battle = Battle::on(std::path::Path::new(&content), DESTRUCTIBLE_POSTS_MAP, "rep", 1, false);
+    battle.tick();
+    let context = &battle.context;
+    let (shooter, life, target) = context.owned(|w| {
+        let shooter = w.sim.store.unit.iter().find(|(_, u)| u.team == 1.).unwrap().0;
+        let unit = w.sim.store.unit.get_mut(shooter).unwrap();
+        unit.human = false;
+        let life = unit.generation + 1.;
+        // Another life hits the wreck, so grouping cannot hide a spurious mark.
+        let [launched, late] = [life, life + 1.].map(|generation| w.sim.store.owner_snapshot.insert(crate::gen::OwnerSnapshot {
+            source_unit: shooter, id: shooter.slot.into(), generation, team: 1., human: true, ..Default::default()
+        }));
+        let building = w.sim.store.post.iter().find(|(_, p)| p.team == 2. && p.building.is_some()).unwrap().1.building.unwrap();
+        let owner = f3_props::building_owner(&w.units, &w.sim.store, building).unwrap();
+        let post = f3_props::building_of_in(&w.units, owner).unwrap();
+        let target = f3_props::building_target_id_in(&w.units, post).unwrap();
+        let health = f3_props::wire_building_in(&w.units, &w.battle, post).unwrap().health;
+        let boundary = f3::external_in(w);
+        for (amount, attacker) in [(5., Attacker::Unit(shooter)), (health, Attacker::OwnerSnapshot(launched)), (5., Attacker::OwnerSnapshot(late))] {
+            f3::with_services_in(w, |w, services| {
+                f3_props::command_hit_in(w, post, amount, Some(attacker), None, services.unwrap());
+            });
+        }
+        boundary.finish(w, true);
+        assert_eq!(f3_props::wire_building_in(&w.units, &w.battle, post).unwrap().health, 0.);
+        (shooter.slot, life as u32, target)
+    }).unwrap();
+    let marks = hit_records(context);
+    assert_eq!(marks.len(), 1);
+    let word = |i| u32::from_le_bytes(marks[0].payload[i..i + 4].try_into().unwrap());
+    assert_eq!((word(4), word(12), word(16)), (target, shooter, life));
+    assert_eq!((word(44), word(48)), (2, 1));
     battle.context.dispose().unwrap();
 }
 
