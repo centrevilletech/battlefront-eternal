@@ -233,6 +233,7 @@ impl Owner {
         let mut core=control::Core::new(options,teams,difficulty,c.characters);
         core.prepare(c.posts,c.registry,capacity.repair_jobs as usize);
         let (mut shared,vehicles)=self.process.begin();
+        shared.enhanced_swbf1=input.enhanced&&!swbf2;
         shared.enhanced_swbf2=input.enhanced&&swbf2;
         self.edge_walks=swbf2;
         let random=match input.streams.as_ref() {Some(states)=>RandomState::from_stream_states(input.seed,[states.a,states.b,states.c],b.random_b),None=>RandomState::with_random_b(input.seed,b.random_b)};

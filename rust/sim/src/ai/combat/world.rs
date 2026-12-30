@@ -731,6 +731,8 @@ pub trait World: Draws {
     fn living(&mut self) -> List<Obj>;
     /// `los(from, to, a, b)`: the segment is clear.
     fn los(&mut self, from: &Vector3, to: &Vector3, a: Option<Obj>, b: Option<Obj>) -> bool;
+    /// The first surface of a clear shot, and the shooter's body for blast damage.
+    fn rocket_impact(&mut self, from: &Vector3, to: &Vector3, unit: Obj, target: Obj) -> Option<(Vector3, Sphere)>;
 
     // -- Controllers and agents (the control core's).
     /// The control core's `ai.curvesFor(team)` (its difficulty's curves).

@@ -5759,7 +5759,14 @@ pub(crate) mod tests {
             assert!(w.space_step_tick(SPACE_FIXED_DT));
             let [a, b] = bots.map(|bot| entities.register(Entity::Unit(bot)));
             let (from, to) = (three::Vector3::new(0.0, 0.0, from), three::Vector3::new(0.0, 0.0, 60.0));
-            Sight::new(16).los(&mut w, &entities, &controls, &queries, &mut F3, &from, &to, looker.then_some(a), Some(b))
+            let sight = Sight::new(16);
+            let clear = sight.los(&mut w, &entities, &controls, &queries, &mut F3, &from, &to, looker.then_some(a), Some(b));
+            let mut impact = crate::ai::owned::sight::Impact(to);
+            assert_eq!(sight.los(&mut w, &entities, &controls, &queries, &mut impact, &from, &to, looker.then_some(a), Some(b)), clear);
+            if clear {
+                assert!((impact.0.z - 57.8).abs() < 0.1, "the blast starts 0.2 m outside the near face");
+            }
+            clear
         };
         // From its seat a bot sees the other at its controls, but not past the
         // empty craft; someone on foot does not see through the first craft.

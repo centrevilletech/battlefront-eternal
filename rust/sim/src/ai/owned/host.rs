@@ -83,6 +83,10 @@ fn query(&mut self,rows:&mut Rows<'_,F3,Live>,random:&mut RandomState,center: &V
 fn relation(&mut self,rows:&mut Rows<'_,F3,Live>,random:&mut RandomState,a: f64,b: f64)-> f64 { crate::units::f3::relation_in(&rows.w.units,a,b) }
 fn living(&mut self,rows:&mut Rows<'_,F3,Live>,random:&mut RandomState)-> List<Obj> { super::live::living(rows) }
 fn los(&mut self,rows:&mut Rows<'_,F3,Live>,random:&mut RandomState,from: &Vector3,to: &Vector3,a: Option<Obj>,b: Option<Obj>)-> bool { super::live::los(rows,from,to,a,b) }
+fn rocket_impact(&mut self,rows:&mut Rows<'_,F3,Live>,_random:&mut RandomState,from:&Vector3,to:&Vector3,unit:Obj,target:Obj)->Option<Vector3> {
+    let mut hit=super::sight::Impact(*to);
+    rows.state.sight.los(rows.w,&rows.state.entities,&rows.state.births,&rows.state.queries,&mut hit,from,to,Some(unit),Some(target)).then_some(hit.0)
+}
 fn set_stance(&mut self,rows:&mut Rows<'_,F3,Live>,random:&mut RandomState,c:Obj,stance:f64) { let Some(controller)=rows.state.controllers.write(&rows.state.entities,c) else{return};controller.set_stance(stance);
         if let Some(index)=rows.state.controllers.core(&rows.state.entities,c) {if let Some(actor)=rows.state.actor(index) {if let Some(control)=rows.state.navigation.control_mut(actor) {control.stance=stance;}}} }
 fn human_target(&mut self,rows:&mut Rows<'_,F3,Live>,random:&mut RandomState,hull:Obj)->Option<Obj> { rows.human_reticle_target(hull) }

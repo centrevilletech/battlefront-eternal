@@ -199,6 +199,31 @@ Off the run (defending a friendly post, sniping, laying mines) Classic's
 policies apply, except that a heard enemy checked in the last 10 s is not
 checked again (the Mos Eisley look-round). Grenades are always dodged.
 
+### Infantry rockets
+
+Against a vehicle a soldier can prefer a missile launcher over a larger
+magazine or the 2004 grenade roll. The loaded launcher must be in its
+preferred range, pass the target checks and score more damage than the
+ordinary choice. The target must also be farther away than the blast
+reaches, so a mod's launcher with a very wide blast is not picked only to
+be held at the trigger. The 2005 AI can also make this choice against turrets
+and buildings. Stock 2004 infantry torpedoes exclude the building category.
+
+At the trigger the bot needs a live target, ammunition and a clear line
+from the eye to the aim point. The bot estimates the blast centre 0.2 m
+outside the first surface of the target on that line. If the ray meets no
+solid body it uses the aim point. The bot holds fire if the blast could reach
+the shooter, a friendly soldier or a friendly droideka, even with team
+damage off. A close shot outside that blast can still be the only useful
+choice inside the launcher's preferred minimum range.
+
+`FireControl::rocket_hold` records the check that stopped a press this
+tick. It does not predict motion during the wind-up or flight, change
+locks, reloads or guidance, or cancel a salvo already underway.
+
+Mine placement still uses the [class job](ai-classes.md) and requires a
+minefield hint. A map without one offers that helper no placement sites.
+
 ### Aim
 
 Classic filters each bot's gun through the side's skill curves: an
