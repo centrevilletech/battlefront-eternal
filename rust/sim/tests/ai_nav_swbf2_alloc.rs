@@ -337,7 +337,7 @@ fn a_distant_post_walk_takes_the_back_door_on_a_streamed_leg() {
     unit.position = Vec3::new(0., 0., -5.);
     let mut walk = Swbf2GroundGoto::new(nav.new_control());
     let goal = Vec3::new(0., 0., 60.);
-    let (arrived, allocations) = bfe_test_alloc::measure_thread(|| {
+    let ((through_door, arrived), allocations) = bfe_test_alloc::measure_thread(|| {
         nav.swbf2_ground_goto(&mut walk, &mut unit, &mut world, goal, GotoMode::Route);
         let mut through_door = false;
         for tick in 1..=1200 {
@@ -350,7 +350,7 @@ fn a_distant_post_walk_takes_the_back_door_on_a_streamed_leg() {
             nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
             assert!(!walk.failed, "lost the route at tick {tick}");
             if nav.swbf2_ground_arrived(&walk) {
-                return through_door && (unit.position.z - goal.z).abs() < 1.25;
+                return (through_door, true);
             }
             nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, &mut world);
             let target = nav.controls[walk.control].request.steering_target;
@@ -361,10 +361,13 @@ fn a_distant_post_walk_takes_the_back_door_on_a_streamed_leg() {
             assert!(nav.barriers.point_clear(unit.position, 0., 1).0, "entered a wall");
             through_door |= unit.position.z < -9. && unit.position.x.abs() < 2.;
         }
-        false
+        (through_door, false)
     });
     assert_eq!(allocations, 0);
-    assert!(arrived, "the soldier failed to get through the door and reach the post");
+    assert!(through_door, "the soldier never left through the door");
+    assert!(arrived, "the soldier never reached the post");
+    let distance = v8math::hypot(unit.position.x - goal.x, unit.position.z - goal.z);
+    assert!(distance < 1.25, "the soldier stopped {distance} m from the post");
     assert_eq!(nav.swbf2.as_ref().unwrap().route_starts[2], 1);
 }
 

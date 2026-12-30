@@ -602,6 +602,7 @@ fn push_out_of_barriers(
 /// (`dot <= 0.984`) receive chamfer vertices at `+-radius` with the corner
 /// moved to the triangle centroid when clear of barriers; collinear interior
 /// vertices with no special flag are simplified when clear.
+/// Returns false if an interior point ran out of room in either pass.
 fn smooth_path(
     pts: &mut [Vec3; 32],
     flags: &mut [i32; 32],
@@ -609,10 +610,11 @@ fn smooth_path(
     barriers: &mut BarrierSet,
     radius: f64,
     mask: u32,
-) {
+) -> bool {
     if *len < 3 || mask == 0 {
-        return;
+        return true;
     }
+    let mut complete = true;
     let chamfer_r = v8math::max(radius, 0.5);
     for _pass in 0..2 {
         if *len < 3 {
@@ -626,6 +628,9 @@ fn smooth_path(
         out_len += 1;
 
         for i in 1..(*len - 1) {
+            // The last slot is reserved for the endpoint. A second pass
+            // can shorten the result again, so remember either pass filling up.
+            complete &= out_len + 1 < out_pts.len();
             let prev = out_pts[out_len - 1];
             let cur = pts[i];
             let next = pts[i + 1];
@@ -705,6 +710,7 @@ fn smooth_path(
         flags[..out_len].copy_from_slice(&out_flags[..out_len]);
         *len = out_len;
     }
+    complete
 }
 
 /// On overlapping margins the first panel's only clear exit can be on the
@@ -2601,7 +2607,7 @@ impl super::super::route::MapNavigation {
         }
         let mut pts = [Vec3::default(); 32];
         let mut flags = [0i32; 32];
-        let n = {
+        let (n, continued) = {
             let state = self.swbf2.as_mut().unwrap();
             let leg = build_local_leg(
                 &mut self.common.barriers,
@@ -2619,7 +2625,7 @@ impl super::super::route::MapNavigation {
             // soldier back to this same hub on every lookahead replan.
             // Share the first leg's exit allowance before falling back.
             let search = &mut state.barrier_search;
-            let leg = if leg.is_none()
+            let continued = leg.is_none()
                 && !search.finished
                 && search.start == from
                 && arc.is_some()
@@ -2628,21 +2634,21 @@ impl super::super::route::MapNavigation {
                 && h.target.is_none()
                 && state.orders[h.control].is_none()
                 && h2(unit.position.x, unit.position.z, h.requested.x, h.requested.z) >= GRAPH_RANGE_SQ
-                && world.enhanced_post_walk(unit, h.requested)
-            {
+                && world.enhanced_post_walk(unit, h.requested);
+            let leg = if continued {
                 search.step(&mut self.common.barriers, &mut state.exit_work);
                 search.collect_path(&mut pts)
             } else {
                 leg
             };
             match leg {
-                Some(n) => n,
+                Some(n) => (n, continued),
                 None => {
                     pts[0] = from;
                     pts[1] = wp;
                     flags[0] = 0;
                     flags[1] = 0;
-                    2
+                    (2, false)
                 }
             }
         };
@@ -2676,12 +2682,12 @@ impl super::super::route::MapNavigation {
         }
         // Smooth the join corner inside the executor's upcoming nodes when neither
         // side carries jump/jet-jump flags.
-        self.smooth_executor_tail(h.control, radius, mask);
+        self.smooth_executor_tail(h.control, radius, mask, continued);
     }
 
     /// Apply two-pass corner smoothing across the upcoming (post-current) nodes
     /// of the installed executor without altering segment boundaries or jump flags.
-    fn smooth_executor_tail(&mut self, control: usize, radius: f64, mask: u32) {
+    fn smooth_executor_tail(&mut self, control: usize, radius: f64, mask: u32, continued: bool) {
         if mask == 0 {
             return;
         }
@@ -2708,7 +2714,7 @@ impl super::super::route::MapNavigation {
             flags[k + 1] = node.flag;
         }
         let mut n = tail_len + 1;
-        smooth_path(
+        let complete = smooth_path(
             &mut pts,
             &mut flags,
             &mut n,
@@ -2716,6 +2722,11 @@ impl super::super::route::MapNavigation {
             radius,
             mask,
         );
+        // Preserve a newly found Enhanced detour if rounding it would
+        // lose a turn. The segment flags alone can survive a cut across a wall.
+        if continued && !complete {
+            return;
+        }
         if n <= 1 || idx + (n - 1) > 32 {
             return;
         }

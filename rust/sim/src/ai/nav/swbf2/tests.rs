@@ -1776,6 +1776,18 @@ fn a_queued_post_walk_needs_both_eligibility_and_exit_work() {
         if eligible && !spent {
             assert!(state.exit_work.count > before);
             assert!(state.barrier_search.finished && state.barrier_search.success);
+            // Follow the path actually handed to the soldier, including the
+            // join and the final turn outside the room.
+            let common = &mut nav.common;
+            let exec = common.controls[walk.control].executor.as_ref().unwrap();
+            let mut from = exec.prev;
+            for node in &common.store.paths[exec.path].nodes[exec.index..] {
+                let to = Vec3::new(node.x, node.y, node.z);
+                assert!(!common.barriers.segment_blocked(from, to, 0.5, 1, None),
+                    "installed segment crosses a wall {from:?} -> {to:?}");
+                from = to;
+            }
+            assert_eq!(from, goal);
             continue;
         }
         assert_eq!(state.exit_work.count, before);
