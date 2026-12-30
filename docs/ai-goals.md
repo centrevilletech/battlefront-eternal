@@ -147,10 +147,8 @@ What each kind does:
   away to escort a teammate patrol the flag's home region when it has one.
   Enhanced bots first walk into the defense area so a failed approach
   cannot start a patrol far from the stand.
-  They go for the flag again as soon as it drops or returns. In Enhanced, a ground
-  flag carrier blocked by a low ledge tries to jump onto it if the floor
-  stays raised across the landing. If the jump gets nowhere it steps
-  aside before trying again. When a planning barrier blocks the
+  They go for the flag again as soon as it drops or returns. In Enhanced, a
+  soldier blocked by a low ledge tries to jump onto it (see ai-nav.md). When a planning barrier blocks the
   route to a distant enemy carrier, pursuers keep their detour for up to
   four seconds. A flag defense defends, as the
   game's defend order does, either the flag itself wherever it is (at home,
