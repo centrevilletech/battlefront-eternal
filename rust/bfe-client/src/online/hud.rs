@@ -140,7 +140,7 @@ pub fn post_change_line(strings: &HashMap<String, String>, change: &PostChange, 
 
 #[derive(Clone, Debug)]
 pub struct HudPostMeta {
-    /// The large chart shares the post's positive number with the captions.
+    /// The number the large chart prints (`post_names`).
     pub map_number: Option<u32>,
     /// A hidden control zone can still be active and have a spawn path.
     pub mapped: bool,

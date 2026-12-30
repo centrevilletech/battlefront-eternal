@@ -91,11 +91,16 @@ pub fn post_names(family: GameFamily, map: &str, posts: &[PostFacts], word: &str
     let word = word.trim();
     let word = if word.is_empty() { "Command Post" } else { word };
     match family {
-        GameFamily::Swbf2 => numbered(posts)
+        GameFamily::Swbf2 => {
+            // A shipped map's captions are place names, so nothing competes with
+            // the game's own numbers there: the index, else the mission order from zero.
+            let shipped = posts.iter().all(|p| !p.show_index || name_2005(map, &p.name).is_some());
+            numbered(posts)
             .into_iter()
             .zip(posts)
-            .map(|(number, post)| {
-                let shown = post.show_index.then_some(number);
+            .enumerate()
+            .map(|(at, (number, post))| {
+                let shown = post.show_index.then(|| if shipped { post.index.unwrap_or(at as u32) } else { number });
                 if let Some(name) = name_2005(map, &post.name)
                     .or_else(|| has_words(&post.display).then(|| post.display.trim()))
                 {
@@ -108,7 +113,8 @@ pub fn post_names(family: GameFamily, map: &str, posts: &[PostFacts], word: &str
                     }
                 }
             })
-            .collect(),
+            .collect()
+        }
         _ => posts
             .iter()
             .enumerate()
@@ -396,6 +402,23 @@ mod tests {
             assert_eq!(name.map, expected.to_string());
             assert_eq!(name.title, format!("Poste {expected}"));
         }
+    }
+
+    #[test]
+    fn chart_keeps_the_games_own_numbers_on_a_shipped_map() {
+        let numbers = |map, posts: &[PostFacts]| {
+            post_names(GameFamily::Swbf2, map, posts, "Command Post").iter().map(|n| n.number).collect::<Vec<_>>()
+        };
+        // Kamino gives no index: the mission order from zero.
+        let kamino = ["cp1", "cp6", "cp3", "cp2", "cp4", "cp5"].map(|n| post(n, "", None, true));
+        assert_eq!(numbers("kam1", &kamino), [0, 1, 2, 3, 4, 5].map(Some));
+        // On Hoth a hidden control zone comes first and must not use up a number.
+        let mut hoth = vec![post("com_bldg_invisible_controlzone", "", None, false)];
+        hoth.extend([("shield", 5), ("cp5", 4), ("cp6", 1), ("cp3", 2), ("cp4", 3)].map(|(n, i)| post(n, "", Some(i), true)));
+        hoth.push(post("cp7", "", None, true));
+        assert_eq!(numbers("hot1", &hoth), [None, Some(5), Some(4), Some(1), Some(2), Some(3), Some(6)]);
+        // The same objects on an added map share the captions' numbers.
+        assert_eq!(numbers("custom", &kamino), [1, 2, 3, 4, 5, 6].map(Some));
     }
 
     #[test]
