@@ -49,6 +49,17 @@ rules are in [Snapshot and delta encoding](snapshot-delta-design.md), and
 everything protocol 4 adds for the 2005 game is in
 [Network contract for both games](network-two-games.md).
 
+A server using [playlist scenarios](native-server.md#playlist-scenarios)
+adds an optional `scenario` object to the existing reliable `match` event.
+It holds only `displayName` and `label` strings, both optional. Joining
+during the results screen gets the same object with the remaining delay.
+An empty object requests the standard map name and rule summary. Plain
+rotations omit the object. Protocol 5 readers that ignore unknown fields
+continue to follow `query` and `delayMs`. An unreadable label cannot
+override the query or prevent a transition. The existing `heroes` and
+`limit` query fields carry the effective Battlefront II overrides. There
+is no change to the handshake, match token, simulation or player input.
+
 ## Simulation revisions
 
 Each revision is a mandatory contract change: clients that cannot run it must

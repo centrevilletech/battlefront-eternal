@@ -449,7 +449,7 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
             "2" => {
                 if let Ok(d) = prompt(&mut handle, "Prepared game data directory: ") {
                     if !d.trim().is_empty() {
-                        if config.data.is_empty() && config.rotation == bfe_server::config::default_rotation() {
+                        if config.scenarios.is_empty() && config.data.is_empty() && config.rotation == bfe_server::config::default_rotation() {
                             config.rotation = bfe_server::config::library_rotation(d.trim());
                         }
                         config.data = fs::canonicalize(d.trim())
@@ -470,7 +470,9 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
                         .filter(|s| !s.is_empty())
                         .collect();
                     if !entries.is_empty() && entries.iter().all(|e| valid_playlist_entry(e)) {
-                        config.rotation = entries;
+                        if let Err(error) = config.replace_rotation(entries) {
+                            println!("{error}. Edit the playlist and its scenarios together in config.json.");
+                        }
                     } else {
                         println!("Invalid playlist entry.");
                     }
@@ -874,7 +876,9 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 Ok(next) => {
                     control.rotating.store(true, Ordering::Release);
                     if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                        local.match_rotate(&next.query, next.delay_ms);
+                        let labels = (!next.config.scenarios.is_empty())
+                            .then(|| bfe_online::scenario::Labels::from_scenario(next.config.active_scenario()));
+                        local.announce_rotation(&next.query, next.delay_ms as f64, labels);
                     }
                     eprintln!(
                         "battle rotation scheduled: query={} delayMs={}",

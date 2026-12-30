@@ -1185,6 +1185,34 @@ mod tests {
     }
 
     #[test]
+    fn scenario_settings_save_the_edited_copy_only_and_preserve_the_legacy_row() {
+        use bfe_shell::screens::HostControl;
+        let paths = test_paths();
+        let mut store = AppSettingsStore::load(paths.clone());
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        app.host_config.playlist = vec![bfe_shell::launch::PlaylistEntry::with_family_and_mode(
+            bfe_family::GameFamily::Swbf2, "yard", Some("gcw"), "1flag",
+        )];
+        let legacy = serde_json::to_value(&app.host_config.playlist[0]).unwrap();
+        assert!(legacy.get("scenario").is_none());
+        app.host_control(HostControl::EditScenario);
+        app.host_control(HostControl::ScenarioName("Freight yard".into()));
+        app.host_control(HostControl::ScenarioLabel("Short round".into()));
+        for _ in 0..5 {
+            app.host_control(HostControl::ScenarioRule(1));
+        }
+        app.host_control(HostControl::SaveScenario { copy: true });
+        app.host_control(HostControl::Move(-1));
+        assert!(store.capture_from_shell_app(&app).unwrap());
+        let mut fresh = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        AppSettingsStore::load(paths).apply_to_shell_app(&mut fresh);
+        assert_eq!(fresh.host_config, app.host_config);
+        let saved = &fresh.host_config.playlist;
+        assert_eq!(saved[0].scenario.as_ref().unwrap().ctf_score, Some(5));
+        assert_eq!(serde_json::to_value(&saved[1]).unwrap(), legacy);
+    }
+
+    #[test]
     fn the_host_screen_settings_are_kept_and_a_malformed_copy_is_dropped_alone() {
         use bfe_shell::screens::match_pages::{hero_rule, set};
         let paths = test_paths();
