@@ -39,10 +39,16 @@ fn prepared_one_flag_missions_mark_the_region_where_the_carrier_scores() {
             let team = body.team as usize;
             let who = body.character.unwrap();
             let on = format!("{map} {era} {side} team {team}");
-            let ctf = w.event_rules_mut().unwrap().ctf_mut().unwrap();
-            // A loose flag has no stand raising it above the player's feet.
-            ctf.flags[0].position = ctf.walker(who).expect("deployed player").position;
-            ctf.flags[0].dropped = true;
+            if map.starts_with("spa") {
+                // He deploys in a hangar, where no flag stays: bring him to the flag.
+                let home = w.event_rules().unwrap().ctf().unwrap().flags[0].position;
+                super::flight_sorties::put_soldier(&mut w, unit, home);
+            } else {
+                let ctf = w.event_rules_mut().unwrap().ctf_mut().unwrap();
+                // A loose flag has no stand raising it above the player's feet.
+                ctf.flags[0].position = ctf.walker(who).expect("deployed player").position;
+                ctf.flags[0].dropped = true;
+            }
             // The script hears of the pickup on the following tick.
             for _ in 0..3 { step(&mut w); }
             assert_eq!(w.event_rules().unwrap().ctf().unwrap().flags[0].carrier, Some(who), "{on}");
