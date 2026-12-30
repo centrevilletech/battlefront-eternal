@@ -581,7 +581,7 @@ fn the_trace_tells_a_capture_after_a_flank_came_in_from_one_that_only_had_a_flan
             println!("{report}");
             let sums = report.lines().find(|line| line.starts_with("attacks arena side 1:")).unwrap();
             let after = u32::from(comes_in);
-            let tail = format!(" flanked 1 of_them_taken 1 flank_entered {after} taken_after_flank_entry {after} taken_without_flank_entry {}", 1 - after);
+            let tail = format!(" flanked 1 of_them_taken 1 flank_entry_observed {after} taken_after_observed_flank_entry {after} taken_without_observed_flank_entry {}", 1 - after);
             assert!(sums.ends_with(&tail), "swbf2 {swbf2}: {sums}");
         }
     }

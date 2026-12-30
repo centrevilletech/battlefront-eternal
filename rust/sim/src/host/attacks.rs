@@ -11,9 +11,9 @@
 //! not one whose way failed, or who was called back and then walked in.
 //!
 //! A side's sums tell what followed a flank from what only had one: `flanked` and `of_them_taken` count attacks that
-//! sent a group round, `flank_entered` those where one of the group came in, and `taken_after_flank_entry` and
-//! `taken_without_flank_entry` the captures of flanked attacks with and without that before them. A capture after an
-//! entry is no proof that the entry brought it about.
+//! sent a group round. A flank entry counts only if a sample caught a flanker inside before the post changed hands.
+//! An entry and a capture between two samples can leave the entry unseen. A capture after an observed entry
+//! does not tell us whether the flanker brought it about.
 use crate::ai::control::assault::{Tally, Task};
 use crate::gen::{PostRef, SpawnPost};
 use crate::store::Nullable;
@@ -230,7 +230,7 @@ impl AttackTrace {
             }
             let _ = writeln!(out,
                 "attacks {battle} side {side}: {n} entered {entered} stopped {held_up} taken {taken} mean_entry {:.1} lost {outside}+{inside} flanked {round} of_them_taken {round_taken} \
-                 flank_entered {round_entered} taken_after_flank_entry {taken_after} taken_without_flank_entry {}",
+                 flank_entry_observed {round_entered} taken_after_observed_flank_entry {taken_after} taken_without_observed_flank_entry {}",
                 f64::from(entry) / f64::from(entered.max(1)) / 60.0, round_taken.saturating_sub(taken_after));
         }
         let _ = writeln!(out, "attacks {battle} switched {} threatened {} empty {} {:?}", self.switched, self.threatened, self.empty, self.tally);

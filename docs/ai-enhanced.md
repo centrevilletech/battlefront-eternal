@@ -169,12 +169,14 @@ look, and a post under attack does not call soldiers who are going round. The
 extra weight and the walks change no speed, damage or sight. A map without a planning
 graph has no second way to offer and plays as before.
 
-`AttackTrace` writes down each attack of a prepared battle: first contact, first
-entry and from which side, the meter, the capture and how long it held, losses,
-and what the groups did. Its sums keep captures after a soldier of the group
-came in (`taken_after_flank_entry`) apart from captures of attacks that only
-sent one round (`taken_without_flank_entry`). Run the same battles and seeds on
-two builds:
+`AttackTrace` samples each attack six times a second. It records first contact,
+entry direction, the meter, capture, how long the side held the post and losses.
+`taken_after_observed_flank_entry` counts captures after the trace saw a flanker
+inside the enemy post. `taken_without_observed_flank_entry` counts the other
+captures on attacks with a flank assigned. A soldier can enter between samples
+just before the post changes hands. Neither count shows who caused the capture.
+
+Run the same battles and seeds on two builds.
 
 ```sh
 BFE_ATTACKS=bes2,mus1:cw:con BFE_ATTACK_SEEDS=1,2 \
