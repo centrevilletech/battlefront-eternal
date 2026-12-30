@@ -85,14 +85,8 @@ fn fake_console_recordings_keep_the_life_and_exact_selection() {
     }
 }
 
-#[test]
-#[ignore = "requires prepared Battlefront II Coruscant Clone Wars Conquest"]
-fn fake_console_restores_only_the_deployed_soldier_in_coruscant() {
-    use bfe_client::{
-        generated_input::ClientCommand,
-        local::{launch::Prepared, runtime::Runtime},
-    };
-    use bfe_content_native::setup::admission::{CLOCK_START_MS, CLOCK_UNIX_MS};
+/// The mission of the original report, with two bots a side.
+fn coruscant() -> bfe_client::local::launch::Prepared {
     use bfe_sim::world::admit::{
         mission::{MissionPreferences, MissionSelection},
         Bots, Options,
@@ -115,7 +109,7 @@ fn fake_console_restores_only_the_deployed_soldier_in_coruscant() {
         bots: Bots::read("enhanced", "hard", "full"),
         ..Default::default()
     };
-    let (prepared, _) = Prepared::developer_mission(
+    bfe_client::local::launch::Prepared::developer_mission(
         &root,
         &options,
         &selection,
@@ -124,7 +118,16 @@ fn fake_console_restores_only_the_deployed_soldier_in_coruscant() {
             ..Default::default()
         },
     )
-    .unwrap();
+    .unwrap()
+    .0
+}
+
+#[test]
+#[ignore = "requires prepared Battlefront II Coruscant Clone Wars Conquest"]
+fn fake_console_restores_only_the_deployed_soldier_in_coruscant() {
+    use bfe_client::{generated_input::ClientCommand, local::runtime::Runtime};
+    use bfe_content_native::setup::admission::{CLOCK_START_MS, CLOCK_UNIX_MS};
+    let prepared = coruscant();
     let context = prepared.engine.world_context();
     let mut rt = Runtime::new(
         *prepared.engine,
@@ -233,4 +236,186 @@ fn fake_console_restores_only_the_deployed_soldier_in_coruscant() {
     assert!(rt.receiver().own.alive);
     assert_eq!(rt.battle_faults(), Ok(0));
     rt.close();
+}
+
+/// Commands reach the world at the same tick in a recording and in its playback, so every
+/// publication agrees; those the world refuses (an old life, no body, a remote, a decided
+/// battle) are recorded too and refused again.
+#[test]
+#[ignore = "requires prepared Battlefront II Coruscant Clone Wars Conquest"]
+fn fake_console_recording_plays_back_the_same_battle() {
+    use bfe_client::{
+        generated_input::ClientCommand,
+        local::{runtime::Runtime, tape::Track, thread::PublicationSlot},
+    };
+    use bfe_content_native::setup::admission::{CLOCK_START_MS, CLOCK_UNIX_MS};
+    use bfe_storage::replay::{Header, Recorder, Records, Source, Tape};
+    use sha2::{Digest, Sha256};
+
+    const FIRST: u32 = 400;
+    const RESPAWN: u32 = 480;
+    const REMOTE: u32 = 900;
+    const DECIDED: u32 = 960;
+    const TICKS: u32 = 1200;
+    let dir = std::env::temp_dir().join(format!("bfe-console-replay-{}", std::process::id()));
+    let mut path = None;
+    let mut digests = Vec::new();
+    let mut answers = Vec::new();
+    for mode in ["plain", "record", "play"] {
+        let prepared = coruscant();
+        let context = prepared.engine.world_context();
+        let mut slot = PublicationSlot::new_preallocated();
+        let mut rt = Runtime::new_into_slot(
+            *prepared.engine,
+            *prepared.admission,
+            CLOCK_START_MS,
+            CLOCK_UNIX_MS,
+            &mut slot,
+        )
+        .unwrap();
+        let mut track = match mode {
+            "record" => {
+                let header = Header {
+                    source: Source::InstantAction,
+                    family: "swbf2".into(),
+                    map: "cor1".into(),
+                    query: "?map=cor1".into(),
+                    simulation: "test".into(),
+                    protocol: 4,
+                    fingerprint: "cor1".into(),
+                    tick_rate: 60,
+                    setup: serde_json::Value::Null,
+                };
+                let mut writer = Recorder::create(&dir, &header).unwrap();
+                writer.segment(0, true).unwrap();
+                path = Some(writer.path.clone());
+                Some(Track::Record(writer))
+            }
+            "play" => Some(Track::Play(Records::new(Tape::open(path.as_ref().unwrap()).unwrap()))),
+            _ => None,
+        };
+        let mut hash = Sha256::new();
+        let mut granted = Vec::new();
+        let mut life = [0; 2];
+        for tick in 1..=TICKS {
+            let place = |w: &mut bfe_sim::world::owner::World| {
+                let generation = rt.own.generation;
+                w.probe_human_places()
+                    .into_iter()
+                    .find(|&p| w.probe_soldier(p).is_some_and(|s| s.generation == generation))
+            };
+            // The same wear in every run: the commands have something to give back.
+            context
+                .owned(|w| match tick {
+                    FIRST | REMOTE => {
+                        let p = place(w).expect("deployed soldier");
+                        let half = w.probe_soldier(p).unwrap().max_health / 2.;
+                        assert!(w.probe_load(p, Some(half), |_, _, clip, _| (0., clip)));
+                        assert!(w.probe_wear(p));
+                        if tick == REMOTE {
+                            assert!(w.probe_incapacitate(p, "recon"));
+                        }
+                    }
+                    DECIDED => w.probe_decide_battle(),
+                    _ => {}
+                })
+                .unwrap();
+            let mut messages = Vec::new();
+            if mode == "play" {
+                while let Some(message) = track.as_mut().unwrap().next(tick).unwrap() {
+                    messages.push(message);
+                }
+            } else {
+                messages.push(WorldMessage::Step {
+                    command: ClientCommand {
+                        sequence: tick.into(),
+                        tick: tick.into(),
+                        generation: rt.own.generation,
+                        ..Default::default()
+                    },
+                    look: Default::default(),
+                    flight: Default::default(),
+                    view_tick: (tick - 1).into(),
+                    fire_aim: None,
+                    flight_mode: false,
+                    infantry: None,
+                    pilot: None,
+                });
+                let now = context
+                    .owned(|w| w.local_mission_connection().and_then(|c| c.unit).map(|r| r.slot))
+                    .unwrap();
+                if tick == FIRST || tick == REMOTE || tick == DECIDED {
+                    life = [now.expect("deployed soldier"), rt.own.generation as u32];
+                }
+                let all = Request { life, health: true, ammo: true, energy: true, cool: true };
+                let old = Request { life: [life[0], life[1] + 1], ..all };
+                let health = Request { life, health: true, ..Default::default() };
+                let requests: &[Request] = match tick {
+                    // Several at once: one of a life that is not his, then each supply only once.
+                    FIRST => &[old, health, all, all],
+                    // The last life's menu, just after the body is gone and after the next one came.
+                    RESPAWN => &[],
+                    _ if tick == RESPAWN + 2 || tick == REMOTE - 1 => &[all],
+                    REMOTE | DECIDED => &[all],
+                    _ => &[],
+                };
+                if tick == RESPAWN {
+                    messages.push(WorldMessage::Respawn);
+                }
+                if mode == "record" {
+                    messages.extend(requests.iter().copied().map(WorldMessage::FakeConsole));
+                }
+                if let Some(track) = &mut track {
+                    for message in &messages {
+                        track.record(tick, message).unwrap();
+                    }
+                }
+            }
+            for message in messages {
+                match message {
+                    WorldMessage::Step { command, look, flight, view_tick, fire_aim, flight_mode, .. } => {
+                        rt.submit(&command, &look, &flight, view_tick, fire_aim, flight_mode).unwrap();
+                    }
+                    WorldMessage::Respawn => rt.respawn_human().unwrap(),
+                    WorldMessage::FakeConsole(request) => {
+                        granted.push((tick, rt.fake_console(request).unwrap()));
+                    }
+                    _ => panic!("unexpected message at {tick}"),
+                }
+            }
+            rt.step_into_slot(&mut slot).unwrap();
+            if let Some(track) = &mut track {
+                track.checkpoint(tick, &slot).unwrap();
+            }
+            hash.update(&slot.bytes);
+            for word in &slot.block.words {
+                hash.update(word.to_le_bytes());
+            }
+        }
+        assert_eq!(rt.battle_faults(), Ok(0), "{mode}");
+        rt.close();
+        if let Some(Track::Record(writer)) = track {
+            writer.finish(TICKS).unwrap();
+        }
+        println!("{mode}: {granted:?}");
+        digests.push(hash.finalize());
+        answers.push(granted);
+    }
+    assert_ne!(digests[0], digests[1], "the supplies changed nothing");
+    assert_eq!(digests[1], digests[2]);
+    assert_eq!(answers[1], answers[2]);
+    assert_eq!(
+        answers[1],
+        [
+            (FIRST, false),
+            (FIRST, true),
+            (FIRST, true),
+            (FIRST, false),
+            (RESPAWN + 2, false),
+            (REMOTE - 1, false),
+            (REMOTE, false),
+            (DECIDED, false),
+        ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
