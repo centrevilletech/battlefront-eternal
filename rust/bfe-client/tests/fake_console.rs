@@ -157,9 +157,33 @@ fn fake_console_restores_only_the_deployed_soldier_in_coruscant() {
     let own = &rt.receiver().own;
     assert!(own.alive);
     let life = [own.id as u32, own.generation as u32];
-    let place = context.owned(|w| w.probe_human_places()[0]).unwrap();
-    let soldier = || context.owned(|w| w.probe_soldier(place).unwrap()).unwrap();
-    let body = || context.owned(|w| w.probe_body(place).unwrap()).unwrap();
+    // The first human place can be parked. Match the local connection to its
+    // roster character, then locate the deployed human in the spawn list.
+    let (local, unit, character, place) = context
+        .owned(|w| {
+            let local = w.screen_local_character();
+            let unit = w.local_mission_connection().and_then(|c| c.unit);
+            let character = unit.and_then(|r| {
+                w.screen_character(bfe_sim::units::infantry::contact::LifeId {
+                    slot: r.slot,
+                    slab: r.gen,
+                    generation: life[1],
+                })
+            });
+            let place = w.probe_human_places().into_iter().find(|&p| {
+                w.probe_soldier(p).is_some_and(|s| {
+                    s.generation == own.generation
+                        && local.is_some_and(|(_, team)| s.team == f64::from(team))
+                })
+            });
+            (local, unit.map(|r| r.slot), character, place)
+        })
+        .unwrap();
+    assert_eq!(unit, Some(life[0]));
+    assert_eq!(character, Some(local.expect("connected local player").0));
+    let place = place.expect("deployed human soldier");
+    let soldier = || context.owned(|w| w.probe_soldier(place)).unwrap().unwrap();
+    let body = || context.owned(|w| w.probe_body(place)).unwrap().unwrap();
     let before = soldier();
     assert!(!before.ammo.is_empty());
     context
