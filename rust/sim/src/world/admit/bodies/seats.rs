@@ -65,6 +65,14 @@ pub fn turret_geometry(instance: &Value, model: &Value, index: usize, swbf2: boo
     let fire = match fire { Some(Value::Array(a)) => a.iter().map(|v| odf::to_text(Some(v))).collect::<Vec<_>>(),
         Some(v) => vec![odf::to_text(Some(v))], None => vec!["hp_fire".into()] };
     let mut fire_points = fire.iter().filter_map(|n| named(n)).collect::<Vec<_>>();
+    // A 2005 gun that names no fire point its model has fires from its barrels, each `BarrelLength`
+    // along itself, and not from the model's own markers.
+    let mut fire_lengths = Vec::new();
+    if swbf2 && gun.is_some() && (fire_points.is_empty() || !key("FirePointName").is_some_and(Value::truthy)) {
+        let tips: Vec<(usize, f64)> = key("barrelTips").and_then(Value::as_array).into_iter().flat_map(|tips| tips.iter())
+            .filter_map(|tip| Some((named(tip.at(0)?.as_str()?)?, tip.at(1)?.as_f64()?))).collect();
+        if tips.iter().any(|(_, length)| *length != 0.) { (fire_points, fire_lengths) = tips.into_iter().unzip(); }
+    }
     if fire_points.is_empty() {
         if let Some(start) = gun.or(drum) { descendant_markers(start, &names, &bones, &tree, &mut fire_points); }
     }
@@ -111,7 +119,7 @@ pub fn turret_geometry(instance: &Value, model: &Value, index: usize, swbf2: boo
         camera_eye: eye, camera_center: center, camera_offset: offset, camera_tilt: num("TiltValue",0.)*DEG,
         pivot: v3(pivot), up: v3(up), drum_parent_turn: parent_turn, gun_bind,
         root: tree.node(root).matrix.elements, parents: parents.iter().map(|&p| p as f64).collect(),
-        drum: drum.map(|i| i as f64), gun: gun.map(|i| i as f64), seat: seat.map(|i| i as f64), fire_points: fire_points.iter().map(|&i| i as f64).collect() };
+        drum: drum.map(|i| i as f64), gun: gun.map(|i| i as f64), seat: seat.map(|i| i as f64), fire_points: fire_points.iter().map(|&i| i as f64).collect(), fire_lengths };
     let state = PtState { index: index as f64, root_world: tree.node(root).matrix_world.elements,
         bones: bones.iter().map(|&id| { let b = tree.node(id); PaBone { p: v3(b.position), q: q4(b.quaternion), s: v3(b.scale), world: b.matrix_world.elements } }).collect(), ..Default::default() };
     let anim = key("Pilot9Pose").filter(|v| v.truthy()).or_else(|| key("PilotAnimation")).filter(|v| v.truthy());

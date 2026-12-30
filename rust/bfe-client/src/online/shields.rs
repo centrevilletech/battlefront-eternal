@@ -8,6 +8,7 @@
 //! sphere model drawn once for every visible bubble.
 use crate::render_bridge::Bridge;
 use bfe_content::Value;
+use bfe_sim::combat::defs::Bubble;
 use bfe_content_native::BattleContent;
 use bfe_presentation::{unit_effects::shield::Shield, visual_effects_layout::shield_frame as f};
 use bfe_render::{effect_layout as layout, effects as render};
@@ -90,6 +91,8 @@ pub struct Shields {
     // Each class's shield, by the class's registry id; None for a class
     // without a shield weapon or whose look the library lacks.
     classes: Vec<Option<Class>>,
+    // Collision follows the weapon, even if its effect is missing or fading.
+    collision: Vec<Option<Bubble>>,
     looks: Vec<Look>,
     fields: Fields,
     aura: AuraFields,
@@ -160,6 +163,7 @@ impl Shields {
         let authored = looks(content);
         let number = |v: &Value, key: &str| v.get(key).and_then(Value::as_f64);
         let mut classes = vec![None; defs.registry.classes.len() + 1];
+        let mut collision = vec![None; classes.len()];
         // Looks already given a model, by their place in the library.
         let mut made: Vec<(usize, usize)> = Vec::new();
         let mut list = Vec::new();
@@ -211,6 +215,7 @@ impl Shields {
                 continue;
             };
             let shield = &weapon.record;
+            collision[id as usize] = shield_body(shield);
             // An enabled mod that changed the shield (its weapon's effect, the effect or its picture)
             // keeps it as the mod has it: the Enhanced shell and aura step aside.
             let changes = &content.mod_changes;
@@ -289,6 +294,7 @@ impl Shields {
         let color = std::array::from_fn(|i| lighting["sunColor"][i].as_f64().unwrap_or(128.) / 255.);
         Ok(Self {
             classes,
+            collision,
             looks: list,
             fields,
             aura,
@@ -300,6 +306,13 @@ impl Shields {
             drawn: 0,
             flared: 0,
             draws: 0,
+        })
+    }
+    pub fn blocks(&self, facts: Facts, from: &Vector3, along: &Vector3, reach: f64) -> bool {
+        self.collision.get(facts.class).copied().flatten().is_some_and(|body| {
+            facts.on && !facts.dead && !facts.rolled && facts.value > 0.
+                && bfe_sim::units::shapes::segment_bubble(from, along, reach,
+                    &body.center(facts.position, facts.yaw), facts.yaw, &body.radii).is_some()
         })
     }
     /// One past the last float of effect data this owner writes.
@@ -546,12 +559,35 @@ impl Shields {
     }
 }
 
+fn shield_body(shield: &Value) -> Option<Bubble> {
+    use bfe_sim::combat::defs::{Js, JsObj};
+    let mut obj = JsObj::default();
+    for key in ["ShieldRadius", "ShieldOffset"] {
+        let field = match shield.get(key) {
+            Some(Value::String(s)) => Js::Str(s.clone()),
+            Some(Value::Number(n)) => Js::Num(*n),
+            Some(Value::Array(a)) => Js::Arr(std::rc::Rc::new(a.iter().map(|v| Js::Num(bfe_content::odf::num(Some(v), 0.))).collect())),
+            _ => continue,
+        };
+        obj.fields.push((key.into(), field));
+    }
+    Bubble::read(&obj)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn weapon(text: &str) -> Value {
         bfe_content::json::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_barrel_can_enter_a_shield_before_it_reaches_the_droid() {
+        let body = shield_body(&weapon(r#"{"ShieldOffset":"0 1 0.125","ShieldRadius":1.25}"#)).unwrap();
+        let center = body.center([0., 0., 3.], 0.);
+        let hit = bfe_sim::units::shapes::segment_bubble(&Vector3::new(0., 1., 0.), &Vector3::new(0., 0., 1.), 2., &center, 0., &body.radii);
+        assert!((hit.unwrap().0 - 1.875).abs() < 1e-9);
     }
 
     // An invented shield weapon's offset, as a 2004 side file lists it and as a 2005 class

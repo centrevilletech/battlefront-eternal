@@ -1326,6 +1326,7 @@ impl SpaceBeamHarness {
                 let offset = apply_basis([side, 0., 6.], muzzle_basis);
                 TurretMuzzle {
                     origin: [100. + offset[0], 20. + offset[1], -40. + offset[2]],
+                    base: None,
                     basis: muzzle_basis,
                     root_basis: IDENTITY_BASIS,
                 }
@@ -1799,6 +1800,7 @@ mod tests {
         let rig_muzzle = |building: usize, barrel: Option<usize>| -> Option<TurretMuzzle> {
             (building == 12 && barrel == Some(1)).then_some(TurretMuzzle {
                 origin: expected_origin,
+                base: None,
                 basis: posed_basis,
                 root_basis: IDENTITY_BASIS,
             })

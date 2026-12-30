@@ -20,6 +20,7 @@ pub fn side(v: PtState, settings: &PtSettings) -> TurretSide {
     rig.tree.node_mut(rig.root).matrix_world = mat(v.root_world);
     rig.drum = settings.drum.map(|n| rig.bones[n as usize]); rig.gun = settings.gun.map(|n| rig.bones[n as usize]);
     rig.seat = settings.seat.map(|n| rig.bones[n as usize]); rig.fire_points = settings.fire_points.iter().map(|n| rig.bones[*n as usize]).collect();
+    rig.fire_lengths.clone_from(&settings.fire_lengths);
     TurretSide { index: v.index as usize, yaw: v.yaw, pitch: v.pitch, yaw_vel: v.yaw_vel, pitch_vel: v.pitch_vel,
         gun_yaw: v.gun_yaw, gun_pitch: v.gun_pitch, barrel: v.barrel, rig,
         desc: TurretDesc { facing: settings.facing, position: v3(settings.position), matrix: settings.matrix,

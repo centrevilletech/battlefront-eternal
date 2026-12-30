@@ -479,7 +479,7 @@ pub fn friend_in_line_of_fire<W: World + ?Sized>(w: &mut W, controller: Obj, uni
     if super::weapons_ai::harmless_along_its_line(w, controller, unit) {
         return false;
     }
-    let from = w.origin(unit);
+    let from = w.fire_line_start(unit);
     let reach = match target {
         Some(t) => {
             let to = w.aim_point(t);
