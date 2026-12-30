@@ -862,7 +862,7 @@ impl StandaloneWindowApp {
     }
 
     fn pad_gameplay(&self) -> bool {
-        matches!(&self.state, AppState::Battle(b) if !b.is_overlay_open() && !b.options_open)
+        matches!(&self.state, AppState::Battle(b) if !b.is_overlay_open() && !b.options_open && !b.free_camera_active())
     }
 
     fn pad_rumble_allowed(&self) -> bool {

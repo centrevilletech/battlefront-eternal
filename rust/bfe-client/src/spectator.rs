@@ -46,7 +46,7 @@ fn select(candidates: impl Iterator<Item = Target>, current: Option<Target>, dir
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode { Chase, Free, Map }
+enum Mode { Chase, Free, Map, Paused }
 
 pub(crate) struct Spectator {
     mode: Mode,
@@ -64,12 +64,27 @@ impl Spectator {
             yaw: 0., pitch: -0.23, held: [false; 7] }
     }
 
+    /// The pause menu borrows only the flying controls. Start at the drawn eye,
+    /// looking along the negative third row of the world-to-view matrix.
+    pub fn paused(camera: &MapCamera) -> Self {
+        let view = &camera.snapshot().values[16..32];
+        Self {
+            mode: Mode::Paused,
+            yaw: view[2].atan2(view[10]),
+            pitch: (-view[6]).clamp(-1., 1.).asin(),
+            ..Self::new(camera.position)
+        }
+    }
+
+    pub fn paused_camera(&self) -> bool { self.mode == Mode::Paused }
+
     pub fn label(&self) -> &'static str {
         match self.mode {
             Mode::Chase if self.target.is_none() => "No living targets",
             Mode::Chase => "Chase camera",
             Mode::Map => "Battlefield map",
             Mode::Free => "Free camera",
+            Mode::Paused => "Free camera (paused)",
         }
     }
 
@@ -86,7 +101,7 @@ impl Spectator {
         if let Some(i) = Self::MOVEMENT.iter().position(|key| *key == code) {
             self.held[i] = down;
         }
-        if down && !repeat {
+        if down && !repeat && !self.paused_camera() {
             match code {
                 "KeyF" => self.mode = if self.mode == Mode::Free { Mode::Chase } else { Mode::Free },
                 "KeyM" => self.mode = if self.mode == Mode::Map { Mode::Chase } else { Mode::Map },
@@ -100,7 +115,7 @@ impl Spectator {
     }
 
     pub fn motion(&mut self, dx: f64, dy: f64) {
-        if self.mode == Mode::Free && dx.is_finite() && dy.is_finite() {
+        if matches!(self.mode, Mode::Free | Mode::Paused) && dx.is_finite() && dy.is_finite() {
             self.yaw = (self.yaw - dx * 0.002).rem_euclid(std::f64::consts::TAU);
             self.pitch = (self.pitch - dy * 0.002).clamp(-1.54, 1.54);
         }
@@ -118,7 +133,7 @@ impl Spectator {
     }
 
     pub fn present(&mut self, receiver: &Receiver, replicas: &Replicas, replay: &Replay, camera: &mut MapCamera, dt: f64) {
-        if self.mode == Mode::Free {
+        if matches!(self.mode, Mode::Free | Mode::Paused) {
             self.fly(dt);
         } else {
             self.target = select(targets(receiver), self.target, std::mem::take(&mut self.cycle));
@@ -137,6 +152,10 @@ impl Spectator {
                 self.eye = std::array::from_fn(|i| focus[i] + distance * direction[i]);
             }
         }
+        self.place(camera);
+    }
+
+    fn place(&self, camera: &mut MapCamera) {
         let eye = Vector3::new(self.eye[0], self.eye[1], self.eye[2]);
         let at = Vector3::new(eye.x - self.yaw.sin() * self.pitch.cos(),
             eye.y + self.pitch.sin(), eye.z - self.yaw.cos() * self.pitch.cos());
@@ -186,6 +205,43 @@ mod tests {
             assert_eq!(pick(Some(next_life), 0), Some(hull));
         }
         assert_eq!(select([].into_iter(), Some(unit), 1), None);
+    }
+
+    #[test]
+    fn paused_free_camera_starts_at_the_drawn_view_and_never_changes_the_player_camera() {
+        let mut player = MapCamera::new([7., 2., 1.], [1280, 720]).unwrap();
+        player.first_person = true;
+        let mut drawn = Spectator::new(player.position);
+        drawn.yaw = 1.2;
+        drawn.pitch = -0.4;
+        drawn.place(&mut player);
+        let before = *player.snapshot();
+        let mut camera = Spectator::paused(&player);
+        assert_eq!(camera.eye, player.position);
+        assert!((camera.yaw - drawn.yaw).abs() < 1e-10);
+        assert!((camera.pitch - drawn.pitch).abs() < 1e-10);
+        for code in ["KeyF", "KeyM", "ArrowRight", "ArrowLeft", "F6"] {
+            camera.key(code, true, false);
+            assert!(camera.paused_camera());
+        }
+        let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+            camera.key("KeyW", true, false);
+            camera.key("Space", true, false);
+            for _ in 0..60 {
+                camera.motion(2., 1.);
+                camera.fly(1. / 60.);
+                let mut detached = player.clone();
+                camera.place(&mut detached);
+                assert!(detached.position[1] > player.position[1]);
+            }
+        });
+        assert_eq!(allocations, 0);
+        assert_eq!(player.snapshot().values, before.values);
+        assert!(player.first_person);
+        let mut next = Spectator::paused(&player);
+        next.fly(0.1);
+        assert_eq!(next.eye, player.position);
+        assert!(!Spectator::new(player.position).paused_camera());
     }
 
     #[test]

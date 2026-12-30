@@ -1585,7 +1585,7 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
             };
             battle.pause_menu.visible_rows(&surface).len()
         } else {
-            5 + usize::from(!matches!(
+            6 + usize::from(battle.pause_menu.show_free_camera) + usize::from(!matches!(
                 battle.pause_menu.restart_mode,
                 bfe_battle_ui::pause::PauseRestartMode::Hidden
             )) + usize::from(battle.pause_menu.show_player_list)

@@ -164,6 +164,7 @@ pub enum PauseRowId {
     BugReport,
     Resume,
     Options,
+    FreeCamera,
     Suicide,
     Restart,
     PlayerList,
@@ -330,6 +331,10 @@ pub struct PauseMenu {
     pub main_menu_url: String,
     /// Whether the network `PLAYER LIST` row is included on the main pause screen.
     pub show_player_list: bool,
+    /// The client offers a detached view to an on-foot player in offline Battlefront II.
+    pub show_free_camera: bool,
+    /// Keep the menu paused until the client takes this request and owns the camera.
+    pub free_camera_requested: bool,
     /// Connected human players displayed on the `PLAYER LIST` sub-screen.
     pub players: Vec<PlayerListRow>,
     // Roster slots live for a match. Names alone aren't unique, and slots can be reused.
@@ -404,6 +409,8 @@ impl PauseMenu {
             restart_mode: PauseRestartMode::Url("http://localhost/?map=nab2".to_string()),
             main_menu_url: "http://localhost/".to_string(),
             show_player_list: false,
+            show_free_camera: false,
+            free_camera_requested: false,
             players: Vec::new(),
             friends: Default::default(),
             audio_panel_open: false,
@@ -498,7 +505,7 @@ impl PauseMenu {
 
     /// Visible rows on the main pause screen (`visibleRows`).
     ///
-    /// Builds the ordered row list (`SUBMIT BUG REPORT`, `RESUME GAME`, `OPTIONS`, `RESPAWN`,
+    /// Builds the ordered row list (`SUBMIT BUG REPORT`, `RESUME GAME`, `OPTIONS`, optional `FREE CAMERA`, `RESPAWN`,
     /// optional `RESTART MISSION`, optional network `PLAYER LIST`, `QUIT`, `EXIT TO <system>`)
     /// localized via `surface`. The bug report row is this program's own, in every language.
     pub fn visible_rows(&self, surface: &dyn BattleUiSurface) -> Vec<(PauseRowId, String)> {
@@ -512,6 +519,9 @@ impl PauseMenu {
             PauseRowId::Options,
             surface.string("ifs.main.options", "OPTIONS").to_string(),
         ));
+        if self.show_free_camera {
+            out.push((PauseRowId::FreeCamera, "FREE CAMERA".to_string()));
+        }
         let suicide_label = self
             .respawn
             .as_ref()
@@ -608,6 +618,7 @@ impl PauseMenu {
             return;
         }
         self.is_open = false;
+        self.free_camera_requested = false;
         self.stack.clear();
         self.hotspots.clear();
         self.close_events.push(resume);
@@ -686,6 +697,7 @@ impl PauseMenu {
                 });
             }
             PauseRowId::Resume => self.close(true),
+            PauseRowId::FreeCamera => self.free_camera_requested = true,
             PauseRowId::Options => {
                 self.stack.push(PauseScreenState::Options { focused_row: 0 });
             }
@@ -1168,6 +1180,33 @@ mod pointer_tests {
             Some(PauseScreenState::Confirm { focused_button, .. }) => Some(*focused_button),
             _ => None,
         }
+    }
+
+    #[test]
+    fn free_camera_is_opt_in_and_both_input_paths_keep_the_battle_paused() {
+        let surface = crate::OwnedUiSurface::new(1024, 768);
+        let settings = std::collections::BTreeMap::<String, String>::new();
+        let mut menu = PauseMenu::new();
+        assert!(!menu.visible_rows(&surface).iter().any(|r| r.0 == PauseRowId::FreeCamera));
+        menu.show_free_camera = true;
+        menu.open("key", 768.);
+        let rows = menu.visible_rows(&surface);
+        let row = rows.iter().position(|r| r.0 == PauseRowId::FreeCamera).unwrap();
+        assert_eq!(rows[row].1, "FREE CAMERA");
+        for _ in RESUME_ROW..row {
+            menu.handle_key("ArrowDown", true, false, &surface, &settings);
+        }
+        menu.handle_key("Enter", true, false, &surface, &settings);
+        assert!(menu.free_camera_requested && menu.is_open);
+        menu.close(false);
+        assert!(!menu.free_camera_requested);
+        menu.open("key", 768.);
+        assert_eq!(menu.focused_row, RESUME_ROW);
+        let mut spots = vec![square(PauseHitTarget::MainRow(row), 100., 100.)];
+        menu.set_theme_hotspots(&mut spots);
+        menu.click(110., 110., &surface, &settings);
+        assert!(menu.free_camera_requested && menu.is_open);
+        assert_eq!(menu.respawn_triggered, 0);
     }
 
     #[test]

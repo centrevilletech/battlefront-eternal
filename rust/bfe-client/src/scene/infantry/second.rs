@@ -66,13 +66,12 @@ impl Second {
         world: &[f64; 16],
         cue: f64,
         dt: f64,
-        piloting: bool,
     ) {
         let state = state
             .second
             .as_mut()
             .expect("2005 presentation selected at admission");
-        state.arms.enabled = resources.cameras.eye_view && !piloting && receiver.own.mount.is_none();
+        state.arms.enabled = resources.first_person.enabled && receiver.own.mount.is_none();
         state.arms.look = resources.infantry_view_light(receiver, world);
         state
             .arms
@@ -252,6 +251,7 @@ impl Scene {
             }
             // Fixed comparison views must select the same lights and effects
             // as their drawn camera, after the player's camera phase too.
+            let free_camera = self.spectator.as_ref().is_some_and(|s| s.paused_camera());
             let fixed = if let Some(observer) = &mut self.spectator {
                 observer.present(receiver, resources, replay, camera, camera_dt);
                 true
@@ -287,7 +287,7 @@ impl Scene {
                     .classes
                     .get(receiver.own.class)
                     .map_or(1., |class| class.scale);
-                let hidden = piloting || resources.cameras.hides_infantry(receiver, camera, scale);
+                let hidden = piloting || (!free_camera && resources.cameras.hides_infantry(receiver, camera, scale));
                 characters.network(receiver, replay, resources, hidden);
                 resources.present_swbf2_powers(receiver, characters, dt.min(8. / 60.));
                 resources.present_swbf2_deaths(characters, dt.min(8. / 60.));
@@ -299,7 +299,9 @@ impl Scene {
                     &mut self.bridge,
                 );
             }
-            let scope_view = if receiver.own.remote.is_some() {
+            let scope_view = if free_camera {
+                false
+            } else if receiver.own.remote.is_some() {
                 droid_eye
             } else {
                 resources.cameras.eye_view
@@ -330,7 +332,10 @@ impl Scene {
             );
             // Aim from the simulation eye. The hands, muzzle and effects below
             // share the drawn eye, including the jump's temporary vertical lag.
-            resources.capture_shot_scene(receiver, replay, camera);
+            // Keep the soldier's aim for the first command after Resume.
+            if !free_camera {
+                resources.capture_shot_scene(receiver, replay, camera);
+            }
             if let (false, Some(characters)) = (fixed || piloting || receiver.own.mount.is_some() || replay.recon.is_some(), &self.characters) {
                 camera.draw_lifted(
                     characters.take_off_lift((receiver.own.id as u32, receiver.own.generation as u32)),
@@ -348,7 +353,6 @@ impl Scene {
                 &world.elements,
                 cue,
                 dt,
-                piloting,
             );
             let ordnance_timer = self.bridge.r.core.profile.clock();
             Second::ordnance(

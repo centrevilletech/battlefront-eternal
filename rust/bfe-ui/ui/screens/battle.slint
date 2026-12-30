@@ -1553,7 +1553,9 @@ export component BattleScreen inherits Rectangle {
             color: white;
             font-family: Theme.font-family;
             font-size: 14px;
-            text: (BattleModel.replay-status == "" ? "" : BattleModel.replay-status + "\n")
+            text: BattleModel.spectator-mode == "Free camera (paused)"
+                ? BattleModel.spectator-mode + "    |    Esc to return to the pause menu\nWASD to move    Mouse to look    Space / C to rise / descend    Left Shift to speed up"
+                : (BattleModel.replay-status == "" ? "" : BattleModel.replay-status + "\n")
                 + BattleModel.spectator-mode + "    |    Left / Right: follow    F: free    M: map"
                 + (BattleModel.replay-status == "" ? "    F6: deploy" : "\nP: pause    [ / ]: speed    Page Up / Down: seek    F6: leave")
                 + (BattleModel.spectator-mode == "Free camera" ? "\nWASD: move    Mouse: look    Space / C: rise / descend    Shift: fast" : "");
