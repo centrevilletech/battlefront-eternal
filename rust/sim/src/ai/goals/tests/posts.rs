@@ -216,6 +216,15 @@ fn enhanced_soldiers_beyond_the_defense_a_post_needs_are_free_to_leave_it() {
         println!("surplus swbf2 {swbf2}: 12 defenders, left {left} times, fewest {fewest}");
         assert!(left > 0, "swbf2 {swbf2}: some of the twelve go for another post");
         assert!(fewest >= needed, "swbf2 {swbf2}: never fewer than {needed}, had {fewest}");
+        // Each asks after five seconds. Those beyond the defense draw another post, never this one again.
+        let bots: Vec<_> = (0..12).map(|i| soldier(1.0, f64::from(i % 4) * 3.0 - 4.5, f64::from(i / 4) * 3.0 - 3.0)).collect();
+        let mut arena = battle(swbf2, true, &bots);
+        let home = add_post(&mut arena, 1.0, 0.0, 0.0, 12.0);
+        for x in [-45.0, 45.0] { add_post(&mut arena, 2.0, x, 0.0, 12.0); }
+        for i in 0..12 { send(&mut arena, i, home); }
+        arena.activate();
+        for _ in 0..420 { step_under_attack(&mut arena, home); }
+        assert_eq!(count(&arena, 0..12, home), needed, "swbf2 {swbf2}: the defense alone stays");
     }
 }
 
