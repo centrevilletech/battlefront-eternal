@@ -218,8 +218,8 @@ pub struct Sender {
     /// The tick the newest command would be stamped for without the cap of 30 ticks past the newest state.
     /// In a silence the cap holds the stamps back.
     meant: f64,
-    /// The first command after the capped ones. Capped commands reach the server late because of the silence,
-    /// so their lateness must not raise the margin.
+    /// The first command after the capped ones and after those made while his commands were being lost. All these reach
+    /// the server late because of the silence, so their lateness must not raise the margin.
     margin_from: f64,
     /// Commands the server ran after the tick they were stamped for, and by how many ticks in all.
     pub late: u64,
@@ -888,7 +888,7 @@ impl Sender {
             bfe_family::GameFamily::Swbf2 => self.swbf2_tick(c, look, flight, receiver, rtt, now),
         }
         if cut_off { self.history.unheard(); }
-        if self.meant > self.last_tick { self.margin_from = f64::from(self.sequence) + 1.; }
+        if cut_off || self.heard.released || self.meant > self.last_tick { self.margin_from = f64::from(self.sequence) + 1.; }
         if self.heard.asked == 0. { self.heard.asked = self.last_tick; }
     }
     #[allow(clippy::too_many_arguments)]
@@ -4408,6 +4408,42 @@ mod tests {
                     assert!(presses.iter().all(|(made, _)| *made < 134 || *made >= back), "{case}: pressed while cut off");
                 }
             }
+        }
+    }
+
+    // A trigger he lets go of while his commands are lost is sent again until the server takes it. That command is late
+    // because of the silence and says nothing of the link: later commands must not be stamped further ahead for it.
+    #[test]
+    fn a_command_that_was_lost_in_a_silence_does_not_move_later_stamps_ahead() {
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let mut r = Receiver::new(serde_json::Value::Null);
+            (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+            (r.own.generation, r.own.alive) = (1., true);
+            let mut sender = Sender::for_inputs(WireInputs::new(family));
+            let mut lost = 0.;
+            // Every state comes. The server hears none of his commands from tick 100 to 160.
+            for tick in 61_u32..163 {
+                let (state, now) = (f64::from(tick), f64::from(tick) * 1000. / 60.);
+                (r.own.tick, r.latest) = (state, state);
+                r.estimator.arrive(state, now / 1000., 0.);
+                let mut late = |sequence: f64, late: f64| {
+                    (r.ack, r.ack_measured, r.ack_server_tick) = (sequence, sequence, state);
+                    r.ack_tick = sender.stamps[sequence as usize % 256].1 + late;
+                    r.corrected_sequence = sequence;
+                };
+                match tick {
+                    ..100 => r.corrected_sequence = sender.command_sequence(),
+                    160 => late(lost, 19.),
+                    162 => late(sender.command_sequence(), 2.),
+                    _ => {}
+                }
+                sender.feedback(&mut r);
+                if tick == 160 { assert_eq!(sender.extra, 0., "{family:?}: the lost command"); }
+                let held = if tick < 130 { 1 << ClientHeld::Primary as u32 } else { 0 };
+                sender.tick(&ClientCommand { held, ..Default::default() }, &Default::default(), &Default::default(), &r, 100., now);
+                if tick == 135 { lost = sender.command_sequence(); }
+            }
+            assert_eq!(sender.extra, 2., "{family:?}: a late command after the silence counts");
         }
     }
 
