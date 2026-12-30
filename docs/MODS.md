@@ -51,6 +51,15 @@ mod automatically:
     **F6** gives up your soldier to spectate. Free Camera works without the patch.
   - The patch's **Fake Console** and its commands are unavailable. Eternal
     reads the patch's mission lists and draws its own in-match menus.
+- **Mods made for BF2 Game Extension (2005).** Some newer mods use functions
+  that BF2 Game Extension adds to the original game. Battlefront Eternal never
+  installs or runs that extension and does not offer its functions yet. When a
+  mission uses one without checking that it is there, the map box in Instant
+  Action and Host Server names the mod, the mission and the missing feature
+  before you start. **NOTES** on the installed mod lists the same features. The
+  mission can still be started, and everything else in the mod plays as before.
+  A mission that checks first plays its own fallback and shows no message. Mods
+  prepared before this version show the message after **PREPARE AGAIN**.
 - **Large Battlefront II maps.** A crowded Conquest map can leave less room
   for soldiers. The engine limits the larger armies only when needed to fit
   the map and its units in a battle. Flight supports six occupied positions

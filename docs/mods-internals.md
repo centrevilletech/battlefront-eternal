@@ -659,6 +659,12 @@ root its own menu catalog listing the mod's maps.
   mod's record says. The game's own list is unchanged. A map the library lacks
   that two mods offer is listed as the later one's alone (its eras, modes and
   missions), as it is played.
+- A mission's receipt row lists in `missing` what it uses of BF2 Game Extension
+  (`extension_features` of its recording, [docs/scripts.md](scripts.md)). The
+  record keeps it with the mission and the map box shows it with the mod's name.
+  The prepared files do not hold it, so it changes no fingerprint. A mission of
+  the game whose script a mod replaces has no row of its own: its features are
+  in the mod's notes only.
 - A battle is played from the library with every enabled, prepared mod that
   changes it laid over it in the player's load order (`battle_content_root`;
   the order of `mods/state.json`, a later mod winning a file two mods both

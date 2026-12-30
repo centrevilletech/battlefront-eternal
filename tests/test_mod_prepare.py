@@ -916,6 +916,27 @@ class Worlds(unittest.TestCase):
                 zero_mod2._entity_sides(self.manifest("hallg_con", ["dc:SIDE/Guard/Escape.lvl"]),
                                         addon, {"qq9": addon}, joined)
 
+    def test_a_mission_needing_the_script_extension_is_told_and_still_offered(self):
+        features = ["changing the fog (SetFogEnable)", "web requests (HttpGet)"]
+        rows = [{"map": "hall", "era": "g", "mode": mode, "script": f"hallg_{mode}"} for mode in ("con", "ctf", "hunt")]
+        for row, needs in zip(rows, (features, [], features)):
+            manifest = {**self.manifest(row["script"]), **({"extension_features": needs} if needs else {})}
+            zero_mod2.take_extension_features(row, manifest)
+            self.assertEqual(manifest, self.manifest(row["script"]))  # nothing of it reaches the prepared files
+        note, = zero_mod2.extension_notes(rows)
+        for part in (*features, "hallg_con, hallg_hunt"):
+            self.assertIn(part, note)
+        self.assertNotIn("ctf", note)
+        menu = zero_mod2.menu_missions(rows, {"map:hall", "effects:hall"}, {})
+        self.assertEqual([(m["plays"], m.get("missing")) for m in menu],
+                         [(True, features), (True, None), (True, features)])
+
+    def test_a_setup_that_stops_on_the_script_extension_names_it(self):
+        error = RuntimeError("attempt to index global `GameExt' (a nil value)")
+        self.assertIn("without BF2 Game Extension", zero_mod2.setup_problem("hallg_con", error))
+        other = zero_mod2.setup_problem("hallg_con", RuntimeError("attempt to index global `hall' (a nil value)"))
+        self.assertIn("its setup could not be recorded", other)
+
     def test_a_missing_mode_package_is_reported_for_its_mission_alone(self):
         body = struct.pack("<4sIII", b"lvl_", 8, fnv1a("hall_flag"), 0)
         world = touch(self.own / "QQ9/hall.lvl", struct.pack("<4sI", b"ucfb", len(body)) + body)

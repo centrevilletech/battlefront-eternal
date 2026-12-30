@@ -168,6 +168,7 @@ pub fn replay_with_user_scripts(
         loaded_scripts: host.loaded_scripts,
         phases,
         unresolved_queries: Vec::new(),
+        extension_features: Vec::new(),
         probed_globals: Vec::new(),
         skipped_scripts: Vec::new(),
         calls: host.calls,

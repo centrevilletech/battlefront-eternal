@@ -5022,3 +5022,30 @@ fn set_property_passes_capture_region_names_to_the_named_post() {
         assert_eq!(actions.changed, accepted);
     }
 }
+
+/// A mission that calls a script extension's functions plays on without what they do: each call
+/// returns nothing and is counted. One that asks first makes none. One that reads the extension's
+/// table while the battle starts ends it in a draw. The recorder's list
+/// (`bfe_script::recorder::extension`), which players are told from, names only what is not served.
+#[test]
+fn a_script_extensions_functions_do_nothing_and_the_battle_goes_on() {
+    let run = |name: &str, bytes: &[u8], plays: bool| {
+        let chain = ScriptChain::new(name, vec![ScriptChunk { name: name.to_string(), bytes: bytes.into() }]);
+        let mut w = synthetic_world();
+        let (_, telemetry, inspector) = admit_test_script(
+            &mut w, chain, ScriptRulesConfig::default(), "extension", None, Vec::new());
+        assert_eq!((telemetry.read().faulted, w.sim.store.battle.over), (!plays, !plays), "{name}");
+        inspector.snapshot().diagnostics
+    };
+    let required = run("32_extension_required", include_bytes!("../../../../bfe-script/tests/lua/32_extension_required.luac"), true);
+    let made: Vec<_> = required.unbound_calls.keys().map(String::as_str).collect();
+    assert_eq!(made, ["GetWeaponAmmo", "SetLoadDisplayLevel", "SetWorldKillBounds"]);
+    assert!(required.errors.is_empty());
+    let optional = run("32_extension_optional", include_bytes!("../../../../bfe-script/tests/lua/32_extension_optional.luac"), true);
+    assert!(optional.unbound_calls.is_empty() && optional.errors.is_empty());
+    run("32_extension_table", include_bytes!("../../../../bfe-script/tests/lua/32_extension_table.luac"), false);
+    let every = run("32_extension_every", include_bytes!("../../../../bfe-script/tests/lua/32_extension_every.luac"), true);
+    for (function, _) in bfe_script::recorder::extension::FUNCTIONS {
+        assert_eq!(every.unbound_calls.get(*function), Some(&1), "{function} is served: take it off the list");
+    }
+}

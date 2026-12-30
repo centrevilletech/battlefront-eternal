@@ -208,6 +208,8 @@ struct ReceiptMission {
     #[serde(default)]
     mode_description: Option<String>,
     #[serde(default)]
+    missing: Vec<String>,
+    #[serde(default)]
     era_name: Option<String>,
     #[serde(default)]
     plays: bool,
@@ -246,6 +248,7 @@ pub(crate) fn read_receipt(dir: &Path) -> Result<(bool, Vec<ModMission>, Vec<Str
             mode_name: m.mode_name.unwrap_or_default(),
             map_name_key: m.map_name_key,
             mode_description: m.mode_description,
+            missing: m.missing,
             id: m.id,
             map: m.map,
             era: m.era,
@@ -1000,7 +1003,7 @@ mod tests {
         fill_from_library(&root, &library, GameFamily::Swbf2, &[], &CancelToken::new()).unwrap();
         let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
             map_color: None,
-            map_name_key: None, mode_description: None,
+            map_name_key: None, mode_description: None, missing: Vec::new(),
             era: "cw".into(), era_name: String::new(), mode: "con".into(), mode_name: String::new(),
             script: "qq1c_con".into(), singleplayer: true, online: true };
         let alias = ModMission { map: "aa1c".into(), map_name_key: Some("mapname.name.aa1".into()),
@@ -1055,7 +1058,7 @@ mod tests {
         put(&root, "sides/zz/classes.json", r#"{"ordc":{"zz_bolt":{"speed":2},"zz_rocket":{"speed":1}}}"#);
         let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
             map_color: None,
-            map_name_key: None, mode_description: None,
+            map_name_key: None, mode_description: None, missing: Vec::new(),
             era: "cw".into(), era_name: String::new(), mode: "con".into(), mode_name: String::new(),
             script: "qq1c_con".into(), singleplayer: true, online: true };
         fill_from_library(&root, &library, GameFamily::Swbf2, &[mission], &CancelToken::new()).unwrap();

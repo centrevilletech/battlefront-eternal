@@ -142,6 +142,10 @@ pub struct ModMission {
     /// AddMe can supply a literal description or a text key for this mission.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_description: Option<String>,
+    /// What the mission uses that this engine does not have (`tools/zero_mod2.py`), told
+    /// before the battle. It still plays.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
     /// Mission script identifier inside the mod's `mission.lvl`.
     pub script: String,
     /// Older catalogs implicitly listed every mission for Instant Action.
@@ -1909,7 +1913,7 @@ mod tests {
             era: era.to_string(),
             era_name: String::new(),
             mode: mode.to_string(),
-            map_name_key: None, mode_description: None,
+            map_name_key: None, mode_description: None, missing: Vec::new(),
             mode_name: String::new(),
             script: format!("{map}{}_{mode}", &era[..1]),
             singleplayer: true, online: true,
@@ -2034,7 +2038,7 @@ mod tests {
             era: "cw".to_string(),
             era_name: "Clone Wars".to_string(),
             mode: "con".to_string(),
-            map_name_key: None, mode_description: None,
+            map_name_key: None, mode_description: None, missing: Vec::new(),
             mode_name: "Conquest".to_string(),
             script: "aur1c_con".to_string(),
             singleplayer: true, online: true,
@@ -2111,7 +2115,7 @@ mod tests {
                 era: "cw".to_string(),
                 era_name: String::new(),
                 mode: "con".to_string(),
-                map_name_key: None, mode_description: None,
+                map_name_key: None, mode_description: None, missing: Vec::new(),
                 mode_name: String::new(),
                 script: format!("{map}c_con"),
                 singleplayer: true, online: true,
@@ -2152,7 +2156,7 @@ mod tests {
         rec.missions.push(ModMission {
             id: "swbf1/qq1:cw:conquest".into(), map: "qq1".into(), map_name: "QUARRY".into(), era: "cw".into(),
             map_color: None,
-            map_name_key: None, mode_description: None,
+            map_name_key: None, mode_description: None, missing: Vec::new(),
             era_name: String::new(), mode: "conquest".into(), mode_name: String::new(), script: "qq1c".into(), singleplayer: true, online: true,
         });
         rec.prepared_generation = Some(16);
@@ -3005,7 +3009,7 @@ mod tests {
         maps.missions.push(ModMission {
             id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "QQ1".into(), era: "cw".into(),
             map_color: None,
-            map_name_key: None, mode_description: None,
+            map_name_key: None, mode_description: None, missing: Vec::new(),
             era_name: String::new(), mode: "con".into(), mode_name: String::new(), script: "qq1c_con".into(), singleplayer: true, online: true,
         });
         maps.options = vec![look_option()];
