@@ -1560,7 +1560,11 @@ impl LocalDedicatedServer {
         let Ok(mut u) = self.udp.lock() else { return };
         let now = u.now_ms();
         // A manual change also closes an unfinished ballot immediately.
-        for peer in u.peers.values_mut() { peer.session.vote = Default::default(); }
+        for id in crate::vote::participants(&u) {
+            if let Some(peer) = u.peers.get_mut(&id) {
+                peer.session.vote = Default::default();
+            }
+        }
         u.pending_match = Some((query.to_string(), now + delay_ms, labels));
         u.announced_running = false;
         if let Some(event) = u.match_event_at(now) {

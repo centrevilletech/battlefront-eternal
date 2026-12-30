@@ -4,6 +4,14 @@ use crate::udp_server::UdpGameServer;
 use bfe_online::vote::{Card, Cast, Choice, Counts, Offer, Update, SLOTS, VOTE_MS};
 use std::sync::Arc;
 
+/// All connected identities, including spectators and clients sitting out.
+/// Use the same order for tallying, sending updates and clearing ballots.
+pub(crate) fn participants(udp: &UdpGameServer) -> Vec<String> {
+    let mut ids = udp.players();
+    ids.sort_unstable();
+    ids
+}
+
 struct Window {
     round: String,
     set: u8,
@@ -80,8 +88,13 @@ impl Poll {
             return None;
         }
         self.publish_at = now + 100.;
+        let ids = participants(udp);
         let mut votes = [0; SLOTS];
-        for peer in udp.peers.values().filter(|p| !p.session.closed) {
+        for id in &ids {
+            let peer = &udp.peers[id];
+            if peer.session.closed {
+                continue;
+            }
             let ballot = &peer.session.vote;
             if ballot.current(&self.window) {
                 if let Some(slot) = self.offer().slot(ballot.choice) {
@@ -92,8 +105,8 @@ impl Poll {
         if closed && self.winner.is_none() {
             return Some(votes);
         }
-        let mut recipients = Vec::new();
-        for (id, peer) in &mut udp.peers {
+        for id in ids {
+            let Some(peer) = udp.peers.get_mut(&id) else { continue };
             if peer.session.closed {
                 continue;
             }
@@ -115,11 +128,10 @@ impl Poll {
                 Some(winner) => ballot.told_winner != Some(winner.id),
                 None => ballot.sent != Some(counts),
             };
-            if changed {
-                recipients.push((id.clone(), counts, ballot.sent.is_none()));
+            if !changed {
+                continue;
             }
-        }
-        for (id, counts, first) in recipients {
+            let first = ballot.sent.is_none();
             let vote = Update {
                 round: self.window.round.clone(),
                 set: self.window.set,
