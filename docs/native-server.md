@@ -351,7 +351,9 @@ operator checks the list, it updates each player's `team`, `teamName`,
 refuses changes to an ended battle or one already changing. `skip`,
 `restart` and `previous` keep the selected playlist entry's rules.
 `play` and `queue` take a map, era and mode in `entry` and use the server's
-global rules for one battle. The saved rotation stays intact. Immediate
+global rules for one battle. The server loads a temporary world to check
+the choice before accepting it. A queued battle still needs its files
+when it starts. The saved rotation stays intact. Immediate
 changes announce the destination and start the transition after three
 seconds. A queued choice replaces any earlier choice for the next round.
 

@@ -1709,7 +1709,7 @@ impl ServerConfig {
             return Err("That is not a battle this server knows.".into());
         }
         let alone = Self { rotation: vec![entry.to_string()], scenarios: Default::default(), ..self.clone() };
-        alone.check().map(|_| ())
+        crate::local_server::check_world(alone)
     }
 
     /// A dedicated server must not silently host the stock game in place of the

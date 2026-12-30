@@ -4279,6 +4279,25 @@ fn a_joined_player_cannot_forge_the_operators_requests() {
 }
 
 #[test]
+fn a_world_that_cannot_load_leaves_the_current_battle_running() {
+    let (service, _) = managed_service(temp_dir("manage-admission"));
+    let seen = wait_playing(&service, "swbf2/yard:cw:duel", "");
+    let config = ServerConfig::load_checked(&service.directory).unwrap();
+    let later = bfe_family::GameFamily::Swbf2.content_dir(&PathBuf::from(&config.data));
+    common::invented_battle_rolling(&later, 25, false);
+    for step in ["play", "queue"] {
+        let command = json!({"action":"change-battle", "step":step, "entry":"swbf2/field:cw:duel", "match":seen});
+        let error = operator_request(&service.directory, &command, service.port).unwrap_err();
+        assert!(error.contains("EnergyRestore"), "{error}");
+        let status = service.status().unwrap();
+        assert_eq!(status["multiplayerReady"], true);
+        assert_eq!(status["battle"]["match"], seen);
+        assert_eq!(status["battle"]["pending"], false);
+        assert_eq!(status["battle"]["once"], false);
+    }
+}
+
+#[test]
 fn the_server_refuses_kick_and_stop_from_an_earlier_battle() {
     let (service, address) = managed_service(temp_dir("manage-replaced"));
     let _player = join_duel(&service, address, 45);

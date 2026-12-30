@@ -1027,6 +1027,21 @@ impl MatchStart<'_> {
     }
 }
 
+/// Checking the mission files alone misses errors such as invalid soldier data.
+/// Admit a temporary world before announcing a one-off choice. As at startup,
+/// run its scripts on a battle thread and keep the composed content until it exits.
+pub(crate) fn check_world(config: ServerConfig) -> Result<(), String> {
+    thread::Builder::new().name("check-battle".into()).stack_size(4 << 20).spawn(move || {
+        let (checked, _hold) = config.check_held()?;
+        let query = MatchStart::New(None).query(checked.family, &checked.first_query, &config)?;
+        let world = NativeWorldHost::load_battle(&checked.root, checked.family, &query, 1, config.gate)?;
+        if !world.world_admitted || (checked.family == bfe_family::GameFamily::Swbf2 && world.record_table().is_none()) {
+            return Err("The server could not load this battle.".to_string());
+        }
+        Ok(())
+    }).map_err(|e| e.to_string())?.join().map_err(|_| "The battle check stopped unexpectedly.")?
+}
+
 impl LocalDedicatedServer {
     /// Starts the local dedicated server (`export async function startLocalServer`).
     pub fn start<B, S>(
