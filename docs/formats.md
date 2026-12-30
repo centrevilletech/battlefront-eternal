@@ -1020,7 +1020,7 @@ Clips are looked up by name: `human_<weapon>_<posture>_<action>`, with `_alert` 
 - **Moving upright:** the forward cycle plays for travel within ±72° of the facing (±108° once already moving forward), and the backward cycle otherwise. The legs ease toward the travel angle, or its reverse for backward, clamped to ±72°, a quarter of the way per 1/30 s. Alert narrows that to the forward cycle within -103.5°..+67.5° and legs within -45°..+31.5°. Prone crawls sideways when sideways speed dominates.
 - **Walk or run:** forward switches from walk to run above 5.5 m/s and back below 5.0. Backward uses `runbackward` whenever the set has one. A cycle plays at 0.95 x ground speed / authored speed + 0.05.
 - **Upper body:** relaxed, the torso and weapon follow the legs and only the neck and head turn toward the aim (2/8 and 5/8 of the offset, cumulative). Alert, the spine takes it instead: `bone_a_spine`, `bone_b_spine`, and `bone_ribcage` end up turned 1/8, 4/8, and 8/8 of the way. Aim pitch is clamped to ±63° and eased 15% per 1/30 s. Prone always aims with the spine and never below level.
-- **Alert timer:** firing sets it to 2.5 s, or 2.0 s if already alert. It eases in over the initial 0.5 s and back out over the 0.5 s after it runs out.
+- **Alert timer:** firing sets it to 2.5 s, or 2.0 s if already alert. A charge or a zoomed sight does so again every frame, whatever the view, so the weapon stays up for the whole zoom (not for the tool, sabre and gam banks). It eases in over the initial 0.5 s and back out over the 0.5 s after it runs out.
 - **Air and landing:** a jump shows the jump pose for 0.3 s, then the fall pose. A landing after more than 2 s in the air plays `landhard`, otherwise `landsoft`, which is cut short after 0.15 s if the soldier is already moving. Off the ground and while landing the whole body turns with the aim at once, and a turn the legs still had from a strafe runs out, a quarter of it per 1/30 s in the air. Head and chest aim blend out over 0.15 s on takeoff, stay out through the landing and return over 0.3 s afterwards. Jet hover keeps its head aim. Going prone and getting up play `stand_getdown_prone`, `crouch_getdown_prone`, `prone_getup_stand`, and `prone_getup_crouch`.
 - **Dive:** a side dive plays `diveforward` with the legs turned a quarter turn toward the dive (right is -90°, left +90°).
 - **Reload cut short:** in the air, landing and going prone or getting up, though not in the jet hover, the arms play the move's own clip too. A reload's pose gives way to it and starts over from its first frame each time he moves on the ground again, then plays through even if the weapon is ready sooner. Only the pose does: the reload itself runs on, so the ammo and the next shot come at the usual time.
@@ -1887,8 +1887,9 @@ upper-body rows of these four kinds usually carry `AimType Head`; their alert
 variants carry `AimType Torso`. Shoot and reload rows have no alert variant.
 Only some stances (the rifle, pistol and bazooka banks of the shipped data)
 carry alert clips; a stance without them keeps its plain rows. A soldier plays
-the alert rows for 2.5 s after it fires or takes up a weapon, and the player's
-own soldier always does.
+the alert rows for 2.5 s after it fires, charges, takes up a weapon or looks
+through a zoomed sight, and in first person the player's own soldier always
+does. A server doesn't tell other players of a zoom, so they don't see that one.
 
 A 2005 roll has one clip, `diveforward`, whichever way it goes. While it plays,
 the whole body turns from the facing toward the way the soldier really moves

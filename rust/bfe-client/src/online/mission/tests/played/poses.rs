@@ -1,4 +1,4 @@
-//! A soldier's roll in an online battle, as his own client and another player's draw them.
+//! A soldier's roll and his raised weapon in an online battle, as his own client and another player's draw them.
 use super::*;
 use crate::characters::{assets, Characters};
 use bfe_content_native::animation2::state::Direction;
@@ -84,4 +84,27 @@ fn a_roll_lies_along_the_way_he_moves_on_both_screens() {
         }
     }
     assert!(worst < 8., "{worst}");
+}
+
+/// His own weapon stays up while he looks through its zoom, and 2.5 s after. Another player
+/// isn't told of the zoom, so on that screen it rests.
+#[test]
+#[ignore = "requires BFE_SWBF2_PREPARED (a folder's prepared swbf2/.content)"]
+fn a_zoomed_weapon_stays_raised_on_his_own_screen() {
+    let mut stage = Stage::open("geo1");
+    let zoom = 1 << ClientAction::Zoom as u8;
+    let mut raised = [[0u32; 2]; 3];
+    let mut zoomed = 0u32;
+    for tick in 0..900u32 {
+        let shown = stage.tick(0, if matches!(tick, 60 | 460) { zoom } else { 0 }, false);
+        let c = &stage.battle.clients[0];
+        zoomed += u32::from(c.replay.display_zoom(&c.receiver.own) > 1.);
+        let part = match tick { 0..60 => 0, 60..460 => 1, _ => 2 };
+        for (n, shown) in raised[part].iter_mut().zip(shown) { *n += u32::from(shown.is_some_and(|(s, _)| s.alert)); }
+    }
+    println!("ZOOM zoomed ticks {zoomed}; raised [own, other] before {:?} of 60, zoomed {:?} of 400, after {:?} of 440", raised[0], raised[1], raised[2]);
+    assert!((390..=410).contains(&zoomed), "one press zooms, the next ends it: {zoomed}");
+    assert_eq!(raised[0], [0, 0]);
+    assert!(raised[1][0] >= 397 && (147..=153).contains(&raised[2][0]), "{raised:?}");
+    assert_eq!([raised[1][1], raised[2][1]], [0, 0]);
 }
