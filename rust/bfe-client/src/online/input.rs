@@ -198,6 +198,7 @@ pub struct Sender {
     // Instant Action's lead: one tick above the local world's next tick,
     // raised a tick when the world takes a command late.
     local: bool,
+    heard: Heard,
     extra: f64,
     cooldown: u32,
     calm: u32,
@@ -212,6 +213,10 @@ pub struct Sender {
     // pass before lateness may raise the margin again, and on-time ticks in a row.
     lead_cooldown: f64,
     lead_calm: f64,
+    /// The tick the newest command was meant for. In a silence its stamp is held short of it.
+    meant: f64,
+    /// Lateness raises the margin from this command on: the stamps before it were held.
+    margin_from: f64,
     /// Commands the server ran after the tick they were stamped for, and by how many ticks in all.
     pub late: u64,
     pub late_ticks: f64,
@@ -320,6 +325,12 @@ impl PendingInfantry {
         HeldInfantry { forward, right, controls }
     }
 }
+/// Alive and on his own feet, his jet or his roll: in no craft, gun or ship, and not steering a remote.
+fn on_foot(receiver: &Receiver) -> bool {
+    let own = &receiver.own;
+    own.alive && !own.removed && own.vehicle == 0. && own.mount.is_none() && own.remote.is_none()
+        && own.flight.is_none() && own.body_schema != bfe_sim::wire::space::OWN_BODY_SCHEMA && !receiver.space_mounted()
+}
 fn wrap_delta(delta: f64) -> f64 {
     delta.sin().atan2(delta.cos())
 }
@@ -332,6 +343,28 @@ pub(crate) fn local_on_foot(receiver: &Receiver) -> bool {
 }
 /// The furthest ahead of the server an online command may be stamped (the client's 24 ticks).
 const ONLINE_MAX_LEAD: f64 = 24.;
+/// A server that has not heard a player for this many ticks (half a second) lets go of his keys until it hears him again.
+const SILENT_TICKS: f64 = 30.;
+/// A server tells of a player every third tick.
+const STATE_TICKS: f64 = 3.;
+/// The keys and the presses that carry a soldier along.
+const STEPS: u32 = 1 << ClientHeld::Forward as u32 | 1 << ClientHeld::Backward as u32 | 1 << ClientHeld::Right as u32
+    | 1 << ClientHeld::Left as u32 | 1 << ClientHeld::Space as u32 | 1 << ClientHeld::Sprint as u32;
+const LEAPS: u32 = 1 << crate::generated_input::ClientAction::Jump as u32 | 1 << ROLL as u32;
+/// How the server hears him, as its states tell.
+#[derive(Default)]
+struct Heard {
+    /// The newest command it has applied, and about the tick it did.
+    sequence: f64,
+    tick: f64,
+    /// The tick of the newest state, and of the one that ended the last hole in them.
+    state: f64,
+    back: f64,
+    /// The tick his first command since then is stamped for: before it the server has nothing to tell of.
+    asked: f64,
+    /// The round trip in ticks.
+    trip: f64,
+}
 // ClientCommand.held bit order, then a pilot's boost and roll lock (the
 // world's own keys for them), which only a craft's command carries. A 2005
 // soldier's sprint on foot uses the boost code; his own levels
@@ -417,6 +450,7 @@ impl Sender {
             frame_tick: 0.,
             last_ack: f64::NEG_INFINITY,
             local: false,
+            heard: Heard::default(),
             extra: 0.,
             cooldown: 0,
             calm: 0,
@@ -426,6 +460,8 @@ impl Sender {
             acked_server_tick: 0.,
             lead_cooldown: 0.,
             lead_calm: 0.,
+            meant: 0.,
+            margin_from: 0.,
             late: 0,
             late_ticks: 0.,
             per_count: 0.,
@@ -513,7 +549,7 @@ impl Sender {
             self.late += 1;
             self.late_ticks += late;
             self.lead_calm = 0.;
-            if self.lead_cooldown == 0. {
+            if self.lead_cooldown == 0. && self.acked >= self.margin_from {
                 self.extra = (self.extra + late).min(ONLINE_MAX_LEAD);
                 self.lead_cooldown = 30.;
             }
@@ -681,6 +717,7 @@ impl Sender {
             self.last_acked_infantry = HeldInfantry::default();
             self.last_tick = 0.;
             self.ahead = 0.;
+            (self.heard.tick, self.heard.back, self.heard.asked) = (receiver.own.tick, receiver.own.tick, 0.);
         }
         let mut n = 0;
         for at in 0..self.edge_count {
@@ -712,10 +749,53 @@ impl Sender {
         let mut ignored = [0.; 2];
         let _ = self.owner.run(op::OUTBOUND_ACK, &mut Words::new(&[receiver.ack]), &mut Output { values: &mut ignored, at: 0 });
         self.history.acknowledge(receiver.corrected_sequence);
+        self.hear(receiver);
         while self.pointer_count != 0 && self.pointers[self.pointer_at].sequence <= receiver.corrected_sequence {
             self.pointer_at = (self.pointer_at + 1) % 128;
             self.pointer_count -= 1;
         }
+    }
+    /// What the newest state says of how the server hears him.
+    fn hear(&mut self, receiver: &Receiver) {
+        let (sequence, state) = (receiver.corrected_sequence, receiver.own.tick);
+        if !on_foot(receiver) {
+            self.heard = Heard { sequence, tick: state, state, back: state, asked: 0., trip: self.heard.trip };
+            return self.history.heard();
+        }
+        let back = state > self.heard.state + 2. * STATE_TICKS;
+        if back { (self.heard.back, self.heard.asked) = (state, 0.); }
+        self.heard.state = state;
+        let news = sequence != self.heard.sequence;
+        if news {
+            // A command it applied in a hole in its states acted on the tick it was meant for: one was made every tick.
+            let meant = self.meant - (f64::from(self.sequence) - sequence);
+            self.heard.sequence = sequence;
+            self.heard.tick = if back { meant.min(state) } else { state };
+        }
+        if self.let_go(receiver) {
+            self.history.let_go(if self.deaf() { f64::INFINITY } else { state });
+        } else if news {
+            self.history.heard();
+        }
+    }
+    /// Whether the newest state is of a server that has let go of a soldier's keys. The next state would tell of a
+    /// command that is there and has not acted yet.
+    fn let_go(&self, receiver: &Receiver) -> bool {
+        !self.local && on_foot(receiver) && receiver.own.tick + STATE_TICKS > self.heard.tick + SILENT_TICKS
+    }
+    /// Whether its states have gone on for a round trip, and past the stamp of a command, without a word of one: his do
+    /// not come through.
+    fn deaf(&self) -> bool {
+        let Heard { state, back, asked, trip, .. } = self.heard;
+        asked != 0. && state > asked.max(back + trip + self.extra) + 2. * STATE_TICKS
+    }
+    /// Whether a soldier may be cut off from the server: its states say that it is deaf to him, or none has come for so
+    /// long that it must have let go of his keys if it is.
+    fn cut_off(&mut self, receiver: &Receiver, rtt: f64, now: f64) -> bool {
+        self.heard.trip = rtt.clamp(0., 1000.) * 0.06;
+        if self.local || !on_foot(receiver) { return false; }
+        if self.let_go(receiver) { return self.deaf(); }
+        receiver.estimator.estimate(now / 1000.).is_some_and(|tick| tick > receiver.own.tick + SILENT_TICKS + STATE_TICKS)
     }
     // A 2004 battle: the newest command acknowledged by a snapshot or an
     // input-ack, whichever arrived first, with the timing the last input-ack
@@ -766,10 +846,20 @@ impl Sender {
         rtt: f64,
         now: f64,
     ) {
+        // Cut off he stands, on his screen and in what he sends alike. The server may hear him all the same, which nothing
+        // tells him, and then it stands him too: either way he is where it has him. All else he does goes out, and shows
+        // once its states are back: of a press it hears so late it takes only some.
+        let cut_off = self.cut_off(receiver, rtt, now);
+        let standing = cut_off.then(|| ClientCommand { held: c.held & !STEPS, actions: c.actions & !LEAPS, foot_axes: [0.; 2], ..c.clone() });
+        if cut_off { self.soldier.roll = false; }
+        let c = standing.as_ref().unwrap_or(c);
         match self.inputs.family {
             bfe_family::GameFamily::Swbf1 => self.released_tick(c, look, flight, infantry, receiver, rtt, now),
             bfe_family::GameFamily::Swbf2 => self.swbf2_tick(c, look, flight, receiver, rtt, now),
         }
+        if cut_off { self.history.unheard(); }
+        if self.meant > self.last_tick { self.margin_from = f64::from(self.sequence) + 1.; }
+        if self.heard.asked == 0. { self.heard.asked = self.last_tick; }
     }
     #[allow(clippy::too_many_arguments)]
     fn released_tick(
@@ -843,6 +933,7 @@ impl Sender {
         }
         self.last_tick = tick;
         self.stamps[self.sequence as usize % 256] = (self.sequence, tick);
+        self.meant = target.floor().max(tick);
         self.history.push(c, look, flight, tick, receiver.own.generation, self.sequence as f64);
         // Instant Action sends these beside the command. Replay the same sprint and roll.
         if let Some(controls) = infantry {
@@ -1172,6 +1263,7 @@ impl Sender {
         }
         self.last_tick = tick;
         self.stamps[self.sequence as usize % 256] = (self.sequence, tick);
+        self.meant = target.floor().max(tick);
         self.history.push_with_seat(c, look, flight, seat_held, tick, receiver.own.generation, self.sequence as f64);
         let mut x = [0.; 512];
         let mut at = 0;
@@ -4086,6 +4178,122 @@ mod tests {
         assert_eq!(sent(&mut sender, &mut receiver), vec![(1., 22.)]);
         receiver.own.generation = 2.;
         assert_eq!(sent(&mut sender, &mut receiver), vec![(1., 22.)]);
+    }
+
+    // Half a second without a word a soldier may be cut off: what carries him is let go of in what he sends, and what he
+    // is shown is standing. A trigger he presses goes out. In a craft, at a gun, in a ship, steering a remote, dead or in
+    // a local world nothing changes.
+    #[test]
+    fn a_soldier_who_may_be_cut_off_stands_in_what_he_sends_and_in_what_he_is_shown() {
+        use crate::generated_input::ClientAction::{FirePrimary, Jump, Roll};
+        const FORWARD: u32 = 1 << ClientHeld::Forward as u32;
+        const PRIMARY: u32 = 1 << ClientHeld::Primary as u32;
+        let shown = |sender: &Sender| {
+            let mut words = Vec::new();
+            let (at, count) = sender.history.write(&mut words);
+            let newest = ClientCommand::take(&words[at as usize + (count as usize - 1) * ClientCommand::WORDS..], &[]);
+            (newest.held, newest.actions, newest.primary_count, newest.foot_axes)
+        };
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            for place in ["foot", "craft", "gun", "ship", "remote", "dead", "local"] {
+                let mut r = Receiver::new(serde_json::Value::Null);
+                (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+                (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 100., 100.);
+                r.estimator.arrive(100., 0., 0.);
+                let mut sender = Sender::for_inputs(WireInputs::new(family));
+                match place {
+                    "craft" => r.own.vehicle = 4.,
+                    "gun" => r.own.mount = Some((4, 1, 1)),
+                    "ship" => r.own.body_schema = bfe_sim::wire::space::OWN_BODY_SCHEMA,
+                    "remote" => r.own.remote = Some((4, 1, 1)),
+                    "dead" => r.own.alive = false,
+                    "local" => sender.local_lateness(0),
+                    _ => {}
+                }
+                sender.feedback(&mut r);
+                // By key and by stick.
+                let run = ClientCommand { held: FORWARD, foot_axes: [0.5, 0.], ..Default::default() };
+                let burst = ClientCommand {
+                    held: FORWARD | PRIMARY,
+                    foot_axes: [0.5, 0.],
+                    actions: 1 << FirePrimary as u32 | 1 << Jump as u32 | 1 << Roll as u32,
+                    primary_count: 1,
+                    ..Default::default()
+                };
+                // In ms after the last state: before half a second is over, and after.
+                for (now, does) in [(480., &run), (600., &run), (617., &burst)] {
+                    sender.tick(does, &Default::default(), &Default::default(), &r, 100., now);
+                    let stands = place == "foot" && now > 500.;
+                    let (sent, seen) = if stands { ((does.held & !FORWARD, [0.; 2]), (0, 0, 0, [0.; 2])) } else { ((does.held, does.foot_axes), (does.held, does.actions, does.primary_count, does.foot_axes)) };
+                    let latest = sender.latest.unwrap();
+                    assert_eq!((latest.held, latest.foot_axes), sent, "{family:?} {place} sent at {now}");
+                    assert_eq!(shown(&sender), seen, "{family:?} {place} shown at {now}");
+                }
+                if place == "foot" {
+                    let waits: Vec<f64> = sender.edges[..sender.edge_count].iter().map(|edge| edge[e::KIND]).collect();
+                    assert_eq!(waits, [1.], "{family:?}: the press of the trigger and nothing else");
+                }
+                // The server heard him all along, and he walks on.
+                (r.own.tick, r.latest, r.corrected_sequence) = (220., 220., 3.);
+                r.estimator.arrive(220., 2., 0.);
+                sender.feedback(&mut r);
+                sender.tick(&run, &Default::default(), &Default::default(), &r, 100., 2010.);
+                assert_eq!((sender.latest.unwrap().held, shown(&sender)), (FORWARD, (FORWARD, 0, 0, run.foot_axes)), "{family:?} {place} afterwards");
+            }
+        }
+    }
+
+    // After a hole both ways the round trip reads longer than it is, and his commands are stamped that much further ahead.
+    // The server acts on the first one when its tick has come. Until its states are past that he goes on walking, on the
+    // way to being heard. If they are and tell of none, it is deaf to him and he stands.
+    #[test]
+    fn after_a_hole_he_walks_on_until_the_server_can_have_told_of_his_first_command() {
+        const FORWARD: u32 = 1 << ClientHeld::Forward as u32;
+        const TICK_MS: f64 = 1000. / 60.;
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            for heard in [true, false] {
+                let mut r = Receiver::new(serde_json::Value::Null);
+                (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+                (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 99., 99.);
+                let mut sender = Sender::for_inputs(WireInputs::new(family));
+                let run = ClientCommand { held: FORWARD, ..Default::default() };
+                let (mut first, mut stood) = (None, None);
+                for tick in 100_u32..400 {
+                    let hole = (151..=270).contains(&tick);
+                    let state = f64::from(tick);
+                    if tick % 3 == 0 && !hole {
+                        // Before the hole each state tells of a command stamped for its tick, after it of the first that is due.
+                        let due = if tick <= 150 { Some(state) } else { first.filter(|at| heard && *at <= state).map(|_| state) };
+                        if let Some(due) = due {
+                            if let Some((sequence, _)) = sender.stamps.iter().filter(|(_, at)| *at != 0. && *at <= due).max_by(|a, b| a.0.cmp(&b.0)) {
+                                r.corrected_sequence = r.corrected_sequence.max(f64::from(*sequence));
+                            }
+                        }
+                        (r.own.tick, r.latest) = (state, state);
+                        r.estimator.arrive(state, f64::from(tick) * TICK_MS / 1000., 0.);
+                    }
+                    sender.feedback(&mut r);
+                    // Each state after the hole brings it back by an eighth.
+                    let rtt = 150. + if tick > 270 { 240. * 0.875_f64.powi((tick as i32 - 270) / 3) } else { 0. };
+                    sender.tick(&run, &Default::default(), &Default::default(), &r, rtt, f64::from(tick) * TICK_MS);
+                    if r.own.tick > 270. {
+                        first.get_or_insert(sender.last_tick);
+                        let mut words = Vec::new();
+                        let (at, count) = sender.history.write(&mut words);
+                        let newest = ClientCommand::take(&words[at as usize + (count as usize - 1) * ClientCommand::WORDS..], &[]);
+                        if newest.held == 0 { stood.get_or_insert(state); }
+                    }
+                }
+                let first = first.unwrap();
+                assert!(first > 270. + 20., "{family:?}: the stamps are far ahead, {first}");
+                if heard {
+                    assert_eq!(stood, None, "{family:?}: heard, he was stood still");
+                } else {
+                    let stood = stood.expect("a deaf server's man stands");
+                    assert!(stood > first && stood <= first + 12., "{family:?}: deaf, he stood at {stood}, his first command was for {first}");
+                }
+            }
+        }
     }
 
     // A 2005 battle's receiver and sender: its text handler is the 2005 one.

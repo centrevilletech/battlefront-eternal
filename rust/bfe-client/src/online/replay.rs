@@ -72,6 +72,8 @@ pub struct History {
     flights: [ClientFlightCommand; COMMANDS],
     seat_held: [SeatHeld; COMMANDS],
     space_sent: [bool; COMMANDS],
+    /// Commands the server does not act on: it does not hear him. His look goes on, his keys are up.
+    unheard: [bool; COMMANDS],
     swbf2_controls: [bfe_sim::units::infantry::Controls; COMMANDS],
     at: usize,
     count: usize,
@@ -102,6 +104,7 @@ impl Default for History {
             flights: std::array::from_fn(|_| ClientFlightCommand::default()),
             seat_held: [SeatHeld::default(); COMMANDS],
             space_sent: [false; COMMANDS],
+            unheard: [false; COMMANDS],
             swbf2_controls: [bfe_sim::units::infantry::Controls::default(); COMMANDS],
             at: 0,
             count: 0,
@@ -166,6 +169,21 @@ impl History {
             }
             self.at = (self.at + 1) % COMMANDS;
             self.count -= 1;
+        }
+    }
+    /// The newest command is one the server does not act on.
+    pub(super) fn unheard(&mut self) {
+        if self.count != 0 { self.unheard[(self.at + self.count - 1) % COMMANDS] = true; }
+    }
+    /// The server hears him, and did all along.
+    pub(super) fn heard(&mut self) { self.unheard = [false; COMMANDS]; }
+    /// At `tick` the server had let go of his keys: none is held, and it never got the commands of until then.
+    pub(super) fn let_go(&mut self, tick: f64) {
+        self.held = 0;
+        self.held_swbf2_controls = bfe_sim::units::infantry::Controls::default();
+        for n in 0..self.count {
+            let at = (self.at + n) % COMMANDS;
+            self.unheard[at] |= self.rows[at].tick <= tick;
         }
     }
     // The world keeps the last applied keys down until a newer command
@@ -254,6 +272,7 @@ impl History {
         self.flights[at] = flight.clone();
         self.seat_held[at] = seat_held;
         self.space_sent[at] = false;
+        self.unheard[at] = false;
         self.swbf2_controls[at] = bfe_sim::units::infantry::Controls::default();
         self.count += 1;
     }
@@ -295,7 +314,8 @@ impl History {
     pub(super) fn write_swbf2_controls(&self, out: &mut Vec<bfe_sim::units::infantry::Controls>) {
         out.clear();
         for n in 0..self.count {
-            out.push(self.swbf2_controls[(self.at + n) % COMMANDS]);
+            let at = (self.at + n) % COMMANDS;
+            out.push(if self.unheard[at] { Default::default() } else { self.swbf2_controls[at] });
         }
     }
     pub fn newest_sequence(&self) -> u32 {
@@ -396,6 +416,7 @@ impl History {
         }
         for n in 0..self.count {
             let mut c = self.rows[(self.at + n) % COMMANDS].clone();
+            if self.unheard[(self.at + n) % COMMANDS] { (c.held, c.actions, c.primary_count, c.secondary_count) = (0, 0, 0, 0); }
             c.look_at = (looks + n * ClientLook::WORDS) as u32;
             c.look_count = 1;
             c.flight_at = (flights + n * ClientFlightCommand::WORDS) as u32;
