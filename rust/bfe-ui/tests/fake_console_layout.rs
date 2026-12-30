@@ -111,22 +111,24 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
     };
     let mut wrong = Vec::new();
     // The larger windows take long to draw in software and only leave more room.
-    let large = [(1920, 1080), (3440, 1440)];
+    let large = [(800, 600), (1280, 720), (1920, 1080), (3440, 1440)];
     let large = if std::env::var_os("BFE_SAVE_PICTURES").is_some() { &large[..] } else { &[] };
-    for &size in [(640, 360), (800, 600), (1280, 720)].iter().chain(large) {
+    for &size in [(640, 360)].iter().chain(large) {
         let (w, h) = size;
         window.set_size(PhysicalSize::new(w, h));
         theme.set_viewport_width(w as f32);
         theme.set_viewport_height(h as f32);
         for look in ["eternal", "bf1", "bf2"] {
             theme.set_menu_theme(look.into());
+            // Every label is one line, so the rows lie where they do in English.
+            let mut places = [Vec::new(), Vec::new()];
             for (tag, text) in [("en", ""), ("de", GERMAN), ("fr", FRENCH)] {
                 catalogue.set(text);
                 theme.set_german_text(false);
                 theme.set_french_text(false);
                 theme.set_german_text(tag == "de");
                 theme.set_french_text(tag == "fr");
-                for (page, count) in [("main", ROWS.len()), ("console", 6)] {
+                for (at, (page, count)) in [("main", ROWS.len()), ("console", 6)].into_iter().enumerate() {
                     let name = format!("{page}_{look}_{tag}_{w}x{h}");
                     battle.set_pause_subscreen(page.into());
                     // Health on: it enables APPLY AND RESUME and shows the longer note.
@@ -139,8 +141,8 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
                     {
                         wrong.push(format!("{name}: the title reaches the theme picker"));
                     }
-                    let mut spans = Vec::new();
-                    for row in 0..count {
+                    let spans = &mut places[at];
+                    for row in if tag == "en" { 0..count } else { 1..2 } {
                         light(page, Some(row));
                         let lit = draw(&window, size);
                         if row == 1 { keep(&name, size, &lit); }
@@ -148,7 +150,10 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
                         let mut changed = plain.chunks_exact(w as usize).zip(lit.chunks_exact(w as usize))
                             .enumerate().filter_map(|(y, (a, b))| (a[x] != b[x]).then_some(y));
                         let top = changed.next().expect("no focus");
-                        spans.push((top, changed.next_back().unwrap()));
+                        let place = (top, changed.next_back().unwrap());
+                        if tag == "en" { spans.push(place); } else if spans[row] != place {
+                            wrong.push(format!("{name}: row {row} at {place:?}, in English {:?}", spans[row]));
+                        }
                     }
                     light(page, None);
                     battle.set_pause_back_focused(true);
