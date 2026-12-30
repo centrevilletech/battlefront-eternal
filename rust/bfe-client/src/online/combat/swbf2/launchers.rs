@@ -54,7 +54,9 @@ impl LauncherShot {
         }
         let start = if view == View::Predicted { shown } else { self.tick };
         let end = start + flash.muzzle.ticks;
-        if end.max(start + FIRST_DRAW) <= shown {
+        // An own answer too late to draw must still use up its prediction.
+        let expired = end.max(start + FIRST_DRAW) <= shown;
+        if expired && view != View::Own {
             return None;
         }
         // Group pellets on their firing tick, even across frames. Record a
@@ -66,7 +68,7 @@ impl LauncherShot {
         owners.push((self.owner, self.tick, salvo, self.position));
         if view == View::Predicted {
             feedback.remember(self.owner.1, self.mount, self.weapon, self.channel, self.tick);
-        } else if view == View::Own && feedback.claim(self.owner.1, self.mount, self.weapon, self.channel, self.tick) {
+        } else if view == View::Own && feedback.claim(self.owner.1, self.mount, self.weapon, self.channel, self.tick) || expired {
             return None;
         }
         Some(PendingLaunch {
@@ -227,6 +229,18 @@ mod tests {
         }
         let next = LauncherShot { tick: 17., ..gun };
         assert!(next.pending(&f, 9, &mut feedback, &mut owners, View::Own, 18.).is_some());
+    }
+
+    #[test]
+    fn an_own_answer_too_late_to_flash_does_not_hide_the_next_unpredicted_shot() {
+        let mut feedback = MountedFeedback::default();
+        let mut owners = Vec::with_capacity(3);
+        let f = flash();
+        let gun = LauncherShot { owner: OWN, mount: (0, 0, 0), ..shot() };
+        assert!(gun.pending(&f, 9, &mut feedback, &mut owners, View::Predicted, 10.).is_some());
+        assert!(gun.pending(&f, 9, &mut feedback, &mut owners, View::Own, 30.).is_none());
+        let next = LauncherShot { tick: 18., ..gun };
+        assert!(next.pending(&f, 9, &mut feedback, &mut owners, View::Own, 19.).is_some());
     }
 
     #[test]
