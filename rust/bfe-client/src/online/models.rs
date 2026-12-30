@@ -214,7 +214,7 @@ impl Model {
             }
             row[draw::REC_BIND..draw::REC_BIND + 16].copy_from_slice(&identity);
             if let Some(culled) = self.culled.get(part) {
-                culled.place(&bridge.r.core.bones[bones * 16..], &mut row);
+                culled.place(&bridge.r.core.bones[bones * 16..(bones + skin.len()) * 16], &mut row);
             }
             if let Some(look) = look {
                 row[draw::REC_LOOK..draw::REC_LOOK + 4].copy_from_slice(&look);

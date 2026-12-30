@@ -1,5 +1,5 @@
-//! Whether the bounds a gun, vehicle or ship part is culled by hold what is drawn of it, in every
-//! pose of its drums, guns, barrels and clips. Reads prepared content of both games (`#[ignore]`).
+//! Sample poses and camera angles for guns, vehicles, ships and doors in both games.
+//! This ignored test reads prepared content.
 use super::hulls::{integers, rig_records};
 use bfe_content::{content::CraftRig, vehicle_swbf2::placed_barrels, Value};
 use bfe_content_native::{
@@ -172,6 +172,20 @@ impl Row {
     }
 }
 
+/// Read the sphere back as the renderers do, including the part's attachment transform.
+fn placed_sphere(bounds: &PosedBounds, skin: &[f32], world: &[f64; 16]) -> ([f64; 3], f64) {
+    use bfe_render::instances as draw;
+    let mut inverse = Matrix4 { elements: *world };
+    let mut row = [0.; draw::REC_STRIDE];
+    row[draw::REC_WORLD..][..16].copy_from_slice(world);
+    row[draw::REC_BIND_INVERSE..][..16].copy_from_slice(&inverse.invert().elements);
+    row[draw::REC_SPHERE + 3] = -1.;
+    bounds.place(skin, &mut row);
+    let sphere = &row[draw::REC_SPHERE..];
+    assert!(sphere[3] >= 0.);
+    sphere_to_world(world, sphere[..3].try_into().unwrap(), sphere[3])
+}
+
 type Rows = BTreeMap<(&'static str, String), Row>;
 
 fn measure(rows: &mut Rows, kind: &'static str, name: &str, parts: &[Part], rig: &mut Rig) {
@@ -196,7 +210,7 @@ fn measure(rows: &mut Rows, kind: &'static str, name: &str, parts: &[Part], rig:
         for (i, part) in parts.iter().enumerate().filter(|(i, _)| fresh[*i]) {
             let hang = rig.hull.tree.node(hangs[i]).matrix_world.elements;
             let before = sphere_to_world(&hang, &part.center, part.radius);
-            rows.get_mut(&names[i]).unwrap().pose(n, &drawn(part, &skin), &views, before, culled[i].posed(&skin).unwrap());
+            rows.get_mut(&names[i]).unwrap().pose(n, &drawn(part, &skin), &views, before, placed_sphere(&culled[i], &skin, &hang));
         }
     }
 }
@@ -322,7 +336,7 @@ fn vehicles(content: &BattleContent, rows: &mut Rows, done: &mut BTreeSet<String
                 }
             }
             if let Some(clips) = t.clips_of(&class.record) {
-                moves.clips = ["idle", "walk_leftfoot_rightfoot", "walk_rightfoot_leftfoot", "leftfoot_up", "rightfoot_up", "takeoff"]
+                moves.clips = ["idle", "walk_leftfoot_rightfoot", "walk_rightfoot_leftfoot", "leftfoot_up", "rightfoot_up", "death01", "takeoff"]
                     .iter().filter_map(|n| clips.get(n)).map(bfe_pose::rig::content::clip).collect();
             }
             moves
@@ -380,7 +394,7 @@ fn ship_doors(content: &BattleContent, rows: &mut Rows) {
                 };
                 let skin = door.sample(&state, 1.).unwrap();
                 let before = sphere_to_world(&part.matrix, &part.center, part.radius);
-                row.pose(n as usize, &drawn(part, skin), &views, before, culled.posed(skin).unwrap());
+                row.pose(n as usize, &drawn(part, skin), &views, before, placed_sphere(&culled, skin, &part.matrix));
             }
         }
     }
@@ -391,7 +405,6 @@ fn ship_doors(content: &BattleContent, rows: &mut Rows) {
 #[ignore = "reads prepared content of both games"]
 fn every_gun_vehicle_and_ship_part_stays_inside_its_bounds() {
     let only = std::env::var("BFE_TEST_MAPS").ok();
-    let mut wrong = Vec::new();
     for (family, variable) in [(GameFamily::Swbf1, "BFE_SWBF1_PREPARED"), (GameFamily::Swbf2, "BFE_SWBF2_PREPARED")] {
         let root = std::path::PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| panic!("{variable} is unset")));
         let mut battles = Vec::new();
@@ -437,6 +450,11 @@ fn every_gun_vehicle_and_ship_part_stays_inside_its_bounds() {
                         craft(&content, &mut rows, &mut done);
                         ship_doors(&content, &mut rows);
                         println!("{family:?} {query}: {} parts", rows.len());
+                        // Two maps can share a model. Check each sample before merging their counts.
+                        for (key, row) in &rows {
+                            assert!(row.now.outside <= 0.001 && row.now.lost == 0,
+                                "{family:?} {query} {key:?} outside {}, lost {}", row.now.outside, row.now.lost);
+                        }
                         let mut all = all.lock().unwrap();
                         for (key, row) in rows {
                             match all.entry(key) {
@@ -463,7 +481,5 @@ fn every_gun_vehicle_and_ship_part_stays_inside_its_bounds() {
                 sum(|r| usize::from(r.before.lost > 0)), sum(|r| usize::from(r.now.lost > 0)),
                 sum(|r| r.before.lost), sum(|r| r.now.lost), sum(|r| r.before.drawn), sum(|r| r.now.drawn));
         }
-        wrong.extend(all.into_iter().filter(|(_, r)| r.now.outside > 0.001 || r.now.lost > 0).map(|((k, n), _)| format!("{family:?} {k} {n}")));
     }
-    assert!(wrong.is_empty(), "{wrong:#?}");
 }

@@ -1,10 +1,10 @@
-//! What a moving model's part is culled by: a sphere round what its bones draw of it.
+//! Culling spheres that move with a model's bones.
 use super::Part;
 use bfe_render::{instances as draw, math::sphere_to_world};
 use three::{Box3, Vector3};
 
-/// A sphere round the vertices each bone moves, in the bind frame. A vertex on several bones is
-/// drawn between where each would carry it, so a sphere round all of theirs holds it in any pose.
+/// One sphere per bone encloses the vertices it moves in the bind pose. With nonnegative
+/// weights that sum to one, a blended vertex lies between its positions on those bones.
 #[derive(Clone)]
 pub struct PosedBounds(Box<[(usize, [f64; 3], f64)]>);
 
@@ -28,11 +28,13 @@ impl PosedBounds {
         }).collect())
     }
 
-    /// The sphere in the world, round the part as `skin` (16 numbers a bone) draws it.
-    pub fn posed(&self, skin: &[f32]) -> Option<([f64; 3], f64)> {
+    /// Enclose the part in world space using the current skin matrices.
+    fn posed(&self, skin: &[f32]) -> Option<([f64; 3], f64)> {
         let carried = |&(bone, center, radius): &(usize, [f64; 3], f64)| {
             let skin = &skin[bone * 16..][..16];
-            sphere_to_world(&std::array::from_fn(|k| f64::from(skin[k])), &center, radius)
+            let matrix = std::array::from_fn(|k| f64::from(skin[k]));
+            let (center, _) = sphere_to_world(&matrix, &center, 0.);
+            (center, radius * stretch(&matrix))
         };
         if let [one] = &self.0[..] {
             return Some(carried(one));
@@ -44,17 +46,30 @@ impl PosedBounds {
         Some((center, farthest(self.0.iter().map(carried), &center)))
     }
 
-    /// Put the sphere on a row whose bind inverse undoes its world matrix. Every pass of both
-    /// renderers culls by the row: the view, shadows, reflections and the lights near it.
+    /// Store the world sphere in the row's coordinates for both renderers.
     pub fn place(&self, skin: &[f32], row: &mut [f64; draw::REC_STRIDE]) {
+        let Some((center, radius)) = self.posed(skin) else { return };
         let inverse = std::array::from_fn(|k| row[draw::REC_BIND_INVERSE + k]);
-        let Some((center, radius)) = self.posed(skin).map(|(c, r)| sphere_to_world(&inverse, &c, r)) else { return };
+        let (center, _) = sphere_to_world(&inverse, &center, 0.);
+        // Undo the exact factor sphere_to_world will apply when reading the row.
+        // The inverse's longest axis would inflate the radius under uneven scale.
+        let world = three::Matrix4 { elements: std::array::from_fn(|k| row[draw::REC_WORLD + k]) };
+        let radius = radius / world.get_max_scale_on_axis();
         // A model scaled to nothing has no inverse and keeps the bounds it had.
         if radius.is_finite() && center.iter().all(|v| v.is_finite()) {
             row[draw::REC_SPHERE..draw::REC_SPHERE + 3].copy_from_slice(&center);
             row[draw::REC_SPHERE + 3] = radius;
         }
     }
+}
+
+/// A joint turning under uneven scale can stretch a diagonal more than any axis.
+/// The largest absolute row sum of M transpose times M bounds the squared stretch.
+/// For perpendicular axes this gives the length of the longest axis after the square root.
+fn stretch(m: &[f64; 16]) -> f64 {
+    let dot = |a: usize, b: usize| m[a] * m[b] + m[a + 1] * m[b + 1] + m[a + 2] * m[b + 2];
+    let (xy, xz, yz) = (dot(0, 4).abs(), dot(0, 8).abs(), dot(4, 8).abs());
+    (dot(0, 0) + xy + xz).max(dot(4, 4) + xy + yz).max(dot(8, 8) + xz + yz).sqrt()
 }
 
 /// The middle of the box round some spheres.
@@ -196,6 +211,28 @@ mod tests {
         assert!(seen(&back, &row));
         let away = look(9., -0.8);
         assert!(!seen(&away, &row), "a gun out of the picture is still skipped");
+    }
+
+    #[test]
+    fn a_joint_turning_under_a_stretched_parent_keeps_a_close_fit() {
+        let mut part = gun([1, 1, 1], [0.5, 0.5, 0., 0.]);
+        part.positions = vec![-1., 2., -1., 0., 2., 0., 1., 2., 1.];
+        let bounds = PosedBounds::new(&part);
+        for scale in [4., -4.] {
+            let mut parent = Matrix4::default();
+            parent.make_scale(scale, 1., 1.);
+            // A 45 degree turn aligns the diagonal with the stretched axis.
+            let skin = skin(&parent, std::f64::consts::FRAC_PI_4, 0., 0.);
+            for node in [Matrix4::default(), parent] {
+                let mut row = row(&part, &node);
+                bounds.place(&skin, &mut row);
+                let (center, radius) = culled(&row);
+                for point in drawn(&part, &skin) {
+                    assert!(distance(&point, &center) <= radius + 1e-5, "{point:?} outside {radius}");
+                }
+                assert!(radius < 5.7, "the parent stretched the sphere twice: {radius}");
+            }
+        }
     }
 
     #[test]

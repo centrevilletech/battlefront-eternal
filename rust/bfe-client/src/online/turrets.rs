@@ -154,7 +154,7 @@ struct Part {
     enclosed: bool,
 }
 impl Part {
-    /// Its row where its node stands, culled round what the gun's bones draw of it.
+    /// Use the same pose for the draw call and its culling sphere.
     fn drawn(&self, world: &[f64], skin: &[f32]) -> [f64; draw::REC_STRIDE] {
         let mut inverse = Matrix4::default();
         inverse.elements.copy_from_slice(world);
