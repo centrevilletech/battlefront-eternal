@@ -49,7 +49,9 @@ mod automatically:
     can pass through walls. Press **Esc** or **Start** on a controller, then
     choose **RESUME GAME** to return to the same soldier with your zoom intact.
     **F6** gives up your soldier to spectate. Free Camera works without the patch.
-  - **Fake Console** is also built in. In a live offline Battlefront II
+  - **Fake Console** opens from the same place as the patch's console, but its
+    five commands are Eternal's own and help only your soldier. The patch's
+    own commands are unavailable. In a live offline Battlefront II
     Instant Action match, deploy on foot and choose **Esc > FAKE CONSOLE**
     below **FREE CAMERA**. The battle stays paused. Click one or more rows,
     or move with **Up/Down** or **W/S** and press **Enter** or **Space** to
@@ -73,7 +75,7 @@ mod automatically:
     remote, while spectating, in a replay or in multiplayer, including a
     server you host. Restarting or starting the next match clears the
     console state.
-  - Other patch commands, bindings and script entry are unsupported. Eternal
+  - The patch's commands, bindings and script entry are unsupported. Eternal
     reads the patch's mission lists and draws its own in-match menus.
   - **Battle HUD.** The r130 ZIP keeps the game's usual HUD and adds support
     for more mod weapon icons. Older releases offered blue panels behind the
