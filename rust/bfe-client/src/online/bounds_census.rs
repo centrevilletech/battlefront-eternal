@@ -501,7 +501,7 @@ fn scenery(content: &BattleContent, rows: &mut Rows) {
 /// `BFE_SWBF1_PREPARED` is a prepared 2004 folder and `BFE_SWBF2_PREPARED` a 2005 one.
 #[test]
 #[ignore = "reads prepared content of both games"]
-fn every_gun_vehicle_and_ship_part_stays_inside_its_bounds() {
+fn every_moving_part_stays_inside_its_bounds() {
     let only = std::env::var("BFE_TEST_MAPS").ok();
     for (family, variable) in [(GameFamily::Swbf1, "BFE_SWBF1_PREPARED"), (GameFamily::Swbf2, "BFE_SWBF2_PREPARED")] {
         let root = std::path::PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| panic!("{variable} is unset")));
