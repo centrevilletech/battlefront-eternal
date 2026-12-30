@@ -220,7 +220,7 @@ fn popup_actions_fit_the_panel_and_click_in_order_after_resize() {
 }
 
 #[test]
-fn a_short_window_keeps_all_eight_pause_rows_between_the_title_and_back() {
+fn a_short_window_keeps_pause_and_fake_console_rows_between_the_title_and_back() {
     use bfe_ui::{BattleModel, BattlePauseActionModel};
     use slint::{ModelRc, VecModel};
 
@@ -235,10 +235,11 @@ fn a_short_window_keeps_all_eight_pause_rows_between_the_title_and_back() {
     let battle = ui.global::<BattleModel>();
     battle.set_pause_open(true);
     let labels = [
-        "SUBMIT BUG REPORT", "RESUME GAME", "OPTIONS", "FREE CAMERA",
+        "SUBMIT BUG REPORT", "RESUME GAME", "OPTIONS", "FREE CAMERA", "FAKE CONSOLE",
         "RESPAWN", "RESTART MISSION", "QUIT", "EXIT TO WINDOWS",
     ];
-    let rows = |selected| {
+    let rows = |selected: Option<usize>| {
+        battle.set_console_focus(selected.map_or(-1, |i| i as i32));
         battle.set_pause_main_rows(ModelRc::new(VecModel::from(
             labels.iter().enumerate().map(|(i, label)| BattlePauseActionModel {
                 label: (*label).into(),
@@ -251,16 +252,24 @@ fn a_short_window_keeps_all_eight_pause_rows_between_the_title_and_back() {
         advance(50);
         draw(&window, 640, 360)
     };
-    for look in ["eternal", "bf1", "bf2"] {
-        theme.set_menu_theme(look.into());
+    let check = |look: &str, page: &str, count| {
+        battle.set_pause_subscreen(page.into());
         let plain = rows(None);
-        for index in [0, 3, 7] {
+        let mut previous = 39;
+        for index in 0..count {
             let focused = rows(Some(index));
             let mut changed = plain.chunks_exact(640).zip(focused.chunks_exact(640))
                 .enumerate().filter_map(|(y, (a, b))| (a[320] != b[320]).then_some(y));
             let top = changed.next().expect("no focus");
             let bottom = changed.next_back().unwrap();
-            assert!(top >= 40 && bottom < 307, "{look} row {index} at {top}..{bottom}");
+            assert!(top > previous && bottom < 307, "{look} {page} row {index} at {top}..{bottom}");
+            previous = bottom;
         }
+    };
+    for look in ["eternal", "bf1", "bf2"] {
+        theme.set_menu_theme(look.into());
+        check(look, "main", labels.len());
+        battle.set_console_health(true); // Enable APPLY AND RESUME.
+        check(look, "console", 6);
     }
 }

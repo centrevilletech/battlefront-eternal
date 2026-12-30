@@ -5476,7 +5476,12 @@ impl BattleController {
         use shortcuts::Utility;
         let flying = self.free_camera_active();
         let console = matches!(self.pause_menu.top(), Some(bfe_battle_ui::pause::PauseScreenState::FakeConsole(_)));
-        if self.camera_keys.consume_repeat(code, down, repeat, flying || console) { return; }
+        let consumed = if console {
+            self.camera_keys.console_repeat(code, down, repeat)
+        } else {
+            self.camera_keys.consume_repeat(code, down, repeat, flying)
+        };
+        if consumed { return; }
         self.sync_input_settings(settings);
         match self.utility_context().route(&self.utilities, code, down, repeat) {
             Utility::Screenshot => self.screenshots.request(),

@@ -86,6 +86,13 @@ impl Default for Keys {
 }
 
 impl Keys {
+    /// Let held navigation keys scroll the console. Track them like all
+    /// menu holds so the next repeat after Resume cannot move the soldier.
+    pub(super) fn console_repeat(&mut self, code: &str, down: bool, repeat: bool) -> bool {
+        self.consume_repeat(code, down, repeat, true)
+            && !matches!(code, "ArrowUp" | "ArrowDown" | "KeyW" | "KeyS")
+    }
+
     pub(super) fn consume_repeat(
         &mut self,
         code: &str,
@@ -140,6 +147,18 @@ mod tests {
             faulted: false,
         });
         assert!(!available(local, &receiver, false));
+    }
+
+    #[test]
+    fn fake_console_repeats_navigation_but_never_activation_or_gameplay() {
+        let mut keys = Keys::default();
+        for code in ["ArrowUp", "ArrowDown", "KeyW", "KeyS", "Enter", "Space"] {
+            assert!(!keys.console_repeat(code, true, false));
+            assert_eq!(keys.console_repeat(code, true, true), matches!(code, "Enter" | "Space"));
+            assert!(keys.consume_repeat(code, true, true, false));
+            assert!(!keys.consume_repeat(code, false, false, false));
+            assert!(!keys.consume_repeat(code, true, true, false));
+        }
     }
 
     #[test]

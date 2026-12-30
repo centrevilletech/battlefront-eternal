@@ -27,8 +27,9 @@ fn on_foot(unit: &Unit) -> bool {
 }
 
 impl World {
-    /// Called on the Instant Action owner, between ticks. Use the same limits,
-    /// movement mirror and dirty notification as ordinary pickups.
+    /// Called on the Instant Action owner between ticks. Health goes directly
+    /// to the soldier's maximum, including heroes. Ammo and energy use the
+    /// existing supply helpers and their class limits.
     pub fn apply_fake_console(&mut self, request: Request) -> bool {
         if self.network.is_some()
             || self.movement.family() != bfe_family::GameFamily::Swbf2

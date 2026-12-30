@@ -66,13 +66,14 @@ mod automatically:
       HUD** the same way to bring it back. The expanded map, pause menu
       and results remain available. This command alone leaves career
       medals enabled.
-  - Use the same controls on stock maps and in playable prepared missions
-    with the Featured r130 ZIP (1.3.130) enabled. Neither tool is offered
+  - Eternal provides these five commands on stock maps and uses the same
+    menu for playable prepared missions. The combination with the Featured
+    r130 ZIP (1.3.130) has not been tested. Neither tool is offered
     during deployment, while mounted, as a droideka, while controlling a
     remote, while spectating, in a replay or in multiplayer, including a
     server you host. Restarting or starting the next match clears the
     console state.
-  - Replacement menus cannot add commands, bindings or script entry. Eternal
+  - Other patch commands, bindings and script entry are unsupported. Eternal
     reads the patch's mission lists and draws its own in-match menus.
 - **Large Battlefront II maps.** A crowded Conquest map can leave less room
   for soldiers. The engine limits the larger armies only when needed to fit
