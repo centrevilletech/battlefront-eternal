@@ -155,7 +155,9 @@ impl Live {
         if let Some(chart) = &scene.flight_chart {
             let path = child(root, &format!("maps/{map}/{}", chart.path))?;
             map_image.clone_from(&chart.path);
-            let uploaded = upload(bridge, &path)?;
+            let mut picture = super::art::read_image(&path)?;
+            chart.orient(&mut picture.rgba);
+            let uploaded = upload_image(bridge, &picture)?;
             map_asset = Some(uploaded.0);
             art.insert(map_image.clone(), uploaded);
             flight.chart_extent = Some((chart.center, chart.half));

@@ -202,6 +202,7 @@ impl FlightMap {
                         current: heading(hull.current),
                     }),
                     post_number: None,
+                    post_attacker: None,
                     icon_scale: 1.,
                     subject: id,
                     team,

@@ -8,7 +8,8 @@
 //!   `post_names_2005.tsv` ("Cantina", "Hangar 10"), in Classic and
 //!   Enhanced alike. The original spawn map prints only numbers; players
 //!   asked for names.
-//! - Battlefront II, any other post (a mod map): the game's own number. The
+//! - Battlefront II, other posts: the display name or the world's localized
+//!   place name, then the game's own number if neither is supplied. The
 //!   number is the post's own HUD index property; a post without one takes
 //!   the lowest number still free, in the mission's order. Messages and
 //!   captions read "Command Post 3", the game's own word in the player's
@@ -29,7 +30,7 @@ use bfe_family::GameFamily;
 pub struct PostFacts {
     /// The post's object name (its system name).
     pub name: String,
-    /// The 2004 data's player name, when there is one.
+    /// The player-facing name, when there is one.
     pub display: String,
     /// The editor label (often the system name again).
     pub label: String,
@@ -46,6 +47,8 @@ pub struct PostName {
     pub title: String,
     /// The text the battle maps print beside the post's icon (may be empty).
     pub map: String,
+    /// The number printed by the 2005 expanded map when requested.
+    pub number: Option<u32>,
 }
 
 /// The 2005 HUD index property (its name's hash, as the prepared data keeps it).
@@ -88,17 +91,30 @@ pub fn post_names(family: GameFamily, map: &str, posts: &[PostFacts], word: &str
     let word = word.trim();
     let word = if word.is_empty() { "Command Post" } else { word };
     match family {
-        GameFamily::Swbf2 => numbered(posts)
+        GameFamily::Swbf2 => {
+            // A shipped map's captions are place names, so nothing competes with
+            // the game's own numbers there: the index, else the mission order from zero.
+            let shipped = posts.iter().all(|p| !p.show_index || name_2005(map, &p.name).is_some());
+            numbered(posts)
             .into_iter()
             .zip(posts)
-            .map(|(number, post)| match name_2005(map, &post.name) {
-                Some(name) => PostName { title: name.to_string(), map: name.to_string() },
-                None => PostName {
-                    title: format!("{word} {number}"),
-                    map: if post.show_index { number.to_string() } else { String::new() },
-                },
+            .enumerate()
+            .map(|(at, (number, post))| {
+                let shown = post.show_index.then(|| if shipped { post.index.unwrap_or(at as u32) } else { number });
+                if let Some(name) = name_2005(map, &post.name)
+                    .or_else(|| has_words(&post.display).then(|| post.display.trim()))
+                {
+                    PostName { number: shown, title: name.to_string(), map: name.to_string() }
+                } else {
+                    PostName {
+                        number: shown,
+                        title: format!("{word} {number}"),
+                        map: if post.show_index { number.to_string() } else { String::new() },
+                    }
+                }
             })
-            .collect(),
+            .collect()
+        }
         _ => posts
             .iter()
             .enumerate()
@@ -109,7 +125,7 @@ pub fn post_names(family: GameFamily, map: &str, posts: &[PostFacts], word: &str
                     let words = key_words(&post.name);
                     if words.is_empty() { format!("{} {}", word.to_uppercase(), at + 1) } else { words }
                 };
-                PostName { map: title.clone(), title }
+                PostName { number: None, map: title.clone(), title }
             })
             .collect(),
     }
@@ -203,6 +219,60 @@ fn tokens(key: &str) -> Vec<String> {
     out
 }
 
+fn localized<'a>(strings: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    let id = bfe_render::hud_model2::catalog::text_id(key);
+    strings.get(format!("{id:08x}"))?.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// A port can shorten the world ID while keeping the original level keys.
+/// Only expand an abbreviation when the map title supplies a planet, the
+/// world number agrees and the table names the entire set of posts.
+fn original_level(map: &str, world: &str, posts: &[PostFacts], strings: &serde_json::Value) -> Option<String> {
+    let stem = world.trim_end_matches(|c: char| c.is_ascii_digit());
+    let suffix = &world[stem.len()..];
+    if stem.len() < 2 || suffix.is_empty() || posts.len() < 2 {
+        return None;
+    }
+    let (planet, _) = localized(strings, &format!("mapname.name.{map}"))?.split_once(':')?;
+    let planet = planet.trim().to_ascii_lowercase();
+    let mut letters = planet.bytes();
+    let mut short = stem.bytes().map(|b| b.to_ascii_lowercase());
+    if letters.next() != short.next() || !short.all(|b| letters.any(|c| c == b)) {
+        return None;
+    }
+    // The level can use the full planet name or its three-letter code.
+    for prefix in [planet.as_str(), planet.get(..3)?] {
+        let level = format!("{prefix}{suffix}");
+        if posts.iter().all(|p| localized(strings, &format!("level.{level}.{}", p.name)).is_some_and(has_words)) {
+            return Some(level);
+        }
+    }
+    None
+}
+
+/// Prefer explicit names and the world's own language keys. Never use
+/// an editor label here, as it can still name the post it was copied from.
+pub fn localize_2005(posts: &mut [PostFacts], map: &str, world: &str, strings: &serde_json::Value) {
+    if world.is_empty() {
+        return;
+    }
+    let place = |level: &str, post: &PostFacts| {
+        localized(strings, &format!("level.{level}.{}", post.name)).filter(|s| has_words(s))
+    };
+    let original = if posts.iter().any(|p| has_words(&p.display) || place(world, p).is_some()) {
+        None
+    } else {
+        original_level(map, world, posts, strings)
+    };
+    for post in posts {
+        if !post.name.is_empty() && !has_words(&post.display) {
+            if let Some(name) = place(original.as_deref().unwrap_or(world), post) {
+                post.display = name.to_owned();
+            }
+        }
+    }
+}
+
 /// The facts of one post descriptor of the battle world (`commandPosts[i]`).
 pub fn facts(desc: &bfe_content::Value) -> PostFacts {
     let text = |key: &str| desc.get(key).and_then(bfe_content::Value::as_str).unwrap_or("").to_string();
@@ -271,9 +341,9 @@ mod tests {
             &[post("cp2con", "", Some(3), true), post("CP5Con", "", Some(1), true), post("cp9", "", None, true)],
             "Command Post",
         );
-        assert_eq!(names[0], PostName { title: "Medical Bay".into(), map: "Medical Bay".into() });
+        assert_eq!(names[0], PostName { number: Some(3), title: "Medical Bay".into(), map: "Medical Bay".into() });
         assert_eq!(names[1].title, "Docking Control", "the table is read whatever the key's case");
-        assert_eq!(names[2], PostName { title: "Command Post 2".into(), map: "2".into() }, "a post the table lacks keeps its number");
+        assert_eq!(names[2], PostName { number: Some(2), title: "Command Post 2".into(), map: "2".into() }, "a post the table lacks keeps its number");
         assert_eq!(name_2005("tat2", "cp3"), Some("Cantina"));
         assert_eq!(name_2005("uta1", "con_cp5"), Some("Hangar 10"));
         assert_eq!(name_2005("spa3", "cp1"), Some("Republic Hangar"));
@@ -323,6 +393,74 @@ mod tests {
     }
 
     #[test]
+    fn chart_numbers_match_captions_even_when_the_first_post_has_no_index() {
+        let posts = [None, Some(2), Some(5), Some(1), Some(4), Some(3), Some(0)]
+            .map(|n| post("zone", "", n, true));
+        let names = post_names(GameFamily::Swbf2, "custom", &posts, "Poste");
+        for (expected, name) in [6, 2, 5, 1, 4, 3, 7].into_iter().zip(names) {
+            assert_eq!(name.number, Some(expected));
+            assert_eq!(name.map, expected.to_string());
+            assert_eq!(name.title, format!("Poste {expected}"));
+        }
+    }
+
+    #[test]
+    fn chart_keeps_the_games_own_numbers_on_a_shipped_map() {
+        let numbers = |map, posts: &[PostFacts]| {
+            post_names(GameFamily::Swbf2, map, posts, "Command Post").iter().map(|n| n.number).collect::<Vec<_>>()
+        };
+        // Kamino gives no index: the mission order from zero.
+        let kamino = ["cp1", "cp6", "cp3", "cp2", "cp4", "cp5"].map(|n| post(n, "", None, true));
+        assert_eq!(numbers("kam1", &kamino), [0, 1, 2, 3, 4, 5].map(Some));
+        // On Hoth a hidden control zone comes first and must not use up a number.
+        let mut hoth = vec![post("com_bldg_invisible_controlzone", "", None, false)];
+        hoth.extend([("shield", 5), ("cp5", 4), ("cp6", 1), ("cp3", 2), ("cp4", 3)].map(|(n, i)| post(n, "", Some(i), true)));
+        hoth.push(post("cp7", "", None, true));
+        assert_eq!(numbers("hot1", &hoth), [None, Some(5), Some(4), Some(1), Some(2), Some(3), Some(6)]);
+        // The same objects on an added map share the captions' numbers.
+        assert_eq!(numbers("custom", &kamino), [1, 2, 3, 4, 5, 6].map(Some));
+    }
+
+    #[test]
+    fn chart_looks_up_the_world_and_object_in_the_language_table() {
+        let mut facts = post("cp9", "", Some(1), true);
+        let id = bfe_render::hud_model2::catalog::text_id("level.sky.cp9");
+        let strings = serde_json::json!({(format!("{id:08x}")): " Terrasse\r\n"});
+        localize_2005(std::slice::from_mut(&mut facts), "custom", "other", &strings);
+        assert!(facts.display.is_empty());
+        localize_2005(std::slice::from_mut(&mut facts), "custom", "Sky", &strings);
+        let names = post_names(GameFamily::Swbf2, "custom", &[facts], "Poste");
+        assert_eq!(names[0].title, "Terrasse");
+        assert_eq!(names[0].number, Some(1));
+    }
+
+    #[test]
+    fn chart_expands_a_short_world_id_only_for_a_complete_set_of_names() {
+        let mut posts = [post("cp9", "", None, true), post("cp2", "", None, true)];
+        let key = |s| format!("{:08x}", bfe_render::hud_model2::catalog::text_id(s));
+        let mut strings = serde_json::json!({
+            (key("mapname.name.sk2")): "Sky: Market",
+            (key("level.sky2.cp9")): "Terrasse",
+        });
+        localize_2005(&mut posts, "sk2", "sk2", &strings);
+        assert!(posts[0].display.is_empty());
+        strings[key("level.sky2.cp2")] = "Porte".into();
+        localize_2005(&mut posts, "sk2", "sk1", &strings);
+        assert!(posts[0].display.is_empty());
+        localize_2005(&mut posts, "sk2", "sk2", &strings);
+        assert_eq!(posts[0].display, "Terrasse");
+        assert_eq!(posts[1].display, "Porte");
+    }
+
+    #[test]
+    fn chart_preserves_a_posts_localized_display_name() {
+        let posts = [post("zone", "  Pont supérieur  ", None, true)];
+        let names = post_names(GameFamily::Swbf2, "custom", &posts, "Poste");
+        assert_eq!(names[0].title, "Pont supérieur");
+        assert_eq!(names[0].map, "Pont supérieur");
+    }
+
+    #[test]
     fn a_2005_post_without_an_index_takes_the_lowest_free_number() {
         // Kashyyyk Conquest: cp4con 3 and cp5con 4 carry their numbers;
         // the stock screen prints 1 by cp1con and 2 by cp3con.
@@ -336,7 +474,7 @@ mod tests {
     #[test]
     fn a_2005_post_the_map_leaves_unnumbered_has_no_map_label() {
         let names = post_names(GameFamily::Swbf2, "co2", &[post("cp1ctf", "", None, false)], "");
-        assert_eq!(names[0], PostName { title: "Command Post 1".into(), map: String::new() });
+        assert_eq!(names[0], PostName { number: None, title: "Command Post 1".into(), map: String::new() });
     }
 
     #[test]
