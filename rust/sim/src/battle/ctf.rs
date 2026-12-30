@@ -162,6 +162,8 @@ pub struct Walker {
     /// Held by something (a grip, a throw): he can take nothing.
     pub held: bool,
     pub seat: Seat,
+    /// Inside a landing region of a space battle, with a flag: it goes home (see [`Ctf::step`]).
+    pub landing: bool,
     /// How near across the ground (or, in a craft, in any direction) he must come to a
     /// lying flag to take it: [`PICKUP_REACH`], plus his craft's bound radius in one.
     pub reach: f64,
@@ -316,14 +318,17 @@ impl Ctf {
     }
 
     /// One battle tick: carriers carry, fall or run out of time, lying flags
-    /// count down or are taken, then active regions report who came in.
+    /// count down or are taken, then active regions report who came in. In a
+    /// space battle no flag comes into a hangar: carried or dropped into a
+    /// landing region, it goes home at once.
     pub fn step(&mut self, dt: f64, walkers: &[Walker], events: &mut Vec<Event>) {
         self.walkers.clear();
         self.walkers.extend_from_slice(walkers);
         for index in 0..self.flags.len() {
             let flag = &mut self.flags[index];
             if let Some(carrier) = flag.carrier {
-                match walkers.iter().find(|w| w.character == carrier) {
+                let walker = walkers.iter().find(|w| w.character == carrier);
+                match walker {
                     None => {
                         self.reset(index as u32, events);
                     }
@@ -347,6 +352,9 @@ impl Ctf {
                             }
                         }
                     }
+                }
+                if walker.is_some_and(|w| w.landing) && !self.flags[index].at_home() {
+                    self.reset(index as u32, events);
                 }
             } else if flag.dropped && flag.dropped_left != f64::INFINITY {
                 flag.dropped_left -= dt;
@@ -417,7 +425,7 @@ mod tests {
     use crate::gen::RegionType;
 
     fn walker(slot: u32, team: f64, at: [f64; 3]) -> Walker {
-        Walker { character: Ref::new(slot, 1), team, position: at, alive: true, held: false, seat: Seat::Foot, reach: PICKUP_REACH }
+        Walker { character: Ref::new(slot, 1), team, position: at, alive: true, held: false, seat: Seat::Foot, landing: false, reach: PICKUP_REACH }
     }
 
     fn sphere(at: [f64; 3], r: f64) -> RegionDesc {
@@ -584,6 +592,32 @@ mod tests {
         assert_eq!(ctf.flags[0].carrier, Some(other.character));
         assert!(!ctf.flags[0].dropped);
         assert_eq!(ctf.flags[0].hold_left, ONE_FLAG_HOLD);
+    }
+
+    #[test]
+    fn a_flag_brought_into_a_hangar_goes_home_whether_its_carrier_lives_or_falls_there() {
+        for (alive, seat) in [(true, Seat::Craft), (true, Seat::Foot), (false, Seat::Foot)] {
+            let mut ctf = field();
+            (ctf.space, ctf.gameplay) = (true, Gameplay::OneFlag);
+            let home = ctf.flags[0].home();
+            let mut events = Vec::new();
+            let mut pilot = Walker { seat: Seat::Craft, ..walker(4, 1.0, home) };
+            ctf.step(0.1, &[pilot], &mut events);
+            pilot.position = [0.0, 1.0, 0.0];
+            ctf.step(0.1, &[pilot], &mut events);
+            assert_eq!(ctf.flags[0].carrier, Some(pilot.character));
+            events.clear();
+            ctf.step(0.1, &[Walker { alive, seat, landing: true, ..pilot }], &mut events);
+            assert!(ctf.flags[0].at_home() && ctf.flags[0].position == home, "alive {alive}, {seat:?}");
+            assert_eq!((ctf.flags[0].dropped_left, ctf.flags[0].hold_left), (f64::INFINITY, f64::INFINITY));
+            let reset = Event::FlagChanged { flag: 0, change: FlagChange::Reset };
+            let dropped = Event::FlagChanged { flag: 0, change: FlagChange::Dropped(pilot.character) };
+            assert_eq!(events, if alive { vec![reset] } else { vec![dropped, reset] });
+            // The next soldier takes it from its home.
+            let other = Walker { seat: Seat::Craft, ..walker(5, 1.0, home) };
+            ctf.step(0.1, &[other], &mut events);
+            assert_eq!(ctf.flags[0].carrier, Some(other.character));
+        }
     }
 
     #[test]

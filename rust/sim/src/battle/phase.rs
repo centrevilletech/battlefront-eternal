@@ -25,6 +25,9 @@ pub trait PhaseWorld: SpawningWorld + RulesWorld {
     /// The space battle's flying craft: each pilot's Character with his craft's
     /// bounding sphere (centre, radius). None outside a space battle.
     fn flying(&mut self, _s: &Store, out: &mut Vec<(Ref<Character>, [f64; 3], f64)>) { out.clear(); }
+    /// Whether the craft a Character flies, or else the point `at` where he is,
+    /// lies in a landing region of the space battle. Never outside one.
+    fn in_landing_region(&self, _s: &Store, _who: Ref<Character>, _at: [f64; 3]) -> bool { false }
     /// The Characters carrying a flag after this tick's flag step, for the
     /// soldiers' movement (a carrier may not jet).
     fn flag_carriers(&mut self, _s: &Store, _carriers: &[Ref<Character>]) {}
@@ -204,6 +207,7 @@ pub fn update_battle_with_scratch<W: PhaseWorld + ?Sized>(
 /// (run on its first tick) settles its flags before any soldier can reach one.
 fn step_flags<W: PhaseWorld + ?Sized>(dt: f64, s: &mut Store, world: &mut W, scratch: &mut Scratch, rules: &mut RuleSet) {
     let RuleSet::EventDriven(mode) = rules else { return };
+    let campaign = mode.mission().is_some_and(|(script, _)| script.host().config.is_campaign);
     let Some(ctf) = mode.ctf_mut() else { return };
     scratch.walkers.clear();
     let walkers = &mut scratch.walkers;
@@ -221,16 +225,22 @@ fn step_flags<W: PhaseWorld + ?Sized>(dt: f64, s: &mut Store, world: &mut W, scr
             Some(None) => (Seat::Turret, m.position, PICKUP_REACH),
             Some(Some((at, radius))) => (Seat::Craft, at, PICKUP_REACH + radius),
         };
-        walkers.push(super::ctf::Walker { character, team: m.team, position, alive: m.alive, held: m.held, seat, reach });
+        walkers.push(super::ctf::Walker { character, team: m.team, position, alive: m.alive, held: m.held, seat, landing: false, reach });
     });
     // A pilot in space is where his craft is, and touches with its bounding sphere.
     world.flying(s, &mut scratch.flying);
     for &(character, at, radius) in &scratch.flying {
         let craft = |team| super::ctf::Walker { character, team, position: at, alive: true, held: false,
-            seat: super::ctf::Seat::Craft, reach: super::ctf::PICKUP_REACH + radius };
+            seat: super::ctf::Seat::Craft, landing: false, reach: super::ctf::PICKUP_REACH + radius };
         match scratch.walkers.iter_mut().find(|w| w.character == character) {
             Some(w) => *w = craft(w.team),
             None => if let Some(c) = s.character.get(character) { scratch.walkers.push(craft(c.team)) },
+        }
+    }
+    // A flag brought into a hangar goes home, as in the game, whose campaign missions do not have this rule.
+    if !campaign {
+        for walker in &mut scratch.walkers {
+            walker.landing = ctf.carried_by(walker.character).is_some() && world.in_landing_region(s, walker.character, walker.position);
         }
     }
     scratch.flag_events.clear();
