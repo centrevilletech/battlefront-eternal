@@ -454,6 +454,7 @@ pub(crate) struct BattleFeed {
     charge: Motors,
     clear_mixer: bool,
     prev_mount_active: bool,
+    droideka: bool,
     explosions: Vec<ExplosionProfile>,
     ahead: Vec<bool>,
     gun_ids: Vec<usize>,
@@ -542,6 +543,7 @@ impl BattleFeed {
             charge: Motors::ZERO,
             clear_mixer: false,
             prev_mount_active: false,
+            droideka: false,
             explosions,
             ahead,
             gun_ids,
@@ -604,7 +606,7 @@ impl BattleFeed {
             if self.queue.iter().any(|cue| {
                 matches!(cue, BattleCue::Damage { .. } | BattleCue::ShieldHit { .. })
             }) {
-                mixer.pulses.retain(|pulse| !matches!(pulse.source, Source::Hit(_)));
+                mixer.end_hits();
             }
         }
         for cue in self.queue.drain(..) {
@@ -624,7 +626,7 @@ impl BattleFeed {
                     *death_tail_s = duration + 0.02;
                 }
                 BattleCue::Damage { .. } | BattleCue::ShieldHit { .. } if swbf2 => {
-                    mixer.enqueue(Source::Hit(motors), duration);
+                    mixer.enqueue(Source::Hit(motors, 0.), duration);
                 }
                 BattleCue::Fire(_) if swbf2 => mixer.enqueue(Source::Fire(motors), duration),
                 _ => mixer.push(motors, duration),
@@ -781,13 +783,23 @@ impl BattleFeed {
                 channel: event.channel,
                 tick,
                 predicted: false,
-            }) || self.mounted_feedback.claim(
-                event.owner_generation,
-                seat,
-                event.weapon_id,
-                event.channel,
-                tick,
-            ) {
+            }) {
+                return;
+            }
+            // A droideka's shown round follows the newest server tick, so the
+            // report trails it by the whole round trip and no tick can match.
+            let felt = if self.droideka && event.mount_id == 0 {
+                replaying && self.ahead.get(event.weapon_id) == Some(&true)
+            } else {
+                self.mounted_feedback.claim(
+                    event.owner_generation,
+                    seat,
+                    event.weapon_id,
+                    event.channel,
+                    tick,
+                )
+            };
+            if felt {
                 return;
             }
         } else if event.already_fired(&mut self.mounted_feedback, tick, replaying, &self.ahead) {
@@ -997,6 +1009,7 @@ impl BattleFeed {
             .as_ref()
             .map_or(receiver.own.position, |b| b.position);
         let mut own_pos = self.observe_mount(receiver, hud, body_pos);
+        self.droideka = receiver.own.walker;
         let mut in_space_craft = false;
         let mut in_space_chair = false;
 

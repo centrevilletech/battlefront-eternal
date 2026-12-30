@@ -723,3 +723,51 @@ fn the_next_hit_is_felt_over_both_a_stronger_hit_and_sustained_fire() {
         (75, pulse_for_cue(light).unwrap().0), (200, fire), (400, Motors::ZERO),
     ]);
 }
+
+#[test]
+fn a_weak_hit_one_frame_later_does_not_erase_a_strong_one() {
+    let mut f = feed(GameFamily::Swbf2, "{}");
+    let mut mixer = RumbleMixer::default();
+    let mut sink = Sink::default();
+    let strong = BattleCue::Damage { fraction: 0.75, vehicle: false };
+    let weak = BattleCue::Damage { fraction: 0.05, vehicle: false };
+    let [full, small] = [strong, weak].map(|hit| pulse_for_cue(hit).unwrap().0);
+    f.push(strong);
+    assert_eq!(play(&mut f, &mut mixer, &mut sink), full);
+    // Damage every frame, like a burn. The strong hit lasts for one device
+    // update, then the small ones take over and end soon after the last.
+    for frame in 1..=8 {
+        mixer.advance(0.016);
+        f.push(weak);
+        let motors = play(&mut f, &mut mixer, &mut sink);
+        assert_eq!(motors, if frame <= 3 { full } else { small }, "frame {frame}");
+        assert!(mixer.active_count() <= 5);
+    }
+    mixer.step(0.11, &mut sink);
+    assert_eq!(sink.0, Motors::ZERO);
+}
+
+#[test]
+fn a_droideka_feels_each_shown_round_once_however_late_the_server_reports_it() {
+    let json = r#"{"RecoilStrengthLight":1}"#;
+    let event: WireEvent =
+        serde_json::from_str(r#"{"kind":"shot","ownerId":7,"ownerGeneration":2,"weaponId":1}"#).unwrap();
+    // The round trip in ticks: 100 ms to 400 ms.
+    for late in [6., 12., 24.] {
+        let mut f = feed(GameFamily::Swbf2, json);
+        f.droideka = true;
+        let mut shot = predicted_shot();
+        shot.walker = true;
+        let mut kicks = 0;
+        for round in 0..6 {
+            shot.tick = 60. + 12. * f64::from(round);
+            f.predicted_fire(&shot, 2, false);
+            f.observe_wire_shot(&event, (7, 2), false, shot.tick + late, true);
+            kicks += std::mem::take(&mut f.queue).len();
+        }
+        assert_eq!(kicks, 6, "{late} ticks late");
+        // With nothing shown ahead, the report is all he feels.
+        f.observe_wire_shot(&event, (7, 2), false, 300., false);
+        assert_eq!(f.queue.len(), 1);
+    }
+}
