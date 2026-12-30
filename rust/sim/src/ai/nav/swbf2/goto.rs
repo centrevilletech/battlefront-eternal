@@ -3529,6 +3529,15 @@ impl super::super::route::MapNavigation {
             self.swbf2_ground_stop(h, unit, world);
             return;
         };
+        if h.target == target
+            && h.remembered == remembered
+            && !h.failed
+            && !h.arrived
+            && (self.controls[h.control].executor.is_some() || h.deferred)
+        {
+            h.follow_distance = distance;
+            return;
+        }
         let point = if remembered {
             world.remembered(actor.id).unwrap_or(actor.position)
         } else {
