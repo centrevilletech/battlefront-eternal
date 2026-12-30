@@ -74,7 +74,7 @@ pub fn scale_reinforcements(base: f64, percent: Option<u32>) -> f64 {
     if !base.is_finite() || base < 0.0 || base >= 2147483647.0 {
         return base;
     }
-    ((base as i64).saturating_mul(i64::from(pct)) / 100) as f64
+    (base * f64::from(pct) / 100.0).trunc()
 }
 
 /// Ports new Battle's initial authored tables. Native AI roster admission
