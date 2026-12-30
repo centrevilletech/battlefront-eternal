@@ -84,13 +84,14 @@ fighting, not standing in another post's capture region and not defending
 another post under attack. The owner's team and its friends share these places.
 As many heroes, and friends who do not take posts for the owner's side, may
 come beside them. Each of the two calls is made again after 10 s at the
-earliest, and neither delays the other. The capture meter is what the player sees on the HUD; no hidden enemy
-count is read.
+earliest, and neither delays the other. The capture meter is what the player
+sees on the HUD; no hidden enemy count is read.
 
 The patrol asks every 5 s whether its post is now a spawn point, and draws
 another when it is. At a post under attack the same number of defenders stay
-instead (`Core::enhanced_holds`). Any beyond that number go to another post if
-there is one to take, and so does everyone once the attack is over.
+instead, those nearest to it (`Core::enhanced_holds`). The others may go to
+another post if there is one to take, and so does everyone once the attack is
+over.
 
 Classic only answers once the post has gone neutral: up to 5 of the first 10
 bots found within 60 m, for each team friendly to the last owner. Enhanced

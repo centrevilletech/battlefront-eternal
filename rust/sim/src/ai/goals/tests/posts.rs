@@ -220,6 +220,23 @@ fn enhanced_soldiers_beyond_the_defense_a_post_needs_are_free_to_leave_it() {
 }
 
 #[test]
+fn a_soldier_in_a_post_under_attack_does_not_leave_it_to_those_still_on_their_way() {
+    for (swbf2, called, x) in [(false, 4, 75.0), (true, 6, 110.0)] {
+        let mut bots = vec![soldier(1.0, 0.0, 0.0)];
+        bots.extend((0..called).map(|i| soldier(1.0, x, f64::from(i) * 3.0 - 7.5)));
+        let mut arena = battle(swbf2, true, &bots);
+        let home = add_post(&mut arena, 1.0, 0.0, 0.0, 12.0);
+        add_post(&mut arena, 2.0, -45.0, 0.0, 12.0);
+        for i in 0..bots.len() { send(&mut arena, i, home); }
+        arena.activate();
+        // He asks after five seconds, when none of the others can have come.
+        for _ in 0..420 { step_under_attack(&mut arena, home); }
+        assert!((1..bots.len()).all(|i| arena.w.sim.store.unit.get(arena.units[i]).unwrap().position().x > 12.0));
+        assert!(going_to(&arena, 0, home), "swbf2 {swbf2}: he holds the post until they come");
+    }
+}
+
+#[test]
 fn soldiers_of_two_friendly_teams_share_one_defense() {
     // Four of the owner's team and four locals who hold posts for it, all at the post.
     let (left, fewest, ..) = hold_beside(false, true, 8, 4);

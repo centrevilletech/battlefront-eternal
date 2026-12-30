@@ -4986,7 +4986,8 @@ impl Core {
     }
 
     /// Whether a soldier at a friendly post under attack is one of the defenders it needs, whichever team of its side
-    /// they are on. Those beyond the number `enhanced_defend` calls are free to go for another post.
+    /// they are on: the nearest of them, as many as `enhanced_defend` calls. Those farther off are free to go for
+    /// another post. A defender in the post never leaves it to others who are still on their way.
     fn enhanced_holds<W:AiWorld+?Sized>(&self, w: &W, character: usize, post: usize) -> bool {
         let team = w.character(character).team;
         let owner = goals::owner_of(&w.post(post));
@@ -4994,17 +4995,18 @@ impl Core {
             || !same_side(w, team, owner) || !self.enhanced_serves(w, character, post) {
             return false;
         }
-        let (reach, needed) = self.enhanced_defense();
+        let needed = self.enhanced_defense().1;
         let position = w.post(post).position;
-        let mut others = 0.0;
+        let away = |i: usize| w.character(i).unit.map(|u| v::distance_sq(w.unit_scalars(u).position, position));
+        let Some(own) = away(character) else { return false };
+        let mut nearer = 0.0;
         for i in 0..self.character_count {
-            let c = w.character(i);
-            if i != character && same_side(w, c.team, owner) && self.enhanced_serves(w, i, post)
-                && c.unit.is_some_and(|u| v::distance_sq(w.unit_scalars(u).position, position) <= reach * reach) {
-                others += 1.0;
+            if i != character && same_side(w, w.character(i).team, owner) && self.enhanced_serves(w, i, post)
+                && away(i).is_some_and(|at| at < own || (at == own && i < character)) {
+                nearer += 1.0;
             }
         }
-        others < needed
+        nearer < needed
     }
 
     /// Whether the bot stands in the post he was sent to take, or defends another one of his own side's under attack.
