@@ -1102,20 +1102,25 @@ fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bo
     [at[0], at[1], at[2], yaw]
 }
 
+/// The points a soldier who changes unit at `post` may be put at: its spawn path, else its class spawn points.
+pub(crate) fn change_points(s: &Store, post: Ref<crate::gen::Post>) -> &[[f64; 4]] {
+    let ai = s.post.get(post).expect("a post").ai.as_ref();
+    ai.and_then(|a| a.spawn_path.as_ref()).filter(|path| path.present && !path.points.is_empty()).map(|path| path.points.as_slice())
+        .or_else(|| ai.map(|a| a.class_spawn_world.as_slice())).unwrap_or(&[])
+}
+
 /// Where the 2005 game puts a soldier who changes unit at his own team's post `post` (Classic): at one of the
 /// post's own spawn points, as a spawn there is (its spawn path, else its class spawn points, else the post
 /// itself), never where he stood. No draw is spent: of the points no living hull stands over, the one nearest
-/// `near` (where he stood); of two as near, the earlier in the table's order.
-pub(crate) fn change_point(s: &Store, post: Ref<crate::gen::Post>, near: [f64; 3]) -> [f64; 3] {
-    let p = s.post.get(post).expect("a post");
-    let ai = p.ai.as_ref();
-    let path = ai.and_then(|a| a.spawn_path.as_ref()).filter(|path| path.present && !path.points.is_empty()).map(|path| path.points.as_slice());
-    let points = path.or_else(|| ai.map(|a| a.class_spawn_world.as_slice()).filter(|points| !points.is_empty()));
-    let Some(points) = points else { return p.position };
+/// `near` (where he stood); of two as near, the earlier in the table's order. A point where `held` says scenery
+/// would hold him is passed over as a covered one is.
+pub(crate) fn change_point(s: &Store, post: Ref<crate::gen::Post>, near: [f64; 3], held: &[[f64; 4]]) -> [f64; 3] {
+    let points = change_points(s, post);
+    let Some(first) = points.first() else { return s.post.get(post).expect("a post").position };
     let distance = |at: &[f64; 4]| v8math::hypot3(at[0] - near[0], at[1] - near[1], at[2] - near[2]);
     let mut best: Option<(&[f64; 4], f64)> = None;
     for at in points {
-        if s.vehicle.iter().any(|(_, v)| v.alive && hull_covers(v, [at[0], at[1], at[2]])) {
+        if held.contains(at) || s.vehicle.iter().any(|(_, v)| v.alive && hull_covers(v, [at[0], at[1], at[2]])) {
             continue;
         }
         let d = distance(at);
@@ -1123,7 +1128,7 @@ pub(crate) fn change_point(s: &Store, post: Ref<crate::gen::Post>, near: [f64; 3
             best = Some((at, d));
         }
     }
-    let at = best.map_or(&points[0], |(at, _)| at);
+    let at = best.map_or(first, |(at, _)| at);
     [at[0], at[1], at[2]]
 }
 
@@ -1416,6 +1421,18 @@ mod hull_tests {
         let mut walled = Store::default();
         for x in [10.0, 1.0, 40.0] { walled.vehicle.insert(hull_at(x, true)); }
         assert_eq!(first_clear_of_hulls(&walled, &points, 1, |p| p), points[1]);
+    }
+
+    #[test]
+    fn a_change_of_unit_passes_over_the_nearest_point_where_scenery_would_hold_the_soldier() {
+        let points = vec![[1.0, 0.0, 2.0, 0.0], [10.0, 0.0, 0.0, 0.0], [40.0, 0.0, 0.0, 0.0]];
+        let mut s = Store::default();
+        let path = crate::gen::SpawnPath { present: true, points: points.clone() };
+        let ai = crate::gen::PostAi { spawn_path: Some(path), ..Default::default() };
+        let post = s.post.insert(crate::gen::Post { ai: Some(ai), ..Default::default() });
+        assert_eq!(change_point(&s, post, [0.0; 3], &[]), [1.0, 0.0, 2.0]);
+        assert_eq!(change_point(&s, post, [0.0; 3], &points[..1]), [10.0, 0.0, 0.0]);
+        assert_eq!(change_point(&s, post, [0.0; 3], &points), [1.0, 0.0, 2.0], "all held: the path's first, as when all are covered");
     }
 
     /// Invented spawn points: which of them a soldier would be shut in at (by x), and how often each was asked.
