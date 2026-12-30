@@ -441,3 +441,48 @@ fn a_rider_without_his_seats_clip_stands_on_the_moving_deck() {
         }
     }
 }
+
+#[test]
+fn a_thrown_soldier_has_the_wider_sphere_and_poses_every_frame_inside_it() {
+    let mut u = Units::new();
+    let content = u.load(Input { bones: bones(), clips: vec![clip()], tables: tables(), walker: None });
+    let mut m = [0.; 16];
+    for i in [0, 5, 10, 15] { m[i] = 1.; }
+    let soldier = u.actor(content, &[m; 4]);
+    u.input[f::VERSION] = VERSION as f64;
+    u.input[f::ACTORS] = 1.;
+    u.input[f::HAS_VIEW] = 1.;
+    // One plane of the picture's edge: everything with z under 0 is out of it.
+    for plane in 0..6 { u.input[f::FRUSTUM + plane * 4 + 3] = 100.; }
+    u.input[f::FRUSTUM + 2] = 1.;
+    u.input[f::FRUSTUM + 3] = 0.;
+    let at = f::STRIDE + soldier * i::STRIDE;
+    u.input[at + i::PRESENT] = 1.;
+    u.input[at + i::GENERATION] = 1.;
+    u.input[at + i::ALPHA] = 1.;
+    u.input[at + i::HELD_CLIP] = -1.;
+    u.input[at + i::ROOT_QUATERNION + 3] = 1.;
+    u.input[f::FIRST_PERSON] = -1.;
+    u.input[f::DT] = 1. / 60.;
+    let posed = |u: &mut Units, air: f64, z: f64| {
+        u.input[at + i::AIR] = air;
+        for key in [i::POSITION, i::PREVIOUS_POSITION, i::AUTHORITATIVE_POSITION] { u.input[at + key + 2] = z; }
+        for _ in 0..12 { u.frame(); }
+        let clock = |u: &Units| u.actor_animation(soldier).unwrap().action_time;
+        let start = clock(u);
+        for _ in 0..3 { u.frame(); }
+        clock(u) - start
+    };
+    // Before his body is measured, and in every ordinary state after, the sphere is the usual one.
+    posed(&mut u, 3., 5.);
+    assert_eq!(u.body_radius(soldier), 2.2);
+    u.set_thrown_radius(content, 3.4);
+    assert_eq!(u.body_radius(soldier), 3.4);
+    // 3 m out of the picture a hand or a foot of his may still be in it.
+    assert!((posed(&mut u, 3., -3.) - 3. / 60.).abs() < 1e-9);
+    assert!((posed(&mut u, 3., -4.) - 3. / 60.).abs() > 1e-3);
+    for air in [0., 1., 2.] {
+        posed(&mut u, air, -3.);
+        assert_eq!(u.body_radius(soldier), 2.2, "air {air}");
+    }
+}

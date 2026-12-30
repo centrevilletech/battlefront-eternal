@@ -31,6 +31,10 @@ pub(super) struct Mount {
 }
 
 impl Prepared {
+    pub fn joint(&self) -> usize {
+        self.mount.joint
+    }
+
     pub fn register(self, bridge: &mut Bridge, textures: &[u32]) -> Result<Mount, String> {
         let rows = body::register(bridge, textures, &self.geometry, self.materials)?;
         Ok(Mount { rows, ..self.mount })

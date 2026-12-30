@@ -14,6 +14,7 @@ pub fn check_joints(count: usize) -> Result<(), String> {
 
 pub mod stance;
 
+use crate::{js_max, reach::{extra, Flesh}};
 use bfe_content::{actor::Actor, bin_arrays, zero_hash, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -86,6 +87,14 @@ pub struct Joint {
     pub inverse: Matrix4,
     bind_length: bool,
     scale_translation: bool,
+}
+impl Joint {
+    /// Its place with `local` under its parent's in `world`.
+    fn under(&self, local: &Local, world: &[Matrix4]) -> Matrix4 {
+        let mut m = Matrix4::default();
+        m.compose(&local.position, &local.rotation, &self.scale);
+        self.parent.map_or(m, |p| *world[p].clone().multiply(&m))
+    }
 }
 pub struct Rig {
     pub joints: Vec<Joint>,
@@ -467,6 +476,9 @@ pub struct Clip {
     /// begins and the level way it goes.
     carries: Option<(usize, Vector3, [f64; 2])>,
     pub tracks: Vec<usize>,
+    /// How much farther than the body's usual sphere this clip takes it (metres), as authored and as a throw
+    /// that turns the body about its pelvis. Zero until measured (`Character::measure`).
+    pub reach: [f64; 2],
     channels: Vec<Channel>,
     samples: Rc<[f32]>,
     offset: usize,
@@ -521,6 +533,7 @@ impl Clip {
             travel: [0.; 2],
             carries: None,
             tracks,
+            reach: [0.; 2],
             channels: vec![Channel::Absent; rig.joints.len()],
             samples: archive.samples.clone(),
             offset,
@@ -623,7 +636,6 @@ impl Clip {
         let start = frame.floor() as usize;
         let end = (start + 1).min(self.frames - 1);
         for (track, &i) in self.tracks.iter().enumerate() {
-            let j = &rig.joints[i];
             if !self.owns(i, mask) {
                 continue;
             }
@@ -632,23 +644,28 @@ impl Clip {
             p.rotation.slerp(&b.rotation, frame.fract());
             p.rotation.normalize();
             p.position.lerp(&b.position, frame.fract());
-            // The soldier's own place carries him: the clip's travel comes off.
-            if let Some((_, from, way)) = self.carries.filter(|c| c.0 == i) {
-                let gone = (p.position.x - from.x) * way[0] + (p.position.z - from.z) * way[1];
-                p.position.x -= gone * way[0];
-                p.position.z -= gone * way[1];
-            }
-            if j.bind_length {
-                p.position = j.bind.position;
-            }
-            if j.scale_translation {
-                p.position.multiply_scalar(rig.root_scale);
-            }
-            if self.root_motion && j.parent.is_none() {
-                p.position.x = j.bind.position.x;
-                p.position.z = j.bind.position.z;
-            }
+            self.settle(rig, i, &mut p);
             local[i] = p;
+        }
+    }
+    /// What of a track's place the body takes.
+    fn settle(&self, rig: &Rig, i: usize, p: &mut Local) {
+        let j = &rig.joints[i];
+        // The soldier's own place carries him: the clip's travel comes off.
+        if let Some((_, from, way)) = self.carries.filter(|c| c.0 == i) {
+            let gone = (p.position.x - from.x) * way[0] + (p.position.z - from.z) * way[1];
+            p.position.x -= gone * way[0];
+            p.position.z -= gone * way[1];
+        }
+        if j.bind_length {
+            p.position = j.bind.position;
+        }
+        if j.scale_translation {
+            p.position.multiply_scalar(rig.root_scale);
+        }
+        if self.root_motion && j.parent.is_none() {
+            p.position.x = j.bind.position.x;
+            p.position.z = j.bind.position.z;
         }
     }
 }
@@ -787,7 +804,85 @@ impl Character {
     }
 }
 
+impl Character {
+    /// Each joint's place at rest, the mesh's own where it has one.
+    pub fn rest(&self) -> Vec<Matrix4> {
+        let mut world = vec![Matrix4::default(); self.rig.joints.len()];
+        for &i in &self.rig.order {
+            let joint = &self.rig.joints[i];
+            world[i] = if i < self.rig.mesh_joints { *joint.inverse.clone().invert() } else { joint.under(&joint.bind, &world) };
+        }
+        world
+    }
+
+    /// Fill every clip's `reach`: what a sphere of `radius` about `centre` (over the body's feet) lacks to hold
+    /// `flesh`. What is `worn` at a joint, by how far it reaches from there, counts for a throw only.
+    pub fn measure(&mut self, flesh: &Flesh, worn: &[(usize, f64)], centre: Vector3, radius: f64) {
+        let Self { rig, clips, .. } = self;
+        let Some(pivot) = rig.root.or_else(|| rig.order.first().copied()) else { return };
+        let mut loaded = flesh.clone();
+        for &(joint, arm) in worn {
+            loaded.wear(joint, arm);
+        }
+        let turned = |flesh: &Flesh, lengths: &[f64]| flesh.turned(pivot, |i| rig.joints[i].parent, lengths);
+        let usual = [flesh, &loaded].map(|f| turned(f, &[]));
+        let mut lengths = vec![0.; rig.joints.len()];
+        let mut world = vec![Matrix4::default(); rig.joints.len()];
+        let mut local = vec![Local::default(); rig.joints.len()];
+        let mut line: Vec<_> = rig.chain(pivot).collect();
+        line.reverse();
+        for clip in clips {
+            // Most bones keep their own length whatever the clip says.
+            lengths.fill(0.);
+            let mut longer = false;
+            for (track, &i) in clip.tracks.iter().enumerate() {
+                let joint = &rig.joints[i];
+                if i == pivot || joint.bind_length || joint.parent.is_none() {
+                    continue;
+                }
+                for frame in 0..clip.frames {
+                    lengths[i] = js_max(lengths[i], clip.key(track, frame).position.length());
+                }
+                longer |= lengths[i] > joint.bind.position.length() + 1e-3;
+            }
+            let [bare, loaded] = if longer { [flesh, &loaded].map(|f| turned(f, &lengths)) } else { usual };
+            // The pelvis's way bounds the whole body's: most clips keep it near the feet and need no closer look.
+            let mut lead = 0.;
+            for frame in 0..clip.frames {
+                clip.pose_line(rig, frame, &line, &mut local, &mut world);
+                let mut at = Vector3::default();
+                at.set_from_matrix_position(&world[pivot]);
+                lead = js_max(lead, at.distance_to(&centre));
+            }
+            clip.reach = [0., extra(lead + loaded, radius)];
+            if lead + bare <= radius {
+                continue;
+            }
+            let mut most = 0.;
+            for frame in 0..clip.frames {
+                clip.pose_line(rig, frame, &rig.order, &mut local, &mut world);
+                most = js_max(most, flesh.farthest(&world, &centre));
+            }
+            clip.reach[0] = extra(most, radius);
+        }
+    }
+}
+
 impl Clip {
+    /// Place `joints`, each after its parent, as key `frame` has them with the body's feet at the origin.
+    fn pose_line(&self, rig: &Rig, frame: usize, joints: &[usize], local: &mut [Local], world: &mut [Matrix4]) {
+        for &i in joints {
+            local[i] = rig.joints[i].bind;
+        }
+        for (track, &i) in self.tracks.iter().enumerate().filter(|(_, i)| joints.contains(i)) {
+            local[i] = self.key(track, frame);
+            self.settle(rig, i, &mut local[i]);
+        }
+        for &i in joints {
+            world[i] = rig.joints[i].under(&local[i], world);
+        }
+    }
+
     /// Bind the authored tracks to the fixed-world pose accumulator. Keep its
     /// sample format and per-joint ownership independent of a display clock.
     pub fn simulation_clip(&self) -> crate::Clip {

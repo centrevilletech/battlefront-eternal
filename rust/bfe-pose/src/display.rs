@@ -15,7 +15,7 @@
 //! authored translations; other joints retain their own bind lengths.
 //!
 use crate::rig::skeleton::Skeleton;
-use crate::{js_max as max, js_min as min, Clip, Pose};
+use crate::{js_max as max, js_min as min, reach::Flesh, Clip, Pose};
 use three::{Matrix4, NodeId, Quaternion, TransformNode, TransformTree, Vector3};
 use v8math::{atan2, cos, hypot, pow, sin};
 
@@ -313,6 +313,47 @@ impl DisplayRig {
             b.position
                 .set(pose.out[o + 4], pose.out[o + 5], pose.out[o + 6]);
         }
+    }
+}
+
+impl Tables {
+    /// The clips a soldier flies with after a blast.
+    fn flights(&self) -> [usize; 5] {
+        let [front, back] = self.thrown.map(|way| first(way[0], self.fall));
+        [front, back, self.fling[FLY_LEFT], self.fling[FLY_RIGHT], self.fling[FLAIL]]
+    }
+
+    /// The farthest `flesh` can be from `centre` (over the body's feet) while a blast turns the body about its
+    /// pelvis. None for a body without such clips.
+    pub fn thrown_reach(&self, skeleton: &Skeleton, clips: &[DisplayClip], flesh: &Flesh, centre: Vector3) -> Option<f64> {
+        let mut rig = DisplayRig::new(skeleton);
+        let mut pose = Pose::new(rig.bones.len(), rig.root_bone as i32);
+        let parent = |i: usize| usize::try_from(skeleton.parents[i]).ok();
+        let mut lengths = vec![0.; rig.bones.len()];
+        let mut lead = None;
+        for clip in self.flights().into_iter().filter_map(|clip| clips.get(clip)) {
+            for frame in 0..clip.sample.frames {
+                pose.clear();
+                pose.add(&clip.sample, frame as f64 / clip.sample.fps, 1., false);
+                rig.apply(&mut pose);
+                for &(i, bind) in &rig.bind_lengths {
+                    rig.tree.node_mut(rig.bones[i]).position = bind;
+                }
+                rig.tree.update_matrix_world(rig.root, true);
+                let at = |i: usize| {
+                    let mut p = Vector3::default();
+                    p.set_from_matrix_position(&rig.tree.node(rig.bones[i]).matrix_world);
+                    p
+                };
+                lead = Some(max(lead.unwrap_or(0.), at(rig.spin_bone).distance_to(&centre)));
+                for (i, length) in lengths.iter_mut().enumerate() {
+                    if let Some(p) = parent(i) {
+                        *length = max(*length, at(i).distance_to(&at(p)));
+                    }
+                }
+            }
+        }
+        Some(lead? + flesh.turned(rig.spin_bone, parent, &lengths))
     }
 }
 
@@ -1098,6 +1139,10 @@ impl Animator {
             }
         }
     }
+    /// Whether a throw still moves him: not yet back on his feet or at rest.
+    pub fn tossed(&self) -> bool {
+        self.flung() && self.action != Action::ThrownRest
+    }
     /// Whether a throw still has him: in the air, tumbling, sliding, getting up or at rest.
     fn flung(&self) -> bool {
         matches!(self.action, Action::Thrown | Action::Tumble | Action::ThrownLand | Action::GetUp | Action::ThrownRest)
@@ -1629,6 +1674,14 @@ mod tests {
             let e = rig.tree.node(rig.bones[i]).matrix_world.elements;
             Vector3::new(e[12], e[13], e[14])
         };
+        // The sphere for this reaches from its middle to the pelvis, and from there to the top of his head.
+        let rest = [0., 1.2, 1.2, 1.8].map(|y| Matrix4 { elements: place(y) });
+        let crown = Vector3::new(0., 2., 0.);
+        let flesh = Flesh::new(&rest, [(3, crown)].into_iter());
+        let middle = Vector3::new(0., 0.9, 0.);
+        let reach = tables.thrown_reach(&skel, &clips, &flesh, middle).unwrap();
+        assert!((reach - (0.4 + 0.6 + 0.2)).abs() < 1e-6, "{reach}");
+        assert!(tables.thrown_reach(&skel, &[], &flesh, middle).is_none());
         for (x, z) in [(0., -6.5), (0., 6.5), (6.5, 0.), (-6.5, 0.)] {
             let mut rig = DisplayRig::new(&skel);
             let mut anim = Animator::new(&rig, clips.len());
