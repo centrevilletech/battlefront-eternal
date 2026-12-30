@@ -445,6 +445,63 @@ impl Shot {
     }
 }
 
+/// A 2005 class's stealth field as a weapon that shows its use: its place in
+/// the battle's weapon list, the id its sounds and clips go by, and its trigger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StealthDevice {
+    pub def: usize,
+    pub weapon: usize,
+    pub channel: usize,
+}
+impl StealthDevice {
+    fn new(defs: &bfe_content::defs::Defs, class: &bfe_content::defs::ClassDef, slot: usize) -> Option<Self> {
+        let &def = class.weapons.get(slot)?;
+        let weapon = defs.weapons.get(def)?;
+        let channel = weapon.record.get("channel").and_then(bfe_content::Value::as_f64).unwrap_or(0.) as usize;
+        Some(Self { def, weapon: weapon.registry_id? as usize, channel })
+    }
+}
+
+/// The player's own stealth field, as his predicted weapons show it.
+#[derive(Default)]
+struct OwnStealth {
+    life: [f64; 3],
+    /// Whether it was on when last read; none before the first reading of a life.
+    on: Option<bool>,
+    /// The server's tick at that reading.
+    read: f64,
+    /// It was switched on in this frame.
+    cue: bool,
+    /// Counts those frames, for an owner that looks more than once in one.
+    serial: u32,
+}
+impl OwnStealth {
+    fn begin(&mut self, life: [f64; 3]) {
+        self.cue = false;
+        if self.life != life {
+            (self.life, self.on, self.read) = (life, None, f64::NEG_INFINITY);
+        }
+    }
+    fn switch_on(&mut self) {
+        self.cue = true;
+        self.serial = self.serial.wrapping_add(1);
+    }
+    fn predicted(&mut self, on: bool, tick: f64) {
+        if on && self.on == Some(false) {
+            self.switch_on();
+        }
+        (self.on, self.read) = (Some(on), tick);
+    }
+    /// The server's report shows a press only while the prediction does not:
+    /// a press it showed is reported a round trip later.
+    fn reported(&mut self, tick: f64) {
+        if !self.cue && tick - self.read > STEALTH_REPORT_TICKS {
+            self.switch_on();
+        }
+    }
+}
+const STEALTH_REPORT_TICKS: f64 = 60.;
+
 /// The wire kind is part of the identity. Hulls and emplacements can have
 /// the same id and generation. Slots select weapons, channels identify rounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -562,6 +619,8 @@ pub struct Replay {
     pub swbf2_classes: Vec<Option<bfe_sim::movement::soldier::swbf2::Tuning>>,
     /// The 2005 stealth field of each class that has one.
     swbf2_stealth: Vec<Option<bfe_sim::units::infantry::CloakDef>>,
+    stealth_devices: Vec<Option<StealthDevice>>,
+    stealth: OwnStealth,
     /// Per-class 2005 melee combo machines for own-hero prediction.
     swbf2_melee_machines: Vec<Option<bfe_sim::combat::combo::ComboMachine>>,
     /// Retained per-frame scratch copying pending 2005 controls without allocating.
@@ -809,10 +868,12 @@ impl Replay {
         owner.reserve_native(4096, 32);
         // A 2005 battle's soldier classes, by the rule its admission reads them.
         let mut swbf2_stealth = Vec::new();
+        let mut stealth_devices = Vec::new();
         let (mut swbf2_classes, mut swbf2_melee_machines, mut swbf2_refused) = (Vec::new(), Vec::new(), None);
         if content.content.battle.family == bfe_family::GameFamily::Swbf2 {
             swbf2_classes = vec![None; defs.registry.classes.len() + 1];
             swbf2_stealth = vec![None; swbf2_classes.len()];
+            stealth_devices = vec![None; swbf2_classes.len()];
             swbf2_melee_machines = vec![None; defs.registry.classes.len() + 1];
             for c in super::checkpoint::player_classes(&defs) {
                 match bfe_sim::movement::soldier::swbf2::classes::of_class(&content.content, &defs, c) {
@@ -820,7 +881,9 @@ impl Replay {
                         if let Some(id) = c.registry_id {
                             if let Some(slot) = swbf2_classes.get_mut(id as usize) {
                                 *slot = Some(tuning);
-                                swbf2_stealth[id as usize] = bfe_sim::units::infantry::cloak_def(&c.record);
+                                let field = bfe_sim::units::infantry::cloak_def(&c.record);
+                                swbf2_stealth[id as usize] = field;
+                                stealth_devices[id as usize] = field.and_then(|field| StealthDevice::new(&defs, c, field.arsenal_index));
                             }
                             let side = defs.names.text(c.side);
                             if let (Some(slot), Ok(Some(machine))) = (
@@ -867,6 +930,8 @@ impl Replay {
             classes,
             swbf2_classes,
             swbf2_stealth,
+            stealth_devices,
+            stealth: OwnStealth::default(),
             swbf2_melee_machines,
             swbf2_cmd_controls: Vec::with_capacity(COMMANDS),
             swbf2_refused,
@@ -1102,7 +1167,9 @@ impl Replay {
     /// On foot in a local 2005 battle, draw the same movement interval we
     /// already replay for firing. Keep the sender's per-frame mouse preview.
     pub(crate) fn present_local(&mut self, r: &Receiver, sender: &Sender, dt: f64) {
+        self.stealth.begin([r.epoch, r.own.id, r.own.generation]);
         self.present_local_view(r, sender, dt);
+        self.note_reported_stealth(r);
         self.recon_shots.frame(r);
     }
     fn present_local_view(&mut self, r: &Receiver, sender: &Sender, dt: f64) {
@@ -1199,7 +1266,9 @@ impl Replay {
     pub fn frame(&mut self, r: &Receiver, sender: &Sender) {
         self.followed = false;
         self.local_prediction = false;
+        self.stealth.begin([r.epoch, r.own.id, r.own.generation]);
         let predicted = self.predict(r, sender);
+        self.note_reported_stealth(r);
         self.recon_shots.frame(r);
         let Err(reason) = predicted else {
             self.note_restored_repair(r, sender);
@@ -1530,9 +1599,44 @@ impl Replay {
                 let weapons: Vec<bfe_sim::store::DefId> = self.weapons().map(|w| w.def).collect();
                 push_infantry_shots(&mut shots, &self.owner.output, &result, &weapons, sender);
                 self.shots = shots;
+                drop(collision);
+                self.note_predicted_stealth(r);
             }
         }
         Ok(())
+    }
+
+    // The field's phase is the shot pattern of its device's row: 0 while it is off.
+    fn note_predicted_stealth(&mut self, r: &Receiver) {
+        let Some(device) = self.stealth_devices.get(r.own.class).copied().flatten() else { return };
+        let (rows, _) = self.owner.swbf2_weapons();
+        if let Some(row) = rows.iter().find(|row| row.def.0 as usize == device.def + 1) {
+            self.stealth.predicted(row.pattern != 0., r.latest);
+        }
+    }
+    fn note_reported_stealth(&mut self, r: &Receiver) {
+        if r.publications.stealth_on().contains(&(r.own.id as u32, r.own.generation as u32)) {
+            self.stealth.reported(r.latest);
+        }
+    }
+    /// The stealth field that soldier `id` of `class` switched on in this
+    /// frame. The player's own shows with his press, everyone else's with the
+    /// server's report. Nothing else a field does has a sound or a clip.
+    pub(crate) fn stealth_cue(&self, r: &Receiver, id: (u32, u32), class: usize) -> Option<StealthDevice> {
+        let on = if id == (r.own.id as u32, r.own.generation as u32) {
+            self.stealth.cue
+        } else {
+            r.publications.stealth_on().contains(&id)
+        };
+        on.then(|| self.stealth_devices.get(class).copied().flatten()).flatten()
+    }
+    pub(crate) fn stealth_serial(&self) -> u32 { self.stealth.serial }
+    #[cfg(test)]
+    pub(crate) fn set_test_stealth(&mut self, class: usize, device: StealthDevice, pressed: bool) {
+        self.stealth_devices.resize(self.stealth_devices.len().max(class + 1), None);
+        self.stealth_devices[class] = Some(device);
+        self.stealth.cue = false;
+        if pressed { self.stealth.switch_on(); }
     }
 
     fn released_prepare_infantry(&mut self, r: &Receiver) -> Result<bool, &'static str> {
@@ -1662,6 +1766,30 @@ mod restored_repair_tests {
         let primary_facts = [(false, 0, 0.), (true, 0, 0.25)];
         assert_eq!(restored_repair_in(&rows, &primary_facts, true, [true, false]), Some(1));
         assert_eq!(restored_repair_in(&rows, &primary_facts, true, [false, true]), None);
+    }
+
+    #[test]
+    fn the_servers_report_of_a_stealth_press_shows_only_without_a_prediction() {
+        let mut own = super::OwnStealth::default();
+        let life = [1., 3., 1.];
+        // Each frame's own reading (none: no prediction ran) and whether the server reported a press.
+        let mut frame = |life, tick, on: Option<bool>, report| {
+            own.begin(life);
+            if let Some(on) = on { own.predicted(on, tick); }
+            if report { own.reported(tick); }
+            own.cue
+        };
+        assert!(!frame(life, 10., Some(true), false), "on when first seen");
+        assert!(!frame(life, 11., Some(false), false));
+        assert!(frame(life, 20., Some(true), false), "the press");
+        assert!(!frame(life, 21., Some(true), false));
+        assert!(!frame(life, 30., Some(true), true), "its report");
+        assert!(!frame(life, 31., None, true), "its report as the prediction stops");
+        assert!(frame(life, 200., None, true), "a press no prediction showed");
+        let next = [1., 3., 2.];
+        assert!(!frame(next, 201., Some(true), false), "his next life");
+        assert!(!frame(next, 202., Some(false), false));
+        assert!(frame(next, 203., Some(true), false));
     }
 
     #[test]
