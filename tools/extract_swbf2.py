@@ -404,6 +404,19 @@ def _update_manifest_flight_bounds(bounds, manifest):
             _update_bounds(bounds, (cx, y, cz))
 
 
+def _manifest_fish(manifests):
+    """The fish of each recorded mission that has any, by script name."""
+    from zero_lua import fish_types
+    found = {}
+    for manifest in manifests or ():
+        if isinstance(manifest, dict) and manifest.get("script"):
+            fish = fish_types((call.get("function") or call.get("name") or "", call.get("args") or ())
+                              for call in manifest.get("calls") or ())
+            if fish:
+                found[manifest["script"]] = fish
+    return found
+
+
 def _manifest_asteroid_requests(manifests):
     """Asteroid class names requested by FillAsteroidRegion / FillAsteroidPath
     calls in recorded mission manifests, in first-seen order (case-folded)."""
@@ -1426,6 +1439,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         terrain_buckets,
         side_archive,
         tree_lines,
+        write_fish,
         write_textures,
     )
 
@@ -1894,6 +1908,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     wanted_tex.add(minimap_texture)
     texture_paths = _write_textures_once(write_textures, textures, wanted_tex, out / "textures")
     texture_paths.update(reflection_paths)
+    write_fish(name, textures, _manifest_fish(manifests))
     if with_scenery:
         _write_water(name, separate_water if water is None else None, textures)
         _write_haze(name, data, scenery_records, classes_by_lower, textures)

@@ -365,8 +365,13 @@ def mission_setup(chunk):
 def mission_fish(chunk):
     """The fish a mission puts in its map's water: each type's picture and
     length in metres (SetNumFishTypes, SetFishType), only ever drawn."""
+    return fish_types(calls(load(chunk)))
+
+
+def fish_types(script_calls):
+    """The fish that a mission's (name, arguments) calls set up, for either game."""
     count, kinds = 0, {}
-    for name, args in calls(load(chunk)):
+    for name, args in script_calls:
         if name == "SetNumFishTypes" and args and type(args[0]) in (float, int):
             count = int(min(args[0], 3)) if math.isfinite(args[0]) and args[0] > 0 else 0
         elif name == "SetFishType" and len(args) >= 3:

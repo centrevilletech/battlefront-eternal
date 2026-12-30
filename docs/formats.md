@@ -1461,11 +1461,13 @@ as a hint and uses the requested count within the limits above. Objects
 drift freely. Destroyed objects cannot be repaired or respawned. A
 `ChildAsteroid` reference alone does not spawn fragments.
 
-### Fish in 2004 battles
+### Fish
 
 A mission script puts fish in its map's water with `SetNumFishTypes(n)` (up
 to three) and `SetFishType(index, length, texture)`. Kashyyyk: Docks and
-Yavin 4: Temple do, each with one type 0.8 m long. The optional
+Yavin 4: Temple do in the 2004 game, each with one type 0.8 m long. The 2005
+game reads the same two calls the same way, and its fish swim and
+float up after a blast alike. The optional
 `maps/<map>/fish/fish.json` lists the types by mission in `missions`.
 Each type has a `texture` name and a `size` in metres. The `textures`
 table maps each name to a picture beside this file. The whole folder is

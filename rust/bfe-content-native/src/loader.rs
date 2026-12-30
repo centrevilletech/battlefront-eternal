@@ -70,7 +70,7 @@ pub struct BattleContent {
     pub mission_bird_flock: Option<Authored>,
     /// A joined battle's team names and alliances, which its script alone declares.
     pub mission_team_sides: Option<Authored>,
-    /// The fish this battle's 2004 mission puts in the water.
+    /// The fish this battle's mission puts in the water.
     pub fish: Vec<crate::placed::fish::Kind>,
     pub(crate) prop_attributes: Vec<u8>,
     pub map: Value,
@@ -987,6 +987,7 @@ impl Loader {
         append_pack_swbf2(&mut models, &effect_models, "effects/", &|name| {
             effect_textures.get(&name.to_lowercase()).cloned()
         }, &mut textures)?;
+        let fish = mission_fish(&mut textures, &map_path, mission);
         let sky_flyers = scenery::sky(&mut textures, &map_path, mission, &mut models).unwrap_or_else(|e| {
             eprintln!("Skipping the {map} sky traffic: {e}");
             None
@@ -1091,7 +1092,7 @@ impl Loader {
             mission_camera_shots,
             mission_bird_flock,
             mission_team_sides: None,
-            fish: Vec::new(),
+            fish,
             content,
             map: metadata,
             world,
