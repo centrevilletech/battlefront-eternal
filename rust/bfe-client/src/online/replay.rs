@@ -647,6 +647,8 @@ pub struct Replay {
     // ShotDelay in seconds), by place in the weapon list, and the repair
     // tool the last correction left firing (its definition and life).
     repair_facts: Vec<(bool, u8, f64)>,
+    // Whether each one fires, or repairs, for as long as its trigger is held.
+    repeats: Vec<bool>,
     restored_repair_note: Option<(usize, f64)>,
     walker_next: f64,
     walker_ahead: bool,
@@ -913,6 +915,7 @@ impl Replay {
                     )
                 })
                 .collect(),
+            repeats: defs.weapons.iter().map(|weapon| repeats(&weapon.record)).collect(),
             restored_repair_note: None,
             walker_next: 0.,
             walker_ahead: false,
@@ -1011,6 +1014,20 @@ impl Replay {
         }
         let at = self.weapon_at + 1 + self.weapon_count * bfe_sim::gen::Weapon::WORDS;
         self.owner.output.get(at..at + 2).map_or([0.; 2], |v| [v[0], v[1]])
+    }
+    /// For each trigger of a soldier on foot, whether the weapon in his hand goes on by itself while it is held.
+    pub fn repeating(&self) -> [bool; 2] {
+        let mut repeating = [false; 2];
+        if self.fleet.identity.is_some() { return repeating; }
+        let (selected, mut seen) = (self.selected(), [0usize; 2]);
+        for weapon in self.weapons() {
+            let def = (weapon.def.0 as usize).wrapping_sub(1);
+            let (Some(&(_, channel, _)), Some(&repeats)) = (self.repair_facts.get(def), self.repeats.get(def)) else { continue };
+            let Some(seen) = seen.get_mut(usize::from(channel)) else { continue };
+            if *seen as f64 == selected[usize::from(channel)] { repeating[usize::from(channel)] = repeats; }
+            *seen += 1;
+        }
+        repeating
     }
     /// Tick of the latest predicted soldier body stored in `self.body`.
     pub fn shown_tick(&self) -> f64 {
@@ -1629,6 +1646,16 @@ fn collision_mut(c: &Collision) -> std::cell::RefMut<'_, Box<CollisionOwner>> {
     c.borrow_mut()
 }
 
+/// Whether a weapon goes on by itself while its trigger is held: a gun that is neither single shot nor charged, or a repair
+/// tool. Anything else needs a press for each thing it does, or is not known to do without: grenades, mines, packs,
+/// rockets, blades, shields, stealth fields and powers.
+fn repeats(record: &bfe_content::Value) -> bool {
+    fn base(value: Option<&bfe_content::Value>) -> &str { value.and_then(|v| v.get("base")).and_then(bfe_content::Value::as_str).unwrap_or("") }
+    let none = |key: &str| record.get(key).is_none_or(|v| v.is_null() || v.as_f64() == Some(0.));
+    let kind = base(Some(record));
+    (kind.eq_ignore_ascii_case("cannon") || kind.eq_ignore_ascii_case("repair")) && none("TriggerSingle") && none("MaxPressedTime")
+        && (none("channel") || !bfe_sim::combat::powers::def::is_power(kind, base(record.get("ordnance"))))
+}
 /// The repair tool in the hand, from an arsenal as a correction restored
 /// it (not as this client replayed it: the replay has no repair target, so
 /// its copy stops firing at the next `ShotDelay` boundary). `facts` is each
@@ -1686,6 +1713,27 @@ mod restored_repair_tests {
         assert_eq!(restored_repair_in(&rows, &primary_facts, true, [false, true]), None);
     }
 
+    #[test]
+    fn only_guns_that_fire_while_held_and_repair_tools_go_on_by_themselves() {
+        for (record, goes_on) in [
+            (r#"{"base":"cannon","channel":0}"#, true),
+            (r#"{"base":"cannon","TriggerSingle":0,"MaxPressedTime":0}"#, true),
+            (r#"{"base":"repair","channel":1}"#, true),
+            (r#"{"base":"cannon","channel":0,"ordnance":{"base":"emitterordnance"}}"#, true),
+            (r#"{"base":"cannon","channel":1,"ordnance":{"base":"emitterordnance"}}"#, false),
+            (r#"{"base":"cannon","TriggerSingle":1}"#, false),
+            (r#"{"base":"cannon","MaxPressedTime":0.5}"#, false),
+            (r#"{"base":"launcher"}"#, false),
+            (r#"{"base":"grenade"}"#, false),
+            (r#"{"base":"detonator"}"#, false),
+            (r#"{"base":"shield"}"#, false),
+            (r#"{"base":"invisibility"}"#, false),
+            (r#"{"base":"melee"}"#, false),
+            (r#"{}"#, false),
+        ] {
+            assert_eq!(super::repeats(&bfe_content::json::parse(record).unwrap()), goes_on, "{record}");
+        }
+    }
     #[test]
     fn a_presented_frame_notes_the_restored_tool_and_lets_go_with_the_button() {
         use super::super::{

@@ -201,6 +201,8 @@ pub struct Sender {
     heard: Heard,
     /// For how many more commands the triggers stay up after the server released them.
     triggers_up: u32,
+    /// The primary and the secondary one.
+    triggers: [Trigger; 2],
     extra: f64,
     cooldown: u32,
     calm: u32,
@@ -355,13 +357,28 @@ const STATE_TICKS: f64 = 3.;
 /// How many commands the triggers stay up after a silence. The screen can be a tick or two past the first new command,
 /// and a round fired on a tick already drawn would not be seen.
 const TRIGGERS_UP: u32 = 3;
-const TRIGGER_HOLDS: u32 = 1 << ClientHeld::Primary as u32 | 1 << ClientHeld::Secondary as u32;
-const TRIGGER_PRESSES: u32 = 1 << crate::generated_input::ClientAction::FirePrimary as u32
-    | 1 << crate::generated_input::ClientAction::FireSecondary as u32;
-/// The keys that move a soldier or fire his weapons, and the presses that do.
-const CUT_OFF_HOLDS: u32 = TRIGGER_HOLDS | 1 << ClientHeld::Forward as u32 | 1 << ClientHeld::Backward as u32 | 1 << ClientHeld::Right as u32
+/// The keys that move a soldier, and the presses that do.
+const CUT_OFF_HOLDS: u32 = 1 << ClientHeld::Forward as u32 | 1 << ClientHeld::Backward as u32 | 1 << ClientHeld::Right as u32
     | 1 << ClientHeld::Left as u32 | 1 << ClientHeld::Space as u32 | 1 << ClientHeld::Sprint as u32;
-const CUT_OFF_PRESSES: u32 = TRIGGER_PRESSES | 1 << crate::generated_input::ClientAction::Jump as u32 | 1 << ROLL as u32;
+const CUT_OFF_PRESSES: u32 = 1 << crate::generated_input::ClientAction::Jump as u32 | 1 << ROLL as u32;
+/// A press he made and let go of while the triggers had to stay up is sent if they may go down within this many commands,
+/// a third of a second. States need part of that to come back. A press older than that is forgotten.
+const PRESS_WAITS: u32 = 20;
+/// One trigger of the soldier, as the player holds it and as his commands may say it.
+#[derive(Clone, Copy, Default)]
+struct Trigger {
+    /// He held it in the last command.
+    down: bool,
+    /// The same hold was down in a silence. The server has released it, so it counts as let go until he presses again.
+    spent: bool,
+    /// He has changed the weapon during that hold, so `repeats` may be about another one.
+    changed: bool,
+    /// He pressed it while it had to stay up, and the press is still to be sent: for how many more commands, once he
+    /// lets go of it.
+    waiting: u32,
+    /// The weapon it fires goes on by itself for as long as it is held (see [`Sender::note_repeating`]).
+    repeats: bool,
+}
 /// What the server's states say about which of the player's commands reach it.
 #[derive(Default)]
 struct Heard {
@@ -465,6 +482,7 @@ impl Sender {
             local: false,
             heard: Heard::default(),
             triggers_up: 0,
+            triggers: Default::default(),
             extra: 0.,
             cooldown: 0,
             calm: 0,
@@ -733,6 +751,7 @@ impl Sender {
             self.ahead = 0.;
             (self.heard.tick, self.heard.back, self.heard.asked) = (receiver.own.tick, receiver.own.tick, 0.);
             (self.heard.released, self.triggers_up) = (false, 0);
+            for trigger in &mut self.triggers { (trigger.spent, trigger.changed, trigger.waiting) = (false, false, 0); }
         }
         let mut n = 0;
         for at in 0..self.edge_count {
@@ -779,9 +798,11 @@ impl Sender {
             return self.history.heard();
         }
         let back = state > self.heard.state + 2. * STATE_TICKS;
-        if back { (self.heard.back, self.heard.asked) = (state, 0.); }
-        self.heard.state = state;
         let news = sequence != self.heard.sequence;
+        // Another gap says nothing new while the server has his keys released and reports no command since. Were each one
+        // to start the wait again, a link that lets single states through would never show that his commands are lost.
+        if back && (news || !self.heard.released) { (self.heard.back, self.heard.asked) = (state, 0.); }
+        self.heard.state = state;
         if news {
             // After a gap this state may report a command applied long before it. One command is made every tick, so
             // counting back from the newest one gives the tick it was applied on.
@@ -810,12 +831,48 @@ impl Sender {
         asked != 0. && state > asked.max(back + trip + self.extra) + 2. * STATE_TICKS
     }
     /// Whether the server may no longer receive the soldier's commands. Either its states show that they are lost, or
-    /// nothing at all has come from it for so long that it has released his keys if they are.
+    /// nothing at all has come from it for so long that it has released his keys if they are. The second holds whatever
+    /// the last state said: it may have come alone.
     fn cut_off(&mut self, receiver: &Receiver, rtt: f64, now: f64) -> bool {
         self.heard.trip = rtt.clamp(0., 1000.) * 0.06;
         if self.local || !on_foot(receiver) { return false; }
-        if self.let_go(receiver) { return self.deaf(); }
-        receiver.silent_ticks(now) > SILENT_TICKS + STATE_TICKS
+        self.let_go(receiver) && self.deaf() || receiver.silent_ticks(now) > SILENT_TICKS + STATE_TICKS
+    }
+    /// Settles the two triggers for one command. `up`: they have to stay up in it. A hold that was down while they were is
+    /// over for the server, and for a weapon that acts once on each press it may not become a second press: it stays up
+    /// until he presses again. Only a gun that fires for as long as it is held goes on by itself. A press he makes while
+    /// they are up is sent afterwards, unless he let go of it long before.
+    fn settle_triggers(&mut self, c: &mut ClientCommand, up: bool) {
+        use crate::generated_input::ClientAction as A;
+        for (trigger, (held, press, changes)) in self.triggers.iter_mut().zip([
+            (ClientHeld::Primary, A::FirePrimary, 1 << A::NextPrimary as u32 | 1 << A::PreviousPrimary as u32),
+            (ClientHeld::Secondary, A::FireSecondary, 1 << A::NextSecondary as u32),
+        ]) {
+            let (held, press) = (1u32 << held as u32, 1u32 << press as u32);
+            let count = if press == 1 << A::FirePrimary as u32 { &mut c.primary_count } else { &mut c.secondary_count };
+            let down = c.held & held != 0;
+            let pressed = c.actions & press != 0 || *count != 0 || down && !trigger.down;
+            trigger.down = down;
+            if pressed || !down { (trigger.spent, trigger.changed) = (false, false); }
+            if up {
+                trigger.waiting = if pressed || down && trigger.waiting != 0 { PRESS_WAITS } else { trigger.waiting.saturating_sub(1) };
+                trigger.spent |= down && trigger.waiting == 0;
+            }
+            trigger.changed |= trigger.spent && c.actions & changes != 0;
+            if !up && trigger.spent && trigger.repeats && !trigger.changed { trigger.spent = false; }
+            if up || trigger.spent {
+                c.held &= !held;
+                c.actions &= !press;
+                *count = 0;
+            } else if std::mem::take(&mut trigger.waiting) != 0 && !pressed {
+                c.actions |= press;
+                *count = 1;
+            }
+        }
+    }
+    /// For each trigger, whether the weapon it fires goes on by itself for as long as it is held.
+    pub fn note_repeating(&mut self, repeats: [bool; 2]) {
+        for (trigger, repeats) in self.triggers.iter_mut().zip(repeats) { trigger.repeats = repeats; }
     }
     // A 2004 battle: the newest command acknowledged by a snapshot or an
     // input-ack, whichever arrived first, with the timing the last input-ack
@@ -869,20 +926,24 @@ impl Sender {
         // While the server may not receive his commands the soldier stands still, both on screen and in the commands
         // sent. If the server does receive them, it stops him as well, so either way both agree on where he is. His
         // triggers are up too: the stamps are held back, and the server refuses a press stamped half a second ago and
-        // with it the whole hold. They stay up a moment longer, so that one still down is then a new press. Everything
-        // else he does is sent, but not shown until states come again.
+        // with it the whole hold. They stay up a moment longer, so that what is fired then is fired by a new press.
+        // Everything else he does is sent, but not shown until states come again.
         let cut_off = self.cut_off(receiver, rtt, now);
-        let changed = if cut_off {
-            self.triggers_up = TRIGGERS_UP;
-            self.soldier.roll = false;
-            Some(ClientCommand { held: c.held & !CUT_OFF_HOLDS, actions: c.actions & !CUT_OFF_PRESSES, foot_axes: [0.; 2], primary_count: 0, secondary_count: 0, ..c.clone() })
-        } else if self.triggers_up != 0 {
-            self.triggers_up -= 1;
-            Some(ClientCommand { held: c.held & !TRIGGER_HOLDS, actions: c.actions & !TRIGGER_PRESSES, primary_count: 0, secondary_count: 0, ..c.clone() })
-        } else {
-            None
-        };
-        let c = changed.as_ref().unwrap_or(c);
+        let mut changed;
+        let mut c = c;
+        if !self.local {
+            changed = c.clone();
+            if cut_off {
+                self.triggers_up = TRIGGERS_UP + 1;
+                self.soldier.roll = false;
+                changed.held &= !CUT_OFF_HOLDS;
+                changed.actions &= !CUT_OFF_PRESSES;
+                changed.foot_axes = [0.; 2];
+            }
+            self.settle_triggers(&mut changed, self.triggers_up != 0);
+            self.triggers_up = self.triggers_up.saturating_sub(1);
+            c = &changed;
+        }
         match self.inputs.family {
             bfe_family::GameFamily::Swbf1 => self.released_tick(c, look, flight, infantry, receiver, rtt, now),
             bfe_family::GameFamily::Swbf2 => self.swbf2_tick(c, look, flight, receiver, rtt, now),
@@ -4360,23 +4421,27 @@ mod tests {
         }
     }
 
-    // He holds a trigger as the link goes silent, or presses it during the silence, and keeps it down. When the first state
-    // is back the trigger is pressed once with a new stamp, and only that press is shown. If he has let go of it by then
-    // nothing is fired. A gap too short for the server to release his keys changes nothing.
+    // He holds a trigger as the link goes silent, or presses it during the silence. The server has released the first hold.
+    // When the first state is back only a gun that fires for as long as it is held is pressed again, with a new stamp. A
+    // press the client has not sent yet counts for every weapon, if he still holds it or has only just let go. A gap too
+    // short for the server to release his keys changes nothing.
     #[test]
-    fn a_trigger_down_when_the_link_returns_is_pressed_again_with_a_new_stamp() {
+    fn a_trigger_down_when_the_link_returns_is_pressed_again_only_for_a_gun_that_goes_on_by_itself() {
         use crate::generated_input::ClientAction::{FirePrimary, FireSecondary};
         const TICK_MS: f64 = 1000. / 60.;
-        // How long nothing comes, when he presses and lets go (ticks into it), and whether it is pressed again.
-        const CASES: [(u32, i32, i32, bool); 6] =
-            [(120, -10, 500, true), (120, 20, 500, true), (120, 118, 500, true), (120, 60, 90, false), (32, -10, 500, true), (20, -10, 500, false)];
+        // How long nothing comes, when he presses and lets go (ticks into it), and whether it is pressed again: for a gun
+        // that goes on by itself, and for any other weapon.
+        const CASES: [(u32, i32, i32, [bool; 2]); 8] = [(120, -10, 500, [true, false]), (120, 20, 500, [true, false]),
+            (120, 60, 500, [true; 2]), (120, 118, 500, [true; 2]), (120, 60, 90, [false; 2]), (120, 112, 115, [true; 2]),
+            (32, -10, 500, [true, false]), (20, -10, 500, [false; 2])];
         for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
             for (held, action) in [(ClientHeld::Primary, FirePrimary), (ClientHeld::Secondary, FireSecondary)] {
-                for (silence, from, to, again) in CASES {
+                for (silence, from, to, again, repeats) in CASES.into_iter().flat_map(|(silence, from, to, [gun, other])| [(silence, from, to, gun, true), (silence, from, to, other, false)]) {
                     let mut r = Receiver::new(serde_json::Value::Null);
                     (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
                     (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 60., 60.);
                     let mut sender = Sender::for_inputs(WireInputs::new(family));
+                    sender.note_repeating([repeats; 2]);
                     let back = 100 + silence;
                     let mut presses = Vec::new();
                     for tick in 61..back + 12 {
@@ -4401,11 +4466,63 @@ mod tests {
                         presses.extend(sender.edges[..sender.edge_count].iter()
                             .filter(|edge| edge[e::ID] > f64::from(id) && edge[e::KIND] == 1. && edge[e::PRESSED] == 1.).map(|edge| (tick, edge[e::TICK])));
                     }
-                    let case = format!("{family:?} {action:?} silent for {silence} pressed at {from} let go at {to}: {presses:?}");
+                    let case = format!("{family:?} {action:?} repeats {repeats} silent for {silence} pressed at {from} let go at {to}: {presses:?}");
                     let after: Vec<_> = presses.iter().filter(|(made, _)| *made >= back).collect();
                     assert_eq!(after.len(), usize::from(again), "{case}");
                     assert!(after.iter().all(|(made, stamp)| *stamp >= f64::from(*made)), "{case}");
                     assert!(presses.iter().all(|(made, _)| *made < 134 || *made >= back), "{case}: pressed while cut off");
+                }
+            }
+        }
+    }
+
+    // He holds a rifle's trigger into a silence and changes the weapon there. Whatever he has in hand afterwards was never
+    // fired by this hold, so he must press again. Without the change the rifle goes on.
+    #[test]
+    fn a_trigger_held_while_he_changes_the_weapon_in_a_silence_waits_for_a_new_press() {
+        use crate::generated_input::ClientAction::{NextPrimary, NextSecondary, PreviousPrimary};
+        for (held, change) in [(ClientHeld::Primary, None), (ClientHeld::Primary, Some(NextSecondary)), (ClientHeld::Primary, Some(NextPrimary)),
+            (ClientHeld::Primary, Some(PreviousPrimary)), (ClientHeld::Secondary, Some(NextSecondary)), (ClientHeld::Secondary, Some(NextPrimary))] {
+            let mut sender = Sender::for_inputs(WireInputs::new(bfe_family::GameFamily::Swbf2));
+            sender.note_repeating([true; 2]);
+            let own = change.is_some_and(|change| (held == ClientHeld::Secondary) == (change == NextSecondary));
+            for tick in 0..20 {
+                let mut c = ClientCommand { held: 1 << held as u32, ..Default::default() };
+                if let (Some(change), 8) = (change, tick) { c.actions = 1 << change as u32; }
+                sender.settle_triggers(&mut c, (5..12).contains(&tick));
+                let down = c.held != 0;
+                assert_eq!(down, tick < 5 || tick >= 12 && !own, "{held:?} {change:?} at {tick}");
+                if tick == 8 { assert_eq!(c.actions, change.map_or(0, |change| 1 << change as u32), "the change itself is sent"); }
+            }
+        }
+    }
+
+    // States can come without the link being back. One comes alone in a silence, or one now and then, and none reports a new
+    // command. He stands still all the same: a lone state may not hide the next silence, nor each new gap start the wait again.
+    #[test]
+    fn a_soldier_stands_when_single_states_come_and_none_reports_a_command() {
+        const TICK_MS: f64 = 1000. / 60.;
+        let run = ClientCommand { held: 1 << ClientHeld::Forward as u32, ..Default::default() };
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            // The ticks of the states after tick 120, and when he must be standing.
+            for (every, stands) in [(0, [(160, 240), (280, 361)]), (8, [(180, 361); 2]), (10, [(180, 361); 2]), (25, [(200, 361); 2])] {
+                let mut r = Receiver::new(serde_json::Value::Null);
+                (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+                (r.own.generation, r.own.alive) = (1., true);
+                let mut sender = Sender::for_inputs(WireInputs::new(family));
+                for tick in 60..361_u32 {
+                    let now = f64::from(tick) * TICK_MS;
+                    let comes = if tick <= 120 { tick.is_multiple_of(3) } else if every == 0 { tick == 240 } else { (tick - 120).is_multiple_of(every) };
+                    if comes {
+                        (r.latest, r.own.tick) = (f64::from(tick), f64::from(tick));
+                        if tick <= 120 { r.corrected_sequence = (sender.command_sequence() - 10.).max(0.); }
+                        r.estimator.arrive(r.latest, now / 1000., 0.);
+                    }
+                    sender.feedback(&mut r);
+                    sender.tick(&run, &Default::default(), &Default::default(), &r, 150., now);
+                    let runs = sender.latest.unwrap().held & run.held != 0;
+                    if tick <= 120 && tick > 66 { assert!(runs, "{family:?}: stands on a good link at {tick}"); }
+                    if stands.iter().any(|(from, to)| (*from..*to).contains(&tick)) { assert!(!runs, "{family:?}: a state every {every} ticks, and he runs at {tick}"); }
                 }
             }
         }
