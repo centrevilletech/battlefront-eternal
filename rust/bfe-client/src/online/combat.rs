@@ -472,7 +472,6 @@ pub struct Combat {
     tick: f64,
     own: (u32, u32),
     local_battle: bool,
-    infantry_weapons: usize,
     // Network commands written for the owner since its last presentation.
     net_count: usize,
     orphans: Vec<EarlyImpact>,
@@ -1379,7 +1378,6 @@ impl Combat {
             tick: 0.,
             own: (0, 0),
             local_battle: false,
-            infantry_weapons: defs.weapons.len(),
             net_count: 0,
             orphans: Vec::with_capacity(64),
             cosmetics: Vec::with_capacity(COSMETICS),
@@ -1512,7 +1510,7 @@ impl Combat {
     ) {
         let Some(barrel) = self.barrels.get(weapon).and_then(|levels| levels.get(level)).copied().flatten() else {
             if let Some(launcher) = self.launchers.get(weapon).and_then(|levels| levels.get(level)).copied().flatten() {
-                self.launch_rocket(launcher, weapon >= self.infantry_weapons, origin, aim, spread, cast);
+                self.launch_rocket(launcher, origin, aim, spread, cast);
             }
             return;
         };
@@ -1639,7 +1637,6 @@ impl Combat {
     fn launch_rocket(
         &mut self,
         launcher: Launcher,
-        mounted: bool,
         origin: [f64; 3],
         aim: [f64; 3],
         spread: [f64; 2],
@@ -1710,18 +1707,6 @@ impl Combat {
             anchor_vel: [0.; 3],
             last_pos: origin,
         });
-        if mounted {
-            if let Some(mission) = &mut self.mission_effects {
-                mission.observe_predicted_mounted(
-                    self.own,
-                    launcher.definition,
-                    origin,
-                    [direction.x, direction.y, direction.z],
-                    self.tick,
-                    &mut self.effects,
-                );
-            }
-        }
         if self.trace {
             eprintln!("ord: rocket key={} def={} wall={:.1} at={origin:.3?} dir={:.4?}", key.0, self.names[launcher.definition], wall(), [direction.x, direction.y, direction.z]);
         }

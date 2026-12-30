@@ -102,6 +102,12 @@ of 32 prepared steps by its display age; the wire is unchanged. An explosion
 class's `LightColor`, `LightRadius` and `LightDuration` flash a light where
 and when the explosion goes off, once per published explosion.
 
+Battlefront II launchers use the firing weapon and barrel from the shot event.
+The first network sample can arrive after the missile has left the barrel.
+A local prediction starts the flash immediately, and its confirmation leaves
+the timer alone. A remote flash keeps its original age on the display clock.
+Space launches use the origin and time recorded for the round.
+
 A Battlefront II blurred particle samples the scene behind its textured mask.
 Visible blur batches use one color copy of the current view, with the strength
 and sampling level selected by the emitter. Its authored lifetime, size and

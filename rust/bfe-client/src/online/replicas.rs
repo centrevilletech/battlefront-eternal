@@ -1165,8 +1165,6 @@ impl Replicas {
                     shot.suppressed.set(true);
                     continue;
                 };
-                shot.origin.set(Some(ray.0));
-                shot.direction.set(Some(ray.1));
                 let weapon_id = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
                 if let Some(slot) = self.hulls.kick_predicted(gun, self.own.1, weapon_id, shot.button as usize, shot.tick, tick) {
                     recoiled_slot = Some(slot);
@@ -1206,6 +1204,11 @@ impl Replicas {
                 }
                 (origin, aim, -1)
             };
+            // Keep the firing ray for effects even when the weapon rig is hidden.
+            if shot.vehicle.is_some() || self.combat.mission_effects.is_some() {
+                shot.origin.set(Some(origin));
+                shot.direction.set(Some(aim));
+            }
             let (collision, world) = (&self.collision, self.world);
             self.combat.predict(
                 shot.weapon,
