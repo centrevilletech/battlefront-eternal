@@ -14,13 +14,13 @@ const JITTER: f64 = 0.9;
 const LOST_IN: u32 = 40;
 /// How much longer a shuffled state packet may be held, in ticks: up to three publications.
 const HELD: [f64; 4] = [0., 3., 6., 9.];
-/// Silences of two seconds, about one every half minute, by tick of play.
+/// Silences of two seconds, by tick of play.
 const SILENCE: u32 = 120;
-const SILENCES: [u32; 3] = [1200, 3000, 4800];
+const SILENCES: [u32; 3] = [1200, 1500, 2560];
 /// The length of a silence in the runs where the connection itself measures the round trip: a second and a half.
 /// After more than two seconds the server no longer sends the old acknowledgement, so nothing could be measured wrongly.
 const SHORTER: u32 = 90;
-const RUN: u32 = 5400;
+const RUN: u32 = 3300;
 /// He dies this long before the third silence, so that he can already choose where to spawn when it begins. He asks to
 /// spawn during the silence.
 const FALLS: u32 = SILENCES[2] - 300;
@@ -186,7 +186,14 @@ impl Link {
 }
 
 /// The soldier in the server's own world after its newest tick.
-struct Truth { life: u32, position: [f64; 3], rounds: Vec<i32> }
+struct Truth {
+    life: u32,
+    position: [f64; 3],
+    /// The rounds left in each magazine.
+    rounds: Vec<i32>,
+    /// Whether one of his packs lies on the ground.
+    pack: bool,
+}
 
 fn truth(host: &bfe_server::world_worker::NativeWorldHost, id: u32) -> Option<Truth> {
     use bfe_sim::gen::BlockHeader as B;
@@ -199,10 +206,10 @@ fn truth(host: &bfe_server::world_worker::NativeWorldHost, id: u32) -> Option<Tr
         let mut unit = bfe_sim::gen::Unit::default();
         unit.take_full(row, heap);
         let bfe_sim::gen::UnitBody::Soldier(soldier) = &unit.soldier else { return None };
-        // The rounds left in each magazine.
         let rounds = unit.combat.weapons.iter()
             .map(|w| if w.per_shot > 0. { (w.clip / w.per_shot).round() as i32 } else { 0 }).collect();
-        unit.alive.then_some(Truth { life: unit.generation as u32, position: soldier.position, rounds })
+        let pack = unit.combat.weapons.iter().any(|w| w.deployed);
+        unit.alive.then_some(Truth { life: unit.generation as u32, position: soldier.position, rounds, pack })
     })
 }
 
@@ -263,14 +270,43 @@ fn refusal(root: &std::path::Path, map: &str) -> String {
     bfe_sim::abi::context::Context::new().world_network_admit(&files, &options).err().map_or("taken in alone".into(), |e| e.to_string())
 }
 
-/// Gives every class of the test battle a rifle and a thrown charge. No round hits anyone.
-fn arm(content: &std::path::Path) {
-    let gun = serde_json::json!({"slot": 1, "weapon": "yard_rifle", "class": "yard_rifle", "base": "cannon", "ammo": 900, "channel": 0,
+/// The weapon a test is about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Arm {
+    /// The rifle fires for as long as it is held.
+    Automatic,
+    /// One round for each press.
+    Single,
+    /// It charges while held and fires as it is let go.
+    Charged,
+    /// The thrown charge.
+    Grenade,
+    /// A 2005 pack: a press throws it, the next one sets it off.
+    Pack,
+}
+
+impl Arm {
+    fn second(self) -> bool { matches!(self, Self::Grenade | Self::Pack) }
+}
+
+/// Gives every class of the test battle a rifle and a thrown charge, one of them changed as `arm` says. No round hits
+/// anyone.
+fn arm(content: &std::path::Path, arm: Arm) {
+    let mut gun = serde_json::json!({"slot": 1, "weapon": "yard_rifle", "class": "yard_rifle", "base": "cannon", "ammo": 900, "channel": 0,
         "properties": [], "RoundsPerClip": "20", "ReloadTime": "1.5", "ShotDelay": "0.2",
         "ordnance": {"class": "yard_bolt", "base": "bolt", "properties": [], "Velocity": "150.0", "LifeSpan": "0.8", "MaxDamage": "1"}});
-    let charge = serde_json::json!({"slot": 4, "weapon": "yard_charge", "class": "yard_charge", "base": "grenade", "ammo": 900, "channel": 1,
+    let mut charge = serde_json::json!({"slot": 4, "weapon": "yard_charge", "class": "yard_charge", "base": "grenade", "ammo": 900, "channel": 1,
         "properties": [], "RoundsPerClip": "1", "ReloadTime": "0.5", "ShotDelay": "1.0", "OffhandWeapon": "1",
         "ordnance": {"class": "yard_charge_thrown", "base": "grenade", "properties": [], "Velocity": "20.0", "LifeSpan": "2.0", "MaxDamage": "1"}});
+    match arm {
+        Arm::Automatic | Arm::Grenade => {}
+        Arm::Single => gun["TriggerSingle"] = "1".into(),
+        Arm::Charged => gun["MaxPressedTime"] = "0.5".into(),
+        Arm::Pack => {
+            for (key, value) in [("base", "detonator"), ("TriggerAll", "1"), ("MaxPressedTime", "0.5"), ("InitialSalvoDelay", "0.25")] { charge[key] = value.into(); }
+            for (key, value) in [("base", "mine"), ("LifeSpan", "30.0")] { charge["ordnance"][key] = value.into(); }
+        }
+    }
     for side in ["rep", "cis"] {
         let path = content.join(format!("sides/{side}/units.json"));
         let mut units: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -313,13 +349,13 @@ fn script(t: u32) -> (ClientCommand, ClientLook) {
     if [240, 820, 930].contains(&s) { c.actions |= press(ClientAction::Jump); }
     if [300, 700].contains(&s) { c.actions |= press(ClientAction::Roll); }
     if [450, 510].contains(&s) { c.actions |= press(ClientAction::Crouch); }
-    // A burst while standing, one that starts before a jump and ends after it, and single rounds while running.
+    // A burst while walking and turning, one while standing, one that starts before a jump and ends after it, and single rounds while running.
     let single = (860..890).contains(&s) || (970..1060).contains(&s);
-    if [540, 800].contains(&s) || single && s.is_multiple_of(15) {
+    if [80, 540, 800].contains(&s) || single && s.is_multiple_of(15) {
         c.actions |= press(ClientAction::FirePrimary);
         c.primary_count = 1;
     }
-    if within(&[(540, 660), (800, 850)]) || single && s % 15 < 3 { c.held |= hold(ClientHeld::Primary); }
+    if within(&[(80, 190), (540, 660), (800, 850)]) || single && s % 15 < 3 { c.held |= hold(ClientHeld::Primary); }
     if s == 768 {
         c.actions |= press(ClientAction::FireSecondary);
         c.secondary_count = 1;
@@ -402,9 +438,9 @@ fn in_silence(plan: Plan, t: u32, after: u32) -> bool {
     plan.silent() && SILENCES.iter().any(|from| (*from..from + SILENCE + after).contains(&t))
 }
 
-/// `measured`: uses the round trip a real connection measures and silences of `SHORTER`, and stops after the second.
-fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
-    let dir = std::env::temp_dir().join(format!("bfe-client-poor-link-{}-{plan:?}-{measured}-{}", family.as_str(), std::process::id()));
+/// Starts the test battle with one player whose connection has the usual delay. Returns the folder of its files too.
+fn begin(family: GameFamily, name: &str, weapon: Arm) -> (std::path::PathBuf, SteppedBattle) {
+    let dir = std::env::temp_dir().join(format!("bfe-client-poor-link-{}-{name}-{}", family.as_str(), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let root = common::minimal_content_dir(&dir);
     let content = family.content_dir(&root);
@@ -419,7 +455,7 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
             "swbf2/yard:cw:eli".to_owned()
         }
     };
-    arm(&content);
+    arm(&content, weapon);
     let mut battle = SteppedBattle::start(&root, &entry, "off");
     if !battle.host.world_admitted {
         println!("\ntest poor-link {} refused: {}", family.as_str(), refusal(&content, entry.trim_start_matches("swbf1/").split(':').next().unwrap()));
@@ -427,6 +463,12 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
     }
     battle.join(&root, &entry, "off", "one", true, true, WAY * TICK_MS, false);
     battle.clients[0].up_ms = WAY * TICK_MS;
+    (dir, battle)
+}
+
+/// `measured`: uses the round trip a real connection measures and silences of `SHORTER`, and stops after the second.
+fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
+    let (dir, mut battle) = begin(family, &format!("{plan:?}-{measured}"), Arm::Automatic);
     let mut link = Link::new(plan);
     link.ends = measured.then(|| Box::new(Ends::new(battle.now)));
     battle.clients[0].link = Some(link);
@@ -467,6 +509,7 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
         player.receiver.observe_mission(&panel, &player.replay);
         player.sender.preview(&player.receiver);
         player.replay.frame(&player.receiver, &player.sender);
+        player.sender.note_repeating(player.replay.repeating());
         player.receiver.publications.clear();
         let alive = player.receiver.own.alive;
         if first.is_none() && alive {
@@ -683,8 +726,9 @@ fn poor(family: GameFamily, plan: Plan) {
     hold(family, plan, &counted, Some(clean(family)));
 }
 
-/// After a silence his screen goes on at the same pace, because the silence is not measured as a longer round trip. A
-/// trigger held as the link returns fires, and every round shown is one the server fired.
+/// After a silence his screen goes on at the same pace, because the silence is not measured as a longer round trip. In
+/// this run, with a rifle that fires for as long as it is held, a trigger held as the link returns fires again, and in the
+/// two seconds after each silence the rounds shown are those the server fired. Rounds shown during a silence are only counted.
 fn even(family: GameFamily, plan: Plan) {
     let counted = play(family, plan, true);
     println!("\ntest poor-link {} {plan:?} ticks his screen got ahead in the second after each silence {:?}", family.as_str(), counted.ahead);
@@ -698,6 +742,187 @@ fn even(family: GameFamily, plan: Plan) {
     assert!(never_fired.is_empty() && never_shown.is_empty(), "{plan:?}: shown and never fired {never_fired:?}, fired and never shown {never_shown:?}");
     assert!(counted.ahead.iter().all(|ahead| ahead.is_some_and(|ticks| ticks <= f64::from(TOLD))), "{plan:?}: {:?} ticks ahead", counted.ahead);
 }
+
+/// What one short run with a single gap showed, by tick of play.
+struct Lone {
+    /// The rounds that left a magazine on the server, and those shown to him.
+    fired: Vec<u32>,
+    shown: Vec<u32>,
+    /// The ticks on which a pack of his lay on the ground, on the server.
+    pack: Vec<u32>,
+    /// The corrections of more than 5 cm, in metres.
+    pulls: Vec<(u32, f64)>,
+    /// How far he was shown from where the server had him on the last ticks of the run, at most.
+    apart: f64,
+}
+
+/// Plays `run` ticks with one gap in the link, from tick `gap.0` to `gap.1` of play, in which he does what `script` says.
+fn lone(family: GameFamily, name: &str, weapon: Arm, plan: Plan, gap: (u32, u32), run: u32, script: impl Fn(u32) -> ClientCommand) -> Lone {
+    let (dir, mut battle) = begin(family, name, weapon);
+    battle.clients[0].link = Some(Link::new(plan));
+    let mut out = Lone { fired: Vec::new(), shown: Vec::new(), pack: Vec::new(), pulls: Vec::new(), apart: 0. };
+    let mut panel = Plain::default();
+    let (mut first, mut before, mut full) = (None::<u32>, None::<Truth>, Vec::<i32>::new());
+    let (mut corrected, mut last, mut stride) = (0f64, None::<(f64, [f64; 3])>, 0f64);
+    let mut shown = BTreeMap::<u32, [f64; 3]>::new();
+    let mut stood = BTreeMap::<u32, [f64; 3]>::new();
+    for _ in 0..run + 3000 {
+        let t = first.map_or(0, |first| battle.host.tick + 1 - first);
+        if t > run { break; }
+        let command = if first.is_some() { script(t) } else { Default::default() };
+        battle.step_with_rtt(Some(2. * WAY * TICK_MS), |_, _| (command.clone(), ClientLook::default()));
+        let tick = battle.host.tick;
+        let now = truth(&battle.host, battle.clients[0].receiver.own.id as u32);
+        let player = &mut battle.clients[0];
+        panel.read(&player.receiver);
+        player.receiver.observe_mission(&panel, &player.replay);
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.sender.note_repeating(player.replay.repeating());
+        player.receiver.publications.clear();
+        if first.is_none() && player.receiver.own.alive {
+            first = Some(tick);
+            let at = |t: u32| battle.now + f64::from(t) * TICK_MS;
+            if plan.silent() { player.link.as_mut().unwrap().silences = vec![(at(gap.0), at(gap.1))]; }
+        }
+        let Some(first) = first else { before = now; continue };
+        let t = tick - first;
+        let mut pull = player.replay.correction_metres - corrected;
+        corrected = player.replay.correction_metres;
+        let here = player.replay.body.as_ref().map(|body| (player.replay.predicted_tick(), body.position));
+        if let (Some((shown, was)), Some((_, is))) = (last, here) {
+            if player.receiver.own.tick > shown { pull = pull.max(metres(was, is) - stride); }
+        }
+        last = here;
+        if pull > 0.05 { out.pulls.push((t, pull)); }
+        if let Some((tick, place)) = here { shown.entry(tick as u32).or_insert(place); }
+        out.shown.extend(player.replay.shots.iter().map(|shot| (shot.tick as u32).saturating_sub(first)));
+        let now = now.expect("he lives");
+        stood.insert(tick, now.position);
+        if let Some(was) = &before {
+            stride = stride.max(metres(was.position, now.position));
+            full.resize(now.rounds.len(), 0);
+            for ((was, now), full) in was.rounds.iter().zip(&now.rounds).zip(&mut full) {
+                *full = (*full).max(*was).max(*now);
+                if now < was || now > was && *now < *full { out.fired.push(t); }
+            }
+        }
+        if now.pack { out.pack.push(t); }
+        before = Some(now);
+    }
+    let first = first.expect("he stands in the battle");
+    out.apart = (first + run - 30..first + run - 10).map(|tick| metres(shown[&tick], stood[&tick])).fold(0., f64::max);
+    drop(battle);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// The gap in the tests of a held trigger.
+const GAP: (u32, u32) = (230, 320);
+
+/// Holds the trigger of `weapon` over the given ticks and counts what the server did.
+fn holds(family: GameFamily, weapon: Arm, plan: Plan, holds: &'static [(u32, u32)]) -> Lone {
+    let (held, press) = if weapon.second() { (ClientHeld::Secondary, ClientAction::FireSecondary) } else { (ClientHeld::Primary, ClientAction::FirePrimary) };
+    let seen = lone(family, &format!("{weapon:?}-{plan:?}-{}", holds[holds.len() - 1].0), weapon, plan, GAP, 560, |t| {
+        let mut c = ClientCommand::default();
+        if holds.iter().any(|(from, to)| (*from..*to).contains(&t)) { c.held = 1 << held as u8; }
+        if holds.iter().any(|(from, _)| *from == t) {
+            c.actions = 1 << press as u8;
+            *(if weapon.second() { &mut c.secondary_count } else { &mut c.primary_count }) = 1;
+        }
+        c
+    });
+    println!("\ntest poor-link {} {plan:?} {weapon:?} held over {holds:?}: fired {:?} shown {:?} pack on the ground {:?} to {:?}",
+        family.as_str(), seen.fired, seen.shown, seen.pack.first(), seen.pack.last());
+    seen
+}
+
+/// The weapons that act once on each press, in the games that have them.
+fn pressed(family: GameFamily) -> impl Iterator<Item = Arm> {
+    [Arm::Single, Arm::Charged, Arm::Grenade, Arm::Pack].into_iter().filter(move |weapon| *weapon != Arm::Pack || family == GameFamily::Swbf2)
+}
+
+/// He presses once and holds on until well after the gap. The server acts once, as on a clean link, and he is shown as much.
+fn one_hold(family: GameFamily, plan: Plan) {
+    for weapon in pressed(family) {
+        let seen = holds(family, weapon, plan, &[(160, 390)]);
+        assert_eq!(seen.fired.len(), 1, "{plan:?} {weapon:?}: one press fired at {:?}", seen.fired);
+        assert_eq!(seen.shown.len(), 1, "{plan:?} {weapon:?}: one press was shown at {:?}", seen.shown);
+        // Nothing sets the pack off: once it lies there it stays.
+        if weapon == Arm::Pack { assert_eq!(seen.pack.last(), Some(&560), "{plan:?}: the pack went off by itself"); }
+    }
+}
+
+/// A press he makes as the link comes back counts, for every weapon: made in the gap and held, only tapped shortly before
+/// the first state is back, or made after a hold that the gap ended.
+fn new_press(family: GameFamily, plan: Plan) {
+    const PRESSES: [&[(u32, u32)]; 3] = [&[(120, 126), (300, 390)], &[(120, 126), (318, 321)], &[(160, 326), (332, 390)]];
+    for weapon in pressed(family) {
+        for presses in PRESSES {
+            let seen = holds(family, weapon, plan, presses);
+            if weapon == Arm::Pack {
+                // The second press sets off the pack the first one threw.
+                assert_eq!(seen.fired.len(), 1, "{plan:?}: packs thrown at {:?} for {presses:?}", seen.fired);
+                assert!(seen.pack.last().is_some_and(|t| (GAP.1..GAP.1 + 60).contains(t)), "{plan:?}: the pack lay there until {:?} for {presses:?}", seen.pack.last());
+            } else {
+                assert_eq!(seen.fired.len(), 2, "{plan:?} {weapon:?}: fired at {:?} for {presses:?}", seen.fired);
+                assert!(seen.fired[1] >= GAP.1, "{plan:?} {weapon:?}: fired at {:?} for {presses:?}", seen.fired);
+            }
+        }
+    }
+}
+
+/// The rifle he holds down fires again by itself, as long as he holds it.
+fn goes_on(family: GameFamily, plan: Plan) {
+    let seen = holds(family, Arm::Automatic, plan, &[(160, 390)]);
+    let after = seen.fired.iter().filter(|t| (GAP.1..390).contains(*t)).count();
+    assert!(after >= 3, "{plan:?}: {after} rounds after the gap, fired at {:?}", seen.fired);
+}
+
+/// Half a second without the link as he runs: too short for the client to stop him in time, and long enough for the server to
+/// have released his keys or lost his commands. So he is still corrected here, at once and by less than he runs in the round
+/// trip and the ticks that were lost, and the two agree half a second later.
+fn half_a_second(family: GameFamily, plan: Plan) {
+    let gap = 30;
+    let run = |t: u32| ClientCommand { held: if t < 330 { 1 << ClientHeld::Forward as u8 } else { 0 }, ..Default::default() };
+    let seen = lone(family, &format!("half-{plan:?}"), Arm::Automatic, plan, (200, 200 + gap), 360, run);
+    println!("\ntest poor-link {} {plan:?} half a second: corrections {:.2?} m, {:.3} m apart at the end", family.as_str(), seen.pulls, seen.apart);
+    let most = match family { GameFamily::Swbf1 => 1.3, GameFamily::Swbf2 => 1.8 };
+    assert!(seen.pulls.iter().all(|(t, metres)| *metres <= most && (200..200 + gap + RECOVERED).contains(t)), "{plan:?}: {:.2?}", seen.pulls);
+    assert!(seen.apart < 0.05, "{plan:?}: {:.3} m apart", seen.apart);
+}
+
+#[test]
+fn a_2004_weapon_acts_once_for_one_hold_through_a_silence() { one_hold(GameFamily::Swbf1, Plan::Silent); }
+#[test]
+fn a_2005_weapon_acts_once_for_one_hold_through_a_silence() { one_hold(GameFamily::Swbf2, Plan::Silent); }
+#[test]
+fn a_2004_weapon_acts_once_for_one_hold_while_he_does_not_hear_the_server() { one_hold(GameFamily::Swbf1, Plan::Unseen); }
+#[test]
+fn a_2005_weapon_acts_once_for_one_hold_while_he_does_not_hear_the_server() { one_hold(GameFamily::Swbf2, Plan::Unseen); }
+#[test]
+fn a_2004_weapon_acts_once_for_one_hold_on_a_clean_link() { one_hold(GameFamily::Swbf1, Plan::Clean); }
+#[test]
+fn a_2005_weapon_acts_once_for_one_hold_on_a_clean_link() { one_hold(GameFamily::Swbf2, Plan::Clean); }
+
+#[test]
+fn a_2004_press_made_as_the_link_comes_back_counts() { new_press(GameFamily::Swbf1, Plan::Silent); }
+#[test]
+fn a_2005_press_made_as_the_link_comes_back_counts() { new_press(GameFamily::Swbf2, Plan::Silent); }
+#[test]
+fn a_2004_press_made_as_he_hears_the_server_again_counts() { new_press(GameFamily::Swbf1, Plan::Unseen); }
+#[test]
+fn a_2005_press_made_as_he_hears_the_server_again_counts() { new_press(GameFamily::Swbf2, Plan::Unseen); }
+
+#[test]
+fn a_2004_rifle_goes_on_firing_after_a_silence() { for plan in [Plan::Silent, Plan::Unseen] { goes_on(GameFamily::Swbf1, plan); } }
+#[test]
+fn a_2005_rifle_goes_on_firing_after_a_silence() { for plan in [Plan::Silent, Plan::Unseen] { goes_on(GameFamily::Swbf2, plan); } }
+
+#[test]
+fn a_2004_soldier_loses_the_link_for_half_a_second() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { half_a_second(GameFamily::Swbf1, plan); } }
+#[test]
+fn a_2005_soldier_loses_the_link_for_half_a_second() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { half_a_second(GameFamily::Swbf2, plan); } }
 
 #[test]
 fn a_2004_soldier_on_a_clean_link_is_where_the_server_has_him() { poor(GameFamily::Swbf1, Plan::Clean); }
