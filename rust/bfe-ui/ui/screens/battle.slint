@@ -933,17 +933,27 @@ component PauseMainBody inherits Rectangle {
 component PauseOptionsBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    property <length> rows-height: 5 * Theme.button-height + 4 * Theme.bfe-gap + 8px;
-    property <length> pad-top: 7 * Theme.vh;
+    property <int> row-count: 5;
+    // Same clearance below the ThemePicker and tight fit as PauseMainBody.
+    property <length> pad-top: max(40px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
-    property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
-    property <length> head-body-gap: 5 * Theme.vh;
+    property <length> avail-height: max(0px, root.height - root.pad-top - root.pad-bottom);
+    property <length> natural-rows-height: root.row-count * Theme.button-height
+        + (root.row-count - 1) * Theme.bfe-gap + 8px;
+    property <bool> tight: heading.height + 5 * Theme.vh + root.natural-rows-height > root.avail-height;
+    property <length> head-body-gap: root.tight ? max(6px, 2.2 * Theme.vh) : 5 * Theme.vh;
+    property <length> gap: root.tight ? max(3px, 0.85 * Theme.vh) : Theme.bfe-gap;
+    property <length> fit-row-height: max(16px,
+        (root.avail-height - heading.height - root.head-body-gap - 8px - (root.row-count - 1) * root.gap) / root.row-count);
+    property <length> row-height: root.tight ? min(Theme.button-height, root.fit-row-height) : Theme.button-height;
+    property <length> rows-height: root.row-count * root.row-height
+        + (root.row-count - 1) * root.gap + 8px;
 
     m-popt := VerticalLayout { visible: false; x: 0px; y: 0px; for label in ["GAME OPTIONS", "VIDEO OPTIONS", "AUDIO OPTIONS", "CONTROL OPTIONS", "CONTROLLER OPTIONS"]: PageButton { label: label; } }
 
     heading := PageTitle {
         x: (root.width - self.width) / 2;
-        y: root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2;
+        y: max(root.pad-top, root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2);
         title: "OPTIONS";
         motion-leaving: root.leaving;
     }
@@ -952,7 +962,7 @@ component PauseOptionsBody inherits Rectangle {
         x: (root.width - self.width) * 0.5;
         y: heading.y + heading.height + root.head-body-gap + 4px;
         width: min(max(root.button-width, m-popt.preferred-width), 86 * Theme.vw - 16px);
-        spacing: Theme.bfe-gap;
+        spacing: root.gap;
 
         for label[idx] in [
             "GAME OPTIONS",
@@ -962,6 +972,8 @@ component PauseOptionsBody inherits Rectangle {
             "CONTROLLER OPTIONS",
         ] : PageButton {
             width: parent.width;
+            height: root.row-height;
+            compact: root.tight;
             label: label;
             motion-leaving: root.leaving;
             interactive: !root.leaving;
@@ -974,7 +986,8 @@ component PauseOptionsBody inherits Rectangle {
 
 component PausePlayerListBody inherits Rectangle {
     in property <bool> leaving: false;
-    property <length> pad-top: 7 * Theme.vh;
+    // Keep the heading below the top-right ThemePicker, as in PauseMainBody.
+    property <length> pad-top: max(40px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
     clock := MotionClock {}
     property <bool> body-moves: root.leaving || clock.entering || clock.leaving;
@@ -1031,7 +1044,8 @@ component PausePlayerListBody inherits Rectangle {
 // The message is enough to submit. Public credit is a choice for this report only.
 component PauseBugReportBody inherits Rectangle {
     in property <bool> leaving: false;
-    property <length> pad-top: 7 * Theme.vh;
+    // Keep the heading below the top-right ThemePicker, as in PauseMainBody.
+    property <length> pad-top: max(40px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
     property <length> sheet-width: min(760px, 86 * Theme.vw - 16px);
     property <length> box-height: max(78px, min(320px, 34 * Theme.vh - Theme.field-height - root.gap));

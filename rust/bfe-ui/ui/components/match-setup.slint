@@ -64,7 +64,9 @@ component TickRow inherits Interaction {
         letter-spacing: (root.compact ? 0.02 : 0.08) * self.font-size;
         color: root.playable ? Theme.bfe-text : Theme.bfe-text-faint;
         vertical-alignment: root.playable ? center : bottom;
-        wrap: root.playable ? word-wrap : no-wrap;
+        // One line, elided: wrapping in a one-line row hides the first line
+        // (a long mode name showed only its last words in a narrow panel).
+        wrap: no-wrap;
         overflow: elide;
     }
     if !root.playable: Text {

@@ -783,3 +783,125 @@ fn results_next_battle_clears_stats_heading_and_aligns_lines() {
 
     assert!(failures.is_empty(), "Results screen layout failures:\n{}", failures.join("\n"));
 }
+
+#[test]
+fn pause_subscreen_headings_clear_theme_picker_at_640x360() {
+    let stage = Stage::new();
+    stage.ui.set_gameplay(true);
+    let battle = stage.ui.global::<BattleModel>();
+    battle.set_pause_open(true);
+    stage.ui.global::<Theme>().set_keyboard_nav(true);
+    let (w, h) = (640u32, 360u32);
+    let picker_h = (0.05 * h as f32).clamp(32., 39.);
+    let picker_y = (0.07 * h as f32 - picker_h - 6.).clamp(4., 18.);
+    let picker_top = picker_y.floor() as u32;
+    let picker_bottom = (picker_y + picker_h).ceil() as u32;
+    let mut failures = Vec::new();
+
+    for look in ["eternal", "bf1", "bf2"] {
+        for lang in [0u8, 2] {
+            stage.set_env(w, h, look, lang);
+            stage.settle();
+            // The theme picker's left edge, from its THEME label.
+            battle.set_pause_subscreen("options".into());
+            let frame = stage.render(w, h);
+            *stage.override_key.borrow_mut() = Some(("THEME", " ".into()));
+            stage.refresh_localized();
+            let no_theme = stage.render(w, h);
+            let picker_left = diff_bounds(&frame, &no_theme, w).expect("THEME label").min_x;
+            *stage.override_key.borrow_mut() = None;
+            stage.refresh_localized();
+
+            // OPTIONS: its title is a literal, so probe for title-bright
+            // pixels in the picker band left of the picker instead.
+            let opt = stage.render(w, h);
+            save_ppm(&format!("pause_options_{look}_{}_{w}x{h}", lang_tag(lang)), w, h, &opt);
+            let bright = (0..picker_bottom + 2)
+                .flat_map(|y| (160..picker_left).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let p = opt[(y * w + x) as usize];
+                    u32::from(p.r) + u32::from(p.g) + u32::from(p.b) > 340
+                })
+                .count();
+            if bright > 0 {
+                failures.push(format!(
+                    "pause options {look} {} {w}x{h}: {bright} title pixels in the theme picker band y<={}", lang_tag(lang), picker_bottom + 2
+                ));
+            }
+            // Its five rows stay between the heading and BACK.
+            battle.set_pause_back_focused(true);
+            let plain = stage.render(w, h);
+            battle.set_pause_back_focused(false);
+            battle.set_pause_option_focused(4);
+            let last = diff_bounds(&plain, &stage.render(w, h), w).expect("last option row");
+            let pad_hint_h = (0.025 * h as f32).max(16.);
+            let footer_bottom = (0.03 * h as f32).max(pad_hint_h + 3.);
+            let back_top = (h as f32 - footer_bottom - (0.046 * h as f32).clamp(34., 46.)).floor() as u32;
+            if last.max_y >= back_top {
+                failures.push(format!(
+                    "pause options {look} {} {w}x{h}: last row bottom {} overlaps BACK top {back_top}", lang_tag(lang), last.max_y
+                ));
+            }
+
+            // PLAYER LIST and SUBMIT BUG REPORT: localized titles, measured
+            // by blanking them, as in the main pause test.
+            for (sub, key) in [("playerlist", "PLAYER LIST"), ("bugreport", "SUBMIT BUG REPORT")] {
+                battle.set_pause_subscreen(sub.into());
+                let frame = stage.render(w, h);
+                save_ppm(&format!("pause_{sub}_{look}_{}_{w}x{h}", lang_tag(lang)), w, h, &frame);
+                *stage.override_key.borrow_mut() = Some((if sub == "playerlist" { "PLAYER LIST" } else { "SUBMIT BUG REPORT" }, " ".into()));
+                stage.refresh_localized();
+                let no_title = stage.render(w, h);
+                *stage.override_key.borrow_mut() = None;
+                stage.refresh_localized();
+                let title = diff_bounds(&frame, &no_title, w).expect("subscreen title");
+                let _ = key;
+                if title.max_x + 4 >= picker_left && title.min_y < picker_bottom + 2 && title.max_y >= picker_top {
+                    failures.push(format!(
+                        "pause {sub} {look} {} {w}x{h}: title {title:?} overlaps ThemePicker x>={picker_left} y={picker_top}..={picker_bottom}", lang_tag(lang)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "Pause subscreen heading failures:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn host_mode_tick_row_elides_long_french_label() {
+    let stage = Stage::new();
+    stage.ui.set_shell_visible(true);
+    stage.ui.set_gameplay(false);
+    stage.ui.set_active_screen("host".into());
+    let mp = stage.ui.global::<MpModel>();
+    mp.set_host_active(true);
+    mp.set_host_page_index(-1);
+    mp.set_host_focus(6);
+    mp.set_host_pages(ModelRc::new(VecModel::from(vec![SharedString::from("GENERAL")])));
+    mp.set_host_maps(ModelRc::new(VecModel::from(vec![cells(&["Mos Eisley", ""])])));
+    mp.set_host_eras(ModelRc::new(VecModel::from(vec![
+        PickTick { label: "Clone Wars".into(), ticked: true, playable: true },
+    ])));
+    mp.set_host_desc_title("Mos Eisley".into());
+    mp.set_host_playlist(ModelRc::new(VecModel::from(vec![cells(&["BFII", "Night Assault", "Conquest", "GCW"])])));
+    let modes = |first: &str| {
+        ModelRc::new(VecModel::from(vec![
+            PickTick { label: "Conquest".into(), ticked: true, playable: true },
+            PickTick { label: format!("{first} de drapeau (2 drapeaux)").into(), ticked: false, playable: true },
+        ]))
+    };
+    let mut failures = Vec::new();
+    for look in ["eternal", "bf2"] {
+        stage.set_env(1280, 720, look, 2);
+        mp.set_host_modes(modes("Capture"));
+        stage.settle();
+        let a = stage.render(1280, 720);
+        save_ppm(&format!("tickrow_{look}_fr_1280x720"), 1280, 720, &a);
+        mp.set_host_modes(modes("Qapture"));
+        let b = stage.render(1280, 720);
+        if diff_bounds(&a, &b, 1280).is_none() {
+            failures.push(format!("tick row {look} fr 1280x720: the mode name's first word is hidden (wrapped out of its one-line row)"));
+        }
+    }
+    assert!(failures.is_empty(), "Mode tick row failures:\n{}", failures.join("\n"));
+}
