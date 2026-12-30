@@ -49,8 +49,13 @@ fn item(mtm: MainThreadMarker, title: &NSString, action: Option<Sel>, key: &NSSt
     item
 }
 
+fn menu(mtm: MainThreadMarker, title: &NSString) -> Retained<NSMenu> {
+    // SAFETY: a new, empty menu, made on the main thread.
+    unsafe { NSMenu::initWithTitle(mtm.alloc(), title) }
+}
+
 fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &NSString) -> Retained<NSMenu> {
-    let menu = unsafe { NSMenu::initWithTitle(mtm.alloc(), title) };
+    let menu = menu(mtm, title);
     let holder = NSMenuItem::new(mtm);
     holder.setSubmenu(Some(&menu));
     bar.addItem(&holder);
@@ -68,7 +73,7 @@ pub fn install() {
     let game = submenu(mtm, &bar, ns_string!(""));
     game.addItem(&item(mtm, ns_string!("About Battlefront Eternal"), Some(sel!(orderFrontStandardAboutPanel:)), ns_string!(""), None));
     game.addItem(&NSMenuItem::separatorItem(mtm));
-    let services = unsafe { NSMenu::initWithTitle(mtm.alloc(), ns_string!("Services")) };
+    let services = menu(mtm, ns_string!("Services"));
     let services_item = item(mtm, ns_string!("Services"), None, ns_string!(""), None);
     services_item.setSubmenu(Some(&services));
     game.addItem(&services_item);

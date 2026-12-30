@@ -1299,6 +1299,8 @@ are left to Steam. The directional pad moves menu focus, the bottom face button
 confirms, the right stick moves a pointer and Start pauses a battle. Text
 boxes take letters from the directional pad.
 
+On macOS, see [the controller input labels and troubleshooting steps](controllers.md#xbox-and-playstation-controllers-on-macos).
+
 On Windows, a controller that sends no input no longer blocks the one you
 use. The game searches for PlayStation controllers in the background so a slow
 device scan cannot hold up drawing. For Flydigi controllers, see [PC mode and the XInput indicator](controllers.md#flydigi-controllers-on-windows).

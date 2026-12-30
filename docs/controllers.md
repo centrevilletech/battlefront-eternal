@@ -170,13 +170,29 @@ shows **XINPUT** after its name. Some receivers identify themselves as a generic
 The same controls work in the menus and in both games. To switch pads, disconnect the one in use
 and press a button on the other.
 
+## Xbox and PlayStation controllers on macOS
+
+Connect the pad, click the game window and press the D-pad. In **Options >
+Controller Options**, **GAME CONTROLLER** means the game reads Apple's extended
+gamepad profile. **IOKIT** means it reads a HID device through gilrs. The first
+pad to respond takes control. Disconnect it to switch pads. When Steam Input
+sets a device filter, the game uses IOKit to respect that filter.
+
+If the pad does nothing, try connecting it after launch and reconnecting it
+once. Note which label appears before and after a press. Include the build,
+macOS version, controller model, USB or Bluetooth connection and whether menus
+and battles both fail. The in-game bug report includes controller detection,
+mapping, focus and whether button and stick input reached the player. You can
+also share just the lines starting with `Controller ` in
+`~/Library/Logs/Battlefront Eternal/client.log`.
+
 ## Nintendo Switch Pro Controller and platform notes
 
 Buttons follow physical position on every platform, and the interface shows Nintendo glyphs (`B`, `A`, `Y`, `X`, `L`, `R`, `ZL`, `ZR`, `−`, `+`):
 
 - **Linux (`hid-nintendo` USB and Bluetooth):** positional mapping with digital `ZL`/`ZR` triggers and kernel `evdev` force-feedback rumble. When Steam Input manages the controller, Battlefront Eternal honours `SDL_GAMECONTROLLER_IGNORE_DEVICES` and reads Steam's virtual pad instead so inputs are never doubled.
 - **Windows (`Windows.Gaming.Input` / `RawGameController`):** positional mapping with Nintendo glyphs; direct `RawGameController` force feedback is not exposed by `gilrs`, so rumble on Windows Switch Pro uses Steam Input's virtual Xbox pad.
-- **macOS (`IOKit`):** positional mapping with Nintendo glyphs; `gilrs` does not expose macOS force feedback.
+- **macOS:** positional mapping with Nintendo glyphs. The game does not provide vibration on macOS.
 
 Players with existing custom button rebinds in `controller-settings.json` keep their saved physical-button-to-action assignments automatically on upgrade; untouched defaults adopt the updated 2005 on-foot layout (`X / □ / Y` Reload, `RB / R1 / R` Next primary, `LB / L1 / L` Next secondary).
 

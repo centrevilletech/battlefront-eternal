@@ -27,7 +27,7 @@ pub(super) fn model(vendor: u16, product: u16) -> Option<Model> {
     }
 }
 
-/// One reading from a PlayStation report or XInput: buttons held, sticks (-1 to 1,
+/// One reading from a PlayStation report, XInput or Game Controller: buttons held, sticks (-1 to 1,
 /// right and down positive) and triggers (0 to 1).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct State {
@@ -41,6 +41,22 @@ fn bit(key: Key) -> u32 {
 }
 
 impl State {
+    /// An idle receiver or a stick drifting at rest must never decide which pad
+    /// owns the seat. A first press, trigger pull or deliberate stick push can.
+    pub fn deliberate(self, old: State) -> bool {
+        self.held & !old.held != 0
+            || self
+                .triggers
+                .into_iter()
+                .zip(old.triggers)
+                .any(|(v, prev)| v >= 0.5 && prev < 0.5)
+            || self
+                .sticks
+                .into_iter()
+                .zip(old.sticks)
+                .any(|(v, prev)| v.abs() > 0.55 && prev.abs() <= 0.55)
+    }
+
     pub fn pressed(&self, key: Key) -> bool {
         self.held & bit(key) != 0
     }
