@@ -104,8 +104,10 @@ pub struct Soldier {
     clear_slots: [f64; 5],
     clear_slot: u8,
     clear_smooth: f64,
-    /// The feet of the last frame (`Input::rise`).
-    feet: V,
+    /// The tethered 2004 camera's eased place, before walls pull it in.
+    place: V,
+    /// Its eased view.
+    view: three::Quaternion,
 }
 /// The near distance of both games' scene camera on foot, in metres (their
 /// maps' NearSceneRange sets it).
@@ -142,12 +144,12 @@ pub struct Input {
     /// 1/s: the rate at which the chase camera's place follows its rest place
     /// along the aim and up and down (0: it keeps up at once).
     pub follow: f64,
-    /// 1/s: with no `follow`, the rate at which the chase camera catches up
-    /// with the soldier's rise (halved when prone): in height when he rises
-    /// above it (a jump, a step up, a slope); when he drops below it, and
-    /// across and along the ground, the camera keeps up at once. Turning the
-    /// view is never trailed (0: it always keeps up at once).
-    pub rise: f64,
+    /// 1/s: the 2004 soldier's tether, the rate at which the chase camera's
+    /// place eases to the place it wants, on every axis (halved when prone).
+    /// Moving and turning both move that place. The view eases too, at
+    /// `TETHER_AIM_TENSION`. A zoomed camera keeps up at once in both (0: so
+    /// does an unzoomed one).
+    pub tension: f64,
 }
 pub fn v(a: [f64; 3]) -> V {
     V::new(a[0], a[1], a[2])
@@ -243,9 +245,10 @@ impl Soldier {
             // The player's look is already timed by prediction. Follow only
             // changes in the local stance and recovery from an obstruction.
             let fresh = self.fresh || cam.p.distance_to(&input.feet) > 80.0;
-            if fresh || input.follow > 0.0 {
-                // A following camera eases its place instead (below), as
-                // the 2004 tracker does: once, not on top of this.
+            let tethered = !self.near_clearance && self.chase.is_some() && input.tension > 0.0;
+            if fresh || input.follow > 0.0 || tethered {
+                // A following or tethered camera eases its place instead
+                // (below), as the 2004 tracker does: once, not on top of this.
                 self.center = v(section.center);
                 self.offset = v(section.offset);
                 if fresh {
@@ -280,6 +283,13 @@ impl Soldier {
             }
             let pivot = pivot::<M>(input.feet, input.yaw, self.center);
             cam.q = euler::<M>(input.pitch - section.tilt, input.yaw + PI, 0.0, false);
+            if tethered {
+                // The boom hangs off the eased view, as the 2004 tracker's does.
+                if !fresh && input.zoom <= 1.0 {
+                    cam.q = slerp::<M>(self.view, cam.q, 1.0 - M::exp(-TETHER_AIM_TENSION * dt));
+                }
+                self.view = cam.q;
+            }
             let boom = rotate(self.offset, cam.q);
             if self.near_clearance || chase.is_some() {
                 if fresh {
@@ -287,8 +297,6 @@ impl Soldier {
                     self.clear_slot = 0;
                     self.clear_smooth = 1.0;
                 }
-                let moved = sub(input.feet, self.feet);
-                self.feet = input.feet;
                 let trail = if self.near_clearance {
                     // The game eases the camera's place toward its target at the section's MoveTension on each of
                     // the camera's signed axes: 30 a second on all six for every 2005 soldier class (none sets
@@ -305,7 +313,18 @@ impl Soldier {
                     self.lag = V::new(0.0, 0.0, 0.0);
                     sub(self.tracked, pivot)
                 } else {
-                    self.lag = if fresh { V::new(0.0, 0.0, 0.0) } else { rise_lag::<M>(self.lag, moved, input, dt) };
+                    // The 2004 tracker: the camera's place, not the point it
+                    // looks past, eases to where the soldier and the aim put it.
+                    let wanted = plus(pivot, boom, 1.0);
+                    if fresh || input.zoom > 1.0 || input.tension <= 0.0
+                        || self.place.distance_to(&wanted) > TETHER_SNAP_DISTANCE
+                    {
+                        self.place = wanted;
+                    } else {
+                        let rate = input.tension * if input.posture == 2 { 0.5 } else { 1.0 };
+                        self.place = mix(self.place, wanted, 1.0 - M::exp(-rate * dt));
+                    }
+                    self.lag = sub(self.place, wanted);
                     self.lag
                 };
                 let followed = add(pivot, trail);
@@ -348,12 +367,8 @@ impl Soldier {
             // sideways at once: the reticle stays in the middle across, on the
             // shot's line.
             let rest = cam.p;
-            let moved = sub(input.feet, self.feet);
-            self.feet = input.feet;
-            self.lag = if fresh || (input.follow <= 0.0 && input.rise <= 0.0) {
+            self.lag = if fresh || input.follow <= 0.0 {
                 V::new(0.0, 0.0, 0.0)
-            } else if input.follow <= 0.0 {
-                rise_lag::<M>(self.lag, moved, input, dt)
             } else {
                 let (sin, cos) = (M::sin(input.yaw), M::cos(input.yaw));
                 let left = add(self.lag, sub(self.rest, rest));
@@ -409,27 +424,6 @@ impl Soldier {
         }
     }
 }
-/// The 2004 game's own soldier: the camera trails his rise (`Input::rise`), so
-/// he climbs up the screen in a jump and the camera catches up as he comes
-/// down; it never hangs above him (he lands on his place). Across and along the
-/// ground it keeps up at once: a trail there is a world-space offset that the
-/// instant turn of the view swings to the side, so every start, stop, strafe
-/// and turn slid the soldier across the screen, and online it filtered the
-/// prediction's own correction easing a second time (the body felt late).
-fn rise_lag<M: Math>(lag: V, moved: V, input: &Input, dt: f64) -> V {
-    if input.rise <= 0.0 {
-        return V::new(0.0, 0.0, 0.0);
-    }
-    let k = M::exp(-input.rise * if input.posture == 2 { 0.5 } else { 1.0 } * dt);
-    let left = sub(lag, moved);
-    if left.length_sq() > 100.0 {
-        V::new(0.0, 0.0, 0.0)
-    } else {
-        // Never above him: only a lag below his feet is kept.
-        let below = if left.y < 0.0 { left.y } else { 0.0 };
-        V::new(0.0, below * k, 0.0)
-    }
-}
 pub fn pivot<M: Math>(feet: V, yaw: f64, center: V) -> V {
     let sin = M::sin(yaw);
     let cos = M::cos(yaw);
@@ -478,6 +472,10 @@ const PARALLEL_RAY_OFFSET: f64 = 0.4;
 const SWBF2_MOVE_TENSION: f64 = 30.0;
 /// 2005 game chase camera: a target farther than this from the camera's place is taken at once (m).
 const SWBF2_SNAP_DISTANCE: f64 = 250.0;
+/// The same for the 2004 soldier's tethered camera (m).
+const TETHER_SNAP_DISTANCE: f64 = 80.0;
+/// 2004 soldier's unzoomed camera: the rate at which its view eases to the aim (1/s).
+const TETHER_AIM_TENSION: f64 = 30.0;
 /// Obstruction-fraction hold band while obstructed.
 const CLEAR_HOLD: f64 = 0.15;
 /// Obstruction-fraction linear ease-out rate (1/s).
