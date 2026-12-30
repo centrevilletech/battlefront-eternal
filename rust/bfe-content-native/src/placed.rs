@@ -10,9 +10,11 @@ use bfe_content::{
 use serde_json::{json, Value};
 use std::rc::Rc;
 
+mod bounds;
 mod colours;
 pub mod birds;
 pub mod fish;
+pub use bounds::PosedBounds;
 pub use colours::VertexColours;
 
 /// One immutable batch recipe per look, with each batch's vertex colours.
@@ -978,172 +980,6 @@ mod tests {
                 assert_eq!(frustum.sphere(&center, radius), visible, "top at {height} m, {distance} m away");
             }
         }
-    }
-
-    /// One admitted turret part against its drawn vertices: how far the farthest
-    /// vertex is outside the sphere in any pose of the drum and gun, how far the
-    /// sphere's middle is from the mesh's at rest, and how often a player at
-    /// 1 to 12 m sees some of it while the sphere is outside the picture.
-    fn turret_bounds(part: &Part, desc: &Value, rig: &Value, center: [f64; 3]) -> (f64, f64, usize) {
-        use bfe_render::math::{mul, sphere_to_world, Frustum};
-        use three::{CoordinateSystem, Matrix4, Quaternion, Vector3};
-
-        let rig = bfe_content::json::parse(&rig.to_string()).unwrap();
-        let records = bfe_pose::rig::content::hull_records(&bfe_content::Value::Null, &rig, &[], vec![], false);
-        let mut hull = bfe_pose::rig::hull::HullRig::try_new(&records).unwrap();
-        let bones: Vec<_> = hull.bones.iter().copied().chain([hull.static_bone]).collect();
-        let inverses: Vec<_> = bones.iter().map(|id| {
-            let mut m = hull.tree.node(*id).matrix_world;
-            m.invert();
-            m
-        }).collect();
-        let matrix: [f64; 16] = array(&desc["matrix"]).unwrap();
-        let root = hull.tree.node_mut(hull.root);
-        root.matrix_auto_update = false;
-        root.matrix.elements = matrix;
-        let bone = |key: &str| {
-            desc["settings"][key].as_str().and_then(|n| hull.by_name.get(&n.to_lowercase())).map(|i| hull.bones[i])
-        };
-        let movers = [bone("TurretNodeName"), bone("AimerNodeName")];
-        let node = part.attachment.as_ref().and_then(|n| hull.by_name.get(n)).map_or(hull.root, |i| hull.bones[i]);
-        let rest = movers.map(|id| id.map(|id| hull.tree.node(id).quaternion));
-        let (mut outside, mut apart, mut lost) = (0.0_f64, 0.0, 0);
-        for pose in 0..16 {
-            // At rest first, then all around at the ends of a steep pitch.
-            for (which, id) in movers.iter().enumerate() {
-                let (Some(id), Some(mut turn)) = (*id, rest[which]) else { continue };
-                let axis = if which == 0 { Vector3::new(0., 1., 0.) } else { Vector3::new(1., 0., 0.) };
-                let angle = if which == 0 { f64::from(pose) * 0.8 } else { [0., 0.7, -0.7][pose as usize % 3] };
-                let mut by = Quaternion::default();
-                by.set_from_axis_angle(&axis, angle);
-                turn.multiply(&by);
-                hull.tree.node_mut(id).copy_quaternion(&turn);
-            }
-            hull.tree.update_matrix_world(hull.root, true);
-            let skin: Vec<_> = bones.iter().zip(&inverses).map(|(id, inverse)| {
-                let mut m = Matrix4::default();
-                m.multiply_matrices(&hull.tree.node(*id).matrix_world, inverse);
-                m
-            }).collect();
-            let drawn: Vec<[f64; 3]> = part.positions.as_chunks::<3>().0.iter().enumerate().map(|(v, at)| {
-                let mut sum = [0.; 3];
-                for k in 0..4 {
-                    let weight = f64::from(part.weights[v * 4 + k]);
-                    if weight == 0. { continue; }
-                    let mut p = Vector3::new(f64::from(at[0]), f64::from(at[1]), f64::from(at[2]));
-                    p.apply_matrix4(&skin[usize::from(part.joints[v * 4 + k])]);
-                    for (s, p) in sum.iter_mut().zip([p.x, p.y, p.z]) { *s += p * weight; }
-                }
-                sum
-            }).collect();
-            let (at, radius) = sphere_to_world(&hull.tree.node(node).matrix_world.elements, &center, part.radius);
-            let far = |a: &[f64; 3], b: &[f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
-            outside = drawn.iter().map(|p| far(p, &at) - radius).fold(outside, f64::max);
-            if pose == 0 {
-                let unplaced: Vec<_> = part.positions.as_chunks::<3>().0.iter().map(|p| p.map(f64::from)).collect();
-                let edge = |k: usize, f: fn(f64, f64) -> f64, from: f64| unplaced.iter().map(|p| p[k]).fold(from, f);
-                let middle = std::array::from_fn(|k| (edge(k, f64::min, f64::INFINITY) + edge(k, f64::max, f64::NEG_INFINITY)) / 2.);
-                apart = far(&at, &sphere_to_world(&matrix, &middle, 0.).0);
-            }
-            let mut projection = Matrix4::default();
-            projection.make_perspective(-0.18, 0.18, 0.1, -0.1, 0.1, 500., CoordinateSystem::WebGL);
-            for way in 0..8 {
-                for distance in [1., 2., 3., 4., 6., 8., 12.] {
-                    // A standing player's eye, looking level at the turret.
-                    let turn = f64::from(way) * 0.785;
-                    let eye = Vector3::new(matrix[12] + turn.sin() * distance, matrix[13] + 1.7, matrix[14] + turn.cos() * distance);
-                    let mut view = Matrix4::default();
-                    let mut look = Quaternion::default();
-                    look.set_from_axis_angle(&Vector3::new(0., 1., 0.), turn);
-                    view.compose(&eye, &look, &Vector3::new(1., 1., 1.));
-                    let frustum = Frustum::from_matrix(&mul(&projection.elements, &view.invert().elements));
-                    lost += usize::from(!frustum.sphere(&at, radius) && drawn.iter().any(|p| frustum.sphere(p, 0.)));
-                }
-            }
-        }
-        (outside, apart, lost)
-    }
-
-    /// Every armed building of every prepared map: `BFE_CONTENT_DIR` is a prepared
-    /// 2004 folder and `BFE_SWBF2_PREPARED` a 2005 one.
-    #[test]
-    #[ignore = "reads prepared content of both games"]
-    fn every_maps_turret_bounds_hold_their_drawn_vertices_in_every_pose() {
-        use crate::loader::Loader;
-        use std::collections::BTreeMap;
-
-        type Row = (String, String, usize, [(f64, f64, usize); 2]);
-        fn census(props: Option<&Authored>, placed: &Placements, map: &str, rows: &mut BTreeMap<(String, usize), Row>) {
-            let props = json_integers(authored_json(props.unwrap()));
-            for part in &placed.parts {
-                let row = rows.entry((part.geometry_key.clone(), part.source)).or_insert_with(|| {
-                    let desc = &props["instances"][part.instance];
-                    // The bind frame's middle, as the bounds were before.
-                    let rig = &props["models"][&part.model];
-                    let mut inverse = three::Matrix4 { elements: array(&desc["matrix"]).unwrap() };
-                    inverse.invert();
-                    let root = bfe_render::math::sphere_to_world(&part.matrix, &part.center, 0.).0;
-                    let before = bfe_render::math::sphere_to_world(&inverse.elements, &root, 0.).0;
-                    let checked = [before, part.center].map(|center| turret_bounds(part, desc, rig, center));
-                    (map.to_string(), format!("{} {}", part.attachment.as_deref().unwrap_or("-"), part.model), 0, checked)
-                });
-                row.2 += 1;
-            }
-        }
-        let mut wrong = Vec::new();
-        for (family, variable) in [(GameFamily::Swbf1, "BFE_CONTENT_DIR"), (GameFamily::Swbf2, "BFE_SWBF2_PREPARED")] {
-            let root = std::path::PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| panic!("{variable} is unset")));
-            let mut maps: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            if family == GameFamily::Swbf1 {
-                for entry in std::fs::read_dir(root.join("maps")).unwrap() {
-                    maps.entry(entry.unwrap().file_name().into_string().unwrap()).or_default().push(String::new());
-                }
-            } else {
-                let list: Value = serde_json::from_slice(&std::fs::read(root.join("missions.json")).unwrap()).unwrap();
-                for m in list["missions"].as_array().unwrap().iter().filter(|m| m["prepared"] == true) {
-                    maps.entry(m["map"].as_str().unwrap().into()).or_default().push(m["script"].as_str().unwrap().into());
-                }
-            }
-            let work = std::sync::Mutex::new(maps.iter());
-            let found = std::sync::Mutex::new(Vec::new());
-            std::thread::scope(|scope| {
-                for _ in 0..5 {
-                    scope.spawn(|| loop {
-                        let Some((map, missions)) = work.lock().unwrap().next() else { break };
-                        let (mut rows, mut turrets) = (BTreeMap::new(), 0);
-                        for mission in missions {
-                            let loader = Loader::from_resolved_root(&root, family);
-                            let placed;
-                            if family == GameFamily::Swbf1 {
-                                let content = loader.load(map, &format!("?map={map}")).unwrap();
-                                placed = admit_turrets(&content).unwrap();
-                                census(content.content.battle.props.as_ref(), &placed, map, &mut rows);
-                            } else {
-                                let content = loader.admit_map(family, map, Some(mission), &[]).unwrap();
-                                let a = &content.admission;
-                                placed = admit_swbf2_from_sources(a.props.as_ref(), content.props_pack.as_ref(),
-                                    a.props_attributes_buf.as_deref(), &a.collision, None, None, None, 2, None).unwrap();
-                                census(a.props.as_ref(), &placed, map, &mut rows);
-                            }
-                            turrets += placed.parts.iter().map(|p| p.instance).collect::<std::collections::BTreeSet<_>>().len();
-                        }
-                        println!("{family:?} {map}: {} missions, {turrets} turrets, {} different parts", missions.len(), rows.len());
-                        found.lock().unwrap().extend(rows.into_values());
-                    });
-                }
-            });
-            let found = found.into_inner().unwrap();
-            assert!(!found.is_empty(), "no turrets under {variable}");
-            for (map, part, placed, [before, now]) in &found {
-                println!("{family:?} {map} {part} x{placed}: before {before:.3?}, now {now:.3?}");
-            }
-            // Parts on the root keep the bounds they had. The ones skinned to a
-            // drum or gun can leave them, which the rows above show.
-            wrong.extend(found.into_iter().filter(|(_, part, _, [_, now])| {
-                !part.starts_with("- ") && (now.0 > 0.01 || now.1 > 0.01 || now.2 > 0)
-            }));
-        }
-        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
