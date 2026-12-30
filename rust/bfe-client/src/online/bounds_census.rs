@@ -1,10 +1,10 @@
-//! Sample poses and camera angles for guns, vehicles, ships and doors in both games.
+//! Sample poses and camera angles for guns, vehicles, ships, doors and animated scenery in both games.
 //! This ignored test reads prepared content.
 use super::hulls::{integers, rig_records};
 use bfe_content::{content::CraftRig, vehicle_swbf2::placed_barrels, Value};
 use bfe_content_native::{
     loader::{authored_json, Loader},
-    placed::{admit_look, admit_turrets, Part, PosedBounds},
+    placed::{admit_attached_look, admit_look, admit_turrets, Part, PosedBounds},
     BattleContent,
 };
 use bfe_family::GameFamily;
@@ -87,12 +87,36 @@ impl Rig {
                 node.position.add(&back);
             }
         }
+        self.skin()
+    }
+
+    fn skin(&mut self) -> Vec<f32> {
+        let hull = &mut self.hull;
         hull.tree.update_matrix_world(hull.root, true);
         self.bones.iter().zip(&self.inverses).flat_map(|(&id, inverse)| {
             let mut m = Matrix4::default();
             m.multiply_matrices(&hull.tree.node(id).matrix_world, inverse);
             m.elements.map(|v| v as f32)
         }).collect()
+    }
+
+    /// The pose of clip `clip` at `time` seconds, its root bone moving as scenery's does.
+    fn play(&mut self, clip: usize, time: f64) -> Vec<f32> {
+        self.pose.clear();
+        self.pose.add(&self.moves.clips[clip], time, 1., false);
+        self.pose.apply_out();
+        for (i, &id) in self.hull.bones.iter().enumerate() {
+            let node = self.hull.tree.node_mut(id);
+            if self.pose.w[i] > 1e-6 {
+                let q = &self.pose.out[7 * i..];
+                node.set_quaternion(q[0], q[1], q[2], q[3]);
+                node.position.set(q[4], q[5], q[6]);
+            } else {
+                node.copy_quaternion(&self.hull.bind_q[i]);
+                node.position = self.hull.bind_p[i];
+            }
+        }
+        self.skin()
     }
 }
 
@@ -400,10 +424,84 @@ fn ship_doors(content: &BattleContent, rows: &mut Rows) {
     }
 }
 
+/// The clips an animated prop, door or trap plays, by name.
+fn scenery_clips(content: &BattleContent, desc: &Value, name: &str, model: &Value) -> Vec<(String, bfe_pose::Clip)> {
+    let clip = |c: &bfe_content::clips::Clip| (c.name.clone(), bfe_pose::rig::content::clip(c));
+    if content.family == GameFamily::Swbf2 {
+        let bones: Vec<_> = hull_records(&Value::Null, model, &[], Vec::new(), false).bones.into_iter().map(|b| b.name).collect();
+        let loaded = super::animated_props::load_swbf2_prop_clips(content, desc, name, &bones, &mut None).unwrap();
+        return loaded.map_or_else(Vec::new, |(_, clips)| clips.list.iter().map(clip).collect());
+    }
+    let Some(bank) = content.content.prop_clips.iter().find(|(n, _)| n == name).and_then(|(_, c)| c.as_ref()) else { return Vec::new() };
+    let mut names = BTreeSet::new();
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
+    if let Some(a) = desc.get("animation") {
+        names.extend(a.get("clips").and_then(Value::as_array).unwrap_or(&[]).iter().filter_map(|v| text(Some(v))));
+        names.extend(text(a.get("idle")).into_iter().chain(text(a.get("trigger").and_then(|t| t.get("action")))));
+    }
+    if desc.get("base").and_then(Value::as_str) == Some("door") { names.insert("open".into()); }
+    if let Some(trap) = desc.get("trap") {
+        names.extend(["trigger", "build"].into_iter().filter_map(|key| text(trap.get(key))));
+    }
+    names.iter().filter_map(|n| bank.get(n)).map(clip).collect()
+}
+
+/// Every animated prop, door, creature and trap over each of its clips from end to end. The eyes
+/// stand round the object and round each part where that pose draws it.
+fn scenery(content: &BattleContent, rows: &mut Rows) {
+    let two = content.family == GameFamily::Swbf2;
+    let ship_doors: Vec<_> = content.content.battle.swbf2.as_ref()
+        .map_or_else(Vec::new, |s| bfe_sim::space::SpaceDoorSkin::admit(&s.map_admission).unwrap().iter().map(|d| d.instance).collect());
+    let attached = content.attached_props.as_ref().filter(|_| two).map(|a| &a.props);
+    for (hung, props) in [(false, content.content.battle.props.as_ref()), (true, attached)] {
+        let Some(props) = props else { continue };
+        for (instance, desc) in props.get("instances").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate() {
+            let base = desc.get("base").and_then(Value::as_str).unwrap_or("");
+            if !(base == "animatedprop" || !two && base == "door" || base == "trap") || !hung && ship_doors.contains(&instance) { continue; }
+            let Some(name) = desc.get("model").and_then(Value::as_str) else { continue };
+            let Some(model) = props.get("models").and_then(|m| m.get(name)) else { continue };
+            let clips = scenery_clips(content, desc, name, model);
+            if clips.is_empty() { continue; }
+            let parts = if hung { admit_attached_look(content, instance) } else { admit_look(content, instance, 0) }.unwrap().parts;
+            let named = clips.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join("+");
+            let kind = if base == "trap" { "traps" } else { "scenery" };
+            let names: Vec<_> = parts.iter().map(|p| {
+                (kind, format!("{name} [{named}] {} {}", p.attachment.as_deref().unwrap_or("-"), p.source))
+            }).collect();
+            let fresh = names.iter().filter(|n| !rows.contains_key(*n)).count();
+            for name in &names { rows.entry(name.clone()).or_default().seen += 1; }
+            if fresh == 0 { continue; }
+            let matrix = desc.get("matrix").and_then(Value::as_array).unwrap();
+            let mut rig = Rig::new(model, std::array::from_fn(|i| matrix[i].as_f64().unwrap()), |_| {
+                Movers { clips: clips.into_iter().map(|(_, c)| c).collect(), ..Default::default() }
+            });
+            let culled: Vec<_> = parts.iter().map(PosedBounds::new).collect();
+            let at = rig.hull.tree.node(rig.hull.root).matrix.elements;
+            let reach = parts.iter().map(|p| p.radius).fold(0., f64::max);
+            let round = views([at[12], at[13], at[14]], reach);
+            for clip in 0..rig.moves.clips.len() {
+                let length = rig.moves.clips[clip].frames.saturating_sub(1) as f64 / rig.moves.clips[clip].fps;
+                for n in 0..POSES {
+                    let skin = rig.play(clip, length * n as f64 / (POSES - 1) as f64);
+                    for (i, part) in parts.iter().enumerate() {
+                        let vertices = drawn(part, &skin);
+                        let middle = std::array::from_fn(|k| vertices.iter().map(|p| p[k]).sum::<f64>() / vertices.len() as f64);
+                        let near = views(middle, part.radius);
+                        let before = sphere_to_world(&part.matrix, &part.center, part.radius);
+                        let now = placed_sphere(&culled[i], &skin, &part.matrix);
+                        let row = rows.get_mut(&names[i]).unwrap();
+                        for views in [&round, &near] { row.pose(clip * 1000 + n, &vertices, views, before, now); }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// `BFE_SWBF1_PREPARED` is a prepared 2004 folder and `BFE_SWBF2_PREPARED` a 2005 one.
 #[test]
 #[ignore = "reads prepared content of both games"]
-fn every_gun_vehicle_and_ship_part_stays_inside_its_bounds() {
+fn every_moving_part_stays_inside_its_bounds() {
     let only = std::env::var("BFE_TEST_MAPS").ok();
     for (family, variable) in [(GameFamily::Swbf1, "BFE_SWBF1_PREPARED"), (GameFamily::Swbf2, "BFE_SWBF2_PREPARED")] {
         let root = std::path::PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| panic!("{variable} is unset")));
@@ -449,6 +547,7 @@ fn every_gun_vehicle_and_ship_part_stays_inside_its_bounds() {
                         vehicles(&content, &mut rows, &mut done);
                         craft(&content, &mut rows, &mut done);
                         ship_doors(&content, &mut rows);
+                        scenery(&content, &mut rows);
                         println!("{family:?} {query}: {} parts", rows.len());
                         // Two maps can share a model. Check each sample before merging their counts.
                         for (key, row) in &rows {
@@ -473,7 +572,7 @@ fn every_gun_vehicle_and_ship_part_stays_inside_its_bounds() {
                     b.outside, n.outside, b.lost, n.lost, b.drawn, n.drawn);
             }
         }
-        for kind in ["placed guns", "vehicles", "space craft", "ship doors"] {
+        for kind in ["placed guns", "vehicles", "space craft", "ship doors", "scenery", "traps"] {
             let rows: Vec<_> = all.iter().filter(|((k, _), _)| *k == kind).map(|(_, r)| r).collect();
             let sum = |of: fn(&Row) -> usize| rows.iter().map(|r| of(r)).sum::<usize>();
             println!("SUM {family:?} {kind}: {} parts; leaving {} -> {}; hidden in some view {} -> {}; views lost {} -> {}; views drawn {} -> {}",
