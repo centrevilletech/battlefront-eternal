@@ -1,5 +1,5 @@
 //! The operations the goal bots of the 2005 game's modes perform on this
-//! controller. Only the goal bots call them; a 2004 battle never does.
+//! controller. A 2004 battle never uses these operations.
 //!
 //! A goal bot carries a base order in its command queue. The goal bots steer
 //! a wait, send him to a command post or give a pilot one station to repair.
@@ -211,8 +211,14 @@ pub fn start_attack(queue: &mut CommandQueue, target: EntRef) -> Attack {
 /// over to the next queued order (the base order when nothing else waits)
 /// at the next service.
 pub fn cancel_attacks(queue: &mut CommandQueue) {
-    queue.queue.retain(|o| !is_goal_attack(o));
-    if is_goal_attack(&queue.current) {
+    cancel(queue, is_goal_attack);
+}
+
+/// Retire the active order as well as saved copies. An interrupt between
+/// dismissal and the next service must not save the old order again.
+pub(super) fn cancel(queue: &mut CommandQueue, matches: fn(&SourceGoal) -> bool) {
+    queue.queue.retain(|o| !matches(o));
+    if matches(&queue.current) {
         queue.current = SourceGoal::new(goal::NONE);
         queue.current_done = true;
         if queue.queue.is_empty() {

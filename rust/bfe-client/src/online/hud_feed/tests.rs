@@ -407,6 +407,11 @@ fn messages_and_the_player_s_own_squad_orders_reach_the_hud() {
             [C::SQUAD as f64, 3., 2., 0., 0.],
         ]
     );
+    receiver.control_family = bfe_family::GameFamily::Swbf2;
+    hud.events.clear();
+    feed.frame(&mut hud, &receiver, &teams());
+    assert_eq!(hud.texts[1..], ["FOLLOW ME", "GET IN", "GET OUT"]);
+    assert_eq!(hud.events, [2., 3., 4.].map(|id| [C::MESSAGE as f64, id, 1., 0., 0.]));
 }
 
 impl Feed {

@@ -86,6 +86,16 @@ Campaign missions do not have it. The wire layout is unchanged.
 server sends one notice for all pellets of an infantry blast, and a copy in a
 later packet when there is room. The record layout is unchanged.
 
+**The Battlefront II squad button after Preview 506.** In `bfe-sim-69`, the
+`squadFollow` action calls the one friendly soldier in the player's sights, or
+dismisses him if he already follows that player. `squadAtEase` dismisses all of
+that player's followers. The client sends it once the button has been held for
+a second. The host picks the soldier and allows each player two followers. It
+ignores `squadMoveOut` and `squadHold`. In a seat, `squadFollow` calls bots
+aboard or sends out a full crew. Before, these actions gave the area orders of
+Battlefront (2004), whose rules are unchanged. No action, record or packet
+layout changed.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire

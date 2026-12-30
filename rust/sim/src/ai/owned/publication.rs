@@ -26,6 +26,9 @@ impl Voices {
         out.add(strings, "AcquiredTarget");
         out
     }
+    pub(super) fn prepare_swbf2(&mut self, strings: &mut Strings) {
+        for property in crate::ai::control::squads::SWBF2_VO.into_iter().flatten() { self.add(strings, property); }
+    }
     fn add(&mut self,strings:&mut Strings,text:&'static str) {
         if !self.text.iter().any(|(value,_)|*value==text) {self.text.push((text,strings.intern_str(text)));}
     }

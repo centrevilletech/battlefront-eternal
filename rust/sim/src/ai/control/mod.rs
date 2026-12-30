@@ -1978,7 +1978,8 @@ impl Core {
                 self.request_state(Owner::Agent(ci), fsm::DONE);
                 return;
             };
-            if self.count_followers(w, Some(leader)) > 3.0 {
+            // The 2005 game admits each follower against the player's rank.
+            if !self.options.swbf2 && self.count_followers(w, Some(leader)) > 3.0 {
                 self.request_state(Owner::Agent(ci), fsm::DONE);
             }
             let vehicle = if self.options.bind.vehicles { w.vehicles_boarded_vehicle_of(leader) } else { None };
@@ -1994,7 +1995,8 @@ impl Core {
                 return;
             }
             if let Some(unit) = unit {
-                if v::distance_sq(w.unit_scalars(leader).position, w.unit_scalars(unit).position) > 400.0 {
+                // A 2004 follower gives up on a leader who gets away. A 2005 one keeps after him.
+                if !self.options.swbf2 && v::distance_sq(w.unit_scalars(leader).position, w.unit_scalars(unit).position) > 400.0 {
                     let countdown = match &mut self.controllers[ci].agent.as_mut().unwrap().kind {
                         AgentKind::Follow { countdown, .. } => {
                             *countdown = v8math::fround(*countdown - 0.05);
@@ -4031,7 +4033,10 @@ impl Core {
         self.controllers[ci].commands.remove_kind(goal::FOLLOW);
         self.controllers[ci].commands.remove_kind(goal::HOLD);
         if let Some(unit) = self.controllers[ci].unit {
-            w.emit_vo(unit, "tac_yes", "AISCResponseYessirSound", command.kind, None, None, None);
+            let reply = if self.options.swbf2 && command.source.is_some_and(|source| w.character(source).human) {
+                squads::swbf2_voice(command.kind)[1]
+            } else { "AISCResponseYessirSound" };
+            w.emit_vo(unit, "tac_yes", reply, command.kind, None, None, None);
         }
         let mut accepted: Option<SourceGoal> = None;
         match command.kind {
@@ -4220,7 +4225,8 @@ impl Core {
         if human {
             self.squad_label = Some(squads::menu_label(command.kind, context));
         }
-        w.emit_vo(sender, entry.suffix, &entry.property, command.kind, Some(context), Some(!human), Some(human));
+        let property = if self.options.swbf2 && human { squads::swbf2_voice(command.kind)[0] } else { entry.property };
+        w.emit_vo(sender, entry.suffix, property, command.kind, Some(context), Some(!human), Some(human));
     }
 
     /// sendCommand.
@@ -4264,9 +4270,11 @@ impl Core {
         if boarded.is_some() {
             context = if self.options.bind.vehicles && w.vehicles_is_mounted_turret(sender) { 3.0 } else { 1.0 };
         }
-        self.command_vo(w, command, context);
         // secondaryNetworkWorld() is false.
         let human = w.character(source).human;
+        // A 2005 player says and reads nothing when nobody hears the order.
+        let quiet = self.options.swbf2 && human;
+        if !quiet { self.command_vo(w, command, context); }
         if !human && (command.kind < squads::command::BOARD || command.kind > squads::command::UNBOARD) {
             return w.index_buffer();
         }
@@ -4315,6 +4323,7 @@ impl Core {
                     delivered.push(ci);
                 }
             }
+            if quiet && !delivered.is_empty() { self.command_vo(w, command, context); }
             return delivered;
         }
         if let (Some(boarded), true) = (boarded, self.options.bind.vehicles) {
@@ -4323,16 +4332,33 @@ impl Core {
                 delivered.push(ci);
             }
         }
+        if quiet && !delivered.is_empty() { self.command_vo(w, command, context); }
         delivered
     }
 
     /// playerCommand.
-    pub fn player_command<W:AiWorld+?Sized>(&mut self, w: &mut W, character: usize, kind: f64) -> crate::ai::owned::scratch::List<usize> {
+    pub fn player_command<W:AiWorld+?Sized>(&mut self, w: &mut W, character: usize, mut kind: f64) -> crate::ai::owned::scratch::List<usize> {
         self.squad_label = None;
         if character >= self.character_count {
             return w.index_buffer();
         }
         let Some(unit) = w.character(character).unit else { return w.index_buffer() };
+        if self.options.swbf2 && kind == squads::command::FOLLOW {
+            let mut delivered = w.index_buffer();
+            if let Some(ci) = self.order_soldier(w, character, unit) { delivered.push(ci); }
+            return delivered;
+        }
+        if self.options.swbf2 && kind == squads::command::AT_EASE {
+            return self.release_squad(w, character, unit);
+        }
+        if self.options.swbf2 && kind == squads::command::BOARD {
+            if let Some(vehicle) = w.vehicles_boarded_vehicle_of_character(character) {
+                // Free seats are filled first, so a full crew alone gets out.
+                if w.vehicles_seats_full(vehicle) && !w.vehicles_crew_controllers(vehicle, character).is_empty() {
+                    kind = squads::command::UNBOARD;
+                }
+            }
+        }
         let target = if kind == squads::command::FOLLOW {
             Some(EntRef { unit, generation: w.unit_scalars(unit).generation })
         } else if kind == squads::command::BOARD && self.options.bind.vehicles {

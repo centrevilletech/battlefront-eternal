@@ -738,6 +738,10 @@ pub trait AiWorld: Characters {
     fn unit_key(&self,index:usize)->UKey;
     fn unit_sphere_radius(&mut self,key:UKey)->Option<f64>;
     fn unit_forward(&mut self,key:UKey)->Option<Vec3>;
+    /// Where the unit looks and shoots from.
+    fn unit_origin(&mut self,key:UKey)->Option<Vec3> { self.unit_aim_point(key) }
+    fn squad_limit(&self) -> usize { 1 }
+    fn squad_visible(&mut self, _sender: UKey, _recipient: UKey) -> bool { true }
     fn unit_aim_point(&mut self,key:UKey)->Option<Vec3>;
     fn unit_has_origin_forward(&self,key:UKey)->bool;
     fn post(&self, index: usize) -> PostSnap;
