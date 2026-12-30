@@ -162,7 +162,7 @@ struct Devices {
     #[cfg(windows)]
     xinput: Option<xinput::Windows>,
     #[cfg(target_os = "macos")]
-    apple: apple::Pads<gamecontroller::ControllerHandle>,
+    apple: apple::Pads<apple::Handle>,
     #[cfg(target_os = "macos")]
     trace: apple::Trace,
     /// Direct PlayStation reports (Windows) or Game Controller (macOS) own the seat.

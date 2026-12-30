@@ -239,10 +239,9 @@ The simulation schema sources under `rust/sim/schema/*.json` and `rust/sim/schem
 ## Building and running on macOS
 
 The client and the server build on macOS with Xcode's Command Line Tools
-(`xcode-select --install`) and the pinned Rust toolchain from `rustup`.
-The client's Game Controller bindings build with Swift and the macOS 26.2 SDK
-or newer. They run on macOS 12 and later. The window uses the system's
-OpenGL and sound uses CoreAudio.
+(`xcode-select --install`) and the pinned Rust toolchain from `rustup`;
+nothing else is installed. The window uses the system's OpenGL, sound uses
+CoreAudio.
 
 ```bash
 cargo build --manifest-path rust/Cargo.toml --release --locked --bin bfe-client --bin bfeserver
@@ -259,8 +258,7 @@ one does (`~/Library/Application Support/Battlefront Eternal`, see
 [desktop.md](desktop.md), "macOS"), and takes the preparation tools from
 `toolchain/mac-<arch>` when that folder was fetched.
 
-For an Intel client build, set `MACOSX_DEPLOYMENT_TARGET=12.0` and use
-`--target x86_64-apple-darwin` after
+An Intel build is `--target x86_64-apple-darwin` after
 `rustup target add x86_64-apple-darwin`; on an Apple silicon Mac it runs
 through Rosetta.
 

@@ -20,30 +20,58 @@ fn reading(buttons: [f32; 14], sticks: [f32; 4], triggers: [f32; 2]) -> State {
 }
 
 #[cfg(target_os = "macos")]
-use gamecontroller::ControllerHandle;
+use objc2::{class, msg_send, msg_send_id, rc::Retained, runtime::NSObject};
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSArray, NSString};
+
+/// A controller, kept alive while it is held (`GCController`).
+#[cfg(target_os = "macos")]
+pub(super) type Handle = Retained<NSObject>;
 
 #[cfg(target_os = "macos")]
-impl Pads<ControllerHandle> {
-    pub fn samples(&self) -> Vec<(ControllerHandle, Face, State)> {
-        ControllerHandle::all().into_iter().filter_map(|pad| {
-            let g = pad.extended_gamepad_state()?;
-            let (b, s, t, d) = (g.buttons, g.thumbsticks, g.triggers, g.dpad);
-            let state = reading(
-                [b.a, b.b, b.x, b.y, b.menu, b.options, t.left_shoulder, t.right_shoulder,
-                 g.left_thumbstick_button, g.right_thumbstick_button, d.up, d.down, d.left, d.right],
-                [s.left_x, s.left_y, s.right_x, s.right_y],
-                [t.left_trigger, t.right_trigger],
-            );
-            let face = self.previous.iter().find(|(id, ..)| id == &pad).map(|p| p.1).unwrap_or_else(|| {
-                let face = Face::of(None, &pad.product_category());
-                if face == Face::Generic {
-                    Face::of(None, &pad.vendor_name().unwrap_or_default())
-                } else {
-                    face
-                }
-            });
-            Some((pad, face, state))
-        }).collect()
+#[link(name = "GameController", kind = "framework")]
+extern "C" {}
+
+#[cfg(target_os = "macos")]
+impl Pads<Handle> {
+    /// Every connected extended gamepad and its present state. Called from the window's
+    /// event loop, which owns the framework's default (main) queue.
+    pub fn samples(&self) -> Vec<(Handle, Face, State)> {
+        macro_rules! part {
+            ($from:expr, $name:ident) => {{
+                let part: Option<Retained<NSObject>> = msg_send_id![$from, $name];
+                part
+            }};
+        }
+        macro_rules! value {
+            ($from:expr, $name:ident) => {
+                part!($from, $name).map_or(0., |part| -> f32 { msg_send![&part, value] })
+            };
+        }
+        // SAFETY: property reads without arguments, all in the framework since macOS 10.15.
+        // Each returns an object, or a float for `value`; `Retained` keeps every object alive.
+        unsafe {
+            let pads: Retained<NSArray<NSObject>> = msg_send_id![class!(GCController), controllers];
+            pads.iter_retained().filter_map(|pad| {
+                let g = part!(&pad, extendedGamepad)?;
+                let (d, l, r) = (part!(&g, dpad)?, part!(&g, leftThumbstick)?, part!(&g, rightThumbstick)?);
+                let state = reading(
+                    [value!(&g, buttonA), value!(&g, buttonB), value!(&g, buttonX), value!(&g, buttonY),
+                     value!(&g, buttonMenu), value!(&g, buttonOptions), value!(&g, leftShoulder), value!(&g, rightShoulder),
+                     value!(&g, leftThumbstickButton), value!(&g, rightThumbstickButton),
+                     value!(&d, up), value!(&d, down), value!(&d, left), value!(&d, right)],
+                    [value!(&l, xAxis), value!(&l, yAxis), value!(&r, xAxis), value!(&r, yAxis)],
+                    [value!(&g, leftTrigger), value!(&g, rightTrigger)],
+                );
+                let face = self.previous.iter().find(|(id, ..)| *id == pad).map(|p| p.1).unwrap_or_else(|| {
+                    let category: Option<Retained<NSString>> = msg_send_id![&pad, productCategory];
+                    let vendor: Option<Retained<NSString>> = msg_send_id![&pad, vendorName];
+                    [category, vendor].into_iter().flatten().map(|name| Face::of(None, &name.to_string()))
+                        .find(|&face| face != Face::Generic).unwrap_or(Face::Generic)
+                });
+                Some((pad, face, state))
+            }).collect()
+        }
     }
 }
 
