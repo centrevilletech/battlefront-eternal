@@ -626,23 +626,31 @@ export component MatchSetup inherits Rectangle {
             text: root.setting-help ? root.settings[root.hover-setting].label.to-uppercase()
                 : root.page-index >= 0 ? root.pages[root.page-index] : root.desc-title.to-uppercase();
         }
-        PageText {
+        // The same map can have several mission warnings. Keep the title in view
+        // and let the player read every line, even in the smaller host panel.
+        details := PageScroll {
             x: desc.text-x;
             y: 0.8 * Theme.vh + 1.5 * Theme.label-font-size;
-            width: parent.width - self.x - 1.0 * Theme.list-font-size;
-            height: parent.height - self.y - 0.6 * Theme.vh;
-            horizontal-alignment: left;
-            vertical-alignment: top;
-            role: TextRole.note;
-            color: Theme.bfe-text;
-            letter-spacing: 0.02 * self.font-size;
-            wrap: word-wrap;
-            overflow: elide;
-            text: root.setting-help
-                ? (root.settings[root.hover-setting].wired ? root.settings[root.hover-setting].help
-                    : root.settings[root.hover-setting].help + (Theme.localized(" Not yet in this version: the battle plays with the game's own value.")))
-                : root.page-index >= 0 ? (Theme.localized("Point at a setting to read what it does. Greyed settings are not in this version yet."))
-                : root.desc-line;
+            width: parent.width - self.x - 1.0 * Theme.list-font-size + 8px;
+            height: max(0px, parent.height - self.y - 0.6 * Theme.vh);
+            content-height: description.preferred-height;
+            description := PageText {
+                x: 0px; y: 0px;
+                width: max(0px, details.width - 8px);
+                height: self.preferred-height;
+                changed text => { details.content-y = 0px; }
+                horizontal-alignment: left;
+                vertical-alignment: top;
+                role: TextRole.note;
+                color: Theme.bfe-text;
+                letter-spacing: 0.02 * self.font-size;
+                wrap: word-wrap;
+                text: root.setting-help
+                    ? (root.settings[root.hover-setting].wired ? root.settings[root.hover-setting].help
+                        : root.settings[root.hover-setting].help + (Theme.localized(" Not yet in this version: the battle plays with the game's own value.")))
+                    : root.page-index >= 0 ? (Theme.localized("Point at a setting to read what it does. Greyed settings are not in this version yet."))
+                    : root.desc-line;
+            }
         }
     }
 }

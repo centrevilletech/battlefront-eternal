@@ -859,11 +859,34 @@ fn remade_maps(content: &Path, mods_dir: &Path, profile: Option<&str>) -> Remade
     remade
 }
 
-/// What the map box says of a map a mod remade: which missions play on which version.
-pub(super) fn remade_note(app: &ShellApp, map: Option<&bfe_shell::screens::picker::PickMap>) -> Option<String> {
-    let mods = app.remade_maps.get(&map.filter(|m| m.family == GameFamily::Swbf2)?.id)?;
-    let words = super::text_language::caption("Missions from {mod} use a separate version of this map. The original missions use the original map.");
-    Some(words.replace("{mod}", &mods.join(", ")))
+/// Describe only missions offered in this picker. Instant Action and Host Server
+/// can offer different battles on the same map.
+pub(super) fn map_note(app: &ShellApp, map: Option<&bfe_shell::screens::picker::PickMap>) -> Option<String> {
+    let map = map.filter(|m| m.family == GameFamily::Swbf2)?;
+    let mut notes = Vec::new();
+    let gaps = &app.data.later_texts.missing_features;
+    if !gaps.is_empty() {
+        let mut groups = BTreeMap::new();
+        for mode in &map.modes {
+            for era in &mode.playable {
+                let id = bfe_content::mods::mission_id(&map.id, era, &mode.code);
+                if let Some((name, features)) = gaps.get(&id) {
+                    let label = map.eras.iter().find(|(code, _)| code == era).map_or(era, |(_, label)| label);
+                    groups.entry((name, features)).or_insert_with(Vec::new).push(format!("{} ({label})", mode.label));
+                }
+            }
+        }
+        for ((name, features), missions) in groups {
+            let words = super::text_language::caption("Some features may not work in {missions} from {mod}. This version does not support {features}.");
+            // Fill from the end so braces in a mod or mission name stay literal.
+            notes.push(words.replacen("{features}", features, 1).replacen("{mod}", name, 1).replacen("{missions}", &missions.join(", "), 1));
+        }
+    }
+    if let Some(mods) = app.remade_maps.get(&map.id) {
+        let words = super::text_language::caption("Missions from {mod} use a separate version of this map. The original missions use the original map.");
+        notes.push(words.replace("{mod}", &mods.join(", ")));
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
 }
 
 fn local_host(mp: &MultiplayerLaunch) -> bool {
@@ -4369,7 +4392,7 @@ mod multiplayer_form_tests {
         let mut app = ShellApp::new(ShellData::default(), None);
         app.remade_maps = remade;
         let note = |family: GameFamily, id: &str| {
-            remade_note(&app, Some(&bfe_shell::screens::picker::PickMap {
+            map_note(&app, Some(&bfe_shell::screens::picker::PickMap {
                 family, id: id.into(), name: String::new(), label_color: None, title: String::new(), line: String::new(),
                 eras: Vec::new(), modes: Vec::new(), picture: None,
             }))
@@ -4380,6 +4403,36 @@ mod multiplayer_form_tests {
         assert_eq!(note(GameFamily::Swbf2, "qq1"), Some(expected.replace("{mod}", "Invented Pack")));
         assert_eq!(note(GameFamily::Swbf2, "qq2"), None);
         assert_eq!(note(GameFamily::Swbf1, "qq1"), None);
+    }
+
+    #[test]
+    fn map_notes_follow_the_missions_this_menu_offers() {
+        use bfe_shell::screens::picker::{PickMap, PickMode};
+        let mut app = ShellApp::new(ShellData::default(), None);
+        for mode in ["con", "ctf"] {
+            app.data.later_texts.missing_features.insert(
+                format!("swbf2/qq3:k:{mode}"), ("Invented {features} Pack".into(), "changing the fog (SetFogEnable)".into()),
+            );
+        }
+        let mut map = PickMap {
+            family: GameFamily::Swbf2, id: "qq3".into(), name: String::new(), label_color: None,
+            title: String::new(), line: String::new(), picture: None,
+            eras: vec![("k".into(), "K".into())], modes: Vec::new(),
+        };
+        for (code, label) in [("con", "CON"), ("ctf", "Flags {mod}")] {
+            map.modes.push(PickMode {
+                code: code.into(), label: label.into(), help: String::new(),
+                eras: vec!["k".into()], playable: vec!["k".into()],
+            });
+        }
+        let note = map_note(&app, Some(&map)).unwrap();
+        for part in ["Invented {features} Pack", "CON (K), Flags {mod} (K)", "changing the fog (SetFogEnable)"] {
+            assert_eq!(note.matches(part).count(), 1, "{note}");
+        }
+        map.modes[1].playable.clear();
+        assert!(!map_note(&app, Some(&map)).unwrap().contains("Flags"));
+        map.modes[0].playable = vec!["cw".into()];
+        assert_eq!(map_note(&app, Some(&map)), None);
     }
 
     #[test]
