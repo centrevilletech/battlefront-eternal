@@ -796,7 +796,8 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
 
     let mut rotation = rotation::Rotation::default();
     let mut active_config = config.clone();
-    let mut voting = rotation::vote::Voting::default();
+    let mut voting = None;
+    let mut active_slot = 0;
     let mut last_recovery = None;
     while !SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
         let now = std::time::Instant::now();
@@ -808,9 +809,10 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             let previous = control.local.lock().unwrap_or_else(|e| e.into_inner()).take();
             drop(previous);
             rotation = rotation::Rotation::default();
-            voting = rotation::vote::Voting::default();
+            voting = None;
             control.rotating.store(false, Ordering::Release);
-            config = active_config.clone();
+            rotation::recover_playlist(&mut config, &active_config, active_slot);
+            active_slot = 0;
             if last_recovery.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60)) {
                 let error = "battle stopped twice within one minute; use restart after correcting the server configuration";
                 eprintln!("bfeserver: {error}");
@@ -819,7 +821,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 last_recovery = Some(now);
                 eprintln!("bfeserver: battle stopped unexpectedly; restarting with a fresh world and sessions");
                 *control.error.write().unwrap_or_else(|e| e.into_inner()) = None;
-                if let Err(err) = launch_match(directory, &config, &operator, &control, started_at,
+                if let Err(err) = launch_match(directory, &active_config, &operator, &control, started_at,
                     bfe_server::local_server::MatchStart::New(None), None) {
                     eprintln!("bfeserver: battle recovery failed: {err}");
                     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".into();
@@ -850,6 +852,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                     bfe_server::local_server::MatchStart::New(None), None)?;
                 config = saved.clone();
                 active_config = saved;
+                active_slot = 0;
                 Ok(())
             });
             control.rotating.store(false, Ordering::Release);
@@ -878,8 +881,11 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             let decision = if restart || config.map_vote == bfe_online::vote::MapVote::Off {
                 Some(Decision::Scheduled)
             } else {
-                control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-                    .and_then(|local| voting.advance(&config, &rotation, local, now))
+                if voting.is_none() {
+                    voting = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                        .map(rotation::vote::Voting::new);
+                }
+                voting.as_mut().and_then(|vote| vote.advance(&config, &rotation, now))
             };
             let Some(decision) = decision else {
                 thread::sleep(Duration::from_millis(50));
@@ -890,7 +896,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             if !restart && config.map_vote != bfe_online::vote::MapVote::Off && control.rotating.swap(true, Ordering::AcqRel) {
                 continue;
             }
-            voting = rotation::vote::Voting::default();
+            voting = None;
             let plan = match decision {
                 Decision::Scheduled => rotation.schedule(&config, !restart, now),
                 Decision::Selected(index) => rotation.selected(&config, index, std::time::Instant::now()),
@@ -959,6 +965,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 port,
             ) {
                 Ok(()) => {
+                    active_slot = rotation.index();
                     active_config = next.config;
                     eprintln!("battle rotation ready: query={}", next.query);
                     let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());

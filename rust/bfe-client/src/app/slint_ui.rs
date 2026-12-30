@@ -676,10 +676,13 @@ impl SlintHost {
         super::slint_battle::drain_battle_actions(&self.battle_actions, battle, settings);
     }
 
-    pub fn sync_spectator_scores(&self, board: Option<&crate::online::lobby::Board>) {
-        let first = self.root.get_spectator_board_tick() < 0;
-        self.root.set_score_spectator(true);
-        if first { self.root.set_spectator_hint("[F6] Play     [Esc] Leave".into()); }
+    pub fn sync_spectator_scores(&self, board: Option<&crate::online::lobby::Board>, can_play: bool) {
+        let first = !self.root.get_score_spectator();
+        if first {
+            self.root.set_score_spectator(true);
+            let hint = if can_play { "[F6] Play     [Esc] Leave" } else { "[Esc] Leave" };
+            self.root.set_spectator_hint(hint.into());
+        }
         let Some(board) = board else {
             if first {
                 self.root.set_spectator_left_heading("Waiting for scores".into());

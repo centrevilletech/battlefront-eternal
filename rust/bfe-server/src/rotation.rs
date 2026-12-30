@@ -89,7 +89,21 @@ pub fn skip_missing_first(config: &mut ServerConfig) {
     }
 }
 
+/// The running copy may have dropped temporarily unavailable slots. Recover
+/// that world from its running copy, but resume voting with the full schedule.
+pub fn recover_playlist(config: &mut ServerConfig, active: &ServerConfig, slot: usize) {
+    if config.map_vote == bfe_online::vote::MapVote::Off {
+        *config = active.clone();
+    } else {
+        config.rotate_to(slot);
+    }
+}
+
 impl Rotation {
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
     pub fn pending(&self) -> bool {
         self.next.is_some()
     }

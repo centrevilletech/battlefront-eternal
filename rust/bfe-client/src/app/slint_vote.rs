@@ -258,17 +258,16 @@ impl SlintHost {
         }
     }
 
-    pub(super) fn vote_key(&mut self, state: &mut AppState, code: &str) -> bool {
-        if !self.root.global::<VoteModel>().get_active() {
-            return false;
-        }
+    pub(super) fn vote_key(&mut self, state: &mut AppState, code: &'static str, down: bool) -> bool {
         let Some((b, endpoint)) = session(state) else {
             return false;
         };
-        if b.set != self.vote.set || b.round != self.vote.round {
+        // A packet can arrive after presentation but before this event.
+        // Accept neither half of a key press until this set is on screen.
+        if !self.root.global::<VoteModel>().get_active() || b.set != self.vote.set || b.round != self.vote.round {
             return true;
         }
-        if b.key(code, self.root.get_vote_columns() as usize, endpoint) {
+        if b.key(code, down, self.root.get_vote_columns() as usize, endpoint) {
             self.set_keyboard_nav(true);
             return true;
         }

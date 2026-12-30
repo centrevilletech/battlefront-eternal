@@ -22,6 +22,9 @@ pub struct Ballot {
     pub scores: bool,
     pub failed: bool,
     serial: u32,
+    // A held key belongs to the set in which it went down. The new
+    // ballot created on refresh has no pressed key, just like a rejoin.
+    pressed: Option<(&'static str, usize)>,
     ends: f64,
 }
 
@@ -99,6 +102,7 @@ impl Voting {
             scores: false,
             failed: false,
             serial: 0,
+            pressed: None,
             ends,
         });
     }
@@ -132,6 +136,7 @@ impl Voting {
             labels: next.scenario,
         });
         ballot.offer = None;
+        ballot.pressed = None;
         ballot.failed = false;
         ballot.scores = false;
         ballot.focus = SCORE;
@@ -167,6 +172,7 @@ impl Ballot {
         if set != self.set {
             return;
         }
+        self.pressed = None;
         if slot == SCORE {
             self.scores = !self.scores;
             return;
@@ -180,8 +186,16 @@ impl Ballot {
         }
     }
 
-    pub fn key(&mut self, code: &str, columns: usize, endpoint: &mut Endpoint) -> bool {
+    pub fn key(&mut self, code: &'static str, down: bool, columns: usize, endpoint: &mut Endpoint) -> bool {
+        if !down {
+            let Some((_, slot)) = self.pressed.filter(|(held, _)| *held == code) else {
+                return false;
+            };
+            self.activate(self.set, slot, endpoint);
+            return true;
+        }
         if code == "Tab" || code == "KeyV" || (!self.scores && code == "Escape") {
+            self.pressed = None;
             self.scores = !self.scores;
             return true;
         }
@@ -189,10 +203,10 @@ impl Ballot {
             return false;
         }
         match code {
-            "Enter" | "Space" => self.activate(self.set, self.focus, endpoint),
+            "Enter" | "Space" | "PadConfirm" => self.pressed = Some((code, self.focus)),
             "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => self.navigate(code, columns.max(1)),
             "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6" => {
-                self.activate(self.set, usize::from(code.as_bytes()[5] - b'1'), endpoint);
+                self.pressed = Some((code, usize::from(code.as_bytes()[5] - b'1')));
             }
             _ => return false,
         }
@@ -259,7 +273,7 @@ mod tests {
         voting.receive(&first, 0.);
         let b = voting.ballot.as_mut().unwrap();
         let mut endpoint = Endpoint::detached();
-        assert!(b.key("ArrowDown", 3, &mut endpoint));
+        assert!(b.key("ArrowDown", true, 3, &mut endpoint));
         assert_eq!(b.focus, 3);
         let first_vote = b.command(0, 1.).unwrap();
         let cast: serde_json::Value = serde_json::from_slice(&first_vote).unwrap();
@@ -274,9 +288,9 @@ mod tests {
         let b = voting.ballot.as_mut().unwrap();
         assert_eq!((b.focus, b.counts.yours, b.seconds(3000.)), (3, Choice::Entry(11), 12));
         assert!(b.command(1, 15_000.).is_none());
-        assert!(b.key("Tab", 3, &mut endpoint) && b.scores);
-        assert!(!b.key("Enter", 3, &mut endpoint));
-        assert!(b.key("Tab", 3, &mut endpoint) && !b.scores);
+        assert!(b.key("Tab", true, 3, &mut endpoint) && b.scores);
+        assert!(!b.key("Enter", true, 3, &mut endpoint));
+        assert!(b.key("Tab", true, 3, &mut endpoint) && !b.scores);
         let (_, allocations) = bfe_test_alloc::measure_thread(|| {
             for _ in 0..120 {
                 b.navigate("ArrowRight", 3);
@@ -301,6 +315,39 @@ mod tests {
         voting.announced(b"{}");
         voting.receive(&first, 15_000.);
         assert!(voting.ballot.is_none());
+    }
+
+    #[test]
+    fn vote_requires_a_press_and_release_on_the_same_set_and_device() {
+        for code in ["Enter", "Space", "PadConfirm", "Digit3"] {
+            let mut voting = Voting::new(&round());
+            let mut endpoint = Endpoint::detached();
+            voting.receive(&event(1, Some(offer()), Counts::default()), 0.);
+            let b = voting.ballot.as_mut().unwrap();
+            assert!(!b.key(code, false, 3, &mut endpoint), "release from gameplay");
+            assert!(b.key(code, true, 3, &mut endpoint));
+            assert_eq!(b.serial, 0);
+            voting.receive(
+                &event(
+                    2,
+                    Some(Offer {
+                        refreshes: 1,
+                        ..offer()
+                    }),
+                    Counts::default(),
+                ),
+                100.,
+            );
+            let b = voting.ballot.as_mut().unwrap();
+            assert!(!b.key(code, false, 3, &mut endpoint), "old release after refresh");
+            assert_eq!(b.serial, 0);
+            assert!(b.key(code, true, 3, &mut endpoint));
+            let other = if code == "Enter" { "PadConfirm" } else { "Enter" };
+            assert!(!b.key(other, false, 3, &mut endpoint));
+            assert!(b.key(code, false, 3, &mut endpoint));
+            assert_eq!(b.serial, 1);
+            assert_eq!(b.focus, if code == "Digit3" { 2 } else { 0 });
+        }
     }
 
     #[test]

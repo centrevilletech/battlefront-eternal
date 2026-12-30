@@ -97,6 +97,9 @@ impl Poll {
             if peer.session.closed {
                 continue;
             }
+            // Players cannot send normal gameplay controls on the results
+            // screen. Keep them out of idle moderation through the reveal.
+            peer.controls.waiting(now);
             let ballot = &mut peer.session.vote;
             if !ballot.current(&self.window) {
                 *ballot = Ballot {
@@ -120,7 +123,7 @@ impl Poll {
             let vote = Update {
                 round: self.window.round.clone(),
                 set: self.window.set,
-                left: (self.window.ends - now).ceil() as u32,
+                left: ((self.window.ends - now).ceil() as u32).min(VOTE_MS),
                 counts,
                 offer: (first && self.winner.is_none()).then(|| self.offer().clone()),
                 winner: self.winner.clone(),

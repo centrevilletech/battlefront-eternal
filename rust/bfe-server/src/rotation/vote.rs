@@ -12,10 +12,12 @@ use bfe_server::{
     },
     lobby::match_token,
     local_server::LocalDedicatedServer,
+    udp_server::UdpGameServer,
     vote::Poll,
 };
 use std::{
     collections::BTreeSet,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -187,8 +189,10 @@ pub(super) fn keep_available(active: &mut ServerConfig) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Default)]
 pub struct Voting {
+    udp: Arc<Mutex<UdpGameServer>>,
+    round: String,
+    family: bfe_family::GameFamily,
     reveal: Option<(Instant, Deck)>,
     election: Option<Election>,
 }
@@ -205,19 +209,25 @@ pub enum Decision {
 }
 
 impl Voting {
+    /// Take only these handles under the service lock. Discovering and
+    /// hashing maps must leave health checks and operator commands available.
+    pub fn new(local: &LocalDedicatedServer) -> Self {
+        Self {
+            udp: Arc::clone(&local.udp),
+            round: match_token(&local.query).to_owned(),
+            family: local.family,
+            reveal: None,
+            election: None,
+        }
+    }
+
     /// None keeps the old world on screen. Only after a decision does the
     /// service reserve the rotation and issue its one reliable match notice.
-    pub fn advance(
-        &mut self,
-        config: &ServerConfig,
-        rotation: &Rotation,
-        local: &LocalDedicatedServer,
-        now: Instant,
-    ) -> Option<Decision> {
+    pub fn advance(&mut self, config: &ServerConfig, rotation: &Rotation, now: Instant) -> Option<Decision> {
         if config.map_vote == MapVote::Off {
             return Some(Decision::Scheduled);
         }
-        let round = match_token(&local.query);
+        let round = &self.round;
         if self.election.is_none() {
             if self.reveal.is_none() {
                 let mods = config.mods_path();
@@ -226,7 +236,7 @@ impl Voting {
                 }) else {
                     return Some(Decision::Scheduled);
                 };
-                let reveal = if local.family == bfe_family::GameFamily::Swbf2 {
+                let reveal = if self.family == bfe_family::GameFamily::Swbf2 {
                     8_600
                 } else {
                     0
@@ -238,7 +248,7 @@ impl Voting {
             }
             let (_, mut deck) = self.reveal.take()?;
             let offer = deck.deal();
-            let clock = local.udp.lock().ok()?.now_ms();
+            let clock = self.udp.lock().ok()?.now_ms();
             let poll = Poll::start(round, deck.set, offer, clock);
             self.election = Some(Election {
                 deck,
@@ -247,7 +257,7 @@ impl Voting {
             });
         }
         let Election { deck, poll, winner } = self.election.as_mut()?;
-        let votes = poll.sync(&mut *local.udp.lock().ok()?);
+        let votes = poll.sync(&mut *self.udp.lock().ok()?);
         let playable = |entry: &Entry| {
             let battle = &config.rotation[entry.index];
             let mods = config.mods_path();
@@ -290,7 +300,7 @@ impl Voting {
             let choice = deck.decide(poll.offer(), votes?, random_below);
             if choice == Choice::Other {
                 let offer = deck.deal();
-                let mut udp = local.udp.lock().ok()?;
+                let mut udp = self.udp.lock().ok()?;
                 *poll = Poll::start(round, deck.set, offer, udp.now_ms());
                 poll.sync(&mut udp);
                 return None;
@@ -301,7 +311,7 @@ impl Voting {
             return Some(Decision::Scheduled);
         };
         poll.finish(entry.card.clone());
-        poll.sync(&mut *local.udp.lock().ok()?);
+        poll.sync(&mut *self.udp.lock().ok()?);
         *winner = Some((entry.index, Instant::now() + Duration::from_secs(4)));
         None
     }
@@ -345,8 +355,8 @@ mod tests {
         )
         .unwrap();
         let mut rotation = Rotation::default();
-        let mut vote = Voting::default();
-        assert!(vote.advance(&config, &rotation, &local, Instant::now()).is_none());
+        let mut vote = Voting::new(&local);
+        assert!(vote.advance(&config, &rotation, Instant::now()).is_none());
         let election = vote.election.as_mut().unwrap();
         let offer = election.poll.offer().clone();
         assert_eq!(offer.cards.len(), 1);
@@ -354,16 +364,16 @@ mod tests {
         // End the real server window without waiting 15 seconds. An empty
         // roster must select the scheduled map, never a vote from a bot.
         election.poll = Poll::start(&token, 1, offer, -f64::from(bfe_online::vote::VOTE_MS));
-        assert!(vote.advance(&config, &rotation, &local, Instant::now()).is_none());
+        assert!(vote.advance(&config, &rotation, Instant::now()).is_none());
         let (index, until) = vote.election.as_ref().unwrap().winner.unwrap();
         assert_eq!(index, 1);
         assert!(!rotation.pending());
         std::fs::remove_file(later.join("maps/yard/map.json")).unwrap();
-        assert!(vote.advance(&config, &rotation, &local, until).is_none());
+        assert!(vote.advance(&config, &rotation, until).is_none());
         let (replacement, until) = vote.election.as_ref().unwrap().winner.unwrap();
         assert_eq!(replacement, 0);
         assert!(matches!(
-            vote.advance(&config, &rotation, &local, until),
+            vote.advance(&config, &rotation, until),
             Some(Decision::Selected(0))
         ));
         let match_plan = rotation.selected(&config, replacement, until).unwrap();
@@ -371,6 +381,7 @@ mod tests {
         assert!(match_plan.config.check().is_ok());
         assert_ne!(match_plan.token, token);
         assert_eq!(config.rotation.len(), 2);
+        drop(vote);
         drop(local);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -426,6 +437,13 @@ mod tests {
         assert!(rotation.take_ready(now).is_none());
         let ready = rotation.take_ready(now + Duration::from_secs(1)).unwrap();
         assert_eq!(ready.config.active_scenario().unwrap().id, 2);
+        let mut recovered = config.clone();
+        let mut running = ready.config.clone();
+        running.rotation.truncate(1);
+        super::super::recover_playlist(&mut recovered, &running, rotation.index());
+        assert_eq!(recovered.rotation.len(), config.rotation.len());
+        assert_eq!(recovered.active_scenario().unwrap().id, 2);
+        assert_eq!(recovered.scenarios.get(1).unwrap().id, 3);
         assert!(!bfe_server::world_worker::parse_admit_options(&ready.query, "").heroes);
         assert!(rotation.take_ready(now + Duration::from_secs(2)).is_none());
         assert!(rotation

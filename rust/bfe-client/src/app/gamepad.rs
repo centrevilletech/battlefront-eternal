@@ -108,6 +108,16 @@ impl Key {
         })
     }
 
+    // Start and South both mean Enter in a menu. Only the confirm
+    // button is a vote. The shoulders remain scoreboard controls.
+    fn vote_key(self) -> Option<&'static str> {
+        match self {
+            Self::South => Some("PadConfirm"),
+            Self::North | Self::East | Self::Back | Self::Up | Self::Down | Self::Left | Self::Right => self.menu(),
+            _ => None,
+        }
+    }
+
     fn list_step(self) -> Option<i32> {
         match self {
             Self::Up | Self::Left | Self::Lb => Some(-1),
@@ -1063,9 +1073,16 @@ impl StandaloneWindowApp {
             }
             return;
         }
-        if down && !(self.pad.pointer && menu_key == Key::South) && !matches!(menu_key, Key::Lb | Key::Rb | Key::Start) {
-            if let Some(code) = menu_key.menu() {
-                if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, code)) {
+        if menu_key == Key::Start
+            && matches!(&self.state, AppState::SitOut { session, .. } if session.client.lobby.voting.ballot.is_some())
+        {
+            // The join screen otherwise treats Start as a request to leave
+            // the lobby to get content. A battle keeps its normal pause key.
+            return;
+        }
+        if !(down && self.pad.pointer && menu_key == Key::South) {
+            if let Some(code) = menu_key.vote_key() {
+                if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, code, down)) {
                     self.pad.pointer = false;
                     return;
                 }
@@ -1766,6 +1783,16 @@ fn mods_pad_hint_mode(active_screen: &str, join_open: bool, sheet_open: bool, de
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vote_uses_the_confirm_button_but_never_start_or_shoulder_shortcuts() {
+        assert_eq!(Key::Start.menu(), Some("Enter"));
+        assert_eq!(Key::Start.vote_key(), None);
+        assert_eq!(Key::South.vote_key(), Some("PadConfirm"));
+        assert_eq!(Key::North.vote_key(), Some("Tab"));
+        assert_eq!(Key::Rb.vote_key(), None);
+        assert_eq!(Key::Lb.vote_key(), None);
+    }
 
     #[test]
     fn dropdown_steps_follow_the_visible_choice_and_stop_at_each_end() {

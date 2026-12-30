@@ -2897,10 +2897,10 @@ impl ApplicationHandler for StandaloneWindowApp {
                     }
                     return;
                 }
-                if down && !event.repeat && !is_synthetic {
+                if !event.repeat && !is_synthetic {
                     if let PhysicalKey::Code(code) = event.physical_key {
                         if let Some(key) = keycode_to_dom_code(code) {
-                            if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, key)) {
+                            if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, key, down)) {
                                 return;
                             }
                         }
@@ -3153,7 +3153,8 @@ impl StandaloneWindowApp {
             event_loop.exit();
             return;
         }
-        if self.score_replay.is_none() && !matches!(&self.state, AppState::SitOut { launch, .. } if launch.spectate) {
+        if self.score_replay.is_none() && !matches!(&self.state, AppState::SitOut { launch, session }
+            if launch.spectate || session.client.lobby.voting.ballot.is_some()) {
             if let Some(ui) = &self.slint_ui {
                 if ui.root.get_score_spectator() {
                     ui.root.set_score_spectator(false);
@@ -4113,7 +4114,7 @@ impl StandaloneWindowApp {
                             ui.sync_shell_frame(shell, true);
                             if let Some(board)=&mut self.score_replay {
                                 match board.advance(dt) {
-                                    Ok(())=>{ui.sync_spectator_scores(board.board.as_ref());ui.root.set_spectator_hint(board.label().into());}
+                                    Ok(())=>{ui.sync_spectator_scores(board.board.as_ref(), false);ui.root.set_spectator_hint(board.label().into());}
                                     Err(error)=>{self.score_replay=None;ui.root.set_score_spectator(false);shell.app.popup=Some(bfe_shell::screens::PopupState::Notice{message:error});}
                                 }
                                 score_tape = true;
@@ -4493,7 +4494,7 @@ impl StandaloneWindowApp {
                         if let Some(ui) = &mut self.slint_ui {
                             ui.sync_shell(shell, false);
                             if launch.spectate || session.client.lobby.voting.ballot.is_some() {
-                                ui.sync_spectator_scores(session.client.lobby.board.as_ref());
+                                ui.sync_spectator_scores(session.client.lobby.board.as_ref(), launch.spectate);
                             }
                         }
                         Some((shell.canvas.framebuffer, shell.size))
