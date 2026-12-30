@@ -201,6 +201,8 @@ a touch.
 - **Menus over a battle** (the spawn screen, the pause menu, its options): one finger is the mouse pointer. Fingers
   that were down when a menu opened press nothing on it.
 
+On X11, a touch that follows mouse or keyboard play may only show the controls. The next one plays.
+
 What it does not do yet:
 
 - The main menu, the server list and the other screens outside a battle do not take touch.

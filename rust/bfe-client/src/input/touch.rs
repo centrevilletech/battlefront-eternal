@@ -206,8 +206,20 @@ pub enum Act {
     Cancel,
 }
 
+/// How a touch event finds the screen ([`TouchPad::meet`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Meet {
+    /// The rest of a finger from before another device took over: nothing to do with it.
+    Stale,
+    /// The new finger that makes touch the device in use.
+    First,
+    InUse,
+}
+
 pub struct TouchPad {
     layout: Layout,
+    /// Touch is the device in use.
+    active: bool,
     playing: bool,
     contacts: Vec<Contact>,
 }
@@ -217,6 +229,7 @@ impl Default for TouchPad {
         // One finger a role: a stick, a view, a pointer and the buttons.
         Self {
             layout: Layout::default(),
+            active: false,
             playing: false,
             contacts: Vec::with_capacity(PLACES.len() + 3),
         }
@@ -236,6 +249,29 @@ impl TouchPad {
 
     pub fn layout(&self) -> &Layout {
         &self.layout
+    }
+
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    /// Only a finger put down makes touch the device in use. One still on the glass when another
+    /// device took over moves and lifts unheard, or its end would take that device's sticks.
+    pub fn meet(&mut self, phase: TouchPhase) -> Meet {
+        match (self.active, phase) {
+            (true, _) => Meet::InUse,
+            (false, TouchPhase::Started) => {
+                self.active = true;
+                Meet::First
+            }
+            _ => Meet::Stale,
+        }
+    }
+
+    /// Another device is in use.
+    pub fn leave(&mut self) {
+        self.clear();
+        self.active = false;
     }
 
     pub fn clear(&mut self) {
@@ -353,10 +389,14 @@ impl TouchPad {
     /// Puts an act and what is held now into the battle's input for a seat. Without a seat there
     /// is nothing to steer.
     pub fn drive(&self, act: Act, seat: Seat, input: &mut BattleInput) {
-        let Some((game, context)) = seat.filter(|_| self.playing) else {
+        let Some((game, context)) = seat.filter(|_| self.active && self.playing) else {
             input.release_touch();
             return;
         };
+        if input.touch.seat != Some((game, context)) {
+            // Not only the pad's own state: a press no command has taken yet is the old seat's too.
+            input.release_touch();
+        }
         input.touch.occupy(game, context);
         match act {
             Act::Press(key) => {

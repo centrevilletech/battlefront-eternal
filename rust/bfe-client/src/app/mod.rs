@@ -1003,7 +1003,7 @@ impl StandaloneWindowApp {
             self.pointer_icon = icon;
         }
         let want_lock = match &self.state {
-            // A captured mouse can keep fingers from the window (an X11 grab), and touch play needs none.
+            // Touch play needs no captured mouse, and an X11 grab would keep its fingers.
             AppState::Battle(battle) => self.focused && battle.wants_pointer_lock() && !self.touch.active(),
             _ => false,
         };
@@ -2538,9 +2538,6 @@ impl ApplicationHandler for StandaloneWindowApp {
         if self.window.as_ref().is_some_and(|window| window.id() != window_id) {
             return;
         }
-        if self.touch_event(&event, event_loop) {
-            return;
-        }
         // A screenshot is independent of the input device. Claim both edges
         // before switching devices, which would release held controller inputs.
         if let (AppState::Battle(battle), WindowEvent::KeyboardInput { event, is_synthetic, .. }) = (&mut self.state, &event) {
@@ -2553,6 +2550,9 @@ impl ApplicationHandler for StandaloneWindowApp {
                     return;
                 }
             }
+        }
+        if self.touch_event(&event, event_loop) {
+            return;
         }
         // Who has the menus' highlight, settled before the screen hears of this event: a pad that
         // hid the cursor keeps it from a mouse motion (the motion only shows the cursor again), and
@@ -3171,7 +3171,7 @@ impl StandaloneWindowApp {
             self.updates.set_in_battle(in_battle);
         }
         self.poll_pad(event_loop, now);
-        self.step_touch(event_loop);
+        self.step_touch();
         self.step_optional_later();
         if let Some(progress) = self.sound_session.as_ref().and_then(|s| s.events.try_iter().last()) {
             if matches!(progress.status.as_str(), "done" | "failed" | "cancelled") {

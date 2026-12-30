@@ -5,7 +5,7 @@
 use super::{slint_models::sync_rows, slint_ui, AppState, BattleAuthority, StandaloneWindowApp};
 use crate::input::{
     controller::PadKey,
-    touch::{Act, Layout, Seat, TouchPad},
+    touch::{Act, Layout, Meet, Seat, TouchPad},
 };
 use slint::ComponentHandle;
 use slint_ui::{TouchButtonItem, TouchModel};
@@ -19,8 +19,6 @@ use winit::{
 #[derive(Default)]
 pub(super) struct TouchScreen {
     pad: TouchPad,
-    /// Touch is the device in use: the controls show and the mouse is not captured.
-    active: bool,
     /// A finger holds the left mouse button over a menu.
     pressing: bool,
     /// The event being handled is one this file made for that finger.
@@ -34,8 +32,9 @@ pub(super) struct TouchScreen {
 }
 
 impl TouchScreen {
+    /// Touch is the device in use: the controls show and the mouse is not captured.
     pub(super) fn active(&self) -> bool {
-        self.active
+        self.pad.active()
     }
 
     fn held(&self) -> u32 {
@@ -67,25 +66,38 @@ impl StandaloneWindowApp {
     pub(super) fn touch_event(&mut self, event: &WindowEvent, el: &ActiveEventLoop) -> bool {
         let WindowEvent::Touch(touch) = event else {
             if matches!(event, WindowEvent::Focused(false)) {
-                self.cancel_touches(el);
-            } else if self.touch.active && !self.touch.synthetic && takes_over(event) {
-                self.leave_touch(el);
+                self.cancel_touches();
+            } else if self.touch.active() && !self.touch.synthetic && takes_over(event) {
+                self.leave_touch();
             }
             return false;
         };
         if !matches!(self.state, AppState::Battle(_)) || self.score_replay.is_some() {
             return false;
         }
-        if touch.phase == TouchPhase::Started && !self.touch.active {
-            self.touch.active = true;
-            self.pad_keyboard_mouse();
-            self.sync_pointer_lock();
+        match self.touch.pad.meet(touch.phase) {
+            Meet::Stale => return true,
+            Meet::First => {
+                #[cfg(target_os = "linux")]
+                let grabbed = self.x11_grab.is_some();
+                #[cfg(not(target_os = "linux"))]
+                let grabbed = false;
+                self.pad_keyboard_mouse();
+                self.sync_pointer_lock();
+                if grabbed {
+                    // This finger belonged to the mouse grab that has just gone. A server may end
+                    // it and begin it again for the window, so acting here could fire twice: the
+                    // begin after it acts, and where none comes this touch only shows the controls.
+                    return true;
+                }
+            }
+            Meet::InUse => {}
         }
         let seat = self.arrange_touch();
         let act = self.touch.pad.event(touch);
         match act {
             Act::PointerDown(at) => {
-                self.cancel_touch_press(el);
+                self.cancel_touch_press();
                 self.touch_pointer(at, el);
                 self.touch_button(true, el);
             }
@@ -94,7 +106,7 @@ impl StandaloneWindowApp {
                 self.touch_pointer(at, el);
                 self.touch_button(false, el);
             }
-            Act::Cancel => self.cancel_touches(el),
+            Act::Cancel => self.cancel_touches(),
             Act::Press(PadKey::Start) => {
                 if let AppState::Battle(battle) = &mut self.state {
                     battle.handle_key("Escape", true, false, &mut self.settings);
@@ -121,12 +133,12 @@ impl StandaloneWindowApp {
     }
 
     /// Once a frame: the seat, an overlay or the window may have changed under resting fingers.
-    pub(super) fn step_touch(&mut self, el: &ActiveEventLoop) {
-        if !self.touch.active {
+    pub(super) fn step_touch(&mut self) {
+        if !self.touch.active() {
             return;
         }
         if self.pad.in_use() || !matches!(self.state, AppState::Battle(_)) {
-            self.leave_touch(el);
+            self.leave_touch();
             return;
         }
         let seat = self.arrange_touch();
@@ -160,28 +172,34 @@ impl StandaloneWindowApp {
     }
 
     /// Another device is in use: the controls go and the mouse is captured again.
-    fn leave_touch(&mut self, el: &ActiveEventLoop) {
-        self.cancel_touches(el);
-        self.touch.active = false;
+    fn leave_touch(&mut self) {
+        self.cancel_touches();
+        self.touch.pad.leave();
         self.draw_touch(false);
         self.hide_touch_cursor(false);
         self.sync_pointer_lock();
     }
 
     /// Lets go of everything without acting on it (focus lost, or the system took the touches).
-    fn cancel_touches(&mut self, el: &ActiveEventLoop) {
+    fn cancel_touches(&mut self) {
         self.touch.pad.clear();
         if let AppState::Battle(battle) = &mut self.state {
             battle.input.release_touch();
         }
-        self.cancel_touch_press(el);
+        self.cancel_touch_press();
     }
 
-    /// Lets go of a menu press outside everything, so that it is no click.
-    fn cancel_touch_press(&mut self, el: &ActiveEventLoop) {
-        if self.touch.pressing {
-            self.touch_pointer([-1.; 2], el);
-            self.touch_button(false, el);
+    /// Ends a menu press where it is: no click, and a dragged slider keeps its last value.
+    fn cancel_touch_press(&mut self) {
+        if !std::mem::take(&mut self.touch.pressing) {
+            return;
+        }
+        if let Some(ui) = &mut self.slint_ui {
+            ui.cancel_pointer();
+        }
+        // The battle's own screens click on the press; this ends a drag or a held binding.
+        if let AppState::Battle(battle) = &mut self.state {
+            battle.handle_mouse_button(0, false, &mut self.settings);
         }
     }
 

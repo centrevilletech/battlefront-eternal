@@ -52,6 +52,9 @@ impl Screen {
     }
 
     fn send(&mut self, id: u32, phase: TouchPhase, at: [f64; 2]) -> Act {
+        if self.pad.meet(phase) == Meet::Stale {
+            return Act::None;
+        }
         let act = self.pad.event(&touch(id, phase, at));
         self.pad.drive(act, self.seat, &mut self.input);
         act
@@ -67,6 +70,12 @@ impl Screen {
 
     fn up(&mut self, id: u32) -> Act {
         self.send(id, TouchPhase::Ended, [0.; 2])
+    }
+
+    /// Another device takes over, as the window does it.
+    fn leave(&mut self) {
+        self.pad.leave();
+        self.input.release_touch();
     }
 
     fn button(&self, key: PadKey) -> [f64; 2] {
@@ -404,6 +413,129 @@ fn a_new_seat_starts_with_nothing_pressed() {
     s.up(1);
     s.down(1, fire);
     assert!(holds(&s.sample().0, Held::Primary));
+}
+
+// A frame can bring the new seat before any command took the press of the old one.
+#[test]
+fn a_press_no_command_took_stays_in_the_old_seat() {
+    for (game, from, to) in [
+        (Swbf1, FOOT, ControlContext::Vehicle),
+        (Swbf1, ControlContext::Vehicle, FOOT),
+        (Swbf2, FOOT, ControlContext::Vehicle),
+    ] {
+        for (key, mouse) in [(PadKey::Rt, false), (PadKey::Rt, true), (PadKey::Lt, false)] {
+            let mut s = Screen::new(game, from);
+            let fire = s.button(key);
+            s.down(1, fire);
+            if mouse {
+                s.input.mouse(MouseButton::Left, true);
+            }
+            s.seat = Some((game, to));
+            s.input.set_context(to);
+            s.play(true);
+            let (commands, _) = s.sample();
+            let what = format!("{game:?} {from:?} to {to:?}, {key:?}, mouse {mouse}");
+            // The 2005 seats drop every device's untaken presses themselves.
+            let press = mouse && game == Swbf1;
+            assert_eq!(commands.0.primary_count, u32::from(press), "{what}");
+            assert_eq!(commands.0.secondary_count, 0, "{what}");
+            assert_eq!(does(&commands, Action::FirePrimary), press, "{what}");
+            assert!(!does(&commands, Action::FireSecondary), "{what}");
+            assert_eq!(holds(&commands, Held::Primary), mouse, "{what}");
+        }
+    }
+}
+
+// The pad takes over with fingers still on the glass. What those do next is nobody's input.
+#[test]
+fn a_finger_left_on_the_glass_never_takes_the_pads_sticks() {
+    for game in [Swbf1, Swbf2] {
+        for last in [TouchPhase::Ended, TouchPhase::Cancelled] {
+            let mut s = Screen::new(game, ControlContext::Starfighter);
+            s.down(1, STICK);
+            s.down(2, OPEN);
+            s.sample();
+            s.leave();
+            s.input.controller.occupy(game, ControlContext::Starfighter);
+            s.input.controller.axes = [0.8, -0.6, 0.5, -0.9];
+            let flown = s.sample().0 .2.pad_axes;
+            assert!(flown.iter().all(|v| *v != 0.), "{flown:?}");
+            for (id, phase) in [
+                (1, TouchPhase::Moved),
+                (2, TouchPhase::Moved),
+                (1, last),
+                (2, last),
+            ] {
+                assert_eq!(s.send(id, phase, [STICK[0], 200.]), Act::None);
+                s.play(true);
+                assert!(s.input.touch.seat.is_none(), "{game:?} {phase:?}");
+                for _ in 0..3 {
+                    let (commands, _) = s.sample();
+                    assert_eq!(commands.2.pad_axes, flown, "{game:?} {phase:?}");
+                    assert_eq!(commands.1.x, 0.);
+                }
+            }
+            // A new finger is touch in use again.
+            s.input.release_controller();
+            s.down(3, STICK);
+            s.to(3, [STICK[0], 100.]);
+            assert!(s.pad.active() && s.sample().0 .2.pad_axes[3] < -0.9);
+        }
+    }
+}
+
+// The window drops the finger that ends an X11 mouse grab. The server may end it and begin it
+// again, number and all, or say no more than its end.
+#[test]
+fn the_finger_that_ends_a_mouse_grab_fires_at_most_once() {
+    for again in [true, false] {
+        let mut s = Screen::new(Swbf1, FOOT);
+        let fire = s.button(PadKey::Rt);
+        assert_eq!(s.pad.meet(TouchPhase::Started), Meet::First);
+        s.play(true);
+        assert_eq!((s.to(1, fire), s.up(1)), (Act::None, Act::None));
+        if again {
+            s.down(1, fire);
+            assert!(holds(&s.sample().0, Held::Primary));
+            s.up(1);
+        } else {
+            assert_eq!(s.sample().0 .0.primary_count, 0);
+        }
+        assert!(!holds(&s.sample().0, Held::Primary));
+        s.down(2, fire);
+        assert_eq!(s.sample().0 .0.primary_count, 1, "the next touch plays");
+    }
+}
+
+// Death opens a menu only after a moment, and a new life in the same seat may come without one.
+// Fingers are held through both as a mouse button or a trigger is.
+#[test]
+fn fingers_through_a_death_hold_on_and_press_nothing_again() {
+    for game in [Swbf1, Swbf2] {
+        for menu in [false, true] {
+            let mut s = Screen::new(game, FOOT);
+            let fire = s.button(PadKey::Rt);
+            s.down(1, STICK);
+            s.to(1, [STICK[0], 300.]);
+            s.down(2, fire);
+            assert_eq!(s.sample().0 .0.primary_count, 1);
+            // The dying moment: no overlay, so commands are still taken.
+            s.play(true);
+            assert_eq!(s.sample().0 .0.primary_count, 0);
+            if menu {
+                s.play(false);
+            }
+            s.play(true);
+            let (commands, _) = s.sample();
+            let what = format!("{game:?} menu {menu}");
+            assert_eq!(commands.0.primary_count, 0, "{what}");
+            assert_eq!(holds(&commands, Held::Primary), !menu, "{what}");
+            assert_eq!(holds(&commands, Held::Forward), !menu, "{what}");
+            s.up(1);
+            s.up(2);
+            assert_eq!(s.sample().0 .0.held, 0, "{what}");
+        }
+    }
 }
 
 #[test]
