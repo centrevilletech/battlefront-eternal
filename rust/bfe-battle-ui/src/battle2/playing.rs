@@ -1305,7 +1305,9 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
         let layout = &p.catalog.layout;
         // Larger `ZOrder` lies further back: backdrop, weapon, count, infinity.
         if let Some(w) = layout.named(backdrop) {
-            p.place(w.pin);
+            // A mod's HUD can set one as a panel at the far edge of the screen from its group.
+            let own = bfe_render::hud_model2::pin(w.at);
+            p.place(if own[1] + w.pin[1] == 1. && own[1] != w.pin[1] { own } else { w.pin });
             p.model(&w.mesh, w.at, w.scale, w.color);
         }
         let age = slot.changed_at.filter(|&start| start <= tick).map(|start| age_ticks(start, tick, f));

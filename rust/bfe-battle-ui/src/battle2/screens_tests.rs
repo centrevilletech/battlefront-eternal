@@ -597,6 +597,63 @@ fn an_equipment_mesh_uses_its_projected_art_ahead_of_its_diffuse_bitmap() {
 }
 
 #[test]
+fn a_backdrop_across_the_screen_from_its_weapon_row_keeps_to_its_own_edge() {
+    // The old v1.3 patch's HUD: the weapon row's group at the bottom left holds a panel for the
+    // corner and one for the middle of the top edge.
+    let layout = Layout::read(br#"{"file":"1playerhud","entries":[
+        {"name":"group","values":["rack"],"children":[{"name":"position","values":[0,1,0,"Viewport"]},
+            {"name":"Model3D","values":["player1weapon1backdrop"],"children":[{"name":"Mesh","values":["tray"]},{"name":"position","values":[0.1,-0.1,0,"Viewport"]}]},
+            {"name":"Model3D","values":["player1weapon2backdrop"],"children":[{"name":"Mesh","values":["lid"]},{"name":"position","values":[0.5,-1,0,"Viewport"]}]}]}]}"#.as_slice(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+    let mut cat = Catalog::default();
+    cat.layout = layout;
+    for name in ["tray", "lid"] {
+        cat.bounds.insert(name.into(), [-0.2, -0.2, 0.2, 0.2]);
+    }
+    let mut s = Screens::new(cat);
+    let mut surface = OwnedUiSurface::default();
+    surface.textures.extend([("tray".into(), 720), ("lid".into(), 721)]);
+    surface.assets.resize(722, Default::default());
+    let slot = Slot {
+        changed_at: None,
+        kind: SlotKind::Weapon,
+        name: Caption::Literal("Nib"),
+        icon: "Quill",
+        rounds: Some(5),
+        reserve: None,
+        charge: None,
+        ready_at: None,
+        clip: None,
+        heat: None,
+        overheated: false,
+        refire: None,
+    };
+    let mut v = view();
+    v.body = Some(Body {
+        subject: Subject::default(),
+        role: Role::Trooper,
+        health: Gauge::default(),
+        stamina: Gauge::default(),
+        exhausted: false,
+        blocking: false,
+        map: [Sample::default(); 2],
+        yaw: Sample::default(),
+        slots: [Some(slot), Some(slot)],
+        reticle: "",
+    });
+    s.draw(&mut surface, &v, [1920., 768.], 0.);
+    let centre = |texture: u32| {
+        let first = surface.batch.draws.iter().find(|d| d.texture == texture).unwrap().first / 6 * 12;
+        let quad = &surface.batch.position[first..first + 12];
+        // The surface is 1024 units wide whatever the window.
+        [((quad[0] + quad[6]) * 0.5 + 512.) * 1.875, 384. - (quad[1] + quad[4]) * 0.5]
+    };
+    let near = |a: [f32; 2], b: [f32; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1);
+    assert!(near(centre(720), [102.4, 691.2]), "{:?}", centre(720));
+    assert!(near(centre(721), [960., 0.]), "{:?}", centre(721));
+}
+
+#[test]
 fn a_turned_weapon_is_shown_where_its_centre_stands() {
     // Its centre stands one unit up its own axis from the origin at (260, 530) and, turned,
     // 0.15 units behind it. Drawn flat it would lie at (258.7, 450.9).
