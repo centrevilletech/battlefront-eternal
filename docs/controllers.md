@@ -186,31 +186,31 @@ The controller support has been played with virtual Xbox and Nintendo Switch Pro
 
 ## Touch screens
 
-In a battle on Windows or Linux (X11 and Wayland), touching the screen shows controls over the picture.
-They go away as soon as you use a key, a mouse button, the wheel or a controller, and never appear without
-a touch.
+The new touch controls for Windows and Linux are off by default and untested on physical touch screens.
+To try them, set the environment variable `BFE_TOUCH_CONTROLS=1` before starting the game.
+In Steam on Linux, put `BFE_TOUCH_CONTROLS=1 %command%` in Launch Options. On Windows, run
+`$env:BFE_TOUCH_CONTROLS = "1"` in PowerShell and start the game from that window.
 
-- **Left side of the screen:** a stick, placed where the thumb goes down. It moves you on foot and drives; a
-  light push walks. In a starfighter it is the throttle (up and down) and roll (left and right).
-- **Anywhere else:** drag to turn the view, or to steer a starfighter. The mouse sensitivity and invert settings
-  apply. A finger that holds a button can drag as well, so the thumb that fires can aim.
-- **Buttons:** the actions of the default controller layout for the seat you are in: fire, alt fire, jump, crouch,
-  reload, use, zoom, weapon and seat changes, and in the 2005 game sprint, boost, brake, block, target and the
-  flight moves. Double taps work as they do on a controller.
-- **PAUSE**, at the top right, opens the pause menu. While you watch a battle it is the only button.
-- **Menus over a battle** (the spawn screen, the pause menu, its options): one finger is the mouse pointer. Fingers
-  that were down when a menu opened press nothing on it.
+Touching the screen in battle releases the mouse and shows the controls. Some pens and trackpads can
+do this too. Press a movement key, click, scroll or use a controller to switch back. Moving the mouse
+alone keeps the controls on screen. Taking a screenshot keeps them too.
 
-On X11, a touch that follows mouse or keyboard play may only show the controls. The next one plays.
+- Put your thumb on the lower left of the screen to move or drive. Push lightly to walk. In a
+  starfighter, move up or down for throttle and left or right to roll.
+- Drag elsewhere to look around or steer a starfighter. Mouse sensitivity and invert settings apply.
+  You can drag while holding FIRE to aim and shoot with one thumb.
+- The action buttons change with your seat. On foot you can fire, jump, crouch, reload, use, zoom
+  and switch weapons. The 2005 game also has buttons for sprinting, blocking and flight moves.
+- Tap PAUSE at the top right to open the pause menu. When watching a battle you only get PAUSE.
+- Use one finger to point and tap on the spawn screen, pause menu and its options. Lift your fingers
+  and tap again after a menu opens.
 
-What it does not do yet:
+On X11, the first touch after mouse or keyboard play may only show the controls. Try a second tap.
 
-- The main menu, the server list and the other screens outside a battle do not take touch.
-- There is no button for the map, the scoreboard, chat, squad commands or 2005 hero offers.
-- The buttons cannot be moved, resized or rebound, they are labelled in English, and they can lie over
-  parts of the HUD.
-- There is no aim assist for touch.
-- macOS sends no touch-screen events to the game, so nothing changes there.
+The main menu, server list and other screens outside a battle do not support touch. There are no
+buttons for the map, scoreboard, chat, squad commands or 2005 hero offers. Touch has no aim assist.
+The buttons have fixed positions, sizes and actions. They can cover parts of the HUD, and some
+labels are in English. These controls are unavailable on macOS.
 
-Touch has been tested with made-up touch events only, not with a real touch screen. If it does not work on yours,
-please report the system, the desktop (X11 or Wayland on Linux) and the screen.
+If touch does not work, please report your operating system, desktop (X11 or Wayland on Linux)
+and screen model.

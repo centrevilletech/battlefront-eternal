@@ -43,21 +43,21 @@ fn pointer(
     api: &Api,
     display: *mut xlib::Display,
     window: xlib::Window,
+    touch: bool,
 ) -> Result<(i32, [i32; 2]), String> {
     let mut device = 0;
     // As winit asked on this connection: a server may refuse a lower version later.
     let [mut major, mut minor] = [2, 3];
     // SAFETY: the caller holds the live winit window and its borrowed connection.
-    let (found, asked) = unsafe {
+    let (found, known) = unsafe {
         (
             (api.xi.XIGetClientPointer)(display, window, &mut device),
-            (api.xi.XIQueryVersion)(display, &mut major, &mut minor),
+            touch && (api.xi.XIQueryVersion)(display, &mut major, &mut minor) == i32::from(xlib::Success),
         )
     };
     if found == 0 {
         return Err("X11 client pointer is unavailable".into());
     }
-    let known = asked == i32::from(xlib::Success);
     Ok((device, if known { [major, minor] } else { [2, 0] }))
 }
 
@@ -79,12 +79,12 @@ pub(crate) fn touch_events(version: [i32; 2]) -> &'static [i32] {
 /// Replace winit's owner-events core grab on its existing connection. XI2
 /// button events must stay selected because winit consumes them, not core buttons.
 /// The tracked winit confinement state is retained for its normal lifecycle.
-pub(crate) fn correct_grab(window: &Window) -> Result<Option<Grab>, String> {
+pub(crate) fn correct_grab(window: &Window, touch: bool) -> Result<Option<Grab>, String> {
     let Some((display, window)) = handles(window)? else {
         return Ok(None);
     };
     let api = api()?;
-    let (device, version) = pointer(api, display, window)?;
+    let (device, version) = pointer(api, display, window, touch)?;
     let mut bits = [0u8; (xinput2::XI_LASTEVENT as usize / 8) + 1];
     let mouse = [
         xinput2::XI_ButtonPress,

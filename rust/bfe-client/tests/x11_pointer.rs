@@ -46,7 +46,8 @@ impl Audit {
     fn grab_and_move(&mut self) {
         let window = self.window.as_ref().unwrap();
         window.set_cursor_grab(CursorGrabMode::Confined).unwrap();
-        self.grab = x11_pointer::correct_grab(window).unwrap();
+        // Check the default mouse-only grab first, then opt in on resume.
+        self.grab = x11_pointer::correct_grab(window, self.phase == 2).unwrap();
         let proxy = self.proxy.clone();
         thread::spawn(move || {
             // Separate requests keep the test independent of cooked-motion

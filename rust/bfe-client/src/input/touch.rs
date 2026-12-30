@@ -216,24 +216,13 @@ pub enum Meet {
     InUse,
 }
 
+#[derive(Default)]
 pub struct TouchPad {
     layout: Layout,
     /// Touch is the device in use.
     active: bool,
     playing: bool,
     contacts: Vec<Contact>,
-}
-
-impl Default for TouchPad {
-    fn default() -> Self {
-        // One finger a role: a stick, a view, a pointer and the buttons.
-        Self {
-            layout: Layout::default(),
-            active: false,
-            playing: false,
-            contacts: Vec::with_capacity(PLACES.len() + 3),
-        }
-    }
 }
 
 impl TouchPad {

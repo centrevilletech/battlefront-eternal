@@ -281,11 +281,10 @@ or on a server, can mix battles from both.
   servers that allow it. So far controllers have been tried with a virtual
   Xbox controller on Linux; real controllers on Windows, macOS and the Steam
   Deck have not been tried yet.
-- **Touch screens in battle.** Touch the screen during a battle on Windows or
-  Linux for an on-screen stick, a view that turns with a drag, and buttons
-  for each game's actions ([touch screens](docs/controllers.md#touch-screens)).
-  The main menus do not take touch yet, and no touch screen has been tried
-  with it so far.
+- **New touch controls for battles.** On Windows and Linux you can try an
+  on-screen stick, drag to aim and tap action buttons. These controls are off
+  by default and untested on physical touch screens.
+  [How to turn them on](docs/controllers.md#touch-screens).
 - **Fixed 60 Hz gameplay.** Every battle, offline or online, runs on a fixed
   60 Hz simulation tick, whatever the frame rate. The picture is drawn on its
   own schedule, at the display's refresh rate or a frame limit from 30 to 240

@@ -535,7 +535,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         focused: true,
         hidden: false,
         pointer_locked: false,
-        touch: Default::default(),
+        touch: touch::TouchScreen::new(),
         mission_cursor_hidden: false,
         pointer_icon: winit::window::CursorIcon::Default,
         cursor_physical: [0.0; 2],
@@ -1023,7 +1023,7 @@ impl StandaloneWindowApp {
                 .is_ok();
             #[cfg(target_os = "linux")]
             let locked = if locked {
-                match x11_pointer::correct_grab(window) {
+                match x11_pointer::correct_grab(window, self.touch.enabled) {
                     Ok(grab) => {
                         self.x11_grab = grab;
                         true
@@ -2551,7 +2551,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                 }
             }
         }
-        if self.touch_event(&event, event_loop) {
+        if self.touch.enabled && self.touch_event(&event, event_loop) {
             return;
         }
         // Who has the menus' highlight, settled before the screen hears of this event: a pad that

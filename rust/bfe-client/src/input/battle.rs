@@ -957,7 +957,7 @@ impl BattleInput {
         let mut extra = self.swbf2.as_mut().map(|input| input.sample(&mut commands)).unwrap_or_default();
         if active {
             self.controller.sample(&mut commands, &mut extra);
-            self.touch.sample(&mut commands, &mut extra);
+            if self.touch.seat.is_some() { self.touch.sample(&mut commands, &mut extra); }
         }
         (commands, extra)
     }

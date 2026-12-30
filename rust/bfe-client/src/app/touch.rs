@@ -18,6 +18,7 @@ use winit::{
 
 #[derive(Default)]
 pub(super) struct TouchScreen {
+    pub(super) enabled: bool,
     pad: TouchPad,
     /// A finger holds the left mouse button over a menu.
     pressing: bool,
@@ -28,12 +29,22 @@ pub(super) struct TouchScreen {
     /// The cursor is hidden for touch play, with the lock and mission state it was hidden under
     /// (either changing shows it again).
     hid_cursor: Option<(bool, bool)>,
-    rows: Rc<slint::VecModel<TouchButtonItem>>,
+    rows: std::cell::OnceCell<Rc<slint::VecModel<TouchButtonItem>>>,
     /// What `rows` was made from.
     drawn: Option<(Layout, u32, f64)>,
 }
 
 impl TouchScreen {
+    // A pen or trackpad can also send touch events. Until real screens have been
+    // tested, only an explicit opt-in may release mouse capture during play.
+    pub(super) fn new() -> Self {
+        Self {
+            enabled: cfg!(any(windows, target_os = "linux"))
+                && std::env::var_os("BFE_TOUCH_CONTROLS").as_deref() == Some(std::ffi::OsStr::new("1")),
+            ..Self::default()
+        }
+    }
+
     /// Touch is the device in use: the controls show and the mouse is not captured.
     pub(super) fn active(&self) -> bool {
         self.pad.active()
@@ -308,8 +319,12 @@ impl StandaloneWindowApp {
         let scale = self.ui_scale();
         let Some(ui) = &self.slint_ui else { return };
         let model = ui.root.global::<TouchModel>();
+        if show && !model.get_visible() {
+            model.set_buttons(slint::ModelRc::from(
+                self.touch.rows.get_or_init(Default::default).clone(),
+            ));
+        }
         if model.get_visible() != show {
-            model.set_buttons(slint::ModelRc::from(self.touch.rows.clone()));
             model.set_visible(show);
         }
         if !show {
@@ -330,7 +345,7 @@ impl StandaloneWindowApp {
                     held: self.touch.pad.held(b.key),
                 })
                 .collect();
-            sync_rows(&self.touch.rows, &rows);
+            sync_rows(self.touch.rows.get_or_init(Default::default), &rows);
         }
         let [middle, knob] = self.touch.pad.stick();
         model.set_steers(layout.steers());
