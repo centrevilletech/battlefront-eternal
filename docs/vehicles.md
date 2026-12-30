@@ -1582,8 +1582,10 @@ and BoostSpeed, while the horizontal field of view moves from ThirdPersonFOV
 to FOVEffect3rd (eased at 25 per second; the cockpit uses FirstPersonFOV and
 FOVEffect1st). The position eases toward that point along each camera axis at
 MoveTensionX, MoveTensionY and MoveTensionZ, so the camera trails further back
-at speed. It turns with the hull at once and looks 0.0877 rad down; only a
-trick with a camera detach eases its aim, at 20 per second at full detach
+at speed. A joined pilot's camera takes the lean and the speed from the same
+prediction as his hull, never from the delayed snapshot, or the hull would sway
+in his picture as he turns. It turns with the hull at once and looks 0.0877 rad
+down; only a trick with a camera detach eases its aim, at 20 per second at full detach
 tightening to 50 as the detach decays at 0.9 per second. Walls and decks pull
 it in as the game's chase camera does: one ray a frame from 1.5 m over the
 craft's middle toward the camera, cycling through five starts 0.4 m to its
