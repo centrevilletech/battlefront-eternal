@@ -427,27 +427,36 @@ fn ship_doors(content: &BattleContent, rows: &mut Rows) {
 /// The clips an animated prop, door or trap plays, by name.
 fn scenery_clips(content: &BattleContent, desc: &Value, name: &str, model: &Value) -> Vec<(String, bfe_pose::Clip)> {
     let clip = |c: &bfe_content::clips::Clip| (c.name.clone(), bfe_pose::rig::content::clip(c));
-    if content.family == GameFamily::Swbf2 {
+    // Animated::new takes trap clips from the prop bank in both games.
+    let base = desc.get("base").and_then(Value::as_str);
+    if content.family == GameFamily::Swbf2 && base != Some("trap") {
         let bones: Vec<_> = hull_records(&Value::Null, model, &[], Vec::new(), false).bones.into_iter().map(|b| b.name).collect();
         let loaded = super::animated_props::load_swbf2_prop_clips(content, desc, name, &bones, &mut None).unwrap();
         return loaded.map_or_else(Vec::new, |(_, clips)| clips.list.iter().map(clip).collect());
     }
     let Some(bank) = content.content.prop_clips.iter().find(|(n, _)| n == name).and_then(|(_, c)| c.as_ref()) else { return Vec::new() };
     let mut names = BTreeSet::new();
-    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
-    if let Some(a) = desc.get("animation") {
-        names.extend(a.get("clips").and_then(Value::as_array).unwrap_or(&[]).iter().filter_map(|v| text(Some(v))));
-        names.extend(text(a.get("idle")).into_iter().chain(text(a.get("trigger").and_then(|t| t.get("action")))));
-    }
-    if desc.get("base").and_then(Value::as_str) == Some("door") { names.insert("open".into()); }
-    if let Some(trap) = desc.get("trap") {
-        names.extend(["trigger", "build"].into_iter().filter_map(|key| text(trap.get(key))));
+    if base == Some("trap") {
+        let Some(trap) = desc.get("trap") else { return Vec::new() };
+        names.extend(["trigger", "build"].into_iter().filter_map(|key| trap.get(key).and_then(Value::as_str)));
+    } else if base == Some("door") && bank.get("open").is_some() {
+        names.insert("open");
+    } else if let Some(a) = desc.get("animation") {
+        let slots = if let Some(clips) = a.get("clips").and_then(Value::as_array) {
+            clips.iter().filter_map(Value::as_str).collect::<Vec<_>>()
+        } else {
+            [a.get("idle"), a.get("trigger").and_then(|t| t.get("action"))]
+                .into_iter().flatten().filter_map(Value::as_str).collect()
+        };
+        // A door without an open clip plays only its first slot.
+        let count = if base == Some("door") { 1 } else { slots.len() };
+        names.extend(slots.into_iter().take(count));
     }
     names.iter().filter_map(|n| bank.get(n)).map(clip).collect()
 }
 
-/// Every animated prop, door, creature and trap over each of its clips from end to end. The eyes
-/// stand round the object and round each part where that pose draws it.
+/// Sample one placement per model and clip set in each battle. The eyes stand round the
+/// object and round each part where that pose draws it.
 fn scenery(content: &BattleContent, rows: &mut Rows) {
     let two = content.family == GameFamily::Swbf2;
     let ship_doors: Vec<_> = content.content.battle.swbf2.as_ref()
@@ -457,7 +466,9 @@ fn scenery(content: &BattleContent, rows: &mut Rows) {
         let Some(props) = props else { continue };
         for (instance, desc) in props.get("instances").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate() {
             let base = desc.get("base").and_then(Value::as_str).unwrap_or("");
-            if !(base == "animatedprop" || !two && base == "door" || base == "trap") || !hung && ship_doors.contains(&instance) { continue; }
+            if !hung && ship_doors.contains(&instance) { continue; }
+            let animated = base == "animatedprop" || !two && base == "door" || !hung && base == "trap";
+            if !animated { continue; }
             let Some(name) = desc.get("model").and_then(Value::as_str) else { continue };
             let Some(model) = props.get("models").and_then(|m| m.get(name)) else { continue };
             let clips = scenery_clips(content, desc, name, model);
