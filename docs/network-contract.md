@@ -65,10 +65,11 @@ is no change to the handshake, match token, simulation or player input.
 The [optional gameplay rules](native-server.md#optional-gameplay-rules) that
 are on travel in the same query, one `<name>=1` each, in `/info`, the LAN reply,
 the directory listing and the `match` event. None is written while off.
-`padAimAssist` changes only how a client turns its own right stick into a look
-direction: the input it sends, the prediction and the server's hits are as
-without it. Clients since 29 November 2026 already follow it. An older client
-ignores it and plays the same battle without the slowdown.
+`padAimAssist` changes how a client turns right stick movement into a look
+direction. The input format, prediction and server hit tests stay the same.
+Preview 506 already reads this key, but requires a different
+simulation revision. A 506 client and a 507 server, or the reverse, cannot
+play together, whether the rule is on or off.
 
 ## Simulation revisions
 

@@ -862,6 +862,42 @@ pub struct HostBattle {
     pub pending: bool,
 }
 
+impl HostBattle {
+    fn scenarios(&mut self) -> impl Iterator<Item = &mut bfe_online::scenario::Scenario> {
+        [&mut self.scenario, &mut self.next_scenario, &mut self.previous_scenario, &mut self.resume_scenario].into_iter().flatten()
+    }
+
+    /// Older Manage Server clients reject extra fields inside a scenario. Send the
+    /// effective rules beside the scenarios, keyed by their stable playlist IDs.
+    pub fn into_status(mut self, once: bool) -> Value {
+        let mut rules = std::collections::BTreeMap::new();
+        for scenario in self.scenarios() {
+            if !scenario.gameplay_rules.is_empty() {
+                rules.insert(scenario.id, std::mem::take(&mut scenario.gameplay_rules));
+            }
+        }
+        let mut status = json!(self);
+        status["once"] = json!(once);
+        if !rules.is_empty() {
+            status["gameplayRules"] = json!(rules);
+        }
+        status
+    }
+
+    fn from_status(status: &Value) -> Option<Self> {
+        let mut battle: Self = serde_json::from_value(status.clone()).ok()?;
+        // A server predating optional rules sends only the scenarios.
+        if let Some(rules) = status.get("gameplayRules") {
+            for scenario in battle.scenarios() {
+                if let Some(values) = rules.get(scenario.id.to_string()) {
+                    scenario.gameplay_rules = serde_json::from_value(values.clone()).unwrap_or_default();
+                }
+            }
+        }
+        Some(battle)
+    }
+}
+
 /// Live status snapshot returned by [`HostController::status`], combining `/admin`
 /// (`{"action": "status"}`) and `/info` on the game port.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1502,7 +1538,7 @@ impl HostController {
             .cloned()
             .unwrap_or_default();
         let transport = admin_val.get("transport").cloned();
-        let battle = admin_val.get("battle").and_then(|v| serde_json::from_value(v.clone()).ok());
+        let battle = admin_val.get("battle").and_then(HostBattle::from_status);
         let network = admin_val
             .get("network")
             .filter(|value| value.is_object())
@@ -2453,6 +2489,26 @@ mod tests {
                 assert!(odd.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL).get("botHold").is_none());
             }
         }
+    }
+
+    #[test]
+    fn manage_server_reads_old_status_and_applies_rules_by_scenario_id() {
+        use bfe_online::gameplay_rules::Rule;
+        let mut status = json!({
+            "match":"round", "entry":"yard", "next":"yard",
+            "scenario":{"id":1}, "nextScenario":{"id":2}, "resumeScenario":{"id":1}
+        });
+        assert!(HostBattle::from_status(&status).unwrap().scenario.unwrap().gameplay_rules.is_empty());
+        let rule = Rule::ControllerAimAssist;
+        status["gameplayRules"] = json!({"1":{rule.key():false}, "2":{rule.key():true}});
+        let battle = HostBattle::from_status(&status).unwrap();
+        let wire = battle.clone().into_status(true);
+        assert_eq!(wire["once"], true);
+        assert_eq!(HostBattle::from_status(&wire).as_ref(), Some(&battle));
+        assert_eq!(battle.scenario, battle.resume_scenario);
+        assert!(!battle.scenario.unwrap().gameplay_rules[&rule]);
+        assert!(battle.next_scenario.unwrap().gameplay_rules[&rule]);
+        assert!(battle.previous_scenario.is_none());
     }
 
     // A rule the host turned on is one key of the server's config; none is written while off, so

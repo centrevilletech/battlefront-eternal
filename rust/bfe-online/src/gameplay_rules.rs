@@ -53,8 +53,8 @@ impl Rule {
 /// The rules in force in the battle a query describes: `<key>=1`, and only that.
 /// As the battle does, the first value of a repeated key counts.
 pub fn in_query(query: &str) -> Rules {
-    let pairs = || query.trim_start_matches('?').split('&').filter_map(|pair| pair.split_once('='));
-    Rule::ALL.into_iter().filter(|rule| pairs().find(|(key, _)| *key == rule.key()).is_some_and(|(_, value)| value == "1")).collect()
+    let fields = bfe_content::mission::Query::parse(query);
+    Rule::ALL.into_iter().filter(|rule| fields.get(rule.key()) == "1").collect()
 }
 
 /// The host's rules with a playlist entry's own choices over them.
@@ -72,6 +72,8 @@ mod tests {
             assert_eq!(serde_json::to_value(rule).unwrap(), rule.key(), "one name everywhere");
             let key = rule.key();
             assert!(in_query(&format!("?map=yard&{key}=1&match=0")).contains(&rule));
+            assert!(in_query(&format!("?{key}=%31")).contains(&rule));
+            assert!(in_query(&format!("?{key}&{key}=1")).is_empty());
             for off in ["?map=yard".to_string(), format!("?{key}=0&{key}=1"), format!("?{key}=true"), format!("?x{key}=1"), format!("?{key}"), String::new()] {
                 assert!(in_query(&off).is_empty(), "{off}");
             }

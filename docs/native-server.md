@@ -107,7 +107,9 @@ bots' setting (`ai`).
   for its own battle.
 - Players see the rules that are on in the server browser's GAME INFO and on
   the loading screen.
-- With every rule off, the file and the battle query are the same as before.
+- Leaving the switches off and playlist entries at their defaults keeps the
+  file and the battle query unchanged. An explicit Off for a playlist entry
+  is saved so it stays off if the host changes the server default later.
 
 Going prone in Battlefront II is not among them. The 2005 game has no prone
 animations, so its soldiers would have no pose to lie down in. Battlefront
@@ -154,7 +156,8 @@ missions installed on the server in both places.
 - `gameplayRules` turns [optional gameplay rules](#optional-gameplay-rules) on
   or off for this battle only, in either game: `{ "padAimAssist": true }`. A
   rule left out follows the host's setting. Preview 506 servers know scenarios
-  but not this field and refuse a file that has it; remove it before going back.
+  but refuse this field even when its values are all `false`. Remove the
+  `gameplayRules` field from each scenario before going back to Preview 506.
 - If any entry is customized, the results screen shows the next scheduled
   battle, including its game, era, mode and any configured Conquest hero
   setting or CTF score limit. The order and delay still follow the server
