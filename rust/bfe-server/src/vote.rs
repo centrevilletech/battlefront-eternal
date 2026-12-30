@@ -162,6 +162,20 @@ mod tests {
         )
         .window;
         session.vote.window = Some(window);
+        let mut oversized = json!({"type":"map-vote","vote":{
+            "round":"round","set":2,"serial":10,"choice":"other"
+        }})
+        .to_string();
+        oversized.push_str(&" ".repeat(257));
+        for raw in [
+            oversized.as_bytes(),
+            br#"{"type":"map-vote","vote":{"choice":"newer"}}"#,
+            br#"{"type":"newer-event"}"#,
+        ] {
+            assert!(session.on_events_message(raw, 0.).is_empty());
+            assert_eq!(session.vote.serial, 0);
+            assert!(!session.closed);
+        }
         let mut click = |round: &str, set: u8, serial: u32, choice: Choice, at: f64| {
             let msg = json!({"type":"map-vote","vote": Cast { round: round.into(), set, serial, choice }});
             assert!(session.on_events_message(msg.to_string().as_bytes(), at).is_empty());

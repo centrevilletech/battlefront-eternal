@@ -70,7 +70,10 @@ impl Voting {
             };
             if !offer.valid()
                 || vote.set + offer.refreshes > 1 + REFRESHES
-                || (vote.counts.yours != Choice::Abstain && offer.slot(vote.counts.yours).is_none())
+                || (vote.counts.yours != Choice::Abstain
+                    && offer
+                        .slot(vote.counts.yours)
+                        .is_none_or(|slot| vote.counts.votes[slot] == 0))
                 || vote
                     .counts
                     .votes

@@ -16,6 +16,13 @@ pub struct ScenarioCaption {
     pub detail: String,
 }
 
+pub(crate) struct CardText {
+    pub title: String,
+    pub label: String,
+    pub battle: String,
+    pub rule: String,
+}
+
 #[derive(Debug)]
 pub struct NextMatch {
     pub query: String,
@@ -74,10 +81,23 @@ impl NextMatch {
             return;
         }
         let Ok(Announcement { scenario }) = serde_json::from_slice(bytes) else { return };
-        self.scenario = Some(Self::caption(&self.query, self.family, &self.map, &self.side, &self.era, &scenario));
+        let CardText { title, label, battle: mut detail, rule } =
+            Self::caption(&self.query, self.family, &self.map, &self.side, &self.era, &scenario);
+        if !rule.is_empty() {
+            detail.push_str(" · ");
+            detail.push_str(&rule);
+        }
+        self.scenario = Some(ScenarioCaption { title, label, detail });
     }
 
-    pub(crate) fn caption(query: &str, family: bfe_family::GameFamily, map: &str, side: &str, era: &str, scenario: &bfe_online::scenario::Labels) -> ScenarioCaption {
+    pub(crate) fn caption(
+        query: &str,
+        family: bfe_family::GameFamily,
+        map: &str,
+        side: &str,
+        era: &str,
+        scenario: &bfe_online::scenario::Labels,
+    ) -> CardText {
         use crate::app::text_language::{caption, scenario_rule};
         use bfe_online::{scenario::{LABEL_LENGTH, TITLE_LENGTH}, text::display_text};
         let fields = bfe_content::mission::Query::parse(query);
@@ -109,12 +129,8 @@ impl NextMatch {
             name = display_text(&default.map_or_else(|| map.to_string(), localized), TITLE_LENGTH);
         }
         let label = display_text(&scenario.label, LABEL_LENGTH);
-        let mut detail = format!("{game} · {} · {}", display_text(era, 12).to_uppercase(), display_text(&localized(mode_name), 36));
-        if !rule.is_empty() {
-            detail.push_str(" · ");
-            detail.push_str(&rule);
-        }
-        ScenarioCaption { title: name, label, detail }
+        let battle = format!("{game} · {} · {}", display_text(era, 12).to_uppercase(), display_text(&localized(mode_name), 36));
+        CardText { title: name, label, battle, rule }
     }
 
     pub(super) fn announce(pending: &mut Option<Self>, query: String, delay: Option<f64>, now: f64) -> Result<(), &'static str> {

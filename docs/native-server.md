@@ -170,6 +170,26 @@ overrides an open vote and announces the restart.
 
 Valzhar suggested playlist labels and voting for the next map.
 
+### Checking a vote
+
+From `rust/`, run `cargo test --locked -p bfe-client --test rotation_drive vote`
+for a loopback server with one playing client and one sitting out.
+It uses invented data and separate test identities. It checks the live
+counts, a withdrawal, a reconnect, a new set, a delayed vote and the
+handover on the same port. Run `cargo test --locked -p bfe-server vote`
+for the selection rules and fallback, and
+`cargo test --locked -p bfe-ui --features game --test map_vote` for
+offscreen input at different sizes.
+
+To check both hosting paths in play, use the same playlist on a player
+host and on a dedicated server. Include two Conquest variants with opposite
+hero settings and seven more battles across both games. Join with two
+players and enable bots. Switch votes between variants and compare the
+totals on both screens. Split the votes and check the earlier scheduled
+variant wins. On the next round vote together for **Other Scenarios**.
+Choose a new card and check that its rules load once. During another vote,
+request an admin restart and check both clients follow the restart.
+
 ## Identity and bans across servers
 
 `identity.json` stores the server's long-term Ed25519 keypair: `publicKey` is

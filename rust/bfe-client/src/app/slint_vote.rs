@@ -188,14 +188,15 @@ fn row(card: &Card, shell: Option<&ShellHost>) -> (VoteCard, Option<String>) {
             .get(&format!("{}/{}", s.family.as_str(), s.map))
             .cloned()
     });
-    let mut parts = text.detail.split(" · ");
-    let battle = parts.by_ref().take(3).collect::<Vec<_>>().join(" · ");
-    let rule = parts.next().unwrap_or_default();
+    if s.family == bfe_family::GameFamily::Swbf1 {
+        // Entries can name opposite starting sides of the same era.
+        text.rule = bfe_online::text::display_text(&s.side, 16).to_uppercase();
+    }
     (
         VoteCard {
             title: text.title.into(),
-            battle: battle.into(),
-            rule: rule.into(),
+            battle: text.battle.into(),
+            rule: text.rule.into(),
             label: text.label.into(),
             ..Default::default()
         },
@@ -272,5 +273,47 @@ impl SlintHost {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vote_card_without_picture_keeps_game_rule_and_host_text_separate() {
+        for (battle, detail, rule) in [
+            (
+                "?map=swbf2/yard&side=all&heroes=1",
+                "BFII · GCW · Conquest",
+                "Heroes on",
+            ),
+            (
+                "?map=swbf2/yard&side=all&heroes=0",
+                "BFII · GCW · Conquest",
+                "Heroes off",
+            ),
+            (
+                "?map=swbf2/yard&side=rep&mode=1flag&limit=5",
+                "BFII · CW · 1-flag CTF",
+                "First to 5",
+            ),
+            ("?map=yard&side=cis", "BF · CW · Conquest", "CIS"),
+        ] {
+            let card = Card {
+                id: 1,
+                battle: battle.into(),
+                labels: bfe_online::scenario::Labels {
+                    display_name: "Freight yard".into(),
+                    label: "Evening shift".into(),
+                },
+            };
+            let (entry, path) = row(&card, None);
+            assert!(path.is_none() && !entry.has_picture);
+            assert_eq!(entry.title.as_str(), "Freight yard");
+            assert_eq!(entry.battle.as_str(), detail);
+            assert_eq!(entry.rule.as_str(), rule);
+            assert_eq!(entry.label.as_str(), "Evening shift");
+        }
     }
 }

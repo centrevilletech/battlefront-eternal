@@ -118,7 +118,9 @@ impl Deck {
             cards,
             again: self.current.as_ref().filter(|_| self.replay).map(|e| e.card.clone()),
             random: self.random,
-            refreshes: ((n - self.seen).div_ceil(CARDS) as u8).min(1 + REFRESHES - self.set),
+            refreshes: (n - self.seen)
+                .div_ceil(CARDS)
+                .min(usize::from(1 + REFRESHES - self.set)) as u8,
         }
     }
 
@@ -306,9 +308,72 @@ impl Voting {
 }
 
 #[cfg(test)]
+#[path = "../../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn vote_rechecks_the_winner_before_reserving_the_handover() {
+        use bfe_family::GameFamily;
+        use bfe_server::identity::ServerIdentity;
+        let dir = std::env::temp_dir().join(format!("bfe-vote-{}", bfe_server::local_server::random_match_hex()));
+        let root = common::minimal_content_dir(&dir);
+        let later = GameFamily::Swbf2.content_dir(&root);
+        common::invented_battle(&later);
+        let config = ServerConfig {
+            data: root.to_string_lossy().into_owned(),
+            rotation: vec!["swbf1/nab2:rep:conquest".into(), "swbf2/yard:cw:duel".into()],
+            map_vote: MapVote::Both,
+            game_port: Some(0),
+            discovery: false,
+            gate: bfe_test_gate::OPEN,
+            ..Default::default()
+        };
+        let identity = ServerIdentity::generate().unwrap();
+        let token = "a".repeat(32);
+        let local = LocalDedicatedServer::start_with_match_token(
+            &config,
+            &identity,
+            |_| false,
+            |_, _, _, _, _, _| {},
+            Some(&token),
+            None,
+        )
+        .unwrap();
+        let mut rotation = Rotation::default();
+        let mut vote = Voting::default();
+        assert!(vote.advance(&config, &rotation, &local, Instant::now()).is_none());
+        let election = vote.election.as_mut().unwrap();
+        let offer = election.poll.offer().clone();
+        assert_eq!(offer.cards.len(), 1);
+        assert!(offer.again.is_some());
+        // End the real server window without waiting 15 seconds. An empty
+        // roster must select the scheduled map, never a vote from a bot.
+        election.poll = Poll::start(&token, 1, offer, -f64::from(bfe_online::vote::VOTE_MS));
+        assert!(vote.advance(&config, &rotation, &local, Instant::now()).is_none());
+        let (index, until) = vote.election.as_ref().unwrap().winner.unwrap();
+        assert_eq!(index, 1);
+        assert!(!rotation.pending());
+        std::fs::remove_file(later.join("maps/yard/map.json")).unwrap();
+        assert!(vote.advance(&config, &rotation, &local, until).is_none());
+        let (replacement, until) = vote.election.as_ref().unwrap().winner.unwrap();
+        assert_eq!(replacement, 0);
+        assert!(matches!(
+            vote.advance(&config, &rotation, &local, until),
+            Some(Decision::Selected(0))
+        ));
+        let match_plan = rotation.selected(&config, replacement, until).unwrap();
+        assert_eq!(match_plan.family, GameFamily::Swbf1);
+        assert!(match_plan.config.check().is_ok());
+        assert_ne!(match_plan.token, token);
+        assert_eq!(config.rotation.len(), 2);
+        drop(local);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn mixed() -> ServerConfig {
         let mut config = ServerConfig::from_json_value(&json!({

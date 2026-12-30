@@ -41,8 +41,11 @@ export component ScenarioCard inherits Rectangle {
     border-width: root.focused ? 3px : 1px;
     border-color: root.focused ? Theme.bfe-value-focus : Theme.bfe-panel-border.color;
     property <length> inset: min(Theme.label-inset, self.width * 0.035);
-    property <length> line-h: min((self.height - 10px) / 5, Theme.label-font-size * 1.4);
-    property <length> picture-h: max(0px, self.height - 4 * self.line-h - 9px);
+    // Give long names a second line on narrow cards, borrowing that space
+    // from the picture. Keep the rule and host label in their own rows.
+    property <bool> wide-title: self.width < Theme.label-font-size * 28;
+    property <length> line-h: min((self.height - 10px) / (self.wide-title ? 6 : 5), Theme.label-font-size * 1.4);
+    property <length> picture-h: max(0px, self.height - (self.wide-title ? 5 : 4) * self.line-h - 9px);
     if root.has-picture: Image {
         x: 3px; y: 3px; width: parent.width - 6px; height: root.picture-h;
         source: root.picture;
@@ -75,8 +78,9 @@ export component ScenarioCard inherits Rectangle {
     }
     for line[i] in [root.title, root.battle, root.rule, root.label]: PageText {
         x: root.inset; width: parent.width - 2 * self.x;
-        y: root.picture-h + 5px + i * root.line-h;
-        height: root.line-h;
+        y: root.picture-h + 5px + (i + (i > 0 && root.wide-title ? 1 : 0)) * root.line-h;
+        height: i == 0 && root.wide-title ? 2 * root.line-h : root.line-h;
+        wrap: i == 0 && root.wide-title ? word-wrap : no-wrap;
         font-size: min(root.line-h * (i == 0 ? 0.8 : 0.7), parent.width / (i == 0 ? 14 : 17));
         font-weight: i == 0 ? 800 : 600; letter-spacing: 0px;
         color: i == 2 ? Theme.bfe-note : i == 3 ? Theme.bfe-text-dim : Theme.bfe-text;
@@ -138,7 +142,7 @@ export component VotePanel inherits Rectangle {
             recorded: VoteModel.recorded == i;
             focused: !VoteModel.won && (Theme.keyboard-nav ? VoteModel.cursor == i : hit.has-hover);
             hit := VoteTarget {
-                slot: i; enabled: !VoteModel.won;
+                slot: i; enabled: !VoteModel.won && VoteModel.seconds > 0;
                 accessible-label: card.title + " " + card.battle + " " + card.rule + " " + card.label
                     + " " + card.votes + " " + Theme.localized("votes") + (parent.recorded ? " " + Theme.localized("YOUR VOTE") : "");
             }
@@ -169,6 +173,7 @@ export component VotePanel inherits Rectangle {
             }
             action := VoteTarget {
                 slot: button.slot;
+                enabled: button.slot == 10 || VoteModel.seconds > 0;
                 accessible-label: button.label + (button.votes >= 0 ? " " + button.votes : "") + (parent.recorded ? " " + Theme.localized("YOUR VOTE") : "");
             }
         }

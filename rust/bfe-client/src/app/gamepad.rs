@@ -1063,7 +1063,7 @@ impl StandaloneWindowApp {
             }
             return;
         }
-        if down && !(self.pad.pointer && menu_key == Key::South) {
+        if down && !(self.pad.pointer && menu_key == Key::South) && !matches!(menu_key, Key::Lb | Key::Rb | Key::Start) {
             if let Some(code) = menu_key.menu() {
                 if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, code)) {
                     self.pad.pointer = false;
