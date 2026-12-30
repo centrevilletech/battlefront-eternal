@@ -559,6 +559,18 @@ pub struct KickingBarrel {
 /// nothing, and neither does an aimer that only carries others. An aimer the class puts under no named
 /// weapon is `weapon`'s only when the class names no other.
 pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<KickingBarrel> {
+    placed_barrels(properties, weapon).kicks
+}
+
+/// A fixed weapon's independent recoil settings and flash offsets.
+/// A barrel with no recoil may still have a length.
+#[derive(Default)]
+pub struct PlacedBarrels {
+    pub kicks: Vec<KickingBarrel>,
+    pub lengths: Vec<(String, f64)>,
+}
+
+pub fn placed_barrels(properties: &[(String, String)], weapon: &str) -> PlacedBarrels {
     let value = |barrel: &[(String, String)], key: &str| -> Option<String> {
         barrel
             .iter()
@@ -573,7 +585,7 @@ pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<Kic
         .flat_map(|s| &s.weapons)
         .filter_map(|w| w.class.as_deref())
         .all(wanted);
-    let mut out = Vec::new();
+    let mut out = PlacedBarrels::default();
     for seat in &seats {
         let unnamed = seat.aimers.iter().filter(|_| only);
         let weapons = seat
@@ -591,6 +603,12 @@ pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<Kic
                 let Some(node) = value(barrel, "BarrelNodeName") else {
                     continue;
                 };
+                if let Some(length) = value(barrel, "BarrelLength")
+                    .and_then(|v| leading_number(&v))
+                    .filter(|v| *v != 0.)
+                {
+                    out.lengths.push((node.clone(), length));
+                }
                 if aimer
                     .node
                     .as_deref()
@@ -610,7 +628,7 @@ pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<Kic
                     .as_ref()
                     .filter(|_| aimer.barrels.len() == 1);
                 let fire_point = value(barrel, "FirePointName").or_else(|| shared.cloned());
-                out.push(KickingBarrel {
+                out.kicks.push(KickingBarrel {
                     node,
                     fire_point,
                     recoil,

@@ -113,7 +113,10 @@ and light color. Weapons can override these and the mesh tint. Posed guns and
 observed fire points resolve the same settings and fade on the fractional
 display tick. Simultaneous multi-barrel salvos draw a flash at each separated
 barrel, and predicted mounted shots flash immediately without duplicating when
-the authoritative round arrives.
+the authoritative round arrives. On a manned fixed turret the flash follows
+the displayed barrel as it turns and recoils. If the weapon names the barrel
+itself as its muzzle, the flash sits `BarrelLength` along that node's local Z
+axis. A separate fire marker already gives the position.
 
 Battlefront II can display up to 4,096 particles. Combat uses the pool first
 each frame. Exhaust, contrails and damage effects can use the smaller of the
