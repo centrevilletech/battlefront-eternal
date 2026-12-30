@@ -46,11 +46,9 @@ pub fn strike_width(channels: usize) {
         DEVICE_GENERATION.fetch_add(1, Ordering::Relaxed);
     }
 }
-/// Another device may play a width the last one would not, and a sound server started anew may answer.
+/// Another device may play a width the last one would not.
 fn forget_refusals() {
     STRUCK.store(0, Ordering::Relaxed);
-    LISTING_STUCK.store(false, Ordering::Relaxed);
-    SERVERS_STUCK.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 /// The battle's layout asks the device for this many channels.
 pub fn want_channels(channels: usize) {
@@ -121,11 +119,21 @@ fn first_open<C, T>(candidates: Vec<(String, C)>, mut open: impl FnMut(&str, C) 
     }
     Err(if errors.is_empty() { "no audio output device".into() } else { errors.join("; ") })
 }
-/// Runs `work` on a thread of its own and waits `limit` for its answer; None when it is stuck.
-/// The thread is left behind then: nothing can wake a sound server's wait.
-fn within<T: Send + 'static>(limit: std::time::Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+/// A timeout leaves the trial running. Only that trial can release its place,
+/// so a server that never answers costs at most one thread per operation.
+fn within<T: Send + 'static>(busy: &'static AtomicBool, limit: std::time::Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    struct Trial(&'static AtomicBool);
+    impl Drop for Trial {
+        fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+    }
+    if busy.swap(true, Ordering::Acquire) { return None; }
+    let trial = Trial(busy);
     let (done, answer) = std::sync::mpsc::channel();
-    std::thread::Builder::new().name("audio-trial".into()).spawn(move || { let _ = done.send(work()); }).ok()?;
+    std::thread::Builder::new().name("audio-trial".into()).spawn(move || {
+        let result = work();
+        drop(trial);
+        let _ = done.send(result);
+    }).ok()?;
     answer.recv_timeout(limit).ok()
 }
 
@@ -155,9 +163,16 @@ mod trial_tests {
     fn a_stuck_server_is_given_up_on() {
         let short = std::time::Duration::from_millis(20);
         let (hold, held) = std::sync::mpsc::channel::<()>();
-        assert_eq!(within(short, move || held.recv().is_ok()), None);
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        assert_eq!(within(&BUSY, short, move || held.recv().is_ok()), None);
+        forget_refusals();
+        assert_eq!(within(&BUSY, short, || true), None);
         drop(hold);
-        assert_eq!(within(std::time::Duration::from_secs(20), || 7), Some(7));
+        let start = std::time::Instant::now();
+        while BUSY.load(Ordering::Acquire) && start.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(within(&BUSY, std::time::Duration::from_secs(20), || 7), Some(7));
     }
 }
 
@@ -598,11 +613,8 @@ fn candidates(host: &cpal::Host, channels: u16, servers_only: bool) -> Result<Ve
     let mut found = Vec::new();
     if cfg!(target_os = "linux") {
         let order = server_order(channels);
-        if !LISTING_STUCK.load(Ordering::Relaxed) {
-            let listed = within(SERVER_LIMIT, || named(&cpal::default_host(), &|name| [PULSE, PIPEWIRE].contains(&name)));
-            LISTING_STUCK.store(listed.is_none(), Ordering::Relaxed);
-            found = listed.unwrap_or_default();
-        }
+        static LISTING: AtomicBool = AtomicBool::new(false);
+        found = within(&LISTING, SERVER_LIMIT, || named(&cpal::default_host(), &|name| [PULSE, PIPEWIRE].contains(&name))).unwrap_or_default();
         found.sort_by_key(|(name, _)| order.iter().position(|server| server == name));
         found.dedup_by(|a, b| a.0 == b.0);
     }
@@ -611,22 +623,17 @@ fn candidates(host: &cpal::Host, channels: u16, servers_only: bool) -> Result<Ve
     }
     Ok(found)
 }
-// Listing asks every server there is, so one that is stuck costs a moment, once.
-static LISTING_STUCK: AtomicBool = AtomicBool::new(false);
 // How long a sound server has to answer before the next device is tried.
 const SERVER_LIMIT: std::time::Duration = std::time::Duration::from_millis(1500);
-// The sound servers that never answered: each left a thread waiting, so they are not asked again.
-static SERVERS_STUCK: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Whether a sound server plays a moment of silence `channels` wide. One can be listed and accept
 /// a format, yet have nowhere to play and wait for ever, so it is tried on a thread of its own
 /// before each opening.
 fn server_plays(name: &str, device: &cpal::Device, rate: u32, channels: u16) -> Result<(), String> {
-    let mut stuck = SERVERS_STUCK.lock().unwrap_or_else(|e| e.into_inner());
-    if stuck.iter().any(|server| server == name) {
-        return Err("the sound server does not answer".into());
-    }
+    static PULSE_TRIAL: AtomicBool = AtomicBool::new(false);
+    static PIPEWIRE_TRIAL: AtomicBool = AtomicBool::new(false);
+    let busy = if name == PULSE { &PULSE_TRIAL } else { &PIPEWIRE_TRIAL };
     let trial = device.clone();
-    let answer = within(SERVER_LIMIT, move || {
+    let answer = within(busy, SERVER_LIMIT, move || {
         let choice = probe(&trial, rate, channels)?.choice;
         let status = Arc::new(Status::default());
         let silence = Played { output: DeviceOutput::Silence, adapter: None };
@@ -638,10 +645,7 @@ fn server_plays(name: &str, device: &cpal::Device, rate: u32, channels: u16) -> 
         }
         if status.blocks.load(Ordering::Relaxed) == 0 { Err("the sound server plays nothing".to_string()) } else { Ok(()) }
     });
-    answer.unwrap_or_else(|| {
-        stuck.push(name.to_string());
-        Err("the sound server does not answer".into())
-    })
+    answer.unwrap_or_else(|| Err("the sound server does not answer".into()))
 }
 impl AudioDevice {
     // Startup negotiates one supported sample format. Runtime errors are
