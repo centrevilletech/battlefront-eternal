@@ -3515,10 +3515,10 @@ mod tests {
             let mut died = vec![soldier(0., 11., 1., 1., 7., 80.)];
             died.extend(padding(300.));
             died.push(soldier(80., 9., 1., 1., 7., 31.));
-            let died = send(&WireSnapshot { tick: 27., epoch: 1., world: vec![], slots: died }, Some(&delayed_snap));
+            let died = send(&WireSnapshot { tick: 27., epoch: 1., world: vec![], slots: died }, Some(&base));
             let mut back = vec![soldier(0., 11., 2., 1., 0., 120.)];
             back.extend(padding(400.));
-            let back = send(&WireSnapshot { tick: 30., epoch: 1., world: vec![], slots: back }, Some(&delayed_snap));
+            let back = send(&WireSnapshot { tick: 30., epoch: 1., world: vec![], slots: back }, Some(&base));
             assert!(died.len() > 1 && back.len() > 1);
             for part in &died[..died.len() - 1] {
                 receiver.message(false, part, 400.);
@@ -3526,7 +3526,7 @@ mod tests {
             assert_eq!(receiver.record(k::SOLDIER, 11., 1.).unwrap()[r::STATE], 7.);
             receiver.message(false, &back[0], 450.);
             receiver.message(false, died.last().unwrap(), 451.);
-            receiver.message(false, &own(27., 18., 1.), 452.);
+            receiver.message(false, &own(27., 15., 1.), 452.);
             assert_eq!(receiver.fault, None, "swbf2={swbf2}");
             assert_eq!(receiver.facts_complete, Some(27), "swbf2={swbf2}");
             let reborn = receiver.record(k::SOLDIER, 11., 2.).expect("the new life stays");
