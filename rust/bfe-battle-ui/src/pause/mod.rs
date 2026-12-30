@@ -3,6 +3,8 @@
 // Ports `src/pause/index.js`, and `stillCommand`
 // across `menu` (state machine), `draw` (25-degree tilted Classic renderer), and `overrides` (URL settings).
 pub mod menu;
+mod fake_console;
+pub use fake_console::FakeConsole;
 pub mod overrides;
 
 pub use menu::{

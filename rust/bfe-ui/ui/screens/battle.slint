@@ -225,6 +225,13 @@ export global BattleModel {
     in-out property <string> pause-subscreen: "main"; // "main" | "options" | "playerlist" | "confirm"
     in-out property <[BattlePauseActionModel]> pause-main-rows: [];
     in-out property <int> pause-option-focused: 0;
+    in-out property <int> console-focus;
+    in-out property <bool> console-health;
+    in-out property <bool> console-ammo;
+    in-out property <bool> console-energy;
+    in-out property <bool> console-cool;
+    in-out property <bool> console-toggle;
+    in-out property <bool> console-hud-hidden;
     in-out property <[ListEntry]> pause-players: [];
     in-out property <int> pause-selected-player: 0;
     in-out property <int> pause-friend-slot: -1;
@@ -279,6 +286,7 @@ export global BattleModel {
     callback pause-row-activated(int);
     callback pause-option-hovered(int);
     callback pause-option-activated(int);
+    callback console-row(int, bool);
     callback pause-player-selected(int);
     callback pause-friend-toggled(int, string);
     callback pause-back-hovered();
@@ -881,9 +889,10 @@ export component BattleScoreboardScreen inherits Rectangle {
 component PauseMainBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    // With eight rows, keep the first and last in reach in a short window.
-    property <bool> tight: BattleModel.pause-main-rows.length >= 8 && root.height < 560px;
-    property <length> row-height: root.tight ? 6.5 * Theme.vh : Theme.button-height;
+    // Keep the first and last in reach in a short window, even with both offline tools.
+    property <bool> nine: BattleModel.pause-main-rows.length >= 9;
+    property <bool> tight: BattleModel.pause-main-rows.length >= 8 && root.height < (root.nine ? 640px : 560px);
+    property <length> row-height: root.tight ? (root.nine ? 6 : 6.5) * Theme.vh : Theme.button-height;
     property <length> gap: root.tight ? Theme.vh : Theme.bfe-gap;
     property <length> rows-height: BattleModel.pause-main-rows.length * root.row-height
         + max(0, BattleModel.pause-main-rows.length - 1) * root.gap + 8px;
@@ -962,6 +971,55 @@ component PauseOptionsBody inherits Rectangle {
             selected => { if (!root.leaving) { BattleModel.pause-option-hovered(idx); } }
             activated => { if (!root.leaving) { BattleModel.pause-option-activated(idx); } }
         }
+    }
+}
+
+component PauseConsoleBody inherits Rectangle {
+    in property <bool> leaving;
+    property <bool> supplies: BattleModel.console-health || BattleModel.console-ammo
+        || BattleModel.console-energy || BattleModel.console-cool;
+    property <length> row-height: min(Theme.button-height, 7 * Theme.vh);
+    property <length> gap: min(Theme.bfe-gap, 1.2 * Theme.vh);
+    heading := PageTitle {
+        x: (parent.width - self.width) / 2;
+        y: 10 * Theme.vh;
+        title: Theme.localized("FAKE CONSOLE");
+        motion-leaving: root.leaving;
+    }
+    rows := VerticalLayout {
+        x: (parent.width - self.width) / 2;
+        y: heading.y + heading.height + 4 * Theme.vh;
+        width: min(600px, 83 * Theme.vw);
+        spacing: root.gap;
+        for item[idx] in [
+            { label: "RESTORE HEALTH", chosen: BattleModel.console-health },
+            { label: "REFILL AMMO RESERVES", chosen: BattleModel.console-ammo },
+            { label: "RESTORE ENERGY", chosen: BattleModel.console-energy },
+            { label: "COOL WEAPONS", chosen: BattleModel.console-cool },
+            { label: BattleModel.console-hud-hidden ? "SHOW HUD" : "HIDE HUD", chosen: BattleModel.console-toggle },
+            { label: "APPLY AND RESUME", chosen: false },
+        ] : PageButton {
+            width: parent.width;
+            height: root.row-height;
+            compact: root.height < 560px;
+            label: (idx == 5 ? "" : item.chosen ? "[X]  " : "[ ]  ") + Theme.localized(item.label);
+            motion-leaving: root.leaving;
+            disabled: idx == 5 && !root.supplies && !BattleModel.console-toggle;
+            interactive: !root.leaving;
+            highlighted: !BattleModel.pause-back-focused && BattleModel.console-focus == idx;
+            selected => { if (!root.leaving) { BattleModel.console-row(idx, false); } }
+            activated => { if (!root.leaving) { BattleModel.console-row(idx, true); } }
+        }
+    }
+    if !root.leaving : PageText {
+        role: TextRole.note;
+        x: 7 * Theme.vw;
+        y: rows.y + rows.height + 2 * Theme.vh;
+        width: 86 * Theme.vw;
+        wrap: word-wrap;
+        text: root.supplies
+            ? Theme.localized("Applying supplies disables career medals for this battle.")
+            : Theme.localized("Choose commands for this life. Back cancels your choices.");
     }
 }
 
@@ -1173,6 +1231,7 @@ export component BattlePauseScreen inherits Rectangle {
         && (BattleModel.pause-subscreen == "main" || BattleModel.pause-subscreen == "confirm");
     property <bool> pause-bug-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "bugreport";
     property <bool> pause-options-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "options";
+    property <bool> pause-console-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "console";
     property <bool> pause-players-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "playerlist";
     property <bool> pause-optpage-leaving: !OptionsModel.battle-open
         && (Motion.leaving-panel == "pause:game"
@@ -1225,6 +1284,12 @@ export component BattlePauseScreen inherits Rectangle {
             z: root.pause-options-active ? 0 : -1;
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             leaving: !root.pause-options-active;
+        }
+
+        if root.pause-console-active || Motion.leaving-panel == "pause:console" : PauseConsoleBody {
+            z: root.pause-console-active ? 0 : -1;
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            leaving: !root.pause-console-active;
         }
 
         if root.pause-players-active || Motion.leaving-panel == "pause:playerlist" : PausePlayerListBody {

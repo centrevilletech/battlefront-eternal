@@ -473,6 +473,7 @@
       "tested_with": "Nov 2026 preview",
       "test_status": "works-with-gaps",
       "gaps": [
+        "In offline Instant Action, pause on foot for Free Camera and a built-in Fake Console. Custom console commands are unavailable.",
         "Battlefront Eternal reads the patch's mission list and draws its own menus, so replacement menu screens and controls have no effect",
         "Enable the patch before dependent add-ons in load order. Some custom modes and campaign missions still need scripting functions that the engine does not implement.",
         "Use the zip, never the installer program offered in the same release"

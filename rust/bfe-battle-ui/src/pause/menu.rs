@@ -165,6 +165,7 @@ pub enum PauseRowId {
     Resume,
     Options,
     FreeCamera,
+    FakeConsole,
     Suicide,
     Restart,
     PlayerList,
@@ -213,6 +214,7 @@ pub enum PauseScreenState {
     },
     /// Options sub-menu (`id: "options"`).
     Options { focused_row: usize },
+    FakeConsole(super::FakeConsole),
     /// Network `PLAYER LIST` sub-screen (`id: "playerlist"`).
     PlayerList { selected: usize, first: usize },
     /// Consent and the editable nickname belong to this one visit to the sheet.
@@ -236,6 +238,7 @@ impl PauseScreenState {
             PauseScreenState::Main => "pause",
             PauseScreenState::Confirm { kind, .. } => kind.screen_id(),
             PauseScreenState::Options { .. } => "options",
+            PauseScreenState::FakeConsole(_) => "console",
             PauseScreenState::PlayerList { .. } => "playerlist",
             PauseScreenState::BugReport { .. } => "bugreport",
         }
@@ -335,6 +338,8 @@ pub struct PauseMenu {
     pub show_free_camera: bool,
     /// Keep the menu paused until the client takes this request and owns the camera.
     pub free_camera_requested: bool,
+    /// The life the client offers Fake Console to, only in a live offline 2005 mission.
+    pub(super) console_life: Option<[u32; 2]>,
     /// Connected human players displayed on the `PLAYER LIST` sub-screen.
     pub players: Vec<PlayerListRow>,
     // Roster slots live for a match. Names alone aren't unique, and slots can be reused.
@@ -411,6 +416,7 @@ impl PauseMenu {
             show_player_list: false,
             show_free_camera: false,
             free_camera_requested: false,
+            console_life: None,
             players: Vec::new(),
             friends: Default::default(),
             audio_panel_open: false,
@@ -505,11 +511,11 @@ impl PauseMenu {
 
     /// Visible rows on the main pause screen (`visibleRows`).
     ///
-    /// Builds the ordered row list (`SUBMIT BUG REPORT`, `RESUME GAME`, `OPTIONS`, optional `FREE CAMERA`, `RESPAWN`,
+    /// Builds the ordered row list (`SUBMIT BUG REPORT`, `RESUME GAME`, `OPTIONS`, optional `FREE CAMERA` and `FAKE CONSOLE`, `RESPAWN`,
     /// optional `RESTART MISSION`, optional network `PLAYER LIST`, `QUIT`, `EXIT TO <system>`)
     /// localized via `surface`. The bug report row is this program's own, in every language.
     pub fn visible_rows(&self, surface: &dyn BattleUiSurface) -> Vec<(PauseRowId, String)> {
-        let mut out = Vec::with_capacity(8);
+        let mut out = Vec::with_capacity(9);
         out.push((PauseRowId::BugReport, "SUBMIT BUG REPORT".to_string()));
         out.push((
             PauseRowId::Resume,
@@ -521,6 +527,9 @@ impl PauseMenu {
         ));
         if self.show_free_camera {
             out.push((PauseRowId::FreeCamera, "FREE CAMERA".to_string()));
+        }
+        if self.console_life.is_some() {
+            out.push((PauseRowId::FakeConsole, "FAKE CONSOLE".to_string()));
         }
         let suicide_label = self
             .respawn
@@ -698,6 +707,13 @@ impl PauseMenu {
             }
             PauseRowId::Resume => self.close(true),
             PauseRowId::FreeCamera => self.free_camera_requested = true,
+            PauseRowId::FakeConsole => {
+                if let Some(life) = self.console_life {
+                    self.back_focused = false;
+                    self.hotspots.clear();
+                    self.stack.push(PauseScreenState::FakeConsole(super::FakeConsole::new(life)));
+                }
+            }
             PauseRowId::Options => {
                 self.stack.push(PauseScreenState::Options { focused_row: 0 });
             }
@@ -867,6 +883,7 @@ impl PauseMenu {
                     _ => false,
                 }
             }
+            Some(PauseScreenState::FakeConsole(_)) => self.console_key(code, repeat),
             // Confirmation popup: Left/Right/A/D toggle between `YES` (`0`) and `NO` (`1`),
             // while Enter/Space answers the prompt with the currently focused button.
             Some(PauseScreenState::Confirm { focused_button, .. }) => match code {

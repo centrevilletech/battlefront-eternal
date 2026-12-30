@@ -141,6 +141,8 @@ pub enum WorldMessage {
     Spectate,
     /// The Friendly Fire option changed during the battle (a world setting, applied at once).
     FriendlyFire(bool),
+    /// A one-shot grant to the local soldier. No counterpart on the wire.
+    FakeConsole(bfe_sim::units::infantry::fake_console::Request),
     /// The player declines the hero offered to them (the Decline key): the battle's character list place the
     /// offer names. The battle passes the hero on at once.
     DeclineHero(usize),
@@ -152,6 +154,17 @@ pub enum WorldMessage {
     ChangeUnit { team: u8, class_name: String },
     /// Terminates the 60 Hz world thread cleanly.
     Shutdown,
+}
+
+impl WorldMessage {
+    /// Only the four supply choices concern the world. Toggling the HUD is
+    /// purely a view change and must not create a tape record.
+    pub fn console_supplies(page: bfe_battle_ui::pause::FakeConsole) -> Option<Self> {
+        let [health, ammo, energy, cool, _] = page.selected;
+        (health || ammo || energy || cool).then_some(Self::FakeConsole(
+            bfe_sim::units::infantry::fake_console::Request { life: page.life, health, ammo, energy, cool }
+        ))
+    }
 }
 
 impl Default for WorldMessage {
@@ -698,6 +711,9 @@ impl WorldThread {
                 match build_res {
                     Ok((runtime, info, recording)) => {
                         eprintln!("native world admission succeeded: player={} welcome queued", info.player_id);
+                        // A developer input recording also owns its commands, even
+                        // though it has no library replay controller in the app.
+                        thread_shared.playback.store(recording.is_some(), Ordering::Release);
                         let _ = admit_tx.send(Ok(info));
                         if let Some(recording) = recording {
                             recording::run(Box::new(runtime), thread_shared, recording);
@@ -992,6 +1008,7 @@ fn run_world_loop<E: Engine>(mut runtime: Box<Runtime<E>>, shared: Arc<SharedSta
                 WorldMessage::Respawn => runtime.respawn_human(),
                 WorldMessage::Spectate => runtime.spectate_human(),
                 WorldMessage::FriendlyFire(on) => runtime.set_friendly_fire(on),
+                WorldMessage::FakeConsole(request) => runtime.fake_console(request).map(|_| ()),
                 WorldMessage::DeclineHero(place) => runtime.decline_hero_offer(place),
                 WorldMessage::AcceptHero(place) => runtime.accept_hero_offer(place),
                 WorldMessage::ChangeUnit { team, class_name } => {
@@ -1117,6 +1134,29 @@ pub(crate) fn deliver_world_anim_clocks(slot: &PublicationSlot, receiver: &mut R
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn fake_console_is_local_and_playback_refuses_live_commands() {
+        let shared = Arc::new(SharedState::new());
+        let world = WorldThread {
+            shared: shared.clone(), stream: None, join: None, delivered: 0, draining: Default::default(),
+        };
+        let request = bfe_sim::units::infantry::fake_console::Request {
+            life: [12, 34], health: true, ..Default::default()
+        };
+        world.set_paused(true);
+        world.send(WorldMessage::FakeConsole(request));
+        world.set_paused(false);
+        {
+            let mut ring = shared.commands.lock().unwrap();
+            assert!(matches!(ring.pop(), Some(WorldMessage::Pause(true))));
+            assert!(matches!(ring.pop(), Some(WorldMessage::FakeConsole(value)) if value == request));
+            assert!(matches!(ring.pop(), Some(WorldMessage::Pause(false))));
+        }
+        shared.playback.store(true, Ordering::Release);
+        world.send(WorldMessage::FakeConsole(request));
+        assert!(shared.commands.lock().unwrap().pop().is_none());
+    }
 
     // A render thread that misses four seconds of ticks still receives every one, in order.
     #[test]

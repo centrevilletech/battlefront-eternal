@@ -89,7 +89,7 @@
 //! ## Escape Pause Menu (`PauseMenu`)
 //! - **Instant Action Mode**: Exposes `RESUME`, `RESPAWN`, `RESTART MISSION`
 //!   (`PauseRestartMode::Custom`), `OPTIONS`, `CONTROLS`, `QUIT TO MAIN MENU`,
-//!   and `EXIT TO <system>`. Battlefront II also offers `FREE CAMERA` on foot.
+//!   and `EXIT TO <system>`. Battlefront II also offers `FREE CAMERA` and `FAKE CONSOLE` on foot.
 //!   The menu and its free camera both pause the 60 Hz world thread.
 //! - **Online Mode**: Hides `RESTART MISSION` (`PauseRestartMode::Hidden`), enables
 //!   `PLAYER LIST` (`show_player_list = true`), and keeps the network session
@@ -101,6 +101,7 @@ use screens::HeroRow;
 mod admission_controls;
 mod change_screen;
 mod free_camera;
+mod fake_console;
 mod name_tags;
 mod screenshot;
 mod shortcuts;
@@ -1794,6 +1795,7 @@ pub struct BattleController {
     /// `bfe-battle-ui` in-battle Escape pause menu (`Resume`, `Respawn`, `Restart`, `Quit`, etc.).
     pub pause_menu: PauseMenu,
     camera_keys: free_camera::Keys,
+    pub(super) console: fake_console::Session,
     /// True while an option page (opened from the pause menu's OPTIONS) is drawn over the paused battle.
     pub(super) options_open: bool,
     /// The VIEWPOINT the open option page last showed: only a change of that row moves the camera.
@@ -2770,6 +2772,7 @@ impl BattleController {
             scoreboard_ctrl,
             pause_menu,
             camera_keys: Default::default(),
+            console: Default::default(),
             options_open: false,
             options_viewpoint: false,
             bug: Default::default(),
@@ -4017,11 +4020,12 @@ impl BattleController {
     /// boards freeze, before End); a failed write is tried again. A network battle's medals never
     /// join (the game's network battles keep no career).
     fn record_career(&mut self, settings: &mut AppSettingsStore) {
-        if self.career == super::settings::CareerRecord::Saved
+        use super::settings::CareerRecord;
+        if matches!(self.career, CareerRecord::Saved | CareerRecord::Assisted)
             || self.playback.is_some()
             || self.scoreboard_ctrl.model.state != BoardState::End
             || self.authority.family() != bfe_family::GameFamily::Swbf2
-            || !matches!(self.authority, BattleAuthority::InstantAction { .. })
+            || !matches!(&self.authority, BattleAuthority::InstantAction { world, .. } if !world.is_playback())
         {
             return;
         }
@@ -4125,6 +4129,7 @@ impl BattleController {
         }
 
         self.step_free_camera(focused);
+        self.step_fake_console(focused);
         let free_camera = self.free_camera_active();
         let paused = self.pause_menu.is_open || free_camera;
 
@@ -4880,6 +4885,11 @@ impl BattleController {
         self.scene.stage_backdrop=page_spawn;
         let page_score=self.page_battle.scoreboard&&self.scoreboard_ctrl.model.is_open()&&!self.pause_menu.is_open;
         let pause_groups=self.scene.bridge.r.hud.input[render_hud::IN_GROUPS];
+        if self.console.hide_hud(self.authority.receiver()) && mission_drawn && !overlay_active
+            && self.mission_screen.as_ref().is_some_and(|s| !s.screens.map_expanded())
+        {
+            self.scene.bridge.r.hud.input[render_hud::IN_GROUPS] = 0.;
+        }
         if (self.authority.family() == GameFamily::Swbf2 && !mission_drawn && self.scene.spectator.is_none()) || self.pause_menu.is_open||page_spawn||page_score {self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=0.;}
         let spawn_full = page_spawn && self.spawn_page_opacity() >= 0.999;
         if spawn_full || mission_entry {self.page_battle.direct(&mut view);}
@@ -5009,6 +5019,7 @@ impl BattleController {
     /// during steady-state combat rendering.
     fn sync_ports_cold(&mut self, profile_name: &str) {
         self.pause_menu.show_free_camera = self.can_free_camera();
+        self.pause_menu.offer_console(self.console_life());
         let previous_team = self.spawn_port.human.team;
         let fed = self.feed_launcher();
         let Some(replicas) = &self.scene.online else {
@@ -5464,7 +5475,8 @@ impl BattleController {
     pub(super) fn keyboard_key(&mut self, code: &str, down: bool, repeat: bool, settings: &mut AppSettingsStore) {
         use shortcuts::Utility;
         let flying = self.free_camera_active();
-        if self.camera_keys.consume_repeat(code, down, repeat, flying) { return; }
+        let console = matches!(self.pause_menu.top(), Some(bfe_battle_ui::pause::PauseScreenState::FakeConsole(_)));
+        if self.camera_keys.consume_repeat(code, down, repeat, flying || console) { return; }
         self.sync_input_settings(settings);
         match self.utility_context().route(&self.utilities, code, down, repeat) {
             Utility::Screenshot => self.screenshots.request(),
