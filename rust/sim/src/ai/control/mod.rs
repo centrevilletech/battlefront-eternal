@@ -4848,7 +4848,7 @@ impl Core {
         for unit in found {
             let snap = w.unit(unit);
             let Some(character) = snap.character else { continue };
-            if self.unit_controller.get(&unit).is_none() || snap.kind == 5.0 || !same_side(&*w, snap.team, owner) {
+            if !self.unit_controller.contains_key(&unit) || snap.kind == 5.0 || !same_side(&*w, snap.team, owner) {
                 continue;
             }
             let mask = goals::class_travel_mask(snap.class_def.as_deref());

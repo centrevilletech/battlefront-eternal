@@ -139,7 +139,7 @@ pub(super) fn befriend_locals(arena: &mut Arena, takes_for: f64) {
         _ => -1.0,
     };
     let mut rows = vec![0.0; 16 * F3RelationFact::WORDS];
-    for (i, row) in rows.chunks_exact_mut(F3RelationFact::WORDS).enumerate() {
+    for (i, row) in rows.as_chunks_mut::<{ F3RelationFact::WORDS }>().0.iter_mut().enumerate() {
         F3RelationFact { a: (i / 4) as f64, b: (i % 4) as f64, value: relation(i / 4, i % 4) }.put(row, &mut Vec::new());
     }
     arena.w.sim.calls.result(rows.len(), |row, _| row.copy_from_slice(&rows));
@@ -598,7 +598,7 @@ fn contest(swbf2: bool, enhanced: bool) -> (Arena, Ref<Post>, Ref<Post>) {
 
 /// Every fourth second the middle post's region moves to the other player, who takes it.
 fn stir(arena: &mut Arena, home: Ref<Post>, middle: Ref<Post>) {
-    let z = if arena.tick / 240 % 2 == 0 { 70.0 } else { -70.0 };
+    let z = if (arena.tick / 240).is_multiple_of(2) { 70.0 } else { -70.0 };
     arena.w.sim.store.post.get_mut(middle).unwrap().capture.as_mut().unwrap().center = [0.0, 0.0, z];
     step_under_attack(arena, home);
 }
