@@ -53,13 +53,15 @@ mod automatically:
     reads the patch's mission lists and draws its own in-match menus.
 - **Mods made for BF2 Game Extension (2005).** Some newer mods use functions
   that BF2 Game Extension adds to the original game. Battlefront Eternal never
-  installs or runs that extension and does not offer its functions yet. When a
-  mission uses one without checking that it is there, the map box in Instant
-  Action and Host Server names the mod, the mission and the missing feature
-  before you start. **NOTES** on the installed mod lists the same features. The
-  mission can still be started, and everything else in the mod plays as before.
-  A mission that checks first plays its own fallback and shows no message. Mods
-  prepared before this version show the message after **PREPARE AGAIN**.
+  installs or runs that extension. During preparation it checks for calls to
+  unsupported functions. A script that checks for the extension first usually
+  uses its own fallback. The check can miss calls or warn about unused code.
+  See **NOTES** on the installed mod for the affected scripts. For missions the
+  mod adds, select the map in Instant Action or Host Server to see the mod,
+  mission and missing features. Scroll the description to read longer lists.
+  The warning does not prevent launch. A mission whose setup fails during
+  preparation is left out. For an older installation,
+  choose **PREPARE AGAIN** to run the check.
 - **Large Battlefront II maps.** A crowded Conquest map can leave less room
   for soldiers. The engine limits the larger armies only when needed to fit
   the map and its units in a battle. Flight supports six occupied positions

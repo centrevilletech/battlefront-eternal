@@ -480,6 +480,9 @@ pub struct Swbf2Texts {
     /// A mission's AddMe description takes precedence over general mode help.
     #[serde(default)]
     pub mission_help: BTreeMap<String, String>,
+    /// Mission id to the mod name and the features the winning script needs.
+    #[serde(skip)]
+    pub missing_features: BTreeMap<String, (std::sync::Arc<str>, String)>,
 }
 
 impl ShellData {
@@ -1693,6 +1696,7 @@ fn swbf2_mod_maps_for_record(
 /// `battle_content_root`), so the earlier mod's missions of it are not listed.
 /// Nothing changes with no mod installed or "Classic only" on.
 pub fn add_mod_maps(data: &mut ShellData, mods_dir: &Path, profile: Option<&str>) {
+    data.later_texts.missing_features.clear();
     for (record, root) in bfe_content::mods::enabled_prepared_dirs(mods_dir, GameFamily::Swbf1, profile) {
         let own: std::collections::BTreeSet<&str> = record.missions.iter().map(|m| m.map.as_str()).collect();
         let Ok(bytes) = bfe_content::files::read_file(&root.join("common/shell/shell.json"), 64 * 1024 * 1024) else {
@@ -1820,11 +1824,17 @@ pub fn add_mod_maps(data: &mut ShellData, mods_dir: &Path, profile: Option<&str>
                 }
             }
         }
+        let name = std::sync::Arc::<str>::from(record.name.as_str());
         let instant = data.later_playable.get_or_insert_with(Default::default);
         let hosted = data.later_online.get_or_insert_with(Default::default);
         for mission in &record.missions {
             instant.remove(&mission.id);
             hosted.remove(&mission.id);
+            if mission.missing.is_empty() {
+                data.later_texts.missing_features.remove(&mission.id);
+            } else {
+                data.later_texts.missing_features.insert(mission.id.clone(), (name.clone(), mission.missing.join(", ")));
+            }
             data.later_texts.mission_help.remove(&mission.id);
             if let Some(raw) = mission.mode_description.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
                 let text = labels.localized(raw).or_else(|| (!raw.starts_with("modename.")).then_some(raw));
@@ -2268,7 +2278,8 @@ mod tests {
                 "game": "swbf2",
                 "preparedGeneration": 14,
                 "missions": [
-                    {"id": "swbf2/qq1:cw:con", "map": "qq1", "mapName": map_name, "era": "cw", "eraName": "Clone Wars", "mode": "con", "modeName": mode_name, "script": "qq1c_con"},
+                    {"id": "swbf2/qq1:cw:con", "map": "qq1", "mapName": map_name, "era": "cw", "eraName": "Clone Wars", "mode": "con", "modeName": mode_name, "script": "qq1c_con",
+                     "missing": if id == "pack-first" { vec!["changing the fog (SetFogEnable)"] } else { Vec::new() }},
                     {"id": format!("swbf2/qq1:cw:{extra_mode}"), "map": "qq1", "mapName": map_name, "era": "cw", "eraName": "Clone Wars", "mode": extra_mode, "modeName": extra_mode, "script": format!("qq1c_{extra_mode}")}
                 ]
             });
@@ -2291,6 +2302,7 @@ mod tests {
         let mut data = ShellData::default();
         add_mod_maps(&mut data, &mods, None);
         assert_eq!(data.maps.len(), 1);
+        assert!(data.later_texts.missing_features.is_empty());
         let qq1 = &data.maps[0];
         assert_eq!((qq1.name.as_str(), qq1.mod_id.as_deref()), ("Beta Canyon", Some("pack-second")));
         assert_eq!(qq1.mod_authors, vec!["Author B".to_string()]);
@@ -2306,9 +2318,13 @@ mod tests {
         // Profile "amber" reverses load order: pack-first is last and wins.
         let mut amber = ShellData::default();
         add_mod_maps(&mut amber, &mods, Some("amber"));
+        let (name, features) = &amber.later_texts.missing_features["swbf2/qq1:cw:con"];
+        assert_eq!((&**name, features.as_str()), ("First Pack", "changing the fog (SetFogEnable)"));
         assert_eq!((amber.maps[0].name.as_str(), amber.maps[0].mod_id.as_deref()), ("Alpha Valley", Some("pack-first")));
         assert_eq!(amber.swbf2_pictures.get("qq1").map(String::as_str), Some("common/shell/load/a.png"));
         assert!(amber.map_pictures.get("swbf2/qq1").is_some_and(|p| p.ends_with("common/shell/load/a.png")));
+        add_mod_maps(&mut amber, &mods, Some("classic"));
+        assert!(amber.later_texts.missing_features.is_empty());
 
         // Profile "classic" has classicOnly=true: nothing added.
         let mut classic = ShellData::default();
