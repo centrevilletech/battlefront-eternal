@@ -594,6 +594,8 @@ controls the Spy's energy use, concealment and visibility to bots. An
 optional snapshot field (`CLOAK`, kind 41, revision 1) carries each affected
 soldier's slot, life generation, fade level and active and hidden flags.
 An empty page clears stale entries when a soldier becomes visible again.
+The active flag is set from the press itself, so clients play the device's
+fire sound and clip for other soldiers when it goes from clear to set.
 Update clients and dedicated servers together.
 
 **Locking on.** Revision `bfe-sim-56` changes how both games find and keep a target.

@@ -354,7 +354,9 @@ fn install_buffs(rows: &mut Vec<(u32, u8)>, id: u32, payload: &[u8]) -> Result<(
     }
     Ok(())
 }
-fn install_cloak(rows: &mut Vec<(u32, u8, u8)>, id: u32, payload: &[u8]) -> Result<(), &'static str> {
+/// `switched_on` hears each life whose field this page shows on and the page
+/// before it did not. A hit or a fade changes the level of a field that stays on.
+fn install_cloak(rows: &mut Vec<(u32, u8, u8)>, id: u32, payload: &[u8], mut switched_on: impl FnMut((u32, u32))) -> Result<(), &'static str> {
     if id as usize >= cloak::PAGES {
         return Err("invalid Battlefront II cloak page");
     }
@@ -368,8 +370,14 @@ fn install_cloak(rows: &mut Vec<(u32, u8, u8)>, id: u32, payload: &[u8]) -> Resu
     let active = cloak::read(id, payload)?;
     rows.resize(cloak::PAGES * cloak::PAGE, (0, 0, 0));
     let page = &mut rows[start..start + cloak::PAGE];
+    let mut before = [(0, 0, 0); cloak::PAGE];
+    before.copy_from_slice(page);
     page.fill((0, 0, 0));
     for (slot, life, level, flags) in active {
+        let (known, _, held) = before[slot];
+        if flags & 2 != 0 && (known != life || held & 2 == 0) {
+            switched_on(((start + slot) as u32, life));
+        }
         page[slot] = (life, level, flags);
     }
     Ok(())
@@ -463,6 +471,8 @@ pub struct Receiver {
     swbf2_buffs: Vec<(u32, u8)>,
     /// (Life, quantized invisibility 0..=255, flags) by unit slot.
     swbf2_cloak: Vec<(u32, u8, u8)>,
+    /// The tick of the battle's first snapshot.
+    first_tick: Option<f64>,
     /// Latest `0x0205` hero combat display (`MeleePose`, `choked`, `tumble`) by unit slot.
     swbf2_combat_displays: std::collections::HashMap<u32, (u32, bfe_sim::wire::melee::Display)>,
     /// Tick of each combat change (including removals) published before
@@ -616,6 +626,7 @@ impl Receiver {
             swbf2_displays: std::collections::HashMap::with_capacity(64),
             swbf2_buffs: Vec::new(),
             swbf2_cloak: Vec::new(),
+            first_tick: None,
             swbf2_combat_displays: std::collections::HashMap::with_capacity(l::SLOTS),
             combat_changed: vec![0; l::SLOTS],
             combat_complete: None,
@@ -1109,6 +1120,7 @@ impl Receiver {
             self.swbf2_displays.clear();
             self.swbf2_buffs.clear();
             self.swbf2_cloak.clear();
+            self.first_tick = None;
             self.swbf2_combat_displays.clear();
             self.combat_changed.fill(0);
             self.combat_complete = None;
@@ -1154,6 +1166,11 @@ impl Receiver {
             self.fault = Some(error);
             return;
         }
+        // The first complete snapshot of a battle shows who already has his
+        // stealth field on. Only what changes after it is a press. A spectator
+        // may get no packets of his own, which a complete one needs: he listens
+        // after a second.
+        let listening = self.complete || tick - *self.first_tick.get_or_insert(tick) > 60.;
         self.complete |= owner.header[h::COMPLETE] != 0.;
         self.ack = self.ack.max(owner.header[h::ACK_INPUT]);
         // Whether this datagram carried his correction.
@@ -1188,7 +1205,9 @@ impl Receiver {
                         }
                     }
                     if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(cloak::SCHEMA) {
-                        if let Err(error) = install_cloak(&mut self.swbf2_cloak, id, bytes) {
+                        let journal = &mut self.publications;
+                        let heard = |id| if listening { journal.push_stealth_on(id) };
+                        if let Err(error) = install_cloak(&mut self.swbf2_cloak, id, bytes, heard) {
                             self.fault = Some(error);
                             return;
                         }
@@ -2153,7 +2172,8 @@ impl Receiver {
             payload.push(level);
             payload.push(flags);
         }
-        install_cloak(&mut self.swbf2_cloak, page, &payload).unwrap();
+        let journal = &mut self.publications;
+        install_cloak(&mut self.swbf2_cloak, page, &payload, |id| journal.push_stealth_on(id)).unwrap();
     }
 
     /// Replicated stealth-field state for `(slot, life)`: `(level 0..=1, stealthed, active)`.
@@ -2981,6 +3001,46 @@ mod tests {
         }
     }
 
+    // A press is heard once. A hit and a fade change the level of a field
+    // that stays on; a new battle's first snapshot shows one that already was.
+    #[test]
+    fn a_stealth_field_is_heard_as_it_is_switched_on_and_at_no_other_change() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::wire::buffered::Encoder;
+
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.registry, receiver.welcomed) = (true, true);
+        const ON: u8 = 2;
+        const HIDDEN: u8 = 1;
+        let id = ((cloak::PAGE + 7) as u32, 2);
+        for (tick, epoch, state, heard, what) in [
+            (3., 1., Some((2, 9, ON | HIDDEN)), false, "already on at the join"),
+            (63., 1., None, false, "off"),
+            (72., 1., Some((2, 0, ON)), true, "the press, before anything fades"),
+            (69., 1., None, false, "an older packet"),
+            (75., 1., Some((2, 200, ON | HIDDEN)), false, "it takes hold"),
+            (78., 1., Some((2, 0, ON)), false, "a hit"),
+            (81., 1., Some((2, 90, HIDDEN)), false, "off, still fading"),
+            (84., 1., Some((2, 60, ON | HIDDEN)), true, "on again from the fade"),
+            (87., 1., Some((3, 0, ON)), true, "his next life"),
+            (3., 2., Some((3, 0, ON)), false, "on as the next battle is joined"),
+        ] {
+            let mut payload = cloak::REVISION.to_le_bytes().to_vec();
+            if let Some((life, level, flags)) = state { payload.extend([7, life, 0, 0, 0, level, flags]); }
+            let field = WireField { id: 1., schema: f64::from(cloak::SCHEMA), generation: epoch, payload };
+            let snapshot = WireSnapshot { tick, epoch, slots: vec![], world: vec![field] };
+            for part in Encoder::new(8).encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+                receiver.message(false, part, receiver.packets as f64 * 50.);
+            }
+            assert_eq!(receiver.fault, None);
+            let life = state.map_or(id.1, |(life, ..)| u32::from(life));
+            let expected = if heard { vec![(id.0, life)] } else { vec![] };
+            assert_eq!(receiver.publications.stealth_on(), expected, "{what}");
+            receiver.publications.clear();
+        }
+    }
+
     #[test]
     fn cloak_pages_update_and_distinguish_friendly_from_opponent_fade() {
         let mut receiver = Receiver::new(serde_json::Value::Null);
@@ -2996,7 +3056,7 @@ mod tests {
         let opp_partial = receiver.swbf2_cloak_fade((slot, 3), false);
         assert!(opp_partial > 0.45 && opp_partial < 0.55);
         // Empty page clears cloak cleanly.
-        install_cloak(&mut receiver.swbf2_cloak, 0, &cloak::REVISION.to_le_bytes()).unwrap();
+        install_cloak(&mut receiver.swbf2_cloak, 0, &cloak::REVISION.to_le_bytes(), |_| ()).unwrap();
         assert_eq!(receiver.swbf2_cloak((slot, 3)), None);
         assert_eq!(receiver.swbf2_cloak_fade((slot, 3), false), 0.0);
     }
