@@ -49,7 +49,31 @@ mod automatically:
     can pass through walls. Press **Esc** or **Start** on a controller, then
     choose **RESUME GAME** to return to the same soldier with your zoom intact.
     **F6** gives up your soldier to spectate. Free Camera works without the patch.
-  - The patch's **Fake Console** and its commands are unavailable. Eternal
+  - **Fake Console** is also built in. In a live offline Battlefront II
+    Instant Action match, deploy on foot and choose **Esc > FAKE CONSOLE**
+    below **FREE CAMERA**. The battle stays paused. Click one or more rows,
+    or move with **Up/Down** or **W/S** and press **Enter** or **Space** to
+    check or uncheck a command. On a controller, use **Start**, the D-pad
+    and the confirm button. Choose **APPLY AND RESUME** to continue as the
+    same soldier. **Esc** or **BACK** cancels your choices and returns to
+    Pause. From there you can enter **FREE CAMERA** or **RESUME GAME**.
+    - **RESTORE HEALTH**, **REFILL AMMO RESERVES**, **RESTORE ENERGY** and
+      **COOL WEAPONS** each work once. They use your current class and
+      weapons. Refilling spare ammunition leaves the current clip alone.
+      Applying any of these four commands stops this battle's medals from
+      being added to your career, even if you already had full supplies.
+    - **HIDE HUD** hides the on-foot display for this life. Choose **SHOW
+      HUD** the same way to bring it back. The expanded map, pause menu
+      and results remain available. This command alone leaves career
+      medals enabled.
+  - Eternal provides these five commands on stock maps and uses the same
+    menu for playable prepared missions. The combination with the Featured
+    r130 ZIP (1.3.130) has not been tested. Neither tool is offered
+    during deployment, while mounted, as a droideka, while controlling a
+    remote, while spectating, in a replay or in multiplayer, including a
+    server you host. Restarting or starting the next match clears the
+    console state.
+  - Other patch commands, bindings and script entry are unsupported. Eternal
     reads the patch's mission lists and draws its own in-match menus.
   - **Battle HUD.** The r130 ZIP keeps the game's usual HUD and adds support
     for more mod weapon icons. Older releases offered blue panels behind the

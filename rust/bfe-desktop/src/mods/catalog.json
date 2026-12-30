@@ -474,6 +474,7 @@
       "tested_with": "Nov 2026 preview",
       "test_status": "works-with-gaps",
       "gaps": [
+        "In offline Instant Action, pause on foot for Free Camera and Eternal's own Fake Console. Only health, ammo reserves, energy, weapon cooling and the HUD toggle are supported. This menu has not been tested with r130 enabled.",
         "Battlefront Eternal reads the patch's mission list and draws its own menus, so replacement menu screens and controls have no effect",
         "Revision 130 keeps the stock battle HUD and adds support for more weapon icons. For the older blue panels, see the Conversion Pack 2.0 entry.",
         "Enable the patch before dependent add-ons in load order. Some custom modes and campaign missions still need scripting functions that the engine does not implement.",
