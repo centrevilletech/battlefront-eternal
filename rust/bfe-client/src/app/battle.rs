@@ -1633,6 +1633,8 @@ pub enum BattleAuthority {
         server_name: Option<String>,
         /// The identity the server proved when it was joined.
         server_id: String,
+        /// The match loaded for this connection, even as the next map starts.
+        hosted_match: String,
         /// The game the battle belongs to, as the server's reply named it.
         family: GameFamily,
         /// Mission map identifier reported by `/info`.
@@ -2534,11 +2536,10 @@ impl BattleController {
             _ => None,
         }
     }
-    /// The server's identity and this player's own on it.
-    pub(super) fn online_identities(&self) -> Option<(String, String)> {
+    /// The server, the loaded match and the player on this connection.
+    pub(super) fn online_identities(&self) -> Option<(&str, &str, &[u8])> {
         match &self.authority {
-            BattleAuthority::Online { server_id, client, .. } =>
-                Some((server_id.clone(), client.endpoint.identity.iter().map(|b| format!("{b:02x}")).collect())),
+            BattleAuthority::Online { server_id, hosted_match, client, .. } => Some((server_id, hosted_match, &client.endpoint.identity)),
             _ => None,
         }
     }
@@ -2611,6 +2612,7 @@ impl BattleController {
                 launch,
                 server_name: bfe_desktop::presence::server_name(&server_info.name),
                 server_id: server_info.id.clone(),
+                hosted_match: bfe_content::mission::Query::parse(&chosen.query).get("match").to_string(),
                 family: chosen.family,
                 map_id,
                 era: era.clone(),

@@ -4768,6 +4768,7 @@ impl StandaloneWindowApp {
                             // The server's signed answer gave this join the sit-out role:
                             // the battle is sat out with the battle's own connection.
                             BattleTransition::SitOutOnline => {
+                                self.host_manage = Default::default();
                                 let handed = match &mut self.state {
                                     AppState::Battle(battle) => battle.hand_over_sit_out(),
                                     _ => None,
@@ -4799,6 +4800,7 @@ impl StandaloneWindowApp {
                                 self.state = AppState::SitOut { session: Box::new(session), launch };
                             }
                             BattleTransition::NextOnlineBattle { launch } => {
+                                self.host_manage = Default::default();
                                 if let Some(shell) = &mut self.shell {
                                     // The announced battle's own game's loading screen at once: a 2005
                                     // battle showed the 2004 planet screen (and its first sound) for a

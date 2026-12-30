@@ -6,6 +6,7 @@ use super::{battle::BattleController, text_language::caption};
 use bfe_battle_ui::pause::manage::{ManageMap, ManagePage, ManagePerson, ManageRequest, ManageState};
 use bfe_desktop::host::{HostController, HostStatus, HostedPlayer, CANNOT_MANAGE};
 use bfe_family::GameFamily;
+use bfe_online::text::display_text;
 use bfe_shell::{data::ShellData, screens::{host, picker}};
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -92,7 +93,7 @@ fn person(player: &HostedPlayer, own: &str) -> Option<ManagePerson> {
     Some(ManagePerson {
         id: player.id.clone(),
         connection,
-        name: player.name.clone(),
+        name: display_text(&player.name, 32),
         tag: format!("#{connection} {}", player.key_prefix().chars().take(8).collect::<String>()),
         team: team_name(player.team()),
         score: player.score().map_or(String::new(), |(_, _, points)| points.to_string()),
@@ -116,8 +117,8 @@ fn question(request: &ManageRequest, status: &HostStatus, maps: &[picker::PickMa
         },
         ManageRequest::Kick { connection, .. } => {
             let player = status.players.iter().find(|player| player.connection() == Some(*connection))?;
-            let tag = person(player, own)?.tag;
-            (caption("KICK {name} ({tag}) FROM THE SERVER?").replace("{tag}", &tag).replace("{name}", &player.name), "KICK")
+            let person = person(player, own)?;
+            (caption("KICK {name} ({tag}) FROM THE SERVER?").replace("{tag}", &person.tag).replace("{name}", &person.name), "KICK")
         }
         ManageRequest::ShutDown => {
             let others = status.players.iter().filter(|player| player.id != own).count();
@@ -126,8 +127,8 @@ fn question(request: &ManageRequest, status: &HostStatus, maps: &[picker::PickMa
                 1 => "SHUT DOWN {server}? 1 OTHER PLAYER WILL BE DISCONNECTED.",
                 _ => "SHUT DOWN {server}? {count} OTHER PLAYERS WILL BE DISCONNECTED.",
             };
-            let server = status.name.as_deref().unwrap_or_default();
-            (caption(text).replace("{count}", &others.to_string()).replace("{server}", server), "SHUT DOWN")
+            let server = display_text(status.name.as_deref().unwrap_or_default(), 80);
+            (caption(text).replace("{count}", &others.to_string()).replace("{server}", &server), "SHUT DOWN")
         }
     })
 }
@@ -140,18 +141,18 @@ fn refusal(error: &str) -> String {
     }
 }
 
-fn send(controller: &HostController, request: &ManageRequest) -> Result<(), String> {
+fn send(controller: &HostController, request: &ManageRequest, seen: &str) -> Result<(), String> {
     match request {
         ManageRequest::Change { step, entry, seen } => controller.change_battle(step, entry.as_deref(), seen).map(drop),
-        ManageRequest::Kick { id, connection } => controller.kick_connection(id, *connection, KICK_REASON).map(drop),
-        ManageRequest::ShutDown => controller.shut_down(),
+        ManageRequest::Kick { id, connection } => controller.kick_connection(id, *connection, KICK_REASON, seen).map(drop),
+        ManageRequest::ShutDown => controller.shut_down(seen),
     }
 }
 
 /// Brings the pages up to date with the server.
 fn show(battle: &mut BattleController, status: &HostStatus, maps: &[picker::PickMap], own: &str) {
     let ManageState { seen, previous, pending, people, .. } = &mut battle.pause_menu.manage;
-    let mut facts = vec![("SERVER", status.name.clone().unwrap_or_default())];
+    let mut facts = vec![("SERVER", display_text(status.name.as_deref().unwrap_or_default(), 80))];
     if let Some(now) = &status.battle {
         *seen = now.seen.clone();
         *previous = now.previous.is_some();
@@ -173,25 +174,50 @@ fn show(battle: &mut BattleController, status: &HostStatus, maps: &[picker::Pick
 impl HostManage {
     /// Once a frame of a battle.
     pub(super) fn step(&mut self, battle: &mut BattleController, data: Option<&ShellData>, controller: &Arc<Mutex<HostController>>) {
-        let Some((server, own)) = battle.online_identities() else {
+        let Some((server, loaded, identity)) = battle.online_identities() else {
             battle.pause_menu.show_manage = false;
             return;
         };
         let page = battle.pause_menu.manage_page().cloned();
         self.poll(controller, if page.is_some() { ON_PAGE } else { IN_BATTLE });
-        let status = self.latest.try_lock().ok().and_then(|slot| slot.clone())
-            .filter(|status| status.active && status.id.as_deref() == Some(server.as_str()));
+        let (available, status) = {
+            let Ok(latest) = self.latest.try_lock() else { return };
+            let current = latest.as_ref().filter(|status| {
+                status.active && status.id.as_deref() == Some(server) && !loaded.is_empty()
+                    && status.battle.as_ref().is_some_and(|battle| battle.seen == loaded)
+            });
+            (current.is_some(), current.filter(|_| page.is_some()).cloned())
+        };
+        let own = page.as_ref().map(|_| bfe_transport::crypto::hex_lower(identity));
         // The row neither comes nor goes under the player's hand.
         if !battle.pause_menu.is_open {
-            battle.pause_menu.show_manage = status.is_some();
+            battle.pause_menu.show_manage = available;
         }
         self.finish(battle);
-        if page.is_none() {
+        let Some(own) = own else {
             self.maps.clear();
             if self.job.is_none() {
                 (battle.manage.note, battle.manage.failed) = (String::new(), false);
             }
             return;
+        };
+        let Some(status) = &status else {
+            // Do not leave a live question over a stale player list after the server exits.
+            let menu = &mut battle.pause_menu;
+            menu.manage.seen.clear();
+            menu.manage.people.clear();
+            menu.manage.asking = None;
+            menu.manage.requests.clear();
+            menu.settle_manage();
+            battle.manage.facts.clear();
+            if !menu.manage.busy {
+                battle.manage.note = caption(CANNOT_MANAGE).to_string();
+                battle.manage.failed = true;
+            }
+            return;
+        };
+        if battle.pause_menu.manage.seen.is_empty() && battle.manage.failed {
+            battle.manage = ManageView::default();
         }
         let Some(data) = data else { return };
         if self.maps.is_empty() {
@@ -199,18 +225,16 @@ impl HostManage {
                 .flat_map(|family| picker::host_maps_of(data, family)).collect();
             battle.pause_menu.manage.maps = playable(&self.maps);
         }
-        if let Some(status) = &status {
-            show(battle, status, &self.maps, &own);
-        }
+        show(battle, status, &self.maps, &own);
         if let Some(request) = battle.pause_menu.manage.asking.take() {
-            if let Some((message, accept)) = status.as_ref().and_then(|status| question(&request, status, &self.maps, &own)) {
+            if let Some((message, accept)) = question(&request, status, &self.maps, &own) {
                 battle.manage.accept = caption(accept).to_string();
                 battle.manage.cancel = caption("CANCEL").to_string();
                 battle.pause_menu.confirm_manage(request, message);
             }
         }
         // Who is connected may change while the question stands.
-        if let (Some(status), Some(asked)) = (&status, battle.pause_menu.manage.asked.clone()) {
+        if let Some(asked) = battle.pause_menu.manage.asked.clone() {
             if let Some((message, _)) = question(&asked, status, &self.maps, &own) {
                 battle.pause_menu.reword_manage(message);
             }
@@ -222,7 +246,9 @@ impl HostManage {
 
     /// Whether the battle ended because this player shut his server down; said once.
     pub(super) fn take_shut_down(&mut self) -> bool {
-        std::mem::take(&mut self.stopping)
+        // The connection can close before the worker sees the operator port close.
+        // Its eventual reply belongs to this battle, never to the next join.
+        std::mem::take(self).stopping
     }
 
     fn poll(&mut self, controller: &Arc<Mutex<HostController>>, every: Duration) {
@@ -254,8 +280,9 @@ impl HostManage {
         let Some(controller) = controller.lock().ok().map(|host| host.clone()) else { return };
         let (tx, rx) = mpsc::channel();
         let sent = request.clone();
+        let seen = battle.pause_menu.manage.seen.clone();
         let spawned = std::thread::Builder::new().name("bfe-host-request".into()).spawn(move || {
-            let _ = tx.send(send(&controller, &sent));
+            let _ = tx.send(send(&controller, &sent, &seen));
         });
         if spawned.is_err() {
             return;
@@ -348,6 +375,32 @@ mod tests {
         let own = person(&status.players[0], "a").unwrap();
         assert_eq!((own.own, own.team.as_str(), own.score.as_str(), own.ping.as_str()), (true, "REPUBLIC", "9", "20 MS"));
         assert_eq!((team_name("IMP"), team_name("Republic"), team_name("")), ("GALACTIC EMPIRE".into(), "REPUBLIC".into(), String::new()));
+    }
+
+    #[test]
+    fn leaving_drops_the_old_servers_reply_before_another_join() {
+        let (sender, reply) = mpsc::channel();
+        let mut host = HostManage {
+            stopping: true,
+            job: Some((ManageRequest::ShutDown, reply)),
+            latest: Arc::new(Mutex::new(Some(status()))),
+            ..Default::default()
+        };
+        assert!(host.take_shut_down());
+        assert!(sender.send(Ok(())).is_err());
+        assert!(host.latest.lock().unwrap().is_none());
+        assert!(!host.take_shut_down());
+    }
+
+    #[test]
+    fn the_list_and_questions_keep_names_on_one_line() {
+        let mut status = status();
+        status.players[1].name = "One\nTwo\u{202e}Three".into();
+        status.name = Some("My\r\nServer".into());
+        assert_eq!(person(&status.players[1], "a").unwrap().name, "One Two Three");
+        let kick = ManageRequest::Kick { id: "b".into(), connection: 5 };
+        assert_eq!(question(&kick, &status, &[], "a").unwrap().0, "KICK One Two Three (#5 ddddeeee) FROM THE SERVER?");
+        assert!(question(&ManageRequest::ShutDown, &status, &[], "a").unwrap().0.starts_with("SHUT DOWN My Server?"));
     }
 
     #[test]

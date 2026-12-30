@@ -87,7 +87,7 @@ impl ManageState {
             ManageRow::Skip | ManageRow::Restart | ManageRow::ChangeMap => changes,
             ManageRow::Previous => changes && self.previous,
             ManageRow::Players => true,
-            ManageRow::ShutDown => !self.busy,
+            ManageRow::ShutDown => !self.busy && !self.seen.is_empty(),
         }
     }
 }
@@ -259,6 +259,7 @@ impl PauseMenu {
     pub fn settle_manage(&mut self) {
         let gone = match &self.manage.asked {
             Some(ManageRequest::Kick { connection, .. }) => !self.manage.people.iter().any(|person| person.connection == *connection),
+            Some(ManageRequest::ShutDown) => self.manage.seen.is_empty(),
             Some(ManageRequest::Change { seen, .. }) => self.manage.pending || *seen != self.manage.seen,
             _ => false,
         };
@@ -444,6 +445,21 @@ mod tests {
         menu.settle_manage();
         assert!(matches!(menu.top(), Some(PauseScreenState::Manage(ManagePage::Players { selected: None, .. }))));
         assert!(!menu.can_kick());
+    }
+
+    #[test]
+    fn losing_the_server_cancels_shutdown() {
+        let mut menu = menu();
+        keys(&mut menu, &["ArrowUp", "Enter"]);
+        let request = menu.manage.asking.take().unwrap();
+        assert_eq!(request, ManageRequest::ShutDown);
+        menu.confirm_manage(request, "STOP?".into());
+        assert!(matches!(menu.top(), Some(PauseScreenState::Confirm { focused_button: 1, .. })));
+        menu.manage.seen.clear();
+        menu.settle_manage();
+        assert!(!menu.manage.enabled(ManageRow::ShutDown));
+        assert!(menu.manage.asked.is_none() && menu.manage.requests.is_empty());
+        assert!(matches!(menu.top(), Some(PauseScreenState::Manage(_))));
     }
 
     #[test]

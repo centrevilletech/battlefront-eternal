@@ -162,7 +162,7 @@ SET GAME OPTIONS -> LAUNCH`):
   RESTART BATTLE, PREVIOUS MAP, CHANGE MAP (PLAY NOW or PLAY NEXT), PLAYERS
   (KICK) and SHUT DOWN SERVER. Each asks first, names the battle, player or
   server, and has CANCEL lit. Every request goes to the loopback `/admin`
-  endpoint with the server's token; a joined player has neither. LEAVE SERVER
+  endpoint with the server's token. Joining a game does not grant access. LEAVE SERVER
   leaves the server running, and closing the game asks as before.
 - **Keep-running and attach behavior**: When the user closes the client while a
   hosted server is active, `HostController::close_prompt` supplies the 3-button

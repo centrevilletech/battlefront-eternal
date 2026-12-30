@@ -212,7 +212,10 @@ impl OperatorControl for ServiceControl {
         let Some(local) = local.as_ref().filter(|_| self.status() == "running") else {
             return Err(BATTLE_OVER.into());
         };
-        if bfe_server::lobby::match_token(&local.query) != seen {
+        // The world can end before the service loop schedules its successor.
+        if !local.ready.load(Ordering::Acquire) || local.worker_stopped()
+            || local.finished.load(Ordering::Acquire) || bfe_server::lobby::match_token(&local.query) != seen
+        {
             return Err(BATTLE_OVER.into());
         }
         let Battles { config, rotation } = &mut *battles;

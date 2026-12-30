@@ -306,6 +306,9 @@ content before the running battle is ended. The players are told in chat and go
 to the next battle as at the end of a round, three seconds later. `play` and
 `queue` play the battle once and leave the saved rotation as it is.
 
+The pause menu also sends `match` with `stop` and `kick` so a request from a
+previous battle cannot affect a new server on the same port.
+
 `kick` with `connection` (a `connectionNumber`) closes that connection only and
 is refused once it has gone, even if the same player has come back.
 

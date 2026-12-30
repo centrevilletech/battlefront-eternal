@@ -703,6 +703,15 @@ pub fn execute_admin_command(
         .or_else(|| cmd.get("cmd"))
         .and_then(Value::as_str)
         .unwrap_or_default();
+    // The in-battle menu belongs to the match it joined. A later service can
+    // reuse both the hosting port and the connection numbers of its predecessor.
+    if matches!(action, "kick" | "stop") {
+        if let Some(seen) = cmd.get("match") {
+            if !seen.is_string() || control.battle()["match"] != *seen {
+                return Err("That battle is over. Look at the server again before changing it.".into());
+            }
+        }
+    }
     match action {
         "status" => Ok(json!({
             // A successful operator request is independent of world readiness.

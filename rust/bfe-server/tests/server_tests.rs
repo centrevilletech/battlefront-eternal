@@ -4152,7 +4152,7 @@ fn healthz_advances_and_reports_waiting_for_min_players_bot_hold_and_empty_serve
     }
 }
 
-/// A service of the 2005 yard and the 2004 fixture map, and its game port.
+/// A service with two 2005 maps and its game port.
 fn managed_service(dir: PathBuf) -> (StartupService, SocketAddr) {
     let root = minimal_content_dir(&dir);
     let later = bfe_family::GameFamily::Swbf2.content_dir(&root);
@@ -4279,6 +4279,20 @@ fn a_joined_player_cannot_forge_the_operators_requests() {
 }
 
 #[test]
+fn the_server_refuses_kick_and_stop_from_an_earlier_battle() {
+    let (service, address) = managed_service(temp_dir("manage-replaced"));
+    let _player = join_duel(&service, address, 45);
+    let (id, number) = connection_numbers(&service)[0].clone();
+    for command in [
+        json!({"action":"kick", "id":id, "connection":number, "match":"earlier"}),
+        json!({"action":"stop", "match":"earlier"}),
+    ] {
+        assert!(operator_request(&service.directory, &command, service.port).is_err());
+    }
+    assert_eq!(connection_numbers(&service), [(id, number)]);
+}
+
+#[test]
 fn a_kick_hits_the_selected_connection_and_never_its_replacement() {
     let (service, address) = managed_service(temp_dir("manage-kick"));
     let mut first = join_duel(&service, address, 42);
@@ -4331,19 +4345,24 @@ fn the_operator_changes_battles_once_per_request_and_hosts_again_on_the_same_por
     assert!(change(&service, "skip", None, &first).is_err());
     assert_eq!(service.status().unwrap()["battle"]["match"], second.as_str());
     // A battle played once in between: the rotation goes on after it.
-    change(&service, "queue", Some(field), &second).unwrap();
+    change(&service, "queue", Some(yard), &second).unwrap();
     let battle = service.status().unwrap()["battle"].clone();
-    assert_eq!((&battle["once"], &battle["next"], &battle["resume"], &battle["previous"]), (&json!(true), &json!(field), &json!(yard), &json!(yard)));
+    assert_eq!((&battle["once"], &battle["next"], &battle["resume"], &battle["previous"]), (&json!(true), &json!(yard), &json!(yard), &json!(yard)));
     change(&service, "previous", None, &second).unwrap();
     let third = wait_playing(&service, yard, &second);
     change(&service, "restart", None, &third).unwrap();
     let fourth = wait_playing(&service, yard, &third);
     change(&service, "skip", None, &fourth).unwrap();
-    wait_playing(&service, field, &fourth);
+    let fifth = wait_playing(&service, yard, &fourth);
+    // The queued yard displaced the field. Play the yard again now, then resume at the field.
+    change(&service, "play", Some(yard), &fifth).unwrap();
+    let sixth = wait_playing(&service, yard, &fifth);
+    change(&service, "skip", None, &sixth).unwrap();
+    let last = wait_playing(&service, field, &sixth);
     assert_eq!(service.status().unwrap()["battle"]["once"], false);
     // Shut down: the player there is told, and at once another server takes the same port.
     let mut player = join_duel(&service, address, 43);
-    operator_request(&service.directory, &json!({"action":"stop"}), service.port).unwrap();
+    operator_request(&service.directory, &json!({"action":"stop", "match":last}), service.port).unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     let (mut told, mut closed) = (false, None);
     while closed.is_none() || service.child.try_wait().unwrap().is_none() {
@@ -4361,7 +4380,10 @@ fn the_operator_changes_battles_once_per_request_and_hosts_again_on_the_same_por
     config.rotation = vec![field.into()];
     config.save_to_dir(&next).unwrap();
     let again = StartupService::spawn(next);
-    wait_playing(&again, field, "");
+    let only = wait_playing(&again, field, "");
+    assert!(change(&again, "previous", None, &only).is_err());
+    change(&again, "skip", None, &only).unwrap();
+    wait_playing(&again, field, &only);
     assert!(game_port_http(address, "GET /info HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n").contains("200 OK"));
 }
 

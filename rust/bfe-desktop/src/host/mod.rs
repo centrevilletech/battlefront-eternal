@@ -1423,12 +1423,12 @@ impl HostController {
     }
 
     /// Kicks a player from the connection numbered `connection` and from no later one.
-    pub fn kick_connection(&self, id: &str, connection: u32, reason: &str) -> Result<Value, String> {
+    pub fn kick_connection(&self, id: &str, connection: u32, reason: &str, seen: &str) -> Result<Value, String> {
         if !is_hex_64_lower(id) {
             return Err("Invalid player identity".to_string());
         }
         let reason: String = reason.chars().take(240).collect();
-        let command = json!({ "action": "kick", "id": id, "connection": connection, "reason": reason });
+        let command = json!({ "action": "kick", "id": id, "connection": connection, "reason": reason, "match": seen });
         self.operator(&command, self.config.http_timeout)
     }
 
@@ -1893,7 +1893,7 @@ impl HostController {
     ///
     /// Removes `<state_root>/attach.json` once the stop command is accepted.
     pub fn stop(&self) -> Result<Value, String> {
-        let resp = self.request_stop()?;
+        let resp = self.request_stop(None)?;
         // The server answers before it has stopped: it still unregisters from the online directory and
         // closes its sessions, its `/admin` last. Wait for that (bounded), so a `status()` or `start()`
         // right after sees no server, not one about to vanish.
@@ -1905,16 +1905,20 @@ impl HostController {
 
     /// [`Self::stop`] for a player who waits for it: an error when the server still answers after
     /// the wait, as its ports are not free then.
-    pub fn shut_down(&self) -> Result<(), String> {
-        self.request_stop()?;
+    pub fn shut_down(&self, seen: &str) -> Result<(), String> {
+        self.request_stop(Some(seen))?;
         if self.wait_until_gone() { Ok(()) } else { Err("The previous server is still stopping. Try again in a moment.".into()) }
     }
 
     /// Asks the hosted server to stop and clears the local attach state, without waiting for it to go:
     /// for a client that exits right after (nothing will start on its ports from here).
-    fn request_stop(&self) -> Result<Value, String> {
+    fn request_stop(&self, seen: Option<&str>) -> Result<Value, String> {
         // Send `{"action": "stop"}` over loopback `/admin` and clear the local attach state.
-        let resp = self.admin(&json!({ "action": "stop" }))?;
+        let mut command = json!({ "action": "stop" });
+        if let Some(seen) = seen {
+            command["match"] = json!(seen);
+        }
+        let resp = self.admin(&command)?;
         let _ = fs::remove_file(self.attach_path());
         if let Ok(mut guard) = self.state.lock() {
             guard.attached = None;
@@ -2015,7 +2019,7 @@ impl HostController {
             CloseChoice::StopAndQuit => {
                 // Stop the server (`host('stop')` in the desktop host) and allow the client to exit: the
                 // client is going, so it does not wait for the server to wind down.
-                let _ = self.request_stop();
+                let _ = self.request_stop(None);
                 Ok(true)
             }
             CloseChoice::Cancel => {
@@ -2899,8 +2903,8 @@ mod tests {
         assert_eq!((player.connection(), player.team(), player.score()), (Some(7), "Republic", Some((3, 1, 12))));
         assert!(second_controller.change_battle("skip", None, "m1").is_ok());
         assert_eq!(second_controller.change_battle("skip", None, "old").unwrap_err(), "That battle is over.");
-        assert!(second_controller.kick_connection(&valid_id, 7, "").is_ok());
-        assert_eq!(second_controller.kick_connection(&valid_id, 6, "").unwrap_err(), "That player has already left.");
+        assert!(second_controller.kick_connection(&valid_id, 7, "", "m1").is_ok());
+        assert_eq!(second_controller.kick_connection(&valid_id, 6, "", "m1").unwrap_err(), "That player has already left.");
 
         // Stop the server via `POST /admin {"action": "stop"}` and verify `<state_root>/hosting.log`
         // records the graceful shutdown and unregistration output.
