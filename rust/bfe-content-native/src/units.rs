@@ -87,7 +87,7 @@ pub(crate) fn scale_root(input: &mut Input, scale: f64) {
         let Some(track) = clip.tracks.iter().position(|&i| i == root as i32) else { continue };
         let Some(span) = clip.frames.checked_mul(7).filter(|&n| n > 0) else { continue };
         let Some(samples) = clip.data.chunks_exact_mut(span).nth(track) else { continue };
-        for sample in samples.chunks_exact_mut(7) {
+        for sample in samples.as_chunks_mut::<7>().0 {
             for v in &mut sample[4..] {
                 *v = (f64::from(*v) * scale) as f32;
             }
