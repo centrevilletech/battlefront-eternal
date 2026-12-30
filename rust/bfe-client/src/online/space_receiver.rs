@@ -3738,6 +3738,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_gun_can_only_be_targeted_while_it_stands() {
+        let (meta, _) = test_meta();
+        let mut space = OnlineSpace::new(meta, PositionBounds::default());
+        for (state, health) in [(1., 200.), (2., 0.), (0., 0.), (1., 150.)] {
+            space.receive_gun(7, state, 1., health);
+            let target = space.target_facts(SpaceLockTargetKind::Object, 7, 1, None);
+            assert_eq!(target.map(|t| (t.team, t.hp, t.max_hp)), (state == 1.).then_some((1, health as f32, 200.)));
+        }
+    }
+
+    #[test]
     fn online_turret_aim_reflects_building_destruction_and_rebuild_summary() {
         let (meta, _) = test_meta();
         let mut space = OnlineSpace::new(meta.clone(), PositionBounds::default());

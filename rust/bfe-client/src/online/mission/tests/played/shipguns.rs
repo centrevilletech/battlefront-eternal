@@ -110,7 +110,7 @@ fn check(entry: &str) {
         assert!(!standing.0 && fired.is_empty(), "{entry} {name}: {fired:?}");
     }
     let drawn: Vec<_> = battle.clients.iter().map(|c| (c.id.clone(), wrong(c, &guns(&battle)))).collect();
-    println!("SHIPGUNS {entry} drawn otherwise after the frigates: {drawn:?}");
+    assert!(drawn.iter().all(|(_, guns)| guns.is_empty()), "{entry} after the frigates: {drawn:?}");
     // Every other gun, one after another: the capital ships' own and the crewed ones.
     for building in start.keys() {
         if guns(&battle)[building].alive { kill(&mut battle, *building); }

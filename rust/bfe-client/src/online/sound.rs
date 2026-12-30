@@ -2583,7 +2583,7 @@ impl Sound {
             .unwrap_or(0);
         let runtime = &mut self.runtime;
 
-        let Some((frame, alpha)) = history.sample(shown) else {
+        let Some((frame, alpha, states)) = history.sample_with_guns(shown) else {
             return;
         };
 
@@ -2750,8 +2750,9 @@ impl Sound {
             t[turret::CLASS] = turret_class;
             t[turret::OWNER] = -1.;
             t[turret::X..turret::X + 3].copy_from_slice(&aim.position);
-            t[turret::HELD] = aim.held as u8 as f64;
-            t[turret::ALIVE] = aim.alive as u8 as f64;
+            let state = states.get(ti).filter(|s| s.building == aim.building).unwrap_or(aim);
+            t[turret::HELD] = state.held as u8 as f64;
+            t[turret::ALIVE] = state.alive as u8 as f64;
             let yaw_step = aim.current[0] - aim.previous[0];
             let pitch_step = aim.current[1] - aim.previous[1];
             t[turret::YAW] = aim.previous[0] + yaw_step.sin().atan2(yaw_step.cos()) * alpha;
@@ -2803,7 +2804,10 @@ impl Sound {
             }
             for (ti, aim) in frame.turrets.iter().enumerate().take(MAX_SPACE_TURRETS) {
                 let turret_id = space_turret_base + ti;
-                if turret_id >= runtime.phase.turrets.len() || !aim.alive || aim.weapon == 0 {
+                if turret_id >= runtime.phase.turrets.len()
+                    || runtime.phase.turrets[turret_id][turret::ALIVE] == 0.
+                    || aim.weapon == 0
+                {
                     continue;
                 }
                 let fired = turret_fired[ti];
