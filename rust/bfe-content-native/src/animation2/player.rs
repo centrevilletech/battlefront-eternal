@@ -164,6 +164,7 @@ impl Player {
         self.jump_last_vy = 0.;
         self.take_off = None;
         self.aim_from = [0.; 2];
+        self.reach = [0.; HISTORY];
         self.trail = false;
         self.fallback = None;
     }
@@ -3013,6 +3014,25 @@ mod jump_tests {
         for tick in [201, 202, 260] {
             near(show(tick, dies), 1.6);
         }
+    }
+
+    #[test]
+    fn a_new_soldier_does_not_inherit_the_wider_sphere() {
+        let mut class = thrown_fixture();
+        let hand = class.animation.rig.joint("hp_weapons").unwrap();
+        class.measure(&[(hand, Vector3::new(0., 1., 1.2))], &[(hand, 2.6)]);
+        let mut arena = Arena::new(1, class.animation.rig.joints.len()).unwrap();
+        let mut pose = arena.slot(0, class.animation.rig.joints.len());
+        let mut player = Player::default();
+        let thrown = State { velocity: [0., 2., -10.], tumble: Some(tumble(TumblePhase::Thrown, 1.)), ..State::default() };
+        player.publish(&class, State { tick: 1, ..thrown }, &mut pose);
+        assert!(player.reach_at(1.) > 0.);
+        // The slot is given to another soldier, first seen dead without a death clip.
+        player.reset();
+        assert_eq!(player.reach_at(1.), 0.);
+        let dies = State { action: Action::Death, ..State::default() };
+        player.publish(&class, State { tick: 2, ..dies }, &mut pose);
+        assert!((player.reach_at(2.) - 1.6).abs() < 1e-6, "{}", player.reach_at(2.));
     }
 
     fn tumble(phase: crate::animation2::state::TumblePhase, angle: f64) -> crate::animation2::state::TumblePose {
