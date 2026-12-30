@@ -1877,35 +1877,70 @@ def write_cape(data, models, skeletons, unit_class, out):
     return {p["texture"] for p in cape["parts"]}
 
 
+def write_root_scales(data, units, out, *, whole=False):
+    """Keep animation scale separate from the unit definitions used by the simulation.
+    With `whole`, an archive without one of the units is refused: a damaged or replaced
+    file would otherwise leave a side marked as done without its scales."""
+    classes = entity_classes(data)
+    if whole:
+        lacking = sorted(name for name in units if name not in classes and name.lower() not in classes)
+        if lacking:
+            raise ValueError(f"no class {', '.join(lacking)} in its archive")
+    key = property_name(fnv1a("SkeletonRootScale"))
+    scales = {}
+    for name, unit in units.items():
+        model = unit.get("model")
+        if not model:
+            continue
+        cls = classes.get(name) or classes.get(name.lower())
+        # The game leaves a body on the shared human skeleton at its own size.
+        if not class_prop(cls, "SkeletonName"):
+            continue
+        try:
+            scale = float(class_prop(cls, key, 1))
+        except ValueError:
+            continue
+        if math.isfinite(scale) and scale > 0 and scale != 1:
+            scales[model] = scale
+    atomic_write(out / "root-scales.json", json.dumps(scales).encode(), "root-scales")
+
+
 def add_actor_drawings():
     """Upgrade an existing 2004 library without replacing its units, clips or receipt.
-    Only read sides that name an accessory. Publish the rider pair last so leaving
-    the menu halfway through tries the upgrade again."""
+    Publish each side's scales independently. Existing rider files can stay in place."""
     common = PUBLIC / "common"
     bones = merged_bones(common / "anims.json", [])
     if not bones:
         return
+    riders = not all((common / name).is_file() for name in ("riders.json", "riders.bin"))
     with tempfile.TemporaryDirectory() as folder:
         stage = Path(folder)
         for path in sorted((PUBLIC / "sides").glob("*/units.json")):
             try:
-                units = json.loads(path.read_bytes())["units"].values()
-                worn = [unit for unit in units if unit.get("GeometryAddon")]
-                if not worn:
+                units = json.loads(path.read_bytes())["units"]
+                worn = [unit for unit in units.values() if unit.get("GeometryAddon")] if riders else []
+                scales = not (path.parent / "root-scales.json").is_file()
+                if not scales and not worn:
                     continue
                 data = read_archive(side_archive(path.parent.name))
+                if scales:
+                    write_root_scales(data, units, path.parent, whole=True)
+                if not worn:
+                    continue
                 models, skeletons = {}, {}
                 collect_models(data, models, skeletons)
                 out = stage / path.parent.name / "addons"
                 for unit in worn:
                     write_cape(data, models, skeletons, unit, out)
             except UNREADABLE + (AttributeError,) as error:
-                print(f"  {path.parent.name}: cape unavailable ({error})", flush=True)
+                print(f"  {path.parent.name}: actor drawings unavailable ({error})", flush=True)
                 continue
             for part in out.glob("*"):
                 target = path.parent / "addons" / part.name
                 target.parent.mkdir(exist_ok=True)
                 atomic_write(target, part.read_bytes(), "cape")
+        if not riders:
+            return
         write_rider_clips(read_archive(common_archive()), bones, stage)
         for name in ("riders.bin", "riders.json"):
             atomic_write(common / name, (stage / name).read_bytes(), "riders")
@@ -2290,6 +2325,7 @@ def extract_side(side, units, shared):
     paths = write_textures(textures, used, out / "textures")
     # What the shared step (extract_common) takes from the side: its
     # soldiers' bones, its arms rigs' bones, and the effects it wants.
+    write_root_scales(data, defs, out)
     write_text_lf(out / "units.json", json.dumps({
         "units": defs, "items": items, "textures": paths,
         "skeleton": skeleton["names"] if skeleton else [],

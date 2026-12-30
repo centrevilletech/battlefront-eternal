@@ -52,12 +52,6 @@ pub(crate) fn compile(library: &Value) -> Result<super::Effects, String> {
             // The CPU quad carries the two axes selected by the particle.
             definition["gpu"] = false.into();
         }
-        if hsv_keys(definition) {
-            // The keys move hue, saturation and value; the analytic track moves red,
-            // green and blue, so these particles are presented on the CPU.
-            definition["hsvKeys"] = true.into();
-            definition["gpu"] = false.into();
-        }
         if definition["registerStep"] == false {
             if let Some(row) = effects.gpu_indices[index] {
                 effects.gpu_tracks[row * super::TRACK_WIDTH * 4 + 7] = 1.;
@@ -65,23 +59,6 @@ pub(crate) fn compile(library: &Value) -> Result<super::Effects, String> {
         }
     }
     Ok(effects)
-}
-
-/// Whether an emitter spawns its colour in hue, saturation and value and a colour
-/// key reaches for a colour or moves one of those three channels: the 2005 game
-/// moves them in that space (a grey smoke whose value rises turns light grey, not
-/// blue), so the colour turns to red, green and blue only when it is drawn.
-fn hsv_keys(definition: &serde_json::Value) -> bool {
-    definition["spawner"]["color"]["hsv"].as_bool() == Some(true)
-        && definition["transformer"]["color"].as_array().is_some_and(|keys| {
-            keys.iter().any(|key| {
-                !key["reach"].is_null()
-                    || key["move"].as_array().is_some_and(|channels| {
-                        channels.iter().take(3).any(|v| v.as_f64().is_some_and(|x| x != 0.0))
-                    })
-                    || key["move"].as_f64().is_some_and(|x| x != 0.0)
-            })
-        })
 }
 
 // Find record boundaries independently of their contents. A balanced record with
@@ -394,22 +371,6 @@ mod tests {
         .unwrap();
         let placed: Vec<_> = instances(&pack).into_iter().map(|i| (i.effect, i.repeat)).collect();
         assert_eq!(placed, [("glimmer".to_string(), 7.5), ("drizzle".to_string(), 0.), ("fizz".to_string(), 0.)]);
-    }
-
-    #[test]
-    fn only_hsv_particles_whose_keys_touch_a_colour_channel_move_in_hsv() {
-        let emitter = |hsv: bool, keys: serde_json::Value| {
-            serde_json::json!({"spawner": {"color": {"channels": [[1, 2], [3, 4], [5, 6], [7, 8]], "hsv": hsv}},
-                "transformer": {"color": keys}})
-        };
-        let value_up = serde_json::json!([{"lifetime": 2, "move": [0, 0, 9, -3]}]);
-        let fade_only = serde_json::json!([{"lifetime": 2, "move": [0, 0, 0, -3]}]);
-        let reach = serde_json::json!([{"lifetime": 1, "move": [0, 0, 0, 5]}, {"lifetime": 2, "reach": [4, 0, 0, 0]}]);
-        assert!(hsv_keys(&emitter(true, value_up.clone())));
-        assert!(hsv_keys(&emitter(true, reach)));
-        assert!(!hsv_keys(&emitter(true, fade_only)), "an alpha fade is the same in both spaces");
-        assert!(!hsv_keys(&emitter(false, value_up)), "a red, green and blue spawn keeps its keys");
-        assert!(!hsv_keys(&emitter(true, serde_json::json!([]))));
     }
 
     #[test]

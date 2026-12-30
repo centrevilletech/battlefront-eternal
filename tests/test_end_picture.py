@@ -125,6 +125,52 @@ class Additions(unittest.TestCase):
             upgrade.assert_called_once_with()
         self.assertEqual((self.content / ".prepare.json").read_bytes(), self.record)
 
+    def test_existing_rider_files_do_not_hide_missing_body_scales(self):
+        import extract
+        from zero_hash import fnv1a
+
+        write(self.content / "common/anims.json", b'{"bones":["bone_root"]}')
+        write(self.content / "common/riders.bin", b"")
+        write(self.content / "common/riders.json", b"{}")
+        side = self.content / "sides/local"
+        units = b'{"units":{"small":{"model":"short"},"other":{"model":"ordinary"},"shared":{"model":"human"}}}'
+        write(side / "units.json", units)
+        archive = self.game / "SIDE/local.lvl"
+        prop = struct.pack("<I", fnv1a("SkeletonRootScale")) + b"0.5\0"
+        skeleton = struct.pack("<I", fnv1a("SkeletonName")) + b"short\0"
+        write(archive, ucfb(chunk(b"entc", chunk(b"TYPE", b"small\0") + chunk(b"PROP", skeleton) + chunk(b"PROP", prop))
+                            + chunk(b"entc", chunk(b"TYPE", b"other\0"))
+                            # A scale without a skeleton of its own changes nothing in the game.
+                            + chunk(b"entc", chunk(b"TYPE", b"shared\0") + chunk(b"PROP", prop))))
+        with mock.patch.object(extract, "PUBLIC", self.content), \
+                mock.patch.object(extract, "side_archive", return_value=archive):
+            self.assertEqual(self.run_additions(), 0)
+        self.assertEqual(json.loads((side / "root-scales.json").read_bytes()), {"short": 0.5})
+        self.assertEqual((side / "units.json").read_bytes(), units)
+        self.assertEqual((self.content / ".prepare.json").read_bytes(), self.record)
+
+    def test_a_damaged_side_archive_leaves_its_body_scales_to_a_later_start(self):
+        import extract
+        from zero_hash import fnv1a
+
+        write(self.content / "common/anims.json", b'{"bones":["bone_root"]}')
+        write(self.content / "common/riders.bin", b"")
+        write(self.content / "common/riders.json", b"{}")
+        side = self.content / "sides/local"
+        write(side / "units.json", b'{"units":{"small":{"model":"short"}}}')
+        archive = self.game / "SIDE/local.lvl"
+        prop = struct.pack("<I", fnv1a("SkeletonRootScale")) + b"0.5\0"
+        skeleton = struct.pack("<I", fnv1a("SkeletonName")) + b"short\0"
+        whole = ucfb(chunk(b"entc", chunk(b"TYPE", b"small\0") + chunk(b"PROP", skeleton) + chunk(b"PROP", prop)))
+        with mock.patch.object(extract, "PUBLIC", self.content), \
+                mock.patch.object(extract, "side_archive", return_value=archive):
+            write(archive, ucfb(b""))
+            self.assertEqual(self.run_additions(), 0)
+            self.assertFalse((side / "root-scales.json").exists())
+            write(archive, whole)
+            self.assertEqual(self.run_additions(), 0)
+        self.assertEqual(json.loads((side / "root-scales.json").read_bytes()), {"short": 0.5})
+
     def test_the_second_game_gets_its_suns_alone_and_an_unprepared_folder_nothing(self):
         self.assertEqual(self.run_additions(zero_family.SWBF2), 0)
         self.assertEqual(self.ran, ["zero_sun.py"])

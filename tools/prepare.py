@@ -1686,7 +1686,10 @@ def main():
 
 def actor_drawings_due():
     common = PUBLIC / "common"
-    return (common / "anims.json").is_file() and not all((common / name).is_file() for name in ("riders.json", "riders.bin"))
+    return (common / "anims.json").is_file() and (
+        not all((common / name).is_file() for name in ("riders.json", "riders.bin"))
+        or any(not (path.parent / "root-scales.json").is_file() for path in (PUBLIC / "sides").glob("*/units.json"))
+    )
 
 
 def add_missing(prof):

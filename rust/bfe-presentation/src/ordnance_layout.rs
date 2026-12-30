@@ -317,6 +317,7 @@ pub mod ordnance_style_flag {
     pub const SWBF2: u32 = 0;
     pub const MOUNTED: u32 = 1;
     pub const CLASSIC: u32 = 2;
+    pub const TRACER: u32 = 3;
 }
 pub mod ordnance_limits {
     pub const HANDLES: usize = 64;
