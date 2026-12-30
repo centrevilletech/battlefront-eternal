@@ -352,13 +352,18 @@ setup say. The native owner binds them all:
   vehicle classes (speeder bike, AT-TE, MTT, AT-ST...). Flyers inside a
   danger box padded by max(15, traversal radius) are muted too.
 - **Battlefront II has one squad button.** On foot the host uses the player's
-  aim to pick one visible friendly AI soldier. A press calls him to follow,
-  and another press on the same soldier dismisses him. A soldier already
-  following another player keeps that order. Pending orders count toward the
-  limit too. A private can lead one soldier, a sergeant two, a captain three
-  and a general four. Network battles have no career profile and use one.
-  At the limit a new recruit replaces a follower. In a vehicle, the button
-  calls bots aboard or tells the crew to get out.
+  aim to pick one visible friendly AI soldier, up to 120 m off. A press calls
+  him to follow, and another press on the same soldier dismisses him. Holding
+  the button for a second dismisses the whole squad. A soldier already
+  following another player keeps that order until that player dies or leaves.
+  Pending orders count toward the limit too. A private can lead one soldier, a
+  sergeant two, a captain three and a general four. As in the original,
+  everyone in a network battle leads two. At the limit a new recruit replaces
+  one follower. A follower does not give up on a leader who gets away, as a
+  2004 one does. In a vehicle, the button calls bots aboard while a seat is
+  free and tells the crew of a full one to get out. The aim tolerance and the
+  120 m are this port's: the original takes the unit its reticle marks, out to
+  the weapon's own reticle range.
 - **Battlefront's four squad keys depend on the player's seat.** Up, down, right and left
   give move out, hold, follow and at ease on foot. In any vehicle seat or
   turret, right gives board (dropped, silently, when no seat is free) and left

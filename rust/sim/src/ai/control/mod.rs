@@ -1995,7 +1995,8 @@ impl Core {
                 return;
             }
             if let Some(unit) = unit {
-                if v::distance_sq(w.unit_scalars(leader).position, w.unit_scalars(unit).position) > 400.0 {
+                // A 2004 follower gives up on a leader who gets away. A 2005 one keeps after him.
+                if !self.options.swbf2 && v::distance_sq(w.unit_scalars(leader).position, w.unit_scalars(unit).position) > 400.0 {
                     let countdown = match &mut self.controllers[ci].agent.as_mut().unwrap().kind {
                         AgentKind::Follow { countdown, .. } => {
                             *countdown = v8math::fround(*countdown - 0.05);
@@ -4269,9 +4270,11 @@ impl Core {
         if boarded.is_some() {
             context = if self.options.bind.vehicles && w.vehicles_is_mounted_turret(sender) { 3.0 } else { 1.0 };
         }
-        self.command_vo(w, command, context);
         // secondaryNetworkWorld() is false.
         let human = w.character(source).human;
+        // A 2005 player says and reads nothing when nobody hears the order.
+        let quiet = self.options.swbf2 && human;
+        if !quiet { self.command_vo(w, command, context); }
         if !human && (command.kind < squads::command::BOARD || command.kind > squads::command::UNBOARD) {
             return w.index_buffer();
         }
@@ -4320,6 +4323,7 @@ impl Core {
                     delivered.push(ci);
                 }
             }
+            if quiet && !delivered.is_empty() { self.command_vo(w, command, context); }
             return delivered;
         }
         if let (Some(boarded), true) = (boarded, self.options.bind.vehicles) {
@@ -4328,6 +4332,7 @@ impl Core {
                 delivered.push(ci);
             }
         }
+        if quiet && !delivered.is_empty() { self.command_vo(w, command, context); }
         delivered
     }
 
@@ -4343,9 +4348,13 @@ impl Core {
             if let Some(ci) = self.order_soldier(w, character, unit) { delivered.push(ci); }
             return delivered;
         }
+        if self.options.swbf2 && kind == squads::command::AT_EASE {
+            return self.release_squad(w, character, unit);
+        }
         if self.options.swbf2 && kind == squads::command::BOARD {
             if let Some(vehicle) = w.vehicles_boarded_vehicle_of_character(character) {
-                if !w.vehicles_crew_controllers(vehicle, character).is_empty() {
+                // Free seats are filled first, so a full crew alone gets out.
+                if w.vehicles_seats_full(vehicle) && !w.vehicles_crew_controllers(vehicle, character).is_empty() {
                     kind = squads::command::UNBOARD;
                 }
             }

@@ -626,6 +626,7 @@ impl Controller {
                 }
                 Binding::Squad => {
                     extra.squad_command |= tap;
+                    extra.squad_held |= down;
                     None
                 }
                 Binding::MapScoreboard => {

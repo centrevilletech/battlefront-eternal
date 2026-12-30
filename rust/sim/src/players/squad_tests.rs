@@ -298,3 +298,50 @@ fn swbf2_squad_command_through_the_host_in_a_stock_mission() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires prepared Battlefront II content in BFE_SWBF2_PREPARED"]
+fn swbf2_squad_button_fills_a_vehicle_before_it_empties_it() {
+    use crate::world::admit::mission::{MissionPreferences, MissionSelection};
+    use bfe_family::GameFamily::Swbf2;
+    let files = bfe_content::files::DirFiles::from_resolved_root(std::env::var_os("BFE_SWBF2_PREPARED").unwrap(), Swbf2);
+    let context = Context::new();
+    let options = Options { family: Swbf2, map: "geo1".into(), side: "rep".into(), mode: "con".into(), seed: 59, ..Default::default() };
+    let mission = MissionSelection { family: Swbf2, map: "geo1".into(), era: "cw".into(), mode: "con".into(), seed: 59 };
+    let prefs = MissionPreferences { direct_spawn: true, bots_per_team: Some(8), ..Default::default() };
+    let admission = context.world_admit_mission(&files, &options, &mission, prefs).unwrap();
+    context.world_step_init(admission.setup).unwrap();
+    context.world_host_start(None, Default::default()).unwrap();
+    let handles = admission.handles;
+    context.world_host_client(handles.player, handles.edges).unwrap();
+    let clock = WorldClockState { hz: 60., dt: 1. / 60., max_steps: 8., budget: 0.035, max_debt: 8., ..Default::default() };
+    let mut battle = Battle { context, handles, input: WorldTickInput { clock, dt: 1. / 60., ai: true, live: true, mouse_scale: 1., ..Default::default() } };
+    for _ in 0..120 { battle.tick(); }
+    battle.with(|w, players, key, me| {
+        let team = w.sim.store.unit.get(me).unwrap().team;
+        let hulls: Vec<_> = w.sim.store.vehicle.iter()
+            .filter(|(_, v)| v.alive && !v.flying && v.seats.len() > 1 && v.seats.iter().all(|s| s.lease.is_none()))
+            .map(|(r, v)| (r, v.seats.len(), v.position)).collect();
+        let (hull, seats, at) = hulls.into_iter().find(|&(hull, ..)| seat(w, me, hull, 0)).expect("a ground vehicle with room");
+        let bots: Vec<_> = w.sim.store.unit.iter().filter(|(_, u)| u.alive && !u.human && !u.hero && u.team == team && u.seat.is_none())
+            .filter(|(_, u)| matches!(u.soldier, UnitBody::Soldier(_))).map(|(r, _)| r).collect();
+        assert!(bots.len() >= seats);
+        let put = |w: &mut World, bot: Ref<Unit>, x: f64| {
+            let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(bot).unwrap().soldier else { panic!() };
+            body.position = [at[0] + x, at[1], at[2]];
+        };
+        for &bot in &bots { put(w, bot, 500.); }
+        let mut tick = 10.;
+        let mut line = |w: &mut World, players: &mut Players| says(w, players, key, me, &mut tick)[2].clone();
+        assert_eq!(line(w, players), "", "nobody near");
+        for &bot in &bots { put(w, bot, 5.); }
+        assert_eq!(line(w, players), "pilein SC_GetIn");
+        for (index, &bot) in (1..seats).zip(&bots) {
+            assert_eq!(line(w, players), "pilein SC_GetIn", "{index} of {seats} seats taken");
+            let life = hull_life(w, hull);
+            assert!(seat_command(w, bot, F2SeatOp::Board, Some(hull), None, index as f64, life, 1.).accepted);
+        }
+        assert_eq!(line(w, players), "everyoneout SC_GetOut");
+    });
+    battle.context.dispose().unwrap();
+}

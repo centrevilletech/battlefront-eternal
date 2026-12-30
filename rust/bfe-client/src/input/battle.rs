@@ -32,7 +32,11 @@ pub struct Swbf2Actions {
     pub accept: bool,
     pub decline: bool,
     pub squad_command: bool,
+    pub squad_held: bool,
 }
+
+/// How many ticks the 2005 squad button is held to send the whole squad off: a second.
+const SQUAD_HOLD: u32 = 60;
 
 impl Swbf2Actions {
     /// Puts a 2005 soldier's sprint, block and roll into a network command,
@@ -520,6 +524,7 @@ impl Swbf2Input {
             accept: pressed(Accept),
             decline: pressed(Decline),
             squad_command: pressed(Squad),
+            squad_held: held(Squad),
         }
     }
 }
@@ -563,6 +568,8 @@ pub struct BattleInput {
     /// The touch screen's own virtual pad ([`super::touch`]); without touches it has no seat and does nothing.
     pub touch: super::controller::Controller,
     swbf2: Option<Swbf2Input>,
+    /// Ticks the squad button has been down.
+    squad_ticks: u32,
     // Rising presses per device since the battle began, kept across focus and
     // overlay clears. A bug report prints only the ones bound to movement or
     // fire, so a key the window never delivered reads as no presses beside its
@@ -885,6 +892,7 @@ impl BattleInput {
         self.controller.clear();
         self.touch.clear();
         self.device.clear();
+        self.squad_ticks = 0;
         if let Some(input) = &mut self.swbf2 {
             input.down.fill(false);
             input.held = Wide::ZERO;
@@ -962,6 +970,10 @@ impl BattleInput {
             // the soldier in the player's sights already follows this player.
             if extra.squad_command {
                 commands.0.actions |= 1 << Action::SquadFollow as u8;
+            }
+            self.squad_ticks = if extra.squad_held { self.squad_ticks.saturating_add(1) } else { 0 };
+            if self.squad_ticks == SQUAD_HOLD {
+                commands.0.actions |= 1 << Action::SquadAtEase as u8;
             }
         }
         (commands, extra)

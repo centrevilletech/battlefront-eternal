@@ -3998,6 +3998,7 @@ mod tests {
         let context = bfe_sim::abi::context::Context::new();
         let names = Names::new(&context, inputs).unwrap();
         let code = names.actions[action];
+        let ease_code = names.actions[inputs.action_id("squadAtEase").unwrap()];
         let mut local = Commands::new(names);
         let mut sender = Sender::for_inputs(inputs);
         let mut tick = 0;
@@ -4023,6 +4024,21 @@ mod tests {
                 let online = sender.edges[start..sender.edge_count].iter().filter(|row| row[e::ACTION] == action as f64).count();
                 let offline = local.actions.actions.iter().filter(|&&id| id == code).count();
                 assert_eq!([offline, online], [usize::from(pressed); 2], "{key:?} tick {tick}");
+            }
+            // The button is down since the last press. A second of holding it releases the squad once.
+            let ease = inputs.action_id("squadAtEase").unwrap();
+            for held in 2..=150 {
+                tick += 1;
+                let ((mut cmd, look, flight, _), extra) = input.sample_battle(tick, 1, true, 1., 1., false);
+                local.capture(&cmd, &look, &flight, 1., 1., tick.into(), false, 1., None, false).unwrap();
+                extra.put(&mut cmd);
+                let start = sender.edge_count;
+                sender.tick(&cmd, &look, &flight, &receiver, 0., 0.);
+                let online: Vec<_> = sender.edges[start..sender.edge_count].iter().map(|row| row[e::ACTION]).collect();
+                let offline = local.actions.actions.iter().filter(|&&id| id == ease_code).count();
+                let due = held == 60;
+                assert_eq!(online, vec![ease as f64; usize::from(due)], "{key:?} held {held}");
+                assert_eq!(offline, usize::from(due), "{key:?} held {held}");
             }
         }
         context.dispose().unwrap();

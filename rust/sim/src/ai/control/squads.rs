@@ -2,6 +2,8 @@
 //! the voice bank, and Battlefront II's targeted orders.
 
 use super::{controller::{goal, CommandQueue, SourceGoal, SquadCommand}, goal_orders, vec as v, AiWorld, Core, EntRef, UKey};
+use super::super::nav::math::Vec3;
+use crate::ai::owned::scratch::List;
 
 pub mod command {
     pub const MOVE_OUT: f64 = 0.0;
@@ -108,8 +110,22 @@ pub fn swbf2_voice(kind: f64) -> [&'static str; 2] {
 }
 
 /// The number of soldiers a private, sergeant, captain or general can lead.
+/// The 2005 game counts every player in a network battle as a sergeant.
 pub(crate) fn followers(medals: u32) -> usize {
     match medals { 0..=19 => 1, 20..=99 => 2, 100..=299 => 3, _ => 4 }
+}
+
+/// How far off a soldier can be called: about as far as a rifle's reticle marks a friend.
+const REACH: f64 = 120.;
+
+/// How well a soldier at `to` stands under the sights, lower first: by his distance from the
+/// line of aim, then along it, as the reticle ranks its targets. None when he is off it.
+/// The line is wider close by, where the chase camera looks past the player's shoulder.
+fn sight(aim: Vec3, to: Vec3) -> Option<f64> {
+    let along = v::dot(aim, to);
+    let off = v::length_sq(to) - along * along;
+    let near = along <= 30. && off <= along * along * 0.108;
+    (along > 0. && (off <= 4. || near)).then_some(16. * off + along)
 }
 
 /// A follower may have stopped to fight. His saved order still occupies a
@@ -127,26 +143,25 @@ impl Core {
         if w.paused() || !w.character(source).human || !player.alive || player.hero { return None; }
         let leader = EntRef { unit: sender, generation: player.generation };
         let aim = w.unit_forward(sender)?;
+        let from = w.unit_origin(sender)?;
         let mut count = 0;
         let mut first = None;
         let mut best = None;
-        let mut alignment = 0.95;
-        let mut range_sq = 30. * 30.;
-        for &ci in &self.live {
-            let bot = &self.controllers[ci];
-            let Some(unit) = bot.unit else { continue };
+        let mut score = f64::INFINITY;
+        for i in 0..self.live.len() {
+            let ci = self.live[i];
+            let Some(unit) = self.controllers[ci].unit else { continue };
             let body = w.unit_scalars(unit);
-            if !body.alive || body.hero || body.human || w.character(bot.character).human
+            if !body.alive || body.hero || body.human || w.character(self.controllers[ci].character).human
                 || self.relation(player.team, body.team) <= 0. || (self.options.bind.vehicles && w.vehicles_boarded(ci)) { continue; }
-            let order = following(&bot.commands);
+            // An order from a leader who has died or left can still wait behind a fight. It binds nobody.
+            let order = following(&self.controllers[ci].commands).filter(|leader| self.resolve(&*w, Some(*leader)).is_some());
             if order == Some(leader) { count += 1; first.get_or_insert(ci); }
-            let delta = v::sub(body.position, player.position);
-            let distance = v::length_sq(delta);
-            if distance > 30. * 30. { continue; }
-            let dot = v::dot(aim, v::normalize(delta));
-            if dot < alignment || (dot == alignment && distance >= range_sq) || !w.squad_visible(sender, unit) { continue; }
-            alignment = dot;
-            range_sq = distance;
+            if v::distance_sq(body.position, player.position) > REACH * REACH { continue; }
+            let Some(point) = w.unit_aim_point(unit) else { continue };
+            let Some(value) = sight(aim, v::sub(point, from)) else { continue };
+            if value >= score || !w.squad_visible(sender, unit) { continue; }
+            score = value;
             best = Some((ci, unit, order));
         }
         let (ci, unit, order) = best?;
@@ -155,6 +170,7 @@ impl Core {
             self.dismiss(ci);
             command::MOVE_OUT
         } else {
+            self.dismiss(ci);
             let orders = &mut self.controllers[ci].commands;
             // Commit the order before acknowledging it. Preserve a pending
             // change of post and resume it when the player lets him go.
@@ -177,6 +193,30 @@ impl Core {
         self.command_vo(w, command, 0.);
         w.emit_vo(unit, "tac_yes", swbf2_voice(kind)[1], kind, None, None, None);
         Some(ci)
+    }
+
+    /// Holding the 2005 button for a second sends the whole squad off.
+    pub(super) fn release_squad<W: AiWorld + ?Sized>(&mut self, w: &mut W, source: usize, sender: UKey) -> List<usize> {
+        let mut released = w.index_buffer();
+        let player = w.unit_scalars(sender);
+        if w.paused() || !w.character(source).human || !player.alive { return released; }
+        let leader = Some(EntRef { unit: sender, generation: player.generation });
+        for i in 0..self.live.len() {
+            let ci = self.live[i];
+            if following(&self.controllers[ci].commands) == leader { released.push(ci); }
+        }
+        if released.is_empty() { return released; }
+        let command = SquadCommand { source: Some(source), kind: command::MOVE_OUT, time: self.now(w), target: leader };
+        self.command_vo(w, command, 0.);
+        for i in 0..released.len() {
+            let ci = released[i];
+            self.dismiss(ci);
+            self.controllers[ci].last_command = Some(command);
+            if let Some(unit) = self.controllers[ci].unit {
+                w.emit_vo(unit, "tac_yes", swbf2_voice(command.kind)[1], command.kind, None, None, None);
+            }
+        }
+        released
     }
 
     fn dismiss(&mut self, ci: usize) {
