@@ -87,6 +87,12 @@ Battlefront II mission script can bring in a player who has chosen his class and
 waits, at a point of its own, as it could a bot. Before, it could not, and he
 waited forever where his team had no post. The wire layout is unchanged.
 
+**Soldiers at damage regions after Preview 506.** From `bfe-sim-69`, a
+Battlefront II damage region tests a soldier as a sphere about the middle of his
+body, as in the original game: it reaches 0.46 m under the feet of a standing
+soldier. Before, the sphere was about his feet and reached 1.3 m under them,
+through the floor above a region. The wire layout is unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire

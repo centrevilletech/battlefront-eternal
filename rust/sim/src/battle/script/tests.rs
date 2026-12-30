@@ -25,6 +25,7 @@ mod campaign;
 mod dispenser_life;
 mod flight_approaches;
 mod flight_sorties;
+mod hazards;
 mod selection;
 mod setup_errors;
 
