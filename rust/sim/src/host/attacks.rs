@@ -3,12 +3,17 @@
 //! reads this.
 //!
 //! Only posts with a capture region, and soldiers on foot who count for the post by the capture rule itself, are
-//! followed. An attack is one side's try
-//! for one post: it opens when such a soldier, sent to it, comes within 90 m, and closes when the post is his side's, or when nobody of his is within 90 m for 10 s. A line
-//! per attack gives its first contact (a soldier in a fight), its first entry and from which of eight directions,
-//! when the meter first moved, the capture and how long the post was then held, the losses on the way and in the
-//! post, and what the Enhanced AI sent round or gathered. One who boards a vehicle is not lost. A soldier counts as
-//! come round only while his march lasts: not one whose way failed, or who was called back and then walked in.
+//! followed. An attack is one side's try for one post: it opens when such a soldier, sent to it, comes within 90 m, and
+//! closes when the post is his side's, or when nobody of his is within 90 m for 10 s. A line per attack gives its first
+//! contact (a soldier in a fight), its first entry and from which of eight directions, when the meter first moved, the
+//! capture and how long the post was then held, the losses on the way and in the post, and what the Enhanced AI sent
+//! round or gathered. One who boards a vehicle is not lost. A soldier counts as come round only while his march lasts:
+//! not one whose way failed, or who was called back and then walked in.
+//!
+//! A side's sums tell what followed a flank from what only had one: `flanked` and `of_them_taken` count attacks that
+//! sent a group round, `flank_entered` those where one of the group came in, and `taken_after_flank_entry` and
+//! `taken_without_flank_entry` the captures of flanked attacks with and without that before them. A capture after an
+//! entry is no proof that the entry brought it about.
 use crate::ai::control::assault::{Tally, Task};
 use crate::gen::{PostRef, SpawnPost};
 use crate::store::Nullable;
@@ -38,6 +43,8 @@ struct Attack {
     marches: [usize; 3],
     round_in: u32,
     round_in_at: Option<u32>,
+    /// Entries of those who went round, from each eighth.
+    round_doors: [u32; 8],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -131,7 +138,11 @@ impl AttackTrace {
                             let eighth = ((dz.atan2(dx) / std::f64::consts::FRAC_PI_4).round() as i32).rem_euclid(8);
                             attack.doors[eighth as usize] += 1;
                             // The march ends with the entry, up to a second later; or just before this look.
-                            if now.round || was.round && was.objective == objective { attack.round_in += 1; attack.round_in_at.get_or_insert(tick); }
+                            if now.round || was.round && was.objective == objective {
+                                attack.round_in += 1;
+                                attack.round_in_at.get_or_insert(tick);
+                                attack.round_doors[eighth as usize] += 1;
+                            }
                         }
                     }
                 }
@@ -196,14 +207,15 @@ impl AttackTrace {
         let seconds = |tick: Option<u32>, from: u32| tick.map_or_else(|| "-".into(), |t| format!("{:.0}", f64::from(t - from) / 60.0));
         for a in &all {
             let _ = writeln!(out,
-                "attack {battle} side {} post {} at {:.0} most {} contact {} entry {} meter {} taken {} held {} doors {:?} lost {}+{} round {} gather {} push {} round_in {} first {}",
+                "attack {battle} side {} post {} at {:.0} most {} contact {} entry {} meter {} taken {} held {} doors {:?} lost {}+{} round {} gather {} push {} round_in {} first {} round_doors {:?}",
                 a.side, name(a.post), f64::from(a.opened) / 60.0, a.most, seconds(a.contact, a.opened), seconds(a.entry, a.opened),
                 seconds(a.meter, a.opened), seconds(a.taken, a.opened), seconds(a.held, 0), a.doors, a.lost_outside, a.lost_inside,
-                a.marches[0], a.marches[1], a.marches[2], a.round_in, seconds(a.round_in_at, a.opened));
+                a.marches[0], a.marches[1], a.marches[2], a.round_in, seconds(a.round_in_at, a.opened), a.round_doors);
         }
         for side in [1.0, 2.0] {
             let own = all.iter().filter(|a| a.side == side);
             let (mut n, mut held_up, mut entered, mut taken, mut outside, mut inside, mut entry, mut round, mut round_taken) = (0u32, 0u32, 0u32, 0u32, 0, 0, 0, 0u32, 0u32);
+            let (mut round_entered, mut taken_after) = (0u32, 0u32);
             for a in own {
                 n += 1;
                 held_up += u32::from(a.contact.is_some() && a.entry.is_none());
@@ -213,10 +225,13 @@ impl AttackTrace {
                 (outside, inside) = (outside + a.lost_outside, inside + a.lost_inside);
                 round += u32::from(a.marches[0] > 0);
                 round_taken += u32::from(a.marches[0] > 0 && a.taken.is_some());
+                round_entered += u32::from(a.round_in_at.is_some());
+                taken_after += u32::from(a.round_in_at.is_some_and(|entry| a.taken.is_some_and(|taken| entry <= taken)));
             }
             let _ = writeln!(out,
-                "attacks {battle} side {side}: {n} entered {entered} stopped {held_up} taken {taken} mean_entry {:.1} lost {outside}+{inside} flanked {round} of_them_taken {round_taken}",
-                f64::from(entry) / f64::from(entered.max(1)) / 60.0);
+                "attacks {battle} side {side}: {n} entered {entered} stopped {held_up} taken {taken} mean_entry {:.1} lost {outside}+{inside} flanked {round} of_them_taken {round_taken} \
+                 flank_entered {round_entered} taken_after_flank_entry {taken_after} taken_without_flank_entry {}",
+                f64::from(entry) / f64::from(entered.max(1)) / 60.0, round_taken.saturating_sub(taken_after));
         }
         let _ = writeln!(out, "attacks {battle} switched {} threatened {} empty {} {:?}", self.switched, self.threatened, self.empty, self.tally);
         out

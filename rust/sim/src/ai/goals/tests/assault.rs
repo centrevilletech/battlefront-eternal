@@ -6,6 +6,7 @@ use super::arena::{Arena, BotSpec};
 use super::posts::{add_post, battle, befriend_locals, count, going_to, player, send, soldier};
 use crate::ai::control::assault::{Tally, Task};
 use crate::ai::control::controller::state;
+use crate::ai::control::goal_orders::{can_set_out, start_attack};
 use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
 use crate::battle::{f4_core, native_lifecycle};
 use crate::gen::*;
@@ -91,6 +92,14 @@ fn column(n: usize) -> Vec<BotSpec> {
 /// A body that never falls or shoots, in the front door.
 fn guard() -> BotSpec { player(2.0, 44.0, 0.0) }
 
+/// Puts a body somewhere else.
+fn put(arena: &mut Arena, unit: usize, x: f64, z: f64) {
+    let unit = arena.w.sim.store.unit.get_mut(arena.units[unit]).unwrap();
+    let UnitBody::Soldier(body) = &mut unit.soldier else { unreachable!() };
+    body.position = [x, body.position[1], z];
+    (body.previous, body.settled) = (body.position, body.position);
+}
+
 /// The battle tells the bots of one character.
 fn hook(arena: &mut Arena, bot: usize, op: F4AIHookOp) {
     let character = arena.w.sim.store.battle.characters[bot];
@@ -121,17 +130,33 @@ struct Seen {
     /// Who came into the post by the side door, and when the first did.
     by_side: Vec<usize>,
     first: Option<u32>,
-    /// The fewest who stayed before the front door while others went round.
+    /// Those of them who crossed the side door on a flank and were still on it when they came in, and how often.
+    flankers: Vec<usize>,
+    flanks_in: u32,
+    /// The fewest left to the held way while others went round.
     fewest_in_front: Option<usize>,
+    /// While the first group went round and before one of it was in: ticks, the sum over them of the soldiers who stood
+    /// before the front door and fought, and the most ticks in a row that nobody did.
+    under_way: u32,
+    fighting_at_door: usize,
+    longest_lull: u32,
     /// How often a bot was given another post before he reached one.
     switched: usize,
+}
+
+/// Whether a step led in through the side door.
+fn by_side_door(from: [f64; 2], to: [f64; 2]) -> bool {
+    from[1] > 20.0 && to[1] <= 20.0 && (57.0..63.0).contains(&to[0])
 }
 
 fn watch(setup: Setup, arena: &mut Arena, post: Ref<Post>, bots: usize, seconds: u32) -> Seen {
     let mut seen = Seen::default();
     let mut side = vec![false; bots];
     let mut sent = vec![true; bots];
+    let mut crossed = vec![false; bots];
+    let mut lull = 0;
     for tick in 0..seconds * 60 {
+        let before: Vec<_> = (0..bots).map(|bot| setup.at(arena, bot)).collect();
         arena.step_one();
         if tick == 60 { walks_as(setup, arena); }
         for bot in 0..bots {
@@ -141,6 +166,15 @@ fn watch(setup: Setup, arena: &mut Arena, post: Ref<Post>, bots: usize, seconds:
                 seen.by_side.push(bot);
                 seen.first.get_or_insert(tick / 60);
             }
+            let on_flank = marching(arena, bot) == Some(Task::Flank);
+            crossed[bot] |= on_flank && by_side_door(before[bot], at);
+            if crossed[bot] && in_post(at) {
+                // The march ends at the look that finds him inside.
+                crossed[bot] = false;
+                seen.flanks_in += 1;
+                if !seen.flankers.contains(&bot) { seen.flankers.push(bot); }
+            }
+            crossed[bot] &= on_flank;
             let to = going_to(arena, bot, post);
             seen.switched += usize::from(sent[bot] && !to && !in_post(at));
             sent[bot] = to;
@@ -149,6 +183,17 @@ fn watch(setup: Setup, arena: &mut Arena, post: Ref<Post>, bots: usize, seconds:
         if round > 0 {
             let front = bots - round;
             seen.fewest_in_front = Some(seen.fewest_in_front.map_or(front, |least| least.min(front)));
+            if seen.flanks_in == 0 {
+                let fighting = (0..bots).filter(|&bot| {
+                    let [x, z] = setup.at(arena, bot);
+                    marching(arena, bot) != Some(Task::Flank) && z.abs() < 20.0 && (0.0..44.0).contains(&x)
+                        && arena.controller(bot).fsm.state == state::COMBAT
+                }).count();
+                seen.under_way += 1;
+                seen.fighting_at_door += fighting;
+                lull = if fighting == 0 { lull + 1 } else { 0 };
+                seen.longest_lull = seen.longest_lull.max(lull);
+            }
         }
     }
     seen
@@ -167,7 +212,11 @@ fn a_held_door_sends_a_small_group_in_by_the_other_one_and_leaves_the_rest_in_fr
         println!("flank swbf2 {} mirrored {}: {seen:?} {done:?}", setup.swbf2, setup.mirrored);
         assert!(done.flanks >= 1 && done.flankers >= 2, "a group was sent round");
         assert!(seen.by_side.len() >= 2 && done.flankers_in >= 2, "and came in by the side door");
+        assert!(seen.flankers.len() >= 2, "those sent round crossed it themselves, on their march");
+        assert!(done.flankers_in <= seen.flanks_in, "and nobody else is counted as one");
         assert!(seen.fewest_in_front.unwrap() >= 4, "most stay on the held way");
+        assert!(seen.fighting_at_door >= 4 * seen.under_way as usize, "and four at a time fight before the front door on average");
+        assert!(seen.longest_lull <= 60, "with no pause longer than a second");
         assert_eq!(seen.switched, 0, "nobody turns back for another post on the way");
     });
 }
@@ -188,6 +237,7 @@ fn soldiers_flank_and_gather_on_a_deck_the_2004_graph_draws_too_low() {
         assert_eq!(done.failed_ways, 0, "they reach each point of the way");
         if side_door {
             assert!(seen.by_side.len() >= 2 && done.flankers_in >= 2);
+            assert!(seen.flankers.len() >= 2 && done.flankers_in <= seen.flanks_in);
         } else {
             assert!(done.gathers >= 1 && done.pushes >= 1);
         }
@@ -403,8 +453,18 @@ fn a_column_that_is_all_in_the_fight_breaks_off_and_pushes_together() {
             }
             assert!((0..6).all(|i| marching(&arena, i).is_none()));
             let (mut began, mut together) = (None, 0);
+            let from_post = |arena: &Arena, bot: usize| { let at = setup.at(arena, bot); v8math::hypot(at[0] - POST[0], at[1] - POST[1]) };
+            // Each one's running push, where it began, and who of each push came 3 m nearer to the post on it.
+            let mut push: [Option<(u32, f64)>; 6] = [None; 6];
+            let mut advanced: Vec<(u32, usize)> = Vec::new();
             for tick in 0..60 * 60u32 {
                 arena.step_one();
+                for bot in 0..6 {
+                    if marching(&arena, bot) != Some(Task::Push) { push[bot] = None; continue; }
+                    let away = from_post(&arena, bot);
+                    let (wave, start) = *push[bot].get_or_insert((tally(&arena).pushes, away));
+                    if start - away >= 3.0 && !advanced.contains(&(wave, bot)) { advanced.push((wave, bot)); }
+                }
                 if began.is_none() && (0..6).any(|i| marching(&arena, i).is_some()) { began = Some(tick / 60); }
                 together = together.max((0..6).filter(|&i| marching(&arena, i) == Some(Task::Push)).count());
             }
@@ -413,6 +473,116 @@ fn a_column_that_is_all_in_the_fight_breaks_off_and_pushes_together() {
             assert!(began.is_some_and(|s| s <= 15), "it does not stay there");
             assert_eq!(done.flanks, 0);
             assert!(done.pushes >= 1 && together >= 3, "it pushes together");
+            let most = (1..=done.pushes).map(|wave| advanced.iter().filter(|row| row.0 == wave).count()).max();
+            println!("came nearer in one push: {most:?} of {advanced:?}");
+            assert!(most.unwrap() >= 3, "and gets nearer to the post doing it");
+        }
+    }
+}
+
+#[test]
+fn a_push_without_room_to_gather_takes_only_those_about_the_post() {
+    for swbf2 in [false, true] {
+        let setup = Setup { swbf2, side_door: false, ..PLAIN };
+        // An enemy near enough that nobody falls back to gather, but not so near that he pins them.
+        let gap = if swbf2 { 18.0 } else { 12.5 };
+        let mut bots: Vec<_> = (0..3).map(|i| BotSpec {
+            yaw: std::f64::consts::FRAC_PI_2, ..soldier(1.0, 25.0, f64::from(i) * 2.0 - 2.0)
+        }).collect();
+        // Two more are on their way to the post from the other end of the map.
+        bots.extend([soldier(1.0, -130.0, 0.0), soldier(1.0, -130.0, 3.0)]);
+        bots.push(player(2.0, 25.0 + gap, 0.0));
+        let (mut arena, post) = setup.arena(&bots);
+        for i in 0..5 { send(&mut arena, i, post); }
+        arena.activate();
+        let away = |arena: &Arena, bot: usize| { let at = setup.at(arena, bot); v8math::hypot(at[0] - POST[0], at[1] - POST[1]) };
+        for _ in 0..10 * 60 {
+            // He keeps his distance as they move about in the fight.
+            let (x, z) = (0..3).map(|i| arena.unit_pos(i)).fold((0.0, 0.0), |sum, p| (sum.0 + p[0] / 3.0, sum.1 + p[2] / 3.0));
+            put(&mut arena, 5, x + gap, z);
+            arena.step_one();
+            if tally(&arena).pushes > 0 { break; }
+        }
+        let done = tally(&arena);
+        println!("no room swbf2 {swbf2}: {done:?}, away {:?}", [0, 1, 2, 3, 4].map(|i| (away(&arena, i), marching(&arena, i))));
+        assert_eq!((done.gathers, done.pushes), (0, 1), "swbf2 {swbf2}: they go in from where they are");
+        assert!((0..3).filter(|&i| marching(&arena, i) == Some(Task::Push)).count() >= 2);
+        for i in 3..5 {
+            assert!(away(&arena, i) > 130.0, "swbf2 {swbf2}: he is still far off");
+            assert_eq!(marching(&arena, i), None, "swbf2 {swbf2}: and no part of it");
+        }
+    }
+}
+
+#[test]
+fn a_gathering_that_nobody_can_leave_is_no_push_thrown_back() {
+    for swbf2 in [false, true] {
+        let setup = Setup { swbf2, side_door: false, ..PLAIN };
+        let mut bots = column(3);
+        bots.push(guard());
+        let (mut arena, post) = setup.arena(&bots);
+        for i in 0..3 { send(&mut arena, i, post); }
+        arena.activate();
+        let (mut unpushed, mut target) = (0, None);
+        for _ in 0..60 * 60 {
+            target = target.or_else(|| (0..3).find_map(|i| arena.controller(i).target));
+            let (gathering, before) = ((0..3).any(|i| marching(&arena, i) == Some(Task::Gather)), tally(&arena));
+            for bot in (0..3).filter(|_| gathering) {
+                // While some gather, a mission gives each of the three the enemy as a target of his own.
+                let orders = &mut arena.controller_mut(bot).commands;
+                if can_set_out(orders) { start_attack(orders, target.unwrap()); }
+            }
+            let thrown = arena.w.ai.battle().unwrap().runtime.core.objectives.attacks.thrown_back_at(1.0, 0);
+            arena.step_one();
+            let done = tally(&arena);
+            let now = arena.w.ai.battle().unwrap().runtime.core.objectives.attacks.thrown_back_at(1.0, 0);
+            assert!(now.0 <= thrown.0 || done.pushes > before.pushes, "swbf2 {swbf2}: only a push is thrown back");
+            assert!(!now.1 || done.pushes >= 2, "swbf2 {swbf2}: the post is no less wanted without two");
+            let gathers = (0..3).any(|i| marching(&arena, i) == Some(Task::Gather));
+            unpushed += usize::from(gathering && !gathers && done.pushes == before.pushes);
+        }
+        println!("gathering for nothing swbf2 {swbf2}: {unpushed} without a push, {:?}", tally(&arena));
+        assert!(unpushed >= 1, "swbf2 {swbf2}: a gathering ends with nobody free to go in");
+    }
+}
+
+#[test]
+fn the_trace_tells_a_capture_after_a_flank_came_in_from_one_that_only_had_a_flank() {
+    for swbf2 in [false, true] {
+        for comes_in in [true, false] {
+            let setup = Setup { swbf2, ..PLAIN };
+            let mut bots = column(8);
+            bots.push(guard());
+            let (mut arena, post) = setup.arena(&bots);
+            for i in 0..8 { send(&mut arena, i, post); }
+            arena.activate();
+            let mut trace = AttackTrace::default();
+            let mut tick = 0;
+            let mut step = |arena: &mut Arena| {
+                arena.step_one();
+                tick += 1;
+                trace.sample(&arena.w, tick);
+                assert!(tick < 70 * 60, "swbf2 {swbf2}: a group goes round");
+            };
+            let on_flank = |arena: &Arena, bot: usize| marching(arena, bot) == Some(Task::Flank);
+            while !(0..8).any(|i| on_flank(&arena, i)) { step(&mut arena); }
+            if comes_in {
+                while !(0..8).any(|i| on_flank(&arena, i) && in_post(setup.at(&arena, i))) { step(&mut arena); }
+                let meter = arena.w.sim.store.post.get_mut(post).unwrap();
+                (meter.neutralize_time, meter.capture_time) = (1.0, 1.0);
+                while arena.w.sim.store.post.get(post).unwrap().team != 1.0 { step(&mut arena); }
+            } else {
+                // The post falls to their side while the group is still on its way.
+                for _ in 0..30 { step(&mut arena); }
+                arena.w.sim.store.post.get_mut(post).unwrap().team = 1.0;
+            }
+            for _ in 0..20 { step(&mut arena); }
+            let report = trace.report(&arena.w, "arena");
+            println!("{report}");
+            let sums = report.lines().find(|line| line.starts_with("attacks arena side 1:")).unwrap();
+            let after = u32::from(comes_in);
+            let tail = format!(" flanked 1 of_them_taken 1 flank_entered {after} taken_after_flank_entry {after} taken_without_flank_entry {}", 1 - after);
+            assert!(sums.ends_with(&tail), "swbf2 {swbf2}: {sums}");
         }
     }
 }

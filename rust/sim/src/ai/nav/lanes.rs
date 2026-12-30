@@ -372,10 +372,12 @@ impl Lanes {
         };
         let mut at = graph.grounded(from);
         add(&mut way, at);
+        // He may walk away from a place he stands at, on this way as on one round it.
+        let mut clear = self.leaves(graph, at, graph.hub(hub).0);
         loop {
             let next = graph.hub(hub).0;
             add(&mut way, next);
-            if !self.passes(graph, at, next) {
+            if !clear {
                 return Some(way);
             }
             at = next;
@@ -384,6 +386,7 @@ impl Lanes {
             }
             let [a, b] = graph.ends(self.usual.arc[hub] as usize);
             hub = if a == hub { b } else { a };
+            clear = self.passes(graph, at, graph.hub(hub).0);
         }
         if self.passes(graph, at, self.goal) {
             return None;
@@ -588,6 +591,20 @@ mod tests {
             let round = lanes.lane(graph, at(60.0, 40.0)).unwrap();
             assert!(!round.stopped);
             assert_eq!(round.cost, round.usual);
+        });
+    }
+
+    #[test]
+    fn a_soldier_just_past_the_held_place_goes_on_and_is_not_on_a_way_round() {
+        both(|graph| {
+            let lanes = surveyed(graph, &[DOOR], &[]);
+            let lane = lanes.lane(graph, at(68.0, 0.0)).unwrap();
+            assert!(!lane.stopped, "the place is behind him");
+            assert_eq!((lane.cost, lane.usual), (22.0 + 2.0, 22.0 + 2.0));
+            assert_eq!(lanes.rally(graph, at(68.0, 0.0), 25.0), None);
+            // One before it who stands at the hub there has it ahead of him, and no other way.
+            assert_eq!(lanes.lane(graph, at(56.0, 0.0)), None);
+            assert_eq!(lanes.rally(graph, at(56.0, 0.0), 25.0), Some(at(56.0, 0.0)));
         });
     }
 

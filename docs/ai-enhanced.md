@@ -150,9 +150,10 @@ The bots of a side attack a post from what their own soldiers met on the way
   them (or all) are there, 14 s at most. One more than 80 m from that place is
   not called back to it. Those in a fight break it off for this, unless their
   enemy is within 15 m (25 m in the 2005 game). Then they and those at the door
-  go in together for 22 s. With fewer than two who can fall back, all go in from
-  where they are. They stop only for an enemy within 10 m (12 m in the 2005
-  game), and go on when he is farther than that. After two pushes in a row that
+  go in together for 22 s. With fewer than two who can fall back, all within 130
+  m of the post go in from where they are. They stop only for an enemy within 10
+  m (12 m in the 2005 game), and go on when he is farther than that. A gathering
+  that ends with nobody free to go in is no push. After two pushes in a row that
   nobody got in with, those beyond four draw another post.
 - **A post taken past an enemy** in the last 20 s keeps its nearest soldiers for
   25 s, 3 in the 2004 game and 4 in the 2005 game. The others go on at once. A
@@ -170,7 +171,10 @@ graph has no second way to offer and plays as before.
 
 `AttackTrace` writes down each attack of a prepared battle: first contact, first
 entry and from which side, the meter, the capture and how long it held, losses,
-and what the groups did. Run the same battles and seeds on two builds:
+and what the groups did. Its sums keep captures after a soldier of the group
+came in (`taken_after_flank_entry`) apart from captures of attacks that only
+sent one round (`taken_without_flank_entry`). Run the same battles and seeds on
+two builds:
 
 ```sh
 BFE_ATTACKS=bes2,mus1:cw:con BFE_ATTACK_SEEDS=1,2 \

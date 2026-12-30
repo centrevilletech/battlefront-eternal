@@ -170,6 +170,11 @@ impl Attacks {
     pub(crate) fn lost_at(&self, side: f64, post: usize) -> usize {
         self.find(side, post).map_or(0, |at| self.attacks[at].lost().count())
     }
+    /// How many pushes in a row the post threw back, and whether it is less wanted for it.
+    #[cfg(test)]
+    pub(crate) fn thrown_back_at(&self, side: f64, post: usize) -> (u8, bool) {
+        self.find(side, post).map_or((0, false), |at| (self.attacks[at].thrown_back, self.attacks[at].shunned_until > 0.0))
+    }
     fn march_of(&self, character: usize) -> Option<usize> {
         self.marches.iter().position(|m| m.character == character)
     }
@@ -707,16 +712,19 @@ impl Core {
         self.attack_pushes(w, at, Some(rally), now);
     }
 
-    /// Sends in the soldiers who gathered and those about the rally, or without one all who are outside, two at least.
+    /// Sends in the soldiers who gathered and those about the rally, or without one all outside who are about the post,
+    /// two at least.
     /// One with an enemy right on him stays in his fight.
     fn attack_pushes<W: AiWorld + ?Sized>(&mut self, w: &mut W, at: usize, rally: Option<Vec3>, now: f64) {
         let (side, post) = (self.objectives.attacks.attacks[at].side, self.objectives.attacks.attacks[at].post);
         let mut pushers = w.recruit_buffer();
+        let snap = w.post(post);
+        let center = goals::objective_center(&snap);
         for character in 0..self.character_count {
             let Some((_, position)) = self.attacker(w, character, post, side).filter(|_| self.can_set_out(character)) else { continue };
             let gathering = self.objectives.attacks.march_of(character).is_some();
-            let with_them = gathering || rally.is_none_or(|rally| flat(position, rally) < RALLY * 1.6);
-            if with_them && !goals::post_contains(&w.post(post), position) && !self.is_pinned(w, character, position, Task::Push) {
+            let with_them = gathering || flat(position, center) <= SIGHT && rally.is_none_or(|rally| flat(position, rally) < RALLY * 1.6);
+            if with_them && !goals::post_contains(&snap, position) && !self.is_pinned(w, character, position, Task::Push) {
                 pushers.push((0.0, character));
             }
         }
@@ -727,11 +735,18 @@ impl Core {
         for &(_, character) in pushers.iter() {
             pushed += u32::from(self.march_starts(w, character, (side, post), Task::Push, &Lane::default(), now + PUSHING, now));
         }
-        self.objectives.attacks.marches.retain(|m| m.side != side || m.post != post || m.task != Task::Gather);
+        while let Some(left) = self.objectives.attacks.marches.iter().position(|m| m.side == side && m.post == post && m.task == Task::Gather) {
+            self.march_ends(w, left);
+        }
         let attack = &mut self.objectives.attacks.attacks[at];
+        if pushed == 0 {
+            // Every one of them has an enemy on him or another order: nobody was thrown back.
+            attack.next_at = now + 6.0;
+            return;
+        }
         attack.thrown_back += 1;
         attack.pushing = true;
-        self.objectives.attacks.tally.pushes += u32::from(pushed > 0);
+        self.objectives.attacks.tally.pushes += 1;
     }
 
     fn attack_recalls<W: AiWorld + ?Sized>(&mut self, w: &mut W, side: f64, post: usize) {
