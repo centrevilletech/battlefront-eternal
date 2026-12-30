@@ -363,9 +363,7 @@ impl Live {
                 facts.side.clone_from(&meta.side);
             }
         }
-        // The 2005 game names a post by the number its spawn map prints beside
-        // it (legend "Command Post"): the HUD gives each post "Command Post 3"
-        // (post_names), never its mission label.
+        // Use the same place name or numbered caption as capture messages.
         admit_posts(port, hud.ground_posts().0);
     }
 }

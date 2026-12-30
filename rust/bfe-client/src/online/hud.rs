@@ -140,8 +140,7 @@ pub fn post_change_line(strings: &HashMap<String, String>, change: &PostChange, 
 
 #[derive(Clone, Debug)]
 pub struct HudPostMeta {
-    /// The large chart prints the authored HUD index, or the zero-based
-    /// mission order when the post opts in without assigning a number.
+    /// The large chart shares the post's positive number with the captions.
     pub map_number: Option<u32>,
     /// A hidden control zone can still be active and have a spawn path.
     pub mapped: bool,
@@ -378,6 +377,23 @@ struct Post{id:usize,row:[f64;P::WORDS],label:String,
     mobile: Option<(usize, Vec<MobileClass>)>,
 }
 impl Post {
+    // Neutral capture can retain partial progress after everyone leaves or
+    // while two teams contest it. Only a team moving the gauge gets a pulse.
+    fn map_attacker(&self) -> Option<u8> {
+        let owner = self.row[P::TEAM];
+        let changing = if owner == 0. {
+            self.row[P::PROGRESS] > 0. && self.row[P::CONTESTED] == 0.
+        } else {
+            self.row[P::NEUTRALIZE] > 0.
+        };
+        if !changing || self.row[P::ACTIVE] == 0. {
+            return None;
+        }
+        self.counts[..self.count].iter()
+            .find(|c| c[PC::COUNT] > 0. && c[PC::TEAM] != owner && c[PC::TEAM] > 0.)
+            .map(|c| c[PC::TEAM] as u8)
+    }
+
     // The capture region holds this point, while the post is in the battle
     // (at(): a destroyed post has no capture gauge).
     fn holds(&self,at:[f64;3])->bool {
@@ -1215,7 +1231,11 @@ impl Prepared {
             .unwrap_or("Command Post")
             .to_string();
         let map_name = content.content.battle.world.get("name").and_then(bfe_content::Value::as_str).unwrap_or("");
-        let facts = descs.iter().map(super::post_names::facts).collect::<Vec<_>>();
+        let mut facts = descs.iter().map(super::post_names::facts).collect::<Vec<_>>();
+        if family == bfe_family::GameFamily::Swbf2 {
+            let world = content.map["world"].as_str().unwrap_or("");
+            super::post_names::localize_2005(&mut facts, map_name, world, &result.strings);
+        }
         let post_names = super::post_names::post_names(family, map_name, &facts, &word);
         let ai_mission = bfe_content::mission::select_ai_mission(
             content.content.battle.ai_mission.as_ref(),
@@ -1299,7 +1319,7 @@ impl Prepared {
             let label = named.title;
             let y = d["matrix"][13].as_f64().unwrap_or(0.);
             let position = [row[P::X], y, row[P::Z]];
-            let map_number = facts[index].show_index.then_some(facts[index].index.unwrap_or(index as u32));
+            let map_number = named.number;
             result.post_meta.push(HudPostMeta {
                 map_number, mapped, id, name: name.clone(), display_name: label.clone(), position,
                 team: row[P::TEAM] as u8, active: true,
@@ -2012,6 +2032,11 @@ impl Hud {
     pub(crate) fn class_scale(&self, class: usize) -> f64 {
         self.targets.class(class).scale
     }
+    /// The displayed post and the team currently changing its ownership.
+    pub(crate) fn map_posts(&self) -> impl Iterator<Item = (&HudPostMeta, Option<u8>)> {
+        self.post_meta.iter().zip(self.posts.iter().map(Post::map_attacker))
+    }
+
     /// Placed map posts followed by command vehicles in pad order. A pad
     /// stays in the HUD even while its vehicle is awaiting a respawn.
     pub(crate) fn ground_posts(&self) -> (&[HudPostMeta], &[HudPostMeta]) {
@@ -4150,6 +4175,36 @@ pub(super) mod heading_tests {
         };
         assert!((cone(None).to_radians().cos() - 0.9).abs() < 1e-12);
         assert_eq!(cone(Some(0)), 10.);
+    }
+
+    #[test]
+    fn a_post_warns_only_while_an_attacking_team_is_present() {
+        use super::{Post, P, PC};
+        let mut post = Post { id: 1, row: [0.; P::WORDS], label: String::new(), map: String::new(),
+            region: None, counts: [[0.; PC::WORDS]; 8], count: 2, building: false, seen: None, mobile: None };
+        post.row[P::ACTIVE] = 1.;
+        post.row[P::TEAM] = 1.;
+        post.counts[0][PC::TEAM] = 1.;
+        post.counts[1][PC::TEAM] = 2.;
+        post.counts[1][PC::COUNT] = 1.;
+        assert_eq!(post.map_attacker(), None);
+        post.row[P::NEUTRALIZE] = 0.2;
+        assert_eq!(post.map_attacker(), Some(2));
+        post.row[P::TEAM] = 0.;
+        post.row[P::NEUTRALIZE] = 0.;
+        post.row[P::TOWARD] = 2.;
+        post.row[P::PROGRESS] = 0.4;
+        assert_eq!(post.map_attacker(), Some(2));
+        post.counts[1][PC::COUNT] = 0.;
+        assert_eq!(post.map_attacker(), None, "progress can remain when everyone leaves");
+        post.counts[0][PC::COUNT] = 1.;
+        assert_eq!(post.map_attacker(), Some(1), "reversing the previous team's progress");
+        post.row[P::CONTESTED] = 1.;
+        post.counts[1][PC::COUNT] = 1.;
+        assert_eq!(post.map_attacker(), None, "neutral capture paused");
+        post.row[P::TEAM] = 1.;
+        post.row[P::PROGRESS] = 0.;
+        assert_eq!(post.map_attacker(), None);
     }
 
     #[test]

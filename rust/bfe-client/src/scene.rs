@@ -20,6 +20,7 @@ use glow::HasContext;
 use std::path::Path;
 use three::{CoordinateSystem, Matrix4, Vector3};
 
+mod chart;
 mod infantry;
 mod targets;
 mod terrain;
@@ -645,6 +646,7 @@ pub(crate) use bfe_render::profile::CpuSample;
 pub use crate::particle_worker::install as set_particle_loading_context;
 
 pub(crate) struct FlightChart {
+    half_turn: bool,
     pub symbols: std::collections::BTreeMap<u32, String>,
     pub path: String,
     pub center: [f64; 2],
@@ -652,10 +654,30 @@ pub(crate) struct FlightChart {
 }
 
 impl FlightChart {
-    fn read(content: &bfe_content_native::BattleContent) -> Option<Self> {
-        let world = content.map["world"].as_str()?;
-        let path = content.map["textures"].get(format!("{world}_map"))?.as_str()?;
-        let regions = content.content.battle.world.get("regions")?.as_array()?;
+    fn frame(world: &bfe_content::Value) -> Option<([f64; 2], [f64; 2])> {
+        if let Some(frame) = Self::bounds(world) {
+            return Some(frame);
+        }
+        // Without a map box, the picture covers the placed posts of the
+        // selected mission with 100 metres of margin on the longer axis.
+        // Include hidden posts, but never let a moving spawn shift the map.
+        let mut low = [f64::INFINITY; 2];
+        let mut high = [f64::NEG_INFINITY; 2];
+        for post in world.get("commandPosts")?.as_array()? {
+            let Some(matrix) = post.get("matrix").and_then(bfe_content::Value::as_array) else { continue };
+            let [Some(x), Some(z)] = [12, 14].map(|i| matrix.get(i).and_then(bfe_content::Value::as_f64)) else { continue };
+            for (axis, value) in [x, z].into_iter().enumerate() {
+                low[axis] = low[axis].min(value);
+                high[axis] = high[axis].max(value);
+            }
+        }
+        let center = [0, 1].map(|i| (low[i] + high[i]) * 0.5);
+        let half = (high[0] - low[0]).max(high[1] - low[1]) * 0.5 + 100.;
+        (half.is_finite() && center.iter().all(|v| v.is_finite())).then_some((center, [half; 2]))
+    }
+
+    fn bounds(world: &bfe_content::Value) -> Option<([f64; 2], [f64; 2])> {
+        let regions = world.get("regions")?.as_array()?;
         let bounds = regions.iter().find(|r| {
             r.get("name").and_then(bfe_content::Value::as_str)
                 .is_some_and(|s| s.eq_ignore_ascii_case("mapbounds"))
@@ -666,6 +688,13 @@ impl FlightChart {
         if !half.iter().all(|v| v.is_finite() && *v > 0.) || !center.iter().all(|v| v.is_finite()) {
             return None;
         }
+        Some((center, half))
+    }
+
+    fn read(content: &bfe_content_native::BattleContent) -> Option<Self> {
+        let world = content.map["world"].as_str()?;
+        let path = content.map["textures"].get(format!("{world}_map"))?.as_str()?;
+        let (center, half) = Self::frame(&content.content.battle.world)?;
         let mut symbols = std::collections::BTreeMap::new();
         for side in &content.content.battle.sides {
             let Some(units) = side.units.as_object() else { continue };
@@ -677,8 +706,24 @@ impl FlightChart {
                 }
             }
         }
-        Some(Self { path: path.to_owned(), center, half, symbols })
+        let half_turn = chart::turned(content).unwrap_or(false);
+        Some(Self { path: path.to_owned(), center, half, symbols, half_turn })
     }
+}
+
+#[test]
+fn chart_without_bounds_uses_the_placed_posts_in_the_selected_layers() {
+    let frame = |json: &str| FlightChart::frame(&bfe_content::json::parse(json).unwrap());
+    let posts = r#""commandPosts":[
+        {"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,-480,0,90,1]},
+        {"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,-410,50,290,1]},
+        {"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,-390,0,120,1]}
+    ]"#;
+    let world = |regions| frame(&format!("{{{posts}, \"regions\":{regions}}}"));
+    assert_eq!(world("[]"), Some(([-435., 190.], [200.; 2])));
+    let bounds = r#"[{"name":"MapBounds","type":"box","position":[1,0,2],"size":[220,1,110]}]"#;
+    assert_eq!(world(bounds), Some(([1., 2.], [220., 110.])));
+    assert_eq!(frame(r#"{"regions":[],"commandPosts":[]}"#), None);
 }
 
 pub struct Scene {

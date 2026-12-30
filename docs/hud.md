@@ -98,7 +98,13 @@ The `battle_screens` example accepts a prepared root, a JSON observation sequenc
 
 In a vehicle the system icons are accompanied by the selected team's system names and hull percentages. Targeting a friendly ship switches the readout to that team. Destroyed components remain in their mission slots at zero hull. Mission objectives wrap at the current font's measured width. Only whole system rows that fit between the objectives, timers and lower target instruments are shown.
 
-In Battlefront II, a command post with `MapScale` set to zero stays off the small and expanded maps. The spawn map omits hidden auxiliary spawns and keeps deployment choices for the two player teams. A post can still appear without a number when its `HUDIndexDisplay` is off.
+In Battlefront II, a command post with `MapScale` set to zero stays off the small and expanded maps. The spawn map omits hidden auxiliary spawns and keeps deployment choices for the two player teams. A post can still appear without a number when its `HUDIndexDisplay` is off. A post without a positive HUD index takes the lowest free number in mission order. The expanded map and numbered captions use the same number. On added maps, deployment captions and capture messages use the post's display name or its localized place name when available.
+
+On the Battlefront II minimap and expanded map, a command post pulses toward the colour of the team neutralizing or capturing it once a second. An interrupted capture can leave a partly filled gauge. The warning stops while nobody is moving the gauge.
+
+Battlefront II uses the mission's `mapbounds` box to place the map picture. Without that box, the map centres on the extent of the placed command posts and adds 100 metres at each end of the longer axis to make a square.
+
+When the mission requests a half turn of the map picture with `SetMapNorthAngle(180)`, deployment and both in-game maps share the turned picture. The marker coordinates and headings stay in world space.
 
 The small map stays centred on the player and turns with their heading. Terrain, contacts and the north mark turn together under the upright field-of-view cone. Up to 128 contacts inside the circle are drawn. Headings interpolate along the shortest arc. An equipment name appears on a change of slot and fades on the viewport's schedule. An empty round count uses the unlimited-ammunition mesh. The recording can supply an image for equipment without a dedicated HUD icon. The example uploads that image. A model silhouette must already have been projected when the recording was prepared.
 
