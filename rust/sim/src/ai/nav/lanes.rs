@@ -106,6 +106,31 @@ impl Graph<'_> {
     fn level(self, a: f64, b: f64) -> bool {
         matches!(self, Self::Swbf2(_)) || v8math::abs(a - b) < FLOOR
     }
+
+    /// The height the graph gives the floor a point is on. Many 2004 graphs draw a deck far above or below where it
+    /// is (Cloud City's upper one 17 m too low), so heights compare on the graph only: of the links about the point
+    /// the one nearest to its height is its floor, and with none about, the nearest link.
+    pub fn floor(self, p: Vec3) -> f64 {
+        let Self::Swbf1(g) = self else { return p.y };
+        let (mut about, mut beside) = ((f64::INFINITY, p.y), (f64::INFINITY, p.y));
+        for arc in &g.arcs {
+            let (a, b) = (g.hubs[arc.a].pos(), g.hubs[arc.b].pos());
+            let at = between(a, b, nearest(a, b, p));
+            let (gap, rise) = (flat(at, p), v8math::abs(at.y - p.y));
+            if gap <= CLEARANCE && rise < about.0 {
+                about = (rise, at.y);
+            }
+            if gap < beside.0 {
+                beside = (gap, at.y);
+            }
+        }
+        if about.0.is_finite() { about.1 } else { beside.1 }
+    }
+
+    /// The point at the height the graph gives its floor.
+    fn grounded(self, p: Vec3) -> Vec3 {
+        Vec3::new(p.x, self.floor(p), p.z)
+    }
 }
 
 fn flat(a: Vec3, b: Vec3) -> f64 {
@@ -196,6 +221,15 @@ impl Lanes {
         })
     }
 
+    /// Whether a soldier at `a` can walk to `b`: one who stands near a place may walk away from it.
+    fn leaves(&self, graph: Graph<'_>, a: Vec3, b: Vec3) -> bool {
+        self.places.iter().all(|&(place, clearance)| {
+            let t = nearest(a, b, place);
+            let at = between(a, b, t);
+            t <= 0.0 || !graph.level(at.y, place.y) || flat(at, place) >= clearance
+        })
+    }
+
     /// Search back from the goal. False when the graph does not know it.
     pub fn survey(&mut self, graph: Graph<'_>, survey: &Survey<'_>) -> bool {
         self.surveyed = false;
@@ -206,13 +240,14 @@ impl Lanes {
         if ends == [None; 2] {
             return false;
         }
-        (self.goal, self.mask) = (survey.goal, survey.mask);
+        (self.goal, self.mask) = (graph.grounded(survey.goal), survey.mask);
         self.places.clear();
         for &place in survey.places.iter().take(16) {
             // A place at the post's own doorstep closes that doorstep, not the post.
             let clearance = v8math::min(CLEARANCE, flat(place, survey.goal) * 0.75);
-            self.places.push((place, clearance));
+            self.places.push((graph.grounded(place), clearance));
         }
+        let friends: Inline<Vec3, 32> = survey.friends.iter().take(32).map(|&p| graph.grounded(p)).collect();
         for arc in 0..graph.arcs() {
             if !graph.joined(arc) {
                 continue;
@@ -223,7 +258,7 @@ impl Lanes {
                     let at = between(a, b, nearest(a, b, **p));
                     graph.level(at.y, p.y) && flat(at, **p) < ALONG
                 };
-                survey.friends.iter().filter(along).count() as f64 * CROWD
+                friends.iter().filter(along).count() as f64 * CROWD
             } else {
                 f64::INFINITY
             };
@@ -276,10 +311,11 @@ impl Lanes {
     fn first(&self, graph: Graph<'_>, from: Vec3, clear: bool) -> Option<(usize, f64)> {
         let tree = if clear { &self.clear } else { &self.usual };
         let mut best: Option<(usize, f64)> = None;
+        let ground = if clear { graph.grounded(from) } else { from };
         for hub in graph.attach(from, self.mask, true).into_iter().flatten() {
             let at = graph.hub(hub).0;
             let cost = flat(from, at) + tree.cost[hub];
-            if cost.is_finite() && best.is_none_or(|(_, least)| cost < least) && (!clear || self.passes(graph, from, at)) {
+            if cost.is_finite() && best.is_none_or(|(_, least)| cost < least) && (!clear || self.leaves(graph, ground, at)) {
                 best = Some((hub, cost));
             }
         }
@@ -334,8 +370,8 @@ impl Lanes {
             }
             way.push(point);
         };
-        add(&mut way, from);
-        let mut at = from;
+        let mut at = graph.grounded(from);
+        add(&mut way, at);
         loop {
             let next = graph.hub(hub).0;
             add(&mut way, next);
@@ -368,7 +404,8 @@ impl Lanes {
         let mut stop = 1.0;
         for &(place, clearance) in &self.places {
             let t = nearest(a, b, place);
-            if flat(between(a, b, t), place) < clearance && t < stop {
+            let at = between(a, b, t);
+            if graph.level(at.y, place.y) && flat(at, place) < clearance && t < stop {
                 stop = t;
             }
         }
@@ -555,6 +592,17 @@ mod tests {
     }
 
     #[test]
+    fn a_soldier_at_the_held_place_can_turn_back_from_it_but_not_walk_through_it() {
+        both(|graph| {
+            let lanes = surveyed(graph, &[DOOR], &[]);
+            let lane = lanes.lane(graph, at(55.0, 0.0)).unwrap();
+            assert!(lane.stopped);
+            assert_eq!((lane.steps[0].at, lane.cost), (at(30.0, 0.0), 25.0 + 30.0 + 50.0 + 60.0 + 40.0 + 2.0));
+            assert!(!lanes.leaves(graph, at(55.0, 0.0), at(90.0, 0.0)));
+        });
+    }
+
+    #[test]
     fn teammates_on_a_way_make_it_dearer() {
         both(|graph| {
             let alone = surveyed(graph, &[DOOR], &[]).lane(graph, at(1.0, 0.0)).unwrap();
@@ -585,16 +633,42 @@ mod tests {
 
     #[test]
     fn a_2004_place_on_another_floor_closes_nothing_and_a_steep_link_is_cut_into_legs() {
-        let mut hubs = HUBS;
+        let mut hubs = HUBS.to_vec();
         hubs[4][1] = 20.0;
         hubs[5][1] = 20.0;
-        let graph = released(&hubs, &LINKS, 5.0);
+        // A yard under the upper way.
+        hubs.extend([[50.0, 0.0, 40.0], [70.0, 0.0, 40.0]]);
+        let mut links = LINKS.to_vec();
+        links.push((6, 7));
+        let graph = released(&hubs, &links, 5.0);
         let graph = Graph::Swbf1(&graph);
         let lanes = surveyed(graph, &[DOOR, at(60.0, 40.0)], &[]);
         let lane = lanes.lane(graph, at(1.0, 0.0)).unwrap();
         for pair in lane.steps.windows(2) {
             assert!(v8math::abs(pair[0].at.y - pair[1].at.y) <= RISE);
         }
+    }
+
+    #[test]
+    fn a_deck_the_2004_graph_draws_too_low_is_still_held_where_soldiers_were_stopped() {
+        // The soldiers and the post stand 17 m above the hubs, as on Cloud City's upper deck.
+        let graph = released(&HUBS, &LINKS, 5.0);
+        let graph = Graph::Swbf1(&graph);
+        let up = |p: Vec3| Vec3::new(p.x, 17.0, p.z);
+        let survey = |places: &[Vec3]| {
+            let mut lanes = Lanes::new(graph);
+            assert!(lanes.survey(graph, &Survey { goal: up(POST), places, friends: &[], mask: 1 }));
+            lanes
+        };
+        assert_eq!(graph.floor(up(DOOR)), 0.0);
+        let lane = survey(&[up(DOOR)]).lane(graph, up(at(1.0, 0.0))).unwrap();
+        assert!(lane.stopped);
+        assert!(lane.steps.iter().any(|s| s.at == at(90.0, 40.0)), "round by the other way");
+        let held = survey(&[up(DOOR), up(at(60.0, 40.0))]);
+        assert_eq!(held.lane(graph, up(at(1.0, 0.0))), None);
+        assert!(held.rally(graph, up(at(1.0, 0.0)), 25.0).is_some_and(|rally| flat(rally, DOOR) >= 25.0));
+        // A place at the post's own doorstep closes that doorstep.
+        assert!(survey(&[up(at(84.0, 0.0))]).lane(graph, up(at(1.0, 0.0))).unwrap().stopped);
     }
 
     #[test]

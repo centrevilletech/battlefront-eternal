@@ -694,6 +694,7 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     fn nav_survey(&mut self, goal: Vec3, places: &[Vec3], friends: &[Vec3]) -> bool { self.rows.state.navigation.nav.survey(goal, places, friends) }
     fn nav_lane(&self, from: Vec3) -> Option<crate::ai::nav::lanes::Lane> { self.rows.state.navigation.nav.lane(from) }
     fn nav_rally(&self, from: Vec3, back: f64) -> Option<Vec3> { self.rows.state.navigation.nav.rally(from, back) }
+    fn nav_floor(&self, point: Vec3) -> f64 { self.rows.state.navigation.nav.floor(point) }
     fn nav_clip_segment(&mut self, from: Vec3, to: Vec3, radius: f64, mask: f64) -> (bool, Vec3) { let mut end=to;let hit=self.rows.state.navigation.nav.barriers.obstruct(from,&mut end,radius,v8math::to_uint32(mask),None,None);(hit,end) }
     fn nav_in_danger_region(&mut self, point: Vec3, pad: f64) -> bool { let _=(point,pad);false }
     fn nav_query_hints(&mut self, mask: f64, center: Vec3, half_extent: f64, cap: f64, requester: Option<UKey>) -> List<usize> { self.rows.state.hints.as_ref().expect("prepared native hints").query(&self.rows.state.navigation.nav,v8math::to_uint32(mask),center,half_extent,cap,requester,self.facts.time) }

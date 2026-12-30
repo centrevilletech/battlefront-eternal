@@ -22,14 +22,21 @@ const SIGHT: f64 = 130.0;
 /// The soldiers an attack needs in a post nobody is seen to defend.
 const ENOUGH: f64 = 4.0;
 /// How much farther (metres) a way round may be than the held one: this much for the wait and the push the held one
-/// costs, and more for each soldier held up and each one fallen there, up to the most.
-const ROUND: f64 = 40.0;
+/// costs, which is what a soldier walks while the others gather, and more for each soldier held up and each one fallen
+/// there, up to the most.
+const ROUND: f64 = 70.0;
 const HELD_WORTH: f64 = 20.0;
 const LOST_WORTH: f64 = 40.0;
-const MOST_WORTH: f64 = 240.0;
+const MOST_WORTH: f64 = 120.0;
+/// The longest walk of a flank (metres). On a longer one the enemy has moved on before he is there.
+const FAR: f64 = 220.0;
+/// Two floors of a map (metres of height).
+const FLOOR: f64 = 6.0;
 /// How far before the held place soldiers gather, for how long, and how long they then push on.
 const RALLY: f64 = 25.0;
 const GATHERING: f64 = 14.0;
+/// From how far (metres) a soldier can be at the rally in that time.
+const IN_TIME: f64 = 80.0;
 const PUSHING: f64 = 22.0;
 /// How long a post that threw back two pushes is less wanted.
 const SHUNNED: f64 = 30.0;
@@ -67,6 +74,8 @@ pub(crate) struct Attack {
     side: f64,
     post: usize,
     reports: Inline<Report, 16>,
+    /// When one of the side's soldiers was last near the post, so that the side knows what is there.
+    looked_at: f64,
     /// When an enemy was last seen at the post or on the way to it.
     enemy_at: f64,
     /// No new plan before this.
@@ -146,10 +155,16 @@ impl Attacks {
             return None;
         }
         self.attacks.push(Attack {
-            side, post, reports: Inline::default(), enemy_at: f64::NEG_INFINITY, next_at: 0.0, sent: 0,
+            side, post, reports: Inline::default(), looked_at: f64::NEG_INFINITY, enemy_at: f64::NEG_INFINITY, next_at: 0.0, sent: 0,
             pushing: false, thrown_back: 0, shunned_until: 0.0, covered_until: 0.0,
         });
         Some(self.attacks.len() - 1)
+    }
+    /// Drop what the attacks know, but not their storage.
+    #[cfg(test)]
+    pub(crate) fn forget(&mut self) {
+        self.attacks.clear();
+        self.marches.clear();
     }
     #[cfg(test)]
     pub(crate) fn lost_at(&self, side: f64, post: usize) -> usize {
@@ -213,8 +228,8 @@ impl Core {
     /// How near an enemy must be for a soldier on a march to stop for him.
     fn stops_within(&self, task: Task) -> f64 {
         match (task, self.options.swbf2) {
-            (Task::Flank | Task::Gather, false) => 15.0,
-            (Task::Flank | Task::Gather, true) => 25.0,
+            (Task::Flank, _) | (Task::Gather, false) => 15.0,
+            (Task::Gather, true) => 25.0,
             (Task::Push, false) => 10.0,
             (Task::Push, true) => 12.0,
         }
@@ -300,7 +315,13 @@ impl Core {
         let march = &mut self.objectives.attacks.marches[march];
         march.nearest = f64::INFINITY;
         march.nearer_at = now;
-        self.helper_goto(w, ci, step.at, super::world::GotoMode::Route);
+        // The step has the height its floor has in the planning graph. A 2004 walk is told the soldier's own, or it
+        // takes the step for one on another floor and goes there by the route tables.
+        let to = start.map_or(step.at, |at| {
+            let rise = step.at.y - w.nav_floor(at);
+            if self.options.swbf2 || v8math::abs(rise) >= FLOOR + 2.0 { step.at } else { Vec3::new(step.at.x, at.y + rise, step.at.z) }
+        });
+        self.helper_goto(w, ci, to, super::world::GotoMode::Route);
         true
     }
 
@@ -312,15 +333,16 @@ impl Core {
         let post = self.objectives.attacks.marches[at].post;
         let (arrived, failed) = self.controllers[ci].agent.as_ref().map_or((false, false), |a| (a.helper_arrived(), a.helper_failed()));
         let gap = flat(position, step.at);
-        let near = self.options.swbf2 || v8math::abs(position.y - step.at.y) < 6.0;
+        // A walk ends short of a step that stands in a barrier.
+        let reached = gap <= if arrived && !failed { step.reach + 4.0 } else { step.reach }
+            && (self.options.swbf2 || v8math::abs(position.y - step.at.y) < FLOOR || v8math::abs(w.nav_floor(position) - step.at.y) < FLOOR);
         let march = &mut self.objectives.attacks.marches[at];
         if goals::post_contains(&w.post(post), position) {
             march.next = march.steps.len();
             self.approach(w, d, ci);
             return;
         }
-        // A walk ends short of a step that stands in a barrier.
-        if near && gap <= if arrived && !failed { step.reach + 4.0 } else { step.reach } {
+        if reached {
             if march.task != Task::Gather {
                 march.next += 1;
                 march.tries = 0;
@@ -445,6 +467,12 @@ impl Core {
             if there.is_none() || inside || late {
                 self.march_ends(w, at);
             } else {
+                // A fight he stopped for has drawn him away from his enemy, or lost sight of him: on he goes.
+                if let Some((_, position)) = there.filter(|_| march.task != Task::Gather && self.fights(march.character)) {
+                    if self.can_set_out(march.character) && !self.is_pinned(w, march.character, position, march.task) {
+                        self.sets_out(w, march.character, march.post);
+                    }
+                }
                 at += 1;
             }
         }
@@ -454,7 +482,7 @@ impl Core {
             attack.reports.retain(|r| now - r.at < if r.sight == Sight::Failed { FAILED } else { FRESH });
             let (side, post) = (attack.side, attack.post);
             let idle = attack.reports.is_empty() && now >= attack.shunned_until && now >= attack.covered_until
-                && now - attack.enemy_at > FRESH;
+                && now - attack.enemy_at > FRESH && now - attack.looked_at > FRESH;
             let running = self.objectives.attacks.on_march(side, post).next().is_some();
             if idle && !running {
                 self.objectives.attacks.attacks.swap_remove(at);
@@ -483,8 +511,14 @@ impl Core {
             return;
         }
         let center = goals::objective_center(&snap);
-        if flat(body.position, center) > SIGHT {
+        let away = flat(body.position, center);
+        if away > SIGHT {
             return;
+        }
+        if away <= APPROACH {
+            if let Some(at) = self.objectives.attacks.open(side, post) {
+                self.objectives.attacks.attacks[at].looked_at = now;
+            }
         }
         if self.combat_retained(w, ci, |w| w.combat_current_target(ci)).is_none() {
             return;
@@ -501,6 +535,8 @@ impl Core {
             v::add(enemy, v::scale(v::sub(body.position, enemy), share))
         };
         let near = v8math::min(15.0, gap * 0.5);
+        // With the post between them the enemy holds no part of his way: he only has to walk in.
+        let across = goals::post_contains(&snap, before(near)) && !goals::post_contains(&snap, enemy);
         let place = [near, 15.0, 25.0].into_iter().map(before).find(|p| !goals::post_contains(&snap, *p)).unwrap_or(body.position);
         if flat(place, center) > APPROACH {
             return;
@@ -508,7 +544,7 @@ impl Core {
         let Some(at) = self.objectives.attacks.open(side, post) else { return };
         let attack = &mut self.objectives.attacks.attacks[at];
         attack.enemy_at = now;
-        if goals::post_contains(&snap, body.position) {
+        if across || goals::post_contains(&snap, body.position) {
             return;
         }
         let sight = if self.controllers[ci].fsm.state == 2.0 { Sight::Held } else { Sight::Seen };
@@ -566,6 +602,8 @@ impl Core {
             }
             return;
         }
+        // The plan is for those about the post. One on the other side of the map comes too late for it.
+        force.retain(|&(away, _)| away <= SIGHT);
         if inside || now < attack.next_at || !attack.pressed() || force.len() < 2 {
             return;
         }
@@ -582,7 +620,7 @@ impl Core {
             }
             let Some(lane) = w.nav_lane(position) else { continue };
             // One whose own way is clear comes in by it without being sent.
-            if lane.stopped && lane.cost <= lane.usual + worth && !self.is_pinned(w, character, position, Task::Flank) {
+            if lane.stopped && lane.cost <= v8math::min(lane.usual + worth, FAR) && !self.is_pinned(w, character, position, Task::Flank) {
                 // Those behind go first; one in a fight has to break it off.
                 round.push((lane.cost + if self.fights(character) { 60.0 } else { 0.0 }, character));
             }
@@ -605,7 +643,7 @@ impl Core {
             round.clear();
             for &(_, character) in force.iter() {
                 let Some((_, position)) = self.attacker(w, character, post, side).filter(|_| self.can_set_out(character)) else { continue };
-                if w.nav_rally(position, RALLY).is_some() && !self.is_pinned(w, character, position, Task::Gather) {
+                if w.nav_rally(position, RALLY).is_some_and(|rally| flat(position, rally) <= IN_TIME) && !self.is_pinned(w, character, position, Task::Gather) {
                     round.push((0.0, character));
                 }
             }
@@ -630,7 +668,9 @@ impl Core {
     fn march_starts<W: AiWorld + ?Sized>(
         &mut self, w: &mut W, character: usize, (side, post): (f64, usize), task: Task, lane: &Lane, until: f64, now: f64,
     ) -> bool {
-        let Some(ci) = self.controller_of_character(character).filter(|_| self.can_set_out(character)) else { return false };
+        if self.controller_of_character(character).is_none() || !self.can_set_out(character) {
+            return false;
+        }
         let marches = &mut self.objectives.attacks.marches;
         marches.retain(|m| m.character != character);
         if marches.len() == marches.capacity() {
@@ -639,11 +679,16 @@ impl Core {
         marches.push(March {
             character, post, side, task, steps: lane.steps, next: 0, until, there: false, nearest: f64::INFINITY, nearer_at: now, tries: 0,
         });
-        // The order he has, given again: he leaves the fight he is in and sets out. Without the first, a battle whose
-        // rules queue orders (every 2005 one) would keep him in it until it ends.
+        self.sets_out(w, character, post);
+        true
+    }
+
+    /// The order he has, given again: he leaves the fight he is in and sets out. Without the first, a battle whose
+    /// rules queue orders (every 2005 one) would keep him in it until it ends.
+    fn sets_out<W: AiWorld + ?Sized>(&mut self, w: &mut W, character: usize, post: usize) {
+        let Some(ci) = self.controller_of_character(character) else { return };
         goal_orders::leave_fight(&mut self.controllers[ci].commands);
         self.objectives_publish(w, character, Some(post));
-        true
     }
 
     /// Those at the rally push in when enough are there or the wait is over, with the ones who held the way.
@@ -724,8 +769,8 @@ impl Core {
         (w.time() < self.objectives.attacks.attacks[at].covered_until).then_some(if self.options.swbf2 { 4.0 } else { 3.0 })
     }
 
-    /// How the soldiers already sent to a post change its weight for one more: a post nobody is seen to defend
-    /// needs only so many, and one that threw back two pushes waits.
+    /// How the soldiers already sent to a post change its weight for one more. A post where soldiers of the side found
+    /// nobody needs only so many, and one that threw back two pushes waits.
     pub(super) fn attack_weight<W: AiWorld + ?Sized>(&self, w: &W, post: usize, team: f64, crowd: f64) -> f64 {
         let crowded = if crowd > 6.0 { 1.0 / (1.0 + (crowd - 6.0) / 6.0) } else { 1.0 };
         if !self.can_be_entered(&w.post(post)) {
@@ -733,7 +778,7 @@ impl Core {
         }
         let attack = self.objectives.attacks.find(w.capture_team(team), post).map(|at| &self.objectives.attacks.attacks[at]);
         let now = w.time();
-        if attack.is_none_or(|a| now - a.enemy_at > FRESH) {
+        if attack.is_some_and(|a| now - a.looked_at <= FRESH && now - a.enemy_at > FRESH) {
             return if crowd < ENOUGH { 1.0 } else { 1.0 / (2.0 + crowd - ENOUGH) };
         }
         crowded * if attack.is_some_and(|a| now < a.shunned_until) { 0.3 } else { 1.0 }
@@ -767,7 +812,10 @@ mod tests {
         for second in [2.0, 3.0] { attack.report(report(Sight::Held, 0, second)); }
         assert_eq!((attack.pressed(), attack.worth()), (true, ROUND + HELD_WORTH));
         attack.report(report(Sight::Lost, 1, 4.0));
-        assert_eq!(attack.worth(), ROUND + HELD_WORTH + LOST_WORTH);
+        assert_eq!(attack.worth(), MOST_WORTH, "never farther than the most");
+        attack.reports.clear();
+        attack.report(report(Sight::Lost, 1, 4.0));
+        assert_eq!(attack.worth(), ROUND + LOST_WORTH);
     }
 
     fn fighting(mode: f64) -> CommandQueue {

@@ -989,6 +989,7 @@ pub trait AiWorld: Characters {
     fn nav_survey(&mut self, _goal: Vec3, _places: &[Vec3], _friends: &[Vec3]) -> bool { false }
     fn nav_lane(&self, _from: Vec3) -> Option<crate::ai::nav::lanes::Lane> { None }
     fn nav_rally(&self, _from: Vec3, _back: f64) -> Option<Vec3> { None }
+    fn nav_floor(&self, point: Vec3) -> f64 { point.y }
     fn nav_clip_segment(&mut self, from: Vec3, to: Vec3, radius: f64, mask: f64) -> (bool, Vec3);
     fn nav_in_danger_region(&mut self, point: Vec3, pad: f64) -> bool;
     fn nav_query_hints(&mut self, mask: f64, center: Vec3, half_extent: f64, cap: f64, requester: Option<UKey>) -> List<usize>;

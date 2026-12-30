@@ -140,6 +140,11 @@ impl MapNavigation {
         self.lanes.as_ref()?.lane(self.planning_graph()?, from)
     }
 
+    /// The height the planning graph gives the floor a point is on ([`Graph::floor`]).
+    pub fn floor(&self, point: Vec3) -> f64 {
+        self.planning_graph().map_or(point.y, |graph| graph.floor(point))
+    }
+
     /// The last survey's place to gather, for a soldier at `from` ([`Lanes::rally`]).
     pub fn rally(&self, from: Vec3, back: f64) -> Option<Vec3> {
         self.lanes.as_ref()?.rally(self.planning_graph()?, from, back)

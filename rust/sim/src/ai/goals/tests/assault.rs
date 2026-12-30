@@ -35,9 +35,11 @@ struct Setup {
     /// The attackers are team 2 and come from the other end of the map.
     mirrored: bool,
     side_door: bool,
+    /// The height the planning graph gives the floor, which is at 0.
+    drawn: f64,
 }
 
-const PLAIN: Setup = Setup { swbf2: false, enhanced: true, mirrored: false, side_door: true };
+const PLAIN: Setup = Setup { swbf2: false, enhanced: true, mirrored: false, side_door: true, drawn: 0.0 };
 
 impl Setup {
     fn sign(self) -> f64 { if self.mirrored { -1.0 } else { 1.0 } }
@@ -46,7 +48,7 @@ impl Setup {
         let s = self.sign();
         BotSpec {
             team: if self.mirrored && spec.team != 0.0 { 3.0 - spec.team } else { spec.team },
-            pos: [spec.pos[0] * s, 0.0, spec.pos[2] * s], ..spec
+            pos: [spec.pos[0] * s, 0.0, spec.pos[2] * s], yaw: spec.yaw + if self.mirrored { std::f64::consts::PI } else { 0.0 }, ..spec
         }
     }
     /// The room, its ways and the enemy's post in it. The bots stand as given for the plain side.
@@ -56,10 +58,14 @@ impl Setup {
             .map(|wall| wall.map(|v| v * s as f32)).collect();
         Arena::next_walls(&walls);
         let bots: Vec<_> = bots.iter().map(|&bot| self.place(bot)).collect();
-        let hubs = HUBS.map(|[x, y, z]| [x * s, y, z * s]);
+        let hubs = HUBS.map(|[x, y, z]| [x * s, y + self.drawn, z * s]);
         let links: Vec<_> = FRONT.into_iter().chain(SIDE.into_iter().filter(|_| self.side_door)).collect();
         if self.swbf2 { Arena::next_sequel_plan(&hubs, &links, 4.0); }
         let mut arena = battle(self.swbf2, self.enhanced, &bots);
+        // Bots pass over a body all their ammunition could not halve: one that is not to fall has an ordinary most.
+        for (i, _) in bots.iter().enumerate().filter(|(_, bot)| bot.human) {
+            arena.w.sim.store.unit.get_mut(arena.units[i]).unwrap().combat.max_health = 250.0;
+        }
         if !self.swbf2 { arena.plan(&hubs, &links, 4.0); }
         let post = add_post(&mut arena, 3.0 - self.attackers(), POST[0] * s, POST[1], REGION);
         (arena, post)
@@ -167,6 +173,28 @@ fn a_held_door_sends_a_small_group_in_by_the_other_one_and_leaves_the_rest_in_fr
 }
 
 #[test]
+fn soldiers_flank_and_gather_on_a_deck_the_2004_graph_draws_too_low() {
+    // Cloud City's upper deck stands 17 m above its hubs.
+    for side_door in [true, false] {
+        let setup = Setup { side_door, drawn: -17.0, ..PLAIN };
+        let mut bots = column(8);
+        bots.push(guard());
+        let (mut arena, post) = setup.arena(&bots);
+        for i in 0..8 { send(&mut arena, i, post); }
+        arena.activate();
+        let seen = watch(setup, &mut arena, post, 8, 70);
+        let done = tally(&arena);
+        println!("drawn low, side door {side_door}: {seen:?} {done:?}");
+        assert_eq!(done.failed_ways, 0, "they reach each point of the way");
+        if side_door {
+            assert!(seen.by_side.len() >= 2 && done.flankers_in >= 2);
+        } else {
+            assert!(done.gathers >= 1 && done.pushes >= 1);
+        }
+    }
+}
+
+#[test]
 fn the_same_battle_without_the_lane_search_stays_at_the_door() {
     // The setup itself brings nobody in by the side door: only the decision does.
     for swbf2 in [false, true] {
@@ -259,7 +287,7 @@ fn those_who_come_by_the_other_way_already_are_not_sent_round_it() {
         let setup = Setup { swbf2, ..PLAIN };
         // Six at the held front door; two whose own way leads by the side door.
         let mut bots = column(6);
-        bots.extend([soldier(1.0, 12.0, 30.0), soldier(1.0, 12.0, 33.0)]);
+        bots.extend([soldier(1.0, 46.0, 36.0), soldier(1.0, 46.0, 39.0)]);
         bots.push(guard());
         let (mut arena, post) = setup.arena(&bots);
         for i in 0..8 { send(&mut arena, i, post); }
@@ -271,6 +299,29 @@ fn those_who_come_by_the_other_way_already_are_not_sent_round_it() {
             for (i, came) in came.iter_mut().enumerate() { let at = setup.at(&arena, i); *came |= at[0] > 50.0 && at[1] < 19.0; }
         }
         assert!(came[6] && came[7], "swbf2 {swbf2}: and come in by it");
+    }
+}
+
+#[test]
+fn an_enemy_across_the_post_holds_no_way_to_it() {
+    for swbf2 in [false, true] {
+        let setup = Setup { swbf2, ..PLAIN };
+        // They stand 2 m from the post inside the room, and see the enemy in the front door across it.
+        let mut bots: Vec<_> = (0..4).map(|i| BotSpec {
+            yaw: -std::f64::consts::FRAC_PI_2, ..soldier(1.0, 70.0, f64::from(i) * 1.5 - 2.25)
+        }).collect();
+        bots.push(guard());
+        let (mut arena, post) = setup.arena(&bots);
+        for i in 0..4 { send(&mut arena, i, post); }
+        arena.activate();
+        let mut fought = false;
+        for _ in 0..30 * 60 {
+            arena.step_one();
+            fought |= (0..4).any(|i| arena.controller(i).fsm.state == state::COMBAT);
+            assert!((0..4).all(|i| marching(&arena, i).is_none()), "swbf2 {swbf2}: nobody is sent out to come in again");
+        }
+        // A 2004 bot keeps to the capture unless an enemy is nearer than this one.
+        assert!(fought || !swbf2, "they fight him");
     }
 }
 
@@ -333,23 +384,32 @@ fn a_column_that_is_all_in_the_fight_breaks_off_and_pushes_together() {
     for (swbf2, nearest) in [(false, 28.5), (true, 28.5), (true, 6.0)] {
         for mirrored in [false, true] {
             let setup = Setup { swbf2, mirrored, side_door: false, ..PLAIN };
-            let mut bots: Vec<_> = (0..6).map(|i| soldier(1.0, nearest - f64::from(i / 2) * 1.5, f64::from(i % 2) * 3.0 - 1.5)).collect();
+            // Side by side and facing the door, so that each sees the guard from the start.
+            let mut bots: Vec<_> = (0..6).map(|i| BotSpec {
+                yaw: std::f64::consts::FRAC_PI_2, ..soldier(1.0, nearest, f64::from(i) * 1.2 - 3.0)
+            }).collect();
             bots.push(guard());
             let (mut arena, post) = setup.arena(&bots);
             for i in 0..6 { send(&mut arena, i, post); }
             arena.activate();
-            let (mut fighting, mut began, mut together) = (0, None, 0);
+            // Nothing is decided before each of them is in the fight.
+            let fighting = |arena: &Arena| (0..6).filter(|&i| arena.controller(i).fsm.state == state::COMBAT).count();
+            let mut waited = 0;
+            while fighting(&arena) < 6 {
+                arena.w.ai.battle_mut().unwrap().runtime.core.objectives.attacks.forget();
+                arena.step_one();
+                waited += 1;
+                assert!(waited < 15 * 60, "swbf2 {swbf2}: the whole column gets into the fight, {} did", fighting(&arena));
+            }
+            assert!((0..6).all(|i| marching(&arena, i).is_none()));
+            let (mut began, mut together) = (None, 0);
             for tick in 0..60 * 60u32 {
                 arena.step_one();
-                if began.is_none() {
-                    fighting = fighting.max((0..6).filter(|&i| arena.controller(i).fsm.state == state::COMBAT).count());
-                    if (0..6).any(|i| marching(&arena, i).is_some()) { began = Some(tick / 60); }
-                }
+                if began.is_none() && (0..6).any(|i| marching(&arena, i).is_some()) { began = Some(tick / 60); }
                 together = together.max((0..6).filter(|&i| marching(&arena, i) == Some(Task::Push)).count());
             }
             let done = tally(&arena);
-            println!("all engaged swbf2 {swbf2} mirrored {mirrored} from {nearest}: {fighting} fought, began {began:?} s, {together} pushed, {done:?}");
-            assert_eq!(fighting, 6, "the whole column is in the fight");
+            println!("all engaged swbf2 {swbf2} mirrored {mirrored} from {nearest}: all fought after {waited} ticks, began {began:?} s, {together} pushed, {done:?}");
             assert!(began.is_some_and(|s| s <= 15), "it does not stay there");
             assert_eq!(done.flanks, 0);
             assert!(done.pushes >= 1 && together >= 3, "it pushes together");
@@ -464,6 +524,11 @@ fn those_who_took_a_post_past_an_enemy_leave_a_cover_and_send_the_rest_on() {
         }
         assert_eq!(fewest, cover, "swbf2 {}: it holds for twenty seconds", setup.swbf2);
         assert_eq!(tally(&arena).covers, 1);
+        // Then it goes on too, but for those still in a fight, and they when it ends.
+        arena.run(20 * 60);
+        let fights = |arena: &Arena, bot: usize| arena.controller(bot).fsm.state == state::COMBAT;
+        assert!((0..8).all(|i| !going_to(&arena, i, post) || fights(&arena, i)), "swbf2 {}: only a fight holds one", setup.swbf2);
+        arena.w.sim.store.unit.get_mut(arena.units[8]).unwrap().alive = false;
         arena.run(20 * 60);
         assert_eq!(count(&arena, 0..8, post), 0, "swbf2 {}: then it goes on too", setup.swbf2);
     });
@@ -566,6 +631,8 @@ fn replay(swbf2: bool, enhanced: bool, side_door: bool) -> (Vec<[u8; 8]>, usize,
     let mut bots = column(8);
     bots.push(guard());
     let (mut arena, post) = setup.arena(&bots);
+    // The post's own count of those in it grows when the first comes in, which Classic soldiers here never do.
+    arena.w.sim.store.post.get_mut(post).unwrap().counts.set(1.0, 0.0);
     for i in 0..8 { send(&mut arena, i, post); }
     arena.activate();
     arena.run(120);
