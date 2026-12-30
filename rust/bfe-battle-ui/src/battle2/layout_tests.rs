@@ -43,6 +43,43 @@ fn radar() -> (Screens, OwnedUiSurface, BattleView<'static>) {
 }
 
 #[test]
+fn hero_drain_between_health_corrections_does_not_refresh_the_damage_rim() {
+    let (mut screens, mut surface, mut view) = radar();
+    surface.textures.insert("scope".into(), 907);
+    view.aim.visible = false;
+    view.aim.scope = Some("scope");
+    // Online the hero can have the trooper role. Acknowledgements advance the
+    // battle every tick, health arrives every third tick, and one packet is lost.
+    let mut draw = |tick: u32, hit, loss| {
+        let correction = match tick / 3 * 3 {
+            6 => 3,
+            at => at,
+        };
+        view.tick = tick;
+        view.health_tick = Some(correction);
+        view.hurt_at = hit;
+        let health = &mut view.body.as_mut().unwrap().health;
+        health.maximum = 1200.;
+        health.value = Sample::steady(1200. - correction as f32 / 6. - loss);
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1920., 1080.], 0.);
+        let rim = &surface.batch.draws[1];
+        if rim.texture != surface.solid || rim.mask != 0 {
+            return 0.;
+        }
+        surface.batch.tint[(rim.first / 6 + 1) * 16 + 3]
+    };
+    for tick in 0..=12 {
+        assert_eq!(draw(tick, None, 0.), 0., "tick {tick}");
+    }
+    // A confirmed hit can precede the next correction, even when a kill heals the loss.
+    assert_eq!(draw(13, Some(13), 0.), 0.38);
+    assert_eq!(draw(32, Some(13), 0.), 0.19);
+    assert_eq!(draw(43, Some(13), 0.), 0.);
+    assert_eq!(draw(45, None, 1100.), 0.38, "unreported damage at low health");
+}
+
+#[test]
 fn incoming_hits_hold_one_fading_rim_above_the_scope_and_below_instruments() {
     let (mut screens, mut surface, mut view) = radar();
     surface.textures.insert("scope".into(), 907);

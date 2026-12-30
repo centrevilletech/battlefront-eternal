@@ -599,17 +599,18 @@ pub(super) struct Hurt {
 const HURT_DRAIN_PER_TICK: f32 = 10. / 60.;
 
 impl Hurt {
-    fn strength(&mut self, observed: Option<(Controlled, f32)>, hit: Option<u32>, tick: u32, fraction: f32) -> f64 {
-        let Some((subject, health)) = observed.filter(|(_, hp)| hp.is_finite()) else {
+    fn strength(&mut self, observed: Option<(Controlled, u32, f32)>, hit: Option<u32>, tick: u32, fraction: f32) -> f64 {
+        let Some((subject, sample_tick, health)) = observed.filter(|(_, _, hp)| hp.is_finite()) else {
             *self = Self::default();
             return 0.;
         };
         match self.seen {
-            Some((last_subject, last_tick, last)) if last_subject == subject && last_tick <= tick => {
-                // Corrections can change health on the same displayed tick. Ground hull
-                // health is already a fraction, so never apply the soldier's debit to it.
+            Some((last_subject, last_tick, last)) if last_subject == subject && last_tick <= sample_tick => {
+                // Input acknowledgements advance the battle clock between health corrections.
+                // Count the full drain between samples, even when drawn one tick apart.
+                // The margin covers rounding, which grows with the health of a mod's hero.
                 let threshold = if matches!(subject, Controlled::Soldier(_)) {
-                    HURT_DRAIN_PER_TICK * (tick - last_tick).max(1) as f32 + 1e-3
+                    HURT_DRAIN_PER_TICK * (sample_tick - last_tick).max(1) as f32 + 1e-3 + last * f32::EPSILON
                 } else {
                     0.
                 };
@@ -619,7 +620,8 @@ impl Hurt {
             }
             _ => self.since = None,
         }
-        self.seen = Some((subject, tick, health));
+        self.seen = observed;
+        self.since = self.since.filter(|&at| at <= tick);
         if matches!(subject, Controlled::Soldier(_)) {
             self.since = self.since.max(hit.filter(|&at| at <= tick));
         }
@@ -639,9 +641,9 @@ fn hurt(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Hurt) {
         } else {
             Controlled::Craft(vehicle.subject)
         };
-        Some((subject, vehicle.hull.value.current))
+        Some((subject, v.tick, vehicle.hull.value.current))
     } else {
-        v.body.map(|b| (Controlled::Soldier(b.subject), b.health.value.current))
+        v.body.map(|b| (Controlled::Soldier(b.subject), v.health_tick.unwrap_or(v.tick), b.health.value.current))
     };
     let strength = memory.strength(observed, v.hurt_at, v.tick, f);
     if strength <= 0. { return; }
@@ -656,29 +658,48 @@ fn hurt(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Hurt) {
 #[test]
 fn hurt_flash_skips_drain_and_clears_between_lives() {
     let mut hurt = Hurt::default();
-    let body = |generation, hp| Some((Controlled::Soldier(super::Subject { id: 1, generation }), hp));
-    assert_eq!(hurt.strength(body(1, 100.), None, 0, 0.), 0.);
-    assert_eq!(hurt.strength(body(1, 99.), None, 6, 0.), 0.);
-    assert_eq!(hurt.strength(body(1, 100.), None, 7, 0.), 0.);
-    assert_eq!(hurt.strength(body(1, 50.), None, 8, 0.), 1.);
-    assert_eq!(hurt.strength(body(1, 50.), None, 8, 0.5), 1.);
-    assert_eq!(hurt.strength(body(1, 50.), None, 38, 0.), 0.);
-    assert_eq!(hurt.strength(body(1, 40.), None, 38, 0.), 1., "same-tick correction");
-    assert_eq!(hurt.strength(body(2, 20.), None, 39, 0.), 0.);
-    assert_eq!(hurt.strength(body(2, 10.), None, 40, 0.), 1.);
+    let body = |generation, tick, hp| Some((Controlled::Soldier(super::Subject { id: 1, generation }), tick, hp));
+    assert_eq!(hurt.strength(body(1, 0, 100.), None, 0, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 6, 99.), None, 6, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 7, 100.), None, 7, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 8, 50.), None, 8, 0.), 1.);
+    assert_eq!(hurt.strength(body(1, 8, 50.), None, 8, 0.5), 1.);
+    assert_eq!(hurt.strength(body(1, 38, 50.), None, 38, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 38, 40.), None, 38, 0.), 1., "same-tick correction");
+    assert_eq!(hurt.strength(body(2, 39, 20.), None, 39, 0.), 0.);
+    assert_eq!(hurt.strength(body(2, 40, 10.), None, 40, 0.), 1.);
     assert_eq!(hurt.strength(None, None, 41, 0.), 0.);
-    assert_eq!(hurt.strength(body(2, 5.), None, 42, 0.), 0.);
+    assert_eq!(hurt.strength(body(2, 42, 5.), None, 42, 0.), 0.);
+}
+
+#[test]
+fn hero_drain_stays_clear_at_any_health_and_correction_interval() {
+    for (maximum, step) in [(1200., 1), (1200., 18), (20_000., 1), (20_000., 3), (1_000_000., 3)] {
+        let mut hurt = Hurt::default();
+        let mut body = |tick: u32, loss: f64, hit| {
+            let health = (maximum - f64::from(tick) / 6. - loss) as f32;
+            hurt.strength(Some((Controlled::Soldier(super::Subject::default()), tick, health)), hit, tick, 0.)
+        };
+        let last = step * 200;
+        for tick in (0..=last).step_by(step as usize) {
+            assert_eq!(body(tick, 0., None), 0., "{maximum} health, tick {tick}");
+        }
+        // One point lost beside the drain is still a hit without its record, and with it at any size.
+        assert_eq!(body(last + step, 1., None), 1., "{maximum} health");
+        assert_eq!(body(last + step + 60, 1., None), 0.);
+        assert_eq!(body(last + step + 61, 1.01, Some(last + step + 61)), 1.);
+    }
 }
 
 #[test]
 fn hurt_tracks_the_controlled_hull_without_inheriting_soldier_hits() {
     let mut hurt = Hurt::default();
     let id = super::Subject::default();
-    assert_eq!(hurt.strength(Some((Controlled::Soldier(id), 100.)), Some(10), 10, 0.), 1.);
+    assert_eq!(hurt.strength(Some((Controlled::Soldier(id), 10, 100.)), Some(10), 10, 0.), 1.);
     let mut tick = 11;
     for subject in [Controlled::Ground(id), Controlled::Craft(id), Controlled::Turret(id)] {
-        assert_eq!(hurt.strength(Some((subject, 0.8)), Some(10), tick, 0.), 0.);
-        assert_eq!(hurt.strength(Some((subject, 0.79)), Some(10), tick + 1, 0.), 1.);
+        assert_eq!(hurt.strength(Some((subject, tick, 0.8)), Some(10), tick, 0.), 0.);
+        assert_eq!(hurt.strength(Some((subject, tick + 1, 0.79)), Some(10), tick + 1, 0.), 1.);
         tick += 2;
     }
 }

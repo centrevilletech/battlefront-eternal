@@ -79,6 +79,7 @@ impl<'a> BattleView<'a> {
             map_image,
             teams,
             body: None,
+            health_tick: None,
             hurt_at: None,
             vehicle: None,
             aim: super::Aim::default(),
