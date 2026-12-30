@@ -2068,7 +2068,13 @@ up to 4,096 particles in a Battlefront II mission.
 The world’s named effect configuration can enable a camera-relative dust field.
 The mission pack keeps its texture, spawning distance and interval, lateral
 offsets, particle scale, reference speed, drift and speed-to-length ranges
-in `spaceDust`. The map can omit this block.
+in `spaceDust`. The map can omit this block. The player sees the dust only
+from his seat in a craft: it starts when a pilot's craft reaches its
+`MinSpeed`, or when a gunner's craft moves forward at more than 20 m/s, and
+stays until he leaves that seat. A spectator sees it for a craft he follows, by
+the pilot's rule. New streaks come by the craft's own velocity, so a landed
+craft makes none. There is none on foot, at a ship's gun, at the spawn screen
+or in a free camera.
 
 The same configuration can declare the world's bloom, `Effect("HDR")`, with
 `DownSizeFactor`, `NumBloomPasses`, `MaxTotalWeight`, `GlowThreshold` and

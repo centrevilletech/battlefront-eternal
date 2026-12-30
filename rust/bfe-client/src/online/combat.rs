@@ -563,6 +563,8 @@ pub struct Combat {
     pub map_effects: super::map_effects::MapEffects,
     /// The hulls' thrust, damage and death effects.
     pub hull_fx: super::hull_effects::HullEffects,
+    /// A spectator's view: the Space craft he follows (slot and life), if any. None for a player.
+    pub watched_craft: Option<Option<(usize, u32)>>,
     /// This frame's Space rounds drawn as the model their class names (a bomb's thermal
     /// detonator, a torpedo's missile): the round class's style and its world matrix.
     space_models: Vec<(usize, [f64; 16])>,
@@ -1442,6 +1444,7 @@ impl Combat {
             fish_radii,
             water_blasts: Vec::with_capacity(if content.fish.is_empty() { 0 } else { 2048 }),
             hull_fx: super::hull_effects::HullEffects::new(),
+            watched_craft: None,
             space_models: Vec::new(),
         })
     }
@@ -1923,6 +1926,7 @@ impl Combat {
                 tick,
                 &self.bolts[..self.top],
                 |key| key == FLOWN || cosmetics.iter().any(|c| c.key == key && c.flashed),
+                self.watched_craft,
                 &mut self.effects,
             );
             if self.trace && self.frame % 60 == 0 {

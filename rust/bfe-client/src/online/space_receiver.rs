@@ -183,6 +183,7 @@ struct FighterWireState {
     velocity: [f64; 3],
     health: f64,
     max_health: f64,
+    min_speed: f64,
     max_speed: f64,
 }
 
@@ -604,6 +605,7 @@ impl OnlineSpace {
                                 velocity: vel,
                                 health,
                                 max_health: profile.max_health,
+                                min_speed: profile.min_speed,
                                 max_speed: profile.max_speed,
                             });
                         }
@@ -1191,6 +1193,7 @@ impl OnlineSpace {
                 current: f.pose,
                 health: f.health,
                 max_health: f.max_health,
+                min_speed: f.min_speed,
                 max_speed: f.max_speed,
                 boost_speed: self.meta.data.profiles[f.profile].boost_speed,
                 thrusting: f.thrusting,
@@ -3555,6 +3558,7 @@ pub(crate) mod tests {
             velocity: [0.; 3],
             health: 250.0,
             max_health: 1000.0,
+            min_speed: 35.0,
             max_speed: 105.0,
         });
         f.weapon_locks[1] = SpaceLockState {

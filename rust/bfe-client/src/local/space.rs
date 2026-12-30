@@ -198,6 +198,7 @@ pub(crate) struct Hull {
     pub current: Pose,
     pub health: f64,
     pub max_health: f64,
+    pub min_speed: f64,
     pub max_speed: f64,
     pub boost_speed: f64,
     pub thrusting: bool,
@@ -747,6 +748,7 @@ impl Frame {
                 },
                 health: f.health,
                 max_health: f.max_health,
+                min_speed: profile.min_speed,
                 max_speed: profile.max_speed,
                 boost_speed: profile.boost_speed,
                 thrusting: matches!(

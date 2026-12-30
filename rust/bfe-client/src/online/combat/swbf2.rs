@@ -606,6 +606,7 @@ impl MissionEffects {
         tick: f64,
         bolts: &[Bolt],
         predicted_flashed: impl Fn(u32) -> bool,
+        watched: Option<Option<(usize, u32)>>,
         effects: &mut Spawner,
     ) {
         effects.begin_mount_frame();
@@ -630,6 +631,9 @@ impl MissionEffects {
             if let Some(dust) = &mut self.dust {
                 dust.reset();
             }
+        }
+        if let Some(dust) = &mut self.dust {
+            dust.ride(receiver.space.as_ref().and_then(|space| space.latest()), watched);
         }
         self.blast_lights.read(receiver);
         // A salvo can publish several pellets from one barrel, or retransmit a

@@ -1,7 +1,9 @@
 //! Camera-relative dust streaks from the world's SpaceDust effect.
 use super::{authored_json, BattleContent, Matrix4, Vector3};
+use crate::local::space::Frame;
 use crate::render_bridge::Bridge;
 use bfe_render::effects as draw;
+use bfe_sim::space::flight::SpaceFlightState;
 use jsrt::Mulberry32;
 use serde::Deserialize;
 
@@ -61,7 +63,8 @@ impl Field {
         self.fraction = 0.;
         self.random = Mulberry32::from_seed_u32(1);
     }
-    fn advance(&mut self, eye: Vector3, dt: f64) -> f64 {
+    /// Moves the dust on. New streaks come by the craft's `velocity`; the eye only says where.
+    fn advance(&mut self, eye: Vector3, velocity: Vector3, dt: f64) -> f64 {
         let Some(previous) = self.previous.replace(eye) else {
             return 0.;
         };
@@ -69,10 +72,9 @@ impl Field {
             return 0.;
         }
         let s = &self.settings;
-        let mut direction = eye;
-        direction.sub(&previous);
-        let distance = direction.length();
-        if distance > s.spawn_distance {
+        let mut moved = eye;
+        if moved.sub(&previous).length() > s.spawn_distance {
+            // A camera cut.
             self.motes.clear();
             self.fraction = 0.;
             return 0.;
@@ -83,11 +85,12 @@ impl Field {
             p.position.add_scaled_vector(&p.axis, drift * dt);
             p.left > 0.
         });
-        if distance == 0. {
+        let speed = velocity.length();
+        if speed <= 0. || !speed.is_finite() {
             return 0.;
         }
-        direction.multiply_scalar(1. / distance);
-        let speed = distance / dt;
+        let mut direction = velocity;
+        direction.multiply_scalar(1. / speed);
         let interval = s.spawn_delay * s.reference_speed / speed;
         let due = self.fraction + dt / interval;
         self.fraction = due.fract();
@@ -143,8 +146,49 @@ impl Field {
     }
 }
 
+/// The forward speed past which a craft raises dust for its gunners, in metres a second.
+const GUNNER_SPEED: f64 = 20.;
+
+/// The craft the camera belongs to in this frame.
+struct Ride {
+    /// Its slot, its life, and the seat (None for a spectator who follows it).
+    seat: (usize, u32, Option<u8>),
+    velocity: Vector3,
+    /// Whether it flies fast enough to raise the dust: its own MinSpeed, or a fixed forward speed for a gunner.
+    raises: bool,
+}
+
+impl Ride {
+    /// `watched` is a spectator's view: the craft he follows, if any. None for a player, who sees dust only from
+    /// his own seat in a craft: not on foot, at a ship's gun or at the spawn screen.
+    fn of(frame: Option<&Frame>, watched: Option<Option<(usize, u32)>>) -> Option<Self> {
+        let frame = frame?;
+        let craft = match watched {
+            Some(watched) => watched.and_then(|(id, life)| frame.hulls.iter().find(|h| h.id == id && h.generation == life)),
+            None => frame.mount.and_then(|id| frame.hulls.iter().find(|h| h.id == id)),
+        }?;
+        // A parked craft goes nowhere, whatever carries it.
+        let [x, y, z] = if craft.state == SpaceFlightState::Landed { [0.; 3] } else { craft.velocity };
+        let velocity = Vector3::new(x, y, z);
+        let gunner = watched.is_none() && frame.gunner_aim.is_some();
+        let raises = if gunner {
+            let [x, y, z, w] = craft.current.rotation;
+            let mut forward = Vector3::new(0., 0., 1.);
+            forward.apply_quaternion(&super::Quaternion::new(x, y, z, w));
+            velocity.dot(&forward) > GUNNER_SPEED
+        } else {
+            velocity.length() + 1e-4 >= craft.min_speed
+        };
+        let seat = watched.is_none().then(|| frame.cockpit.map_or(u8::from(gunner), |c| c.seat));
+        Some(Self { seat: (craft.id, craft.generation, seat), velocity, raises })
+    }
+}
+
 pub(super) struct SpaceDust {
     field: Field,
+    /// The craft of the last frame. Its `raises` stays set once it has flown fast enough, until the camera leaves
+    /// that seat: the dust lasts while the craft slows down to land.
+    ride: Option<Ride>,
     batch: u32,
     data: usize,
 }
@@ -196,12 +240,27 @@ impl SpaceDust {
         let data = *at;
         *at += capacity * 21;
         bridge.r.effects.reserve(*at);
-        Ok(Some(Self { field, batch, data }))
+        Ok(Some(Self { field, ride: None, batch, data }))
     }
     pub fn reset(&mut self) {
+        self.ride = None;
         self.field.reset();
     }
+    /// Follows the camera's craft (see [`Ride::of`]). Another seat, craft or life starts without dust.
+    pub fn ride(&mut self, frame: Option<&Frame>, watched: Option<Option<(usize, u32)>>) {
+        let mut ride = Ride::of(frame, watched);
+        match (&self.ride, &mut ride) {
+            (Some(last), Some(ride)) if last.seat == ride.seat => ride.raises |= last.raises,
+            (None, _) => {}
+            _ => self.reset(),
+        }
+        self.ride = ride;
+    }
     pub fn frame(&mut self, bridge: &mut Bridge, camera: &[f64], dt: f64) {
+        let Some(ride) = self.ride.as_ref().filter(|ride| ride.raises) else {
+            return;
+        };
+        let velocity = ride.velocity;
         let Some(view) = camera.get(16..32) else {
             return;
         };
@@ -209,7 +268,7 @@ impl SpaceDust {
         world.elements.copy_from_slice(view);
         world.invert();
         let m = &world.elements;
-        let speed = self.field.advance(Vector3::new(m[12], m[13], m[14]), dt);
+        let speed = self.field.advance(Vector3::new(m[12], m[13], m[14]), velocity, dt);
         let length = self.field.length(speed) as f32;
         let draws = bridge.r.effects.input[draw::IN_DRAWS] as usize;
         let count = self.field.motes.len();
@@ -262,6 +321,93 @@ impl SpaceDust {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local::space::Hull;
+
+    /// The player in slot 3's pilot seat, that craft moving at `velocity`, with a faster craft near.
+    fn piloting(velocity: [f64; 3]) -> Frame {
+        let hull = |id, velocity| {
+            let mut hull = Hull { id, generation: 1, velocity, min_speed: 40., state: SpaceFlightState::Flying, ..Default::default() };
+            hull.current.rotation = [0., 0., 0., 1.];
+            hull
+        };
+        Frame { mount: Some(3), hulls: vec![hull(1, [0., 0., 90.]), hull(3, velocity)], ..Default::default() }
+    }
+    fn gunning(velocity: [f64; 3]) -> Frame {
+        Frame { gunner_aim: Some([[0., 0., 1.]; 2]), ..piloting(velocity) }
+    }
+    fn dust() -> SpaceDust {
+        let settings = Settings { spawn_distance: 90., spawn_delay: 0.05, reference_speed: 30., ..Default::default() };
+        SpaceDust { field: Field::new(settings).unwrap(), ride: None, batch: 0, data: 0 }
+    }
+    /// A second of `frame` as `watched` sees it with the camera moving; how many streaks there are then.
+    fn second(dust: &mut SpaceDust, frame: &Frame, watched: Option<Option<(usize, u32)>>) -> usize {
+        for i in 0..60 {
+            dust.ride(Some(frame), watched);
+            if let Some(ride) = dust.ride.as_ref().filter(|ride| ride.raises) {
+                let velocity = ride.velocity;
+                dust.field.advance(Vector3::new(0., 0., f64::from(i) * 0.5), velocity, 1. / 60.);
+            }
+        }
+        dust.field.motes.len()
+    }
+
+    #[test]
+    fn only_the_seat_of_a_craft_in_flight_shows_dust() {
+        let mut dust = dust();
+        assert_eq!(second(&mut dust, &Frame { mount: None, ..piloting([0., 0., 90.]) }, None), 0, "on foot or at the spawn screen");
+        assert_eq!(second(&mut dust, &piloting([0., 0., 25.]), None), 0, "below the craft's own MinSpeed");
+        let flying = second(&mut dust, &piloting([0., 40., 0.]), None);
+        assert!(flying > 0);
+        assert!(second(&mut dust, &piloting([0., 0., 25.]), None) >= flying, "kept while the craft slows down to land");
+        assert_eq!(second(&mut dust, &Frame { mount: None, ..piloting([0., 0., 25.]) }, None), 0, "gone with the seat");
+        // A gunner's goes by the craft's way ahead, not by its MinSpeed.
+        assert_eq!(second(&mut dust, &gunning([60., 0., 19.]), None), 0);
+        assert!(second(&mut dust, &gunning([0., 0., 21.]), None) > 0);
+    }
+
+    #[test]
+    fn another_seat_craft_or_life_starts_without_dust() {
+        let slow = [0., 0., 10.];
+        let mut other = piloting(slow);
+        other.mount = Some(1);
+        other.hulls[0].velocity = slow;
+        let mut reborn = piloting(slow);
+        reborn.hulls[1].generation = 2;
+        // Each follows a flight directly, with no frame out of the seat between.
+        for (what, next) in [("gunner's seat", gunning(slow)), ("craft", other), ("life", reborn)] {
+            let mut dust = dust();
+            assert!(second(&mut dust, &piloting([0., 0., 60.]), None) > 0);
+            assert_eq!(second(&mut dust, &next, None), 0, "another {what}");
+        }
+        let mut dust = dust();
+        assert!(second(&mut dust, &gunning([0., 0., 30.]), None) > 0);
+        assert_eq!(second(&mut dust, &piloting([0., 0., 30.]), None), 0, "from the gun to the controls, below MinSpeed");
+    }
+
+    #[test]
+    fn a_landed_craft_makes_no_new_dust_however_the_camera_moves() {
+        let (mut dust, mut parked) = (dust(), dust());
+        assert!(second(&mut dust, &piloting([0., 0., 60.]), None) > 0);
+        let mut landed = piloting([0., 0., 60.]);
+        landed.hulls[1].state = SpaceFlightState::Landed;
+        for _ in 0..4 {
+            second(&mut dust, &landed, None);
+        }
+        assert!(dust.field.motes.is_empty(), "the last streaks pass and none follow");
+        assert_eq!(second(&mut parked, &landed, None), 0);
+    }
+
+    #[test]
+    fn a_spectator_sees_the_dust_of_the_craft_he_follows_only() {
+        let frame = Frame { mount: None, ..piloting([0., 0., 25.]) };
+        let mut dust = dust();
+        assert!(second(&mut dust, &frame, Some(Some((1, 1)))) > 0, "craft 1 flies at its speed");
+        assert_eq!(second(&mut dust, &frame, Some(Some((3, 1)))), 0, "craft 3 does not");
+        assert_eq!(second(&mut dust, &frame, Some(Some((1, 2)))), 0, "a life that is over");
+        // The free camera, the map view, and a followed soldier: a replay's own seat does not count.
+        assert_eq!(second(&mut dust, &piloting([0., 0., 60.]), Some(None)), 0);
+    }
+
     #[test]
     fn travel_at_different_display_rates_gives_the_same_dust_before_a_camera_cut() {
         let sample = |frames| {
@@ -278,6 +424,7 @@ mod tests {
             for i in 0..=frames {
                 field.advance(
                     Vector3::new(0., 0., i as f64 * 16. / frames as f64),
+                    Vector3::new(0., 0., 16.),
                     1. / frames as f64,
                 );
             }
@@ -287,7 +434,7 @@ mod tests {
                 .map(|p| [p.position.x, p.position.y, p.position.z])
                 .collect();
             depths.sort_by(|a, b| a[2].total_cmp(&b[2]));
-            field.advance(Vector3::new(0., 0., 240.), 1.);
+            field.advance(Vector3::new(0., 0., 240.), Vector3::new(0., 0., 16.), 1.);
             assert!(field.motes.is_empty());
             depths
         };

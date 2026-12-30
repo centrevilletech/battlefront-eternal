@@ -169,6 +169,7 @@ impl Scene {
             resources.items.hide_piloted_remote = droid_eye;
             resources.animation_view(camera);
             let replica_timer = self.bridge.r.core.profile.clock();
+            resources.combat.watched_craft = self.spectator.as_ref().map(|s| s.craft());
             resources.frame(
                 receiver,
                 receiver.clock.shown,
