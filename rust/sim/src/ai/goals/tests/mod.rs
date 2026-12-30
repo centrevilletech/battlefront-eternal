@@ -16,6 +16,7 @@ mod fights;
 mod hunt;
 mod live;
 mod orders;
+mod post_orders;
 mod posts;
 mod sight;
 mod subjects;
@@ -346,15 +347,22 @@ fn a_players_order_or_a_goals_wait_keeps_a_bot_from_posts() {
         q
     };
     assert!(free_for_posts(&CommandQueue::new()));
-    for order in [goal::FOLLOW, goal::HOLD] {
+    let (board, leave) = (SourceGoal::board(None), SourceGoal::new(goal::UNBOARD));
+    for order in [SourceGoal::new(goal::FOLLOW), SourceGoal::new(goal::HOLD), board.by_player(), leave.by_player()] {
         let mut q = bound(Base::Objective(2));
         assert!(free_for_posts(&q));
-        assert!(q.prepend_two(q.current_copy(), SourceGoal::new(order)));
-        assert!(!free_for_posts(&q), "order {order} waits its turn");
+        assert!(q.prepend_two(q.current_copy(), order));
+        assert!(!free_for_posts(&q), "{order:?} waits its turn");
         q.pop_front();
-        assert!(!free_for_posts(&q), "order {order} runs");
+        assert!(!free_for_posts(&q), "{order:?} runs");
         q.current_done = true;
-        assert!(free_for_posts(&q), "order {order} ended, and his post comes next");
+        assert!(free_for_posts(&q), "{order:?} ended, and his post comes next");
+    }
+    // Bots board and leave vehicles on their own too.
+    for order in [board, leave] {
+        let mut q = bound(Base::Objective(2));
+        assert!(q.prepend_two(q.current_copy(), order));
+        assert!(free_for_posts(&q), "{order:?}");
     }
     // A fight returns to the base order it interrupted.
     for (base, free) in [(Base::Objective(2), true), (Base::Wait, false)] {

@@ -780,9 +780,9 @@ pub trait AiWorld: Characters {
     fn mine_ground_height(&mut self, point: Vec3) -> f64;
     /// Whether the unit's class takes command posts.
     fn captures_posts(&self, _unit: UKey) -> bool { true }
-    /// Whether a body counts toward the post it stands in, as the capture rule counts it: alive, on foot, held by
-    /// nothing and of a class that takes posts.
-    fn counts_for_posts(&self, unit: UKey) -> bool {
+    /// Whether a bot's body counts toward `post` when it stands there, as the capture rule counts it: alive, on foot,
+    /// held by nothing, of a class that takes posts and not kept from this one by the mission.
+    fn counts_for_posts(&self, unit: UKey, _post: usize) -> bool {
         let body = self.unit(unit);
         body.alive && !body.seat && self.captures_posts(unit)
     }

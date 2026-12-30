@@ -15,6 +15,7 @@ pub(crate) struct BattleOwner {
     /// change of owner reaches the bots while the tail, with the rules' own copy, is lent out.
     pub(super) capture_classes: super::registry::Registry,
     pub(super) capture_teams: Vec<Option<f64>>,
+    pub(crate) capture_limits: super::registry::CaptureLimits,
     // Recursive deaths can enqueue here while the tail owner is lent out.
     pub(crate) rule_events: Option<EventQueue>,
     /// Mission health floors must remain available during recursive damage
@@ -62,6 +63,7 @@ impl BattleOwner {
     pub(crate) const fn new() -> Self {
         Self { live: None, core: None, io: None, metadata: None, live_phase: None,
             capture_classes: super::registry::Registry::new(), capture_teams: Vec::new(),
+            capture_limits: super::registry::CaptureLimits::new(),
             ai_heroes: true,
             unit_ai_damage_thresholds: std::collections::BTreeMap::new(),
             tail: None, rule_events: None, death_tickets: super::rules::DeathTickets::Conquest, hero_award: None, ground_doors: None, ground_anims: None,

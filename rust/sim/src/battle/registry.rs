@@ -1,12 +1,39 @@
 //! Battle-tail readers over the shared native registry. Captures and awards
 //! revisit its insertion sequence; unit facts are scalar reads, never feeds.
 use super::world::{Member, Victim};
-use crate::gen::{Member as Key, Store, Unit};
+use crate::gen::{F3UnitKey, Member as Key, Post, Store, Unit};
 use crate::store::{DefId, Nullable, Ref};
 
 /// Non-soldier registry entries belong to the native hull/building owners.
 /// They still count toward the 64-member award cap when inside the region.
 pub trait Targets { fn member(&mut self, s: &Store, key: Key) -> Member; }
+/// A mission's limits on who takes command posts, as its script left them at the end of the last tail. The bots ask
+/// while the tail, with the script, is lent out.
+#[derive(Default)]
+pub struct CaptureLimits {
+    /// Lives the script gave or denied the capture of posts, by Character slot in rising order.
+    pub lives: Vec<(u32, F3UnitKey, bool)>,
+    /// Posts, each with the teams (a bit each) whose bots it does not count.
+    pub posts: Vec<(Ref<Post>, u8)>,
+}
+impl CaptureLimits {
+    pub const fn new() -> Self { Self { lives: Vec::new(), posts: Vec::new() } }
+    pub fn clear(&mut self) {
+        self.lives.clear();
+        self.posts.clear();
+    }
+    /// The script's word on one life. Without it his class decides.
+    pub fn life(&self, s: &Store, slot: u32, unit: Ref<Unit>) -> Option<bool> {
+        let (_, key, allowed) = &self.lives[self.lives.binary_search_by_key(&slot, |life| life.0).ok()?];
+        (key.reference() == unit && key.validate(s).is_ok()).then_some(*allowed)
+    }
+    /// Whether the post counts no bot of `team`. This is the team he is on, before friends share a capture.
+    pub fn bars(&self, post: Ref<Post>, team: f64) -> bool {
+        let teams = self.posts.iter().find(|(id, _)| *id == post).map_or(0, |row| row.1);
+        teams & 1u8.checked_shl(team as u32).unwrap_or(0) != 0
+    }
+}
+
 #[derive(Default)]
 pub struct Registry { captures: Vec<Option<bool>> }
 impl Registry {

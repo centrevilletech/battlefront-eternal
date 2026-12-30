@@ -364,11 +364,12 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
         let Some(super::entities::Entity::Unit(r)) = self.rows.state.entities.get(unit) else { return true };
         row_store!(self.rows).unit.get(r).is_none_or(|u| crate::battle::f4_tail::captures_posts_in(&self.rows.w.battle, u.class_def))
     }
-    fn counts_for_posts(&self, unit: UKey) -> bool {
+    fn counts_for_posts(&self, unit: UKey, post: usize) -> bool {
         let Some(super::entities::Entity::Unit(r)) = self.rows.state.entities.get(unit) else { return false };
-        row_store!(self.rows).unit.get(r).is_some_and(|u| {
+        let store = row_store!(self.rows);
+        store.unit.get(r).is_some_and(|u| {
             u.alive && u.seat.is_none() && !matches!(u.held, crate::store::Nullable::Value(_))
-                && crate::battle::f4_tail::captures_posts_in(&self.rows.w.battle, u.class_def)
+                && crate::battle::f4_tail::bot_captures_in(&self.rows.w.battle, store, r, self.rows.state.population.post(post))
         })
     }
     fn capture_team(&self, team: f64) -> f64 { crate::battle::f4_tail::capture_team_in(&self.rows.w.battle, team) }

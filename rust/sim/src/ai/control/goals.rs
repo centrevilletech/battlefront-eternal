@@ -584,8 +584,8 @@ impl RecruitKey {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Objectives {
     pub enhanced: bool,
-    /// post index -> last threat check (Enhanced).
-    pub threat_at: Vec<(usize, f64)>,
+    /// post index -> last threat check, and the owner it found under attack (Enhanced).
+    pub threat_at: Vec<(usize, f64, f64)>,
     /// Team and authored-name identity -> last recruit (Enhanced).
     pub recruit_at: Vec<(RecruitKey, f64)>,
     /// The same for those who come along and cannot take the post (Enhanced).

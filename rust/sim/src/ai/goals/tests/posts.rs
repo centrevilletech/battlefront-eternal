@@ -6,8 +6,8 @@
 
 use super::arena::{Arena, ArenaRules, BotSpec, Op};
 use crate::ai::control::{
-    controller::{goal, state, SourceGoal},
-    goal_orders::is_goal_base,
+    controller::{combat_mode, goal, state, SourceGoal},
+    goal_orders::{is_goal_base, set_base, Base, Change},
     squads::command,
 };
 use crate::ai::goals::table::StoredArg;
@@ -15,13 +15,14 @@ use crate::ai::owned::{entry::ai_player_squad_command_in, tests::phase::{ALLOCAT
 use crate::battle::{f4_core, f4_tail, native_lifecycle};
 use crate::gen::*;
 use crate::store::{DefId, Nullable, Ref};
-use crate::units::f3;
+use crate::units::{f3, f3_props};
+use crate::world::owner::World;
 use std::cell::Cell;
 
 /// Long enough that no meter finishes during a test.
 const NEVER: f64 = 1.0e9;
 
-fn soldier(team: f64, x: f64, z: f64) -> BotSpec {
+pub(super) fn soldier(team: f64, x: f64, z: f64) -> BotSpec {
     BotSpec { team, pos: [x, 0.0, z], yaw: 0.0, hero: false, melee: false, health: 1.0e9, human: false, mixed: false }
 }
 
@@ -29,13 +30,13 @@ fn soldier(team: f64, x: f64, z: f64) -> BotSpec {
 fn takes_none(team: f64, x: f64, z: f64) -> BotSpec { BotSpec { mixed: true, ..soldier(team, x, z) } }
 
 /// A body that stands where it is put and counts toward posts.
-fn player(team: f64, x: f64, z: f64) -> BotSpec { BotSpec { human: true, ..soldier(team, x, z) } }
+pub(super) fn player(team: f64, x: f64, z: f64) -> BotSpec { BotSpec { human: true, ..soldier(team, x, z) } }
 
 fn goal_of(team: u8, kind: &'static str) -> Op {
     Op::Add { team, kind, weight: 1.0, target: StoredArg::None, extra: StoredArg::None }
 }
 
-fn battle(swbf2: bool, enhanced: bool, bots: &[BotSpec]) -> Arena {
+pub(super) fn battle(swbf2: bool, enhanced: bool, bots: &[BotSpec]) -> Arena {
     battle_of(swbf2, enhanced, bots, vec![goal_of(1, "Conquest"), goal_of(2, "Conquest")])
 }
 
@@ -54,7 +55,7 @@ fn battle_of(swbf2: bool, enhanced: bool, bots: &[BotSpec], goals: Vec<Op>) -> A
     arena
 }
 
-fn add_post(arena: &mut Arena, team: f64, x: f64, z: f64, radius: f64) -> Ref<Post> {
+pub(super) fn add_post(arena: &mut Arena, team: f64, x: f64, z: f64, radius: f64) -> Ref<Post> {
     let post = arena.w.sim.store.post.insert(Post {
         active: true,
         team,
@@ -82,18 +83,18 @@ fn set_meter(arena: &mut Arena, post: Ref<Post>, seconds: f64) {
     (post.neutralize_time, post.capture_time) = (seconds, seconds);
 }
 
-fn character(arena: &Arena, index: usize) -> Ref<Character> { arena.w.sim.store.battle.characters[index] }
+pub(super) fn character(arena: &Arena, index: usize) -> Ref<Character> { arena.w.sim.store.battle.characters[index] }
 
-fn send(arena: &mut Arena, index: usize, post: Ref<Post>) {
+pub(super) fn send(arena: &mut Arena, index: usize, post: Ref<Post>) {
     let character = character(arena, index);
     arena.w.sim.store.character.get_mut(character).unwrap().objective = PostRef::Post(post);
 }
 
-fn going_to(arena: &Arena, index: usize, post: Ref<Post>) -> bool {
+pub(super) fn going_to(arena: &Arena, index: usize, post: Ref<Post>) -> bool {
     arena.w.sim.store.character.get(character(arena, index)).unwrap().objective == PostRef::Post(post)
 }
 
-fn count(arena: &Arena, bots: std::ops::Range<usize>, post: Ref<Post>) -> usize {
+pub(super) fn count(arena: &Arena, bots: std::ops::Range<usize>, post: Ref<Post>) -> usize {
     bots.filter(|&i| going_to(arena, i, post)).count()
 }
 
@@ -115,6 +116,45 @@ fn fall(arena: &mut Arena, post: Ref<Post>) {
     assert!(arena.tick < 60);
 }
 
+/// One tick in which the enemy who stands in a post takes it from its owner. `before` runs once the bots have
+/// thought and before the battle tail, which moves the meter and tells them.
+pub(super) fn fall_at_once(arena: &mut Arena, post: Ref<Post>, before: impl FnOnce(&mut World)) {
+    arena.w.sim.store.post.get_mut(post).unwrap().neutralize_time = 1.0e-3;
+    arena.step_tail_with(|w| {
+        before(w);
+        f4_tail::f4_tail_in(w);
+    });
+    assert_eq!(owner(arena, post), 0.0, "the enemy in the post takes it from its owner");
+}
+
+/// Makes the locals (team 3) friends of team 1 who take posts for the side of `takes_for`. Those who take them for
+/// nobody (0) are team 2's friends as well.
+pub(super) fn befriend_locals(arena: &mut Arena, takes_for: f64) {
+    let of_second = if takes_for == 0.0 { 1.0 } else { -1.0 };
+    let relation = |a: usize, b: usize| match (a.min(b), a.max(b)) {
+        (0, _) => 0.0,
+        (a, b) if a == b => 1.0,
+        (1, 3) => 1.0,
+        (2, 3) => of_second,
+        _ => -1.0,
+    };
+    let mut rows = vec![0.0; 16 * F3RelationFact::WORDS];
+    for (i, row) in rows.chunks_exact_mut(F3RelationFact::WORDS).enumerate() {
+        F3RelationFact { a: (i / 4) as f64, b: (i % 4) as f64, value: relation(i / 4, i % 4) }.put(row, &mut Vec::new());
+    }
+    arena.w.sim.calls.result(rows.len(), |row, _| row.copy_from_slice(&rows));
+    assert_eq!(f3::f3_relations_in(&mut arena.w, 16), 1);
+    arena.w.ai.battle_mut().unwrap().runtime.core.teams.alliances.extend([((1.0, 3.0), 1.0), ((2.0, 3.0), of_second)]);
+    arena.w.sim.calls.result(F4CaptureTeam::WORDS, |row, heap| F4CaptureTeam { team: 3, value: takes_for }.put(row, heap));
+    f4_tail::f4_tail_capture_team_in(&mut arena.w);
+}
+
+/// Whether a mission goal has the bot wait in place of a post.
+fn waits_for_goal(arena: &Arena, bot: usize) -> bool {
+    let orders = &arena.controller(bot).commands;
+    std::iter::once(&orders.current).chain(orders.queue.iter()).any(|o| is_goal_base(o) && o.kind == goal::WAIT)
+}
+
 fn order(arena: &mut Arena, player: usize, kind: f64) {
     let who = character(arena, player);
     let handle = f4_core::character_handle_in(&mut arena.w.battle, who).unwrap();
@@ -129,11 +169,20 @@ fn in_state(arena: &Arena, bots: std::ops::Range<usize>, state: f64) -> usize {
 /// How often a bot of `0..defenders` gave up the post at home, and the fewest assigned to it at once, over half
 /// a minute under attack. Two enemy posts 45 m away offer something else to do.
 fn hold(swbf2: bool, enhanced: bool, defenders: usize) -> (usize, usize, Arena, Ref<Post>) {
-    let bots: Vec<_> = (0..defenders).map(|i| soldier(1.0, (i % 4) as f64 * 3.0 - 4.5, (i / 4) as f64 * 3.0 - 3.0)).collect();
+    hold_beside(swbf2, enhanced, defenders, 0)
+}
+
+/// The same with the last `locals` of the defenders on another team, who take posts for the owner's.
+fn hold_beside(swbf2: bool, enhanced: bool, defenders: usize, locals: usize) -> (usize, usize, Arena, Ref<Post>) {
+    let bots: Vec<_> = (0..defenders).map(|i| {
+        let team = if i < defenders - locals { 1.0 } else { 3.0 };
+        soldier(team, (i % 4) as f64 * 3.0 - 4.5, (i / 4) as f64 * 3.0 - 3.0)
+    }).collect();
     let mut arena = battle(swbf2, enhanced, &bots);
     let home = add_post(&mut arena, 1.0, 0.0, 0.0, 12.0);
     for x in [-45.0, 45.0] { add_post(&mut arena, 2.0, x, 0.0, 12.0); }
     for i in 0..defenders { send(&mut arena, i, home); }
+    if locals > 0 { befriend_locals(&mut arena, 1.0); }
     arena.activate();
     let (mut left, mut fewest) = (0, defenders);
     for _ in 0..1800 {
@@ -168,6 +217,28 @@ fn enhanced_soldiers_beyond_the_defense_a_post_needs_are_free_to_leave_it() {
         assert!(left > 0, "swbf2 {swbf2}: some of the twelve go for another post");
         assert!(fewest >= needed, "swbf2 {swbf2}: never fewer than {needed}, had {fewest}");
     }
+}
+
+#[test]
+fn soldiers_of_two_friendly_teams_share_one_defense() {
+    // Four of the owner's team and four locals who hold posts for it, all at the post.
+    let (left, fewest, ..) = hold_beside(false, true, 8, 4);
+    println!("a defense of two teams: 8 defenders, left {left} times, fewest {fewest}");
+    assert!(left > 0, "four of the eight are the defense, the others are free to leave");
+    assert!(fewest >= 4, "never fewer than four, had {fewest}");
+    // The same eight on their way elsewhere, the locals nearer.
+    let mut bots: Vec<_> = (0..4).map(|i| soldier(3.0, 34.0, f64::from(i) * 3.0 - 4.5)).collect();
+    bots.extend((0..4).map(|i| soldier(1.0, 42.0, f64::from(i) * 3.0 - 4.5)));
+    let mut arena = battle(false, true, &bots);
+    let home = add_post(&mut arena, 1.0, 0.0, 0.0, 12.0);
+    let enemy = add_post(&mut arena, 2.0, 130.0, 0.0, 12.0);
+    for i in 0..8 { send(&mut arena, i, enemy); }
+    befriend_locals(&mut arena, 1.0);
+    arena.activate();
+    for _ in 0..70 { step_under_attack(&mut arena, home); }
+    let (locals, own) = (count(&arena, 0..4, home), count(&arena, 4..8, home));
+    println!("called from two teams: {locals} locals and {own} of the owner's");
+    assert_eq!((locals, own), (4, 0), "one call for both teams takes the nearest four");
 }
 
 /// Of five free soldiers on the way to an enemy post, those called back to one under attack. Four bots of `guard`
@@ -210,16 +281,46 @@ fn a_2005_bot_with_another_mission_goal_is_not_called_to_a_post() {
     for i in 0..12 { send(&mut arena, i, enemy); }
     arena.activate();
     arena.run(30);
-    let waits: Vec<bool> = (0..12).map(|i| {
-        let orders = &arena.controller(i).commands;
-        std::iter::once(&orders.current).chain(orders.queue.iter()).any(|o| is_goal_base(o) && o.kind == goal::WAIT)
-    }).collect();
+    let waits: Vec<bool> = (0..12).map(|i| waits_for_goal(&arena, i)).collect();
     let free = waits.iter().filter(|waits| !**waits).count();
     assert!((1..12).contains(&free), "both goals have bots: {free} of 12 on Conquest");
     for _ in 0..100 { step_under_attack(&mut arena, home); }
     let (all, waiting) = (count(&arena, 0..12, home), (0..12).filter(|&i| waits[i] && going_to(&arena, i, home)).count());
     println!("called in a mixed mission: {all}, of {free} free; {waiting} with another goal");
     assert_eq!((all, waiting), (free.min(6), 0));
+}
+
+#[test]
+fn bots_in_a_fight_for_another_mission_goal_take_no_place_in_the_call_to_a_lost_post() {
+    let mut bots: Vec<_> = (0..12).map(|i| soldier(1.0, 20.0, f64::from(i) * 2.0 - 11.0)).collect();
+    // As in `won_back`, a third side takes the post.
+    bots.push(player(3.0, 0.0, 0.0));
+    let goals = vec![goal_of(1, "Conquest"), goal_of(1, "Deathmatch"), goal_of(2, "Conquest")];
+    let mut arena = battle_of(true, true, &bots, goals);
+    let home = add_post(&mut arena, 1.0, 0.0, 0.0, 8.0);
+    let enemy = add_post(&mut arena, 2.0, 40.0, 0.0, 8.0);
+    for i in 0..12 { send(&mut arena, i, enemy); }
+    arena.activate();
+    arena.run(6);
+    let (fighters, free): (Vec<usize>, Vec<usize>) = (0..12).partition(|&i| waits_for_goal(&arena, i));
+    assert!(!fighters.is_empty() && !free.is_empty(), "both goals have bots: {fighters:?} and {free:?}");
+    // The post they last had is the one lost, so its loss draws them another. Their goal's wait is due after the fight.
+    for &i in &fighters { send(&mut arena, i, home); }
+    fall_at_once(&mut arena, home, |w| {
+        let core = &mut w.ai.battle_mut().unwrap().runtime.core;
+        for &i in &fighters {
+            let ci = core.controller_of_character(i).unwrap();
+            let orders = &mut core.controllers[ci].commands;
+            orders.queue.clear();
+            orders.current = SourceGoal::combat(combat_mode::LOCATION, None, None);
+            (orders.current_done, orders.latch) = (false, false);
+            assert_eq!(set_base(orders, Base::Wait), Change::Queued);
+        }
+    });
+    let sent = free.iter().filter(|&&i| going_to(&arena, i, home)).count();
+    println!("sent to a lost post past {} fighters: {sent} of {} free", fighters.len(), free.len());
+    assert_eq!(sent, free.len().min(5));
+    assert!(fighters.iter().all(|&i| waits_for_goal(&arena, i)), "and their goal still has the fighters wait");
 }
 
 /// Eight heroes nearer a post under attack than four soldiers, all on the way to an enemy post.
@@ -409,23 +510,7 @@ fn won_back_beside_locals(takes_for: f64) -> (usize, usize, usize) {
     let home = add_post(&mut arena, 1.0, 0.0, 0.0, 8.0);
     let away = add_post(&mut arena, 0.0, 0.0, 70.0, 8.0);
     for i in 0..12 { send(&mut arena, i, away); }
-    let of_second = if takes_for == 0.0 { 1.0 } else { -1.0 };
-    let relation = |a: usize, b: usize| match (a.min(b), a.max(b)) {
-        (0, _) => 0.0,
-        (a, b) if a == b => 1.0,
-        (1, 3) => 1.0,
-        (2, 3) => of_second,
-        _ => -1.0,
-    };
-    let mut rows = vec![0.0; 16 * F3RelationFact::WORDS];
-    for (i, row) in rows.chunks_exact_mut(F3RelationFact::WORDS).enumerate() {
-        F3RelationFact { a: (i / 4) as f64, b: (i % 4) as f64, value: relation(i / 4, i % 4) }.put(row, &mut Vec::new());
-    }
-    arena.w.sim.calls.result(rows.len(), |row, _| row.copy_from_slice(&rows));
-    assert_eq!(f3::f3_relations_in(&mut arena.w, 16), 1);
-    arena.w.ai.battle_mut().unwrap().runtime.core.teams.alliances.extend([((1.0, 3.0), 1.0), ((2.0, 3.0), of_second)]);
-    arena.w.sim.calls.result(F4CaptureTeam::WORDS, |row, heap| F4CaptureTeam { team: 3, value: takes_for }.put(row, heap));
-    f4_tail::f4_tail_capture_team_in(&mut arena.w);
+    befriend_locals(&mut arena, takes_for);
     arena.activate();
     arena.run(6);
     fall(&mut arena, home);
@@ -440,30 +525,48 @@ fn a_lost_post_is_won_back_by_the_side_that_lost_it() {
     assert_eq!(one, (0, 3, 2), "its own friends take it for the side that lost it, five in all");
 }
 
-#[test]
-fn an_attack_on_a_posts_last_owner_is_no_threat_to_the_side_that_took_it() {
+/// Six soldiers in the enemy post they were sent to, once the bots have noticed the attack on it, and another enemy
+/// post 100 m off.
+fn attacked() -> (Arena, Ref<Post>, Ref<Post>) {
     let bots: Vec<_> = (0..6).map(|i| soldier(1.0, f64::from(i) * 3.0 - 7.5, 0.0)).collect();
     let mut arena = battle(false, true, &bots);
     let taken = add_post(&mut arena, 2.0, 0.0, 0.0, 12.0);
     let next = add_post(&mut arena, 2.0, 100.0, 0.0, 12.0);
     for i in 0..6 { send(&mut arena, i, taken); }
     arena.activate();
-    let threatened = |arena: &Arena| arena.w.ai.battle().unwrap().runtime.core.objectives.threat_at.iter().any(|(post, _)| *post == 0);
     arena.run(70);
-    assert!(threatened(&arena), "the attack was noticed");
+    let noticed = arena.w.ai.battle().unwrap().runtime.core.objectives.threat_at.iter().any(|threat| threat.0 == 0);
+    assert!(noticed, "the attack was noticed");
+    (arena, taken, next)
+}
+
+#[test]
+fn an_attack_on_a_posts_last_owner_is_no_threat_to_the_side_that_took_it() {
+    let (mut arena, taken, next) = attacked();
     set_meter(&mut arena, taken, 0.5);
     for _ in 0..90 {
         if owner(&arena, taken) == 1.0 { break; }
         arena.step_one();
     }
     assert_eq!(owner(&arena, taken), 1.0);
-    assert!(!threatened(&arena), "the attack ended with the capture");
     assert_eq!(count(&arena, 0..6, next), 6, "nobody stays to defend a post just taken");
     // The enemy comes back, and that is a threat. (Bots call nobody out of a fight, so none is there to be seen.)
     set_meter(&mut arena, taken, NEVER);
     for _ in 0..70 { step_under_attack(&mut arena, taken); }
-    assert!(threatened(&arena));
     assert_eq!(count(&arena, 0..6, taken), 4, "four are called back");
+}
+
+#[test]
+fn an_attack_is_no_threat_to_a_side_a_script_gives_the_post() {
+    let (mut arena, given, next) = attacked();
+    // A script's hand-over changes the team alone. No bot is told.
+    assert!(f3_props::rule_post_team(&mut arena.w, given, 1.0).is_ok());
+    // Each asks after his post five seconds into his patrol. An attack is remembered for eight, so the one on the
+    // enemy, a second in, is still known nine seconds in.
+    arena.run(470);
+    let gone = count(&arena, 0..6, next);
+    println!("left a post a script gave them: {gone} of 6");
+    assert_eq!(gone, 6, "nobody stays to defend it from themselves");
 }
 
 /// Two sides about three posts, with bots who take none among them and a player of each. One post is under attack

@@ -180,6 +180,11 @@ impl SourceGoal {
         g.ref_a = vehicle;
         g
     }
+    /// A boarding order (in or out) a player gave.
+    pub fn by_player(mut self) -> Self {
+        self.mode = PLAYER_ORDER;
+        self
+    }
     pub fn droid_repair(target: Option<EntRef>, owner: Option<EntRef>) -> Self {
         let mut g = SourceGoal::new(goal::DROID_REPAIR);
         g.ref_a = target;
@@ -187,6 +192,10 @@ impl SourceGoal {
         g
     }
 }
+
+/// The `mode` of a boarding order a player gave an Enhanced bot. Bots board on their own and call each other aboard
+/// with the same orders, and nothing else reads their mode.
+const PLAYER_ORDER: f64 = -13.0;
 
 pub const COMMAND_CAPACITY: usize = 5;
 
@@ -215,9 +224,10 @@ impl CommandQueue {
     pub fn needs_next_goal(&self) -> bool {
         self.latch || (self.current_done && !self.queue.is_empty())
     }
-    /// Whether a follow or hold order runs, or waits for an interrupt to end. Only players give these two.
+    /// Whether a player's order runs, or waits for an interrupt to end. Only players have bots follow and hold.
     pub fn under_order(&self) -> bool {
-        let order = |g: &SourceGoal| g.kind == goal::FOLLOW || g.kind == goal::HOLD;
+        let order = |g: &SourceGoal| g.kind == goal::FOLLOW || g.kind == goal::HOLD
+            || ((g.kind == goal::BOARD || g.kind == goal::UNBOARD) && g.mode == PLAYER_ORDER);
         (order(&self.current) && !self.current_done) || self.queue.iter().any(order)
     }
     pub fn overwrite(&mut self, goal: SourceGoal) {
