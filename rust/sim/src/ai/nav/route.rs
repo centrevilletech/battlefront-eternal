@@ -113,6 +113,7 @@ impl MapNavigation {
         let barriers_len = self.common.barriers.list.len();
         if let Some(state) = self.swbf2.as_mut() {
             state.barrier_search.reserve_local(barriers_len);
+            state.exits.reserve_local(barriers_len);
             if let Some(graph) = state.graph.as_mut() {
                 graph.prepare_scratch();
             }
@@ -129,6 +130,7 @@ impl MapNavigation {
 
     pub(super) fn clear_order_path(&mut self, control: usize) {
         if let Some(state) = &mut self.swbf2 {
+            state.exits.forget(control);
             if let Some(slot) = state.orders.get_mut(control) {
                 if let Some((path, _)) = slot.take() {
                     self.common.store.release(path);
