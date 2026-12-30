@@ -2251,6 +2251,14 @@ impl Receiver {
         let row = &self.facts[index];
         (row[r::GENERATION] == generation).then_some(row)
     }
+    /// Ticks since the last word from the server came in, whatever it was. Measured from its arrival and not by the
+    /// estimate of the server's clock: a server that stalls gives up ticks, and the estimate is then ahead for seconds.
+    pub(super) fn silent_ticks(&self, now: f64) -> f64 {
+        let clock = &self.estimator;
+        if clock.count == 0. { return 0.; }
+        let newest = (clock.at + clock.window - 1.) % clock.window;
+        clock.offsets[newest as usize] + now / 1000. * clock.hz - self.latest
+    }
     /// Remote slots advance monotonically within an epoch. A missing or
     /// older snapshot cannot confirm whether a newly announced life exists.
     pub(super) fn remote_active(&self, id: u32, generation: u32) -> Option<bool> {

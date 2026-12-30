@@ -795,7 +795,7 @@ impl Sender {
         self.heard.trip = rtt.clamp(0., 1000.) * 0.06;
         if self.local || !on_foot(receiver) { return false; }
         if self.let_go(receiver) { return self.deaf(); }
-        receiver.estimator.estimate(now / 1000.).is_some_and(|tick| tick > receiver.own.tick + SILENT_TICKS + STATE_TICKS)
+        receiver.silent_ticks(now) > SILENT_TICKS + STATE_TICKS
     }
     // A 2004 battle: the newest command acknowledged by a snapshot or an
     // input-ack, whichever arrived first, with the timing the last input-ack
@@ -4293,6 +4293,39 @@ mod tests {
                     assert!(stood > first && stood <= first + 12., "{family:?}: deaf, he stood at {stood}, his first command was for {first}");
                 }
             }
+        }
+    }
+
+    // A server that stalls for a second gives up the ticks it missed. Its states then come as before, each with a tick
+    // sixty lower than the clock says. He stands while nothing comes and walks from the first state on.
+    #[test]
+    fn a_soldier_walks_on_as_soon_as_a_stalled_server_is_back() {
+        const FORWARD: u32 = 1 << ClientHeld::Forward as u32;
+        const TICK_MS: f64 = 1000. / 60.;
+        const STALL: u32 = 60;
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let mut r = Receiver::new(serde_json::Value::Null);
+            (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+            (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 99., 99.);
+            let mut sender = Sender::for_inputs(WireInputs::new(family));
+            let run = ClientCommand { held: FORWARD, ..Default::default() };
+            let mut stood = Vec::new();
+            for tick in 100_u32..500 {
+                let now = f64::from(tick) * TICK_MS;
+                let stalled = (200..200 + STALL).contains(&tick);
+                if tick % 3 == 0 && !stalled {
+                    let state = f64::from(if tick < 200 { tick } else { tick - STALL });
+                    let applied = sender.stamps.iter().filter(|(_, at)| *at != 0. && *at <= state).map(|(sequence, _)| *sequence).max();
+                    r.corrected_sequence = r.corrected_sequence.max(applied.map_or(0., f64::from));
+                    (r.own.tick, r.latest) = (state, state);
+                    r.estimator.arrive(state, now / 1000., 0.);
+                }
+                sender.feedback(&mut r);
+                sender.tick(&run, &Default::default(), &Default::default(), &r, 100., now);
+                if sender.latest.unwrap().held == 0 { stood.push(tick); }
+            }
+            assert!(stood.first().is_some_and(|tick| (230..240).contains(tick)), "{family:?}: he stands from {:?} on", stood.first());
+            assert!(stood.last().is_some_and(|tick| *tick < 200 + STALL + 3), "{family:?}: he still stands at {:?}", stood.last());
         }
     }
 
