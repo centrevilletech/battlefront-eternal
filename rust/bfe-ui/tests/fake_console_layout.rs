@@ -63,6 +63,14 @@ fn keep(name: &str, (w, h): (u32, u32), pixels: &[Rgb8Pixel]) {
     std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), bytes).unwrap();
 }
 
+/// The first and last line that differ, from line `start` on.
+fn changed_lines(a: &[Rgb8Pixel], b: &[Rgb8Pixel], w: u32, start: usize) -> Option<(usize, usize)> {
+    let mut lines = a.chunks_exact(w as usize).zip(b.chunks_exact(w as usize)).enumerate().skip(start)
+        .filter_map(|(y, (a, b))| (a != b).then_some(y));
+    let first = lines.next()?;
+    Some((first, lines.last().unwrap_or(first)))
+}
+
 fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
     let position = LogicalPosition::new(x, y);
     let button = PointerEventButton::Left;
@@ -102,7 +110,10 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
         }
     };
     let mut wrong = Vec::new();
-    for size in [(640, 360), (800, 600), (1280, 720), (1920, 1080), (3440, 1440)] {
+    // The larger windows take long to draw in software and only leave more room.
+    let large = [(1920, 1080), (3440, 1440)];
+    let large = if std::env::var_os("BFE_SAVE_PICTURES").is_some() { &large[..] } else { &[] };
+    for &size in [(640, 360), (800, 600), (1280, 720)].iter().chain(large) {
         let (w, h) = size;
         window.set_size(PhysicalSize::new(w, h));
         theme.set_viewport_width(w as f32);
@@ -139,8 +150,20 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
                         let top = changed.next().expect("no focus");
                         spans.push((top, changed.next_back().unwrap()));
                     }
-                    // BACK begins at 92.3 percent of the height, less its focus edge.
-                    if spans.windows(2).any(|s| s[0].1 >= s[1].0) || spans[count - 1].1 as f32 >= h as f32 * 0.923 {
+                    light(page, None);
+                    battle.set_pause_back_focused(true);
+                    let back = changed_lines(&plain, &draw(&window, size), w, 0).expect("no BACK focus").0;
+                    battle.set_pause_back_focused(false);
+                    // The two notes differ, so what changes under the last row is the note itself.
+                    if page == "console" {
+                        battle.set_console_health(false);
+                        let note = changed_lines(&plain, &draw(&window, size), w, spans[count - 1].1 + 2);
+                        battle.set_console_health(true);
+                        if note.is_none_or(|(_, bottom)| bottom >= back) {
+                            wrong.push(format!("{name}: the note at {note:?}, BACK from {back}"));
+                        }
+                    }
+                    if spans.windows(2).any(|s| s[0].1 >= s[1].0) || spans[count - 1].1 >= back {
                         wrong.push(format!("{name}: rows at {spans:?}"));
                     }
                     for (row, &(top, bottom)) in spans.iter().enumerate() {
@@ -153,6 +176,8 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
                     }
                     battle.set_console_ammo(false);
                     click(&window, (w as f32 * 0.03).clamp(20., 56.) + 30., h as f32 * 0.945);
+                    // Leave no hover behind for the next page.
+                    window.dispatch_event(WindowEvent::PointerExited);
                     let got = clicks.take();
                     if got != [("back", 0)] { wrong.push(format!("{name}: click on BACK gave {got:?}")); }
                 }

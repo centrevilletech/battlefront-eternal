@@ -994,6 +994,8 @@ component PauseConsoleBody inherits Rectangle {
         x: (parent.width - self.width) / 2;
         y: heading.y + heading.height + 4 * Theme.vh;
         width: min(600px, 83 * Theme.vw);
+        // A layout fills its parent unless told otherwise, which put the note below the window.
+        height: self.preferred-height;
         spacing: root.gap;
         for item[idx] in [
             { label: "RESTORE HEALTH", chosen: BattleModel.console-health },
