@@ -6317,7 +6317,12 @@ mod tests {
             "content".into(), "fingerprint".into()).unwrap();
         let port = game.port();
         // The router takes TCP connections only in the second case.
-        let shut = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        // Windows reserves some TCP ports, so look for a port that is free for both.
+        let (shut, tcp) = (0..50).find_map(|_| {
+            let udp = std::net::UdpSocket::bind("127.0.0.1:0").ok()?;
+            let tcp = std::net::TcpListener::bind(udp.local_addr().ok()?).ok()?;
+            Some((udp, tcp))
+        }).unwrap();
         let row = serde_json::json!({"id": id, "name": "Behind a router", "relayPolicy": "never",
             "endpoints": [{"address": "127.0.0.1", "port": shut.local_addr().unwrap().port(), "transport": "udp"}],
             "protocol": contract::PROTOCOL, "simulation": contract::SIMULATION, "content": "content",
@@ -6325,7 +6330,6 @@ mod tests {
             "battle": {"map": "nab2", "side": "rep", "era": "cw", "mode": "conquest"}, "players": 1, "maxPlayers": 64});
         let entry: bfe_online::ServerEntry = serde_json::from_value(row.clone()).unwrap();
         if std::env::var_os("BFE_TEST_TCP_ONLY").is_some() {
-            let tcp = std::net::TcpListener::bind(shut.local_addr().unwrap()).unwrap();
             let mut info = row.clone();
             info["profile"] = contract::PROFILE.into();
             info["fingerprint"] = "fingerprint".into();
@@ -6336,6 +6340,8 @@ mod tests {
                 let body = info.to_string();
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
             });
+        } else {
+            drop(tcp);
         }
         let address = std::env::var("BFE_MASTER_URL").unwrap();
         let http = std::net::TcpListener::bind(address.strip_prefix("http://").unwrap()).unwrap();

@@ -48,6 +48,11 @@ health. Actor dead state drives persistent corpse animation, independently of
 notification delivery. Generation checks prevent old damage/death notifications
 from affecting a respawned body.
 
+In Battlefront (2004), schema 3 also tells a player when their shot takes
+health from an enemy command post building. The direct hit and its blast
+share one marker per shooter life and post in a tick. Repairs, friendly
+posts and scenery give no marker. The notice does not alert bots.
+
 The client uses the ordnance presentation phase (`rust/bfe-presentation (ordnance.rs)`), animator, weapon flash and sound APIs.
 It never calls `stepBolt`, collision, or a damage hook for replicated projectiles.
 Matched local data defines the ordnance registry; the handshake compares sorted
