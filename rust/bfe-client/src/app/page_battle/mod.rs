@@ -884,7 +884,7 @@ mod tests {
             hud.build(0);
             let tint = |tex: u32| {
                 let d = hud.batch.draws.iter().find(|d| d.texture == tex).unwrap();
-                let q = (d.first / 6) as usize;
+                let q = d.first / 6;
                 [hud.batch.tint[q * 16], hud.batch.tint[q * 16 + 1], hud.batch.tint[q * 16 + 2], hud.batch.tint[q * 16 + 3]]
             };
             let (ally_tex, foe_tex) = if viewer == 1 { (50, 51) } else { (51, 50) };

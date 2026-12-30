@@ -1059,7 +1059,7 @@ fn battlefront_ii_selection_map_draws_allies_and_friendly_posts_in_blue() {
     };
     let quad_tint = |h: &HudModel, tex: u32| {
         h.batch.draws.iter().find(|d| d.texture == tex).map(|d| {
-            let q = (d.first / 6) as usize;
+            let q = d.first / 6;
             [h.batch.tint[q * 16], h.batch.tint[q * 16 + 1], h.batch.tint[q * 16 + 2], h.batch.tint[q * 16 + 3]]
         })
     };
@@ -1080,7 +1080,7 @@ fn battlefront_ii_selection_map_draws_allies_and_friendly_posts_in_blue() {
                 assert_eq!(quad_tint(&h, 52), Some(as_f32(YELLOW)), "local unit mode={mode} blue={friendly_blue} viewer={viewer}");
                 // Post flags: first is team 1, second is team 2, third is neutral.
                 let flag_draw = h.batch.draws.iter().find(|d| d.texture == FLAG).unwrap();
-                let base_q = (flag_draw.first / 6) as usize;
+                let base_q = flag_draw.first / 6;
                 let flag_tints: Vec<[f32; 4]> = (0..3).map(|i| {
                     let q = base_q + i;
                     [h.batch.tint[q * 16], h.batch.tint[q * 16 + 1], h.batch.tint[q * 16 + 2], h.batch.tint[q * 16 + 3]]
