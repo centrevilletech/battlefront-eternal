@@ -938,7 +938,7 @@ the frame or the sound better from whatever content the battle has.
 | 2004 reticles (`reticleEffects`) | processing | outlines traced from the pictures the battle's HUD loaded | traced from the mod's pictures when it replaces them |
 | Tree detail (`treeDetail`) | processing | canopies made from the map's own trees | made from the mod's trees |
 | Texture compression (`textureCompression`) | processing | compressed copies of the pictures | a picture the mod replaced never uses the library's copy |
-| Water quality, far terrain, bump mapping, lamp lighting, shadows, antialiasing, render scale and upscaler, soft particles, vehicle motion blur, death camera, spawn count motion | processing | how the frame is drawn | kept |
+| Water quality, far terrain, bump mapping, lamp lighting, shadows, antialiasing, render scale and upscaler, soft particles, vehicle motion blur, on-foot camera (2004), death camera, spawn count motion | processing | how the frame is drawn | kept |
 | Enhanced spatial sound, room acoustics, dynamics | processing | how the sound is mixed | kept |
 | Droideka dust tint | tuned value | the dust colour under a droideka, per planet | kept: the game has no dust colour of its own for a mod to set |
 

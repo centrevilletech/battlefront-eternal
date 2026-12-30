@@ -152,6 +152,19 @@ mod tests {
     }
 
     #[test]
+    fn the_foot_camera_row_and_its_help_are_translated_in_both_catalogues() {
+        let mut settings = bfe_interface::Settings::new();
+        for look in ["enhanced", "classic"] {
+            settings.set("footCamera", look);
+            let help = bfe_interface::option_note("footCamera", &settings, &HashMap::new(), true, None);
+            assert!(help.contains("2004 ONLY"), "{help}");
+            for (index, text) in [0, 1].into_iter().flat_map(|index| [(index, help.as_str()), (index, "ON-FOOT CAMERA")]) {
+                assert_ne!(translated(index, text), text, "missing translation for {text}");
+            }
+        }
+    }
+
+    #[test]
     fn kill_feed_and_chat_duration_captions_are_translated_in_both_catalogues() {
         for raw in [include_str!("catalogue-de.json"), include_str!("catalogue-fr.json")] {
             let map: Dictionary = serde_json::from_str(raw).unwrap();
