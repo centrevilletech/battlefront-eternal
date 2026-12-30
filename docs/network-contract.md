@@ -77,6 +77,11 @@ Campaign missions do not have it. The wire layout is unchanged.
 server sends one notice for all pellets of an infantry blast, and a copy in a
 later packet when there is room. The record layout is unchanged.
 
+**Mission setup errors after Preview 506.** From `bfe-sim-69`, a script error
+while a Battlefront II mission sets up ends that setup function only, and the
+mission goes on with what it had set up ([scripts.md](scripts.md)). Before, it
+ended in a draw. The wire layout is unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire

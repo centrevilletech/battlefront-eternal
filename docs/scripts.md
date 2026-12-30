@@ -327,9 +327,19 @@ At expiry the higher score wins and equal scores draw. A scripted result on
 the due tick takes precedence, followed by the score-target decision. All
 times use the authority's 60 Hz rules ticks.
 
-An error in the mission chunk, ScriptPreInit, ScriptInit or ScriptPostLoad
-immediately ends setup as a draw, even if the script already awarded points or
-called a result. The authority logs the mission, phase and failing instruction.
+A script error or a call-depth limit in the mission chunk, ScriptPreInit,
+ScriptInit or ScriptPostLoad ends that call only, as in the original game. What
+it did before stands, the calls after it still run and the mission goes on. The
+authority logs the mission, phase and failing instruction and keeps them in the
+mission's diagnostics. Such a setup may have missed what would end the mission.
+Unless it got as far as a score target of its own, the standings decide it as
+above once 36,000 ticks pass without a change of any team's points or tickets.
+If the error came before the script gave the player's team a soldier, the battle
+does not start and the player reads which map and mode failed.
+
+A spent work allowance or memory limit, a script that cannot be read and any
+other fault of the runtime itself still end the setup as a draw, even if the
+script already awarded points or called a result.
 Local Instant Action returns to the menu with the selected map and mode names
 from the prepared language table. A dedicated scripted rotation visits each candidate once in order.
 A failed post-load publishes its draw before the next service tick advances
