@@ -851,6 +851,7 @@ pub(super) fn observed<R>(
         teams,
         // The seated soldier's own instruments give way to the hull's.
         body: if vehicle.is_some() { None } else { body },
+        health_tick: (receiver.mission.is_some() && recon.is_none()).then_some(receiver.own.tick as u32),
         hurt_at: observed.hurt_at.filter(|_| recon.is_none()),
         vehicle,
         aim,

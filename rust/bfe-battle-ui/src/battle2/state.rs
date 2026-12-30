@@ -669,6 +669,8 @@ pub struct BattleView<'a> {
     pub map_image: &'a str,
     pub teams: [Team<'a>; 2],
     pub body: Option<Body<'a>>,
+    /// Tick of the soldier's health sample when it can lag behind the battle clock.
+    pub health_tick: Option<u32>,
     /// Tick of the latest confirmed damage to this soldier life, independent of the aim reticle.
     pub hurt_at: Option<u32>,
     pub vehicle: Option<Vehicle<'a>>,
