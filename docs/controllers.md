@@ -125,16 +125,24 @@ scroll a panel.
 
 ## Vibration in Battlefront II
 
-Vibration works in Instant Action and online with audio muted and all mods
-disabled. It needs a controller and driver that support force feedback.
-Controllers without motors still work for input. The platform notes below
-cover macOS and Switch Pro limitations.
+In **Options > Controller Options**, set **Vibration** to Off, Low, Medium
+or High. The setting applies to both motors, even with sound muted. You
+can play in Instant Action and online with all mods disabled. You need a
+controller and driver that support vibration. A pad without motors still
+works for input. See the platform notes below for macOS and Switch Pro.
 
-On firing, each motor uses the weapon's own recoil settings where present.
-Missing settings use the weapon class. A strength or length of zero silences
-that motor. A weapon with charge feedback can build up vibration while you
-hold the trigger. Switching or cancelling stops the charge. Only a shot
-starts recoil. Incoming hits take priority over charge and recoil.
+When you fire, each motor uses the strength and timing set for that weapon.
+Missing settings come from the weapon class. A strength or duration of
+zero turns that motor off. A shotgun gives one kick for the whole blast.
+Online, a shot you already felt won't kick again when the server reports it.
+
+Some weapons build up vibration while you hold the trigger. Cancelling
+the charge stops it without a kick. Switching weapons stops the old
+weapon's vibration, including any kick that was due to start later.
+Hits on your soldier, hero or vehicle take priority over weapon vibration.
+Dying ends weapon vibration and gives one final pulse. Pausing, leaving
+the battle, switching away from the game or disconnecting the pad stops
+vibration.
 
 In Space, a local cockpit uses its selected guns. Online Space launch
 reports lack a shooter ID, so those reports cannot trigger vibration.

@@ -430,9 +430,22 @@ impl WireEvent<'_> {
     }
 }
 
+// A shotgun publishes one round per pellet. Keep the two streams distinct
+// until the first server pellet has claimed the predicted blast.
+#[derive(Clone, Copy, PartialEq)]
+struct Salvo {
+    seat: (u32, u32, usize),
+    weapon: usize,
+    channel: usize,
+    tick: f64,
+    predicted: bool,
+}
+
 /// Observes one battle's shots, hits, explosions, crashes, landings, Force powers,
 /// saber clashes, and deaths for gamepad rumble.
 pub(crate) struct BattleFeed {
+    salvos: std::collections::VecDeque<Salvo>,
+    selected: [usize; 2],
     mounted_feedback: crate::online::mounted_feedback::MountedFeedback,
     family: GameFamily,
     weapons: Vec<Weapon>,
@@ -519,6 +532,8 @@ impl BattleFeed {
             explosions[i + 1] = classify_explosion(def);
         }
         Self {
+            salvos: std::collections::VecDeque::with_capacity(MAX_CUES),
+            selected: [0; 2],
             mounted_feedback: Default::default(),
             family,
             weapons,
@@ -567,7 +582,30 @@ impl BattleFeed {
             if std::mem::take(&mut self.clear_mixer) {
                 mixer.clear_pulses();
             }
+            for (previous, current) in self.selected.iter_mut().zip(self.charging) {
+                // A missing prediction frame alone is not a weapon switch.
+                if current.weapon == 0 || *previous == current.weapon {
+                    continue;
+                }
+                let old = std::mem::replace(previous, current.weapon);
+                if old != 0 {
+                    // A late server report can arrive in the switch frame.
+                    self.queue.retain(|cue| {
+                        !matches!(cue, BattleCue::Recoil(curve) if curve.weapon == old)
+                    });
+                    mixer.pulses.retain(|pulse| {
+                        !matches!(pulse.source, Source::Recoil(curve, _) if curve.weapon == old)
+                    });
+                }
+            }
             mixer.set_charge(std::mem::take(&mut self.charge));
+            // A weaker follow-up hit should interrupt the last hit's tail.
+            // Hits arriving together still mix within this frame.
+            if self.queue.iter().any(|cue| {
+                matches!(cue, BattleCue::Damage { .. } | BattleCue::ShieldHit { .. })
+            }) {
+                mixer.pulses.retain(|pulse| !matches!(pulse.source, Source::Hit(_)));
+            }
         }
         for cue in self.queue.drain(..) {
             if !matches!(cue, BattleCue::Death) && (!alive || *death_tail_s > 0.) {
@@ -603,7 +641,7 @@ impl BattleFeed {
     fn fire(&mut self, weapon_id: usize, mounted: bool, level: usize) {
         if weapon_id > 0 {
             if let Some(weapon) = self.weapons.get(weapon_id) {
-                self.push(weapon.fire(level));
+                self.push(weapon.fire(level, weapon_id));
                 return;
             }
         }
@@ -612,6 +650,17 @@ impl BattleFeed {
         } else {
             WeaponRumble::Blaster
         }));
+    }
+
+    fn repeated_salvo(&mut self, salvo: Salvo) -> bool {
+        if self.salvos.contains(&salvo) {
+            return true;
+        }
+        if self.salvos.len() == MAX_CUES {
+            self.salvos.pop_front();
+        }
+        self.salvos.push_back(salvo);
+        false
     }
 
     fn predicted_fire(
@@ -632,6 +681,17 @@ impl BattleFeed {
             .mount_key()
             .or((self.family == GameFamily::Swbf2).then_some((0, 0, 0)));
         if let Some(seat) = seat {
+            if self.family == GameFamily::Swbf2
+                && self.repeated_salvo(Salvo {
+                    seat,
+                    weapon: weapon_id,
+                    channel: shot.button as usize,
+                    tick: shot.tick,
+                    predicted: true,
+                })
+            {
+                return;
+            }
             self.mounted_feedback.remember(
                 generation,
                 seat,
@@ -649,7 +709,7 @@ impl BattleFeed {
             .binary_search_by_key(&hash, |entry| entry.0)
             .ok()
             .and_then(|i| self.weapons.get(self.space_weapons[i].1))
-            .map_or(BattleCue::Fire(class), |weapon| weapon.fire_for(0, class));
+            .map_or(BattleCue::Fire(class), |weapon| weapon.fire_for(0, class, 0));
         self.push(cue);
     }
 
@@ -711,28 +771,35 @@ impl BattleFeed {
     }
 
     fn confirmed_fire(&mut self, event: &WireEvent<'_>, tick: f64, replaying: bool) {
-        // A prediction may have ended before the server confirms the shot.
-        // Match the 2005 infantry shot we actually played across that change.
-        if self.family == GameFamily::Swbf2
-            && event.mount_id == 0
-            && !event.repair
-            && self.mounted_feedback.claim(
+        if self.family == GameFamily::Swbf2 && !event.repair {
+            // Prediction can start or stop between firing and confirmation.
+            // Only suppress a shot for which we actually scheduled feedback.
+            let seat = (event.mount_id, event.mount_generation, event.seat);
+            if self.repeated_salvo(Salvo {
+                seat,
+                weapon: event.weapon_id,
+                channel: event.channel,
+                tick,
+                predicted: false,
+            }) || self.mounted_feedback.claim(
                 event.owner_generation,
-                (0, 0, 0),
+                seat,
                 event.weapon_id,
                 event.channel,
                 tick,
-            )
-        {
+            ) {
+                return;
+            }
+        } else if event.already_fired(&mut self.mounted_feedback, tick, replaying, &self.ahead) {
             return;
         }
-        if !event.already_fired(&mut self.mounted_feedback, tick, replaying, &self.ahead) {
-            // Schema 8 names the weapon, but carries no charge tier.
-            self.fire(event.weapon_id, event.mount_id != 0, 0);
-        }
+        // Schema 8 names the weapon, but carries no charge tier.
+        self.fire(event.weapon_id, event.mount_id != 0, 0);
     }
 
     fn reset_life(&mut self) {
+        self.salvos.clear();
+        self.selected = [0; 2];
         self.mounted_feedback = Default::default();
         self.charging = Default::default();
         self.charge = Motors::ZERO;
@@ -813,7 +880,8 @@ impl BattleFeed {
         let fresh_life = !self.was_alive || self.life != Some(life);
         if fresh_life {
             if self.family == GameFamily::Swbf2 {
-                self.discard();
+                self.reset_life();
+                self.queue.clear();
                 self.clear_mixer = true;
             }
             self.life = Some(life);
