@@ -70,6 +70,11 @@ impl Exits {
         }
     }
 
+    pub(super) fn age(&self, control: usize) -> Option<(u32, u32)> {
+        let entry = self.line.get(control)?;
+        Some((v8math::to_uint32(entry.since), entry.turn))
+    }
+
     pub(super) fn turn(&mut self, control: usize, tick: u32) -> bool {
         self.line.ask(control, f64::from(tick), ());
         self.line.first().is_some_and(|w| w.who == control)

@@ -3095,6 +3095,8 @@ impl super::super::route::MapNavigation {
         if h.deferred && h.walk_waits {
             let point = h.requested;
             self.begin_walk(h, unit, world, point);
+        } else if !h.deferred && !airborne(unit) && h.cursor.is_some() {
+            self.resume_exit(h, unit, world);
         }
     }
 
@@ -3178,10 +3180,18 @@ impl super::super::route::MapNavigation {
         slot: usize,
         h: &Swbf2GroundGoto,
     ) -> Option<((u32, u32, usize), ProbeKind)> {
-        if !(h.deferred && h.walk_waits) {
-            return None;
-        }
-        let (since, turn) = self.swbf2.as_ref()?.waiting_age(h.control)?;
+        let state = self.swbf2.as_ref()?;
+        let (since, turn) = if h.deferred && h.walk_waits {
+            state.waiting_age(h.control)?
+        } else {
+            // Decisions can be several ticks apart. Like a deferred start, a
+            // pending exit needs a turn every tick or it loses its place.
+            let leg = state.legs.get(h.control)?.as_ref()?;
+            if !matches!(leg.exit, Exit::Waiting | Exit::Checking { .. }) {
+                return None;
+            }
+            state.exits.age(h.control)?
+        };
         Some(((since, turn, slot), ProbeKind::Plan))
     }
 
@@ -3241,6 +3251,23 @@ impl super::super::route::MapNavigation {
         }
     }
 
+    fn resume_exit(&mut self, h: &mut Swbf2GroundGoto, unit: &mut NavUnit, world: &mut dyn Swbf2GotoWorld) -> bool {
+        let state = self.swbf2.as_ref().unwrap();
+        let Some(leg) = state.legs[h.control]
+            .filter(|l| matches!(l.exit, Exit::Waiting | Exit::Checking { .. }))
+        else {
+            return false;
+        };
+        if h.cursor.as_ref().unwrap().revision != state.revision || self.common.controls[h.control].executor.is_none() {
+            self.begin_walk(h, unit, world, h.requested);
+        } else if leg.exit == Exit::Waiting {
+            self.fill_stream(h, unit, world);
+        } else {
+            self.check_exit(h, unit, world);
+        }
+        true
+    }
+
     pub fn swbf2_ground_tick(
         &mut self,
         h: &mut Swbf2GroundGoto,
@@ -3294,20 +3321,11 @@ impl super::super::route::MapNavigation {
             self.fail_walk(h, unit);
             return;
         }
-        let state_rev = self.swbf2.as_ref().unwrap().revision;
-        let cursor_rev = h.cursor.as_ref().unwrap().revision;
-        if let Some(leg) = self.swbf2.as_ref().unwrap().legs[h.control]
-            .filter(|l| matches!(l.exit, Exit::Waiting | Exit::Checking { .. }))
-        {
-            if cursor_rev != state_rev || self.common.controls[h.control].executor.is_none() {
-                self.begin_walk(h, unit, world, h.requested);
-            } else if leg.exit == Exit::Waiting {
-                self.fill_stream(h, unit, world);
-            } else {
-                self.check_exit(h, unit, world);
-            }
+        if self.resume_exit(h, unit, world) {
             return;
         }
+        let state_rev = self.swbf2.as_ref().unwrap().revision;
+        let cursor_rev = h.cursor.as_ref().unwrap().revision;
         if cursor_rev != state_rev {
             if self.common.controls[h.control].executor.is_none()
                 || self.swbf2.as_ref().unwrap().legs[h.control].is_none()

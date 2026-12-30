@@ -94,7 +94,7 @@ fn replan_inside_hub_does_not_bypass_the_missing_floor() {
     streamed_exit("large");
 }
 
-fn busy_exit(copies: usize, limited: bool) {
+fn busy_exit(copies: usize, limited: bool, cycle: usize) {
     let mut data: serde_json::Value =
         serde_json::from_slice(&walled_room::streamed_route()).unwrap();
     let panels = data["barriers"].as_array_mut().unwrap();
@@ -130,8 +130,19 @@ fn busy_exit(copies: usize, limited: bool) {
         if limited {
             world.exit_rays = Some(241);
         }
+        // Start-of-tick work also runs between a soldier's decisions.
+        if cycle > 1 {
+            for (slot, (walk, unit, _)) in walkers.iter_mut().enumerate() {
+                if nav.swbf2_ground_place(slot, walk).is_some() {
+                    nav.swbf2_ground_resume(walk, unit, &mut world);
+                }
+            }
+        }
         // Earlier slots keep requesting fresh routes even once served.
-        for (walk, unit, seen) in &mut walkers {
+        for (slot, (walk, unit, seen)) in walkers.iter_mut().enumerate() {
+            if tick as usize % cycle != slot % cycle {
+                continue;
+            }
             if !nav.control_following(walk.control) && !nav.swbf2_ground_waiting(walk) {
                 nav.swbf2_ground_goto(walk, unit, &mut world, goal, GotoMode::Route);
             } else {
@@ -186,17 +197,23 @@ fn busy_exit(copies: usize, limited: bool) {
 
 #[test]
 fn four_overlapping_panels() {
-    busy_exit(4, false);
+    busy_exit(4, false, 1);
 }
 
 #[test]
 fn sixteen_overlapping_panels() {
-    busy_exit(16, false);
+    busy_exit(16, false, 1);
 }
 
 #[test]
 fn soldiers_keep_walking_while_later_exits_wait_for_rays() {
-    busy_exit(16, true);
+    busy_exit(16, true, 1);
+}
+
+#[test]
+fn queued_exits_resume_between_staggered_decisions() {
+    // Hard decisions run every three ticks, or six when off camera.
+    busy_exit(16, false, 6);
 }
 
 #[test]
