@@ -283,6 +283,7 @@ fn the_radar_samples_its_authored_window_about_the_player() {
     let c = Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: 7,
@@ -480,6 +481,7 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
     let contacts = [Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: 7,

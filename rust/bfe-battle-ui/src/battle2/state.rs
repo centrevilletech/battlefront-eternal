@@ -397,6 +397,9 @@ pub struct Contact<'a> {
     pub yaw: Option<Sample>,
     #[serde(default)]
     pub post_number: Option<u32>,
+    /// Team currently taking this post, while its icon pulses toward their colour.
+    #[serde(default)]
+    pub post_attacker: Option<u8>,
     #[serde(default = "contact_scale")]
     pub icon_scale: f32,
     pub subject: Subject,

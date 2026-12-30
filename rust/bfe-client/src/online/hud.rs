@@ -378,6 +378,23 @@ struct Post{id:usize,row:[f64;P::WORDS],label:String,
     mobile: Option<(usize, Vec<MobileClass>)>,
 }
 impl Post {
+    // Neutral capture can retain partial progress after everyone leaves or
+    // while two teams contest it. Only a team moving the gauge gets a pulse.
+    fn map_attacker(&self) -> Option<u8> {
+        let owner = self.row[P::TEAM];
+        let changing = if owner == 0. {
+            self.row[P::PROGRESS] > 0. && self.row[P::CONTESTED] == 0.
+        } else {
+            self.row[P::NEUTRALIZE] > 0.
+        };
+        if !changing || self.row[P::ACTIVE] == 0. {
+            return None;
+        }
+        self.counts[..self.count].iter()
+            .find(|c| c[PC::COUNT] > 0. && c[PC::TEAM] != owner && c[PC::TEAM] > 0.)
+            .map(|c| c[PC::TEAM] as u8)
+    }
+
     // The capture region holds this point, while the post is in the battle
     // (at(): a destroyed post has no capture gauge).
     fn holds(&self,at:[f64;3])->bool {
@@ -1986,6 +2003,11 @@ impl Hud {
     pub(crate) fn class_scale(&self, class: usize) -> f64 {
         self.targets.class(class).scale
     }
+    /// The displayed post and the team currently changing its ownership.
+    pub(crate) fn map_posts(&self) -> impl Iterator<Item = (&HudPostMeta, Option<u8>)> {
+        self.post_meta.iter().zip(self.posts.iter().map(Post::map_attacker))
+    }
+
     /// Placed map posts followed by command vehicles in pad order. A pad
     /// stays in the HUD even while its vehicle is awaiting a respawn.
     pub(crate) fn ground_posts(&self) -> (&[HudPostMeta], &[HudPostMeta]) {
@@ -4124,6 +4146,36 @@ mod heading_tests {
         };
         assert!((cone(None).to_radians().cos() - 0.9).abs() < 1e-12);
         assert_eq!(cone(Some(0)), 10.);
+    }
+
+    #[test]
+    fn a_post_warns_only_while_an_attacking_team_is_present() {
+        use super::{Post, P, PC};
+        let mut post = Post { id: 1, row: [0.; P::WORDS], label: String::new(), map: String::new(),
+            region: None, counts: [[0.; PC::WORDS]; 8], count: 2, building: false, seen: None, mobile: None };
+        post.row[P::ACTIVE] = 1.;
+        post.row[P::TEAM] = 1.;
+        post.counts[0][PC::TEAM] = 1.;
+        post.counts[1][PC::TEAM] = 2.;
+        post.counts[1][PC::COUNT] = 1.;
+        assert_eq!(post.map_attacker(), None);
+        post.row[P::NEUTRALIZE] = 0.2;
+        assert_eq!(post.map_attacker(), Some(2));
+        post.row[P::TEAM] = 0.;
+        post.row[P::NEUTRALIZE] = 0.;
+        post.row[P::TOWARD] = 2.;
+        post.row[P::PROGRESS] = 0.4;
+        assert_eq!(post.map_attacker(), Some(2));
+        post.counts[1][PC::COUNT] = 0.;
+        assert_eq!(post.map_attacker(), None, "progress can remain when everyone leaves");
+        post.counts[0][PC::COUNT] = 1.;
+        assert_eq!(post.map_attacker(), Some(1), "reversing the previous team's progress");
+        post.row[P::CONTESTED] = 1.;
+        post.counts[1][PC::COUNT] = 1.;
+        assert_eq!(post.map_attacker(), None, "neutral capture paused");
+        post.row[P::TEAM] = 1.;
+        post.row[P::PROGRESS] = 0.;
+        assert_eq!(post.map_attacker(), None);
     }
 
     #[test]

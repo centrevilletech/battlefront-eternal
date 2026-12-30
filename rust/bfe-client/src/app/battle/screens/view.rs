@@ -484,6 +484,7 @@ pub(super) fn observed<R>(
             Some(Contact {
                 yaw: Some(sample(b.before.yaw, b.now.yaw)),
                 post_number: None,
+                post_attacker: None,
                 subject: subject(b),
                 team: b.team,
                 map: point(projection, b.before.position, b.now.position),
@@ -499,6 +500,7 @@ pub(super) fn observed<R>(
             Contact {
                 yaw: Some(Sample::steady(crate::online::hulls::hull_heading(row) as f32)),
                 post_number: None,
+                post_attacker: None,
                 subject: Subject { id, generation },
                 team,
                 map: point(projection, at, at),
@@ -508,14 +510,14 @@ pub(super) fn observed<R>(
         }))
         // The mission's command posts ride the same list, under their own icon name.
         .chain(
-            hud.post_meta
-                .iter()
-                .filter(|m| m.active && m.mapped && !hide_map && !observed.posts_hidden)
-                .map(|m| {
+            hud.map_posts()
+                .filter(|(m, _)| m.active && m.mapped && !hide_map && !observed.posts_hidden)
+                .map(|(m, post_attacker)| {
                     let at = [m.position[0] as f32, m.position[2] as f32];
                     Contact {
                         yaw: None,
                         post_number: m.map_number,
+                        post_attacker,
                         icon_scale: 1.,
                         subject: Subject { id: m.id as u32, generation: 0 },
                         team: m.team,

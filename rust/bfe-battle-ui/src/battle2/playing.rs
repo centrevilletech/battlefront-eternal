@@ -1906,6 +1906,10 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
     let post_art = layout
         .named("player1mapkey_CPIcon")
         .map_or("", |w| w.bitmap.as_str());
+    // Once per second, blend to the attacking team's colour and back over
+    // the first quarter second. All posts share the same battle clock.
+    let phase = (f64::from(v.tick % 60) + f64::from(f)) / 60.;
+    let pulse = (1. - (8. * phase - 1.).abs()).max(0.);
     for post in v.contacts.iter().filter(|c| c.icon == POST_CONTACT) {
         let uv = point(post.map, f);
         let [mut dx, mut dy] = [
@@ -1919,11 +1923,11 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
         }
         let [dx, dy] = rotate(r * dx, r * dy);
         let half = 0.5 * POST_ACROSS;
-        let color = if post.team == 0 {
-            [1.; 4]
-        } else {
-            team_color(post.team == v.team)
-        };
+        let base = if post.team == 0 { [1.; 4] } else { team_color(post.team == v.team) };
+        let color = post.post_attacker.map_or(base, |team| {
+            let taking = team_color(team == v.team);
+            std::array::from_fn(|i| base[i] + pulse * (taking[i] - base[i]))
+        });
         p.icon([x + dx - half, y + dy - half, 2. * half, 2. * half], post_art, color);
         if let Some(number) = post.post_number.filter(|_| large) {
             let setting = Setting { font: "gamefont_small", align: 2, valign: 1, shadow: true, scale: 0.8, spacing: 0. };

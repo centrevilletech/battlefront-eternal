@@ -123,6 +123,7 @@ fn neutral_fighter_icons_stay_grey_on_the_radar_and_chart() {
     let (mut screens, mut surface, base) = radar();
     let contacts = [Contact {
         yaw: Some(Sample::steady(0.)), post_number: None, subject: Subject::default(),
+        post_attacker: None,
         team: 0, map: [Sample::steady(0.51); 2], icon: "contact", icon_scale: 1.,
     }];
     let view = BattleView { contacts: &contacts, ..base };
@@ -142,6 +143,7 @@ fn radar_preserves_class_icon_size_with_bounded_fallbacks() {
         let contacts = [Contact {
             yaw: None,
             post_number: None, subject: Subject::default(), team: base.team,
+            post_attacker: None,
             map: [Sample::steady(0.51); 2], icon: "contact", icon_scale,
         }];
         let view = BattleView { contacts: &contacts, ..base };
@@ -159,6 +161,7 @@ fn the_contact_limit_applies_inside_the_visible_circle() {
     let near = Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: 12,
@@ -221,6 +224,7 @@ fn the_map_contacts_and_north_turn_under_the_upright_cone() {
     let contact = Contact {
         yaw: Some(Sample::steady(FRAC_PI_2)),
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: 12,
@@ -314,6 +318,7 @@ fn moving_ally_turns_through_north_on_the_radar_and_chart() {
     let contact = Contact {
         yaw: Some(Sample { previous: 3. * FRAC_PI_4, current: -3. * FRAC_PI_4 }),
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: view.team,
@@ -344,6 +349,7 @@ fn the_cone_stays_inside_the_radar_and_contacts_keep_their_color() {
     let contacts = [Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: 12,
@@ -1486,6 +1492,7 @@ fn command_posts_show_on_the_small_map_and_far_ones_rest_on_its_rim() {
     let post = |team, x| Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team,
@@ -1520,6 +1527,35 @@ fn command_posts_show_on_the_small_map_and_far_ones_rest_on_its_rim() {
     assert_eq!(tint(marks[1]), other[..3]);
     // Nobody holds the third.
     assert_eq!(tint(marks[2]), [1., 1., 1.]);
+
+    // The same warning on the local and expanded maps. The first post is
+    // being neutralised, the second is quiet, the third is being captured.
+    let changing = [
+        Contact { post_attacker: Some(12), ..points[0] },
+        points[1],
+        Contact { post_attacker: Some(7), ..points[2] },
+    ];
+    for large in [false, true] {
+        if large { screens.toggle_map(); }
+        for (tick, fraction, contacts, peak) in [
+            (60, 0., &changing, false),
+            (67, 0.5, &changing, true),
+            (75, 0., &changing, false),
+            (127, 0.5, &points, false),
+        ] {
+            view.tick = tick;
+            view.contacts = contacts;
+            surface.batch.begin();
+            screens.draw(&mut surface, &view, [1024., 768.], fraction);
+            let colours: Vec<_> = surface.batch.draws.iter().filter(|d| d.texture == 971)
+                .flat_map(|d| d.first / 6..(d.first + d.count) / 6)
+                .map(|q| &surface.batch.tint[q * 16..q * 16 + 3]).collect();
+            assert_eq!(colours.len(), 3);
+            assert_eq!(colours[0], if peak { &other[..3] } else { &own[..3] });
+            assert_eq!(colours[1], &other[..3]);
+            assert_eq!(colours[2], if peak { &own[..3] } else { &[1., 1., 1.] });
+        }
+    }
 }
 
 #[test]
@@ -3357,6 +3393,7 @@ fn headset_radar_marks_the_disc_and_contacts_without_changing_the_mission_batch(
         let contact = Contact {
             yaw: None,
             post_number: None,
+            post_attacker: None,
             icon_scale: 1.,
             subject: Subject::default(),
             team: 12,
@@ -3392,6 +3429,7 @@ fn tactical_map_toggles_in_ground_and_space_battles_without_rotating_or_zooming_
         let contact = Contact {
             yaw: None,
             post_number: None,
+            post_attacker: None,
             icon_scale: 1.,
             subject: Subject::default(), team: base.team,
             map: [0.9, 0.5].map(Sample::steady), icon: "contact",
