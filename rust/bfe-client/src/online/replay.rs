@@ -72,7 +72,7 @@ pub struct History {
     flights: [ClientFlightCommand; COMMANDS],
     seat_held: [SeatHeld; COMMANDS],
     space_sent: [bool; COMMANDS],
-    /// Commands the server does not act on: it does not hear him. His look goes on, his keys are up.
+    /// Commands the server probably never received. The replay keeps their look but releases their keys and presses.
     unheard: [bool; COMMANDS],
     swbf2_controls: [bfe_sim::units::infantry::Controls; COMMANDS],
     at: usize,
@@ -171,13 +171,14 @@ impl History {
             self.count -= 1;
         }
     }
-    /// The newest command is one the server does not act on.
+    /// Marks the newest command as one the server probably does not receive.
     pub(super) fn unheard(&mut self) {
         if self.count != 0 { self.unheard[(self.at + self.count - 1) % COMMANDS] = true; }
     }
-    /// The server hears him, and did all along.
+    /// The server receives the commands after all: replay every waiting one in full.
     pub(super) fn heard(&mut self) { self.unheard = [false; COMMANDS]; }
-    /// At `tick` the server had let go of his keys: none is held, and it never got the commands of until then.
+    /// By `tick` the server had released his keys: no key is held any more, and the waiting commands stamped up to then
+    /// never reached it.
     pub(super) fn let_go(&mut self, tick: f64) {
         self.held = 0;
         self.held_swbf2_controls = bfe_sim::units::infantry::Controls::default();

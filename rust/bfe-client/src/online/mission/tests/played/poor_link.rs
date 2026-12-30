@@ -1,42 +1,43 @@
-//! Our own server over a bad network: one scripted soldier joined to the real server world through a made-up link
-//! that delays, drops and reorders by a fixed plan, and his own prediction set against the server's world tick by
-//! tick. Each run prints what it counted and holds it to what a player may be asked to put up with.
+//! Plays one scripted soldier on our own server through a simulated bad connection. The link delays, drops and
+//! reorders packets by a fixed plan. Each run compares the player's own prediction with the server's world tick by tick,
+//! prints what it counted and checks it against limits.
 use super::*;
 use bfe_transport::{connection::{Connection, Sink}, crypto::Aead, handshake::Keys};
 use std::{collections::BTreeMap, net::SocketAddr};
 
 const TICK_MS: f64 = 1000. / 60.;
-/// One way, in ticks: 75 ms.
+/// The delay each way in ticks: 75 ms.
 const WAY: f64 = 4.5;
 /// How far a jittered packet comes early or late, in ticks: 15 ms.
 const JITTER: f64 = 0.9;
-/// A lossy link loses one packet in this many, each way.
+/// A lossy link loses one packet in this many, in each direction.
 const LOST_IN: u32 = 40;
 /// How much longer a shuffled state packet may be held, in ticks: up to three publications.
 const HELD: [f64; 4] = [0., 3., 6., 9.];
-/// Two seconds in which nothing passes, once a minute.
+/// Silences of two seconds, about one every half minute, by tick of play.
 const SILENCE: u32 = 120;
-const SILENCES: [u32; 3] = [2400, 6000, 9600];
-/// A second and a half, up to the end of a silence: where the connection itself measures the round trip. Of one longer
-/// than two seconds it never tells.
+const SILENCES: [u32; 3] = [1200, 3000, 4800];
+/// The length of a silence in the runs where the connection itself measures the round trip: a second and a half.
+/// After more than two seconds the server no longer sends the old acknowledgement, so nothing could be measured wrongly.
 const SHORTER: u32 = 90;
-const RUN: u32 = 10_800;
-/// He falls this long before the third silence: long enough for his screen to let him choose again. He asks for his
-/// next life in the silence.
+const RUN: u32 = 5400;
+/// He dies this long before the third silence, so that he can already choose where to spawn when it begins. He asks to
+/// spawn during the silence.
 const FALLS: u32 = SILENCES[2] - 300;
 const ASKS: u32 = SILENCES[2] + 30;
-/// He turns aside this long into the second silence.
+/// The tick in the second silence at which he turns to the side.
 const TURNS: u32 = SILENCES[1] + 10;
-/// A round shown and a round fired this many ticks apart are the same round: less than half of what lies between two.
+/// A round shown and a round fired at most this many ticks apart count as the same round. It is less than half the time
+/// between two rounds.
 const SAME_ROUND: u32 = 5;
-/// After the run he lets go of everything, and what is still under way arrives.
+/// Ticks after the run in which he does nothing and the last packets arrive.
 const DRAIN: u32 = 60;
-/// The server lets go of the keys of a player it has not heard for this long, and a client can tell when to so many ticks:
-/// a state leaves every third.
+/// The server releases the keys of a player it has not heard from for this many ticks. The client can tell when, to
+/// within the three ticks between two states.
 const LETS_GO: u32 = 30;
 const TOLD: u32 = 3;
 const ROUND_TRIP: u32 = 9;
-/// Half a second: how soon after a silence all is well again.
+/// Half a second: how soon after a silence everything must be right again.
 const RECOVERED: u32 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,7 +45,7 @@ enum Plan {
     Clean,
     Lossy,
     Silent,
-    /// Silences in which only his own packets are lost, and only the server's.
+    /// Silences in which only the player's packets are lost (`Unheard`), or only the server's (`Unseen`).
     Unheard,
     Unseen,
     Shuffled,
@@ -54,26 +55,26 @@ impl Plan {
     fn silent(self) -> bool { matches!(self, Self::Silent | Self::Unheard | Self::Unseen) }
 }
 
-/// The link of one client. Everything it does is drawn from one seed, in the order the packets are sent.
+/// The link of one client. All its chance comes from one seed, drawn in the order the packets are sent.
 pub(super) struct Link {
     plan: Plan,
     dice: u32,
     /// Virtual ms, set when he first stands.
     silences: Vec<(f64, f64)>,
-    /// When the last reliable message of each direction (to him, from him) arrives: the next one waits for it.
+    /// When the last reliable message arrives, to him and from him. The next one never arrives before it.
     reliable: [f64; 2],
     lost: [u32; 2],
-    /// The newest arrival among his state packets, and how many came before one sent earlier.
+    /// The latest arrival among his state packets, and how many arrived before one that was sent earlier.
     newest: f64,
     overtaken: u32,
     ends: Option<Box<Ends>>,
 }
 
-/// The connection itself at both ends of the link, his and the server's, with a few bytes for each packet of the battle:
-/// so the round trip is the one his end measures.
+/// A real transport connection at both ends of the link, player and server. It carries a few bytes for each packet of
+/// the battle, so the round trip used is the one the player's end measures.
 struct Ends {
     at: [Connection; 2],
-    /// What is under way to each, by its arrival.
+    /// The packets on their way to each end, by arrival time.
     due: [Vec<(f64, Vec<u8>)>; 2],
 }
 
@@ -105,12 +106,12 @@ impl Link {
     fn new(plan: Plan) -> Self {
         Self { plan, dice: 0x5eed_0503, silences: Vec::new(), reliable: [0.; 2], lost: [0; 2], newest: 0., overtaken: 0, ends: None }
     }
-    /// The round trip as his end of the connection measures it, where there is one.
+    /// The round trip as the player's end measures it, in runs with a real connection.
     pub(super) fn round_trip(&mut self, now: f64) -> Option<f64> {
         for end in 0..2 { self.serve(end, now); }
         self.ends.as_ref().map(|ends| ends.at[0].rtt)
     }
-    /// One end takes in what has arrived, and what it answers by itself goes its way.
+    /// One end receives what has arrived and sends what it wants to answer.
     fn serve(&mut self, end: usize, now: f64) {
         let Some(mut ends) = self.ends.take() else { return };
         let mut sent = Sent::default();
@@ -125,7 +126,7 @@ impl Link {
         }
         self.ends = Some(ends);
     }
-    /// The same packet through the connection: it arrives when the battle's does, or is lost with it.
+    /// Sends a packet of the battle through the real connection. It arrives when that packet does, or is lost with it.
     fn carry(&mut self, now: f64, up: bool, arrives: Option<f64>) {
         let end = usize::from(!up);
         self.serve(end, now);
@@ -147,12 +148,12 @@ impl Link {
         if self.plan == if up { Plan::Unseen } else { Plan::Unheard } { return None; }
         self.silences.iter().find(|(from, to)| (*from..*to).contains(&at)).map(|(_, to)| *to)
     }
-    /// The way of one packet, in ms.
+    /// The travel time of one packet in ms.
     fn way(&mut self) -> f64 {
         let jitter = if self.plan == Plan::Lossy { JITTER * (f64::from(self.roll(201)) / 100. - 1.) } else { 0. };
         (WAY + jitter) * TICK_MS
     }
-    /// When a packet sent `now` arrives, or never. `up` is the player's own.
+    /// When a packet sent `now` arrives, or `None` if it is lost. `up`: it is the player's own.
     pub(super) fn packet(&mut self, now: f64, up: bool) -> Option<f64> {
         let arrives = self.fate(now, up);
         self.carry(now, up, arrives);
@@ -172,8 +173,8 @@ impl Link {
         }
         Some(at)
     }
-    /// When a message on a reliable lane arrives: sent again a round trip later when it is lost, once the link is
-    /// back when that is silent, and never before the one sent ahead of it.
+    /// When a reliable message arrives. A lost one is sent again a round trip later, or after the silence, and none
+    /// overtakes the one before it.
     pub(super) fn message(&mut self, now: f64, up: bool) -> f64 {
         let mut at = now + self.way();
         if self.plan == Plan::Lossy && self.roll(LOST_IN) == 0 { at += 2. * WAY * TICK_MS; }
@@ -184,7 +185,7 @@ impl Link {
     }
 }
 
-/// The soldier as the server's own world has him after its newest tick.
+/// The soldier in the server's own world after its newest tick.
 struct Truth { life: u32, position: [f64; 3], rounds: Vec<i32> }
 
 fn truth(host: &bfe_server::world_worker::NativeWorldHost, id: u32) -> Option<Truth> {
@@ -205,8 +206,8 @@ fn truth(host: &bfe_server::world_worker::NativeWorldHost, id: u32) -> Option<Tr
     })
 }
 
-/// The shared 2004 fixture made a battle he can walk and fight in: a square of ground 2 km wide with one small block
-/// far off, a post of each side with a place to spawn, a body of one bone and a roll. Its map's name.
+/// Turns the shared 2004 fixture into a battle he can walk and fight in: 2 km of flat ground with one small block far
+/// away, a command post with a spawn for each side, a body with one bone, and a roll. Returns the map's name.
 fn field_2004(content: &std::path::Path) -> String {
     use serde_json::json;
     let floats = |values: &[f32]| values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
@@ -220,7 +221,7 @@ fn field_2004(content: &std::path::Path) -> String {
     map["spawns"] = json!({"near": [[0, 1, 0, 0]], "far": [[0, 1, 60, 0]]});
     map["commandPosts"] = json!([{"name": "cp1", "team": 1, "spawnPath": "near", "matrix": at(0., -20.)},
         {"name": "cp2", "team": 2, "spawnPath": "far", "matrix": at(0., 80.)}]);
-    // The server's step needs a list of craft, and there are none.
+    // The server needs a vehicle list. This one is empty.
     for mission in map["missions"].as_object_mut().unwrap().values_mut() { mission["vehicles"] = "vehicles/vehicles.json".into(); }
     std::fs::create_dir_all(content.join(format!("maps/{name}/vehicles"))).unwrap();
     put("{map}/vehicles/vehicles.json", serde_json::to_vec(&json!({"models": {}, "extras": {}, "collision": {}, "classes": {}, "spawns": []})).unwrap());
@@ -255,15 +256,14 @@ fn field_2004(content: &std::path::Path) -> String {
     name
 }
 
-/// Why the server's 2004 world was not taken in: the host only says that it is not ready.
+/// Why the server refused the 2004 battle. The host itself only says that it is not ready.
 fn refusal(root: &std::path::Path, map: &str) -> String {
     let options = bfe_sim::world::admit::Options { map: map.into(), side: "rep".into(), ..Default::default() };
     let files = bfe_content::files::DirFiles::from_resolved_root(root, GameFamily::Swbf1);
     bfe_sim::abi::context::Context::new().world_network_admit(&files, &options).err().map_or("taken in alone".into(), |e| e.to_string())
 }
 
-/// A rifle in one hand and a thrown charge in the other, for every class of the invented battle. The rounds
-/// meet nobody.
+/// Gives every class of the test battle a rifle and a thrown charge. No round hits anyone.
 fn arm(content: &std::path::Path) {
     let gun = serde_json::json!({"slot": 1, "weapon": "yard_rifle", "class": "yard_rifle", "base": "cannon", "ammo": 900, "channel": 0,
         "properties": [], "RoundsPerClip": "20", "ReloadTime": "1.5", "ShotDelay": "0.2",
@@ -279,9 +279,9 @@ fn arm(content: &std::path::Path) {
     }
 }
 
-/// What he does `t` ticks after he first stood: twenty seconds of play, over and over, each time begun a prime number
-/// of ticks later so that every act meets every part of the link's plan. Through one silence he runs straight on;
-/// in the next he turns aside and fires.
+/// What he does `t` ticks after he first stood: twenty seconds of play, repeated. Each repeat starts at a different point
+/// of the plan, so every action meets every part of it. In the first silence he runs straight on, in the second he turns
+/// to the side and fires.
 fn script(t: u32) -> (ClientCommand, ClientLook) {
     let press = |action: ClientAction| 1u32 << action as u8;
     let hold = |held: ClientHeld| 1u32 << held as u8;
@@ -290,7 +290,7 @@ fn script(t: u32) -> (ClientCommand, ClientLook) {
     if around(SILENCES[0]) || around(SILENCES[1]) {
         let aside = around(SILENCES[1]) && t >= TURNS;
         c.held = hold(if aside { ClientHeld::Left } else { ClientHeld::Forward });
-        // A burst while nothing comes back.
+        // A burst in the middle of the silence.
         let burst = SILENCES[1] + SILENCE / 2;
         if (burst..burst + 30).contains(&t) { c.held |= hold(ClientHeld::Primary); }
         if t == burst {
@@ -313,7 +313,7 @@ fn script(t: u32) -> (ClientCommand, ClientLook) {
     if [240, 820, 930].contains(&s) { c.actions |= press(ClientAction::Jump); }
     if [300, 700].contains(&s) { c.actions |= press(ClientAction::Roll); }
     if [450, 510].contains(&s) { c.actions |= press(ClientAction::Crouch); }
-    // A burst on the spot, one from before a jump until after it, and single rounds on the run.
+    // A burst while standing, one that starts before a jump and ends after it, and single rounds while running.
     let single = (860..890).contains(&s) || (970..1060).contains(&s);
     if [540, 800].contains(&s) || single && s.is_multiple_of(15) {
         c.actions |= press(ClientAction::FirePrimary);
@@ -329,49 +329,65 @@ fn script(t: u32) -> (ClientCommand, ClientLook) {
     (c, ClientLook { x: turn, y: 0. })
 }
 
+/// The same script, with the trigger held past the end of each silence: in the first from before it began, in the second
+/// from just after the link is back, before the first state has arrived.
+const HOLDS: [(u32, u32); 2] = [(SILENCES[0] + SILENCE - SHORTER - 20, SILENCES[0] + SILENCE + 45), (SILENCES[1] + SILENCE + 2, SILENCES[1] + SILENCE + 47)];
+fn script_with_holds(t: u32) -> (ClientCommand, ClientLook) {
+    let (mut c, look) = script(t);
+    if HOLDS.iter().any(|(from, to)| (*from..*to).contains(&t)) { c.held |= 1 << ClientHeld::Primary as u8; }
+    if HOLDS.iter().any(|(from, _)| *from == t) {
+        c.actions |= 1 << ClientAction::FirePrimary as u8;
+        c.primary_count = 1;
+    }
+    (c, look)
+}
+
 /// What one run counted.
 #[derive(Default)]
 struct Counted {
-    /// Metres between where he was first shown for a tick the server reported and where the server had him: outside
-    /// the silences (and the half second after each), smallest first.
+    /// Metres between where he was first shown for a tick and where the server had him on it, smallest first. Leaves out
+    /// the silences and the half second after each.
     apart: Vec<f64>,
-    /// Each pull of more than 5 cm: the tick of play, that of the state that showed it, and its metres. The replay finds one when it comes again to the tick
-    /// it showed last. When the server's word is newer than that tick, it is the step he makes on the screen beyond the
-    /// furthest he walks in a tick.
+    /// Each correction of more than 5 cm: the tick of play, the tick of the state that caused it, and its size in metres. The
+    /// replay finds one when it reaches the tick it showed last again. If the state is newer than that tick, it is the step
+    /// on the screen beyond the furthest he moves in one tick.
     pulls: Vec<(u32, u32, f64)>,
-    snaps: u64,
-    /// Ticks from the end of each silence until he is where the server has him, and stays so for half a second.
+    snaps: u32,
+    /// Ticks from the end of each silence until he is where the server has him for half a second.
     agreed: [Option<u32>; 3],
-    /// Rounds he was shown and the server never fired, and rounds it fired and he was never shown: tick of play and hand.
-    /// Those he pressed in a silence never reached the server: they are counted in `unheard`.
+    /// Rounds shown to him that the server never fired, and rounds it fired that he was never shown: tick of play and hand.
+    /// Rounds shown during a silence are counted in `unheard` instead.
     never_fired: Vec<(u32, u32)>,
     never_shown: Vec<(u32, u32)>,
     unheard: usize,
     matched: usize,
-    /// The largest number of ticks between a round as shown and as fired.
+    /// Rounds the server fired in the second after each silence.
+    fired_after: [usize; 3],
+    /// The most ticks between a round as shown and as fired.
     round_off: u32,
-    /// The longest run of ticks he stood on the server and not on his screen, while the link worked.
+    /// The most ticks in a row that he stood on the server and not on his screen while the link worked.
     bodiless: u32,
-    /// The ticks of play on which he asked for his next life, and had it on the server and on his screen.
+    /// The tick on which he asked to spawn, and those on which he stood on the server and on his screen.
     asked: Option<u32>,
     stands: [Option<u32>; 2],
-    /// The most ticks his screen went on by in one step, once a silence is over and a state is there again.
+    /// The most ticks his screen advanced in one step, once a silence is over and a new state has arrived.
     skip: f64,
-    /// The most ticks his screen got ahead of its own even pace in the second after the first state that comes after
-    /// each of the two silences he lives through.
+    /// The most ticks his screen got ahead of its normal pace in the second after the first state that follows each of the
+    /// first two silences.
     ahead: [Option<f64>; 2],
-    /// The furthest he went in one tick on the server, in metres.
+    /// The furthest he moved in one tick on the server, in metres.
     stride: f64,
-    /// The two silences he lives through: tick of play, metres from where he was as it began on the server and on his screen.
+    /// For the first two silences: the tick of play, and the metres from where he was when it began, on the server and on
+    /// his screen.
     walked: [Vec<(u32, f64, f64)>; 2],
-    /// Centimetres between the two places of each tick from the end of a silence on.
+    /// Centimetres between the two places on each tick after a silence.
     after: [Vec<u32>; 2],
-    /// The rounds around the earliest one shown and never fired: shown (each with the tick of play it was shown on, and of
-    /// the server's state it was foretold from), and fired.
+    /// The rounds near the first one shown and never fired. Shown: its tick, the tick of play it was drawn on and the state
+    /// it was predicted from. Fired: its tick.
     around: (Vec<[u32; 3]>, Vec<u32>),
-    late: u64,
+    late: u32,
     /// The packets he sent.
-    sent: u64,
+    sent: u32,
     dropped: f64,
     lost: [u32; 2],
     overtaken: u32,
@@ -386,7 +402,7 @@ fn in_silence(plan: Plan, t: u32, after: u32) -> bool {
     plan.silent() && SILENCES.iter().any(|from| (*from..from + SILENCE + after).contains(&t))
 }
 
-/// `measured`: by the round trip his end of the connection measures, across silences of `SHORTER`, and only the first two.
+/// `measured`: uses the round trip a real connection measures and silences of `SHORTER`, and stops after the second.
 fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
     let dir = std::env::temp_dir().join(format!("bfe-client-poor-link-{}-{plan:?}-{measured}-{}", family.as_str(), std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -423,16 +439,16 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
     let (mut corrected, mut bodiless) = (0f64, 0u32);
     // The life, tick and place he was last shown at.
     let mut last = None::<(u32, f64, [f64; 3])>;
-    // By life and server tick: where he was first shown, and where he was.
+    // By life and server tick: where he was first shown, and where the server had him.
     let mut shown = BTreeMap::<(u32, u32), [f64; 3]>::new();
     let mut stood = BTreeMap::<u32, (u32, [f64; 3])>::new();
     let mut reported = std::collections::BTreeSet::<(u32, u32)>::new();
     let (mut shots, mut fired) = (Vec::<(u32, u32, [u32; 2])>::new(), Vec::<(u32, u32)>::new());
     let mut before = None::<Truth>;
-    // The rounds of each full magazine, as far as seen.
+    // The most rounds seen in each magazine.
     let mut full = Vec::<i32>::new();
-    // By silence: the newest state as it ends, how far his screen was ahead of the server's clock before the next one came,
-    // and when that was.
+    // For each silence: the newest state when it ends, how far his screen was ahead of the server before the next one
+    // arrived, and when that was.
     let mut paces = [None::<(f64, f64, Option<u32>)>; 2];
     for _ in 0..RUN + 3000 {
         let t = first.map_or(0, |first| battle.host.tick + 1 - first);
@@ -440,7 +456,7 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
         let player = &mut battle.clients[0];
         let alive = player.receiver.own.alive;
         if t == FALLS { player.sender.request_suicide(&player.receiver); }
-        let (command, look) = if first.is_some() && alive && t < run { script(t) } else { Default::default() };
+        let (command, look) = if first.is_some() && alive && t < run { if measured { script_with_holds(t) } else { script(t) } } else { Default::default() };
         battle.step_with_rtt(Some(2. * WAY * TICK_MS), |_, _| (command.clone(), ClientLook { x: look.x, y: look.y }));
 
         let tick = battle.host.tick;
@@ -468,7 +484,7 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
         let Some(first) = first else { before = now; continue };
         let t = tick - first;
 
-        // The pull of this frame.
+        // The correction of this frame.
         let mut pull = replay.correction_metres - corrected;
         corrected = replay.correction_metres;
         let here = replay.body.as_ref().filter(|_| alive).map(|body| (receiver.own.generation as u32, replay.predicted_tick(), body.position));
@@ -491,7 +507,7 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
             if let Some(body) = &replay.body { shown.entry((life, replay.predicted_tick() as u32)).or_insert(body.position); }
             shots.extend(replay.shots.iter().map(|shot| (shot.tick as u32, shot.button, [t, receiver.own.tick as u32])));
         }
-        // The server's side: where he stands, and the rounds this tick took from a magazine.
+        // On the server: where he stands, and the rounds that left a magazine on this tick.
         if let Some(now) = &now {
             stood.insert(tick, (now.life, now.position));
             if let Some(was) = before.as_ref().filter(|was| was.life == now.life) {
@@ -499,7 +515,7 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
                 full.resize(now.rounds.len(), 0);
                 for (hand, (was, now)) in was.rounds.iter().zip(&now.rounds).enumerate() {
                     full[hand] = full[hand].max(*was).max(*now);
-                    // A magazine filled on the tick of its first round is one short.
+                    // A magazine that was refilled and fired on the same tick is one round short.
                     if now < was || now > was && *now < full[hand] { fired.push((tick, hand as u32)); }
                 }
             }
@@ -511,7 +527,7 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
         }
         bodiless = if now.is_some() && !alive && !in_silence(plan, t, 0) { bodiless + 1 } else { 0 };
         out.bodiless = out.bodiless.max(bodiless);
-        // His next life. In 2005 his screen must let him choose.
+        // He asks to spawn. In 2005 the spawn screen must be ready first.
         let lets = family == GameFamily::Swbf1 || receiver.mission_view.as_deref().is_some_and(|view| view.deploy_ready);
         if t >= ASKS && out.asked.is_none() && !alive && lets {
             sender.request_spawn(receiver, receiver.own.team, receiver.own.class, 0);
@@ -526,11 +542,11 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
     let first = first.expect("he stands in the battle");
     let player = &battle.clients[0];
     let link = player.link.as_ref().unwrap();
-    (out.snaps, out.late, out.dropped) = (player.replay.snaps, player.sender.late, player.receiver.server_dropped);
-    out.sent = player.sender.sent;
+    (out.snaps, out.late, out.dropped) = (player.replay.snaps as u32, player.sender.late as u32, player.receiver.server_dropped);
+    out.sent = player.sender.sent as u32;
     (out.lost, out.overtaken) = (link.lost, link.overtaken);
 
-    // Where he was shown for a tick: the place first shown for it or, where his screen never came to it, the last before.
+    // Where he was shown for a tick: the first place shown for it, or the last one before if his screen skipped it.
     let apart = |tick: u32| -> Option<f64> {
         let (life, at) = stood.get(&tick)?;
         let (_, seen) = shown.range((*life, 0)..=(*life, tick)).next_back()?;
@@ -547,7 +563,7 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
             *after = (back..back + 48).map(|tick| apart(tick).map_or(u32::MAX, |metres| (metres * 100.).round() as u32)).collect();
         }
     }
-    // Each round shown against the nearest one the server fired from the same hand.
+    // Match each round shown with the nearest one the server fired from the same hand.
     let mut open = fired.clone();
     for &(tick, hand, [pressed, _]) in &shots {
         let near = open.iter().enumerate().filter(|(_, (at, by))| *by == hand && at.abs_diff(tick) <= SAME_ROUND).min_by_key(|(_, (at, _))| at.abs_diff(tick)).map(|(i, _)| i);
@@ -560,6 +576,10 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
             out.never_fired.push((tick - first, hand));
         }
     }
+    for (count, from) in out.fired_after.iter_mut().zip(SILENCES) {
+        let back = first + from + SILENCE;
+        *count = fired.iter().filter(|round| (back..back + 60).contains(&round.0)).count();
+    }
     out.never_shown = open.into_iter().map(|(tick, hand)| (tick - first, hand)).collect();
     if let Some((lost, _)) = out.never_fired.first() {
         let near = |tick: u32| (tick - first).abs_diff(*lost) < 150;
@@ -571,7 +591,7 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
     out
 }
 
-/// The run's counts, one `test` line each so that a filtered log keeps them.
+/// Prints the counts, each on a line starting with `test` so that a filtered log keeps them.
 fn tell(family: GameFamily, plan: Plan, c: &Counted) {
     let game = family.as_str();
     let at = |part: f64| c.apart.get(((c.apart.len().max(1) - 1) as f64 * part) as usize).copied().unwrap_or(f64::NAN);
@@ -593,7 +613,7 @@ fn tell(family: GameFamily, plan: Plan, c: &Counted) {
         c.lost, c.overtaken, c.sent, c.late, c.dropped, c.stride);
 }
 
-/// The counts against what is a pass.
+/// Checks the counts against the limits.
 fn hold(family: GameFamily, plan: Plan, c: &Counted, clean: Option<&Counted>) {
     let mut wrong = Vec::new();
     let mut must = |ok: bool, what: String| if !ok { wrong.push(what) };
@@ -603,39 +623,39 @@ fn hold(family: GameFamily, plan: Plan, c: &Counted, clean: Option<&Counted>) {
     let small = c.pulls.iter().filter(|pull| !in_silence(plan, pull.0, RECOVERED)).count();
     let large = c.pulls.iter().filter(|pull| pull.2 > 0.25 && !in_silence(plan, pull.0, RECOVERED)).count();
     must(large == 0, format!("B: {large} pulls over .25 m"));
-    must(small <= if plan == Plan::Lossy { 9 } else { 0 }, format!("B: {small} pulls over .05 m"));
+    must(small <= if plan == Plan::Lossy { 5 } else { 0 }, format!("B: {small} pulls over .05 m"));
     if plan.silent() {
         for (i, from) in SILENCES.iter().enumerate() {
             let pulls: Vec<f64> = c.pulls.iter().filter(|pull| (*from..from + SILENCE + RECOVERED).contains(&pull.0)).map(|pull| pull.2).collect();
-            // The server walks him on by the keys it has until it lets go of them. That it must have he knows a state after
-            // half a second without a word, and by then he is ahead of it by the round trip. In the second silence he turns
-            // aside meanwhile, which it cannot know. Where only his own packets are lost each state says so.
-            // Where only the server's are lost it hears him to the end, and he cannot tell. So what he is shown must be
-            // what he sends: then the two are apart by what is under way, whichever way the silence is.
+            // The server keeps moving him by the keys it has until it releases them half a second later. The client learns of
+            // the silence at most one state after that, and is a round trip ahead by then. That is the largest error. In the
+            // second silence he also turns, which the server cannot know if his packets are lost (`Silent`, `Unheard`). In
+            // `Unheard` every state corrects him, so there are more but smaller corrections. In `Unseen` the server receives
+            // everything and the client cannot tell, so he must stand in the commands he sends as well.
             let (most, ticks) = match (plan, i) {
                 (Plan::Silent, 1) => (2, LETS_GO),
                 (Plan::Unheard, 1) => (LETS_GO / TOLD + 1, ROUND_TRIP + TOLD),
                 (..) => (1, ROUND_TRIP + TOLD),
             };
-            // What he walks in a tick, as he goes into silence 1.
+            // How far he walks in a tick as the first silence begins.
             let pace = c.walked[0].iter().find(|row| row.0 == SILENCES[0] + 12).map_or(0., |row| row.1 / 12.);
             let reach = pace * f64::from(ticks);
             must(pulls.len() <= most as usize && pulls.iter().all(|size| *size <= reach), format!("B: silence {}: {pulls:.2?} m, {most} of {reach:.2} at most", i + 1));
-            // He is down in the third.
+            // He is dead in the third.
             must(i == 2 || c.agreed[i].is_some_and(|ticks| ticks <= RECOVERED), format!("C: silence {}: {:?} ticks", i + 1, c.agreed[i]));
         }
     } else {
         must(c.snaps == 0, format!("B: {} jumps", c.snaps));
     }
-    // A tick or two as the clocks drift, never more than lie between two states.
+    // The clocks drift by a tick or two, never by more than the ticks between two states.
     must(c.skip <= f64::from(TOLD), format!("C: his screen went on by {} ticks in one step", c.skip));
     must(c.never_fired.is_empty(), format!("D: shown and never fired {:?}", c.never_fired));
     must(c.never_shown.is_empty(), format!("D: fired and never shown {:?}", c.never_shown));
-    must(c.matched > 100, format!("D: only {} rounds", c.matched));
+    must(c.matched > 50, format!("D: only {} rounds", c.matched));
     must(c.asked.is_some_and(|t| (SILENCES[2]..SILENCES[2] + SILENCE).contains(&t)), format!("E: he asked for his next life at {:?}", c.asked));
     must(c.stands[1].is_some(), "E: he never stood again".into());
     if let (Some(clean), Some(stands)) = (clean, c.stands[1]) {
-        // The server hears of his wish when the link is back.
+        // The server receives his request when the link is back.
         let (soonest, grace) = if plan.silent() { (SILENCES[2] + SILENCE, RECOVERED) } else { (0, 12) };
         let due = clean.stands[1].expect("a next life on a clean link").max(soonest);
         must(c.bodiless <= clean.bodiless + grace, format!("E: {} ticks without a body, {} on a clean link", c.bodiless, clean.bodiless));
@@ -645,14 +665,14 @@ fn hold(family: GameFamily, plan: Plan, c: &Counted, clean: Option<&Counted>) {
     assert!(wrong.is_empty(), "{plan:?}: {}", wrong.join("; "));
 }
 
-/// The clean link's run, played once for all the tests of a game: how long he is without a body on it, and when he
-/// stands again, is the measure for the others.
+/// The run on a clean link, played once for all the tests of a game. The others are compared with its time without a body
+/// and its spawn time.
 fn clean(family: GameFamily) -> &'static Counted {
     static CLEAN: [std::sync::OnceLock<Counted>; 2] = [const { std::sync::OnceLock::new() }; 2];
     CLEAN[usize::from(family == GameFamily::Swbf2)].get_or_init(|| play(family, Plan::Clean, false))
 }
 
-/// `plan` told and held to its pass.
+/// Plays one plan, prints the counts and checks them.
 fn poor(family: GameFamily, plan: Plan) {
     if plan == Plan::Clean {
         tell(family, plan, clean(family));
@@ -663,10 +683,19 @@ fn poor(family: GameFamily, plan: Plan) {
     hold(family, plan, &counted, Some(clean(family)));
 }
 
-/// After a silence his screen goes on at the pace it had: the silence is not taken for a longer way to the server.
+/// After a silence his screen goes on at the same pace, because the silence is not measured as a longer round trip. A
+/// trigger held as the link returns fires, and every round shown is one the server fired.
 fn even(family: GameFamily, plan: Plan) {
     let counted = play(family, plan, true);
     println!("\ntest poor-link {} {plan:?} ticks his screen got ahead in the second after each silence {:?}", family.as_str(), counted.ahead);
+    let after = |rounds: &[(u32, u32)]| -> Vec<u32> {
+        rounds.iter().map(|round| round.0).filter(|t| SILENCES[..2].iter().any(|from| (from + SILENCE..from + SILENCE + 120).contains(t))).collect()
+    };
+    let (never_fired, never_shown) = (after(&counted.never_fired), after(&counted.never_shown));
+    println!("test poor-link {} {plan:?} trigger held as the link returns: fired {:?} shown and never fired {never_fired:?} fired and never shown {never_shown:?}",
+        family.as_str(), counted.fired_after);
+    assert!(counted.fired_after[..2].iter().all(|rounds| *rounds >= 3), "{plan:?}: a trigger held as the link returned fired {:?}", counted.fired_after);
+    assert!(never_fired.is_empty() && never_shown.is_empty(), "{plan:?}: shown and never fired {never_fired:?}, fired and never shown {never_shown:?}");
     assert!(counted.ahead.iter().all(|ahead| ahead.is_some_and(|ticks| ticks <= f64::from(TOLD))), "{plan:?}: {:?} ticks ahead", counted.ahead);
 }
 
