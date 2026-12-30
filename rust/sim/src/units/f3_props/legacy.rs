@@ -76,14 +76,37 @@ pub(super) fn mutate_in(world_ctx: &mut crate::world::owner::World, index: usize
         f3::props_in(&mut world.w.units).entries[index].put_trap(&mut world.w.battle, trap);
         frame.health = trap.health;
         frame.state = if trap.built { props::State::Built } else { props::State::Unbuilt };
-    } else if attacker.is_some() {
+    } else if let Some(attacker) = attacker {
+        let before = frame.health;
         frame.damage(amount, props::Identity::Object(index), props::Identity::Null, &settings, &mut world);
+        if settings.kind == props::Kind::Objective && frame.health < before {
+            objective_hit(world.w, index, attacker, before - frame.health, frame.target_generation);
+        }
     } else {
         frame.set_health(amount, &settings, &mut world);
     }
     // Full rebuild changes the turret life after show returns. Publish that
     // final scalar state too, without resending any other building or Unit.
     world.leaf(&frame, F3PropEffectKind::Publish);
+}
+
+// A destructible post has no gunner to report its damage. Keep the life
+// that fired the round, including a delayed hit after the shooter respawns.
+fn objective_hit(w: &mut crate::world::owner::World, index: usize, attacker: Attacker, amount: f64, generation: Option<f64>) {
+    let shooter = match attacker {
+        Attacker::Unit(r) => w.sim.store.unit.get(r).filter(|u| u.human).map(|u| u.team),
+        Attacker::OwnerSnapshot(r) => w.sim.store.owner_snapshot.get(r).filter(|o| o.human).map(|o| o.team),
+        _ => None,
+    };
+    let Some(team) = shooter else { return };
+    let entry = &f3::props_read(&w.units).entries[index];
+    if !matches!(entry.member, Some(Member::ObjectiveTarget(_))) || f3::relation_in(&w.units, team, entry.team) >= 0. { return; }
+    let mut position = Vector3::default();
+    position.set_from_matrix_position(&entry.settings.matrix);
+    F3PropDamage {
+        index: index as u32, amount, attacker, generation, team: entry.team, position: a(position),
+        ..Default::default()
+    }.emit(&mut w.sim.events);
 }
 
 impl QueryWorld<'_, '_> {

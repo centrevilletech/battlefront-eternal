@@ -65,6 +65,8 @@ pub struct Drain<'a> {
     pub group_infantry_fire: bool,
     /// The blast of the last infantry cue, and that cue's record ID.
     pub last_blast: Option<(InfantryBlast, f64)>,
+    /// Shooter lives and posts already marked in this step.
+    pub objective_hits: Vec<(Life, u32)>,
     /// The presentation capture over the wire's combat capture, when
     /// the host publishes one.
     pub capture: Option<&'a Capture>,
@@ -1348,13 +1350,10 @@ impl Drain<'_> {
                     &record[..F3PropDamage::WORDS],
                     &record[F3PropDamage::WORDS..],
                 );
-                let target_id = context
-                    .world(|w| {
-                        crate::units::f3_props::building_target_id_in(&w.units, e.index as usize)
-                    })
+                let member = context
+                    .world(|w| crate::units::f3_props::building_member_in(&w.units, e.index as usize))
                     .map_err(|e| e.message().to_string())?;
-                // `sample && object.aiTarget ? {unit, generation} : refOf(...)`.
-                let target = target_id.map(|id| (id, e.generation));
+                let target = member.map(|m| (crate::units::registry::target_id(m), e.generation));
                 // `turretFrom.set(d.x, 0.0001, d.z).normalize()
                 // .multiplyScalar(-30).add(object.position)`.
                 let point = e.has_direction.then(|| {
@@ -1399,18 +1398,26 @@ impl Drain<'_> {
                     }
                     _ => (None, 0.0),
                 };
-                self.journal.emit(Event::PropDamage {
-                    target,
-                    team: e.team,
-                    position: e.position,
-                    amount: e.untyped,
-                    typed: e.typed,
-                    generic: e.generic,
-                    point,
-                    health: e.amount,
-                    attacker,
-                    attacker_team,
-                });
+                // A post hit belongs to the shooter's reticle only. A round
+                // and its blast can both damage the post in the same step.
+                if let Some(gen::Member::ObjectiveTarget(post)) = member {
+                    let Some(shooter) = attacker else { return Ok(()) };
+                    if self.objective_hits.contains(&(shooter, post.slot)) { return Ok(()); }
+                    self.objective_hits.push((shooter, post.slot));
+                } else {
+                    self.journal.emit(Event::PropDamage {
+                        target,
+                        team: e.team,
+                        position: e.position,
+                        amount: e.untyped,
+                        typed: e.typed,
+                        generic: e.generic,
+                        point,
+                        health: e.amount,
+                        attacker,
+                        attacker_team,
+                    });
+                }
                 if let Some(capture) = self.capture {
                     let target = target.map(|(id, generation)| Life {
                         id,
@@ -1544,6 +1551,7 @@ mod tests {
                 dynamics: &mut host.dynamics,
                 group_infantry_fire: compact,
                 last_blast: None,
+                objective_hits: Vec::new(),
             };
             let mut notice = F3ShotNotice::default();
             notice.key.slot = 7;

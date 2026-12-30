@@ -57,10 +57,14 @@ pub(crate) fn building_owner<'a>(units: &'a super::owner::Units, store: &Store, 
     Some(&props.entries.get(props.index(store, RepairTarget::Building(building))?)?.owner)
 }
 
+pub(crate) fn building_member_in(units: &super::owner::Units, index: usize) -> Option<Member> {
+    f3::props_read(units).entries.get(index)?.member
+}
+
 /// A building's registry target id (`building.aiTarget.id`), none for a
 /// building that is no target.
 pub(crate) fn building_target_id_in(units: &super::owner::Units, index: usize) -> Option<u32> {
-    f3::props_read(units).entries.get(index)?.member.map(super::registry::target_id)
+    building_member_in(units, index).map(super::registry::target_id)
 }
 impl Entry {
     fn frame(&self, battle: &crate::battle::owner::BattleOwner) -> props::Building { f4::frame_in(battle, &self.owner) }
