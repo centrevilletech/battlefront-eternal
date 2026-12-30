@@ -1656,6 +1656,15 @@ impl ServerConfig {
         check_content_held(&self.data, &self.mods_path(), &self.rotation, &self.ai, self.gate)
     }
 
+    /// Whether this server can play `entry` now, checked as the start of its battle checks it.
+    pub fn check_entry(&self, entry: &str) -> Result<(), String> {
+        if !valid_playlist_entry(entry) {
+            return Err("That is not a battle this server knows.".into());
+        }
+        let alone = Self { rotation: vec![entry.to_string()], ..self.clone() };
+        alone.check().map(|_| ())
+    }
+
     /// A dedicated server must not silently host the stock game in place of the
     /// configured mods. Check for an incompatible stack before rotation_mods
     /// filters it out, then check for pending updates to individual mods.

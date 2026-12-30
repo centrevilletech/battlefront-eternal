@@ -76,6 +76,8 @@ pub struct ConnectedPeer {
     /// `"content-mismatch"`): it has chat and the lobby scoreboard, no world.
     pub watching: bool,
     pub sitting_out: Option<&'static str>,
+    /// Its team (number and name) and score, while the operator looks ([`UdpGameServer::standings_wanted`]).
+    pub(crate) standing: Option<(u8, String, crate::players::Tally)>,
 }
 
 /// Reliable bytes pending for a player above which superseding messages wait (see
@@ -731,6 +733,8 @@ pub struct UdpGameServer {
     /// the new battle). `/info` may still name it as the next one; a player who joins is
     /// welcomed to it.
     pub announced_running: bool,
+    /// When the operator last asked who plays: the score table is read for him only then.
+    stats_asked: Option<f64>,
     /// Sessions the transport closed during a flush or an explicit close (see `SendOnlySink`).
     closed_outside_poll: Vec<u32>,
     /// Monotonic start instant for `now_ms()` (`performance.now()`).
@@ -810,6 +814,7 @@ impl UdpGameServer {
             descriptor: None,
             pending_match: None,
             announced_running: false,
+            stats_asked: None,
             closed_outside_poll: Vec::new(),
             start_instant: Instant::now(),
             recv_buf: [0u8; MAX_PACKET],
@@ -1037,6 +1042,19 @@ impl UdpGameServer {
         self.removed_by_policy.push(peer_id.to_string());
         let now_ms = self.now_ms();
         self.close_peer(peer_id, close_code::KICKED as u16, reason, now_ms);
+    }
+
+    /// [`Self::kick`] of the connection numbered `number` only, never of a later one that took its
+    /// place. Whether it was there.
+    pub fn kick_connection(&mut self, peer_id: &str, number: u32, reason: &str) -> bool {
+        if self.peers.get(peer_id).is_none_or(|peer| peer.session.review.code != number) { return false; }
+        self.kick(peer_id, reason);
+        true
+    }
+
+    /// Whether the operator asked for the players within the last few seconds.
+    pub(crate) fn standings_wanted(&self) -> bool {
+        self.stats_asked.is_some_and(|at| self.now_ms() - at < 5_000.)
     }
 
     /// Drains pending UDP datagrams from the non-blocking socket, advances `ServerEndpoint`
@@ -1269,6 +1287,7 @@ impl UdpGameServer {
                     superseded: 0,
                     watching: client.hello.get("spectate").is_some(),
                     sitting_out,
+                    standing: None,
                 },
             );
             if let Some(reason) = sitting_out {
@@ -1858,6 +1877,7 @@ impl UdpGameServer {
     /// (`diagnostics`).
     pub fn stats(&mut self) -> Vec<Value> {
         let now_ms = self.now_ms();
+        self.stats_asked = Some(now_ms);
         let mut out = Vec::with_capacity(self.peers.len());
         for (id, connected) in &mut self.peers {
             let sid = connected.peer.session_id;
@@ -1871,6 +1891,12 @@ impl UdpGameServer {
                     "localModerator": self.room.rules.admin(id),
                     "address": connected.peer.address,
                     "rtt": connected.session.rtt,
+                    "team": connected.standing.as_ref().map(|(team, ..)| team),
+                    "teamName": connected.standing.as_ref().map(|(_, name, _)| name),
+                    "kills": connected.standing.as_ref().map(|(.., tally)| tally.kills),
+                    "deaths": connected.standing.as_ref().map(|(.., tally)| tally.deaths),
+                    "points": connected.standing.as_ref().map(|(.., tally)| tally.points),
+                    "watching": connected.watching || connected.sitting_out.is_some(),
                     "droppedInputs": connected.session.dropped_inputs,
                     "droppedControls": connected.session.dropped_controls,
                     "droppedStateText": connected.session.dropped_state_text,

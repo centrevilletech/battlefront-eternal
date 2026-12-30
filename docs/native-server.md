@@ -281,9 +281,27 @@ heap allocations on the transport packet path.
   (Servers up to Preview 395 answer `"running"` until the endpoint closes; the
   host waits for the endpoint to close either way.)
 - `POST /admin`: bearer-authenticated (`operator-token`, mode `0600`) JSON
-  actions (`status`, `kick`, `ban`, `unban`, `stats`, `metrics`, `message`, `restart`,
+  actions (`status`, `kick`, `ban`, `unban`, `stats`, `metrics`, `message`, `restart`, `change-battle`,
   `idle`, `stop-if-empty`, `stop`, `reports`, `resolve-report`, `tunnel-offers`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
   WAL mode).
+
+`status` carries `battle`: `match` (names this run of the battle), `entry`,
+`next`, `previous` (the battle last played, also in a shuffled rotation),
+`once` and `resume` (a battle chosen once and where the rotation goes on after
+it) and `pending` (the next battle has been announced). Each player has a
+`connectionNumber`, never given twice while the server runs, and while the
+operator keeps asking his `team`, `teamName`, `kills`, `deaths` and `points`.
+
+`change-battle` takes `step` (`skip`, `restart`, `previous`, `play` or `queue`;
+the last two with `entry`, a rotation entry) and the `match` it was chosen in.
+It is refused once that battle is over or another change is on its way, so a
+request sent twice acts once, and `entry` is checked against the server's
+content before the running battle is ended. The players are told in chat and go
+to the next battle as at the end of a round, three seconds later. `play` and
+`queue` play the battle once and leave the saved rotation as it is.
+
+`kick` with `connection` (a `connectionNumber`) closes that connection only and
+is refused once it has gone, even if the same player has come back.
 
 The [hosting eggs](server-updates.md#pelican-and-pterodactyl) supply the
 child process ID as `pid` with both `idle` and `stop-if-empty`. The former
