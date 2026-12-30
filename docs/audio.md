@@ -358,12 +358,24 @@ The log names the device and format opened (`audio device: ...`). Only when
 no tried device offers anything the client can write is there no sound; the
 log and the main menu then say so, with the formats offered.
 
+The stream has a thread of its own, which also opens and closes it, so a slow
+sound system never holds up a frame (`rust/bfe-client/src/audio/follow.rs`).
+On Windows and macOS it follows the system's default output: twice a second
+it compares the default with the device it plays on, and moves there when
+they differ. A stream that reports a fault and stops, or stops asking for
+samples, is opened again on every system. The old stream is always closed
+first. With no output left the battle's sounds move on unheard, and the game
+plays again when an output comes back. There is no choice of device in the
+menus: choose it in the system's settings.
+
 On Linux the client opens the PulseAudio output device when one is listed
 (PipeWire desktops answer there too), else the PipeWire one, else ALSA's
 default. ALSA's default can point at a fixed output such as a monitor's HDMI
 while the desktop's chosen output lives in its sound server. The sound server
 decides where the game plays, so its own mixer moves the game to another
-output, and `PULSE_SINK` still applies. A server that is not running, does not
+output, and `PULSE_SINK` still applies. A sound server that goes away is
+waited for ten seconds before any other output is tried, so the game does not
+take the sound card from the server starting again. A server that is not running, does not
 play or does not answer within a moment falls through to the next device in
 that order, and systems with ALSA alone keep ALSA's default. A 7.1.4 layout
 asks PipeWire first: PulseAudio's device has no order for its twelve channels.
