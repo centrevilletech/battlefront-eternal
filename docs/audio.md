@@ -907,6 +907,11 @@ The 2004 control path, mixer, and movie muting are unchanged.
   and share stream slots with voice-over. Bare sound names remain script-controlled.
   The result screen stops battle loops and script music while the victory
   or defeat track plays. A draw has no result track.
+- **Stealth field.** Switching on a stealth field plays its weapon's
+  `FireSound` at the soldier, together with the weapon's fire clip on his
+  body and first-person arms. It makes no muzzle flash. The player's own
+  plays with the press and other soldiers' play when the server reports the
+  field on. Going off, running out and being hit have no sound or clip.
 - **Space combat weapons, turrets, ordnance and destruction.**
   `Swbf2WeaponBank` (`rust/audio-control/src/swbf2/weapons.rs`) and
   `Sound::sync_space` drain every fixed 60 Hz space tick once per audio step
