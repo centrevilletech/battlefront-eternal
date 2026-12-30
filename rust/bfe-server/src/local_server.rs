@@ -670,7 +670,6 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             if !w.ended { final_board = false; }
             if w.tick.is_multiple_of(60) || final_table {
                 if final_table { final_board = true; }
-                note_standings(w, &mut u);
                 let peers = u.sit_out_peers();
                 if !peers.is_empty() {
                     let tick = w.tick;
@@ -946,7 +945,6 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             if !w.ended { final_board = false; }
             if w.tick.is_multiple_of(60) || final_table {
                 if final_table { final_board = true; }
-                note_standings(w, &mut u);
                 let peers = u.sit_out_peers();
                 if !peers.is_empty() {
                     let tick = w.tick;
@@ -1025,21 +1023,6 @@ impl MatchStart<'_> {
             }
         }
     }
-}
-
-/// Checking the mission files alone misses errors such as invalid soldier data.
-/// Admit a temporary world before announcing a one-off choice. As at startup,
-/// run its scripts on a battle thread and keep the composed content until it exits.
-pub(crate) fn check_world(config: ServerConfig) -> Result<(), String> {
-    thread::Builder::new().name("check-battle".into()).stack_size(4 << 20).spawn(move || {
-        let (checked, _hold) = config.check_held()?;
-        let query = MatchStart::New(None).query(checked.family, &checked.first_query, &config)?;
-        let world = NativeWorldHost::load_battle(&checked.root, checked.family, &query, 1, config.gate)?;
-        if !world.world_admitted || (checked.family == bfe_family::GameFamily::Swbf2 && world.record_table().is_none()) {
-            return Err("The server could not load this battle.".to_string());
-        }
-        Ok(())
-    }).map_err(|e| e.to_string())?.join().map_err(|_| "The battle check stopped unexpectedly.")?
 }
 
 impl LocalDedicatedServer {
@@ -1554,14 +1537,6 @@ impl LocalDedicatedServer {
             .send(WorldCommand::RemovePlayer(id.to_string()));
     }
 
-    /// [`Self::kick`] of one connection only: `false` when it has gone.
-    pub fn kick_connection(&self, id: &str, number: u32, reason: &str) -> bool {
-        let Ok(mut u) = self.udp.lock() else { return false };
-        if !u.kick_connection(id, number, reason) { return false; }
-        u.flush();
-        true
-    }
-
     /// Broadcasts an admin announcement chat message to all connected players
     /// (`notice(m.text)` for `m.type === "announcement"`).
     pub fn announce(&self, text: &str) {
@@ -1930,25 +1905,6 @@ fn note_end(w: &crate::world_worker::NativeWorldHost, battle: &crate::players::B
         (humans, tallies)
     }).unwrap_or_default();
     crate::players::note(crate::players::Event::End { battle: battle.clone(), humans: u32::try_from(humans).unwrap_or(u32::MAX), tallies, stopped });
-}
-
-/// Each player's team and score for the operator, who asked for them lately.
-fn note_standings(w: &crate::world_worker::NativeWorldHost, u: &mut UdpGameServer) {
-    if !u.standings_wanted() { return; }
-    let tick = w.tick;
-    let Ok(table) = w.context.owned(|world| bfe_sim::world::lobby::table(world, tick)) else { return };
-    let mut ids = u.players();
-    ids.sort_unstable();
-    for id in ids {
-        let player = w.native_by_client.get(&id).and_then(|native| w.player_by_native.get(native)).copied();
-        let slot = player.and_then(|player| w.context.owned(|world| bfe_sim::world::lobby::player_slot(world, player)).ok().flatten());
-        let standing = slot.and_then(|slot| table.rows.iter().find(|row| row.slot == slot))
-            .map(|row| {
-                let name = table.teams.iter().find(|team| team.team == row.team).map_or(String::new(), |team| team.label.clone());
-                (row.team, name, crate::players::Tally { kills: row.kills, deaths: row.deaths, points: row.points })
-            });
-        if let Some(peer) = u.peers.get_mut(&id) { peer.standing = standing; }
-    }
 }
 
 fn lobby_pings(w: &crate::world_worker::NativeWorldHost, u: &UdpGameServer) -> Vec<(u16, u16)> {

@@ -742,12 +742,22 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   A Battlefront II aimer that gives a recoil without naming a barrel (the
   AT-AT's chin guns, the combat speeder's guns) draws no kick, as in the
   original.
-- Battlefront II's stationary turrets kick by the same rule, as drawn only: a
-  shot moves the barrel the fired weapon ties to that fire point, else, of its
-  barrels that name no fire point, the one that carries it in the model. A
-  weapon that names no barrel, or gives it no `BarrelRecoil`, draws none,
-  whatever the class's other weapons do. The fire point is the nearest to the
-  shot's start with the gun posed at the aim it had on the shot's tick. The guns of a space battle's capital ships draw
+- A Battlefront II fixed gun with an aimer uses its named fire points.
+  If none of them exist, a gun with a barrel length fires from each
+  `BarrelNodeName` in turn, `BarrelLength` along its local Z axis. This
+  puts Hoth's dish and laser shots at the tips specified by their classes.
+  Without a length, the model's usual markers still apply.
+  If the sight target is closer than the tip or the barrel crosses a wall,
+  a soldier or a shield, both the simulation and the gunner's client start
+  the round at the barrel base. Enhanced bots check for teammates along
+  the aim from that base. Bots still judge visibility from the gun pivot.
+- A Battlefront II fixed gun's recoil moves only the displayed barrel.
+  A named barrel uses its stated `BarrelRecoil`, including zero. Without
+  that setting it kicks by a quarter of its `BarrelLength`, or stays still
+  if it has no length. A shot moves the barrel assigned to its fire point
+  or the barrel that carries the point if it has no assignment.
+  The client chooses the fire point nearest to the shot's start
+  with the gun posed as it was on that tick. Capital ships in space draw
   none yet, since an online launch does not say which gun it left.
 - A walker's turret, aimer and barrel nodes start from the model's rest pose
   on every frame, crewed or empty, standing, walking or dying: only the aim

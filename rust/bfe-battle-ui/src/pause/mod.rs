@@ -2,7 +2,6 @@
 //
 // Ports `src/pause/index.js`, and `stillCommand`
 // across `menu` (state machine), `draw` (25-degree tilted Classic renderer), and `overrides` (URL settings).
-pub mod manage;
 pub mod menu;
 pub mod overrides;
 

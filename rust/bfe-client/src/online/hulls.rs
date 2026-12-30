@@ -5,7 +5,7 @@ use super::{index::Index, receiver::Receiver, replay::Collision};
 use crate::render_bridge::Bridge;
 use bfe_content_native::{
     loader::authored_json,
-    placed::{Part, Placements},
+    placed::{Part, Placements, PosedBounds},
     BattleContent,
 };
 use bfe_presentation::{
@@ -406,6 +406,7 @@ struct Model {
     kick_count: usize,
     weapon_count: usize,
     rows: Vec<[f64; draw::REC_STRIDE]>,
+    culled: Vec<PosedBounds>,
     inverses: Vec<Matrix4>,
     walk_length: f64,
     views: Vec<super::seat_view::View>,
@@ -796,6 +797,7 @@ impl Hulls {
                     0.
                 },
                 rows: admission.records.into_iter().map(|mut row| { row[bfe_render::instances::REC_RECEIVE_SHADOW] = 1.; row }).collect(),
+                culled: admission.bounds,
                 inverses: inverses.into_iter().map(|elements| Matrix4 { elements }).collect(),
                 walk_length,
                 seats: seats.len(),
@@ -1751,7 +1753,7 @@ impl Hulls {
                 continue;
             };
             let root = &nodes[n::WORLD..n::WORLD + 16];
-            for (part,template) in m.rows.iter().enumerate() {
+            for (part, (template, culled)) in m.rows.iter().zip(&m.culled).enumerate() {
                 let count = m.inverses.len();
                 if records == draw::MAX_RECORDS {
                     bridge.r.instances.overflow.note_record_drop(1);
@@ -1768,6 +1770,7 @@ impl Hulls {
                 inverse.elements.copy_from_slice(root);
                 inverse.invert();
                 row[draw::REC_BIND_INVERSE..draw::REC_BIND_INVERSE + 16].copy_from_slice(&inverse.elements);
+                culled.place(&s.skin, &mut row);
                 row[draw::REC_BONES] = count as f64;
                 row[draw::REC_BONE_AT] = bones as f64;
                 bridge.r.core.bones[bones * 16..(bones + count) * 16].copy_from_slice(&s.skin);
@@ -2543,6 +2546,7 @@ pub(super) mod recoil_tests {
             kick_count: 3,
             weapon_count: 2,
             rows: Vec::new(),
+            culled: Vec::new(),
             inverses,
             walk_length: 0.,
             views: Vec::new(),
@@ -2931,7 +2935,7 @@ pub(super) mod recoil_tests {
             let rig = owner.add_rig(array(&descriptor).unwrap());
             let model = Model {
                 class_hash: 1, turret_seats: vec![(None, 2.); seats.len()], guns, kick_count: kick_cursor,
-                weapon_count, rows: Vec::new(),
+                weapon_count, rows: Vec::new(), culled: Vec::new(),
                 inverses: inverses.into_iter().map(|elements| Matrix4 { elements }).collect(),
                 walk_length: 0., views: Vec::new(), bounds: [-2., 0., -2., 2., 3., 2.], contact: None,
                 flying: false, walking: false, bike: false, max_speed: 10., camera_blend: 0.,

@@ -27,6 +27,17 @@ struct World {
     kill_entries: usize,
     nested_destroy: Option<usize>,
     expected_empty: Option<Ref<Vehicle>>,
+    // A wall across +z at this distance, the shots a held trigger gives, and those fired.
+    wall: Option<f64>,
+    crossing: bool,
+    trigger: usize,
+    fired: Vec<([f64; 3], [f64; 3])>,
+}
+impl World {
+    fn wall(&self, p: &Vector3, d: &Vector3, far: f64) -> Option<Hit> {
+        let distance = (self.wall? - p.z) / d.z;
+        (0.0..=far).contains(&distance).then_some(Hit { point: *p, normal: Vector3::new(0.0, 0.0, -1.0), distance, body: None })
+    }
 }
 impl SeatWorld for World {
     fn publish_hulls(&mut self, st: &mut Store, hulls: &mut bfe_sim::seats::hulls::Hulls) {
@@ -41,18 +52,22 @@ impl SeatWorld for World {
     }
     fn cast(&mut self, p: &Vector3, d: &Vector3, far: f64, _: Option<Ref<Body>>) -> Option<Hit> {
         self.casts += 1;
+        if self.wall.is_some() { return self.wall(p, d, far); }
         if self.collision == 1 { return None; }
         if d.y < -0.99 {
             return Some(Hit { point: Vector3::new(p.x, 0.0, p.z), normal: Vector3::new(0.0, 1.0, 0.0), distance: p.y, body: None });
         }
         (self.collision == 2).then_some(Hit { point: *p, normal: Vector3::new(0.0, 1.0, 0.0), distance: far * 0.5, body: None })
     }
-    fn cast_sight(&mut self, _: &Vector3, _: &Vector3, far: f64, mount: Option<Ref<Body>>) -> Option<Hit> {
+    fn cast_sight(&mut self, p: &Vector3, d: &Vector3, far: f64, mount: Option<Ref<Body>>) -> Option<Hit> {
         self.sights.push((mount, far));
-        None
+        self.wall(p, d, far)
     }
     fn overlaps_sphere(&mut self, _: &Vector3, _: f64, _: Option<Ref<Body>>) -> bool { self.overlaps += 1; false }
-    fn raycast_units(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<u32>) -> Option<f64> { None }
+    fn raycast_units(&mut self, from: &Vector3, _: &Vector3, reach: f64, exclude: Option<u32>) -> Option<f64> {
+        // A soldier in front of just the left barrel, outside the gunner's sight line.
+        (self.crossing && from.x < -0.4 && reach >= 1. && exclude == Some(1)).then_some(1.)
+    }
     fn relation(&mut self, a: f64, b: f64) -> f64 { if a == b { 1.0 } else { -1.0 } }
     fn stand_up(&mut self, u: &mut Unit, x: f64, y: f64, z: f64, yaw: f64) {
         let s = soldier_mut(u).unwrap();
@@ -90,11 +105,17 @@ impl SeatWorld for World {
 }
 impl CrewWorld for World {
     fn update_lock(&mut self, _: usize, _: f64, _: &Vector3, _: &Vector3, _: Ref<SeatLease>) {}
-    fn weapon_update(&mut self, _: usize, _: f64, _: bool, _: bool, _: bool, _: &mut Vec<Shot>) {}
-    fn fire(&mut self, _: usize, _: &Vector3, _: &Vector3, _: Option<u32>, _: Ref<SeatLease>, _: usize) -> usize { unreachable!() }
-    fn bind_round(&mut self, _: usize, _: usize, _: f64) { unreachable!() }
-    fn sound(&mut self, _: usize, _: usize) { unreachable!() }
-    fn fired(&mut self, _: usize, _: usize, _: Option<u32>, _: &Vector3, _: &Vector3) { unreachable!() }
+    fn weapon_update(&mut self, _: usize, _: f64, _: bool, _: bool, _: bool, out: &mut Vec<Shot>) {
+        out.extend((0..self.trigger).map(|_| Shot { yaw: 0.0, pitch: 0.0 }));
+    }
+    fn fire(&mut self, _: usize, at: &Vector3, along: &Vector3, _: Option<u32>, _: Ref<SeatLease>, _: usize) -> usize {
+        assert!(self.trigger > 0);
+        self.fired.push(([at.x, at.y, at.z], [along.x, along.y, along.z]));
+        0
+    }
+    fn bind_round(&mut self, _: usize, _: usize, _: f64) {}
+    fn sound(&mut self, _: usize, _: usize) {}
+    fn fired(&mut self, _: usize, _: usize, _: Option<u32>, _: &Vector3, _: &Vector3) {}
 }
 
 fn unit(st: &mut Store, id: u32, network: bool) -> UnitLife {
@@ -386,6 +407,48 @@ fn only_a_player_at_a_turret_uses_the_projectile_sight() {
         } else {
             assert!(w.sights.is_empty());
             assert_eq!(w.casts, 1);
+        }
+    }
+}
+
+/// A bolt leaves the end of each barrel the gun's class gives a length, in turn, for bots and
+/// people alike. With a wall across the barrel it starts at the barrel's base, so it meets the wall.
+#[test]
+fn a_gun_fires_from_the_end_of_its_barrels_and_never_from_past_a_wall() {
+    let place = |x: f64, y: f64, z: f64| (Vector3::new(x, y, z), three::Quaternion::default(), Vector3::new(1., 1., 1.));
+    let bone = |parent: Option<usize>, (p, q, s)| (parent, p, q, s);
+    let bones = [bone(None, place(0., 2., 0.)), bone(Some(0), place(-0.5, 0., 1.)), bone(Some(0), place(0.5, 0., 1.))];
+    for person in [false, true] {
+        for (wall, crossing, z) in [(None, false, [3., 1.5]), (Some(40.), false, [3., 1.5]),
+            (Some(2.), false, [1., 1.5]), (None, true, [1., 1.5])] {
+            let (mut st, mut p) = (Store::default(), Phase::default());
+            let mut w = World { wall, crossing, trigger: 2, ..World::default() };
+            let turret = Ref::new(4, 1);
+            let mut rig = TurretRig::new(&Matrix4::default().elements, &bones, None);
+            rig.gun = Some(rig.bones[0]);
+            rig.fire_points = vec![rig.bones[1], rig.bones[2]];
+            rig.fire_lengths = vec![2., 0.5];
+            let desc = bfe_sim::seats::turrets::TurretDesc { up: Vector3::new(0., 1., 0.), camera_eye: Vector3::new(0., 2., 0.), camera_center: Vector3::new(0., 2., 0.),
+                gun_bind: Some(three::Quaternion::default()), gun_yaw_limits: [-1., 1.], gun_pitch_limits: [-1., 1.], ..Default::default() };
+            p.add_turret(TurretSide { turret, alive: true, rig, desc, weapon: true, ..Default::default() });
+            p.crews.collide = true;
+            let gunner = unit(&mut st, 1, person);
+            assert!(p.man(&mut st, &mut w, gunner, turret));
+            p.turret_tick(&mut st, &mut w, 1. / 60.);
+            let starts: Vec<_> = w.fired.iter().map(|(at, _)| *at).collect();
+            assert_eq!(starts, [[-0.5, 2., z[0]], [0.5, 2., z[1]]], "person {person}, wall {wall:?}");
+            assert!(w.fired.iter().all(|(_, along)| along[2] > 0.), "{:?}", w.fired);
+            // Each still goes where the gun aims.
+            let far = wall.unwrap_or(512.);
+            for (at, along) in &w.fired {
+                let reach = (far - at[2]) / along[2];
+                let off = [at[0] + along[0] * reach, at[1] + along[1] * reach - 2.];
+                if person {
+                    assert!(off[0].abs() < 1e-8 && off[1].abs() < 1e-8, "{off:?}");
+                } else {
+                    assert!(off[0].abs() < 0.51 && off[1].abs() < 0.01, "{off:?}");
+                }
+            }
         }
     }
 }

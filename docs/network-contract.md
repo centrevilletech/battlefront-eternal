@@ -74,6 +74,43 @@ if cover blocks the shot or the estimated blast could reach them or a
 friendly soldier. Classic play, player controls, weapon data and the wire
 layout are unchanged.
 
+**Enhanced command posts after Preview 505.** Revision `bfe-sim-68` changes
+which bots Enhanced sends to a command post, in both games:
+- Only soldiers the capture rule would count, with the mission's limits on who
+  takes a post, and whose orders leave them free to come, count toward the crowd
+  at a post, its defenders and the soldiers sent to win it back. Heroes who
+  cannot take posts have a limit of their own.
+- The defenders a post needs stay while it is under attack. Friendly teams share
+  one defense. The threat ends when the post gets another owner.
+- A post that turned neutral no longer pulls bots off a post they are taking
+  or defending, and only the side that lost it answers.
+- In Battlefront (2004), a bot keeps a player's order (follow, hold, get in or
+  get out) when a post changes hands. Battlefront II missions with scripted bot
+  goals already did this. In both games a bot under such an order is not called
+  to a post.
+
+Classic battles and the wire layout are unchanged.
+
+**Other changes after Preview 505.** Revision `bfe-sim-68` also covers these.
+The wire layout is unchanged.
+- **Spawning in Battlefront II:** where a mission repeats a spawn path name, the
+  first path is used. A command post that names a missing region or path no
+  longer stops the mission. On Tantive IV in one-flag Capture the Flag, a
+  soldier who would land in the gap between two consoles takes the next
+  spawn point.
+- **Hero offers in Battlefront II:** with the return rule set to Never, a hero who
+  dies or whose player leaves is not replaced.
+- **Thermal detonators in Battlefront II space battles** stick to starfighters
+  and gunships and move with them.
+- **Fixed guns in Battlefront II:** shots start at the barrel ends the game data
+  gives, or at the base of the barrel when something is in the way. The Hoth
+  laser cannon and the Geonosis sonic turret kick back.
+- **Enhanced heroes in Battlefront II:** the Emperor and Count Dooku can hold an
+  enemy with Force Choke and switch to Force Lightning.
+- **Vehicles in Battlefront (2004):** an AT-TE stops at the steep ridge on Rhen
+  Var Harbor, and bots driving AT-ATs no longer turn on the spot at a
+  waypoint.
+
 **Battlefront II space battles after Preview 504.** In `bfe-sim-67`, remote
 guns with a full turn of yaw can track and fire through the rear heading
 in either direction. Narrow arcs keep their stops. When a ship loses its

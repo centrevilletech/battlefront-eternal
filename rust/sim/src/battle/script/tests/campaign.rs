@@ -156,6 +156,10 @@ fn campaign_human_spawn_starts_one_delayed_objective_and_releases_the_team() {
             let (body, captures) = host.campaign.unit_capture.values().next().unwrap();
             assert!(!captures);
             assert_eq!(body.validate(&w.sim.store).unwrap().team, 2.);
+            // The other bots count him out as the meter does, though his class takes posts.
+            let bot = body.reference();
+            assert!(f4_tail::captures_posts_in(&w.battle, w.sim.store.unit.get(bot).unwrap().class_def));
+            assert!(!f4_tail::bot_captures_in(&w.battle, &w.sim.store, bot, None));
         }
         if tick < 180 {
             assert!(host.objectives.is_empty());
@@ -180,6 +184,11 @@ fn campaign_human_spawn_starts_one_delayed_objective_and_releases_the_team() {
     let north = host.campaign.capture[0].1.unwrap();
     assert!(w.sim.store.post.get(north).unwrap().active);
     assert_eq!(host.campaign.capture[0].2, 1 << 2);
+    let south = w.sim.store.post.iter().map(|(post, _)| post).find(|post| *post != north).unwrap();
+    let limits = &w.battle.capture_limits;
+    assert_eq!([limits.bars(north, 2.), limits.bars(north, 1.), limits.bars(south, 2.)], [true, false, false]);
+    let ally = w.sim.store.character.iter().filter(|(_, c)| !c.human && c.team == 1.).find_map(|(_, c)| c.unit).unwrap();
+    assert!(f4_tail::bot_captures_in(&w.battle, &w.sim.store, ally, Some(SpawnPost::Post(north))));
     assert_eq!(host.campaign.team_delay[2], Some((2., 0.25)));
     let path = w.sim.store.post.get(north).unwrap().ai.as_ref().unwrap().spawn_path.as_ref().unwrap();
     assert_eq!(path.points, [[0.; 4]]);

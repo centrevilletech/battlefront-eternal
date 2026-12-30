@@ -333,35 +333,9 @@ heap allocations on the transport packet path.
   (Servers up to Preview 395 answer `"running"` until the endpoint closes; the
   host waits for the endpoint to close either way.)
 - `POST /admin`: bearer-authenticated (`operator-token`, mode `0600`) JSON
-  actions (`status`, `kick`, `ban`, `unban`, `stats`, `metrics`, `message`, `restart`, `change-battle`,
+  actions (`status`, `kick`, `ban`, `unban`, `stats`, `metrics`, `message`, `restart`,
   `idle`, `stop-if-empty`, `stop`, `reports`, `resolve-report`, `tunnel-offers`) backed by `operator.sqlite` (`bans`, `scores`, `reports` and `audit` tables in
   WAL mode).
-
-`status` carries `battle`: `match` (names this run of the battle), `entry`,
-`next`, `previous` (the battle last played, also in a shuffled rotation),
-`once` and `resume` (a battle chosen once and where the rotation goes on after
-it) and `pending` (the next battle has been announced). For named playlist
-entries, `scenario`, `nextScenario`, `previousScenario` and `resumeScenario`
-give the corresponding ID, name, label and applicable hero or capture rule.
-Each player has a `connectionNumber` for this run of the server. While the
-operator checks the list, it updates each player's `team`, `teamName`,
-`kills`, `deaths` and `points`.
-
-`change-battle` takes a `step` and the `match` the host saw. The server
-refuses changes to an ended battle or one already changing. `skip`,
-`restart` and `previous` keep the selected playlist entry's rules.
-`play` and `queue` take a map, era and mode in `entry` and use the server's
-global rules for one battle. The server loads a temporary world to check
-the choice before accepting it. A queued battle still needs its files
-when it starts. The saved rotation stays intact. Immediate
-changes announce the destination and start the transition after three
-seconds. A queued choice replaces any earlier choice for the next round.
-
-The pause menu also sends `match` with `stop` and `kick` so a request from a
-previous battle cannot affect a new server on the same port.
-
-`kick` with `connection` (a `connectionNumber`) closes that connection only and
-is refused once it has gone, even if the same player has come back.
 
 The [hosting eggs](server-updates.md#pelican-and-pterodactyl) supply the
 child process ID as `pid` with both `idle` and `stop-if-empty`. The former

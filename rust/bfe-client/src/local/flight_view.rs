@@ -1566,7 +1566,7 @@ impl Fleet {
     /// One modelless class over an empty world, to test its cameras.
     #[cfg(test)]
     pub(crate) fn of_one(class: u32, def: &Value, collision: Collision, world: u32) -> Self {
-        let model = Model { rows: Vec::new(), radius: 1.0, bounds: Vec::new() };
+        let model = Model { rows: Vec::new(), radius: 1.0, bounds: Vec::new(), culled: Vec::new() };
         let camera = parse_craft_camera(Some(def), [0.0; 3], [0.0; 3]);
         Self {
             craft: vec![Craft { class, model, rig: None, camera, rocket: None }],

@@ -461,20 +461,6 @@ pub trait OperatorControl: Send + Sync {
     }
     /// Kicks a connected player by 64-character hex identity with a reason string.
     fn kick(&self, id: &str, reason: &str);
-    /// Kicks one connection of a player: `false` when that connection (`number`, never given
-    /// twice while the server runs) has gone, even if the same player is back on a new one.
-    fn kick_connection(&self, _id: &str, _number: u32, _reason: &str) -> bool {
-        false
-    }
-    /// The battle running and those around it (`Null` between battles).
-    fn battle(&self) -> Value {
-        Value::Null
-    }
-    /// Changes the battle: `step` of the battle `seen` (its `match`), refused once that battle has
-    /// ended or another change is on its way, so a request sent twice acts once.
-    fn change_battle(&self, _step: &str, _entry: Option<&str>, _seen: &str) -> Result<Value, String> {
-        Err("No running match to change".into())
-    }
     /// Broadcasts a server-wide administrative chat message (`admin: true`).
     fn announce(&self, text: &str);
     /// Triggers a battle restart on the current map rotation entry (`RESTART_DELAY_MS = 3000`).
@@ -686,12 +672,9 @@ fn handle_operator_connection(
     }
 }
 
-/// A kick of a connection that has gone.
-pub const PLAYER_LEFT: &str = "That player has already left.";
-
 /// Dispatches a parsed `/admin` JSON command (`handleOperator`).
 ///
-/// Supported actions include `status`, `tunnel-offers`, `idle`, `stop-if-empty`, `stop`, `restart`, `change-battle`, `stats`, `metrics`,
+/// Supported actions include `status`, `tunnel-offers`, `idle`, `stop-if-empty`, `stop`, `restart`, `stats`, `metrics`,
 /// `reset-metrics`, `unban`, `ban`, `kick`, and `message`.
 pub fn execute_admin_command(
     cmd: &Value,
@@ -703,15 +686,6 @@ pub fn execute_admin_command(
         .or_else(|| cmd.get("cmd"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    // The in-battle menu belongs to the match it joined. A later service can
-    // reuse both the hosting port and the connection numbers of its predecessor.
-    if matches!(action, "kick" | "stop") {
-        if let Some(seen) = cmd.get("match") {
-            if !seen.is_string() || control.battle()["match"] != *seen {
-                return Err("That battle is over. Look at the server again before changing it.".into());
-            }
-        }
-    }
     match action {
         "status" => Ok(json!({
             // A successful operator request is independent of world readiness.
@@ -728,7 +702,6 @@ pub fn execute_admin_command(
             "players": control.players(),
             "transport": control.transport_metrics(false),
             "network": control.network(),
-            "battle": control.battle(),
         })),
         "tunnel-offers" => {
             let enabled = cmd.get("enabled").and_then(Value::as_bool).ok_or("enabled must be a boolean")?;
@@ -751,14 +724,6 @@ pub fn execute_admin_command(
             control.restart()?;
             store.audit("restart", None, "");
             Ok(json!({"ok": true}))
-        }
-        "change-battle" => {
-            let text = |name: &str| cmd.get(name).and_then(Value::as_str);
-            let step = text("step").unwrap_or_default();
-            let entry = text("entry");
-            let changed = control.change_battle(step, entry, text("match").unwrap_or_default())?;
-            store.audit("change-battle", None, &format!("{step} {}", entry.unwrap_or_default()));
-            Ok(changed)
         }
         "stats" => {
             let id = cmd.get("id").and_then(Value::as_str);
@@ -803,14 +768,6 @@ pub fn execute_admin_command(
                 return Err("Invalid identity".to_string());
             }
             let reason = cmd.get("reason").and_then(Value::as_str).unwrap_or("");
-            if let Some(connection) = cmd.get("connection") {
-                let number = connection.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("Invalid connection")?;
-                if !control.kick_connection(id, number, reason) {
-                    return Err(PLAYER_LEFT.to_string());
-                }
-                store.audit("kick", Some(id), reason);
-                return Ok(json!({"ok": true}));
-            }
             store.audit("kick", Some(id), reason);
             control.kick(id, reason);
             Ok(json!({"ok": true}))

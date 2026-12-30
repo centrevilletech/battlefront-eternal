@@ -4,7 +4,7 @@
 use crate::render_bridge::Bridge;
 use bfe_content_native::{
     loader::authored_json,
-    placed::{Part, Placements},
+    placed::{Part, Placements, PosedBounds},
     BattleContent,
 };
 use bfe_render::instances as draw;
@@ -15,6 +15,8 @@ pub struct Model {
     pub rows: Vec<[f64; draw::REC_STRIDE]>,
     pub radius: f64,
     pub bounds: Vec<Box3>,
+    /// The culling bounds of a craft's rows as its rig moves. A rigid model keeps its rows' own.
+    pub culled: Vec<PosedBounds>,
 }
 fn bounds(positions: &[f32]) -> Box3 {
     let mut bounds = Box3::default();
@@ -100,7 +102,7 @@ impl Model {
         } else {
             crate::static_scene::moving_props(bridge, content, textures, placed, cascades)?
         };
-        Ok(Some(Self { rows: admitted.records, radius, bounds }))
+        Ok(Some(Self { rows: admitted.records, radius, bounds, culled: Vec::new() }))
     }
     /// Bind the entire rig in model space, keeping each vertex's joint.
     pub fn from_craft(
@@ -159,7 +161,7 @@ impl Model {
         }
         let bounds = placed.parts.iter().map(|p| bounds(&p.positions)).collect();
         let admitted = crate::static_scene::moving_props(bridge, content, textures, placed, cascades)?;
-        Ok(Some(Self { rows: admitted.records, radius, bounds }))
+        Ok(Some(Self { rows: admitted.records, radius, bounds, culled: admitted.bounds }))
     }
     // A one-bone rigid model uses the same attached skin convention as all
     // other instance rows. No geometry or material is constructed at draw.
@@ -175,7 +177,7 @@ impl Model {
                 bridge.actors.pieces.admit(row[draw::REC_PROGRAM] as u32);
             }
         }
-        Some(Self { rows, radius: self.radius, bounds: self.bounds.clone() })
+        Some(Self { rows, radius: self.radius, bounds: self.bounds.clone(), culled: self.culled.clone() })
     }
     pub fn append(&self, bridge: &mut Bridge, matrix: &[f64; 16], records: usize, bones: usize) -> (usize, usize) {
         self.append_look(bridge, matrix, records, bones, None)
@@ -192,7 +194,7 @@ impl Model {
         let mut inverse = Matrix4 { elements: *matrix };
         inverse.invert();
         let identity = Matrix4::default().elements;
-        for template in &self.rows {
+        for (part, template) in self.rows.iter().enumerate() {
             if records == draw::MAX_RECORDS {
                 bridge.r.instances.overflow.note_record_drop(1);
                 continue;
@@ -211,6 +213,9 @@ impl Model {
                 bridge.r.core.bones[at..at + 16].copy_from_slice(&bone.elements.map(|v| v as f32));
             }
             row[draw::REC_BIND..draw::REC_BIND + 16].copy_from_slice(&identity);
+            if let Some(culled) = self.culled.get(part) {
+                culled.place(&bridge.r.core.bones[bones * 16..(bones + skin.len()) * 16], &mut row);
+            }
             if let Some(look) = look {
                 row[draw::REC_LOOK..draw::REC_LOOK + 4].copy_from_slice(&look);
             }
@@ -274,6 +279,6 @@ impl Model {
         };
         let bounds = vec![bounds(&part.positions)];
         let admitted = crate::static_scene::moving_props(bridge, content, textures, Placements { parts: vec![part], deferred: 0 }, 0)?;
-        Ok(Self { rows: admitted.records, radius: 2., bounds })
+        Ok(Self { rows: admitted.records, radius: 2., bounds, culled: Vec::new() })
     }
 }

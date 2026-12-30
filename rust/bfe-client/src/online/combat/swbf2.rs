@@ -79,8 +79,13 @@ struct PendingLaunch {
 
 /// A burst to stop: the round that owns it (none for a gun's flash), its handle and its end tick.
 type Stopping = (Option<u64>, u32, f64);
-/// Recorded salvo flash key: owner identity, flight tick, round definition, and launch position.
-type SalvoFlash = ((u32, u32), f64, usize, [f64; 3]);
+#[derive(Clone, Copy, PartialEq)]
+enum Salvo {
+    Bolt(usize),
+    Predicted(usize),
+    Shot(usize),
+}
+type SalvoFlash = ((u32, u32), f64, Salvo, [f64; 3]);
 
 /// A deployed gun flashes where the round starts, independently of the
 /// soldier who placed it. Other guns can follow a posed weapon.
@@ -88,6 +93,7 @@ type SalvoFlash = ((u32, u32), f64, usize, [f64; 3]);
 pub(in crate::online) enum FlashAnchor {
     Actor((u32, u32), usize),
     Turret(crate::online::turrets::FlashGun, bool),
+    Vehicle(bool),
 }
 pub(in crate::online) type BarrelFlash = (Option<FlashAnchor>, rounds::MeshFlash);
 
@@ -649,14 +655,14 @@ impl MissionEffects {
                 continue;
             }
             let owner = b.owner;
-            if duplicate_salvo_origin(&self.owners, owner, b.flight, b.definition, b.position) {
+            if duplicate_salvo_origin(&self.owners, owner, b.flight, Salvo::Bolt(b.definition), b.position) {
                 continue;
             }
             if self.owners.len() == self.owners.capacity() {
                 *out.refused = out.refused.saturating_add(1);
                 continue;
             }
-            self.owners.push((owner, b.flight, b.definition, b.position));
+            self.owners.push((owner, b.flight, Salvo::Bolt(b.definition), b.position));
             let held_weapon = [kind::SOLDIER, kind::DROIDEKA, kind::TURRET]
                 .into_iter()
                 .find_map(|k| receiver.record(k, owner.0 as f64, owner.1 as f64))
@@ -762,14 +768,14 @@ fn duplicate_salvo_origin(
     owners: &[SalvoFlash],
     owner: (u32, u32),
     flight: f64,
-    definition: usize,
+    salvo: Salvo,
     position: [f64; 3],
 ) -> bool {
     const SAME_BARREL_SQ: f64 = 0.25;
     owners.iter().any(|&(o, f, d, p)| {
         o == owner
             && f == flight
-            && d == definition
+            && d == salvo
             && (0..3).map(|i| (p[i] - position[i]).powi(2)).sum::<f64>() < SAME_BARREL_SQ
     })
 }
@@ -811,11 +817,11 @@ fn observe_predicted_mounted_in(
     }
     // Deduplicate same-barrel multi-pellet salvos (e.g. modded mounted shotguns)
     // while still flashing separated twin barrels fired on the same tick.
-    if duplicate_salvo_origin(owners, owner, tick, definition, position) {
+    if duplicate_salvo_origin(owners, owner, tick, Salvo::Bolt(definition), position) {
         return true;
     }
     if owners.len() < owners.capacity() {
-        owners.push((owner, tick, definition, position));
+        owners.push((owner, tick, Salvo::Bolt(definition), position));
     }
     let end = tick + flash.muzzle.ticks;
     let launch = PendingLaunch {
@@ -1113,14 +1119,14 @@ mod tests {
         let shooter = (41u32, 1u32);
         let left_barrel = [8.53, -59.39, 316.17];
         let right_barrel = [10.50, -59.39, 316.25];
-        let mut owners = vec![(shooter, 63.0, 131usize, left_barrel)];
+        let mut owners = vec![(shooter, 63.0, Salvo::Bolt(131), left_barrel)];
         // Shotgun pellet from the exact same barrel on the same tick is suppressed.
-        assert!(duplicate_salvo_origin(&owners, shooter, 63.0, 131, left_barrel));
+        assert!(duplicate_salvo_origin(&owners, shooter, 63.0, Salvo::Bolt(131), left_barrel));
         // Second barrel 2 m away on the same tick is NOT suppressed.
-        assert!(!duplicate_salvo_origin(&owners, shooter, 63.0, 131, right_barrel));
-        owners.push((shooter, 63.0, 131, right_barrel));
+        assert!(!duplicate_salvo_origin(&owners, shooter, 63.0, Salvo::Bolt(131), right_barrel));
+        owners.push((shooter, 63.0, Salvo::Bolt(131), right_barrel));
         // Retransmission of either barrel on the same tick is suppressed.
-        assert!(duplicate_salvo_origin(&owners, shooter, 63.0, 131, right_barrel));
+        assert!(duplicate_salvo_origin(&owners, shooter, 63.0, Salvo::Bolt(131), right_barrel));
     }
 
     #[test]

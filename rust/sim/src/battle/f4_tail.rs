@@ -49,6 +49,9 @@ pub(crate) fn reset(battle: &mut BattleOwner) {
     } else { retire_before_phase };
     battle.soldier_phase = f3::released_step_in;
     battle.tail = None;
+    battle.capture_classes = super::registry::Registry::new();
+    battle.capture_teams.clear();
+    battle.capture_limits.clear();
     battle.rule_events = None;
     battle.unit_ai_damage_thresholds.clear();
     battle.death_tickets = super::rules::DeathTickets::Conquest;
@@ -166,7 +169,31 @@ pub(crate) fn wire_class_room_in(battle: &BattleOwner, store: &Store, team: usiz
 }
 /// Whether soldiers of a class take command posts (heroes of the 2004 game do not).
 pub(crate) fn captures_posts_in(battle: &BattleOwner, class: crate::store::DefId) -> bool {
-    battle.tail.as_ref().is_none_or(|tail| tail.owner.prepared.registry.captures(class))
+    battle.capture_classes.captures(class)
+}
+/// Whether a bot on foot counts toward `post`, as the next step of its meter decides it: by the mission's word on
+/// his life, else by his class, unless the mission keeps his team's bots from the post.
+pub(crate) fn bot_captures_in(battle: &BattleOwner, s: &Store, bot: crate::store::Ref<Unit>, post: Option<SpawnPost>) -> bool {
+    let Some(body) = s.unit.get(bot) else { return false };
+    let limits = &battle.capture_limits;
+    let life = body.character.and_then(|character| limits.life(s, character.slot, bot));
+    life.unwrap_or_else(|| captures_posts_in(battle, body.class_def))
+        && !matches!(post, Some(SpawnPost::Post(post)) if limits.bars(post, body.team))
+}
+/// Copy the mission's limits for the bots, who ask while the rules are lent out.
+fn copy_capture_limits(limits: &mut super::registry::CaptureLimits, rules: &RuleSet) {
+    limits.clear();
+    let RuleSet::EventDriven(mode) = rules else { return };
+    let Some((script, _)) = mode.mission() else { return };
+    let campaign = &script.host().campaign;
+    limits.lives.extend(campaign.unit_capture.iter().map(|(slot, (key, allowed))| (*slot, key.clone(), *allowed)));
+    limits.posts.extend(campaign.capture.iter().filter_map(|(_, post, teams)| Some(((*post)?, *teams))));
+}
+/// The team a soldier of `team` takes command posts for: 0 for a friend of both armies, who takes them for nobody.
+pub(crate) fn capture_team_in(battle: &BattleOwner, team: f64) -> f64 {
+    if team >= 0.0 && team.fract() == 0.0 {
+        battle.capture_teams.get(team as usize).copied().flatten().unwrap_or(team)
+    } else { team }
 }
 pub(crate) fn event_rules_in(battle: &BattleOwner) -> Option<&super::rules::events::EventDriven> {
     match &battle.tail.as_ref()?.owner.tail.rules {
@@ -721,6 +748,9 @@ pub fn f4_tail_init_in(w: &mut Root) -> Option<&[f64]> {
         w.sim.strings.intern_str("small_explosion"),
     ];
     // The historical initialization call includes the default Conquest selection.
+    w.battle.capture_classes = super::registry::Registry::new();
+    w.battle.capture_teams.clear();
+    w.battle.capture_limits.clear();
     w.battle.rule_events = None;
     w.battle.unit_ai_damage_thresholds.clear();
     w.battle.death_tickets = super::rules::DeathTickets::Conquest;
@@ -776,6 +806,7 @@ pub fn f4_tail_commands_in(w: &mut Root) -> Option<&mut [f64]> {
 pub fn f4_tail_unit_class_in(w: &mut Root) {
     let (row, heap) = w.sim.calls.args();
     let c = F4UnitClass::take(row, heap);
+    w.battle.capture_classes.class(c.def, c.captures);
     let p = &mut state(&mut w.battle).owner.prepared;
     p.registry.class(c.def, c.captures);
     p.observations.class(F4StatsClass {
@@ -842,6 +873,9 @@ pub fn f4_tail_capture_team_in(w: &mut Root) {
     let table = &mut state(&mut w.battle).owner.prepared.captures;
     table.resize(table.len().max(c.team as usize + 1), None);
     table[c.team as usize] = Some(c.value);
+    let table = &mut w.battle.capture_teams;
+    table.resize(table.len().max(c.team as usize + 1), None);
+    table[c.team as usize] = Some(c.value);
 }
 pub fn f4_tail_ready_in(w: &mut Root) -> Option<&[f64]> {
     super::f4_core::prepare_tail_publications(w);
@@ -898,6 +932,7 @@ pub fn f4_tail_in(w: &mut Root) {
         std::mem::swap(&mut shell, &mut w.sim.store);
         state.shell = Some(shell);
     });
+    copy_capture_limits(&mut w.battle.capture_limits, &state.owner.tail.rules);
     {
         w.battle.tail = Some(state);
     }

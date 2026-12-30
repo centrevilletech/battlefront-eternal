@@ -373,6 +373,36 @@ fn canonical_core_uses_the_vehicle_navigation_mask_for_driver_objective_bans() {
  }}
 }
 
+#[test]
+fn an_enhanced_bot_knows_a_players_boarding_order_from_another_bots_call() {
+    use ctl::{controller::{goal, CommandQueue, SquadCommand}, squads::command};
+    for enhanced in [false, true] {
+        for human in [false, true] {
+            for (kind, boards) in [(command::BOARD, goal::BOARD), (command::UNBOARD, goal::UNBOARD)] {
+                let mut world = Native::new(false, 1.0);
+                let options = ctl::Options { bind: Bind { enhanced, combat: false, combat_agent: false, vehicles: false,
+                    classes: false, vehicle_adapter: false, mine_ground: false, ..Default::default() }, ..Default::default() };
+                let difficulty = if enhanced { ctl::difficulty::Difficulty::enhanced(3.0, Some(1.0), false) }
+                    else { ctl::difficulty::Difficulty::classic(Default::default()) };
+                let mut core = ctl::Core::new(options, TeamTable::default(), difficulty, 2);
+                core.prepare(2, 8, 16);
+                let mut random = world.random.share();
+                let bot = core.attach(&mut world, &mut random, 0).unwrap();
+                let giver = world.roster.reference(&world.store, &world.commands, 1).unwrap();
+                world.store.character.get_mut(giver).unwrap().human = human;
+                core.controllers[bot].commands = CommandQueue::new();
+                core.controllers[bot].receive_command(SquadCommand { source: Some(1), kind, time: 0.0, target: None });
+                assert!(core.interrupts_tick(&mut world, &mut random, bot), "he takes the order");
+                let orders = &core.controllers[bot].commands;
+                assert_eq!(orders.queue[0].kind, boards);
+                // In Classic the order stays as the 2004 game writes it.
+                assert_eq!(orders.under_order(), enhanced && human, "enhanced {enhanced}, human {human}, order {boards}");
+                assert!(enhanced || orders.queue[0].mode == 0.0);
+            }
+        }
+    }
+}
+
 #[path="common/ai_world.rs"]
 mod canonical_world;
 

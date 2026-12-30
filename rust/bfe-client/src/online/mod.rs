@@ -112,6 +112,8 @@ mod mounted_gun_tests;
 mod recon_latency_tests;
 pub(crate) mod ground_doors;
 #[cfg(test)]
+mod bounds_census;
+#[cfg(test)]
 mod swbf2_guns_census;
 #[cfg(test)]
 mod swbf2_ordnance_census;

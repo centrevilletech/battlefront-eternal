@@ -1159,7 +1159,21 @@ impl Replicas {
                 let Some(ray) = mounted_ray(
                     gun,
                     || self.hulls.gun_pose(gun),
-                    || self.turrets.gun_pose(gun),
+                    || {
+                        let mount = prediction.mount_body(receiver, gun.kind, gun.identity).and_then(|b| i32::try_from(b).ok()).unwrap_or(-1);
+                        self.turrets.gun_pose(gun, |from, along, reach| {
+                            let ray = bfe_sim::collision::Ray { ox: from.x, oy: from.y, oz: from.z, dx: along.x, dy: along.y, dz: along.z };
+                            let mask = bfe_content::collision::mask::ORDNANCE;
+                            self.collision.borrow_mut().ray_hit_masked(self.world, ray, reach, mount, mask).is_some()
+                                || self.shot_aim.borrow().targets.iter().any(|(id, shape)| {
+                                    *id != self.own.0 && bfe_sim::units::shapes::segment_shape(from, along, reach, shape).is_some()
+                                })
+                                || self.slots.iter().any(|slot| {
+                                    slot.active && slot.walker && slot.mount.is_none() && slot.identity != Some(self.own)
+                                        && self.shields.blocks(Self::shield_pose(slot, &self.units.output), from, along, reach)
+                                })
+                        })
+                    },
                     |kind, identity| prediction.mount_body(receiver, kind, identity),
                 ) else {
                     shot.suppressed.set(true);
@@ -2425,6 +2439,7 @@ impl Replicas {
         self.trails.enhanced = looks.shields;
         self.soft = looks.soft_particles;
         self.combat.enhanced_bolts = looks.bolts;
+        self.turrets.enhanced_flashes = looks.bolts;
         self.combat.enhanced_sniper = looks.sniper;
         self.combat.enhanced_rockets = looks.rockets;
         self.jets.enhanced = looks.jetpack;
@@ -2468,8 +2483,10 @@ impl Replicas {
     }
     // ShieldBubble.facts for a slot's droideka, from its drawn body.
     fn shield_facts(&self, slot: usize) -> super::shields::Facts {
-        let slot = &self.slots[slot];
-        let out = &self.units.output[slot.actor * o::STRIDE..];
+        Self::shield_pose(&self.slots[slot], &self.units.output)
+    }
+    fn shield_pose(slot: &Slot, output: &[f64]) -> super::shields::Facts {
+        let out = &output[slot.actor * o::STRIDE..];
         super::shields::Facts {
             class: slot.class,
             position: std::array::from_fn(|axis| out[o::POSITION + axis]),

@@ -60,10 +60,7 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
                 "pid": os.getpid(),
                 "startedAt": started_at,
                 "bans": [],
-                "players": [{"id": "b" * 64, "name": "PilotOne", "rtt": 12.5, "connectionNumber": 7, "team": 2,
-                             "teamName": "Republic", "kills": 3, "deaths": 1, "points": 12}],
-                "battle": {"match": "m1", "entry": "nab2:rep:conquest", "next": "end1:all:conquest",
-                           "previous": "nab1:rep:conquest", "once": None, "resume": None, "pending": False},
+                "players": [{"id": "b" * 64, "name": "PilotOne", "rtt": 12.5}],
             }
         elif action == "stop":
             resp = {"ok": True}
@@ -71,13 +68,8 @@ class AdminHandler(http.server.BaseHTTPRequestHandler):
             stop_event.set()
         else:
             resp = {"ok": True, "received": body}
-        refused = None
-        if action == "change-battle" and body.get("match") != "m1":
-            refused = "That battle is over."
-        if action == "kick" and body.get("connection", 7) != 7:
-            refused = "That player has already left."
-        payload = json.dumps({"error": refused} if refused else resp).encode("utf-8")
-        self.send_response(400 if refused else 200)
+        payload = json.dumps(resp).encode("utf-8")
+        self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()

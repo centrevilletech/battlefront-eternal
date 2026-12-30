@@ -656,7 +656,8 @@
       "drum": "f64|null",
       "gun": "f64|null",
       "seat": "f64|null",
-      "firePoints": "list:f64"
+      "firePoints": "list:f64",
+      "fireLengths": "list:f64"
     },
     "PtConfiguration": {
       "turrets": "list:rec:PtSettings"

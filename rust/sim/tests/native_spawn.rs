@@ -107,7 +107,8 @@ fn native_host_entries_preserve_context_refusals_and_unknown_players() {
 #[test]
 fn turret_holder_keeps_camera_parse_order_bind_rig_and_aim_limits() {
     let instance = json(r#"{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,2,3,4,1],"settings":{"TurretNodeName":"DRUM","AimerNodeName":"gun","PilotPosition":"seat","PilotAnimation":"drive","PitchLimits":"-10 35","AimerPitchLimits":"-10 35","YawLimits":"90 270","TrackCenter":"1 2 3","EyePointOffset":"0.0 1.5.0 -2.0"}}"#);
-    let model = json(r#"{"bones":[{"name":"drum","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]},{"name":"gun","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},{"name":"hp_fire1","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,2,1]},{"name":"seat","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,-1,1]}]}"#);
+    let text = r#"{"bones":[{"name":"drum","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]},{"name":"gun","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},{"name":"hp_fire1","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,2,1]},{"name":"seat","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,-1,1]}]}"#;
+    let model = json(text);
     // The 2005 gun turns where its aimer and its view both allow (-10..35 up within the view's -35..10); the
     // 2004 gun wherever either allows.
     let deg = std::f64::consts::PI / 180.;
@@ -123,6 +124,19 @@ fn turret_holder_keeps_camera_parse_order_bind_rig_and_aim_limits() {
     assert_eq!(geometry.state.index, 6.);
     assert_eq!(&geometry.state.bones[0].world[12..15], &[2.,4.,4.]);
     assert_eq!(geometry.rider.as_ref().unwrap().clip.as_deref(), Some("human_drive"));
+    assert!(geometry.settings.fire_lengths.is_empty());
+    // A 2005 gun whose class gives its barrel a length fires that far along it, not from the model's own
+    // hp_fire. A fire point its class names wins, unless the model lacks it; the 2004 gun has no such rule.
+    let barrel = |name: &str| json(&format!(r#"{{"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,2,3,4,1],"settings":{{{name}"AimerNodeName":"gun","barrelTips":[["GUN",2.5]]}}}}"#));
+    let marked = json(&text.replace("hp_fire1", "hp_fire"));
+    let fires = |instance: &Value, swbf2| {
+        let settings = bodies::turret_geometry(instance, &marked, 6, swbf2).unwrap().settings;
+        (settings.fire_points, settings.fire_lengths)
+    };
+    assert_eq!(fires(&barrel(""), true), (vec![1.], vec![2.5]));
+    assert_eq!(fires(&barrel(r#""FirePointName":"hp_lost","#), true), (vec![1.], vec![2.5]));
+    assert_eq!(fires(&barrel(r#""FirePointName":"hp_fire","#), true), (vec![2.], vec![]));
+    assert_eq!(fires(&barrel(""), false), (vec![2.], vec![]));
     let birth = bodies::turret_birth(geometry, bodies::TurretBinding { turret: Ref::new(7,0), life: 0., alive: false,
         body: None, center: [2.,3.,4.], radius: 1., ordnance: None, collide: true }, None, None).unwrap();
     assert!(birth.timed && birth.turret.rider && birth.turret.shootable);
