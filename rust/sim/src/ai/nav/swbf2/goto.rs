@@ -1766,17 +1766,10 @@ impl super::super::route::MapNavigation {
             }
             GotoMode::Route => {
                 self.start_route(h, unit, world, point);
-                if h.guarded_post {
-                    let state = self.swbf2.as_mut().unwrap();
-                    if let (Some(leg), Some(exec)) = (
-                        state.legs[h.control].as_mut(),
-                        self.common.controls[h.control].executor.as_ref(),
-                    ) {
-                        if leg.exit == Exit::Ordinary && leg.movement == 0 && leg.queued_movement == 0 {
-                            leg.exit = Exit::Checking { node: exec.index, at: unit.position, landing: false };
-                            self.check_exit(h, unit, world);
-                        }
-                    }
+                if h.guarded_post && self.common.controls[h.control].executor.is_some()
+                    && self.swbf2.as_ref().unwrap().legs[h.control].is_some_and(|leg| leg.exit == Exit::Ordinary)
+                {
+                    self.begin_exit_check(h, unit, world);
                 }
             }
         }
@@ -2328,13 +2321,7 @@ impl super::super::route::MapNavigation {
                 self.fail_walk(h, unit);
                 return;
             }
-            // On a retry, verify the replacement ground leg before
-            // streaming anything past it (which may itself be a jump).
-            if !h.guarded_post || self.swbf2.as_ref().unwrap().legs[h.control]
-                .is_some_and(|leg| leg.exit != Exit::Ordinary || leg.movement != 0)
-            {
-                self.fill_stream(h, unit, world);
-            }
+            self.fill_stream(h, unit, world);
             return;
         }
 
@@ -2732,6 +2719,27 @@ impl super::super::route::MapNavigation {
         })
     }
 
+    fn begin_exit_check(&mut self, h: &mut Swbf2GroundGoto, unit: &NavUnit, world: &mut dyn Swbf2GotoWorld) {
+        let exec = self.common.controls[h.control].executor.as_ref().unwrap();
+        let tail = &self.common.store.paths[exec.path].nodes;
+        let leg = self.swbf2.as_mut().unwrap().legs[h.control].as_mut().unwrap();
+        // The active jump owns its gap. Start the floor check at the
+        // landing, and guard steering only after the segment changes.
+        let (node, at) = if leg.movement == 0 {
+            (exec.index, unit.position)
+        } else {
+            let Some(end) = tail.iter().skip(exec.index).position(|p| p.flag & 1 != 0) else {
+                self.fail_walk(h, unit);
+                return;
+            };
+            let index = exec.index + end;
+            let landing = tail[index];
+            (index + 1, Vec3::new(landing.x, landing.y, landing.z))
+        };
+        leg.exit = Exit::Checking { node, at, landing: leg.movement != 0 };
+        self.check_exit(h, unit, world);
+    }
+
     /// Check the executor's final nodes, including rounded turns. A short
     /// tick leaves the walk parked at the head of the line, with its next
     /// sample saved. No unchecked step can reach the follower.
@@ -2741,6 +2749,16 @@ impl super::super::route::MapNavigation {
         let Exit::Checking { mut node, mut at, landing } = leg.exit else { return };
         let exec = self.common.controls[h.control].executor.as_ref().unwrap();
         let path = &self.common.store.paths[exec.path].nodes;
+        // A queued jump owns the gap *after* the current ground segment.
+        let path = if leg.queued_movement == 0 {
+            path.as_slice()
+        } else {
+            let Some(end) = path.iter().skip(exec.index).position(|p| p.flag & 1 != 0) else {
+                self.fail_walk(h, unit);
+                return;
+            };
+            &path[..=exec.index + end]
+        };
         if !state.exits.turn(h.control, state.query_tick.unwrap_or(0)) {
             self.hold_exit(h.control, unit);
             return;
@@ -2753,7 +2771,14 @@ impl super::super::route::MapNavigation {
                 return;
             }
             let takeoff = Vec3::new(at.x, unit.position.y, at.z);
-            let Some(floor) = world.leg_floor_below(takeoff).or_else(|| world.leg_floor_below(at)) else {
+            // A reachable raised deck takes priority over the floor below
+            // it. Far above jump reach the hub may just be a planning plane.
+            let (first, second) = if at.y > takeoff.y && at.y <= takeoff.y + 2.5 {
+                (at, takeoff)
+            } else {
+                (takeoff, at)
+            };
+            let Some(floor) = world.leg_floor_below(first).or_else(|| world.leg_floor_below(second)) else {
                 self.fail_walk(h, unit);
                 return;
             };
@@ -2940,22 +2965,7 @@ impl super::super::route::MapNavigation {
                 self.fail_walk(h, unit);
                 return;
             }
-            let leg = self.swbf2.as_mut().unwrap().legs[h.control].as_mut().unwrap();
-            // The active jump owns its gap. Start the floor check at the
-            // landing, and guard steering only after the segment changes.
-            let (node, at) = if leg.movement == 0 {
-                (exec.index, unit.position)
-            } else {
-                let Some(end) = tail.iter().skip(exec.index).position(|p| p.flag & 1 != 0) else {
-                    self.fail_walk(h, unit);
-                    return;
-                };
-                let index = exec.index + end;
-                let landing = tail[index];
-                (index + 1, Vec3::new(landing.x, landing.y, landing.z))
-            };
-            leg.exit = Exit::Checking { node, at, landing: leg.movement != 0 };
-            self.check_exit(h, unit, world);
+            self.begin_exit_check(h, unit, world);
         }
     }
 

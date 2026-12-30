@@ -268,12 +268,13 @@ fn a_reused_control_cannot_inherit_the_head_search() {
 
 #[test]
 fn an_exit_after_a_jump_starts_on_the_real_landing_and_can_climb_a_ramp() {
-    for jump in [false, true] {
+    for height in [0., 8., 1.2] {
+        let jump = height != 0.;
         let mut data: serde_json::Value =
             serde_json::from_slice(&walled_room::streamed_route()).unwrap();
         if jump {
             data["plan"]["arcs"][0]["jump"] = true.into();
-            data["plan"]["hubs"][1]["position"][1] = 8.into();
+            data["plan"]["hubs"][1]["position"][1] = height.into();
         }
         let parsed = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
         let mut nav = MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap();
@@ -283,6 +284,11 @@ fn an_exit_after_a_jump_starts_on_the_real_landing_and_can_climb_a_ramp() {
         world.enhanced_post_walk = true;
         world.deck = Some([-100., -100., 100., 100.]);
         world.exit_ramp = !jump;
+        world.upper_exit = height == 1.2;
+        if world.upper_exit {
+            // Pause after the landing query to inspect the chosen storey.
+            world.exit_rays = Some(50);
+        }
         let mut unit = make_soldier(1, Vec3::new(0., 0., -5.), false);
         let mut walk = Swbf2GroundGoto::new(nav.new_control());
         nav.swbf2.as_mut().unwrap().begin_tick(1);
@@ -297,8 +303,21 @@ fn an_exit_after_a_jump_starts_on_the_real_landing_and_can_climb_a_ramp() {
         let leg = nav.swbf2.as_ref().unwrap().legs[walk.control].unwrap();
         assert_eq!(leg.movement != 0, jump, "{leg:?}");
         if jump {
-            assert_eq!(leg.end.y, 8.);
+            assert!((leg.end.y - height).abs() < 1e-5);
         }
-        assert_eq!(leg.exit, super::super::exits::Exit::Guarded, "{leg:?}");
+        if world.upper_exit {
+            let super::super::exits::Exit::Checking {
+                at, landing: false, ..
+            } = leg.exit
+            else {
+                panic!("expected a checked landing, got {leg:?}");
+            };
+            assert_eq!(at.y, 1.2);
+            world.exit_rays = None;
+            nav.swbf2.as_mut().unwrap().begin_tick(2);
+            nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, 1. / 60.);
+        }
+        let ready = nav.swbf2.as_ref().unwrap().legs[walk.control].unwrap();
+        assert_eq!(ready.exit, super::super::exits::Exit::Guarded, "{ready:?}");
     }
 }
