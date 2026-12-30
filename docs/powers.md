@@ -182,7 +182,8 @@ must be an enemy outside saber range, inside the nearest three quarters
 of the Lightning cone and healthy enough to survive a single bolt. The
 bot checks whether both soldiers' current movement would still allow
 the grab and strike after each wind-up. Another visible enemy within
-Lightning range or an ally in the cone rules out the sequence.
+Lightning range or an ally in the cone rules out the sequence. These
+conditions seldom hold together, so most battles pass without one.
 
 The bot holds the offhand trigger through Choke's wind-up. It switches to
 Lightning only when that same soldier is actually held by its own Choke.

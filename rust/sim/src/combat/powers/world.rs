@@ -1071,9 +1071,10 @@ impl Powers {
         !energy.exhausted && energy.energy >= v8math::min(def.cost.energy, tuning.energy_capacity)
     }
 
-    /// Ordinary bot power gating outside an Enhanced sequence: damaging cones follow weapon-AI triggers, auras cast
-    /// only in combat with enough nearby allies, and zero-damage cones or held
-    /// area weapons are never cast by bots.
+    /// Ordinary bot power gating, outside an Enhanced Choke and Lightning
+    /// sequence: damaging cones follow weapon-AI triggers, auras cast only in
+    /// combat with enough nearby allies, and zero-damage cones or held area
+    /// weapons are never cast.
     fn bot_input(&mut self, w: &mut World, row: &mut LifeRow, kit: &PowerKit, trigger: PowerInput, energy: &swbf2::State, tuning: &swbf2::Tuning) -> PowerInput {
         if let Some(index) = trigger.selected {
             if let Some(Effect::Cone(cone)) = kit.get(index).map(|d| d.effect).filter(|e| matches!(e, Effect::Cone(c) if c.damage > 0.0)) {
