@@ -2429,6 +2429,7 @@ impl Replicas {
         self.trails.enhanced = looks.shields;
         self.soft = looks.soft_particles;
         self.combat.enhanced_bolts = looks.bolts;
+        self.turrets.enhanced_flashes = looks.bolts;
         self.combat.enhanced_sniper = looks.sniper;
         self.combat.enhanced_rockets = looks.rockets;
         self.jets.enhanced = looks.jetpack;

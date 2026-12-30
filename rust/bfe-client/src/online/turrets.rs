@@ -252,11 +252,36 @@ fn recoil_weapon<'a>(building: &'a bfe_content::Value, muzzle_weapon: &'a str) -
         .unwrap_or(muzzle_weapon)
 }
 
+/// How far from a mark along the aim, in the model's bind frame, the metal
+/// round that line ends: the drawn mouth of a gun. None with no metal near it.
+fn mouth(mark: Vector3, aim: Vector3, metal: impl Iterator<Item = Vector3>) -> Option<f64> {
+    const BORE: f64 = 0.3;
+    metal
+        .filter_map(|mut at| {
+            at.sub(&mark);
+            let along = at.dot(&aim);
+            at.add_scaled_vector(&aim, -along);
+            (at.length_sq() <= BORE * BORE).then_some(along)
+        })
+        .reduce(f64::max)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct FlashGun {
     index: usize,
     identity: (u32, u32),
     barrel: usize,
+}
+
+/// Whether `node` is `carrier` or hangs from it.
+fn carries(nodes: &[Node], carrier: usize, mut node: usize) -> bool {
+    while node != carrier {
+        let Ok(parent) = usize::try_from(nodes[node].parent) else {
+            return false;
+        };
+        node = parent;
+    }
+    true
 }
 
 /// The barrels a gun's class kicks, as the pose owner takes them, and the one
@@ -278,15 +303,6 @@ fn link_barrels(
             Some((find(&b.node)?, named, b.recoil))
         })
         .collect();
-    let carries = |barrel: usize, mut node: usize| -> bool {
-        while node != barrel {
-            let Ok(parent) = usize::try_from(nodes[node].parent) else {
-                return false;
-            };
-            node = parent;
-        }
-        true
-    };
     let lone = (muzzles.len() == 1 && found.len() == 1 && found[0].1.is_none()).then_some(0);
     let kicks = muzzles
         .iter()
@@ -297,7 +313,7 @@ fn link_barrels(
                 .or_else(|| {
                     found
                         .iter()
-                        .position(|b| b.1.is_none() && carries(b.0, muzzle))
+                        .position(|b| b.1.is_none() && carries(nodes, b.0, muzzle))
                 })
                 .or(lone)
         })
@@ -347,6 +363,8 @@ struct Turret {
     /// How far along its node each muzzle lies: a barrel's length, or 0 at a
     /// fire marker, which gives the tip itself. Empty in the 2004 game.
     lengths: Vec<f64>,
+    /// How far along the aim from each muzzle's node its gun's drawn mouth lies.
+    mouths: Vec<Option<f64>>,
     aim_node: usize,
     solver: Option<Box<TurretSide>>,
     root_node: usize,
@@ -388,6 +406,9 @@ pub struct Turrets {
     /// The hidden gun is out of sight altogether: its gunner looks through its sight.
     pub sighted: bool,
     preview: Box<bfe_presentation::network::preview::Phase>,
+    /// The boltEffects setting: a gun flashes at its drawn mouth, not where
+    /// the class puts its muzzle, which can hang well ahead of the barrel.
+    pub enhanced_flashes: bool,
     /// The aim of the turret the player mans as this frame shows it (the minimap's heading).
     pub gunner_yaw: Option<f64>,
     gunner_target: Option<(usize, Vector3)>,
@@ -659,6 +680,22 @@ impl Turrets {
                 Default::default()
             };
             let aim_node = ids[gun.or(drum).unwrap_or(root) as usize];
+            // The metal that turns with the gun, in the unplaced bind frame its vertices keep.
+            let turns = |joint: u16| bones.get(usize::from(joint)).is_some_and(|&bone| carries(&nodes, aim_node, bone));
+            let bind = |node: usize| {
+                let mut m = inverses[bones.iter().position(|bone| *bone == node)?];
+                m.invert();
+                Some(m)
+            };
+            let mouths = muzzles.iter().take(lengths.len()).map(|&muzzle| {
+                let mut mark = Vector3::default();
+                mark.set_from_matrix_position(&bind(muzzle)?);
+                let aim = v3(basis_columns(&bind(aim_node)?.elements)[2]);
+                let parts = placed.parts.iter().filter(|part| part.instance == instance);
+                mouth(mark, aim, parts.flat_map(|part| part.positions.as_chunks::<3>().0.iter().zip(part.joints.as_chunks::<4>().0))
+                    .filter(|(_, joints)| turns(joints[0]))
+                    .map(|(at, _)| v3(at.map(f64::from))))
+            }).collect();
             let root_node = ids[root as usize];
             let anim = settings
                 .and_then(|s| s.get("Pilot9Pose"))
@@ -777,6 +814,7 @@ impl Turrets {
                 bones,
                 muzzles,
                 lengths,
+                mouths,
                 aim_node,
                 solver,
                 root_node,
@@ -825,6 +863,7 @@ impl Turrets {
             hidden: None,
             sighted: false,
             preview: Box::default(),
+            enhanced_flashes: true,
             gunner_yaw: None,
             gunner_target: None,
             gunner_share: None,
@@ -939,10 +978,13 @@ impl Turrets {
         let node = turret.muzzles[gun.barrel];
         let at = turret.start + node * n::STRIDE + n::WORLD;
         let m = &self.owner.nodes[at..at + 16];
-        let length = turret.lengths[gun.barrel];
-        let tip = std::array::from_fn(|i| m[12 + i] + m[8 + i] * length);
         let aim = turret.start + turret.aim_node * n::STRIDE + n::WORLD;
-        Some((tip, basis_columns(&self.owner.nodes[aim..aim + 16])[2]))
+        let direction = basis_columns(&self.owner.nodes[aim..aim + 16])[2];
+        let (along, reach) = match turret.mouths[gun.barrel].filter(|_| self.enhanced_flashes) {
+            Some(mouth) => (direction, mouth),
+            None => ([m[8], m[9], m[10]], turret.lengths[gun.barrel]),
+        };
+        Some((std::array::from_fn(|i| m[12 + i] + along[i] * reach), direction))
     }
 
     fn kicking_gun(&self, receiver: &Receiver, id: f64, generation: f64) -> Option<usize> {
@@ -2060,6 +2102,7 @@ mod recoil_tests {
             bones: vec![3, 4],
             muzzles,
             lengths: vec![0.; 2],
+            mouths: vec![None; 2],
             aim_node: 2,
             solver: None,
             root_node: 0,
@@ -2094,6 +2137,7 @@ mod recoil_tests {
             hidden: None,
             sighted: false,
             preview: Box::default(),
+            enhanced_flashes: true,
             gunner_yaw: None,
             gunner_target: None,
             gunner_share: None,
@@ -2457,7 +2501,29 @@ mod recoil_tests {
             assert!((at[1] - base[1]).abs() > 0.7);
             assert_eq!(turrets.flash_pose(remote).unwrap().0, turrets.muzzle(0, Some(1)).unwrap().origin);
         }
+        // Enhanced, the flash is where the drawn barrel ends, short of the class's length.
+        turrets.rows[0].mouths = vec![Some(1.25), None];
+        for (enhanced, reach) in [(true, 1.25), (false, 2.5)] {
+            turrets.enhanced_flashes = enhanced;
+            let (at, dir) = turrets.flash_pose(local).unwrap();
+            let base = turrets.muzzle(0, Some(0)).unwrap().base.unwrap();
+            for i in 0..3 {
+                assert!((at[i] - base[i] - reach * dir[i]).abs() < 1e-9);
+            }
+        }
         turrets.rows[0].generation += 1.;
         assert!(turrets.flash_pose(local).is_none());
+    }
+
+    #[test]
+    fn a_guns_mouth_is_the_end_of_the_metal_round_its_bore() {
+        let at = |x: f64, y: f64, z: f64| Vector3::new(x, y, z);
+        let metal = [at(0.1, 2., 1.5), at(-0.1, 2., 1.9), at(0., 2.1, 1.4), at(0., 2.9, 4.)];
+        let ahead = mouth(at(0., 2., 1.), at(0., 0., 1.), metal.into_iter()).unwrap();
+        assert!((ahead - 0.9).abs() < 1e-12);
+        // A mark ahead of the barrel comes back to it.
+        let back = mouth(at(0., 2., 3.), at(0., 0., 1.), metal.into_iter()).unwrap();
+        assert!((back + 1.1).abs() < 1e-12);
+        assert_eq!(mouth(at(5., 2., 3.), at(0., 0., 1.), metal.into_iter()), None);
     }
 }
