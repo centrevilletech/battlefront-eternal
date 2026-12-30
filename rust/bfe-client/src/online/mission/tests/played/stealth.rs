@@ -122,7 +122,6 @@ fn the_spys_own_sound_and_clip_play_as_he_switches_his_field_on() {
         let own = battle.clients[first].receiver.own;
         let spy = (own.id as u32, own.generation as u32);
         let [x, y, z] = own.position;
-        let listener = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., x, y + 1.7, z, 1.];
         if lived == 60 {
             // The other player stands beside him, in earshot.
             let other = battle.clients[1 - first].receiver.own.id as u32;
@@ -135,10 +134,19 @@ fn the_spys_own_sound_and_clip_play_as_he_switches_his_field_on() {
             if lived >= 60 {
                 drawn.present_records(&player.receiver, Some(&player.replay), None, false);
                 sound.advance_test_clock(800);
+                let [lx, ly, lz] = player.receiver.own.position;
+                let listener = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., lx, ly + 1.7, lz, 1.];
                 sound.frame_for_test(&player.receiver, &listener, 1. / 60., Some(&player.replay), ([100.; 4], false, 0));
                 sound.drain_test_mailbox();
                 for voice in sound.test_voices(fire) {
-                    if voice.serial > newest[role] { started[role].push(lived); newest[role] = voice.serial; }
+                    if voice.serial <= newest[role] { continue; }
+                    if role == 1 {
+                        let [sx, _, sz] = voice.position.expect("the other player hears a source in the world");
+                        assert!(voice.mode3d && (sx - x).hypot(sz - z) < 0.1, "the sound comes from the Spy");
+                        assert!((sx - lx).hypot(sz - lz) > 2., "the listener is away from the Spy");
+                    }
+                    started[role].push(lived);
+                    newest[role] = voice.serial;
                 }
                 if let Some((Action::Fire, clip)) = drawn.clip_shown(spy, player.receiver.clock.shown) { clips[role].insert(clip); }
             }
