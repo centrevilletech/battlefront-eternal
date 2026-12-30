@@ -2849,7 +2849,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                     AppState::SitOut { session, launch }
                         if down
                             && button == MouseButton::Left
-                            && session.lacks_mods() =>
+                            && session.client.lobby.voting.sit_out_shortcuts() && session.lacks_mods() =>
                     {
                         let launch = launch.clone();
                         self.leave_sit_out_to_mods(launch);
@@ -2857,7 +2857,7 @@ impl ApplicationHandler for StandaloneWindowApp {
                     AppState::SitOut { session, .. }
                         if down
                             && button == MouseButton::Left
-                            && session.offers_content() =>
+                            && session.client.lobby.voting.sit_out_shortcuts() && session.offers_content() =>
                     {
                         let note = session.mismatch_notice();
                         self.leave_sit_out_to_content(note);
@@ -3010,14 +3010,14 @@ impl ApplicationHandler for StandaloneWindowApp {
                             };
                         } else if down
                             && !event.repeat
-                            && session.lacks_mods()
+                            && session.client.lobby.voting.sit_out_shortcuts() && session.lacks_mods()
                             && matches!(event.physical_key, PhysicalKey::Code(KeyCode::KeyM | KeyCode::Enter))
                         {
                             let launch = launch.clone();
                             self.leave_sit_out_to_mods(launch);
                         } else if down
                             && !event.repeat
-                            && session.offers_content()
+                            && session.client.lobby.voting.sit_out_shortcuts() && session.offers_content()
                             && matches!(
                                 event.physical_key,
                                 PhysicalKey::Code(KeyCode::KeyC | KeyCode::Enter)

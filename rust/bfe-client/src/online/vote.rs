@@ -29,6 +29,12 @@ pub struct Ballot {
 }
 
 impl Voting {
+    /// The ballot and its scoreboard cover the setup panel. A click or
+    /// confirmation there must never trigger a hidden mod or content exit.
+    pub fn sit_out_shortcuts(&self) -> bool {
+        self.ballot.is_none()
+    }
+
     pub fn new(round: &str) -> Self {
         Self {
             round: round.into(),
@@ -264,6 +270,20 @@ mod tests {
             round: round(), set, left: VOTE_MS, counts, offer, winner: None,
         }}))
         .unwrap()
+    }
+
+    #[test]
+    fn vote_blocks_sit_out_setup_shortcuts_on_the_cards_and_the_scoreboard() {
+        let mut voting = Voting::new(&round());
+        assert!(voting.sit_out_shortcuts());
+        voting.receive(&event(1, Some(offer()), Counts::default()), 0.);
+        assert!(!voting.sit_out_shortcuts());
+        let mut endpoint = Endpoint::detached();
+        voting.ballot.as_mut().unwrap().activate(1, SCORE, &mut endpoint);
+        assert!(voting.ballot.as_ref().unwrap().scores);
+        assert!(!voting.sit_out_shortcuts());
+        voting.ballot = None;
+        assert!(voting.sit_out_shortcuts());
     }
 
     #[test]

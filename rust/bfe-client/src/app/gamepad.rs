@@ -1231,12 +1231,12 @@ impl StandaloneWindowApp {
                 let note = session.is_content_mismatch().then(|| session.mismatch_notice());
                 self.leave_sit_out(note);
             }
-            AppState::SitOut { session, launch } if down && code == "Enter" && session.lacks_mods() => {
+            AppState::SitOut { session, launch } if down && code == "Enter" && session.client.lobby.voting.sit_out_shortcuts() && session.lacks_mods() => {
                 let launch = launch.clone();
                 self.leave_sit_out_to_mods(launch);
             }
             AppState::SitOut { session, .. }
-                if down && code == "Enter" && session.offers_content() =>
+                if down && code == "Enter" && session.client.lobby.voting.sit_out_shortcuts() && session.offers_content() =>
             {
                 let note = session.mismatch_notice();
                 self.leave_sit_out_to_content(note);
