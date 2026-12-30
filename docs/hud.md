@@ -104,7 +104,7 @@ During play the reticle, target, gauges, radar, system grid and scores have firs
 
 ### The end countdown
 
-While one side holds every command post in Conquest, its players see **Victory in** and the other side **Defeat in**, with the seconds left. Taking a post back removes the countdown, and the next complete hold starts it over. In Battlefront it is the clock of the side without a post, drawn under the reinforcements. The server's flag for the losing side is the same for every player, so the client finds the player's side by its clock. In Battlefront II it is the timer the mission sets, drawn by the game's own victory and defeat groups at the right edge. The spawn page shows the same countdown in both games.
+While one side holds every command post in Conquest, its players see **Victory in** and the other side **Defeat in**, with the seconds left. Taking a post back removes the countdown, and the next complete hold starts it over. In Battlefront it is the clock of the side without a post, drawn under the reinforcements. The server's flag for the losing side is the same for every player, so the client finds the player's side by its clock. In Battlefront II it is the timer the mission sets, drawn by the game's own victory and defeat groups at the right edge. If the mission also shows an objective clock, the countdown moves down one line to make room. The spawn page shows the same countdown in both games.
 
 ### Hero Assault observations
 

@@ -2141,7 +2141,8 @@ fn the_end_timer_shows_the_words_and_clock_of_the_players_side() {
         {{"name":"text","values":["{name}words"],"children":[{{"name":"text","values":["{words}"]}},{{"name":"EventEnable","values":["{name}"]}}]}},
         {{"name":"text","values":["{name}"],"children":[{{"name":"EventNumber","values":["{name}"]}},{{"name":"EventEnable","values":["{name}"]}},
             {{"name":"position","values":[0,20]}},{{"name":"color","values":[{color}]}}]}}]}}"#);
-    let hud = format!(r#"{{"file":"1playerhud","entries":[{},{}]}}"#, group("victorytimer", "loom.winning", "0,0,255"), group("defeattimer", "loom.losing", "255,0,0"));
+    let hud = format!(r#"{{"file":"1playerhud","entries":[{},{},{}]}}"#, group("victorytimer", "loom.winning", "0,0,255"), group("defeattimer", "loom.losing", "255,0,0"),
+        group("objectivetimer", "", "255,255,255"));
     let mut catalog = Catalog::default();
     catalog.layout = Layout::read(hud.as_bytes(), br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
     catalog.push_language([("loom.winning", "Woven in"), ("loom.losing", "Unravels in")]);
@@ -2163,6 +2164,17 @@ fn the_end_timer_shows_the_words_and_clock_of_the_players_side() {
             assert_eq!(tint, color, "{words}: the clock in its group's colour");
         }
     }
+
+    // A second clock at the same location needs its own row, but only for its audience.
+    let at = |screens: &mut Screens, surface: &mut OwnedUiSurface, audience| {
+        let timers = [Timer { audience, name: Caption::Literal("Time"), due: 600 }];
+        let view = BattleView { timers: &timers, end_timer: Some(EndTimer { victory: true, due: 300 }), ..base };
+        surface.batch.begin();
+        screens.draw(surface, &view, [1024., 768.], 0.);
+        plane_corner(surface, surface.batch.count - 1, 0)[1]
+    };
+    let alone = at(&mut screens, &mut surface, Audience::Team(2));
+    assert!(at(&mut screens, &mut surface, Audience::All) > alone);
 }
 
 // Show Player Names: a player's name over the player's soldier, with the game's
