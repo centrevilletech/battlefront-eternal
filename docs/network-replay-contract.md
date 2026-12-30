@@ -82,14 +82,12 @@ Every authoritative snapshot emitted at `simTick` contains:
 
 3. **When the connection goes silent** (`rust/bfe-client/src/online/input.rs`, both games):
    - The server releases a player's keys when it has received nothing from him for more than `500 ms`.
-   - The client does the same for a soldier on foot. He stands still, on screen and in the commands sent, when nothing has arrived from the server for `33` ticks, or when its states show for half a second that his commands are being lost. He moves again with the first state that arrives, or the first that reports a new command.
+   - The client makes a soldier on foot stand still, on screen and in the commands sent, when nothing has arrived from the server for more than `46` ticks (`767 ms`). Only movement, jumps and rolls stop. He moves again with the first state that arrives.
+   - It starts that late on purpose. In a gap of up to `600 ms` most of what he walks is right, and stopping him would move him more than it saves.
    - Silence is timed from the last arrival, not from the estimated server tick. A stalled server gives up ticks, which leaves that estimate too high for a few seconds.
-   - Vehicles, turrets, ships, remotes and local battles do not use this rule.
-   - The two conditions are judged separately. A state that arrives alone does not hide the next silence, and a further gap does not restart the half second while no new command has been reported.
-   - His triggers are released as well. The server refuses a press stamped more than `30` ticks ago and the whole hold with it, and stamps are held back during a silence. They stay up for three more commands after states return.
-   - A trigger held through that counts as let go. Only a gun that fires, or a repair tool that works, for as long as it is held starts again by itself, with a new press and a new stamp. Single shot and charged guns, thrown weapons, packs, rockets, blades, shields, stealth fields and powers wait until the player lets go and presses again. The release itself fires a charged gun or throws a pack, as the server's own release does.
-   - A press made while the triggers are up is sent when they go down, if it is still held or was let go of less than `20` commands before. Changing that weapon or leaving on-foot control cancels its waiting press. A fresh press works normally in the new seat or with the new weapon.
-   - The tests play this on flat ground with a rifle, a single shot gun, a charged gun, a grenade and a 2005 pack, at one fixed delay, with silences of half a second, a second and a half and two seconds. In the two seconds after a silence the rifle's rounds as shown are those the server fired. A round shown in the first half second of a silence can still be one the server never receives.
+   - While only his own packets are lost, states still arrive and each corrects him a little. This rule does not apply then. It never applies to vehicles, turrets, ships, remotes and local battles.
+   - Triggers are not touched. The server refuses a press stamped more than `30` ticks ago, so a press made early in a long gap is lost. A gun held through a long gap is let go by the server, and fires again when the player presses again. Rounds he sees himself fire in such a gap may never have been fired.
+   - The tests play this on flat ground at one fixed delay, with gaps of `400 ms` to `3 s` in both directions and in each alone.
    - For input timing, the client skips acknowledgements that waited more than `250 ms` at the other end. If three such waits span at least two seconds with no shorter one between them, it uses them again. Transport timing still counts every sample with at most `40 ms` taken off. The server's [ping limit and rewind rules](dedicated-fair-play.md) are unchanged.
 
 ---

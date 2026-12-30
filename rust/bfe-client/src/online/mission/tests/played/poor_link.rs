@@ -35,6 +35,8 @@ const DRAIN: u32 = 60;
 /// The server releases the keys of a player it has not heard from for this many ticks. The client can tell when, to
 /// within the three ticks between two states.
 const LETS_GO: u32 = 30;
+/// The client stands him still when nothing has come from the server for more than this many ticks.
+const STOPS: u32 = 46;
 const TOLD: u32 = 3;
 const ROUND_TRIP: u32 = 9;
 /// Half a second: how soon after a silence everything must be right again.
@@ -365,19 +367,6 @@ fn script(t: u32) -> (ClientCommand, ClientLook) {
     (c, ClientLook { x: turn, y: 0. })
 }
 
-/// The same script, with the trigger held past the end of each silence: in the first from before it began, in the second
-/// from just after the link is back, before the first state has arrived.
-const HOLDS: [(u32, u32); 2] = [(SILENCES[0] + SILENCE - SHORTER - 20, SILENCES[0] + SILENCE + 45), (SILENCES[1] + SILENCE + 2, SILENCES[1] + SILENCE + 47)];
-fn script_with_holds(t: u32) -> (ClientCommand, ClientLook) {
-    let (mut c, look) = script(t);
-    if HOLDS.iter().any(|(from, to)| (*from..*to).contains(&t)) { c.held |= 1 << ClientHeld::Primary as u8; }
-    if HOLDS.iter().any(|(from, _)| *from == t) {
-        c.actions |= 1 << ClientAction::FirePrimary as u8;
-        c.primary_count = 1;
-    }
-    (c, look)
-}
-
 /// What one run counted.
 #[derive(Default)]
 struct Counted {
@@ -397,8 +386,6 @@ struct Counted {
     never_shown: Vec<(u32, u32)>,
     unheard: usize,
     matched: usize,
-    /// Rounds the server fired in the second after each silence.
-    fired_after: [usize; 3],
     /// The most ticks between a round as shown and as fired.
     round_off: u32,
     /// The most ticks in a row that he stood on the server and not on his screen while the link worked.
@@ -498,7 +485,7 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
         let player = &mut battle.clients[0];
         let alive = player.receiver.own.alive;
         if t == FALLS { player.sender.request_suicide(&player.receiver); }
-        let (command, look) = if first.is_some() && alive && t < run { if measured { script_with_holds(t) } else { script(t) } } else { Default::default() };
+        let (command, look) = if first.is_some() && alive && t < run { script(t) } else { Default::default() };
         battle.step_with_rtt(Some(2. * WAY * TICK_MS), |_, _| (command.clone(), ClientLook { x: look.x, y: look.y }));
 
         let tick = battle.host.tick;
@@ -509,7 +496,6 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
         player.receiver.observe_mission(&panel, &player.replay);
         player.sender.preview(&player.receiver);
         player.replay.frame(&player.receiver, &player.sender);
-        player.sender.note_repeating(player.replay.repeating());
         player.receiver.publications.clear();
         let alive = player.receiver.own.alive;
         if first.is_none() && alive {
@@ -619,10 +605,6 @@ fn play(family: GameFamily, plan: Plan, measured: bool) -> Counted {
             out.never_fired.push((tick - first, hand));
         }
     }
-    for (count, from) in out.fired_after.iter_mut().zip(SILENCES) {
-        let back = first + from + SILENCE;
-        *count = fired.iter().filter(|round| (back..back + 60).contains(&round.0)).count();
-    }
     out.never_shown = open.into_iter().map(|(tick, hand)| (tick - first, hand)).collect();
     if let Some((lost, _)) = out.never_fired.first() {
         let near = |tick: u32| (tick - first).abs_diff(*lost) < 150;
@@ -670,14 +652,13 @@ fn hold(family: GameFamily, plan: Plan, c: &Counted, clean: Option<&Counted>) {
     if plan.silent() {
         for (i, from) in SILENCES.iter().enumerate() {
             let pulls: Vec<f64> = c.pulls.iter().filter(|pull| (*from..from + SILENCE + RECOVERED).contains(&pull.0)).map(|pull| pull.2).collect();
-            // The server keeps moving him by the keys it has until it releases them half a second later. The client learns of
-            // the silence at most one state after that, and is a round trip ahead by then. That is the largest error. In the
-            // second silence he also turns, which the server cannot know if his packets are lost (`Silent`, `Unheard`). In
-            // `Unheard` every state corrects him, so there are more but smaller corrections. In `Unseen` the server receives
-            // everything and the client cannot tell, so he must stand in the commands he sends as well.
+            // `Silent`: the server walks on for half a second after his last command, and he walks on until he is stopped, a
+            // round trip ahead. In the second silence he also turns, which the server cannot know. `Unheard`: states still
+            // come and each corrects him a little. `Unseen`: the server receives everything, also that he stands.
             let (most, ticks) = match (plan, i) {
-                (Plan::Silent, 1) => (2, LETS_GO),
-                (Plan::Unheard, 1) => (LETS_GO / TOLD + 1, ROUND_TRIP + TOLD),
+                (Plan::Silent, 1) => (2, STOPS + TOLD),
+                (Plan::Silent, _) => (1, STOPS + TOLD + ROUND_TRIP - LETS_GO),
+                (Plan::Unheard, _) => (SILENCE / TOLD + 1, ROUND_TRIP + TOLD),
                 (..) => (1, ROUND_TRIP + TOLD),
             };
             // How far he walks in a tick as the first silence begins.
@@ -726,20 +707,10 @@ fn poor(family: GameFamily, plan: Plan) {
     hold(family, plan, &counted, Some(clean(family)));
 }
 
-/// After a silence his screen goes on at the same pace, because the silence is not measured as a longer round trip. In
-/// this run, with a rifle that fires for as long as it is held, a trigger held as the link returns fires again, and in the
-/// two seconds after each silence the rounds shown are those the server fired. Rounds shown during a silence are only counted.
+/// After a silence his screen goes on at the same pace, because the silence is not measured as a longer round trip.
 fn even(family: GameFamily, plan: Plan) {
     let counted = play(family, plan, true);
     println!("\ntest poor-link {} {plan:?} ticks his screen got ahead in the second after each silence {:?}", family.as_str(), counted.ahead);
-    let after = |rounds: &[(u32, u32)]| -> Vec<u32> {
-        rounds.iter().map(|round| round.0).filter(|t| SILENCES[..2].iter().any(|from| (from + SILENCE..from + SILENCE + 120).contains(t))).collect()
-    };
-    let (never_fired, never_shown) = (after(&counted.never_fired), after(&counted.never_shown));
-    println!("test poor-link {} {plan:?} trigger held as the link returns: fired {:?} shown and never fired {never_fired:?} fired and never shown {never_shown:?}",
-        family.as_str(), counted.fired_after);
-    assert!(counted.fired_after[..2].iter().all(|rounds| *rounds >= 3), "{plan:?}: a trigger held as the link returned fired {:?}", counted.fired_after);
-    assert!(never_fired.is_empty() && never_shown.is_empty(), "{plan:?}: shown and never fired {never_fired:?}, fired and never shown {never_shown:?}");
     assert!(counted.ahead.iter().all(|ahead| ahead.is_some_and(|ticks| ticks <= f64::from(TOLD))), "{plan:?}: {:?} ticks ahead", counted.ahead);
 }
 
@@ -756,10 +727,10 @@ struct Lone {
     apart: f64,
 }
 
-/// Plays `run` ticks with one gap in the link, from tick `gap.0` to `gap.1` of play, in which he does what `script` says.
+/// Plays `run` ticks on a link whose round trip a real connection measures, with one gap in it, from tick `gap.0` to `gap.1` of play, in which he does what `script` says.
 fn lone(family: GameFamily, name: &str, weapon: Arm, plan: Plan, gap: (u32, u32), run: u32, script: impl Fn(u32) -> ClientCommand) -> Lone {
     let (dir, mut battle) = begin(family, name, weapon);
-    battle.clients[0].link = Some(Link::new(plan));
+    battle.clients[0].link = Some(Link { ends: Some(Box::new(Ends::new(battle.now))), ..Link::new(plan) });
     let mut out = Lone { fired: Vec::new(), shown: Vec::new(), pack: Vec::new(), pulls: Vec::new(), apart: 0. };
     let mut panel = Plain::default();
     let (mut first, mut before, mut full) = (None::<u32>, None::<Truth>, Vec::<i32>::new());
@@ -778,7 +749,6 @@ fn lone(family: GameFamily, name: &str, weapon: Arm, plan: Plan, gap: (u32, u32)
         player.receiver.observe_mission(&panel, &player.replay);
         player.sender.preview(&player.receiver);
         player.replay.frame(&player.receiver, &player.sender);
-        player.sender.note_repeating(player.replay.repeating());
         player.receiver.publications.clear();
         if first.is_none() && player.receiver.own.alive {
             first = Some(tick);
@@ -842,87 +812,74 @@ fn pressed(family: GameFamily) -> impl Iterator<Item = Arm> {
     [Arm::Single, Arm::Charged, Arm::Grenade, Arm::Pack].into_iter().filter(move |weapon| *weapon != Arm::Pack || family == GameFamily::Swbf2)
 }
 
-/// He presses once and holds on until well after the gap. The server acts once, as on a clean link, and he is shown as much.
-fn one_hold(family: GameFamily, plan: Plan) {
+/// The server acts once for each press, whether one hold lasts through the gap or he lets go and presses again after it.
+fn once_for_each_press(family: GameFamily, plan: Plan) {
     for weapon in pressed(family) {
         let seen = holds(family, weapon, plan, &[(160, 390)]);
         assert_eq!(seen.fired.len(), 1, "{plan:?} {weapon:?}: one press fired at {:?}", seen.fired);
-        assert_eq!(seen.shown.len(), 1, "{plan:?} {weapon:?}: one press was shown at {:?}", seen.shown);
         // Nothing sets the pack off: once it lies there it stays.
         if weapon == Arm::Pack { assert_eq!(seen.pack.last(), Some(&560), "{plan:?}: the pack went off by itself"); }
-    }
-}
-
-/// A press he makes as the link comes back counts, for every weapon: made in the gap and held, only tapped shortly before
-/// the first state is back, or made after a hold that the gap ended.
-fn new_press(family: GameFamily, plan: Plan) {
-    const PRESSES: [&[(u32, u32)]; 3] = [&[(120, 126), (300, 390)], &[(120, 126), (318, 321)], &[(160, 326), (332, 390)]];
-    for weapon in pressed(family) {
-        for presses in PRESSES {
-            let seen = holds(family, weapon, plan, presses);
-            if weapon == Arm::Pack {
-                // The second press sets off the pack the first one threw.
-                assert_eq!(seen.fired.len(), 1, "{plan:?}: packs thrown at {:?} for {presses:?}", seen.fired);
-                assert!(seen.pack.last().is_some_and(|t| (GAP.1..GAP.1 + 60).contains(t)), "{plan:?}: the pack lay there until {:?} for {presses:?}", seen.pack.last());
-            } else {
-                assert_eq!(seen.fired.len(), 2, "{plan:?} {weapon:?}: fired at {:?} for {presses:?}", seen.fired);
-                assert!(seen.fired[1] >= GAP.1, "{plan:?} {weapon:?}: fired at {:?} for {presses:?}", seen.fired);
-            }
+        // A pack leaves his hand as he lets go. Without a gap that is at 326, and the next press comes too soon to set it off.
+        if weapon == Arm::Pack && plan == Plan::Clean { continue; }
+        let seen = holds(family, weapon, plan, &[(160, 326), (332, 390)]);
+        if weapon == Arm::Pack {
+            // The second press sets off the pack the first one threw.
+            assert_eq!(seen.fired.len(), 1, "{plan:?}: packs thrown at {:?}", seen.fired);
+            assert!(seen.pack.last().is_some_and(|t| (GAP.1..GAP.1 + 60).contains(t)), "{plan:?}: the pack lay there until {:?}", seen.pack.last());
+        } else {
+            assert!(seen.fired.len() == 2 && seen.fired[1] >= GAP.1, "{plan:?} {weapon:?}: two presses fired at {:?}", seen.fired);
         }
     }
 }
 
-/// The rifle he holds down fires again by itself, as long as he holds it.
-fn goes_on(family: GameFamily, plan: Plan) {
-    let seen = holds(family, Arm::Automatic, plan, &[(160, 390)]);
-    let after = seen.fired.iter().filter(|t| (GAP.1..390).contains(*t)).count();
-    assert!(after >= 3, "{plan:?}: {after} rounds after the gap, fired at {:?}", seen.fired);
+/// He runs straight on through one gap of the given ticks. The largest correction and their sum, in metres, may be no more
+/// than given. The two agree again at the end.
+fn gaps(family: GameFamily, plan: Plan, rows: &[(u32, f64, f64)]) {
+    let mut wrong = Vec::new();
+    for &(gap, peak, total) in rows {
+        let end = 200 + gap;
+        let run = |t: u32| ClientCommand { held: if t < end + 100 { 1 << ClientHeld::Forward as u8 } else { 0 }, ..Default::default() };
+        let seen = lone(family, &format!("gap-{plan:?}-{gap}"), Arm::Automatic, plan, (200, end), end + 130, run);
+        let (most, sum) = seen.pulls.iter().fold((0f64, 0f64), |(most, sum), (_, metres)| (most.max(*metres), sum + metres));
+        println!("\ntest poor-link {} {plan:?} gap of {gap} ticks: {} corrections, largest {most:.2} of {peak:.2} m, together {sum:.2} of {total:.2} m, {:.3} m apart at the end",
+            family.as_str(), seen.pulls.len(), seen.apart);
+        if most > peak || sum > total || seen.apart >= 0.05 { wrong.push((gap, most, sum, seen.apart)); }
+    }
+    assert!(wrong.is_empty(), "{plan:?}: gap, largest, together, apart at the end: {wrong:.2?}");
 }
 
-/// Half a second without the link as he runs: too short for the client to stop him in time, and long enough for the server to
-/// have released his keys or lost his commands. So he is still corrected here, at once and by less than he runs in the round
-/// trip and the ticks that were lost, and the two agree half a second later.
-fn half_a_second(family: GameFamily, plan: Plan) {
-    let gap = 30;
-    let run = |t: u32| ClientCommand { held: if t < 330 { 1 << ClientHeld::Forward as u8 } else { 0 }, ..Default::default() };
-    let seen = lone(family, &format!("half-{plan:?}"), Arm::Automatic, plan, (200, 200 + gap), 360, run);
-    println!("\ntest poor-link {} {plan:?} half a second: corrections {:.2?} m, {:.3} m apart at the end", family.as_str(), seen.pulls, seen.apart);
-    let most = match family { GameFamily::Swbf1 => 1.3, GameFamily::Swbf2 => 1.8 };
-    assert!(seen.pulls.iter().all(|(t, metres)| *metres <= most && (200..200 + gap + RECOVERED).contains(t)), "{plan:?}: {:.2?}", seen.pulls);
-    assert!(seen.apart < 0.05, "{plan:?}: {:.3} m apart", seen.apart);
+// Up to 36 ticks (600 ms) and in every row of `Unheard` the limits are what the game did before soldiers were stopped, and
+// 5 cm. Stopping him may not make a short gap worse. At 45 ticks one correction takes the place of seven: it is larger than
+// the largest of those, and smaller than all together. Without the stop a gap of 180 ticks moved him back by up to 23 m.
+#[test]
+fn a_2004_gap_both_ways_moves_him_little() {
+    gaps(GameFamily::Swbf1, Plan::Silent, &[(24, 0.52, 1.30), (27, 0.52, 1.63), (30, 0.52, 1.96), (33, 0.68, 2.39), (36, 1.09, 2.71), (45, 2.55, 3.80), (60, 3.69, 5.64), (90, 4., 5.), (180, 4., 5.)]);
+}
+#[test]
+fn a_2005_gap_both_ways_moves_him_little() {
+    gaps(GameFamily::Swbf2, Plan::Silent, &[(24, 0.70, 1.70), (27, 0.70, 2.15), (30, 0.70, 2.60), (33, 0.75, 3.20), (36, 1.40, 3.65), (45, 3.50, 5.15), (60, 5.00, 7.70), (90, 4., 5.), (180, 4., 5.)]);
+}
+#[test]
+fn a_2004_gap_from_him_to_the_server_moves_him_little() {
+    gaps(GameFamily::Swbf1, Plan::Unheard, &[(24, 0.05, 0.05), (27, 0.21, 0.33), (30, 0.52, 0.98), (33, 0.52, 1.20), (36, 0.52, 1.63), (60, 0.52, 4.23), (180, 0.52, 17.23)]);
+}
+#[test]
+fn a_2005_gap_from_him_to_the_server_moves_him_little() {
+    gaps(GameFamily::Swbf2, Plan::Unheard, &[(24, 0.05, 0.05), (27, 0.22, 0.36), (30, 0.58, 1.25), (33, 0.70, 1.55), (36, 0.70, 2.15), (60, 0.70, 5.75), (180, 0.70, 23.75)]);
+}
+#[test]
+fn a_2004_gap_from_the_server_to_him_moves_him_little() {
+    gaps(GameFamily::Swbf1, Plan::Unseen, &[(24, 0.05, 0.05), (27, 0.05, 0.05), (30, 0.05, 0.05), (33, 0.05, 0.05), (36, 0.05, 0.05), (45, 0.54, 1.09), (60, 1.30, 2.93), (90, 4., 5.), (180, 4., 5.)]);
+}
+#[test]
+fn a_2005_gap_from_the_server_to_him_moves_him_little() {
+    gaps(GameFamily::Swbf2, Plan::Unseen, &[(24, 0.05, 0.05), (27, 0.05, 0.05), (30, 0.05, 0.05), (33, 0.05, 0.05), (36, 0.05, 0.05), (45, 0.76, 1.40), (60, 1.70, 3.95), (90, 4., 5.), (180, 4., 5.)]);
 }
 
 #[test]
-fn a_2004_weapon_acts_once_for_one_hold_through_a_silence() { one_hold(GameFamily::Swbf1, Plan::Silent); }
+fn a_2004_weapon_acts_once_for_each_press_around_a_gap() { for plan in [Plan::Clean, Plan::Silent, Plan::Unheard, Plan::Unseen] { once_for_each_press(GameFamily::Swbf1, plan); } }
 #[test]
-fn a_2005_weapon_acts_once_for_one_hold_through_a_silence() { one_hold(GameFamily::Swbf2, Plan::Silent); }
-#[test]
-fn a_2004_weapon_acts_once_for_one_hold_while_he_does_not_hear_the_server() { one_hold(GameFamily::Swbf1, Plan::Unseen); }
-#[test]
-fn a_2005_weapon_acts_once_for_one_hold_while_he_does_not_hear_the_server() { one_hold(GameFamily::Swbf2, Plan::Unseen); }
-#[test]
-fn a_2004_weapon_acts_once_for_one_hold_on_a_clean_link() { one_hold(GameFamily::Swbf1, Plan::Clean); }
-#[test]
-fn a_2005_weapon_acts_once_for_one_hold_on_a_clean_link() { one_hold(GameFamily::Swbf2, Plan::Clean); }
-
-#[test]
-fn a_2004_press_made_as_the_link_comes_back_counts() { new_press(GameFamily::Swbf1, Plan::Silent); }
-#[test]
-fn a_2005_press_made_as_the_link_comes_back_counts() { new_press(GameFamily::Swbf2, Plan::Silent); }
-#[test]
-fn a_2004_press_made_as_he_hears_the_server_again_counts() { new_press(GameFamily::Swbf1, Plan::Unseen); }
-#[test]
-fn a_2005_press_made_as_he_hears_the_server_again_counts() { new_press(GameFamily::Swbf2, Plan::Unseen); }
-
-#[test]
-fn a_2004_rifle_goes_on_firing_after_a_silence() { for plan in [Plan::Silent, Plan::Unseen] { goes_on(GameFamily::Swbf1, plan); } }
-#[test]
-fn a_2005_rifle_goes_on_firing_after_a_silence() { for plan in [Plan::Silent, Plan::Unseen] { goes_on(GameFamily::Swbf2, plan); } }
-
-#[test]
-fn a_2004_soldier_loses_the_link_for_half_a_second() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { half_a_second(GameFamily::Swbf1, plan); } }
-#[test]
-fn a_2005_soldier_loses_the_link_for_half_a_second() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { half_a_second(GameFamily::Swbf2, plan); } }
+fn a_2005_weapon_acts_once_for_each_press_around_a_gap() { for plan in [Plan::Clean, Plan::Silent, Plan::Unheard, Plan::Unseen] { once_for_each_press(GameFamily::Swbf2, plan); } }
 
 #[test]
 fn a_2004_soldier_on_a_clean_link_is_where_the_server_has_him() { poor(GameFamily::Swbf1, Plan::Clean); }
