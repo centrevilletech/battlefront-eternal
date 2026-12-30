@@ -1237,12 +1237,12 @@ export component HostScreen inherits Rectangle {
         editor := Rectangle {
             visible: root.editing-scenario;
             width: frame.body-width; height: frame.body-height;
-            property <length> col: self.width * 0.46;
+            property <length> field-width: self.width * 0.46;
             property <length> gap: max(4px, 1.2 * Theme.vh);
             fields := VerticalLayout {
                 x: 0px;
                 y: max(0px, (parent.height - self.preferred-height) / 2);
-                width: editor.col;
+                width: editor.field-width;
                 height: self.preferred-height;
                 spacing: editor.gap;
                 PageText { text: Theme.localized("DISPLAY NAME"); horizontal-alignment: left; }
