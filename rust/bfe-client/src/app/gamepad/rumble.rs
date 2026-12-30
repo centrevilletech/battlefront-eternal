@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 pub(crate) const MAX_PULSE_SECS: f32 = 0.60;
 /// Maximum number of overlapping pulses tracked at once.
 const MAX_PULSES: usize = 16;
+/// A hit keeps the motors this long before the next one replaces it. gilrs
+/// applies only the latest level every 50 ms, so a shorter one can be missed.
+const MIN_HIT_SECS: f32 = 0.05;
 /// While a pulse stays active, refresh the hardware safety backstop this often.
 const REFRESH_SECS: f32 = 0.12;
 /// Motor backstop for XInput and gilrs (must exceed `REFRESH_SECS` plus one
@@ -71,7 +74,8 @@ pub(super) trait RumbleSink {
 #[derive(Clone, Copy, Debug)]
 enum Source {
     Steady(Motors),
-    Hit(Motors),
+    /// A hit and how long it has played.
+    Hit(Motors, f32),
     Fire(Motors),
     Recoil(weapon::Recoil, f32),
     Charge(Motors),
@@ -134,6 +138,16 @@ impl RumbleMixer {
         }
     }
 
+    /// Ends each running hit after its shortest time, to make room for the next.
+    fn end_hits(&mut self) {
+        for pulse in &mut self.pulses {
+            if let Source::Hit(_, elapsed) = pulse.source {
+                pulse.remaining_s = pulse.remaining_s.min(MIN_HIT_SECS - elapsed);
+            }
+        }
+        self.pulses.retain(|p| p.remaining_s > 0.0);
+    }
+
     fn enqueue(&mut self, source: Source, duration_secs: f32) {
         if self.gain <= 0.0 || !duration_secs.is_finite() || duration_secs <= 0.0 {
             return;
@@ -145,7 +159,7 @@ impl RumbleMixer {
                 .iter()
                 .enumerate()
                 .filter(|(_, p)| {
-                    matches!(source, Source::Hit(_)) || !matches!(p.source, Source::Hit(_))
+                    matches!(source, Source::Hit(..)) || !matches!(p.source, Source::Hit(..))
                 })
                 .min_by(|(_, a), (_, b)| a.remaining_s.total_cmp(&b.remaining_s))
             {
@@ -184,7 +198,7 @@ impl RumbleMixer {
         }
         for pulse in &mut self.pulses {
             pulse.remaining_s -= dt_secs;
-            if let Source::Recoil(_, elapsed) = &mut pulse.source {
+            if let Source::Recoil(_, elapsed) | Source::Hit(_, elapsed) = &mut pulse.source {
                 *elapsed += dt_secs;
             }
         }
@@ -210,7 +224,7 @@ impl RumbleMixer {
             for pulse in &self.pulses {
                 match pulse.source {
                     Source::Steady(m) => steady = steady.max(m),
-                    Source::Hit(m) => {
+                    Source::Hit(m, _) => {
                         hit = true;
                         steady = steady.max(m);
                     }

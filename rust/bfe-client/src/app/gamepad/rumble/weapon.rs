@@ -17,7 +17,7 @@ struct Level {
     hold: Option<f32>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default)]
 struct Override {
     strength: Option<u16>,
     delay: f32,
@@ -27,6 +27,7 @@ struct Override {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Recoil {
+    pub(super) weapon: usize,
     heavy: Motor,
     light: Motor,
 }
@@ -110,20 +111,19 @@ impl Weapon {
         self.levels.get(index).or_else(|| self.levels.first())
     }
 
-    pub(super) fn fire(&self, index: usize) -> BattleCue {
-        self.fire_for(index, self.class)
+    pub(super) fn fire(&self, index: usize, weapon: usize) -> BattleCue {
+        self.fire_for(index, self.class, weapon)
     }
 
     // Space uses the cockpit's primary/secondary classification even if
     // this weapon also occurs in the ordinary soldier or vehicle registry.
-    pub(super) fn fire_for(&self, index: usize, class: WeaponRumble) -> BattleCue {
+    pub(super) fn fire_for(&self, index: usize, class: WeaponRumble, weapon: usize) -> BattleCue {
         let fallback = BattleCue::Fire(class);
         let Some(level) = self.level(index) else {
             return fallback;
         };
-        if level.recoil == [Override::default(); 2] {
-            return fallback;
-        }
+        // Keep the firing weapon even for class defaults so switching away
+        // can stop its pulse without affecting the other trigger or a hit.
         let (motors, length) = pulse_for_cue(fallback).unwrap_or_default();
         let resolve = |settings: Override, strength| Motor {
             strength: settings.strength.unwrap_or(strength),
@@ -132,6 +132,7 @@ impl Weapon {
             decay: settings.decay,
         };
         BattleCue::Recoil(Recoil {
+            weapon,
             heavy: resolve(level.recoil[0], motors.strong),
             light: resolve(level.recoil[1], motors.weak),
         })
@@ -230,6 +231,7 @@ impl Ramp {
 /// beyond that cap while the same selected weapon is still charging.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Charge {
+    pub(super) weapon: usize,
     definition: u32,
     elapsed: f32,
 }
@@ -254,12 +256,16 @@ impl Charge {
             };
             let ordinal = counts[channel];
             counts[channel] += 1;
-            if selected[channel] != ordinal as f64 || !state.charging {
+            if selected[channel] != ordinal as f64 {
                 continue;
             }
             let Some(&id) = def.checked_sub(1).and_then(|i| gun_ids.get(i as usize)) else {
                 continue;
             };
+            channels[channel].weapon = id;
+            if !state.charging {
+                continue;
+            }
             let Some(level) = weapons.get(id).and_then(|w| w.level(state.level as usize)) else {
                 continue;
             };
@@ -274,6 +280,7 @@ impl Charge {
                 held
             };
             channels[channel] = Self {
+                weapon: id,
                 definition: def,
                 elapsed,
             };
