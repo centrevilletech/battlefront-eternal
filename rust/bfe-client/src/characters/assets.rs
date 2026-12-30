@@ -366,6 +366,29 @@ fn rigid(
         })
         .collect()
 }
+/// How far the soldier's clips and a throw take his body, his cloth, his pack and what he holds.
+fn measure(class: &mut Class, body: &Geometry, cloth: &[Part], addon: Option<&super::addon::Prepared>, gear: &[Loadout]) {
+    let mut vertices = body.skinned(0);
+    vertices.extend(cloth.iter().flat_map(|part| part.geometry.skinned(0)));
+    if let Some(pack) = addon {
+        let parent = class.animation.rest()[pack.joint()];
+        vertices.extend(pack.geometry.skinned(0).into_iter().map(|(_, mut p)| {
+            p.apply_matrix4(&parent);
+            (pack.joint(), p)
+        }));
+    }
+    let held: Vec<_> = gear.iter().flat_map(|g| &g.mounts).map(|mount| {
+        let parts = mount.parts.iter().flat_map(|part| part.geometry.skinned(0)).map(|(_, p)| p.length());
+        let blades = mount.edges.iter().map(|edge| {
+            let mut root = three::Vector3::default();
+            root.set_from_matrix_position(&edge.emitter.socket);
+            root.length() + edge.emitter.length
+        });
+        (mount.joint, parts.chain(blades).fold(0., bfe_pose::js_max))
+    }).collect();
+    class.measure(&vertices, &held);
+}
+
 pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
     let Some(battle) = c.content.battle.swbf2.as_ref() else {
         return Ok(None);
@@ -382,7 +405,7 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
     let classes = animation2::admit(c)?;
     let defs = c.defs()?;
     let mut models = Vec::new();
-    for class in classes {
+    for mut class in classes {
         let side = c
             .content
             .battle
@@ -617,6 +640,7 @@ pub fn prepare(c: &mut BattleContent) -> Result<Option<Prepared>, String> {
                 fire_point,
             });
         }
+        measure(&mut class, &geometry, &parts, addon.as_ref(), &gear);
         let bone_names = body
             .def
             .get("bones")

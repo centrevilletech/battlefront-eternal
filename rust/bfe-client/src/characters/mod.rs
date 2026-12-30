@@ -12,6 +12,8 @@ mod network;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]
+mod reach_census;
+#[cfg(test)]
 pub(crate) mod trail_probe;
 #[cfg(test)]
 mod heronet;
@@ -22,6 +24,7 @@ use crate::{online::receiver::Receiver, render_bridge::Bridge};
 use assets::Part;
 use bfe_content_native::{
     animation2::{
+        BODY_HEIGHT, BODY_RADIUS,
         player::{Arena, Player},
         state::{Action, State},
         Class,
@@ -416,7 +419,7 @@ impl Slot {
         }
         let mut p = self.feet(&state);
         p[1] += 1.;
-        camera.sphere(&p, 2.7).then_some(state)
+        camera.sphere(&p, 2.7 + self.actor.reach_at(shown)).then_some(state)
     }
     /// Where the soldier stands: its seat's place when seated.
     fn feet(&self, state: &State) -> [f64; 3] {
@@ -527,8 +530,8 @@ fn material_row(
     row[draw::REC_BIND..draw::REC_BIND + 16].copy_from_slice(&Matrix4::default().elements);
     row[draw::REC_BIND_INVERSE..draw::REC_BIND_INVERSE + 16]
         .copy_from_slice(&Matrix4::default().elements);
-    row[draw::REC_SPHERE + 1] = 0.8;
-    row[draw::REC_SPHERE + 3] = 2.5;
+    row[draw::REC_SPHERE + 1] = BODY_HEIGHT;
+    row[draw::REC_SPHERE + 3] = BODY_RADIUS;
     row[draw::REC_LOOK] = 1.;
     row[draw::REC_LOOK + 3] = 1.;
     row[draw::REC_RECEIVE_SHADOW] = 1.;
@@ -2229,6 +2232,13 @@ impl Characters {
                             emit(bridge, &mut records, row, &world, Some((bones, extra, &inverse)), id, m.body.len() + i);
                         }
                         bones += extra;
+                    }
+                    let reach = s.actor.reach_at(shown);
+                    if reach > 0. {
+                        let bank = &mut bridge.r.core.input[draw::IN_RECORDS + body * draw::REC_STRIDE..];
+                        for row in bank.as_chunks_mut::<{ draw::REC_STRIDE }>().0.iter_mut().take(records - body) {
+                            row[draw::REC_SPHERE + 3] += reach;
+                        }
                     }
                     bridge.actors.shocks.body(body..records, || arcs.and_then(|a| a.overlay(i, id)));
                     if let Some(k) = moved {
