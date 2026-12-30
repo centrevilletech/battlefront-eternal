@@ -828,18 +828,19 @@ fn pause_subscreen_headings_clear_theme_picker_at_640x360() {
                     "pause options {look} {} {w}x{h}: {bright} title pixels in the theme picker band y<={}", lang_tag(lang), picker_bottom + 2
                 ));
             }
-            // Its five rows stay between the heading and BACK.
-            battle.set_pause_back_focused(true);
-            let plain = stage.render(w, h);
+            // Its five rows stay between the heading and BACK: moving the
+            // highlight from the first row to the last marks both ends.
             battle.set_pause_back_focused(false);
+            battle.set_pause_option_focused(0);
+            let plain = stage.render(w, h);
             battle.set_pause_option_focused(4);
-            let last = diff_bounds(&plain, &stage.render(w, h), w).expect("last option row");
+            let rows = diff_bounds(&plain, &stage.render(w, h), w).expect("option rows");
             let pad_hint_h = (0.025 * h as f32).max(16.);
             let footer_bottom = (0.03 * h as f32).max(pad_hint_h + 3.);
             let back_top = (h as f32 - footer_bottom - (0.046 * h as f32).clamp(34., 46.)).floor() as u32;
-            if last.max_y >= back_top {
+            if rows.max_y >= back_top {
                 failures.push(format!(
-                    "pause options {look} {} {w}x{h}: last row bottom {} overlaps BACK top {back_top}", lang_tag(lang), last.max_y
+                    "pause options {look} {} {w}x{h}: last row bottom {} overlaps BACK top {back_top}", lang_tag(lang), rows.max_y
                 ));
             }
 
@@ -847,6 +848,7 @@ fn pause_subscreen_headings_clear_theme_picker_at_640x360() {
             // by blanking them, as in the main pause test.
             for (sub, key) in [("playerlist", "PLAYER LIST"), ("bugreport", "SUBMIT BUG REPORT")] {
                 battle.set_pause_subscreen(sub.into());
+                stage.settle();
                 let frame = stage.render(w, h);
                 save_ppm(&format!("pause_{sub}_{look}_{}_{w}x{h}", lang_tag(lang)), w, h, &frame);
                 *stage.override_key.borrow_mut() = Some((if sub == "playerlist" { "PLAYER LIST" } else { "SUBMIT BUG REPORT" }, " ".into()));
