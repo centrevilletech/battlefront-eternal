@@ -175,6 +175,7 @@ shared framing changes.
 | Soldier buffs | 39 | server | revision 2 | no | world field `0x0227` |
 | Missile warning | 40 | server | revision 1 | no | personal field `0x0228` |
 | Marked scoring zones | 42 | server | revision 1 | no | world field `0x022a` |
+| End countdown | 43 | server | revision 1 | no | world field `0x022b` |
 
 Soldier buffs cover up to four pages of 128 unit slots each. The field id
 is the zero-based page number. After the revision, each active life takes
@@ -707,6 +708,14 @@ Both teams' zones go to every client. A client shows its player only his own
 team's, and only while he carries the neutral flag. A client that does not read
 the field shows no zone, and a server that does not write it leaves its clients
 without one.
+
+**End countdown, `0x022b`** (kind 43, optional), id 0, life the epoch:
+`flags:u8` (bit 0 a victory, else a defeat; bit 1 running), `team:u8` (whose
+victory or defeat, 1 to 7 or 0 for everyone) and `ticks:u32` (the tick it is due at
+while it runs, else the ticks it has left). Sent while the mission script
+shows an end timer and the match is not over. The other side reads the same
+record as the opposite. A client that does not read the field shows no
+countdown, and a server that does not write it leaves its clients without one.
 
 **Notices** (kind 25, optional). Reliable records to each player they are for,
 with the body `{"sequence":N,"tick":T,"until":U,…}`: the recipient's own rising

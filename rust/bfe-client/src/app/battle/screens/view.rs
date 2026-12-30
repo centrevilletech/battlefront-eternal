@@ -863,6 +863,7 @@ pub(super) fn observed<R>(
         systems: &systems,
         objectives: &objectives,
         timers: timer.as_slice(),
+        end_timer: observed.end_timer.map(|t| EndTimer { victory: t.wins(team), due: t.due.unwrap_or(observed.tick.saturating_add(t.left)) }),
         events: &events,
         scores: &scores,
         leaving: observed.leaving,
@@ -1671,6 +1672,7 @@ mod tests {
                     class_room: Default::default(),
                     specialists: Default::default(),
                     timer: None,
+                    end_timer: None,
                     bodies: vec![mission::Body {
                         life: bfe_sim::units::infantry::contact::LifeId { slot: 1, slab: 0, generation: 1 },
                         team: 1,

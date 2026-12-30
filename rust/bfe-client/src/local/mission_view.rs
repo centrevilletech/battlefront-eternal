@@ -364,6 +364,8 @@ pub struct Observation {
     pub(crate) class_room: [Vec<bool>; 2],
     pub(crate) specialists: [bfe_sim::battle::spawning::Specialists; 2],
     pub(crate) timer: Option<(Label, u32)>,
+    /// The countdown to a side's victory or defeat, while the mission shows one.
+    pub(crate) end_timer: Option<bfe_sim::battle::script::EndTimer>,
     pub(crate) bodies: Vec<Body>,
     /// Every other player's name point (an online battle's; none in Instant Action).
     pub(crate) name_points: Vec<NamePoint>,
@@ -446,6 +448,7 @@ impl Observation {
             specialists: Default::default(),
             wave: None,
             timer: None,
+            end_timer: None,
             map_hidden: false,
             posts_hidden: false,
             bodies: Vec::with_capacity(capacity),
@@ -485,6 +488,7 @@ impl Observation {
         out.reinforcements = self.reinforcements;
         out.wave = self.wave;
         out.timer = self.timer;
+        out.end_timer = self.end_timer;
         out.deploy_ready = self.deploy_ready;
         out.deploying = self.deploying;
         out.specialists = self.specialists;
@@ -671,6 +675,7 @@ impl History {
             let name = label(std::str::from_utf8(shown.name).ok()?);
             hud_timer(name, shown.due, view.score().over)
         });
+        out.end_timer = view.end_timer(tick);
         out.bodies.clear();
         let old_slots = out.slots;
         out.slots = [None; 2];

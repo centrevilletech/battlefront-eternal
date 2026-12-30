@@ -1730,6 +1730,26 @@ fn seat_pips(feed: &super::hud_feed::Feed, receiver: &Receiver, mount: Option<&[
     pips
 }
 impl Hud {
+    /// Whether the countdown runs against `team`, the player's own. The record's flag speaks for one
+    /// side of the server's, the same for every player, so the side is found by its clock: the
+    /// countdown is the clock of the side that holds no post, and the other's stands full.
+    pub(crate) fn losing(&self, team: u8) -> bool {
+        let clock = |team: usize| self.teams.get(team).map(|row| row[2]);
+        let (own, foe) = (clock(team.into()), clock(3usize.saturating_sub(team.into())));
+        if own == foe { self.losing } else { own == Some(self.countdown) }
+    }
+
+    /// The whole seconds before the side that holds every post wins, and whether the player's side is
+    /// the one about to lose: Battlefront's own clock, or the timer a Battlefront II mission shows.
+    /// On the spawn page the selected side can change before the next player record arrives.
+    pub(crate) fn end_countdown(&self, receiver: &Receiver, team: u8) -> Option<(u32, bool)> {
+        if !matches!(team, 1 | 2) { return None; }
+        if let Some((timer, tick)) = receiver.mission_view.as_deref().and_then(|o| Some((o.end_timer?, o.tick))) {
+            return Some((timer.due.map_or(timer.left, |due| due.saturating_sub(tick)) / 60, !timer.wins(team)));
+        }
+        self.countdown.is_finite().then(|| (self.countdown.floor().max(0.) as u32, self.losing(team)))
+    }
+
     /// The centre and radius of a placed turret, in the same world space as the reticle.
     pub(crate) fn turret_bounds(&self, building: usize) -> Option<([f64; 3], f64)> {
         self.targets.turrets().iter().find(|t| t.0 == building).map(|t| (t.1, t.2))
@@ -2250,7 +2270,7 @@ impl Hud {
                                 && std::env::var_os("BFE_MENU_INPUT_TRACE").is_some()
                             {
                                 eprintln!("battle countdown: seconds={} losing={}",
-                                    self.countdown.floor().max(0.), self.losing);
+                                    self.countdown.floor().max(0.), self.losing(receiver.own.team));
                             }
                         }
                     }
@@ -2418,7 +2438,7 @@ impl Hud {
             receiver.opening_spawn,
             server_protected,
         );
-        x[H::COUNTDOWN] = self.countdown;x[H::LOSING]=self.losing as u8 as f64;x[H::GAME_OVER]=self.game_over as u8 as f64;
+        x[H::COUNTDOWN] = self.countdown;x[H::LOSING]=self.losing(receiver.own.team) as u8 as f64;x[H::GAME_OVER]=self.game_over as u8 as f64;
         // The 2004 game starts its end display (the VICTORY or DEFEAT picture), the end music and
         // the seven-second end sequence together, at game over (two seconds after the battle is
         // decided): the banner showed from the decision, two seconds ahead of its music. It stays
@@ -3993,7 +4013,7 @@ fn seat_position_key(record: &bfe_content::Value) -> &str {
 mod occupancy_tests;
 
 #[cfg(test)]
-mod heading_tests {
+pub(super) mod heading_tests {
     use super::heading;
     use crate::online::receiver::Own;
 
@@ -4211,6 +4231,28 @@ mod heading_tests {
         }
     }
 
+    // The server's flag speaks for its own side and reaches every player as it is. Each player's label
+    // follows the clock of his own side, whichever side the server's is.
+    #[test]
+    fn the_post_countdown_reads_victory_or_defeat_from_the_players_own_side() {
+        let mut hud = empty_hud();
+        let mut receiver = super::Receiver::new(serde_json::Value::Null);
+        receiver.own.team = 1;
+        for stranded in [1usize, 2] {
+            for servers in [1usize, 2] {
+                hud.teams[1][2] = 20.;
+                hud.teams[2][2] = 20.;
+                hud.teams[stranded][2] = 12.25;
+                (hud.countdown, hud.losing) = (12.25, stranded == servers);
+                assert_eq!(hud.end_countdown(&receiver, 0), None, "no team selected");
+                for team in [1u8, 2] {
+                    assert_eq!(hud.end_countdown(&receiver, team), Some((12, usize::from(team) == stranded)));
+                    assert_eq!(hud.losing(team), usize::from(team) == stranded, "team {team}, {stranded} without a post, server's side {servers}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_visible_system_uses_its_current_owner_and_mission_health() {
         use crate::local::space::{Frame, System};
@@ -4234,7 +4276,7 @@ mod heading_tests {
         assert!(hud.building_target(&frame, 0, None).is_none());
     }
 
-    pub(super) fn empty_hud() -> super::Hud {
+    pub(in crate::online) fn empty_hud() -> super::Hud {
         super::Hud {
             loadouts: Vec::new(),
             weapons: Vec::new(),

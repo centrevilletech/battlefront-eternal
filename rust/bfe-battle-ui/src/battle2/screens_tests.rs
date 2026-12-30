@@ -38,6 +38,7 @@ pub(super) fn view() -> BattleView<'static> {
         systems: &[],
         objectives: &[],
         timers: &[],
+        end_timer: None,
         events: &[],
         scores: &[],
         leaving: false,

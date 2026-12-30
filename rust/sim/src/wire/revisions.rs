@@ -120,6 +120,9 @@ pub const CLOAK: Kind = 41;
 /// Where a team of a one-flag battle scores with the flag (`wire::mission::Marker`), sent while
 /// the mission script marks exactly one region for it. Optional: a client without it shows none.
 pub const MAP_MARKER: Kind = 42;
+/// The countdown to a side's victory (`wire::mission::write_end_timer`), sent while the mission
+/// script shows one. Optional: a client without it shows none.
+pub const END_TIMER: Kind = 43;
 
 /// Which side writes records of a kind this build knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +135,7 @@ pub fn writer(kind: Kind) -> Option<Writer> {
         INPUT | PILOT | HERO_DECLINE | HERO_ACCEPT | POST_CHANGE => Some(Writer::Client),
         SOLDIER | SOLDIER_DISPLAY | COMBAT | COMBAT_DISPLAY | THROWN | ROSTER_POINTS | FIGHTER | SYSTEM | FRIGATES | ORDNANCE
         | SPACE_PROPS | MATCH_STATE | NOTICE | SIT_OUT | BOARD | REGISTRY | FLAG | HERO_OFFER | SPECIALISTS
-        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM | OWN_MELEE | BUFFS | MISSILE_WARNING | CLOAK | MAP_MARKER => Some(Writer::Server),
+        | PLAYER_STATS | WORLD_ANIM | TURRET_AIM | OWN_MELEE | BUFFS | MISSILE_WARNING | CLOAK | MAP_MARKER | END_TIMER => Some(Writer::Server),
         _ => None,
     }
 }
@@ -193,6 +196,7 @@ pub const WRITES: &[Entry] = &[
     Entry { kind: MISSILE_WARNING, revision: super::missile_warning::REVISION, required: false },
     Entry { kind: CLOAK, revision: super::store_world::cloak::REVISION, required: false },
     Entry { kind: MAP_MARKER, revision: super::mission::REVISION, required: false },
+    Entry { kind: END_TIMER, revision: super::mission::REVISION, required: false },
 ];
 
 /// What this build's server uses in a 2005 Space Assault match.
@@ -229,6 +233,7 @@ pub const WRITES_SPACE: &[Entry] = &[
     Entry { kind: MISSILE_WARNING, revision: super::missile_warning::REVISION, required: false },
     Entry { kind: CLOAK, revision: super::store_world::cloak::REVISION, required: false },
     Entry { kind: MAP_MARKER, revision: super::mission::REVISION, required: false },
+    Entry { kind: END_TIMER, revision: super::mission::REVISION, required: false },
 ];
 
 /// This build's entry for a kind its server writes, in a battle in Space
@@ -269,6 +274,7 @@ pub const SUPPORTS: &[Support] = &[
     Support { kind: MISSILE_WARNING, min: super::missile_warning::REVISION, max: super::missile_warning::REVISION },
     Support { kind: CLOAK, min: super::store_world::cloak::REVISION, max: super::store_world::cloak::REVISION },
     Support { kind: MAP_MARKER, min: super::mission::REVISION, max: super::mission::REVISION },
+    Support { kind: END_TIMER, min: super::mission::REVISION, max: super::mission::REVISION },
 ];
 
 const MALFORMED: &str = "invalid Battlefront II record table";
@@ -813,6 +819,7 @@ impl bfe_presentation::network::RecordChecks for Checks {
                 if u32::from(marker.team) != id { return Err(RECORD); }
                 Ok(())
             }
+            (END_TIMER, super::mission::REVISION) if id == 0 => super::mission::read_end_timer(body).map(drop),
             (SPECIALISTS, super::mission::REVISION) if id < 2 => super::mission::read_specialists(body).map(drop),
             (PLAYER_STATS, super::mission::TALLY_REVISION) => {
                 let tallies = super::mission::read_tallies(body)?;
@@ -1126,6 +1133,28 @@ mod tests {
             assert!(checks.field(MARKER_SCHEMA, 2, &payload[..payload.len() - 1]).is_err(), "short");
             let old: Vec<Entry> = writes.iter().copied().filter(|e| e.kind != MAP_MARKER).collect();
             assert_eq!(plan(&Table::of(&old), &supports()).unwrap().of(MAP_MARKER), Use::Unnamed);
+        }
+    }
+
+    // The end countdown is optional both ways too, in the battles that have room for one kind more.
+    #[test]
+    fn the_end_timer_field_is_optional_for_older_clients_and_older_servers() {
+        use bfe_presentation::network::RecordChecks;
+        use super::super::mission::{write_end_timer, END_TIMER_SCHEMA, REVISION};
+        use crate::battle::script::EndTimer;
+        let mut payload = REVISION.to_le_bytes().to_vec();
+        write_end_timer(&EndTimer { victory: true, team: 2, due: Some(1200), left: 0 }, &mut payload);
+        for writes in [WRITES, WRITES_SPACE] {
+            assert!(writes.len() <= MAX_KINDS && SUPPORTS.len() <= MAX_KINDS);
+            let older: Vec<Support> = SUPPORTS.iter().copied().filter(|s| s.kind != END_TIMER).collect();
+            let checks = Checks::new(plan(&Table::of(writes), &Supports::of(&older)).unwrap(), Vec::new());
+            assert_eq!((checks.reads(END_TIMER_SCHEMA), checks.skipped(END_TIMER_SCHEMA, &payload)), (Ok(false), Ok(())));
+            let checks = Checks::new(plan(&Table::of(writes), &supports()).unwrap(), Vec::new());
+            assert_eq!(checks.field(END_TIMER_SCHEMA, 0, &payload), Ok(()));
+            assert!(checks.field(END_TIMER_SCHEMA, 1, &payload).is_err(), "there is one");
+            assert!(checks.field(END_TIMER_SCHEMA, 0, &payload[..payload.len() - 1]).is_err(), "short");
+            let old: Vec<Entry> = writes.iter().copied().filter(|e| e.kind != END_TIMER).collect();
+            assert_eq!(plan(&Table::of(&old), &supports()).unwrap().of(END_TIMER), Use::Unnamed);
         }
     }
 

@@ -91,6 +91,7 @@ impl<'a> BattleView<'a> {
             systems: &[],
             objectives: &[],
             timers: &[],
+            end_timer: None,
             events: &[],
             scores: &[],
             leaving: false,

@@ -265,11 +265,7 @@ pub(super) fn spawn_battle_status(battle: &BattleController) -> SpawnBattleStatu
     battle.scene.online.as_ref().map_or_else(
         SpawnBattleStatus::default,
         |r| SpawnBattleStatus {
-            countdown: r
-                .hud
-                .countdown
-                .is_finite()
-                .then_some((r.hud.countdown.floor().max(0.) as u32, r.hud.losing)),
+            countdown: r.hud.end_countdown(battle.authority.receiver(), battle.spawn_ctrl.model.team),
             start: [r.hud.teams[1][1], r.hud.teams[2][1]],
             bleeding: [r.hud.teams[1][3] > 0., r.hud.teams[2][3] > 0.],
         },
@@ -582,7 +578,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         } else {
             seconds.to_string()
         };
-        let label = if losing { "DEFEAT IN" } else { "VICTORY IN" };
+        let label = caption(if losing { "DEFEAT IN" } else { "VICTORY IN" });
         bm.set_countdown_visible(true);
         bm.set_countdown_text(format!("{label} {clock}").into());
         bm.set_countdown_winning(!losing);
