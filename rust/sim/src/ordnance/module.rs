@@ -985,6 +985,10 @@ impl World for JsWorld<'_, '_> {
         crate::units::f3_hulls::hull_of_in(self.w, body)
     }
 
+    fn vehicle_body(&mut self, body: Ref<Body>) -> bool {
+        self.hull_of(body).is_some() || crate::space::is_craft_body_in(self.w, body)
+    }
+
     fn building_state(&mut self, body: Ref<Body>) -> Option<crate::battle::props::State> {
         if !crate::units::f3::active_in(&self.w.units) { return None; }
         crate::units::f3_props::building_state_in(&mut self.w.units, body)

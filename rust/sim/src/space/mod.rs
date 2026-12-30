@@ -5954,6 +5954,54 @@ pub(crate) mod tests {
         }
     }
 
+    /// A 2005 thermal detonator holds to a craft's hull as to any vehicle's, so its
+    /// blast goes off on the hull and not where the throw bounced to.
+    #[test]
+    fn a_thermal_detonator_holds_to_a_crafts_hull_and_goes_off_there() {
+        use crate::gen::{BeamSource, F3BlastBinding, OrdnanceOwner};
+        use crate::ordnance::{self, defs::{Field, OrdnanceDef}, module as ordnance_module};
+        for state in [SpaceFlightState::Landed, SpaceFlightState::Flying] {
+            for (sticks, hurt) in [(1.0, 200.0), (0.0, 0.0)] {
+                let mut w = round_scene(SpaceFlightProfile::default(), &[(2, [0.0, 0.0, 20.0])], true, |_| vec![]);
+                name_craft(&mut w);
+                w.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+                let shooter = add_synthetic_soldier(&mut w, 1.0, [0.0, 0.0, -20.0]);
+                prepare_synthetic_tail(&mut w);
+                // A prepared explosion of 200 within 4 m, to nothing at 5 m.
+                let fields = ["Damage", "DamageRadiusInner", "DamageRadiusOuter"].map(|name| w.sim.strings.intern_str(name));
+                let words = [7., 3., fields[0].0 as f64, 4., 200., fields[1].0 as f64, 4., 4., fields[2].0 as f64, 4., 5.];
+                w.sim.calls.result(words.len(), |r, _| r.copy_from_slice(&words));
+                crate::combat::module::cmb_explosion_in(&mut w, 0);
+                w.sim.calls.result(F3BlastBinding::WORDS, |r, h| F3BlastBinding::default().put(r, h));
+                f3::f3_blast_binding_in(&mut w);
+                let defs = ordnance_module::defs_in(&mut w.ordnance);
+                let thermal = crate::store::DefId(defs.ordnance.len() as u32);
+                defs.ordnance.push(OrdnanceDef::read(|field| match field {
+                    "base" => Field::Str("sticky".into()),
+                    "Velocity" => Field::Num(25.0),
+                    "LifeSpan" => Field::Num(0.6),
+                    "StickVehicle" => Field::Num(sticks),
+                    "ExplosionExpire" => Field::Explosion(crate::store::DefId(0)),
+                    _ => Field::Undefined,
+                }));
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+                w.space_mut().unwrap().fighters[0].state = state;
+                let health = w.space().unwrap().fighters[0].health;
+                f3::with_services_in(&mut w, |w, services| {
+                    let mut world = ordnance_module::JsWorld::with_services(w, services);
+                    let mut cx = ordnance::Cx::new(&mut world);
+                    cx.fire_round(thermal, [0.0, 0.0, 12.0], [0.0, 0.0, 1.0], OrdnanceOwner::Unit(shooter), None, None, BeamSource::Null, 0.0, None, None);
+                    for _ in 0..60 {
+                        cx.update(SPACE_FIXED_DT);
+                    }
+                    world.finish();
+                });
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+                assert_eq!(health - w.space().unwrap().fighters[0].health, hurt, "{state:?} StickVehicle {sticks}");
+            }
+        }
+    }
+
     // A destroyed enclosed space craft kills its spawn-protected human pilot before hiding dead
     // crew (never leaving a living invisible soldier), while a space weapon hitting a protected
     // human soldier on foot deals no damage until protection ends.
