@@ -82,6 +82,11 @@ while a Battlefront II mission sets up ends that setup function only, and the
 mission goes on with what it had set up ([scripts.md](scripts.md)). Before, it
 ended in a draw. The wire layout is unchanged.
 
+**Players a script brings in after Preview 506.** From `bfe-sim-69`, a
+Battlefront II mission script can bring in a player who has chosen his class and
+waits, at a point of its own, as it could a bot. Before, it could not, and he
+waited forever where his team had no post. The wire layout is unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire

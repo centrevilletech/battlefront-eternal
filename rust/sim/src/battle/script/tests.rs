@@ -1618,6 +1618,7 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
             ("c", _) => Some(campaign::fixture()),
             (_, "large_armies") => Some(large_armies_fixture()),
             (_, "28_setup_errors") => Some(include_bytes!("../../../tests/lua/28_setup_errors.luac").to_vec()),
+            (_, "29_led_outside") => Some(include_bytes!("../../../tests/lua/29_led_outside.luac").to_vec()),
             _ => None,
         };
         let entry = fixture.as_deref().unwrap_or(FIXTURE_ARENA_MATCH);

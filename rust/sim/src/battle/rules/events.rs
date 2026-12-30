@@ -812,6 +812,18 @@ pub(crate) fn queued_bot(s: &Store, who: Ref<Character>) -> RuleResult<usize> {
     Ok(team)
 }
 
+/// Whom a script may put into the world at a point of its own: a bot of the
+/// queue, or a player who has chosen his class and waits to come in.
+pub(crate) fn queued_for_script(s: &Store, who: Ref<Character>) -> RuleResult<usize> {
+    let c = s.character.get(who).ok_or(RuleError::StaleHandle)?;
+    if !crate::battle::spawning::chosen_human(c) { return queued_bot(s, who); }
+    let team = score_slot(c.team).ok_or(RuleError::InvalidValue)?;
+    if c.network_dormant == Some(true) || !s.spawning.teams.get(team).is_some_and(|t| t.characters.contains(&who)) {
+        return Err(RuleError::StaleHandle);
+    }
+    Ok(team)
+}
+
 fn score_slot(team: f64) -> Option<usize> {
     ((1.0..TEAM_COUNT as f64).contains(&team) && team.fract() == 0.0).then_some(team as usize)
 }
@@ -1047,7 +1059,7 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn spawn_scripted(&mut self, who: Ref<Character>, point: [f64; 4]) -> RuleResult<bool> {
         self.command()?;
         if !point.iter().all(|x| x.is_finite()) { return Err(RuleError::InvalidValue); }
-        let team = queued_bot(self.s, who)?;
+        let team = queued_for_script(self.s, who)?;
         let pick = if let Some(i) = self.script_picks.iter().position(|p| p.who == who) {
             let pick = self.script_picks.swap_remove(i);
             if pick.team != team { return Err(RuleError::StaleHandle); }
@@ -1059,7 +1071,9 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         } else {
             None
         };
-        if self.waves.is_some_and(|waves| !waves.can_spawn_scripted(self.s, team, pick)) {
+        // A player keeps the class he chose. The limits on living bots are not his.
+        let human = self.s.character.get(who).is_some_and(|c| c.human);
+        if !human && self.waves.is_some_and(|waves| !waves.can_spawn_scripted(self.s, team, pick)) {
             return Ok(false);
         }
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.spawn_scripted(self.s, who, point, pick)

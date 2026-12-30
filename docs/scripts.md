@@ -158,8 +158,9 @@ In a Battlefront II campaign, the local player starts on the scripted attacking
 team unless they choose a unit explicitly. `OnCharacterSpawn` fires once per
 deployed life. A player waiting at the class screen can therefore leave a
 human-triggered objective pending while bots deploy. A mission can use
-`GetPathPoint` and `SpawnCharacter` to deploy an admitted bot at an authored
-spawn point. The first Kamino objective uses both mechanisms.
+`GetPathPoint` and `SpawnCharacter` to deploy an admitted bot, or a player who
+has chosen a class and waits to come in, at an authored spawn point. The player
+comes in as the class he chose. The first Kamino objective uses both mechanisms.
 
 Before running the script, the host collects the base map’s spawn paths
 and those from the selected mission layers, in read order. The first path
@@ -174,7 +175,7 @@ A script can call `SelectCharacterClass(character, index)` before
 `GetCharacterClass` reflects the pending choice. The host rechecks the
 bot's team, availability and spawn limits at deployment. A failed selection
 also prevents a following spawn in that tick from using a different class.
-Players, living bots and places reserved for a native hero stay under their
+A player's class, living bots and places reserved for a native hero stay under their
 existing controls.
 
 An XL script can name a hero in `ScriptPostLoad`. When that class is

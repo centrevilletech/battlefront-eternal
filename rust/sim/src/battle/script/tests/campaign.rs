@@ -1080,3 +1080,40 @@ fn prepared_kamino_campaign() {
     let host = w.mission_view().unwrap().host;
     panic!("spawn {spawned:?}, objectives {:?}, diagnostics {:?}", host.objectives, host.diagnostics);
 }
+
+/// The first team has no post to come out of. Its script leads its members in.
+#[test]
+fn a_script_leads_in_the_player_who_chose_his_class() {
+    use crate::world::admit::mission::*;
+    let (files, options, selection) = flat_files(FlatMission { entry: "29_led_outside", ..FlatMission::invented() }, 11, false);
+    let mut w = Root::new();
+    let preferences = MissionPreferences { bots_per_team: Some(3), ..Default::default() };
+    let (admitted, _, _) = admit_developer_mission(&mut w, &files, &options, &selection, preferences).unwrap();
+    w.step_init(&admitted.setup);
+    let player = admitted.handles.player;
+    w.bind_mission_deployment(player).unwrap();
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    let body = |w: &Root| w.local_mission_connection().unwrap().unit.filter(|&u| w.sim.store.unit.get(u).is_some_and(|u| u.alive));
+    for tick in 1..=300 { flat_step(&mut w, admitted.units, &mut clock, tick); }
+    // Bots come in at once. The player is still on his spawn screen.
+    let bots = |w: &Root| w.sim.store.character.iter().filter(|(_, c)| !c.human && c.team == 1. && c.unit.is_some()).count();
+    assert_eq!(bots(&w), 2);
+    assert_eq!(body(&w), None);
+    deploy(&mut w, player);
+    let mut came = None;
+    for tick in 301..=480 {
+        flat_step(&mut w, admitted.units, &mut clock, tick);
+        if came.is_none() { came = body(&w).map(|_| tick); }
+    }
+    assert!(came.is_some_and(|tick| tick <= 430), "{came:?} {:?}", w.mission_view().unwrap().host.diagnostics.errors);
+    let unit = w.sim.store.unit.get(body(&w).unwrap()).unwrap();
+    assert_eq!(unit.team, 1.);
+    assert!((unit.position().z - 10.).abs() < 3., "{:?}", unit.position());
+    let who = crate::battle::f4_connections::local_mission(&w.battle).unwrap();
+    let c = w.sim.store.character.get(who).unwrap();
+    assert_eq!((c.unit, c.spawn.as_ref().unwrap().ready), (body(&w), false));
+    assert_eq!(w.sim.store.spawning.teams[1].living, 3.);
+    let host = w.mission_view().unwrap().host;
+    assert_eq!(host.scores()[1], 1, "one spawn, one event");
+    assert_eq!(bots(&w), 2);
+}
