@@ -137,6 +137,8 @@ pub struct Player {
     body_turn: [f64; HISTORY],
     /// How much of the hips' turn the chest goes along with: none for a gun or a swing, all for a saber's gait.
     follow: [f64; HISTORY],
+    /// How much wider than usual the sphere around him must be (metres).
+    reach: [f64; HISTORY],
     aim_weights: [[f64; 2]; HISTORY],
     aim_from: [f64; 2],
     pub trail: bool,
@@ -162,6 +164,7 @@ impl Player {
         self.jump_last_vy = 0.;
         self.take_off = None;
         self.aim_from = [0.; 2];
+        self.reach = [0.; HISTORY];
         self.trail = false;
         self.fallback = None;
     }
@@ -595,6 +598,19 @@ impl Player {
                 upper_held,
             }
         };
+        let clips = |row: Row| [row.base, row.lower, row.upper].into_iter().flatten().map(|i| c.animation.clips[i].reach);
+        let thrown = s.air == Air::Thrown || s.tumble.is_some_and(|t| t.phase == TumblePhase::Thrown);
+        let own = [Some(sample.motion), sample.action, sample.overlay.map(|hit| hit.0)].into_iter().flatten()
+            .flat_map(clips)
+            .fold(0., |most, reach| bfe_pose::js_max(most, reach[usize::from(thrown)]));
+        // The pose before it still shows through a blend. A body without a death clip keeps that pose and tips over
+        // about its feet. No part of it gets farther from them, so none gets more than twice the middle's height
+        // farther from the middle.
+        let falls = self.fallback.is_some();
+        let held = falls || (previous.is_some() && (clip_sample.blend_progress < 1. || clip_sample.upper_held));
+        let before = if held { self.reach[(self.newest + HISTORY - 1) % HISTORY] } else { 0. };
+        let tips = if falls && continuing_fall.is_none() { 2. * super::BODY_HEIGHT } else { 0. };
+        self.reach[self.newest] = bfe_pose::js_max(own, before) + tips;
         self.clips[self.newest] = clip_sample;
         self.steering[self.newest] = yaw;
         self.body_turn[self.newest] = body;
@@ -703,6 +719,13 @@ impl Player {
         state.yaw = p.yaw + turn.sin().atan2(turn.cos()) * a;
         state.pitch = p.pitch + (q.pitch - p.pitch) * a;
         state
+    }
+
+    /// How much wider than usual the sphere that holds him must be at display clock `tick`. Zero in every
+    /// ordinary state.
+    pub fn reach_at(&self, tick: f64) -> f64 {
+        let (left, right, a) = self.bracket(tick);
+        if a < 1. { bfe_pose::js_max(self.reach[left], self.reach[right]) } else { self.reach[right] }
     }
 
     /// Interpolated primary clip and transition timing at display clock `tick`,
@@ -2959,6 +2982,59 @@ mod jump_tests {
         assert!((up - 1.).abs() < 1e-4, "the tumble's first frame starts upright: up.y={up}");
     }
 
+    #[test]
+    fn only_a_throw_and_a_clip_that_carries_him_off_widen_his_sphere() {
+        let mut class = thrown_fixture();
+        let hand = class.animation.rig.joint("hp_weapons").unwrap();
+        // A fingertip a metre past the hand, and in the hand something 2.6 m long.
+        class.measure(&[(hand, Vector3::new(0., 1., 1.2))], &[(hand, 2.6)]);
+        let mut arena = Arena::new(1, class.animation.rig.joints.len()).unwrap();
+        let mut pose = arena.slot(0, class.animation.rig.joints.len());
+        let mut player = Player::default();
+        let mut show = |tick, state: State| {
+            player.publish(&class, State { tick, ..state }, &mut pose);
+            player.reach_at(f64::from(tick))
+        };
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} {b}");
+        let wide = |reach: f64| reach + bfe_pose::reach::MARGIN - super::super::BODY_RADIUS;
+        let stands = State::default();
+        let in_throw = |phase| State { velocity: [0., 2., -10.], tumble: Some(tumble(phase, 1.)), ..stands };
+        assert_eq!(show(1, stands), 0.);
+        // Thrown he turns about a pelvis 0.2 m over the sphere's middle, the hand 0.2 m from it, its load in it.
+        near(show(2, in_throw(TumblePhase::Thrown)), wide(3.));
+        // He keeps that until the throw's pose has blended out, half a second on.
+        near(show(20, in_throw(TumblePhase::Tumble)), wide(3.));
+        assert_eq!(show(40, in_throw(TumblePhase::Tumble)), 0.);
+        // The crouch's clip stands him 3 m ahead of his feet. What he holds has a sphere of its own.
+        near(show(80, State { crouch: true, ..stands }), wide(0.2f64.hypot(4.2)));
+        show(81, stands);
+        assert_eq!(show(200, stands), 0.);
+        // This body has no death clip: it tips over about its feet, in the pose it had.
+        let dies = State { action: Action::Death, ..stands };
+        for tick in [201, 202, 260] {
+            near(show(tick, dies), 1.6);
+        }
+    }
+
+    #[test]
+    fn a_new_soldier_does_not_inherit_the_wider_sphere() {
+        let mut class = thrown_fixture();
+        let hand = class.animation.rig.joint("hp_weapons").unwrap();
+        class.measure(&[(hand, Vector3::new(0., 1., 1.2))], &[(hand, 2.6)]);
+        let mut arena = Arena::new(1, class.animation.rig.joints.len()).unwrap();
+        let mut pose = arena.slot(0, class.animation.rig.joints.len());
+        let mut player = Player::default();
+        let thrown = State { velocity: [0., 2., -10.], tumble: Some(tumble(TumblePhase::Thrown, 1.)), ..State::default() };
+        player.publish(&class, State { tick: 1, ..thrown }, &mut pose);
+        assert!(player.reach_at(1.) > 0.);
+        // The slot is given to another soldier, first seen dead without a death clip.
+        player.reset();
+        assert_eq!(player.reach_at(1.), 0.);
+        let dies = State { action: Action::Death, ..State::default() };
+        player.publish(&class, State { tick: 2, ..dies }, &mut pose);
+        assert!((player.reach_at(2.) - 1.6).abs() < 1e-6, "{}", player.reach_at(2.));
+    }
+
     fn tumble(phase: crate::animation2::state::TumblePhase, angle: f64) -> crate::animation2::state::TumblePose {
         crate::animation2::state::TumblePose { phase, front: false, bounce: false, fly_dir: 1, elapsed: 0.1, angle, heading: 0. }
     }
@@ -2977,12 +3053,13 @@ mod jump_tests {
         let root_bone = zero_hash::crc_hex("bone_root");
         let mut samples = Vec::new();
         let mut clips = Vec::new();
-        let mut add = |name: &str| {
+        let mut add = |name: &str, ahead: f32| {
             clips.push(j!({"crc": zero_hash::crc_hex(name), "flags": 0, "offset": samples.len(), "frames": 1, "tracks": [root_bone]}));
-            samples.extend([0f32, 0., 0., 1., 0., 1., 0.]);
+            samples.extend([0f32, 0., 0., 1., 0., 1., ahead]);
         };
+        add("oak_rifle_crouch_idle", 3.);
         for name in ["oak_rifle_stand_idle", "oak_rifle_thrown_flyingback", "oak_rifle_thrown_flail", "oak_rifle_thrown_tumbleback"] {
-            add(name);
+            add(name, 0.);
         }
         let meta = json::parse(&j!({"fps": 10, "banks": {"oak": {"clips": clips}}}).to_string()).unwrap();
         let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();

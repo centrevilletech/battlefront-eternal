@@ -210,7 +210,9 @@ fn canonical_reads_reject_respawns_and_slot_reuse_without_mirrors() {
     assert!(key.unit(&store).is_none());
 }
 
-struct NavigationEnvironment { now: f64 }
+pub(in crate::ai::owned) struct NavigationEnvironment {
+    pub(in crate::ai::owned) now: f64,
+}
 impl bfe_sim::ai::owned::navigation::Environment for NavigationEnvironment {
     fn time(&self) -> f64 { self.now }
     fn seat_frame(&mut self,_:&mut crate::world::owner::World,_:bfe_sim::vehicles::f2_seats::HullLife,_:usize)->Option<(Vec3,Vec3)> {Some((Vec3::default(),Vec3::new(0.,0.,1.)))}

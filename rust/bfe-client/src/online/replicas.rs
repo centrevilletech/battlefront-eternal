@@ -17,7 +17,7 @@ use bfe_presentation::{
         unit_command as command, unit_command_kind as kind, unit_frame as f, unit_input as i, unit_limits as lim, unit_output as o, VERSION,
     },
     network_layout::{net_kind as k, net_record as r},
-    units::Units,
+    units::{Units, BODY_HEIGHT},
 };
 use bfe_render::instances as draw;
 use three::Matrix4;
@@ -517,8 +517,7 @@ impl Replicas {
                 }
             }
             row[draw::REC_BIND..draw::REC_BIND + 16].copy_from_slice(&actor.bind_matrix.elements);
-            row[draw::REC_SPHERE + 1] = 0.9;
-            row[draw::REC_SPHERE + 3] = 2.2;
+            row[draw::REC_SPHERE + 1] = BODY_HEIGHT;
             row[draw::REC_FLAGS] = 8.;
             row[draw::REC_RECEIVE_SHADOW] = 1.;
             row[draw::REC_LOOK] = 1.;
@@ -775,6 +774,11 @@ impl Replicas {
             weapon_classes[id as usize] = Some(held.len());
             held.push(model);
             held_names.push(name.to_string());
+        }
+        let longest = held.iter().flatten().flat_map(|m| &m.bounds).map(super::body_reach::from_origin).fold(0., bfe_pose::js_max);
+        for (name, model) in names.iter().zip(&models) {
+            crate::loading_work::frame().await;
+            super::body_reach::measure(content, &mut units, name, model.content, longest);
         }
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
@@ -1710,8 +1714,8 @@ impl Replicas {
     // The seated camera's final attachment still depends on this pose.
     fn pose_frame(&mut self) {
         if let Some(views) = self.combat.map_effects.tracked.as_ref() {
-            self.units.pose_frame_with_visibility(Some(&|center| {
-                views.eyes.iter().any(|eye| eye.frustum.intersects_sphere(center, 2.2))
+            self.units.pose_frame_with_visibility(Some(&|center, radius| {
+                views.eyes.iter().any(|eye| eye.frustum.intersects_sphere(center, radius))
             }));
         } else {
             self.units.pose_frame();
@@ -1793,12 +1797,13 @@ impl Replicas {
             if !slot.active { continue; }
             let input = &self.units.input[f::STRIDE + slot.actor * i::STRIDE..];
             let out = &self.units.output[slot.actor * o::STRIDE..];
+            let radius = self.units.body_radius(slot.actor);
             let visible = (0..6).all(|plane| {
                 let at = f::FRUSTUM + plane * 4;
                 self.units.input[at] * out[o::POSITION]
-                    + self.units.input[at + 1] * (out[o::POSITION + 1] + 0.9)
+                    + self.units.input[at + 1] * (out[o::POSITION + 1] + BODY_HEIGHT)
                     + self.units.input[at + 2] * out[o::POSITION + 2]
-                    + self.units.input[at + 3] >= -2.2
+                    + self.units.input[at + 3] >= -radius
             });
             let hidden_in_space = slot.identity.is_some_and(|id| self.hidden_crew.contains(&id));
             if visible && !hidden_in_space && slot.mount.is_none() && !slot.dead && slot.gone.is_none() && out[o::DEAD] == 0. && out[o::SHADOW_NEAR] != 0. {
@@ -3008,6 +3013,8 @@ impl Replicas {
             .copy_from_slice(&output[o::BIND_INVERSE..o::BIND_INVERSE + 16]);
         row[draw::REC_BONES] = output[o::SKIN_COUNT];
         row[draw::REC_BONE_AT] = bones as f64;
+        // His cape's row is a copy of this one.
+        row[draw::REC_SPHERE + 3] = self.units.body_radius(slot.actor);
         row
     }
 
@@ -3042,8 +3049,8 @@ impl Replicas {
             }
             // An off-camera actor retains stale bone matrices. Cull from
             // its current displayed feet, then place only an actual draw.
-            let center = [output[o::POSITION], output[o::POSITION + 1] + 0.9, output[o::POSITION + 2]];
-            if !camera.sphere(&center, 2.2) { continue; }
+            let center = [output[o::POSITION], output[o::POSITION + 1] + BODY_HEIGHT, output[o::POSITION + 2]];
+            if !camera.sphere(&center, self.units.body_radius(slot.actor)) { continue; }
             // A soldier's torso nearer than the near distance is not drawn,
             // gear and all; a little past it he is faded.
             let fade = match near_rule {
