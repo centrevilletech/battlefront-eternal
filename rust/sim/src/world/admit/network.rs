@@ -14,11 +14,9 @@ pub fn flight_ceiling(world: &World) -> Option<f64> {
     world.network.as_ref().map(|network| bodies::mission_ceiling(&network.content.battle.world))
 }
 
-/// The dedicated Battlefront II host can group infantry fire outside Classic.
+/// The dedicated Battlefront II host sends one notice for the rounds of an infantry blast.
 pub(crate) fn group_infantry_fire(world: &World) -> bool {
-    world.network.as_ref().is_some_and(|network| {
-        network.options.family == bfe_family::GameFamily::Swbf2 && network.options.ai() != "classic"
-    })
+    world.network.as_ref().is_some_and(|network| network.options.family == bfe_family::GameFamily::Swbf2)
 }
 
 /// The most registry ids the battle's bodies may take so far.

@@ -13,8 +13,7 @@ repeated automatic shots. The input fire ID is only a predicted-effect identity.
 Position, direction, visual offset, speed, remaining lifetime and merge distance
 are float64 values. Lag-compensated launches retain their original sampled tick.
 
-On dedicated Battlefront II servers with Enhanced AI or bots turned off,
-one schema 8 `shot` notice supplies the muzzle flash and firing sound for
+On dedicated Battlefront II servers, one schema 8 `shot` notice supplies the muzzle flash and firing sound for
 an infantry blast. The pellets share a shooter, weapon, trigger, tick and
 firing point. Their trajectories, impacts and damage remain separate.
 The notice omits the default mount, seat, repair, melee and swing fields.
@@ -22,7 +21,8 @@ A client who is not the shooter gets the notice of a blast of several
 pellets a second time, in a later packet within 8 ticks, when everything else
 has been sent and there is still room. The copy has the same record ID, so the
 client ignores it if the first one arrived. Server recordings keep one notice.
-Classic and Instant Action keep their per-round notices.
+Instant Action keeps its
+per-round notices.
 
 Launch and terminal records share an ID. A terminal wins even at the same tick
 and remains remembered until the original flight expiry plus 120 ticks. Cosmetic
