@@ -46,7 +46,7 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `tunnelSessionLimit` | smaller of `8` and `maxPlayersPerAddress` | External mode only. Sets the shared tunnel capacity (1 to 64) without changing the per-network limit on TURN |
 | `stateBytesPerSecond` | `100000` | Per-peer outgoing state budget in bytes/s (`16384..=1048576`) |
 | `autoSpawn` | `false` | Spawns newly joined players immediately |
-| `padAimAssist` | `false` | Allows controller reticle slowdown on a visible enemy for players who enable it. Online shots always use ordinary server hit rules. |
+| `padAimAssist` | `false` | [Optional gameplay rule](#optional-gameplay-rules), **Controller Aim Assist** on the Host page: slows the right stick over a visible enemy, for controller players who have Aim Assist on. Online shots always use ordinary server hit rules. `true` adds `padAimAssist=1` to the battle query |
 | `autoAssignTeams` | `false` | Disables manual team selection on join |
 | `friendlyFire` | `true` | Team damage: whether a hit from a soldier's own team (bullets, explosions, a thrown saber, his own grenades) hurts, as the original games' TEAM DAMAGE option. A bot never hurts a player of its own team either way. `false` adds `ff=0` to the battle query |
 | `spawnProtection` | `0` | Spawn protection: whole seconds (`0..=10`) a player's soldier takes no damage after it enters a battle, as the 2004 host's SPAWN INVINCIBILITY. Bots never have it. `0` is none, both games' start value; above it adds `sp=<seconds>` to the battle query and the soldier's HUD counts the seconds down |
@@ -71,7 +71,8 @@ The battle rules can also be given on the command line with `--serve`, over
 `config.json` for that run (the file keeps its own values): `--team-damage on|off`,
 `--spawn-protection SECONDS`, `--spawn-wave SECONDS`, `--randomize [on|off]`
 (`off` plays a `config.json` with `"randomize": true` in its own order),
-`--bot-hold off|firstPlayer|countdown` and `--bot-hold-seconds SECONDS`. Each
+`--bot-hold off|firstPlayer|countdown`, `--bot-hold-seconds SECONDS` and
+`--controller-aim-assist on|off`. Each
 also takes `--flag=value`. A key in `config.json` that is not a setting (a
 misspelling) is named on stderr at start; the file keeps it.
 
@@ -84,13 +85,45 @@ misspelling) is named on stderr at start; the file keeps it.
 | `enforceViewLimits` | `false` | Apply the measured view and infantry aim limits. With the default, collect counters only for those limits. |
 | `distancePilot` | `false` | Withhold selected distant enemies on 2004 maps. Qualify each map first. |
 
+## Optional gameplay rules
+
+Some changes to the original games' play are the host's to choose. Each is one
+switch of its own, off until the host turns it on, and does not depend on the
+bots' setting (`ai`).
+
+| Rule | On the Host page | `config.json` | Command line |
+| --- | --- | --- | --- |
+| Slowdown of a controller's right stick over a visible enemy, both games | Controller Aim Assist | `"padAimAssist": true` | `--controller-aim-assist on` |
+
+- The server decides for everyone. A rule that is on is part of the battle
+  query, so the host, the players who join and those who join late all have it.
+  Each battle reads its own query: a server without the rule, joined
+  afterwards, plays without it.
+- A player's own settings cannot turn a rule on where the server has it off.
+  Controller Aim Assist allows a player's own Aim Assist option online; with
+  that option off, nothing changes for that player.
+- The choice is saved with the host's settings or in `config.json`, and holds
+  for the whole rotation. A [playlist entry](#playlist-scenarios) can choose
+  for its own battle.
+- Players see the rules that are on in the server browser's GAME INFO and on
+  the loading screen.
+- Leaving the switches off and playlist entries at their defaults keeps the
+  file and the battle query unchanged. An explicit Off for a playlist entry
+  is saved so it stays off if the host changes the server default later.
+
+Going prone in Battlefront II is not among them. The 2005 game has no prone
+animations, so its soldiers would have no pose to lie down in. Battlefront
+keeps its own prone.
+
+Thanks to DregSmoker Dixie for suggesting optional gameplay rules.
+
 ## Playlist scenarios
 
 On **Host a Server**, select a playlist row and choose **Edit Scenario** or
 press Enter. Preview the battle with its map name, label and rule. **Save**
 edits this entry. **Save Copy** adds another version after it. Tab moves
 between fields, Left and Right step the rule, and Escape cancels. A blank
-name uses the map title. Clearing both fields and returning to the host rule
+name uses the map title. Clearing both fields and returning to the host rules
 removes the customization. An older editor can read the playlist, but
 saving it there can discard the custom names, labels and rules.
 
@@ -120,6 +153,11 @@ missions installed on the server in both places.
   each on one line. Both are optional. Battlefront II Conquest accepts
   `heroes` and Battlefront II CTF accepts `ctfScore` from 1 to 20. Omit
   either setting to keep the usual host or mission rule.
+- `gameplayRules` turns [optional gameplay rules](#optional-gameplay-rules) on
+  or off for this battle only, in either game: `{ "padAimAssist": true }`. A
+  rule left out follows the host's setting. Preview 506 servers know scenarios
+  but refuse this field even when its values are all `false`. Remove the
+  `gameplayRules` field from each scenario before going back to Preview 506.
 - If any entry is customized, the results screen shows the next scheduled
   battle, including its game, era, mode and any configured Conquest hero
   setting or CTF score limit. The order and delay still follow the server

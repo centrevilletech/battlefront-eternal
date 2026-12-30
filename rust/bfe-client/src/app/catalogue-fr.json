@@ -779,5 +779,9 @@
   "That player has already left.": "Ce joueur est déjà parti.",
   "This server cannot play that battle:": "Ce serveur ne peut pas jouer cette bataille :",
   "Cannot manage the hosted server": "Le serveur ne répond pas.",
-  "The previous server is still stopping. Try again in a moment.": "Le serveur précédent est encore en cours d'arrêt. Réessayez dans un instant."
+  "The previous server is still stopping. Try again in a moment.": "Le serveur précédent est encore en cours d'arrêt. Réessayez dans un instant.",
+  "Controller Aim Assist": "Aide à la visée manette",
+  "CONTROLLER AIM ASSIST": "AIDE À LA VISÉE MANETTE",
+  "Slows the right stick over a visible enemy, for controller players who have Aim Assist on. Both games. Hits are decided as always.": "Ralentit le stick droit sur un ennemi visible, pour les joueurs à la manette dont l’aide à la visée (AIM ASSIST) est activée. Les deux jeux. Les tirs touchent comme d’habitude.",
+  "SERVER RULES": "RÈGLES DU SERVEUR"
 }

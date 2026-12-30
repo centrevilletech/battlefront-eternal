@@ -179,19 +179,18 @@ impl OperatorControl for ServiceControl {
         let local = self.local.lock().unwrap_or_else(|e| e.into_inner());
         let Some(local) = local.as_ref() else { return Value::Null };
         let seen = battles.rotation.outlook(&battles.config);
-        json!({
-            "match": bfe_server::lobby::match_token(&local.query),
-            "entry": seen.entry,
-            "next": seen.next,
-            "previous": seen.previous,
-            "scenario": seen.scenario,
-            "nextScenario": seen.next_scenario,
-            "previousScenario": seen.previous_scenario,
-            "resumeScenario": seen.resume_scenario,
-            "once": seen.once,
-            "resume": seen.resume,
-            "pending": seen.pending || self.rotating.load(Ordering::Acquire),
-        })
+        bfe_desktop::host::HostBattle {
+            seen: bfe_server::lobby::match_token(&local.query).into(),
+            entry: seen.entry,
+            next: seen.next,
+            previous: seen.previous,
+            scenario: seen.scenario,
+            next_scenario: seen.next_scenario,
+            previous_scenario: seen.previous_scenario,
+            resume_scenario: seen.resume_scenario,
+            resume: Some(seen.resume),
+            pending: seen.pending || self.rotating.load(Ordering::Acquire),
+        }.into_status(seen.once)
     }
 
     fn change_battle(&self, step: &str, entry: Option<&str>, seen: &str) -> Result<Value, String> {

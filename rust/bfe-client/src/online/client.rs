@@ -171,7 +171,7 @@ impl Client {
             rotation_mismatch: None,
             rotation_ready: false,
             target,
-            pad_aim_assist: bfe_content::mission::Query::parse(&query).get("padAimAssist") == "1",
+            pad_aim_assist: bfe_online::gameplay_rules::in_query(&query).contains(&bfe_online::gameplay_rules::Rule::ControllerAimAssist),
             query,
             rejoin: None,
             dt: 0.,

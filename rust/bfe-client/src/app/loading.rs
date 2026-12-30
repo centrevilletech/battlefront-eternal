@@ -7,6 +7,7 @@ use super::{
 };
 use crate::audio::SharedAudioRouter;
 use crate::loading_work::MAX_DISPLAY_SLICE;
+use bfe_online::gameplay_rules::{in_query, Rules};
 use std::{
     cell::RefCell,
     future::Future,
@@ -31,12 +32,14 @@ enum Message {
 pub(super) struct OnlineMap {
     pub family: bfe_family::GameFamily,
     pub id: String,
+    /// The optional gameplay rules the server's battle query turns on.
+    pub rules: Rules,
     pub root: Option<PathBuf>,
     pub planet: Option<Box<bfe_shell::data::ShellMap>>,
 }
 
 impl OnlineMap {
-    fn new(family: bfe_family::GameFamily, id: &str, selected: Option<&Path>) -> Self {
+    fn new(family: bfe_family::GameFamily, id: &str, query: &str, selected: Option<&Path>) -> Self {
         let root = selected.map(|dir| bfe_content::layout::family_dir(dir, family));
         // A server can enable a 2004 map absent from the local menu. Read
         // the stage paths from its own shell on this worker.
@@ -46,7 +49,7 @@ impl OnlineMap {
             bfe_shell::data::read_maps(shell.get("maps"), &Default::default())
                 .into_iter().find(|map| map.family == family && map.id == id && map.load.is_some()).map(Box::new)
         });
-        Self { family, id: id.to_owned(), root, planet }
+        Self { family, id: id.to_owned(), rules: in_query(query), root, planet }
     }
 }
 
@@ -334,8 +337,8 @@ impl Work {
                                 &snapshot,
                                 textures,
                                 cancelled,
-                                move |family, id, selected| {
-                                    let _ = map.send(Message::Map(OnlineMap::new(family, id, selected)));
+                                move |battle, selected| {
+                                    let _ = map.send(Message::Map(OnlineMap::new(battle.family, &battle.map, &battle.query, selected)));
                                 },
                             ))
                         }
@@ -499,13 +502,15 @@ mod tests {
         let shell = dir.path().join("common/shell");
         std::fs::create_dir_all(&shell).unwrap();
         std::fs::write(shell.join("shell.json"), r#"{"maps":{"new":{"load":{"stages":["planet.png"]}}}}"#).unwrap();
-        let early = OnlineMap::new(Swbf1, "new", None);
+        let early = OnlineMap::new(Swbf1, "new", "?map=new&padAimAssist=1", None);
         assert!(early.root.is_none() && early.planet.is_none());
-        let planet = OnlineMap::new(Swbf1, "new", Some(dir.path()));
+        assert_eq!(early.rules.len(), 1, "told as soon as the server names its battle");
+        let planet = OnlineMap::new(Swbf1, "new", "?map=new", Some(dir.path()));
         assert_eq!(planet.root.as_deref(), Some(dir.path()));
+        assert!(planet.rules.is_empty());
         let load = planet.planet.unwrap().load.unwrap();
         assert_eq!(load.stages[0].url, "/common/shell/planet.png");
-        let later = OnlineMap::new(Swbf2, "new", Some(dir.path()));
+        let later = OnlineMap::new(Swbf2, "new", "?map=swbf2/new", Some(dir.path()));
         assert_eq!(later.root.unwrap(), dir.path().join("swbf2/.content"));
         assert!(later.planet.is_none());
     }

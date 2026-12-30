@@ -64,7 +64,8 @@ fn words(entry: &str, maps: &[picker::PickMap]) -> (String, String, String) {
 fn variant(map: String, scenario: Option<&Scenario>) -> String {
     let Some(scenario) = scenario.map(Scenario::for_display) else { return map };
     let rule = super::text_language::scenario_rule(scenario.heroes, scenario.ctf_score);
-    [scenario.display_name, rule, scenario.label, map].into_iter()
+    let rules = super::text_language::gameplay_rules(scenario.gameplay_rules);
+    [scenario.display_name, rule, rules, scenario.label, map].into_iter()
         .filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 

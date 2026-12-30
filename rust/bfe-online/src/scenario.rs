@@ -1,5 +1,6 @@
 //! Optional playlist variants. The updater and older servers still read a rotation of strings.
 //! Store each battle's variants in occurrence order, including an unedited repeat as null.
+use crate::gameplay_rules::Overrides;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -18,6 +19,9 @@ pub struct Scenario {
     pub heroes: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ctf_score: Option<u32>,
+    /// This entry's own choice of the host's optional gameplay rules.
+    #[serde(default, skip_serializing_if = "Overrides::is_empty")]
+    pub gameplay_rules: Overrides,
 }
 
 /// Treat a blank title as a request for the default map name. Leave joiners inside
@@ -69,7 +73,7 @@ impl Scenario {
         Self {
             display_name: display_title(&self.display_name),
             label: crate::text::display_text(&self.label, LABEL_LENGTH),
-            ..*self
+            ..self.clone()
         }
     }
 }

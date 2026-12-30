@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
+use bfe_online::gameplay_rules::Rule;
 use bfe_render::hud_model2::catalog::{self, Catalog};
 
 type Dictionary = HashMap<String, String>;
@@ -43,6 +44,12 @@ pub(crate) fn scenario_rule(heroes: Option<bool>, captures: Option<u32>) -> Stri
         (_, Some(score)) => format!("{} {score}", caption("First to")),
         _ => String::new(),
     }
+}
+
+/// The optional gameplay rules named, each on or off, in the menu's language.
+pub(crate) fn gameplay_rules(rules: impl IntoIterator<Item = (Rule, bool)>) -> String {
+    let named = |(rule, on): (Rule, bool)| format!("{}: {}", caption(rule.label()), caption(if on { "On" } else { "Off" }));
+    rules.into_iter().map(named).collect::<Vec<_>>().join(" · ")
 }
 
 /// A key's name as German keyboards print it.
@@ -121,6 +128,19 @@ mod tests {
                 assert!(map.get(key).is_some_and(|v| !v.is_empty()), "missing translation for {key}");
             }
         }
+    }
+
+    #[test]
+    fn every_gameplay_rule_is_translated_in_both_catalogues() {
+        for raw in [include_str!("catalogue-de.json"), include_str!("catalogue-fr.json")] {
+            let map: Dictionary = serde_json::from_str(raw).unwrap();
+            let rules = Rule::ALL.into_iter().flat_map(|rule| [rule.label().to_string(), rule.label().to_uppercase(), rule.help().to_string()]);
+            for key in rules.chain(["SERVER RULES", "On", "Off", "(host)"].map(String::from)) {
+                assert!(map.get(&key).is_some_and(|text| *text != key), "{key}");
+            }
+        }
+        assert_eq!(gameplay_rules([(Rule::ControllerAimAssist, true)]), "Controller Aim Assist: On");
+        assert_eq!(gameplay_rules([]), "");
     }
 
     #[test]

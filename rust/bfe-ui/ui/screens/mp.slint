@@ -108,6 +108,8 @@ export global MpModel {
     in property <string> scenario-default;
     in property <string> scenario-battle;
     in property <string> scenario-rule;
+    // The optional gameplay rules of the edited battle, one button each.
+    in property <[string]> scenario-gameplay-rules;
     in-out property <bool> scenario-focused;
     // The session's password as typed (shown as dots; held in memory only).
     in-out property <string> host-password: "";
@@ -216,6 +218,7 @@ export global MpModel {
     callback scenario-name-edited(string);
     callback scenario-label-edited(string);
     callback scenario-step(int);
+    callback scenario-gameplay-step(int, int);
     callback scenario-save(bool);
     callback host-password-edited(string);
     callback host-field-focused(int);
@@ -1239,7 +1242,8 @@ export component HostScreen inherits Rectangle {
         editor := Rectangle {
             visible: root.editing-scenario;
             width: frame.body-width; height: frame.body-height;
-            property <length> field-width: self.width * 0.46;
+            // Leave room for translated rule names and their inherited values on small screens.
+            property <length> field-width: self.width * (self.width < 800px ? 0.58 : 0.46);
             property <length> gap: max(4px, 1.2 * Theme.vh);
             fields := VerticalLayout {
                 x: 0px;
@@ -1263,20 +1267,30 @@ export component HostScreen inherits Rectangle {
                     placeholder: Theme.localized("Optional");
                     text <=> MpModel.scenario-label;
                     edited(value) => { MpModel.scenario-label-edited(value); }
-                    accepted(value) => { MpModel.host-field-focused(MpModel.scenario-rule != "" ? 16 : 18); }
+                    accepted(value) => { MpModel.host-field-focused(MpModel.scenario-rule != "" ? 16 : 19); }
                 }
                 if MpModel.scenario-rule != "": PageButton {
                     min-btn-width: 0px;
+                    max-btn-width: editor.field-width;
                     variant: ButtonVariant.small;
                     label: MpModel.scenario-rule;
                     highlighted: MpModel.host-focus == 16;
                     focus-on-hover: false;
                     activated => { MpModel.scenario-step(1); }
                 }
+                for rule[i] in MpModel.scenario-gameplay-rules: PageButton {
+                    min-btn-width: 0px;
+                    max-btn-width: editor.field-width;
+                    variant: ButtonVariant.small;
+                    label: rule;
+                    highlighted: MpModel.host-focus == 19 + i;
+                    focus-on-hover: false;
+                    activated => { MpModel.scenario-gameplay-step(i, 1); }
+                }
             }
             card := Rectangle {
                 x: parent.width - self.width; y: 0px;
-                width: parent.width * 0.5; height: parent.height;
+                width: parent.width * 0.96 - editor.field-width; height: parent.height;
                 clip: true;
                 background: Theme.bfe-panel-bg;
                 property <length> picture-h: max(0px, self.height - 4 * self.line-h - 2 * editor.gap);

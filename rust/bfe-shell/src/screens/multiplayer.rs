@@ -15,6 +15,7 @@ use bfe_online::{
         ServerBrowserService, ServerContract, ServerEntry, Source,
     },
     direct::{parse_direct_target, DEFAULT_DIRECT_PORT},
+    gameplay_rules::Rule,
 };
 use serde::{Deserialize, Serialize};
 use super::{host, match_pages, picker};
@@ -170,6 +171,9 @@ impl Default for HostForm {
     }
 }
 
+/// The scenario editor's first optional gameplay rule, after its name, label, rule and buttons.
+const GAMEPLAY_RULE_FIELD: usize = 19;
+
 /// The Host Server screen's controls. Selects: 1 who can join, 5 relay, 9 the
 /// game of the map list, 10 a ready-made list.
 #[derive(Clone, Debug, PartialEq)]
@@ -193,6 +197,8 @@ pub enum HostControl {
     ScenarioName(String),
     ScenarioLabel(String),
     ScenarioRule(i32),
+    /// Steps one optional gameplay rule of the edited battle: the host's choice, on, off.
+    ScenarioGameplayRule(usize, i32),
     SaveScenario { copy: bool },
     /// Removes the playlist row under the cursor.
     Remove,
@@ -648,7 +654,7 @@ impl ShellApp {
                 .expect("one more ID than entries");
         }
         edited.scenario = (!scenario.display_name.is_empty() || !scenario.label.is_empty()
-            || scenario.heroes.is_some() || scenario.ctf_score.is_some()).then_some(scenario);
+            || scenario.heroes.is_some() || scenario.ctf_score.is_some() || !scenario.gameplay_rules.is_empty()).then_some(scenario);
         if (copy || edited != *entry) && list.iter().enumerate().any(|(i, other)| {
             (copy || i != index) && host::same_variant(&edited, other, &self.host_config.settings)
         }) {
@@ -672,13 +678,19 @@ impl ShellApp {
             use bfe_online::scenario::{LABEL_LENGTH, TITLE_LENGTH};
             let text = |s: String, max: usize| s.chars().filter(|c| !bfe_online::text::is_hidden_control(*c)).take(max).collect();
             match control {
-                HostControl::Field(field @ 14..=18) => self.host_form.focus = field,
+                HostControl::Field(field) if (14..GAMEPLAY_RULE_FIELD + Rule::ALL.len()).contains(&field) => self.host_form.focus = field,
                 HostControl::ScenarioName(name) => draft.display_name = text(name, TITLE_LENGTH),
                 HostControl::ScenarioLabel(label) => draft.label = text(label, LABEL_LENGTH),
                 HostControl::ScenarioRule(delta) => {
                     if let Some(rule) = self.host_config.playlist.get(self.host_form.picker.entry).and_then(host::variant_rule) {
                         rule.step(draft, delta);
                         self.host_form.focus = 16;
+                    }
+                }
+                HostControl::ScenarioGameplayRule(index, delta) => {
+                    if let Some(rule) = Rule::ALL.get(index) {
+                        host::step_gameplay_rule(draft, *rule, delta);
+                        self.host_form.focus = GAMEPLAY_RULE_FIELD + index;
                     }
                 }
                 HostControl::SaveScenario { copy } => self.save_scenario(copy),
@@ -699,7 +711,7 @@ impl ShellApp {
                 }
             }
             HostControl::ScenarioName(_) | HostControl::ScenarioLabel(_) | HostControl::ScenarioRule(_)
-            | HostControl::SaveScenario { .. } => {}
+            | HostControl::ScenarioGameplayRule(..) | HostControl::SaveScenario { .. } => {}
             HostControl::Field(field) => {
                 self.host_form.focus = field;
                 self.host_form.choice = None;
@@ -854,7 +866,8 @@ impl ShellApp {
         if self.host_form.scenario.is_some() {
             let focus = self.host_form.focus;
             let has_rule = self.host_config.playlist.get(self.host_form.picker.entry).and_then(host::variant_rule).is_some();
-            let order: &[usize] = if has_rule { &[14, 15, 16, 17, 18] } else { &[14, 15, 17, 18] };
+            let rules = GAMEPLAY_RULE_FIELD..GAMEPLAY_RULE_FIELD + Rule::ALL.len();
+            let order: Vec<usize> = [14, 15].into_iter().chain(has_rule.then_some(16)).chain(rules.clone()).chain([17, 18]).collect();
             match key {
                 "Escape" => self.host_control(HostControl::Cancel),
                 "Tab" => {
@@ -863,6 +876,8 @@ impl ShellApp {
                 }
                 "ArrowLeft" if focus == 16 => self.host_control(HostControl::ScenarioRule(-1)),
                 "ArrowRight" | "Enter" if focus == 16 => self.host_control(HostControl::ScenarioRule(1)),
+                "ArrowLeft" if rules.contains(&focus) => self.host_control(HostControl::ScenarioGameplayRule(focus - rules.start, -1)),
+                "ArrowRight" | "Enter" if rules.contains(&focus) => self.host_control(HostControl::ScenarioGameplayRule(focus - rules.start, 1)),
                 "Enter" if matches!(focus, 17 | 18) => self.host_control(HostControl::SaveScenario { copy: focus == 17 }),
                 _ => {}
             }

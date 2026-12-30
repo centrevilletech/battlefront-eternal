@@ -4177,9 +4177,10 @@ fn managed_service(dir: PathBuf) -> (StartupService, SocketAddr) {
         ..Default::default()
     };
     let variants = serde_json::from_value(json!({
-        "swbf2/yard:cw:duel": [{"id":11, "displayName":"Morning"}],
+        "swbf2/yard:cw:duel": [{"id":11, "displayName":"Morning", "gameplayRules":{"padAimAssist":false}}],
         "swbf2/field:cw:duel": [{"id":12, "displayName":"Evening"}]
     })).unwrap();
+    config.gameplay_rules.insert(bfe_online::gameplay_rules::Rule::ControllerAimAssist);
     config.scenarios = bfe_online::scenario::bind(&config.rotation, &variants).unwrap();
     config.save_to_dir(&dir).unwrap();
     let service = StartupService::spawn(dir);
@@ -4359,6 +4360,18 @@ fn the_operator_changes_battles_once_per_request_and_hosts_again_on_the_same_por
     let status = || service.status().unwrap()["battle"].clone();
     assert_eq!(status()["scenario"]["displayName"], "Morning");
     assert_eq!(status()["nextScenario"]["displayName"], "Evening");
+    // Earlier Manage Server readers reject unknown fields inside either scenario.
+    let initial = status();
+    assert_eq!(initial["scenario"], json!({"id":11, "displayName":"Morning"}));
+    assert_eq!(initial["nextScenario"], json!({"id":12, "displayName":"Evening"}));
+    assert_eq!(initial["gameplayRules"]["11"]["padAimAssist"], false);
+    assert_eq!(initial["gameplayRules"]["12"]["padAimAssist"], true);
+    let assist = || {
+        let reply = game_port_http(address, "GET /info HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
+        let info: Value = serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap();
+        info["query"].as_str().unwrap().contains("padAimAssist=1")
+    };
+    assert!(!assist());
     // What cannot be played is refused while the battle goes on.
     for entry in ["swbf2/nowhere:cw:duel", "swbf1/nab2:rep", "../x"] {
         assert!(change(&service, "play", Some(entry), &first).is_err(), "{entry}");
@@ -4369,6 +4382,7 @@ fn the_operator_changes_battles_once_per_request_and_hosts_again_on_the_same_por
     assert_eq!(change(&service, "skip", None, &first).unwrap()["entry"], field);
     assert!(change(&service, "skip", None, &first).is_err());
     let second = wait_playing(&service, field, &first);
+    assert!(assist());
     assert!(change(&service, "skip", None, &first).is_err());
     assert_eq!(service.status().unwrap()["battle"]["match"], second.as_str());
     // A battle played once in between: the rotation goes on after it.
@@ -4382,9 +4396,11 @@ fn the_operator_changes_battles_once_per_request_and_hosts_again_on_the_same_por
     let third = wait_playing(&service, yard, &second);
     change(&service, "restart", None, &third).unwrap();
     let fourth = wait_playing(&service, yard, &third);
+    assert!(!assist());
     assert_eq!(status()["scenario"]["id"], 11);
     change(&service, "skip", None, &fourth).unwrap();
     let fifth = wait_playing(&service, yard, &fourth);
+    assert!(assist());
     assert!(status()["scenario"].is_null());
     // The queued yard displaced the field. Play the yard again now, then resume at the field.
     change(&service, "play", Some(yard), &fifth).unwrap();
@@ -4392,6 +4408,7 @@ fn the_operator_changes_battles_once_per_request_and_hosts_again_on_the_same_por
     assert!(status()["scenario"].is_null());
     change(&service, "skip", None, &sixth).unwrap();
     let last = wait_playing(&service, field, &sixth);
+    assert!(assist());
     assert_eq!(status()["scenario"]["id"], 12);
     assert_eq!(fs::read(service.directory.join("config.json")).unwrap(), saved);
     assert_eq!(service.status().unwrap()["battle"]["once"], false);
