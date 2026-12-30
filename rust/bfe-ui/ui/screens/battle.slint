@@ -883,9 +883,10 @@ component PauseMainBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
     property <int> row-count: max(1, BattleModel.pause-main-rows.length);
-    // Keep GAME PAUSED below the top-right ThemePicker (which ends at 36px in a 640x360 window)
+    // Keep GAME PAUSED below the top-right ThemePicker (which ends at 36px in a 640x360
+    // window; the Eternal title's letters sit 0.2em above their box, hence 44px)
     // and fit every pause row, including MANAGE SERVER when hosting, above BACK.
-    property <length> pad-top: max(40px, 7 * Theme.vh);
+    property <length> pad-top: max(44px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
     property <length> avail-height: max(0px, root.height - root.pad-top - root.pad-bottom);
     property <length> natural-rows-height: root.row-count * Theme.button-height
@@ -935,7 +936,7 @@ component PauseOptionsBody inherits Rectangle {
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
     property <int> row-count: 5;
     // Same clearance below the ThemePicker and tight fit as PauseMainBody.
-    property <length> pad-top: max(40px, 7 * Theme.vh);
+    property <length> pad-top: max(44px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
     property <length> avail-height: max(0px, root.height - root.pad-top - root.pad-bottom);
     property <length> natural-rows-height: root.row-count * Theme.button-height
@@ -987,7 +988,7 @@ component PauseOptionsBody inherits Rectangle {
 component PausePlayerListBody inherits Rectangle {
     in property <bool> leaving: false;
     // Keep the heading below the top-right ThemePicker, as in PauseMainBody.
-    property <length> pad-top: max(40px, 7 * Theme.vh);
+    property <length> pad-top: max(44px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
     clock := MotionClock {}
     property <bool> body-moves: root.leaving || clock.entering || clock.leaving;
@@ -1045,7 +1046,7 @@ component PausePlayerListBody inherits Rectangle {
 component PauseBugReportBody inherits Rectangle {
     in property <bool> leaving: false;
     // Keep the heading below the top-right ThemePicker, as in PauseMainBody.
-    property <length> pad-top: max(40px, 7 * Theme.vh);
+    property <length> pad-top: max(44px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
     property <length> sheet-width: min(760px, 86 * Theme.vw - 16px);
     property <length> box-height: max(78px, min(320px, 34 * Theme.vh - Theme.field-height - root.gap));

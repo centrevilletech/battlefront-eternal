@@ -7,8 +7,8 @@
 #![cfg(feature = "game")]
 
 use bfe_ui::{
-    BattleModel, BattlePauseActionModel, BoardPlan, GameUi, HostLine, ListEntry, MpModel, PickTick,
-    Stats2Column, Stats2Model, Stats2Rect, Stats2Team, Theme,
+    BattleModel, BattlePauseActionModel, BoardPlan, GameUi, HostLine, ListEntry, ManageModel,
+    MpModel, PickTick, Stats2Column, Stats2Model, Stats2Rect, Stats2Team, Theme,
 };
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{self, WindowAdapter, WindowEvent};
@@ -844,20 +844,20 @@ fn pause_subscreen_headings_clear_theme_picker_at_640x360() {
                 ));
             }
 
-            // PLAYER LIST and SUBMIT BUG REPORT: localized titles, measured
-            // by blanking them, as in the main pause test.
-            for (sub, key) in [("playerlist", "PLAYER LIST"), ("bugreport", "SUBMIT BUG REPORT")] {
+            // PLAYER LIST, SUBMIT BUG REPORT and MANAGE SERVER: localized
+            // titles, measured by blanking them, as in the main pause test.
+            stage.ui.global::<ManageModel>().set_page("overview".into());
+            for (sub, key) in [("playerlist", "PLAYER LIST"), ("bugreport", "SUBMIT BUG REPORT"), ("manage", "MANAGE SERVER")] {
                 battle.set_pause_subscreen(sub.into());
                 stage.settle();
                 let frame = stage.render(w, h);
                 save_ppm(&format!("pause_{sub}_{look}_{}_{w}x{h}", lang_tag(lang)), w, h, &frame);
-                *stage.override_key.borrow_mut() = Some((if sub == "playerlist" { "PLAYER LIST" } else { "SUBMIT BUG REPORT" }, " ".into()));
+                *stage.override_key.borrow_mut() = Some((key, " ".into()));
                 stage.refresh_localized();
                 let no_title = stage.render(w, h);
                 *stage.override_key.borrow_mut() = None;
                 stage.refresh_localized();
                 let title = diff_bounds(&frame, &no_title, w).expect("subscreen title");
-                let _ = key;
                 if title.max_x + 4 >= picker_left && title.min_y < picker_bottom + 2 && title.max_y >= picker_top {
                     failures.push(format!(
                         "pause {sub} {look} {} {w}x{h}: title {title:?} overlaps ThemePicker x>={picker_left} y={picker_top}..={picker_bottom}", lang_tag(lang)

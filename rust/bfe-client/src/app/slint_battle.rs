@@ -1701,7 +1701,7 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
     // the first row's top, the row height and the gap for `n` rows.
     let rows_layout = |n: usize| {
         let n = n.max(1);
-        let pad_top = (h * 0.07).max(40.);
+        let pad_top = (h * 0.07).max(44.);
         let pad_hint_h = (h * 0.025).max(16.);
         let footer_bottom = (h * 0.03).max(pad_hint_h + 3.);
         let pad_bottom = footer_bottom + (h * 0.046).clamp(34., 46.) + h * 0.03;

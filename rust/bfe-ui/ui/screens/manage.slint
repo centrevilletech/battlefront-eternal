@@ -206,7 +206,7 @@ export component PauseManageBody inherits Rectangle {
 
     heading := PageTitle {
         x: (root.width - self.width) / 2;
-        y: max(38px, 7 * Theme.vh);
+        y: max(44px, 7 * Theme.vh);
         title: Theme.localized(root.page == "maps" ? "CHANGE MAP" : root.page == "players" ? "PLAYERS" : "MANAGE SERVER");
         motion-leaving: root.leaving;
     }
