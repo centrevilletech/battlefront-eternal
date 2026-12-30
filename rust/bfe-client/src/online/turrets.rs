@@ -1216,15 +1216,16 @@ impl Turrets {
                 input[t::YAW_RATE] = 0.;
             }
         }
-        if let Some((space, alpha)) = receiver.space.as_ref().and_then(|h| h.sample(receiver.clock.shown)) {
+        if let Some((space, alpha, states)) = receiver.space.as_ref().and_then(|h| h.sample_with_guns(receiver.clock.shown)) {
             for (i, turret) in self.rows.iter_mut().enumerate() {
                 if let Some(matrix) = space.placement(turret.instance, alpha) { self.owner.place_turret(i, matrix); }
                 let Some(building) = turret.building else { continue };
                 let Ok(index) = space.turrets.binary_search_by_key(&building, |t| t.building) else { continue };
                 let aim = &space.turrets[index];
                 turret.space_live = true;
-                turret.shown = aim.alive;
-                if let Some(health) = aim.health {
+                let state = states.get(index).filter(|s| s.building == building).unwrap_or(aim);
+                turret.shown = state.alive;
+                if let Some(health) = state.health {
                     turret.health = f64::from(health);
                 }
                 let [yaw, pitch] = match own {
@@ -2287,6 +2288,33 @@ mod recoil_tests {
             back.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9),
             "{when}: {back:?}, not {want:?}"
         );
+    }
+
+    #[test]
+    fn a_ship_guns_life_changes_with_the_ship_while_its_aim_is_buffered() {
+        use crate::local::space::{Aim, Counts, Frame};
+        let (collision, world) = test_collision();
+        let history = History::default();
+        let sight = MountedSight::for_test(&history, &collision, world, 10, &[]);
+        let mut guns = turrets();
+        let mut fx = HullEffects::default();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let counts = Counts { turrets: 1, ..Default::default() };
+        receiver.space = Some(crate::local::space::History::new(counts));
+        for (tick, alive) in [(3, true), (6, false), (9, true)] {
+            let mut row = aimed(1, 0.7);
+            row[r::STATE] = if alive { 1. } else { 2. };
+            row[r::HEALTH] = if alive { 100. } else { 0. };
+            receiver.set_test_row(0, row);
+            let mut frame = Frame::reserved(counts);
+            frame.tick = tick;
+            frame.prev_tick = Some(tick - 3);
+            frame.turrets.push(Aim { alive, health: Some(row[r::HEALTH] as f32), ..Default::default() });
+            receiver.space.as_mut().unwrap().publish(&mut frame);
+            receiver.clock.shown = f64::from(tick) - 4.;
+            guns.frame(&receiver, None, receiver.clock.shown, 1. / 60., &mut fx, &sight);
+            assert_eq!((guns.rows[0].shown, guns.rows[0].health), (alive, row[r::HEALTH]), "tick {tick}");
+        }
     }
 
     #[test]
