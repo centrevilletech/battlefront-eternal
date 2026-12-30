@@ -122,7 +122,7 @@ Linux it installs the AppImage, not the Debian package.
 The Mac build is `Battlefront Eternal.app` in a disk image: open the image and
 drag the app to Applications. It needs Apple silicon and macOS 12.3 or later
 (the newest minimum among the programs it bundles, read from them when the app
-is built; the client itself starts on macOS 11). It
+is built). It
 holds the client, the dedicated server and the preparation tools, and keeps
 its settings, prepared game data and updates in
 `~/Library/Application Support/Battlefront Eternal`. Removing the app is
@@ -1051,9 +1051,8 @@ installed with `pip --require-hashes` from
 same tools release after release and an update downloads none of them again.
 A new version of any of them needs its new digests.
 
-`mac arm64` and `mac x64` both fetch and run. The programs themselves start
-on macOS 11 (Apple silicon) and 10.12 (Intel); the fetched tools need more
-(ffmpeg macOS 11, the scipy wheel 12.3), so preparation needs macOS 12.3.
+`mac arm64` and `mac x64` both fetch and run. The client uses the macOS 12
+Game Controller bridge. Preparation needs macOS 12.3 for the scipy wheel.
 
 #### ffmpeg
 
@@ -1298,6 +1297,8 @@ ships with the client. Pads that Steam Input hands to games as a virtual pad
 are left to Steam. The directional pad moves menu focus, the bottom face button
 confirms, the right stick moves a pointer and Start pauses a battle. Text
 boxes take letters from the directional pad.
+
+On macOS, see [the controller input labels and troubleshooting steps](controllers.md#xbox-and-playstation-controllers-on-macos).
 
 On Windows, a controller that sends no input no longer blocks the one you
 use. The game searches for PlayStation controllers in the background so a slow

@@ -459,6 +459,7 @@ dependencies = [
  "dlss_wgpu",
  "find-msvc-tools",
  "fontdue",
+ "gamecontroller",
  "gilrs",
  "glow 0.18.0",
  "glutin",
@@ -1598,6 +1599,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "doom-fish-utils"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ae0c359a5058039843557499a8a8704d8fd8c71f9d02c49aec64a3cf06a4baf"
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2107,6 +2114,15 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gamecontroller"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "898eb867ed6c51af77d93ab3a1e601f10fceb3e9fa52d7d62eafa937a2dd95bb"
+dependencies = [
+ "doom-fish-utils",
 ]
 
 [[package]]

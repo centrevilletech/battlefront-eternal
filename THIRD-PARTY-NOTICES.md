@@ -45,6 +45,7 @@ player's machine.
 | nanoprintf 0.5.2 | Copyright (C) 2019- by Charles Nicholson &lt;charles.nicholson+nanoprintf@gmail.com&gt; | 0BSD (selected from 0BSD OR Unlicense); `licenses/Nanoprintf.txt` |
 | png 0.18.1 | Copyright (c) 2015 nwin | MIT (selected from MIT OR Apache-2.0); `licenses/Png.txt` |
 | image-webp 0.2.4 | image-rs contributors | MIT (selected from MIT OR Apache-2.0); `licenses/Image-Webp.txt` |
+| [gamecontroller](https://github.com/doom-fish/gamecontroller-rs) 0.11.0 and [doom-fish-utils](https://github.com/doom-fish/doom-fish-utils) 0.5.0, macOS controller input | The crate authors | Apache-2.0 (selected from MIT OR Apache-2.0). The Apache license is included in `licenses/python-standalone-openssl-3.txt`. |
 | [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB), the controller layout database built into the client through gilrs 0.11.2 | Copyright (C) 1997-2025 Sam Lantinga &lt;slouken@libsdl.org&gt; and the database contributors | zlib; `licenses/SDL_GameControllerDB.txt` |
 | Decoder dependencies: adler2, bitflags, byteorder-lite, cfg-if, crc32fast, fdeflate, flate2, miniz_oxide, quick-error and simd-adler32 | Their respective contributors, as listed in the shipped texts | MIT, Apache-2.0, BSD-3-Clause and Zlib as applicable; complete texts under `licenses/` |
 
