@@ -521,6 +521,8 @@ pub struct Prepared {
     no_enter: Vec<bool>,
     /// The clamped textures of the 2004 scope pictures, by content image (see `scope_images`).
     scope_textures: BTreeMap<usize, u32>,
+    /// Battlefront II uses blue rather than green for friendly map markers and posts.
+    friendly_blue: bool,
 }
 #[derive(Clone, Copy)]
 pub struct Aim {
@@ -903,6 +905,7 @@ impl Prepared {
             infantry_weapons: defs.weapons.len(),
             no_enter: vec![false; defs.registry.classes.len() + 1],
             scope_textures: BTreeMap::new(),
+            friendly_blue: content.content.battle.family == bfe_family::GameFamily::Swbf2,
             // Battle.names: each mission team's label, else
             // its name; a team the mission does not list has none.
             team_names: std::array::from_fn(|team| {
@@ -1482,6 +1485,7 @@ impl Prepared {
         self.scope_textures.insert(image, texture);
     }
     pub fn admit(self, bridge: &mut Bridge, textures: &[u32], solid: u32, size: [i32; 2]) -> Result<Hud, String> {
+        bridge.hud_model.friendly_blue = self.friendly_blue;
         let scopes = scope_assets(&self.weapons);
         // Both map and mask entries in HudPass are sampler handles. Asset
         // zero and solid artwork share the same white pixel.
@@ -2111,6 +2115,9 @@ impl Hud {
     }
     pub(crate) fn team_relation(&self, viewer: u8, team: usize) -> f64 {
         self.radar.relation(viewer, team)
+    }
+    pub(crate) fn color_relation(&self, viewer: u8, team: usize) -> f64 {
+        self.radar.color_relation(viewer, team)
     }
     pub fn team_look(&self, viewer: u8, team: usize) -> usize {
         self.radar.color_relation(viewer, team) as usize

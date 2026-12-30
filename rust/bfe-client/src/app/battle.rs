@@ -5140,7 +5140,19 @@ impl BattleController {
                 false,
                 &mut self.scene.bridge.hud_model.input,
             );
-            if self.page_battle.spawn {super::page_battle::PageBattle::map_team(&mut self.scene.bridge.hud_model,self.spawn_ctrl.model.team);}
+            if self.page_battle.spawn {
+                let team = self.spawn_ctrl.model.team;
+                if let Some(replicas) = self.scene.online.as_ref() {
+                    super::page_battle::PageBattle::map_team_with(
+                        &mut self.scene.bridge.hud_model,
+                        team,
+                        |other| replicas.hud.team_relation(team, other),
+                        |other| replicas.hud.color_relation(team, other),
+                    );
+                } else {
+                    super::page_battle::PageBattle::map_team(&mut self.scene.bridge.hud_model, team);
+                }
+            }
             self.scene.bridge.hud_model_update();
             // Put away for the wave: only the page's count (Slint) shows over the battle, no HUD of the page.
             if self.page_battle.spawn && !self.spawn_page_shown() {
