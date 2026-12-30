@@ -1890,6 +1890,12 @@ carry alert clips; a stance without them keeps its plain rows. A soldier plays
 the alert rows for 2.5 s after it fires or takes up a weapon, and the player's
 own soldier always does.
 
+A 2005 roll has one clip, `diveforward`, whichever way it goes. While it plays,
+the whole body turns from the facing toward the way the soldier really moves
+(`atan2(left, forward)` of his velocity), so a diagonal roll lies along the
+diagonal. A trooper runs forward faster than sideways, so his is about 37
+degrees off for forward and left, and about 117 for back and left.
+
 `cloth.json`, when present, maps lowercase model names to cloth records.
 Each stores model, name, parent, transform, texture, positions, UVs,
 fixedPoints, fixedWeights, triangles, stretchConstraints, bendConstraints,

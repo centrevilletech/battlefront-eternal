@@ -943,6 +943,60 @@ fn a_dive_plays_at_its_authored_speed_through_the_published_window() {
     }
 }
 
+/// A body's roll at yaw 0.7 moving `off` radians to the left of its facing.
+fn rolling(direction: Direction, off: f64, tick: u32) -> State {
+    let (yaw, speed) = (0.7_f64, 6.);
+    State {
+        tick,
+        yaw,
+        roll: Some(direction),
+        roll_seconds: Some(1.),
+        phase_time: Some(f64::from(tick) / 60.),
+        velocity: [(yaw + off).sin() * speed, 0., (yaw + off).cos() * speed],
+        ..State::default()
+    }
+}
+
+#[test]
+fn a_diagonal_roll_turns_the_body_the_way_it_goes() {
+    let (c, _) = stride_fixture(1.);
+    for (direction, degrees) in [
+        (Direction::Forward, 0_f64), (Direction::Forward, 45.), (Direction::Forward, -45.),
+        (Direction::Left, 90.), (Direction::Right, -90.), (Direction::Left, 135.), (Direction::Right, -135.),
+    ] {
+        let mut arena = Arena::new(1, 5).unwrap();
+        let mut pose = arena.slot(0, 5);
+        let mut player = Player::default();
+        player.publish(&c, State { yaw: 0.7, ..State::default() }, &mut pose);
+        for tick in 1..=50 {
+            player.publish(&c, rolling(direction, degrees.to_radians(), tick), &mut pose);
+        }
+        let turned = player.body_turn_at(50.).to_degrees();
+        assert!((turned - degrees).abs() < 0.5, "{direction:?} {degrees}: {turned}");
+    }
+    // With no motion to follow, the key's own side is kept.
+    let still = State { velocity: [0.; 3], ..rolling(Direction::Left, 0., 1) };
+    assert_eq!(c.tables.sample(&c.animation, &still, 0.).dive_turn, std::f64::consts::FRAC_PI_2);
+}
+
+#[test]
+fn a_roll_straight_back_does_not_spin_and_keeps_its_clip() {
+    let (c, _) = stride_fixture(1.);
+    let mut arena = Arena::new(1, 5).unwrap();
+    let mut pose = arena.slot(0, 5);
+    let mut player = Player::default();
+    // The way he moves wavers about straight back, from one side of the half turn to the other.
+    player.publish(&c, rolling(Direction::Right, 3.1, 0), &mut pose);
+    let first = player.clip_at(&c, 0.).unwrap().crc;
+    for tick in 1..=50u32 {
+        let off = if tick.is_multiple_of(2) { 3.1 } else { -3.1 };
+        player.publish(&c, rolling(Direction::Right, off, tick), &mut pose);
+        assert!(player.body_turn_at(f64::from(tick)).abs() > 3., "tick {tick}");
+        let shown = player.clip_at(&c, f64::from(tick)).unwrap();
+        assert_eq!((shown.crc, shown.blend_progress >= 1. || shown.blend <= 0.), (first, true), "tick {tick}");
+    }
+}
+
 #[test]
 fn a_completed_dive_blends_out_from_its_endpoint_between_ticks() {
     let (mut class, def) = stride_fixture(1.);

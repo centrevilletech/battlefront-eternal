@@ -2404,6 +2404,13 @@ impl Characters {
         let clip = s.actor.clip_at(&self.models[s.model].class, shown)?;
         Some((s.actor.state_at(shown).action, clip.crc))
     }
+    /// A soldier as drawn now: his state, and how far a roll has turned his body.
+    #[cfg(test)]
+    pub(crate) fn pose_shown(&self, id: (u32, u32)) -> Option<(bfe_content_native::animation2::state::State, f64)> {
+        let s = &self.slots[*self.leases.get(&id)?];
+        let shown = clock_of(self.ahead, self.shown, Some(id));
+        Some((s.actor.state_at(shown), s.actor.body_turn_at(shown)))
+    }
     pub(crate) fn blade_shown(&mut self, id: (u32, u32), enhanced: bool) -> Option<BladeShown> {
         let i = *self.leases.get(&id)?;
         let shown = clock_of(self.ahead, self.shown, Some(id));
