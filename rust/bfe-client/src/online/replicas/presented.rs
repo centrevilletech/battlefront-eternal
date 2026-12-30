@@ -883,7 +883,7 @@ impl Replicas {
                                             seat: 0,
                                             slot: 0,
                                             barrel: 0,
-                                        })
+                                        }, |_, _, _| false)
                                         .map(|(_, d)| d)
                                 } else {
                                     None

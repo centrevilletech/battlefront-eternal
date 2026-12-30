@@ -199,6 +199,17 @@ pub fn turret_fire_points(class: &[(String, String)], instance: &[(String, Strin
     (list.len() > 1).then(|| Value::Array(Rc::new(list)))
 }
 
+/// A 2005 mounted turret's muzzles by its barrels, `[node, length]` in firing
+/// order, where the weapon it fires gives any barrel a `BarrelLength`. Such a
+/// barrel with no fire point of its own fires that far along itself.
+pub fn turret_barrel_tips(pairs: &[(String, String)], weapon: &str) -> Option<Value> {
+    let lengths = crate::vehicle_swbf2::placed_barrels(pairs, weapon).lengths;
+    lengths.iter().any(|(_, length)| *length != 0.0).then(|| {
+        let tip = |(node, length): &(String, f64)| Value::Array(Rc::new(vec![Value::str(node), Value::Number(*length)]));
+        Value::Array(Rc::new(lengths.iter().map(tip).collect()))
+    })
+}
+
 /// The pieces a placed building throws when destroyed (its `fx.chunks`): the
 /// 2005 game's CHUNKSECTION lists only; a 2004 placed object keeps the pieces
 /// its own effects record names, and gets none from here.
@@ -1722,6 +1733,12 @@ impl MapAdmission {
                 if let Some(points) = turret_fire_points(&merged_pairs[..class_pairs], &inst_pairs) {
                     settings_obj.set(Rc::from("FirePointName"), points);
                 }
+                if family == GameFamily::Swbf2 {
+                    let weapon = merged_pairs.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case("WeaponName"));
+                    if let Some(tips) = turret_barrel_tips(&merged_pairs, weapon.map_or("", |(_, v)| v)) {
+                        settings_obj.set(Rc::from("barrelTips"), tips);
+                    }
+                }
             }
             let settings = Value::Object(Rc::new(settings_obj.clone()));
 
@@ -2328,6 +2345,20 @@ mod tests {
         // A placement that names its own fire point replaces the class's barrels.
         assert!(turret_fire_points(&class, &pairs(&[("FirePointName", "hp_solo")])).is_none());
         assert!(turret_fire_points(&pairs(&[("FirePointName", "hp_fire")]), &[]).is_none());
+    }
+
+    #[test]
+    fn a_turret_names_its_barrel_tips_only_where_a_barrel_has_a_length() {
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> { list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let class = pairs(&[
+            ("WeaponName", "zed_gun"), ("AimerNodeName", "aimer"), ("BarrelNodeName", "barrel_l"), ("BarrelLength", "2.5"),
+            ("NextBarrel", "-"), ("BarrelNodeName", "barrel_r"),
+        ]);
+        let tips = turret_barrel_tips(&class, "zed_gun").unwrap();
+        let tip = |i: usize| (tips.at(i).unwrap().at(0).and_then(Value::as_str), tips.at(i).unwrap().at(1).and_then(Value::as_f64));
+        assert_eq!([tip(0), tip(1)], [(Some("barrel_l"), Some(2.5)), (Some("barrel_r"), Some(0.0))]);
+        assert!(turret_barrel_tips(&class, "zed_other").is_none());
+        assert!(turret_barrel_tips(&class[..3], "zed_gun").is_none());
     }
 
     #[test]

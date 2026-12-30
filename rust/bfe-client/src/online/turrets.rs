@@ -17,7 +17,7 @@ use bfe_render::instances as draw;
 use three::{Matrix4, Quaternion, Vector3};
 use std::sync::Arc;
 use bfe_content::vehicle_swbf2::KickingBarrel;
-use bfe_sim::{seats::turrets::TurretSide, units::shapes::{arr, v3}};
+use bfe_sim::{seats::turrets::{clear_muzzle, TurretSide}, units::shapes::{arr, v3}};
 
 /// The sight on a fixed gun. The client takes a fresh copy when the gunner
 /// changes. Neither the soldier's arsenal nor a pending command owns this lens.
@@ -155,6 +155,8 @@ struct Part {
 #[derive(Clone, Copy, Debug)]
 pub struct TurretMuzzle {
     pub origin: [f64; 3],
+    /// Where its barrel begins, when the muzzle is a length along one.
+    pub base: Option<[f64; 3]>,
     pub basis: [[f64; 3]; 3],
     pub root_basis: [[f64; 3]; 3],
 }
@@ -181,9 +183,13 @@ fn mounted_solver(
     swbf2: bool,
     bones: &[usize],
     muzzles: &mut Vec<usize>,
+    lengths: &mut Vec<f64>,
 ) -> Option<Box<TurretSide>> {
     let geometry = bfe_sim::world::admit::bodies::turret_geometry(instance, model, 0, swbf2).ok()?;
-    if muzzles.is_empty() {
+    // Barrels the world fires from by their length are the muzzles here too.
+    lengths.clone_from(&geometry.settings.fire_lengths);
+    if muzzles.is_empty() || !lengths.is_empty() {
+        muzzles.clear();
         muzzles.extend(geometry.settings.fire_points.iter().filter_map(|&i| bones.get(i as usize).copied()));
     }
     geometry.settings.gun?;
@@ -244,14 +250,6 @@ fn recoil_weapon<'a>(building: &'a bfe_content::Value, muzzle_weapon: &'a str) -
         .and_then(bfe_content::Value::as_str)
         .filter(|name| !name.is_empty())
         .unwrap_or(muzzle_weapon)
-}
-
-/// Only a muzzle on the barrel node itself needs the length. A separate
-/// fire marker already gives the tip, even when the barrel has a length.
-fn flash_lengths(lengths: &[(String, f64)], muzzles: &[usize], find: impl Fn(&str) -> Option<usize>) -> Vec<f64> {
-    muzzles.iter().map(|&node| {
-        lengths.iter().find_map(|(name, length)| (find(name) == Some(node)).then_some(*length)).unwrap_or(0.)
-    }).collect()
 }
 
 #[derive(Clone, Copy)]
@@ -346,7 +344,9 @@ struct Turret {
     start: usize,
     bones: Vec<usize>,
     muzzles: Vec<usize>,
-    flash_lengths: Vec<f64>,
+    /// How far along its node each muzzle lies: a barrel's length, or 0 at a
+    /// fire marker, which gives the tip itself. Empty in the 2004 game.
+    lengths: Vec<f64>,
     aim_node: usize,
     solver: Option<Box<TurretSide>>,
     root_node: usize,
@@ -634,10 +634,11 @@ impl Turrets {
                     muzzles.push(ids[b as usize]);
                 }
             }
+            let mut lengths = Vec::new();
             let solver = if gun.is_some() || (muzzles.is_empty() && drum.is_some()) {
-                mounted_solver(desc, rig, content.family == bfe_family::GameFamily::Swbf2, &bones, &mut muzzles)
+                mounted_solver(desc, rig, content.family == bfe_family::GameFamily::Swbf2, &bones, &mut muzzles, &mut lengths)
             } else { None };
-            let (barrels, kicks, flash_lengths) = if content.family == bfe_family::GameFamily::Swbf2 {
+            let (barrels, kicks) = if content.family == bfe_family::GameFamily::Swbf2 {
                 let class = content
                     .content
                     .battle
@@ -650,10 +651,10 @@ impl Turrets {
                 let properties =
                     bfe_content::map::read_property_pairs(class.and_then(|c| c.get("properties")));
                 let fired = recoil_weapon(desc, muzzle_weapon);
-                let authored = bfe_content::vehicle_swbf2::placed_barrels(&properties, fired);
+                let authored = bfe_content::vehicle_swbf2::kicking_barrels(&properties, fired);
                 let find = |name: &str| bone(name).map(|id| ids[id as usize]);
-                let (barrels, kicks) = link_barrels(&authored.kicks, &muzzles, &nodes, find);
-                (barrels, kicks, flash_lengths(&authored.lengths, &muzzles, find))
+                lengths.resize(muzzles.len(), 0.);
+                link_barrels(&authored, &muzzles, &nodes, find)
             } else {
                 Default::default()
             };
@@ -775,7 +776,7 @@ impl Turrets {
                 start,
                 bones,
                 muzzles,
-                flash_lengths,
+                lengths,
                 aim_node,
                 solver,
                 root_node,
@@ -849,13 +850,17 @@ impl Turrets {
             .position(|t| t.building == Some(building) && t.shown)?;
         self.muzzle(index, barrel)
     }
-    pub fn gun_pose(&mut self, gun: super::replay::MountedGun) -> Option<([f64; 3], [f64; 3])> {
+    /// Where the player's own round leaves the gun and along what, as the
+    /// world fires it. `blocked` casts from a point along a direction.
+    pub fn gun_pose(
+        &mut self, gun: super::replay::MountedGun, blocked: impl FnOnce(&Vector3, &Vector3, f64) -> bool,
+    ) -> Option<([f64; 3], [f64; 3])> {
         if gun.kind != k::TURRET || gun.seat != 0 || gun.slot != 0 {
             return None;
         }
         let index = self.source(gun.identity.0.into(), gun.identity.1.into())?;
         let turret = &self.rows[index];
-        let muzzle = self.muzzle(index, Some(gun.barrel))?;
+        let mut muzzle = self.muzzle(index, Some(gun.barrel))?;
         if turret.aim_node == turret.root_node {
             let (eye, direction) = gunner_eye(&turret.camera, &self.owner.turret_input[index * t::STRIDE..]);
             return Some((if turret.muzzles.is_empty() { eye } else { muzzle.origin }, direction));
@@ -865,7 +870,11 @@ impl Turrets {
         let at = turret.start + turret.aim_node * n::STRIDE + n::WORLD;
         let mut direction = v3(basis_columns(&self.owner.nodes[at..at + 16])[2]);
         if let Some((_, target)) = self.gunner_target.filter(|(i, _)| *i == index) {
-            self.rows[index].solver.as_mut()?.fire_direction(&v3(muzzle.origin), &target, &mut direction);
+            let turret = &mut self.rows[index];
+            if let Some(base) = muzzle.base {
+                muzzle.origin = arr(&clear_muzzle(v3(base), v3(muzzle.origin), &target, blocked));
+            }
+            turret.solver.as_mut()?.fire_direction(&v3(muzzle.origin), &target, &mut direction);
         }
         (direction.length_sq() > 1e-8).then_some((muzzle.origin, arr(&direction)))
     }
@@ -873,10 +882,11 @@ impl Turrets {
     /// since a kick is drawn only.
     fn muzzle(&self, index: usize, barrel: Option<usize>) -> Option<TurretMuzzle> {
         let turret = self.rows.get(index)?;
-        let node = if !turret.muzzles.is_empty() {
-            turret.muzzles[barrel.unwrap_or(0) % turret.muzzles.len()]
+        let (node, length) = if !turret.muzzles.is_empty() {
+            let barrel = barrel.unwrap_or(0) % turret.muzzles.len();
+            (turret.muzzles[barrel], turret.lengths.get(barrel).copied().unwrap_or(0.))
         } else {
-            turret.aim_node
+            (turret.aim_node, 0.)
         };
         let at = turret.start + node * n::STRIDE + n::WORLD;
         let m = &self.owner.nodes[at..at + 16];
@@ -888,8 +898,13 @@ impl Turrets {
                 *at += by;
             }
         }
+        let base = (length != 0.).then_some(origin);
+        for (at, along) in origin.iter_mut().zip(&m[8..11]) {
+            *at += along * length;
+        }
         Some(TurretMuzzle {
             origin,
+            base,
             basis: basis_columns(m),
             root_basis: basis_columns(r),
         })
@@ -910,7 +925,7 @@ impl Turrets {
         let row = receiver.record(k::TURRET, id.into(), generation.into())?;
         let index = (*self.by_building.get(row[r::BUILDING] as usize)?)?;
         let turret = &self.rows[index];
-        if turret.flash_lengths.is_empty() || !turret.shown || (turret.id, turret.generation) != (id.into(), generation.into()) {
+        if turret.lengths.is_empty() || !turret.shown || (turret.id, turret.generation) != (id.into(), generation.into()) {
             return None;
         }
         Some(FlashGun { index, identity: (id, generation), barrel: self.fired_muzzle(index, Some(from)) })
@@ -924,7 +939,7 @@ impl Turrets {
         let node = turret.muzzles[gun.barrel];
         let at = turret.start + node * n::STRIDE + n::WORLD;
         let m = &self.owner.nodes[at..at + 16];
-        let length = turret.flash_lengths[gun.barrel];
+        let length = turret.lengths[gun.barrel];
         let tip = std::array::from_fn(|i| m[12 + i] + m[8 + i] * length);
         let aim = turret.start + turret.aim_node * n::STRIDE + n::WORLD;
         Some((tip, basis_columns(&self.owner.nodes[aim..aim + 16])[2]))
@@ -1860,7 +1875,7 @@ mod aim_history_tests {
         let model = parse(serde_json::json!({"bones":[
             {"name":"gun", "parent":-1, "local":matrix}
         ]}));
-        let mut gun = super::mounted_solver(&instance, &model, true, &[1], &mut vec![]).unwrap();
+        let mut gun = super::mounted_solver(&instance, &model, true, &[1], &mut vec![], &mut vec![]).unwrap();
         let cast = |mut eye: three::Vector3, dir: three::Vector3| {
             eye.add_scaled_vector(&dir, 12.);
             eye
@@ -1897,12 +1912,20 @@ mod aim_history_tests {
             {"name":"hp_laser1", "parent":1, "local":matrix},
             {"name":"hp_cannon", "parent":0, "local":matrix}
         ]}));
+        let barrels = parse(serde_json::json!({
+            "matrix": matrix,
+            "settings": {"TurretNodeName":"drum", "AimerNodeName":"gun", "barrelTips":[["hp_laser1", 2.5], ["hp_cannon", 0]]}
+        }));
         // Neither a rider hardpoint nor a sibling of the gun is a barrel.
         for swbf2 in [false, true] {
             let mut muzzles = vec![];
-            let gun = super::mounted_solver(&instance, &model, swbf2, &[9, 3, 7, 8, 5, 2], &mut muzzles);
+            let gun = super::mounted_solver(&instance, &model, swbf2, &[9, 3, 7, 8, 5, 2], &mut muzzles, &mut vec![]);
             assert!(gun.is_some());
             assert_eq!(muzzles, [7, 5]);
+            // The barrels the 2005 world fires from by their length replace whatever the class's pack gave.
+            let (mut muzzles, mut lengths) = (vec![7], vec![]);
+            super::mounted_solver(&barrels, &model, swbf2, &[9, 3, 7, 8, 5, 2], &mut muzzles, &mut lengths);
+            assert_eq!((muzzles, lengths), if swbf2 { (vec![5, 2], vec![2.5, 0.]) } else { (vec![7], vec![]) });
         }
     }
 
@@ -2036,7 +2059,7 @@ mod recoil_tests {
             start,
             bones: vec![3, 4],
             muzzles,
-            flash_lengths: vec![0.; 2],
+            lengths: vec![0.; 2],
             aim_node: 2,
             solver: None,
             root_node: 0,
@@ -2319,8 +2342,8 @@ mod recoil_tests {
         step(&mut turrets, &mut receiver, 1, 60.);
         let rest = [place(&turrets, 0), place(&turrets, 1)];
         let aims = [
-            turrets.gun_pose(gun(0)).unwrap(),
-            turrets.gun_pose(gun(1)).unwrap(),
+            turrets.gun_pose(gun(0), |_, _, _| false).unwrap(),
+            turrets.gun_pose(gun(1), |_, _, _| false).unwrap(),
         ];
         let along = aims[0].1;
         // How far a barrel is drawn back along the gun, with its shots unmoved.
@@ -2334,7 +2357,7 @@ mod recoil_tests {
                         "{when}: barrel {barrel} at {at:?}"
                     );
                 }
-                let (origin, direction) = turrets.gun_pose(gun(barrel)).unwrap();
+                let (origin, direction) = turrets.gun_pose(gun(barrel), |_, _, _| false).unwrap();
                 assert!(
                     origin
                         .iter()
@@ -2388,10 +2411,10 @@ mod recoil_tests {
             ("AimerNodeName", "gun"), ("BarrelNodeName", "hp_r"), ("BarrelLength", "8"),
         ].map(|(k,v)| (k.to_string(),v.to_string()));
         let authored = bfe_content::vehicle_swbf2::placed_barrels(&class, "main");
+        assert_eq!(authored.lengths[0], ("barrel_l".to_string(), 2.5));
         let t = &mut turrets.rows[0];
         t.muzzles = vec![3, 6];
-        t.flash_lengths = flash_lengths(&authored.lengths, &t.muzzles, find);
-        assert_eq!(t.flash_lengths, [2.5, 0.]);
+        t.lengths = vec![2.5, 0.];
         let (collision, world) = test_collision();
         let history = History::default();
         let sight = MountedSight::for_test(&history, &collision, world, 10, &[]);
@@ -2424,11 +2447,14 @@ mod recoil_tests {
             input[t::GUN_PITCH] = 0.3;
             turrets.owner.pose_turret(0, &input, 1.);
             let (at, dir) = turrets.flash_pose(local).unwrap();
-            let origin = turrets.muzzle(0, Some(0)).unwrap().origin;
+            // The round leaves where the flash is, at the barrel's end.
+            let muzzle = turrets.muzzle(0, Some(0)).unwrap();
+            let base = muzzle.base.unwrap();
             for i in 0..3 {
-                assert!((at[i] - origin[i] - 2.5 * dir[i]).abs() < 1e-9);
+                assert!((at[i] - muzzle.origin[i]).abs() < 1e-9);
+                assert!((at[i] - base[i] - 2.5 * dir[i]).abs() < 1e-9);
             }
-            assert!((at[1] - origin[1]).abs() > 0.7);
+            assert!((at[1] - base[1]).abs() > 0.7);
             assert_eq!(turrets.flash_pose(remote).unwrap().0, turrets.muzzle(0, Some(1)).unwrap().origin);
         }
         turrets.rows[0].generation += 1.;

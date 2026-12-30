@@ -562,11 +562,12 @@ pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<Kic
     placed_barrels(properties, weapon).kicks
 }
 
-/// A fixed weapon's independent recoil settings and flash offsets.
+/// A fixed weapon's independent recoil settings and barrel lengths.
 /// A barrel with no recoil may still have a length.
 #[derive(Default)]
 pub struct PlacedBarrels {
     pub kicks: Vec<KickingBarrel>,
+    /// Every barrel in firing order with its `BarrelLength`, 0 where it gives none.
     pub lengths: Vec<(String, f64)>,
 }
 
@@ -603,12 +604,8 @@ pub fn placed_barrels(properties: &[(String, String)], weapon: &str) -> PlacedBa
                 let Some(node) = value(barrel, "BarrelNodeName") else {
                     continue;
                 };
-                if let Some(length) = value(barrel, "BarrelLength")
-                    .and_then(|v| leading_number(&v))
-                    .filter(|v| *v != 0.)
-                {
-                    out.lengths.push((node.clone(), length));
-                }
+                let length = value(barrel, "BarrelLength").and_then(|v| leading_number(&v)).unwrap_or(0.);
+                out.lengths.push((node.clone(), length));
                 if aimer
                     .node
                     .as_deref()
