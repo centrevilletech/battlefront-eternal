@@ -152,12 +152,30 @@ pub struct Catalog {
     pub meshes: HashMap<String, String>,
     /// A model picture's extent in model units: left, bottom, right, top.
     pub bounds: HashMap<String, [f64; 4]>,
+    /// Weapon pictures to lay down when they are read ([`Catalog::lay_down`]), by file, and
+    /// whether their upper end then points right.
+    pub laid: HashMap<PathBuf, bool>,
     /// The language whose texts come first (a localized picture is named after it).
     pub language: String,
     languages: Vec<HashMap<u32, String>>,
 }
 
 impl Catalog {
+    /// Lay the picture of `mesh` along its row where it [stands on end](super::stands_on_end),
+    /// with its extent.
+    pub fn lay_down(&mut self, mesh: &str) {
+        let Some(key) = self.meshes.get(mesh) else { return };
+        let (Some(path), Some(extent)) = (self.textures.get(key), self.bounds.get_mut(key)) else { return };
+        let facing = ["player1weapon1mesh", "player1weapon2mesh"]
+            .into_iter()
+            .find_map(|owner| self.layout.mesh_info(owner, mesh)?.facing);
+        let Some(facing) = facing.filter(|&facing| super::stands_on_end(facing, *extent)) else { return };
+        let ahead_right = facing[1].to_radians().sin() > 0.;
+        let [left, bottom, right, top] = *extent;
+        *extent = if ahead_right { [bottom, left, top, right] } else { [-top, left, -bottom, right] };
+        self.laid.insert(path.clone(), ahead_right);
+    }
+
     /// A class card lists every weapon, including one that another trigger draws in play.
     pub fn loadout_picture(&self, tag: &str, fallback: &str, primary: bool) -> Option<&Path> {
         let mut bindings = ["player1.weapon1.mesh", "player1.weapon2.mesh"];
@@ -450,6 +468,7 @@ mod tests {
             textures: Default::default(),
             meshes: Default::default(),
             bounds: Default::default(),
+            laid: Default::default(),
             language: String::new(),
             languages: vec![
                 [(text_id("loom.row"), "Trame".into())].into(),

@@ -7,7 +7,7 @@ import tempfile
 
 from ucfb import chunks, iter_all_archives, node_name
 from zero_hud_chunks2 import ArchiveBudget, checked_chunks
-from zero_hud_icon import equipment, extent, hard_skin, parts, pose_weapon, raster
+from zero_hud_icon import equipment, extent, parts, pose_weapon, raster
 from zero_model import material_textures
 from zero_outputs2 import check_existing, named_image_matches
 from zero_texture import SWBF2_DECODABLE, decode_texture, write_png
@@ -87,7 +87,7 @@ def named_models(names, sources, game, weapons):
         fields = list(checked_chunks(data, body, stop, budget))
         model = parts(data, fields, budget)
         models.setdefault(name, []).append(model)
-        if name not in weapons or not any(map(hard_skin, model)):
+        if name not in weapons:
             return
         # An override may supply only the mesh. Prefer its own placement,
         # then consult the shared HUD at most once for this map.
@@ -99,7 +99,9 @@ def named_models(names, sources, game, weapons):
             if installed is None:
                 installed = installed_weapon_placements(game)
             placements = installed
-        if name in placements and pose_weapon(data, body, stop, name, model):
+        if name in placements:
+            # The placement turns every weapon. Only a hard skin can need its bones placed first.
+            pose_weapon(data, body, stop, name, model)
             rotations[name] = weapon_rotation(name, placements)
 
     for data, sections in sources:
@@ -189,7 +191,7 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
     aliases = {}
     conflicting_models = ambiguous & (tags - models.keys())
     missing_diffuse = {}
-    extents = {}
+    extents, facings = {}, {}
     for name in sorted(tags):
         if name not in models:
             if name in bitmaps:
@@ -213,6 +215,8 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
         aliases[name] = key
         images[key] = projection
         extents[key] = extent(models[name][0], rotation)
+        if rotation:
+            facings[key] = rotation
         absent = {part["texture"].lower() for model in models[name] for part in model
                   if part["texture"] and part["texture"].lower() not in bitmaps}
         if absent:
@@ -222,6 +226,8 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
         "equipmentArt": EQUIPMENT_ART,
         "meshes": aliases, "missingDiffuse": missing_diffuse,
         "bounds": {key: box for key, box in sorted(extents.items()) if box},
+        # The HUD turn a picture already shows. The client lays down an upright weapon without one.
+        "facings": facings,
         "missing": {"textures": sorted(names - bitmaps.keys() - ambiguous),
                     "meshes": sorted(tags - aliases.keys() - conflicting_models)},
         "ambiguous": {"textures": sorted(ambiguous), "meshes": sorted(conflicting_models)},

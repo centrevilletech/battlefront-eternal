@@ -22,6 +22,41 @@ pub(super) fn read_image(path: &Path) -> Result<bfe_render::texture_image::Image
     bfe_render::texture_image::decode_png(&bytes, 4096)
 }
 
+/// Read a battle picture, laying down a weapon that stands on end ([`Catalog::lay_down`]).
+pub(super) fn read_laid(catalog: &Catalog, path: &Path) -> Result<bfe_render::texture_image::Image, String> {
+    let image = read_image(path)?;
+    Ok(match catalog.laid.get(path) {
+        Some(&ahead_right) => lay_down(&image, ahead_right),
+        None => image,
+    })
+}
+
+/// Swap a weapon picture's axes so its upper end points right (or left). It becomes solid like
+/// every turned weapon: an upright one keeps its texture's alpha, which is often its gloss.
+fn lay_down(image: &bfe_render::texture_image::Image, ahead_right: bool) -> bfe_render::texture_image::Image {
+    let (width, height) = (image.width as usize, image.height as usize);
+    let mut rgba = Vec::with_capacity(image.rgba.len());
+    for y in 0..width {
+        for x in 0..height {
+            let row = if ahead_right { height - 1 - x } else { x };
+            let at = 4 * (row * width + width - 1 - y);
+            let [r, g, b, a] = [0, 1, 2, 3].map(|i| image.rgba[at + i]);
+            rgba.extend([r, g, b, if a > 0 { 255 } else { 0 }]);
+        }
+    }
+    bfe_render::texture_image::Image { width: image.height, height: image.width, rgba }
+}
+
+/// A weapon's picture for the class cards.
+pub(super) fn card_picture(catalog: &Catalog, path: &Path) -> slint::Image {
+    if !catalog.laid.contains_key(path) {
+        return slint::Image::load_from_path(path).unwrap_or_default();
+    }
+    read_laid(catalog, path).map_or_else(|_| slint::Image::default(), |image| {
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&image.rgba, image.width, image.height))
+    })
+}
+
 pub struct ScreenArt {
     textures: HashMap<String, u32>,
     pub(super) assets: HashMap<u32, Asset>,

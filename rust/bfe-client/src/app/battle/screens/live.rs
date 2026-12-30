@@ -60,7 +60,10 @@ fn upload_rgba(bridge: &mut Bridge, w: u32, h: u32, rgba: &[u8]) -> Result<u32, 
 }
 
 fn upload(bridge: &mut Bridge, path: &Path) -> Result<(u32, u32, u32), String> {
-    let image = super::art::read_image(path)?;
+    upload_image(bridge, &super::art::read_image(path)?)
+}
+
+fn upload_image(bridge: &mut Bridge, image: &bfe_render::texture_image::Image) -> Result<(u32, u32, u32), String> {
     let id = upload_rgba(bridge, image.width, image.height, &image.rgba)?;
     Ok((id, image.width, image.height))
 }
@@ -92,7 +95,7 @@ impl Live {
         load_map_hud_catalog(root, map, catalog).map_err(|error| format!("map interface: {error}"))?;
         let mut art = ScreenArt::load_paced(catalog, fonts, solid, |path, resumed| {
             if resumed { bridge.r.core.state.reset(); }
-            upload(bridge, path)
+            upload_image(bridge, &super::art::read_laid(catalog, path)?)
         }).await?;
         // Look up the actual strip from the mission layout, including map
         // overrides. Its transparent margins can occupy most of the image.
@@ -111,7 +114,7 @@ impl Live {
                 let icons = class.weapon_ids.iter().map(|&id| {
                     let (slot, channel) = replicas.hud.weapon_loadout(id)?;
                     let path = catalog.loadout_picture(&slot.icon, &slot.icon_fallback, channel == 0)?;
-                    Some(images.entry(path).or_insert_with(|| slint::Image::load_from_path(path).unwrap_or_default()).clone())
+                    Some(images.entry(path).or_insert_with(|| super::art::card_picture(catalog, path)).clone())
                 }).map(Option::unwrap_or_default).collect();
                 weapon_icons.insert(class.class_name.clone(), icons);
             }
@@ -344,6 +347,9 @@ struct MapHudCatalog {
     meshes: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     bounds: std::collections::BTreeMap<String, [f64; 4]>,
+    /// The pictures that already show their HUD placement's turn.
+    #[serde(default)]
+    facings: std::collections::BTreeMap<String, [f64; 3]>,
 }
 
 /// Merge per-map class/weapon HUD icons prepared in `maps/<map>/hud/catalog.json`
@@ -380,11 +386,14 @@ fn load_map_hud_catalog(
         }
         active.textures.insert(key.to_ascii_lowercase(), child(folder, file)?);
     }
-    for (alias, target) in index.meshes {
-        active.meshes.insert(alias.to_ascii_lowercase(), target.to_ascii_lowercase());
-    }
     for (key, extent) in index.bounds {
         active.bounds.insert(key.to_ascii_lowercase(), extent);
+    }
+    for (alias, target) in &index.meshes {
+        active.meshes.insert(alias.to_ascii_lowercase(), target.to_ascii_lowercase());
+    }
+    for (alias, _) in index.meshes.iter().filter(|(_, target)| !index.facings.contains_key(*target)) {
+        active.lay_down(&alias.to_ascii_lowercase());
     }
     Ok(())
 }
@@ -392,6 +401,52 @@ fn load_map_hud_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_map_weapon_picture_standing_on_end_is_laid_along_its_row() {
+        use bfe_render::hud_model2::Layout;
+        let root = std::env::temp_dir().join(format!("bfe-map-hud-laid-{}", std::process::id()));
+        let folder = root.join("maps/tat2/hud");
+        std::fs::create_dir_all(&folder).unwrap();
+        let root = root.canonicalize().unwrap();
+        // Its muzzle is at the top and its sight on the right.
+        let upright = [[1, 1, 1, 9], [2, 2, 2, 0], [3, 3, 3, 9], [4, 4, 4, 9], [5, 5, 5, 9], [6, 6, 6, 9]].concat();
+        for name in ["reed", "fern", "post", "drum", "stray"] {
+            let mut encoder = png::Encoder::new(std::fs::File::create(folder.join(format!("{name}.png"))).unwrap(), 2, 3);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.write_header().unwrap().write_image_data(&upright).unwrap();
+        }
+        std::fs::write(folder.join("catalog.json"), br#"{
+            "textures":{"mesh.reed":"reed.png","mesh.fern":"fern.png","mesh.post":"post.png","mesh.drum":"drum.png","mesh.stray":"stray.png"},
+            "meshes":{"Reed":"mesh.reed","fern":"mesh.fern","post":"mesh.post","drum":"mesh.drum","stray":"mesh.stray"},
+            "bounds":{"mesh.reed":[-0.1,-1,0.3,2],"mesh.fern":[-0.1,-1,0.3,2],"mesh.post":[-0.1,-1,0.3,2],
+                "mesh.drum":[-0.1,-1,0.3,2],"mesh.stray":[-0.1,-1,0.3,2]},
+            "facings":{"mesh.post":[0,90,0]}}"#).unwrap();
+        let mut catalog = Catalog::default();
+        catalog.layout = Layout::read(br#"{"file":"1playerhud","entries":[
+            {"name":"Model3D","values":["player1weapon1mesh"],"children":[
+                {"name":"MeshInfo","values":["reed"],"children":[{"name":"rotation","values":[0.8,90.7,359.9]}]},
+                {"name":"MeshInfo","values":["post"],"children":[{"name":"rotation","values":[0,90,0]}]},
+                {"name":"MeshInfo","values":["drum"],"children":[{"name":"rotation","values":[10,26,7]}]}]},
+            {"name":"Model3D","values":["player1weapon2mesh"],"children":[
+                {"name":"MeshInfo","values":["fern"],"children":[{"name":"rotation","values":[0,270,0]}]}]}]}"#.as_slice(),
+            br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+        load_map_hud_catalog(&root, "tat2", &mut catalog).unwrap();
+        // The muzzle points right, or left where the placement turns the weapon the other way.
+        assert_eq!(catalog.bounds["mesh.reed"], [-1., -0.1, 2., 0.3]);
+        assert_eq!(catalog.bounds["mesh.fern"], [-2., -0.1, 1., 0.3]);
+        let read = |name: &str| super::super::art::read_laid(&catalog, &catalog.textures[name]).unwrap();
+        let pixels = |name: &str| read(name).rgba.chunks(4).map(|p| [p[0], p[3]]).collect::<Vec<_>>();
+        assert_eq!([read("mesh.reed").width, read("mesh.reed").height], [3, 2]);
+        assert_eq!(pixels("mesh.reed"), [[6, 255], [4, 255], [2, 0], [5, 255], [3, 255], [1, 255]]);
+        assert_eq!(pixels("mesh.fern"), [[2, 0], [4, 255], [6, 255], [1, 255], [3, 255], [5, 255]]);
+        // A picture prepared with its turn, one seen at a slant and one the HUD does not place stay.
+        for name in ["mesh.post", "mesh.drum", "mesh.stray"] {
+            assert_eq!(catalog.bounds[name], [-0.1, -1., 0.3, 2.], "{name}");
+            assert_eq!(read(name).rgba, upright, "{name}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn load_map_hud_catalog_merges_map_meshes_and_rejects_traversal() {
