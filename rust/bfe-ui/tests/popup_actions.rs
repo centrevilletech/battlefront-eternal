@@ -256,7 +256,7 @@ fn a_short_window_keeps_all_eight_pause_rows_between_the_title_and_back() {
         let plain = rows(None);
         for index in [0, 3, 7] {
             let focused = rows(Some(index));
-            let mut changed = plain.chunks_exact(640).zip(focused.chunks_exact(640))
+            let mut changed = plain.as_chunks::<640>().0.iter().zip(focused.as_chunks::<640>().0)
                 .enumerate().filter_map(|(y, (a, b))| (a[320] != b[320]).then_some(y));
             let top = changed.next().expect("no focus");
             let bottom = changed.next_back().unwrap();
