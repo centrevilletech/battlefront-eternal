@@ -4,8 +4,8 @@ use super::assign::{Assignments, GoalSpec};
 use super::melee::{Binding, BlockMode, MeleeInput, Wanted, FIRE, FIRE_SECONDARY};
 use super::regions::{region_center, GoalRegions};
 use super::table::{GoalArg, GoalKind, GoalSlots, GoalTable, StoredArg, GOAL_SLOTS, MAX_GOAL_HANDLE};
-use crate::ai::control::controller::{goal, CommandQueue, SourceGoal};
-use crate::ai::control::goal_orders::{is_goal_base, publish_base, retire_orders, set_base, Base, Change};
+use crate::ai::control::controller::{combat_mode, goal, CommandQueue, SourceGoal};
+use crate::ai::control::goal_orders::{free_for_posts, is_goal_base, publish_base, retire_orders, set_base, Base, Change};
 use crate::ai::nav::math::Vec3;
 
 pub(crate) mod arena;
@@ -334,6 +334,41 @@ fn a_bound_bot_runs_its_base_order_next() {
     assert!(is_goal_base(&q.pop_front()));
     q.latch = false;
     assert_eq!(set_base(&mut q, Base::Wait), Change::Kept);
+}
+
+#[test]
+fn a_players_order_or_a_goals_wait_keeps_a_bot_from_posts() {
+    let bound = |base| {
+        let mut q = CommandQueue::new();
+        set_base(&mut q, base);
+        q.pop_front();
+        q.latch = false;
+        q
+    };
+    assert!(free_for_posts(&CommandQueue::new()));
+    for order in [goal::FOLLOW, goal::HOLD] {
+        let mut q = bound(Base::Objective(2));
+        assert!(free_for_posts(&q));
+        assert!(q.prepend_two(q.current_copy(), SourceGoal::new(order)));
+        assert!(!free_for_posts(&q), "order {order} waits its turn");
+        q.pop_front();
+        assert!(!free_for_posts(&q), "order {order} runs");
+        q.current_done = true;
+        assert!(free_for_posts(&q), "order {order} ended, and his post comes next");
+    }
+    // A fight returns to the base order it interrupted.
+    for (base, free) in [(Base::Objective(2), true), (Base::Wait, false)] {
+        let mut q = bound(base);
+        assert_eq!(free_for_posts(&q), free);
+        assert!(q.prepend_two(q.current_copy(), SourceGoal::combat(combat_mode::TARGET, None, None)));
+        q.pop_front();
+        assert_eq!(free_for_posts(&q), free);
+    }
+    // The released controller's own wait is not a mission goal's.
+    let mut q = CommandQueue::new();
+    assert!(q.append(SourceGoal::new(goal::WAIT)));
+    q.pop_front();
+    assert!(free_for_posts(&q));
 }
 
 #[test]

@@ -66,30 +66,37 @@ post the map weighs 0 is still never chosen) and multiplies in:
 | Neutral post | x1.5 |
 | Standing destructible enemy objective (Hoth's generator, Geonosis' ships, Endor's bunker) | x2 |
 | Crowding | past 6 teammates already sent there who can take it, weight / (1 + (n - 6) / 6) |
-| A friendly post whose capture meter runs against its owner, and for 8 s after | a candidate at x2 (authored value, or 100 when it has none) |
+| A friendly post whose capture meter runs against its owner, and for 8 s after unless it changes hands | a candidate at x2 (authored value, or 100 when it has none) |
 
 With nothing worth drawing it falls back to Classic's uniform pick.
 
 Wherever Enhanced counts soldiers for a post, it counts as the capture rule
-does: living, on foot, and of a class that takes posts. The heroes of the 2004
-game and the crews of vehicles go along, but never fill a soldier's place.
+does: living, on foot, not grabbed, and of a class that takes posts. The heroes
+of the 2004 game and the crews of vehicles go along, but never fill a soldier's
+place. Nor does a soldier who cannot come: one under a player's follow or hold
+order, or a 2005 bot whose mission goal has him elsewhere.
 
-A post under attack also calls in up to 4 of its owner's (and friends') bots
-within 80 m (6 within 120 m in a 2005 battle), nearest first: on foot, not
-human, not fighting, not seated, not standing in another post's capture region
-and not defending another post under attack. The same post recruits again
-after 10 s. The capture meter is what the player sees on the HUD; no hidden
-enemy count is read.
+A post under attack also calls in up to 4 soldiers of its owner's (and
+friends') teams within 80 m (6 within 120 m in a 2005 battle), nearest first:
+free to come as above, not fighting, not standing in another post's capture
+region and not defending another post under attack. As many heroes, and friends
+who do not take posts for the owner's side, may come beside them. Each of the
+two calls is made again after 10 s at the earliest, and neither delays the
+other. The capture meter is what the player sees on the HUD; no hidden enemy
+count is read.
 
 The patrol asks every 5 s whether its post is now a spawn point, and draws
 another when it is. At a post under attack the same number of defenders stay
-instead (`Core::enhanced_holds`). Any beyond that number are free to go, and
-so is everyone once the attack is over.
+instead (`Core::enhanced_holds`). Any beyond that number go to another post if
+there is one to take, and so does everyone once the attack is over.
 
 Classic only answers once the post has gone neutral: up to 5 of the first 10
-bots found within 60 m. Enhanced looks past those ten, leaves the bots who are
-taking or defending another post to it, and sends up to 5 soldiers who can win
-the post back. Up to 5 heroes or crews may go with them.
+bots found within 60 m, for each team friendly to the last owner. Enhanced
+answers once for the side that lost it (`Core::enhanced_recapture`). It looks
+past those ten, leaves the bots who are taking or defending another post to it,
+and sends up to 5 soldiers who take posts for that side. Up to 5 heroes or
+crews may go with them. Locals friendly to both armies take posts for nobody,
+so they are not sent.
 
 A bot under a player's follow or hold order keeps it through all of this. A
 post he is given meanwhile waits until the order ends.

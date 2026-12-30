@@ -56,11 +56,13 @@ update before joining.
 
 **Enhanced command posts after Preview 505.** Revision `bfe-sim-72` changes
 which bots Enhanced sends to a command post, in both games:
-- Only living soldiers on foot whose class takes posts count toward the
-  crowd at a post, its defenders and the soldiers sent to win it back.
-- The defenders a post needs stay while it is under attack.
+- Only soldiers the capture rule would count, and whose orders leave them free
+  to come, count toward the crowd at a post, its defenders and the soldiers
+  sent to win it back. Heroes who cannot take posts have a limit of their own.
+- The defenders a post needs stay while it is under attack. The threat ends
+  when the post changes hands.
 - A post that turned neutral no longer pulls bots off a post they are taking
-  or defending.
+  or defending, and only the side that lost it answers.
 - In Battlefront (2004), a bot keeps a player's follow or hold order when a
   post changes hands. Battlefront II missions with scripted bot goals already
   did this.

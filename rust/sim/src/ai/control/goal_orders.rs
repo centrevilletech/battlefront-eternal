@@ -67,6 +67,13 @@ pub fn is_goal_attack(order: &SourceGoal) -> bool { order.kind == goal::COMBAT &
 /// released objective flow.
 fn is_base(order: &SourceGoal) -> bool { is_goal_base(order) || order.kind == goal::OBJECTIVE }
 
+/// Whether a bot's orders leave him to serve a command post: no player's order runs or waits its turn, and no
+/// mission goal has him wait in place of a post.
+pub(crate) fn free_for_posts(orders: &CommandQueue) -> bool {
+    let waits = |order: &SourceGoal| is_goal_base(order) && order.kind == goal::WAIT;
+    !orders.under_order() && !(waits(&orders.current) && !orders.current_done) && !orders.queue.iter().any(waits)
+}
+
 /// Base orders that make the controller do the same thing.
 fn same_base(a: &SourceGoal, b: &SourceGoal) -> bool {
     a.kind == b.kind && if a.kind == goal::OBJECTIVE { a.post == b.post } else { is_goal_base(a) == is_goal_base(b) }

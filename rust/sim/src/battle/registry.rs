@@ -10,6 +10,7 @@ pub trait Targets { fn member(&mut self, s: &Store, key: Key) -> Member; }
 #[derive(Default)]
 pub struct Registry { captures: Vec<Option<bool>> }
 impl Registry {
+    pub const fn new() -> Self { Self { captures: Vec::new() } }
     pub fn class(&mut self, def: DefId, captures: bool) {
         self.captures.resize(self.captures.len().max(def.0 as usize + 1), None);
         self.captures[def.0 as usize] = Some(captures);

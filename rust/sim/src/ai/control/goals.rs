@@ -588,6 +588,8 @@ pub struct Objectives {
     pub threat_at: Vec<(usize, f64)>,
     /// Team and authored-name identity -> last recruit (Enhanced).
     pub recruit_at: Vec<(RecruitKey, f64)>,
+    /// The same for those who come along and cannot take the post (Enhanced).
+    pub support_at: Vec<(RecruitKey, f64)>,
     pub poll_at: f64,
     /// Enhanced 2005: each post's last owner (0 never owned), read once a second.
     pub last_owner: Vec<f64>,
@@ -595,10 +597,10 @@ pub struct Objectives {
 
 impl Objectives {
     pub fn classic() -> Self {
-        Objectives { enhanced: false, threat_at: Vec::new(), recruit_at: Vec::new(), poll_at: 0.0, last_owner: Vec::new() }
+        Objectives { enhanced: false, threat_at: Vec::new(), recruit_at: Vec::new(), support_at: Vec::new(), poll_at: 0.0, last_owner: Vec::new() }
     }
     pub fn enhanced() -> Self {
-        Objectives { enhanced: true, threat_at: Vec::new(), recruit_at: Vec::new(), poll_at: 0.0, last_owner: Vec::new() }
+        Objectives { enhanced: true, threat_at: Vec::new(), recruit_at: Vec::new(), support_at: Vec::new(), poll_at: 0.0, last_owner: Vec::new() }
     }
 }
 
