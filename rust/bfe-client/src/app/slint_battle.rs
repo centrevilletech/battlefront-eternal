@@ -1592,6 +1592,7 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
                 bfe_battle_ui::pause::PauseRestartMode::Hidden
             )) + usize::from(battle.pause_menu.show_player_list)
         };
+        let (bh, gap) = if n >= 8 && h < 560. { (h * 0.065, h * 0.01) } else { (bh, gap) };
         let rows_h = (n as f64 * bh + n.saturating_sub(1) as f64 * gap + 8.).max(0.);
         let heading_y = pad_top + (avail_h - (heading_h + head_gap + rows_h)) * 0.5;
         let top = heading_y + heading_h + head_gap + 4.;

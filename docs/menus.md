@@ -355,7 +355,10 @@ On the 2004 page the released controls work as follows.
   turned 25 degrees at the safe area's
   (0.6, 0.5), 20 units down; BACK at the bottom left. Nothing is dimmed.
   RESUME GAME is focused each time it opens. Online, RESTART MISSION is
-  hidden and PLAYER LIST is shown.
+  hidden and PLAYER LIST is shown. A soldier on foot in offline Battlefront
+  II also gets FREE CAMERA below OPTIONS: it closes the menu and lets the
+  player look around while the battle stays paused. Eight rows get shorter
+  in a window under 560 pixels high, so all of them stay on screen.
 - **Finding friends.** Open PLAYER LIST, select a player and choose MARK
   FRIEND. Use UNMARK FRIEND to clear the star. Only you see the mark, and
   it lasts for this battle. In both games a chevron points to a visible

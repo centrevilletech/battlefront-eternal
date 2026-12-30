@@ -878,8 +878,12 @@ export component BattleScoreboardScreen inherits Rectangle {
 component PauseMainBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    property <length> rows-height: BattleModel.pause-main-rows.length * Theme.button-height
-        + max(0, BattleModel.pause-main-rows.length - 1) * Theme.bfe-gap + 8px;
+    // With eight rows, keep the first and last in reach in a short window.
+    property <bool> tight: BattleModel.pause-main-rows.length >= 8 && root.height < 560px;
+    property <length> row-height: root.tight ? 6.5 * Theme.vh : Theme.button-height;
+    property <length> gap: root.tight ? Theme.vh : Theme.bfe-gap;
+    property <length> rows-height: BattleModel.pause-main-rows.length * root.row-height
+        + max(0, BattleModel.pause-main-rows.length - 1) * root.gap + 8px;
     property <length> pad-top: 7 * Theme.vh;
     property <length> pad-bottom: Theme.frame-bottom;
     property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
@@ -898,10 +902,12 @@ component PauseMainBody inherits Rectangle {
         x: (root.width - self.width) * 0.5;
         y: heading.y + heading.height + root.head-body-gap + 4px;
         width: min(max(root.button-width, m-pause.preferred-width), 86 * Theme.vw - 16px);
-        spacing: Theme.bfe-gap;
+        spacing: root.gap;
 
         for item[idx] in BattleModel.pause-main-rows : PageButton {
             width: parent.width;
+            height: root.row-height;
+            compact: root.tight;
             label: item.label;
             disabled: !item.enabled;
             motion-leaving: root.leaving;
