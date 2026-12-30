@@ -22,6 +22,7 @@ type Served = fn(&mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError>;
 pub(super) fn served(name: &str) -> Option<Served> {
     Some(match name {
         "GetCommandPostBleedValue" => get_command_post_bleed_value,
+        "GetCommandPostTeam" => get_command_post_team,
         "SetBleedRate" => set_bleed_rate,
         "GetBleedRate" => get_bleed_rate,
         "GetNumTeamMembersAlive" => get_num_team_members_alive,
@@ -190,6 +191,17 @@ fn post_name(ctx: &mut ScriptCallCtx<'_, HostState>, idx: usize) -> Option<Strin
         }
         _ => None,
     }
+}
+
+/// `GetCommandPostTeam(post)`: the team that holds the post; nil for no such post.
+fn get_command_post_team(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<(), ScriptError> {
+    charge(ctx)?;
+    let object = super::host_api::resolve_authoritative_object(ctx, 0, "GetCommandPostTeam")?;
+    let team = object.and_then(|object| with_actions(|a| {
+        a.command_post(&object)?;
+        a.object_team(&object).ok()
+    }).flatten());
+    ctx.push_return(team.map_or(ScriptValue::Nil, |team| ScriptValue::Number(team as f32)))
 }
 
 /// `GetCommandPostBleedValue(post, team)`: the post's bleed value for the side the team's name selects;

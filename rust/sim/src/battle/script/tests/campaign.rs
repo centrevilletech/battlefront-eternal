@@ -585,6 +585,48 @@ fn a_rebuilt_command_post_delivers_named_callbacks_by_name_and_by_handle() {
 }
 
 #[test]
+fn a_captured_post_comes_by_the_name_the_script_chose() {
+    let ret = abc(27, 0, 1, 0);
+    // function(post) if post == "cp" then AddTeamPoints(GetCommandPostTeam(post), 10) end end
+    let captured = chunk(&[
+        abc(21, 0, 0, 128 + 2), abx(20, 0, 131_071 + 6),
+        abx(5, 1, 0), abx(5, 2, 1), abc(0, 3, 0, 0), abc(25, 2, 2, 2), abx(1, 3, 3), abc(25, 1, 3, 1), ret,
+    ], &["AddTeamPoints", "GetCommandPostTeam", "cp"], &[10.], 1, &[]);
+    // function(post) if post == "cp" then AddTeamPoints(2, 1) end end
+    let neutralized = chunk(&[
+        abc(21, 0, 0, 128 + 1), abx(20, 0, 131_071 + 4),
+        abx(5, 1, 0), abx(1, 2, 2), abx(1, 3, 3), abc(25, 1, 3, 1), ret,
+    ], &["AddTeamPoints", "cp"], &[2., 1.], 1, &[]);
+    let setup = chunk(&[
+        abx(5, 0, 0), abx(34, 1, 0), abc(25, 0, 2, 1),
+        abx(5, 0, 1), abx(34, 1, 1), abc(25, 0, 2, 1), ret,
+    ], &["OnFinishCapture", "OnFinishNeutralize"], &[], 0, &[captured, neutralized]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup]);
+    // A post alone, and one whose building has its name.
+    for built in [false, true] {
+        let mut w = synthetic_world();
+        spawn_soldier(&mut w, 1., true);
+        let building = built.then(|| add_test_building(&mut w, 0, "cp", 2., f64::INFINITY));
+        let post = w.sim.store.post.insert(Post {
+            active: true, team: 2., building: building.as_ref().map(|b| b.0), neutralize_time: 1., capture_time: 1.,
+            capture: Some(Built { r#type: RegionType::Sphere, radius: 5., ..Default::default() }),
+            ..Default::default()
+        });
+        w.sim.store.command_posts.posts.push(post);
+        let objects = [Some(ObjectHandle::Post(SpawnPost::Post(post))), building.map(|b| ObjectHandle::Prop(b.1))]
+            .into_iter().flatten().map(|object| NamedObject { object, name: Some("cp".into()), class: None }).collect();
+        admit_test_script(&mut w, probe_chain("herald", &script), Default::default(), "c", None, objects);
+        for (team, points) in [(0., [0, 1]), (1., [10, 1]), (1., [10, 1])] {
+            tick_world(&mut w, 1.);
+            assert_eq!(w.sim.store.post.get(post).unwrap().team, team, "built {built}");
+            assert_eq!(&w.event_rules().unwrap().team_points()[1..=2], &points, "built {built}");
+        }
+        let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+        assert!(diagnostics.errors.is_empty(), "{diagnostics:?}");
+    }
+}
+
+#[test]
 fn repair_names_the_repairer_and_a_rebuilt_object_initializes_once() {
     use crate::ordnance::defs::{ExplosionDef, Field};
     let mut w = synthetic_world();

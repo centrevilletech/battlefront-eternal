@@ -412,9 +412,11 @@ A 2005 Conquest runs on the game's own scripts. Capture and neutralize are the s
 (`battle::posts`); the mission listens and steers. These calls are served when a mission calls them (through the
 unknown-global path) rather than set as globals, so a mission that never calls them keeps its script state:
 
-- `OnFinishCapture(callback)` and `OnFinishNeutralize(callback)` call back with the post and a table of the
-  characters holding it (empty: not tracked); `OnCommandPostKill(callback)` with the post and its killer (nil: not
+- `OnFinishCapture(callback)` and `OnFinishNeutralize(callback)` call back with the post's name, which every object
+  call takes, and a table of the characters holding it (empty: not tracked). A post that shares its name with another
+  object comes as an object instead. `OnCommandPostKill(callback)` with the post and its killer (nil: not
   tracked); `OnCommandPostRespawn(callback)` with the post. Each has its `Release` form.
+- `GetCommandPostTeam(post)` is the team that holds a post, or nil where there is no such post.
 - `GetCommandPostBleedValue(post, team)` is the post's prepared bleed value for the side the team's `SetTeamName`
   selects (neutral, alliance, empire, republic, cis, any other name, heroes, villains).
 - `SetBleedRate(team, rate)` and `GetBleedRate(team)` keep the team's rate (for the HUD); the battle takes no ticket

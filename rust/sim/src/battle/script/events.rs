@@ -350,10 +350,21 @@ fn dispatch_single_event(
         }
         PendingEvent::Post { object, family } | PendingEvent::NamedPost { object, family } => {
             if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
-            let post = ensure_object_userdata(ctx, object)?;
+            let holding = matches!(family, ListenerFamily::FinishCapture | ListenerFamily::FinishNeutralize);
+            // The game hands a captured or neutralized post over by its name, so a script can compare it
+            // with one it chose. A post without a name of its own stays an object.
+            let name = with_actions(|a| {
+                let name = a.object_name(&object).ok()?.to_owned();
+                let named = a.find_object(&name).ok()?;
+                let same = a.command_post(&named).is_some() && a.command_post(&named) == a.command_post(&object);
+                same.then_some(name)
+            }).flatten().filter(|_| holding);
+            let post = match name {
+                Some(name) => ScriptValue::String(ctx.vm_mut().intern_bytes(name.as_bytes())?),
+                None => ensure_object_userdata(ctx, object)?,
+            };
             // Capture and neutralize name who holds the post (a table of characters: none known here);
             // a destroyed post its killer (not known either); a post back, the post alone.
-            let holding = matches!(family, ListenerFamily::FinishCapture | ListenerFamily::FinishNeutralize);
             let (context, kept) = if holding {
                 let table = ScriptValue::Table(ctx.vm_mut().create_table()?);
                 (table, Some(ctx.vm_mut().create_ref(table)?))

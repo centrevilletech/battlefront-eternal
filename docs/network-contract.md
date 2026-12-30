@@ -87,6 +87,12 @@ Battlefront II mission script can bring in a player who has chosen his class and
 waits, at a point of its own, as it could a bot. Before, it could not, and he
 waited forever where his team had no post. The wire layout is unchanged.
 
+**Captured posts in scripts after Preview 506.** From `bfe-sim-69`, a
+Battlefront II mission script learns of a captured or neutralized command post
+by the post's name, as in the original game, and can compare it with the post
+it chose. Before, it received an object, and a mission that made the comparison
+never counted a capture. The wire layout is unchanged.
+
 **Soldiers at damage regions after Preview 506.** From `bfe-sim-69`, a
 Battlefront II damage region tests a soldier as a sphere about the middle of his
 body, as in the original game: it reaches 0.46 m under the feet of a standing
