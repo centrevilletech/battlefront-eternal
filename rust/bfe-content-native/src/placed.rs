@@ -10,9 +10,11 @@ use bfe_content::{
 use serde_json::{json, Value};
 use std::rc::Rc;
 
+mod bounds;
 mod colours;
 pub mod birds;
 pub mod fish;
+pub use bounds::PosedBounds;
 pub use colours::VertexColours;
 
 /// One immutable batch recipe per look, with each batch's vertex colours.
