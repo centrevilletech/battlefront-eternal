@@ -652,7 +652,8 @@ pub mod camera_frame {
     pub const TURRET_CANONICAL_EYE: usize = 375;
     pub const TURRET_BOUNDS: usize = 376;
     pub const TURRET_HAS_BOUNDS: usize = 382;
-    pub const STRIDE: usize = 383;
+    pub const SOLDIER_CLASSIC: usize = 383;
+    pub const STRIDE: usize = 384;
 }
 pub mod camera_command {
     pub const KIND: usize = 0;

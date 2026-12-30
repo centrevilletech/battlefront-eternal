@@ -269,6 +269,8 @@ or on a server, can mix battles from both.
   STARFIGHTER FIELD OF VIEW (75% to 150% of each vehicle's, turret's and
   starfighter's own view) and WEAPON FOLLOWS FIELD OF VIEW (off by default,
   so your first-person weapon keeps its size).
+- **On-foot camera (2004).** **Options > Video > ON-FOOT CAMERA**: Enhanced
+  keeps up with your soldier at once; Classic trails him as the original did.
 - **Controllers.** Xbox-style and PlayStation controllers work in the menus
   and in battle, with a default layout for each game after its console
   controls ([controller layouts](docs/controllers.md)). **Options >

@@ -525,13 +525,14 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 25] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 26] = [
     "utilityBindings",
     "monitor",
     "enhanceModAudio",
     "serverBrowserPrivacy",
     "alwaysUseRelay",
     "bloomSwbf2",
+    "footCamera",
     "reticleEffects",
     "spawnCountEffects",
     "saberEffects",
@@ -595,7 +596,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 88] = [
+pub const DEFAULTS: [SettingDefault; 89] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -675,6 +676,8 @@ pub const DEFAULTS: [SettingDefault; 88] = [
     SettingDefault::s("terrainDetail", "enhanced"),
     // 30. Post-death camera (`"classic"` framing vs. `"enhanced"` kill-shot replay).
     SettingDefault::s("deathCamera", "enhanced"),
+    // The 2004 third-person camera on foot: trailing him (`"classic"`) or keeping up at once (`"enhanced"`).
+    SettingDefault::s("footCamera", "enhanced"),
     // 30a. The 2004 aiming reticles: sharp traced outlines and state motion (`"classic"` vs. `"enhanced"`).
     SettingDefault::s("reticleEffects", "enhanced"),
     // 30a2. The 2005 spawn wave count in a server battle: still, as the game shows it (`"classic"`), or moving
@@ -1995,7 +1998,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 88);
+        assert_eq!(DEFAULTS.len(), 89);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");
@@ -2033,6 +2036,21 @@ mod tests {
         assert_eq!(s.get_string("dynamicResolution"), "30");
         assert!((s.get_f64("upscaleSharpness") - 0.4).abs() < 1e-9);
         assert_eq!(s.get_string("deathCamera"), "enhanced");
+    }
+
+    #[test]
+    fn the_foot_camera_starts_enhanced_and_saves_only_a_change() {
+        let mut s = Settings::new();
+        assert_eq!(s.get_string("footCamera"), "enhanced");
+        assert!(!s.to_desktop_snapshot().values.contains_key("footCamera"));
+        let old = r#"{"complete":true,"values":{"deathCamera":"classic"}}"#;
+        assert_eq!(Settings::from_json_str(old).get_string("footCamera"), "enhanced");
+        s.set("footCamera", "classic");
+        let saved = serde_json::to_string(&s.to_desktop_snapshot()).unwrap();
+        assert_eq!(Settings::from_json_str(&saved).get_string("footCamera"), "classic");
+        // The video presets leave it as the player set it.
+        s.set("performancePreset", "minimum");
+        assert_eq!(s.get_string("footCamera"), "classic");
     }
 
     #[test]

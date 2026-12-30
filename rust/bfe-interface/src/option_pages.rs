@@ -383,6 +383,7 @@ fn build_option_items(page: &str, settings: &Settings, ctx: &OptionsContext) -> 
         }
         if matches!(spec.key, "exhaustEffects" | "rocketEffects" | "saberEffects") && ctx.battle_family != Some(GameFamily::Swbf2)
             || spec.key == "spawnCountEffects" && ctx.battle_family == Some(GameFamily::Swbf1)
+            || spec.key == "footCamera" && ctx.battle_family == Some(GameFamily::Swbf2)
         {
             continue;
         }
@@ -1336,6 +1337,7 @@ mod tests {
             // One AIMING RETICLE for both games' reticles.
             assert!(rows.iter().any(|row| row.id == "reticleEffects"));
             assert_eq!(rows.iter().any(|row| row.id == "spawnCountEffects"), family != Some(GameFamily::Swbf1));
+            assert_eq!(rows.iter().any(|row| row.id == "footCamera"), family != Some(GameFamily::Swbf2));
         }
     }
 
@@ -1942,7 +1944,7 @@ mod tests {
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            assert_eq!(opts.items.len(), 46);
+            assert_eq!(opts.items.len(), 47);
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "renderer");
             assert_eq!(opts.items[2].id, "fullscreen");
@@ -1955,8 +1957,9 @@ mod tests {
             assert_eq!(opts.items[12].id, FIELD_OF_VIEW_RESET);
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
             assert!(!opts.items.iter().any(|row| matches!(&*row.id, "exhaustEffects" | "rocketEffects" | "saberEffects")));
-            assert_eq!(opts.items[43].id, "deathCamera");
-            assert_eq!(opts.items[44].id, "reticleEffects");
+            assert_eq!(opts.items[43].id, "footCamera");
+            assert_eq!(opts.items[44].id, "deathCamera");
+            assert_eq!(opts.items[45].id, "reticleEffects");
         } else {
             return Err("expected Options widget on videoPage".into());
         }
