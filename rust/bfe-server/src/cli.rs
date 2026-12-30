@@ -1,5 +1,6 @@
 //! Command line of `bfeserver`: what each flag does, and the help text that says so.
 
+use bfe_online::gameplay_rules::{self, Rule};
 use std::path::PathBuf;
 
 pub const USAGE: &str = "\
@@ -37,6 +38,9 @@ Battle rules for this run (over config.json, which keeps its own values):
                              spawns, or (countdown) for --bot-hold-seconds from the
                              first player in; off starts as always (\"botHold\")
   --bot-hold-seconds SECONDS the countdown's length, 1 to 60 (\"botHoldSeconds\")
+  --controller-aim-assist on|off
+                             slow the right stick over a visible enemy, for controller
+                             players who have Aim Assist on (\"padAimAssist\")
   Each takes its value after a space or an equals sign (--spawn-wave=5).
 
 Environment:
@@ -91,6 +95,8 @@ pub struct RuleFlags {
     pub randomize: Option<bool>,
     pub bot_hold: Option<String>,
     pub bot_hold_seconds: Option<u8>,
+    /// Optional gameplay rules turned on or off.
+    pub gameplay_rules: gameplay_rules::Overrides,
 }
 
 impl RuleFlags {
@@ -114,7 +120,22 @@ impl RuleFlags {
         if let Some(seconds) = self.bot_hold_seconds {
             config.bot_hold_seconds = u32::from(seconds);
         }
+        config.gameplay_rules = gameplay_rules::effective(&config.gameplay_rules, Some(&self.gameplay_rules));
     }
+}
+
+// `on` or `off` for `flag`.
+fn on_off(flag: &str, value: Option<String>) -> Result<bool, String> {
+    match value.as_deref() {
+        Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(other) if !other.starts_with("--") => Err(format!("{flag} takes on or off, not \"{other}\"")),
+        _ => Err(format!("missing value for {flag} (on or off)")),
+    }
+}
+
+fn gameplay_rule(flag: &str) -> Option<Rule> {
+    Rule::ALL.into_iter().find(|rule| rule.flag() == flag)
 }
 
 // A whole number of seconds from 0 to `max` for `flag`.
@@ -132,7 +153,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
     let mut rules = RuleFlags::default();
     // `--flag=value` is the same as `--flag value` for the flags that take a value.
     let args = args.into_iter().flat_map(|arg| match arg.split_once('=') {
-        Some((flag, value)) if matches!(flag, "--team-damage" | "--spawn-protection" | "--spawn-wave" | "--randomize" | "--bot-hold" | "--bot-hold-seconds" | "--since") => {
+        Some((flag, value)) if matches!(flag, "--team-damage" | "--spawn-protection" | "--spawn-wave" | "--randomize" | "--bot-hold" | "--bot-hold-seconds" | "--since") || gameplay_rule(flag).is_some() => {
             vec![flag.to_string(), value.to_string()]
         }
         _ => vec![arg],
@@ -141,14 +162,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Cli { command: Command::Help, dir, rules }),
-            "--team-damage" => {
-                rules.team_damage = Some(match it.next().as_deref() {
-                    Some("on") => true,
-                    Some("off") => false,
-                    Some(other) if !other.starts_with("--") => return Err(format!("--team-damage takes on or off, not \"{other}\"")),
-                    _ => return Err("missing value for --team-damage (on or off)".to_string()),
-                })
-            }
+            "--team-damage" => rules.team_damage = Some(on_off(&arg, it.next())?),
             "--spawn-protection" => rules.spawn_protection = Some(seconds(&arg, it.next(), 10)?),
             "--spawn-wave" => rules.spawn_wave = Some(seconds(&arg, it.next(), 30)?),
             // On by itself; `on` or `off` after it say which (off turns a config file's order back).
@@ -210,7 +224,9 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
                 dir = Some(non_empty_dir(&value)?);
             }
             other => {
-                if let Some(value) = other.strip_prefix("--dir=") {
+                if let Some(rule) = gameplay_rule(other) {
+                    rules.gameplay_rules.insert(rule, on_off(other, it.next())?);
+                } else if let Some(value) = other.strip_prefix("--dir=") {
                     dir = Some(non_empty_dir(value)?);
                 } else {
                     return Err(format!("unknown argument: {other}"));
@@ -301,6 +317,25 @@ mod tests {
         assert_eq!(p(&["--serve", "--bot-hold", "maybe"]).unwrap_err(), "--bot-hold takes off, firstPlayer or countdown, not \"maybe\"");
         assert_eq!(p(&["--serve", "--team-damage", "maybe"]).unwrap_err(), "--team-damage takes on or off, not \"maybe\"");
         assert_eq!(p(&["--players", "--since=2026-11-01"]).unwrap().command, Command::Players(Some("2026-11-01".into())));
+    }
+
+    // Each optional gameplay rule has a flag of its own, listed in the help, that turns it on or
+    // off over config.json for this run.
+    #[test]
+    fn every_gameplay_rule_has_a_flag_over_the_configuration() {
+        for rule in Rule::ALL {
+            assert!(USAGE.contains(&format!("{} on|off", rule.flag())) && USAGE.contains(&format!("(\"{}\")", rule.key())));
+            let mut config = crate::config::ServerConfig::default();
+            p(&["--serve", rule.flag(), "on"]).unwrap().rules.apply(&mut config);
+            assert_eq!(config.gameplay_rules, gameplay_rules::Rules::from([rule]));
+            p(&["--serve"]).unwrap().rules.apply(&mut config);
+            assert!(config.gameplay_rules.contains(&rule), "nothing given keeps the file's choice");
+            p(&["--serve", &format!("{}=off", rule.flag())]).unwrap().rules.apply(&mut config);
+            assert!(config.gameplay_rules.is_empty());
+            for bad in [&["--serve", rule.flag()][..], &["--serve", rule.flag(), "1"], &["--serve", rule.flag(), "--serve"], &[rule.flag(), "on"]] {
+                assert!(p(bad).is_err(), "{bad:?}");
+            }
+        }
     }
 
     // Who played: the report, with or without a first day.

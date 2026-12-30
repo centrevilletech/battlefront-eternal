@@ -42,6 +42,9 @@ impl Place {
                 _ => {}
             }
         }
+        for rule in &config.gameplay_rules {
+            scenario.gameplay_rules.entry(*rule).or_insert(true);
+        }
         Some(scenario)
     }
 
@@ -331,7 +334,7 @@ mod tests {
             "rotationScenarios": {
                 "swbf2/yard:cw:con": [
                     {"id": 11, "displayName": "Old yard", "label": "Daybreak", "heroes": true},
-                    {"id": 12, "label": "Foot patrol", "heroes": false}
+                    {"id": 12, "label": "Foot patrol", "heroes": false, "gameplayRules": {"padAimAssist": true}}
                 ],
                 "swbf2/yard:cw:1flag": [{"id": 13, "ctfScore": 5}]
             },
@@ -368,6 +371,7 @@ mod tests {
             assert_eq!(next.query.contains("&limit=5&"), limit.is_some());
             assert!(!next.query.contains("&limit=9"));
             assert!(!next.query.contains("Daybreak"));
+            assert_eq!(next.query.contains("&padAimAssist=1"), id == Some(12), "one entry's own rule");
             let admitted = rotation.take_ready(now + Duration::from_secs(60)).unwrap();
             assert_eq!(admitted.config.active_scenario().map(|s| s.id), id);
             assert!(rotation.take_ready(now + Duration::from_secs(60)).is_none());

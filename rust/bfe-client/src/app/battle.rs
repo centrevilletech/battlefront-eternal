@@ -2406,7 +2406,7 @@ impl BattleController {
         settings: &AppSettingsStore,
         textures:crate::scene::TextureOptions,
         cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        mut on_map: impl FnMut(GameFamily, &str, Option<&Path>),
+        mut on_map: impl FnMut(&crate::online::selection::Selection, Option<&Path>),
     ) -> Result<OnlineAdmission, String> {
         // A listing that names a game this build cannot play (or two games) is refused before
         // the server is contacted; the server's fresh reply is checked again below.
@@ -2457,7 +2457,7 @@ impl BattleController {
                 |ready| ready.0.next.as_ref().map(|next| next.query.clone()),
                 |next| {
                     if let Ok(next) = crate::online::selection::Selection::announced(next) {
-                        on_map(next.family, &next.map, None);
+                        on_map(&next, None);
                     }
                 },
             );
@@ -2487,15 +2487,15 @@ impl BattleController {
                 // Signalling checks the announced query before it reaches this callback.
                 &mut |query| {
                     if let Ok(next) = crate::online::selection::Selection::announced(query) {
-                        on_map(next.family, &next.map, None);
+                        on_map(&next, None);
                     }
                 },
             )?;
-            on_map(selection.family, &selection.map, None);
+            on_map(&selection, None);
             let mut selection = selection;
             let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
             if played.root != content_dir {
-                on_map(selection.family, &selection.map, Some(&played.root));
+                on_map(&selection, Some(&played.root));
             }
             let language = settings.audio_language(selection.family);
             let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &language)?;
@@ -2510,12 +2510,12 @@ impl BattleController {
                 played,
             });
         };
-        on_map(selection.family, &selection.map, None);
+        on_map(&selection, None);
 
         // A battle on a server's mod map reads the player's copy of that mod.
         let played = crate::online::info::session_root_held(content_dir, &server_info, &selection);
         if played.root != content_dir {
-            on_map(selection.family, &selection.map, Some(&played.root));
+            on_map(&selection, Some(&played.root));
         }
         let language = settings.audio_language(selection.family);
         let graphics = online_scene(&played.root, &server_info, &mut selection, textures, &language)?;
@@ -6378,7 +6378,7 @@ mod tests {
         let settings = AppSettingsStore::load(crate::app::settings::current_desktop_paths());
         let textures = crate::scene::TextureOptions { compressed: false, max_size: 256, capabilities: 0 };
         let started = std::time::Instant::now();
-        let mut joined = BattleController::prepare_online(&content, launch, None, &settings, textures, Default::default(), |_, _, _| {}).unwrap();
+        let mut joined = BattleController::prepare_online(&content, launch, None, &settings, textures, Default::default(), |_, _| {}).unwrap();
         assert!(started.elapsed() < std::time::Duration::from_secs(8), "{:?}", started.elapsed());
         assert_eq!(joined.target, format!("{}{id}", crate::online::info::LISTED));
         while !joined.endpoint.ready() {
@@ -7172,7 +7172,7 @@ mod family_tests {
             let textures = crate::scene::TextureOptions { compressed: false, max_size: 0, capabilities: 0 };
             let root = std::path::Path::new("/nonexistent/content");
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, cancelled, |_, _, _| {});
+            let prepared = BattleController::prepare_online(root, launch, None, &settings, textures, cancelled, |_, _| {});
             if let Some(responder) = responder {
                 responder.join().unwrap();
                 let admission = prepared.unwrap_or_else(|refused| panic!("{refusing}: {refused}"));

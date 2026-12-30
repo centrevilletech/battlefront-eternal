@@ -351,6 +351,9 @@ pub struct HostOptions {
     /// 60), with a `bot_hold` of `"countdown"`. Unset: the server's ten.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_hold_seconds: Option<u32>,
+    /// The host page's optional gameplay rules that are on, each its own key in `config.json`.
+    #[serde(default)]
+    pub gameplay_rules: bfe_online::gameplay_rules::Rules,
 }
 
 /// The Conquest, Capture the Flag, Space Assault and Hunt pages' values a host passes to its
@@ -459,6 +462,7 @@ impl Serialize for HostOptions {
             self.spawn_wave.is_some_and(|n| n <= 30 && n != 15),
             self.bot_hold.as_deref().is_some_and(|mode| matches!(mode, "firstPlayer" | "countdown")),
             self.bot_hold.as_deref() == Some("countdown") && self.bot_hold_seconds.is_some_and(|n| (1..=60).contains(&n) && n != 10),
+            !self.gameplay_rules.is_empty(),
         ];
         let mut out = serializer.serialize_struct("HostOptions", 6 + optional.iter().filter(|written| **written).count())?;
         out.serialize_field("name", &self.name)?;
@@ -498,6 +502,7 @@ impl Serialize for HostOptions {
         optional!(optional[18], "spawnWave", &self.spawn_wave);
         optional!(optional[19], "botHold", &self.bot_hold);
         optional!(optional[20], "botHoldSeconds", &self.bot_hold_seconds);
+        optional!(optional[21], "gameplayRules", &self.gameplay_rules);
         out.end()
     }
 }
@@ -536,6 +541,7 @@ impl Default for HostOptions {
             spawn_wave: None,
             bot_hold: None,
             bot_hold_seconds: None,
+            gameplay_rules: Default::default(),
         }
     }
 }
@@ -723,6 +729,9 @@ impl HostOptions {
                     obj.insert("botHoldSeconds".to_string(), json!(seconds));
                 }
             }
+        }
+        for rule in &self.gameplay_rules {
+            obj.insert(rule.key().to_string(), Value::Bool(true));
         }
 
         Value::Object(obj)
@@ -2443,6 +2452,24 @@ mod tests {
                 assert!(!serialized.contains("botHold"), "{serialized}");
                 assert!(odd.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL).get("botHold").is_none());
             }
+        }
+    }
+
+    // A rule the host turned on is one key of the server's config; none is written while off, so
+    // the options and the file are the ones of a host without the rules.
+    #[test]
+    fn gameplay_rules_reach_the_servers_config_only_when_on() {
+        use bfe_online::gameplay_rules::{Rule, Rules};
+        let config = |opts: &HostOptions| opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        let off = HostOptions::default();
+        assert!(!serde_json::to_string(&off).unwrap().contains("gameplayRules"));
+        for rule in Rule::ALL {
+            let on = HostOptions { gameplay_rules: Rules::from([rule]), ..HostOptions::default() };
+            let mut written = config(&on);
+            assert_eq!(written[rule.key()], json!(true));
+            written.as_object_mut().unwrap().remove(rule.key());
+            assert_eq!(written, config(&off));
+            assert_eq!(serde_json::from_str::<HostOptions>(&serde_json::to_string(&on).unwrap()).unwrap(), on);
         }
     }
 
