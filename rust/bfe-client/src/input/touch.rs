@@ -396,6 +396,9 @@ impl TouchPad {
         if input.touch.seat != Some((game, context)) {
             // Not only the pad's own state: a press no command has taken yet is the old seat's too.
             input.release_touch();
+            // The battle hears of a new 2005 seat with its next command, and drops the presses made
+            // until then. It hears now, before this seat's first press.
+            input.set_context(context);
         }
         input.touch.occupy(game, context);
         match act {

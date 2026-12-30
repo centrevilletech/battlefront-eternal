@@ -23,6 +23,8 @@ pub(super) struct TouchScreen {
     pressing: bool,
     /// The event being handled is one this file made for that finger.
     synthetic: bool,
+    /// Where the mouse was last, for its next click: fingers move the interface's pointer too.
+    mouse: [f64; 2],
     /// The cursor is hidden for touch play, with the lock and mission state it was hidden under
     /// (either changing shows it again).
     hid_cursor: Option<(bool, bool)>,
@@ -61,14 +63,61 @@ fn takes_over(event: &WindowEvent) -> bool {
     }
 }
 
+/// What another device's event means to a touch screen in use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Claim {
+    Nothing,
+    /// It is kept from the menus: a finger holds their pointer.
+    Drop,
+    /// The device takes over, and the fingers let go before anything hears of the event.
+    TakeOver,
+}
+
+/// A pad sends pointer motion only for its stick, so that takes over as its buttons do. The
+/// mouse's own motion never does, but it may not move what a finger is dragging.
+pub(super) fn claim(event: &WindowEvent, from_pad: bool, pressing: bool) -> Claim {
+    let motion = matches!(event, WindowEvent::CursorMoved { .. });
+    if takes_over(event) || (motion && from_pad) {
+        Claim::TakeOver
+    } else if motion && pressing {
+        Claim::Drop
+    } else {
+        Claim::Nothing
+    }
+}
+
 impl StandaloneWindowApp {
+    /// Another device's event while touch is in use; true when nothing else may hear of it.
+    fn other_device(&mut self, event: &WindowEvent, el: &ActiveEventLoop) -> bool {
+        let from_pad = self.pad.sending();
+        if let (WindowEvent::CursorMoved { position, .. }, false) = (event, from_pad) {
+            self.touch.mouse = [position.x, position.y];
+        }
+        match claim(event, from_pad, self.touch.pressing) {
+            Claim::Nothing => false,
+            Claim::Drop => true,
+            Claim::TakeOver => {
+                self.leave_touch();
+                let mouse = matches!(
+                    event,
+                    WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }
+                );
+                if mouse && !from_pad && !self.pointer_locked {
+                    // The click is where the mouse is, not where a finger last was.
+                    self.touch_pointer(self.touch.mouse, el);
+                }
+                false
+            }
+        }
+    }
+
     /// A window event before anything else reads it; true when it was a finger's and is done with.
     pub(super) fn touch_event(&mut self, event: &WindowEvent, el: &ActiveEventLoop) -> bool {
         let WindowEvent::Touch(touch) = event else {
             if matches!(event, WindowEvent::Focused(false)) {
                 self.cancel_touches();
-            } else if self.touch.active() && !self.touch.synthetic && takes_over(event) {
-                self.leave_touch();
+            } else if self.touch.active() && !self.touch.synthetic {
+                return self.other_device(event, el);
             }
             return false;
         };
@@ -78,6 +127,7 @@ impl StandaloneWindowApp {
         match self.touch.pad.meet(touch.phase) {
             Meet::Stale => return true,
             Meet::First => {
+                self.touch.mouse = self.cursor_physical;
                 #[cfg(target_os = "linux")]
                 let grabbed = self.x11_grab.is_some();
                 #[cfg(not(target_os = "linux"))]
@@ -296,6 +346,32 @@ impl StandaloneWindowApp {
 mod tests {
     use super::*;
     use winit::event::MouseScrollDelta;
+
+    #[test]
+    fn a_held_menu_press_is_deaf_to_the_mouses_motion_and_ends_before_the_pads() {
+        let device_id = DeviceId::dummy();
+        let motion = WindowEvent::CursorMoved {
+            device_id,
+            position: [4., 5.].into(),
+        };
+        let press = WindowEvent::MouseInput {
+            device_id,
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        };
+        assert_eq!(claim(&motion, false, true), Claim::Drop);
+        assert_eq!(claim(&motion, false, false), Claim::Nothing);
+        for pressing in [false, true] {
+            assert_eq!(claim(&motion, true, pressing), Claim::TakeOver);
+            for from_pad in [false, true] {
+                assert_eq!(claim(&press, from_pad, pressing), Claim::TakeOver);
+            }
+            assert_eq!(
+                claim(&WindowEvent::RedrawRequested, false, pressing),
+                Claim::Nothing
+            );
+        }
+    }
 
     // A press or the wheel is the mouse in use again. Its motion is not: X11 sends one with every
     // first finger, and it would hide the controls as they are touched.

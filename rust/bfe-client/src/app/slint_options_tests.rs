@@ -961,7 +961,10 @@ fn a_scroll_bar_stays_in_hand_outside_the_window_until_its_release_or_a_lost_foc
 // second finger. The setting keeps the last place the finger was.
 #[test]
 fn a_cancelled_slider_drag_keeps_its_last_value_and_the_next_tap_works() {
-    use super::super::slint_ui::focus_lost;
+    use super::super::{
+        slint_ui::focus_lost,
+        touch::{claim, Claim},
+    };
 
     let menu = Menu::new();
     menu.resize([1280, 720], 1.);
@@ -1011,27 +1014,64 @@ fn a_cancelled_slider_drag_keeps_its_last_value_and_the_next_tap_works() {
     assert!(track.len() > 8, "no slider: {track:?}");
     let (low, high) = (track[1], track[track.len() - 2]);
 
-    press(low[0], y);
-    send(WindowEvent::PointerMoved {
-        position: at(high[0], y),
-    });
-    assert_eq!(value.get(), high[1]);
-    let mut held = 1;
-    focus_lost(menu.root.window(), &mut held);
-    menu.settle();
-    assert_eq!((held, value.get()), (0, high[1]), "the drag's last place");
-    // Nothing follows the pointer now, and a second finger or the next tap has a press of its own.
-    send(WindowEvent::PointerMoved {
-        position: at(low[0], y),
-    });
-    assert_eq!(value.get(), high[1]);
-    press(low[0], y);
-    assert_eq!(value.get(), low[1]);
-    send(WindowEvent::PointerReleased {
-        position: at(low[0], y),
-        button,
-    });
-    assert_eq!(value.get(), low[1]);
+    // Another pointer's motion, as the window routes it while the finger is down.
+    let other = |x: f32, from_pad: bool, held: &mut u8| {
+        let motion = winit::event::WindowEvent::CursorMoved {
+            device_id: winit::event::DeviceId::dummy(),
+            position: [f64::from(x), f64::from(y)].into(),
+        };
+        match claim(&motion, from_pad, *held != 0) {
+            Claim::Drop => return,
+            Claim::TakeOver => focus_lost(menu.root.window(), held),
+            Claim::Nothing => {}
+        }
+        send(WindowEvent::PointerMoved { position: at(x, y) });
+    };
+    // Cancelled as it is, after the mouse moved (once to the far end), and by the pad's stick.
+    for (moves, from_pad) in [
+        (Vec::new(), false),
+        (vec![low[0], 0.], false),
+        (vec![low[0]], true),
+    ] {
+        press(low[0], y);
+        send(WindowEvent::PointerMoved {
+            position: at(high[0], y),
+        });
+        assert_eq!(value.get(), high[1]);
+        let mut held = 1;
+        for x in moves {
+            other(x, from_pad, &mut held);
+            assert_eq!(
+                value.get(),
+                high[1],
+                "another pointer's place, pad {from_pad}"
+            );
+            assert_eq!(held, u8::from(!from_pad), "only the pad's stick takes over");
+        }
+        if held != 0 {
+            // The finger still has its slider.
+            send(WindowEvent::PointerMoved {
+                position: at(low[0], y),
+            });
+            assert_eq!(value.get(), low[1]);
+            send(WindowEvent::PointerMoved {
+                position: at(high[0], y),
+            });
+        }
+        focus_lost(menu.root.window(), &mut held);
+        menu.settle();
+        assert_eq!((held, value.get()), (0, high[1]), "the drag's last place");
+        // Nothing follows a pointer now. A second finger or the next tap has a press of its own.
+        other(low[0], from_pad, &mut held);
+        assert_eq!(value.get(), high[1]);
+        press(low[0], y);
+        assert_eq!(value.get(), low[1]);
+        send(WindowEvent::PointerReleased {
+            position: at(low[0], y),
+            button,
+        });
+        assert_eq!(value.get(), low[1]);
+    }
 }
 
 #[test]

@@ -446,6 +446,47 @@ fn a_press_no_command_took_stays_in_the_old_seat() {
     }
 }
 
+// The fingers read a new seat from the battle at once, the shared input only with its next command.
+#[test]
+fn a_tap_in_a_new_seat_counts_before_the_next_command_brings_the_seat() {
+    for (game, from, to) in [
+        (Swbf2, FOOT, ControlContext::Vehicle),
+        (Swbf2, ControlContext::Vehicle, FOOT),
+        (Swbf2, FOOT, ControlContext::Turret),
+        (Swbf1, FOOT, ControlContext::Vehicle),
+    ] {
+        for (key, primary, secondary) in [(PadKey::Rt, 1u32, 0u32), (PadKey::Lt, 0, 1)] {
+            let mut s = Screen::new(game, from);
+            s.down(1, STICK);
+            s.up(1);
+            s.sample();
+            // The battle reports the new seat. No frame has run since.
+            s.seat = Some((game, to));
+            s.pad.arrange(Layout::new(SIZE, 1., s.seat), true);
+            let fire = s.button(key);
+            assert_eq!(s.down(2, fire), Act::Press(key));
+            s.up(2);
+            // The next frame: the fingers' step, then the battle's.
+            s.play(true);
+            s.input.set_context(to);
+            let what = format!("{game:?} {from:?} to {to:?}, {key:?}");
+            for (primary, secondary) in [(primary, secondary), (0, 0)] {
+                let (commands, _) = s.sample();
+                assert_eq!(commands.0.primary_count, primary, "{what}");
+                assert_eq!(commands.0.secondary_count, secondary, "{what}");
+                assert_eq!(does(&commands, Action::FirePrimary), primary > 0, "{what}");
+                assert_eq!(
+                    does(&commands, Action::FireSecondary),
+                    secondary > 0,
+                    "{what}"
+                );
+                assert!(!holds(&commands, Held::Primary), "{what}");
+                assert!(!holds(&commands, Held::Secondary), "{what}");
+            }
+        }
+    }
+}
+
 // The pad takes over with fingers still on the glass. What those do next is nobody's input.
 #[test]
 fn a_finger_left_on_the_glass_never_takes_the_pads_sticks() {
