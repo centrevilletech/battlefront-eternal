@@ -3652,9 +3652,12 @@ impl TargetKind {
 // Both games play a launcher's charge sound to its own player from the moment
 // it has a target, through the lock and for as long as the lock holds, and
 // stop it on the shot, the reload or the loss of the target. The seconds so
-// far (up to `lock_time`) set its pitch.
+// far (up to `lock_time`) set its pitch. The tick its last round leaves, a
+// launcher without a ShotDelay is neither firing nor reloading yet and still
+// has its target: it is about to reload, not locking again.
 fn lock_tone(lock_time: f64, state: &bfe_sim::gen::Weapon) -> Option<f64> {
-    let locking = lock_time > 0. && state.lock_target_id >= 0. && state.reload_left <= 0. && state.wait <= 0. && !state.busy();
+    let about_to_reload = !state.can_shoot() && !state.empty();
+    let locking = lock_time > 0. && state.lock_target_id >= 0. && state.reload_left <= 0. && state.wait <= 0. && !state.busy() && !about_to_reload;
     locking.then_some(state.lock_elapsed)
 }
 
@@ -3681,7 +3684,9 @@ mod lock_tests {
         (gun.lock_elapsed, gun.lock_complete) = (1.5, true);
         assert_eq!(lock_tone(1.5, &gun), Some(1.5));
         for stop in [|g: &mut Weapon| g.firing = true, |g: &mut Weapon| g.wait = 0.2, |g: &mut Weapon| g.reload_left = 2.,
-            |g: &mut Weapon| g.lock_target_id = -1.]
+            |g: &mut Weapon| g.lock_target_id = -1.,
+            // The round has just left; the reload starts with the next tick.
+            |g: &mut Weapon| (g.per_shot, g.clip, g.reserve) = (1., 0., 5.)]
         {
             let mut other = gun.clone();
             stop(&mut other);

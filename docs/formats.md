@@ -1128,7 +1128,7 @@ What the game does with these sound objects:
   - `FireSound` plays once per fire cycle (a whole salvo), and per shot of a burst only when `SalvoDelay` is over 0. With `FireSoundStop` set, the next shot cuts the last one off. `FireLoopSound` restarts each cycle and stops when the firing does.
   - `FireEmptySound` plays when the trigger is pressed while the weapon is empty, overheated, reloading, or more than a second into a long cycle (`ShotDelay` over 1 s).
   - `ReloadSound` starts with the reload and is cut off when it completes; `WeaponChangeSound` plays on selecting the weapon.
-  - `ChargeSound` starts at pitch clamp(P × `ChargeSoundPitch`, 0.2, 4) and then follows the charge, clamp(P × lerp(`ChargeSoundPitch`, 1, charge), 0.2, 0.4), P being the sound's own pitch. It stops on release.
+  - `ChargeSound` starts at pitch clamp(P × `ChargeSoundPitch`, 0.2, 4) and then follows the charge, clamp(P × lerp(`ChargeSoundPitch`, 1, charge), 0.2, 0.4), P being the sound's own pitch. It stops on release, with a launcher's lock, and when the weapon is put away or its owner dies.
   - `OverheatSound` loops while overheated at P × lerp(`OverheatSoundPitch`, 1, threshold / heat), rising as it cools.
   - The scope's zoom sounds play only with the scope overlay, 2D.
 - **Ordnance and explosions.** `OrdnanceSound` loops from a round's creation, follows it, and stops when it expires or is destroyed. `CollisionSound` plays at every impact (foliage aside, which has `CollisionFoliageSound`); grenades play `CollisionOtherSound` at each bounce, and `CollisionWaterSound` entering water. An explosion plays its `SoundProperty` at its centre.
