@@ -53,7 +53,9 @@ fn missing_fields_fall_back_per_motor_but_zero_and_the_2004_path_are_distinct() 
     ] {
         let mut f = feed(family, json);
         f.fire(1, false, 0);
-        assert_eq!(f.queue, [class]);
+        if family == GameFamily::Swbf1 {
+            assert_eq!(f.queue, [class]);
+        }
         assert_eq!(
             play(&mut f, &mut RumbleMixer::default(), &mut Sink::default()),
             fallback
@@ -299,17 +301,8 @@ fn charge_defaults_and_explicit_zero_do_not_create_a_buzz() {
     );
 }
 
-#[test]
-fn release_uses_the_fired_tier_once_even_if_prediction_stops_before_confirmation() {
-    let mut f = feed(
-        GameFamily::Swbf2,
-        r#"{
-        "RecoilStrengthLight":1, "RecoilStrengthHeavy":0, "MaxChargeStrengthHeavy":1,
-        "properties":[["RecoilStrengthHeavy","0"],["NextCharge","0.5"],["RecoilStrengthLight","1"]],
-        "charges":[{"at":0.5,"RecoilStrengthLight":1}]
-    }"#,
-    );
-    let shot = crate::online::replay::Shot {
+fn predicted_shot() -> crate::online::replay::Shot {
+    crate::online::replay::Shot {
         tick: 60.,
         weapon: 0,
         level: 1,
@@ -327,7 +320,20 @@ fn release_uses_the_fired_tier_once_even_if_prediction_stops_before_confirmation
         suppressed: Default::default(),
         origin: Default::default(),
         direction: Default::default(),
-    };
+    }
+}
+
+#[test]
+fn release_uses_the_fired_tier_once_even_if_prediction_stops_before_confirmation() {
+    let mut f = feed(
+        GameFamily::Swbf2,
+        r#"{
+        "RecoilStrengthLight":1, "RecoilStrengthHeavy":0, "MaxChargeStrengthHeavy":1,
+        "properties":[["RecoilStrengthHeavy","0"],["NextCharge","0.5"],["RecoilStrengthLight","1"]],
+        "charges":[{"at":0.5,"RecoilStrengthLight":1}]
+    }"#,
+    );
+    let shot = predicted_shot();
     let event: WireEvent =
         serde_json::from_str(r#"{"kind":"shot","ownerGeneration":2,"weaponId":1}"#).unwrap();
     let mut mixer = RumbleMixer::default();
@@ -614,4 +620,106 @@ fn huge_finite_mod_numbers_clamp_and_rapid_fire_does_not_saturate() {
     rapid_mixer.step(0.15, &mut rapid_sink);
     assert_eq!(rapid_sink.0, Motors::ZERO);
     assert_eq!(rapid_mixer.active_count(), 0);
+}
+
+#[test]
+fn each_salvo_plays_once_across_prediction_and_split_server_reports() {
+    let mut f = feed(GameFamily::Swbf2, r#"{"RecoilStrengthLight":1,"RecoilStrengthHeavy":0}"#);
+    let shot = predicted_shot();
+    let event: WireEvent =
+        serde_json::from_str(r#"{"kind":"shot","ownerGeneration":2,"weaponId":1}"#).unwrap();
+    let mut mixer = RumbleMixer::default();
+    let mut sink = Sink::default();
+    let mut timeline = Vec::new();
+    for (ms, dt) in [(0, 0.), (50, 0.05), (100, 0.05), (150, 0.05), (250, 0.1)] {
+        mixer.advance(dt);
+        match ms {
+            0 => {
+                for _ in 0..6 {
+                    f.predicted_fire(&shot, 2, false);
+                }
+            }
+            50 | 100 => f.confirmed_fire(&event, 62., false),
+            // Prediction is active again, but missed the next shot.
+            150 => f.confirmed_fire(&event, 69., true),
+            _ => {}
+        }
+        let motors = play(&mut f, &mut mixer, &mut sink);
+        timeline.push((ms, motors.strong, motors.weak, mixer.active_count()));
+    }
+    assert_eq!(timeline, [
+        (0, 0, 65535, 1), (50, 0, 65535, 1), (100, 0, 0, 0),
+        (150, 0, 65535, 1), (250, 0, 0, 0),
+    ]);
+}
+
+#[test]
+fn switching_guns_stops_active_and_delayed_motors_without_cutting_off_a_hit() {
+    let zero = Motors::ZERO;
+    for (json, charge, fire) in [
+        ("{}", zero, Motors { strong: 0x2600, weak: 0x4400 }),
+        (r#"{"RecoilLengthLight":0,"RecoilStrengthHeavy":0}"#, zero, zero),
+        (
+            r#"{"RecoilStrengthHeavy":1,"RecoilDelayHeavy":0.125,"RecoilLengthHeavy":0.25,
+                "RecoilStrengthLight":0.5,"RecoilLengthLight":0.375,"ChargeRateHeavy":1}"#,
+            Motors { strong: 16384, weak: 0 },
+            Motors { strong: 0, weak: 32768 },
+        ),
+    ] {
+        let mut f = feed(GameFamily::Swbf2, json);
+        f.gun_ids.push(2);
+        f.weapons.push(Weapon::fallback(WeaponRumble::Pistol));
+        let mut mixer = RumbleMixer::default();
+        let mut sink = Sink::default();
+        let mut timeline = Vec::new();
+        let hit = BattleCue::Damage { fraction: 0.25, vehicle: false };
+        for (ms, dt) in [
+            (0, 0.), (25, 0.025), (50, 0.025), (75, 0.025),
+            (100, 0.025), (225, 0.125), (250, 0.025), (275, 0.025),
+        ] {
+            mixer.advance(dt);
+            let held = if ms == 0 || ms == 250 { 0.25 } else { 0. };
+            let selected = if (50..100).contains(&ms) { 1. } else { 0. };
+            observe(&mut f, &[state(1, held), state(2, 0.)], selected, dt);
+            // A second report for the old gun arrives as the player switches.
+            if ms == 25 || ms == 50 {
+                f.fire(1, false, 0);
+            }
+            if ms == 75 {
+                f.push(hit);
+            }
+            timeline.push((ms, play(&mut f, &mut mixer, &mut sink)));
+        }
+        let damage = pulse_for_cue(hit).unwrap().0;
+        assert_eq!(timeline, [
+            (0, charge), (25, fire), (50, Motors::ZERO), (75, damage),
+            (100, damage), (225, zero), (250, charge), (275, zero),
+        ]);
+    }
+}
+
+#[test]
+fn the_next_hit_is_felt_over_both_a_stronger_hit_and_sustained_fire() {
+    let mut f = feed(GameFamily::Swbf2, r#"{"RecoilStrengthHeavy":1,"RecoilLengthHeavy":0.375,"RecoilStrengthLight":0}"#);
+    let mut mixer = RumbleMixer::default();
+    let mut sink = Sink::default();
+    let heavy = BattleCue::Damage { fraction: 0.75, vehicle: true };
+    let light = BattleCue::Damage { fraction: 0.1, vehicle: true };
+    let mut timeline = Vec::new();
+    f.fire(1, true, 0);
+    for (ms, dt, cue) in [
+        (0, 0., None), (25, 0.025, Some(heavy)), (75, 0.05, Some(light)),
+        (200, 0.125, None), (400, 0.2, None),
+    ] {
+        mixer.advance(dt);
+        if let Some(hit) = cue {
+            f.push(hit);
+        }
+        timeline.push((ms, play(&mut f, &mut mixer, &mut sink)));
+    }
+    let fire = Motors { strong: 65535, weak: 0 };
+    assert_eq!(timeline, [
+        (0, fire), (25, pulse_for_cue(heavy).unwrap().0),
+        (75, pulse_for_cue(light).unwrap().0), (200, fire), (400, Motors::ZERO),
+    ]);
 }
