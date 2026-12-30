@@ -2164,7 +2164,7 @@ impl BattleController {
         let policy = initial_policy(&source, &era);
         let (side, unit) = (policy.side, policy.class_name);
         let population = swbf1_instant_action_bots(
-            &bots,
+            bots,
             request.ai.as_ref(),
             &mode,
             super::bench::reinforcement_percent(),
@@ -7080,7 +7080,7 @@ mod ai_units_tests {
             req.ai = Some(ai);
             for round in 0..3 {
                 let planned = req.battle_at(req.playlist.as_ref().unwrap().round);
-                let bots = super::swbf1_instant_action_bots(&options, req.ai.as_ref(), &planned.mode, None);
+                let bots = super::swbf1_instant_action_bots(&options, req.ai.as_ref(), planned.mode, None);
                 assert_eq!(bots.reinforcement_percent, expected, "pct={pct} round={round}");
                 assert_eq!(bots.scale_percent, 50, "conAiUnits applied round={round}");
                 req = super::advance_instant_action_request(&req, || 0.5, || round as u32 + 10);
