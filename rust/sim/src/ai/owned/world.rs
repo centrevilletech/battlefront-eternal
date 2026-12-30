@@ -301,6 +301,20 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> AiWorld for World<'_,'_,C,M,S> 
     fn unit_key(&self,index:usize)->UKey { self.rows.state.queries.object(&self.rows.state.entities,row_store!(self.rows).units.list[index]).expect("prepared native AI registry identity") }
     fn unit_sphere_radius(&mut self,key:UKey)->Option<f64> { Some(self.combat(|f,_|CombatWorld::sphere(f,key).radius)) }
     fn unit_forward(&mut self,key:UKey)->Option<Vec3> { Some(point(self.combat(|f,_|CombatWorld::forward(f,key)))) }
+    fn squad_limit(&self) -> usize {
+        use crate::battle::rules::awards::MedalCareer;
+        let career = self.rows.w.event_rules().map(|rules| rules.medal_career());
+        // Network battles have no player profile on the host.
+        let Some(MedalCareer::Career(counts)) = career else { return 1 };
+        ctl::squads::followers(counts.into_iter().map(u32::from).sum())
+    }
+    fn squad_visible(&mut self, sender: UKey, recipient: UKey) -> bool {
+        self.combat(|frame, _| {
+            let from = CombatWorld::origin(frame, sender);
+            let to = CombatWorld::aim_point(frame, recipient);
+            CombatWorld::los(frame, &from, &to, Some(sender), Some(recipient))
+        })
+    }
     fn unit_aim_point(&mut self,key:UKey)->Option<Vec3> { Some(point(self.combat(|f,_|CombatWorld::aim_point(f,key)))) }
     fn unit_has_origin_forward(&self,key:UKey)->bool { self.rows.unit_has_origin(key) }
     fn post(&self, index: usize) -> PostSnap { self.rows.state.posts.read(row_store!(self.rows),&self.rows.state.population,index,&self.rows.state.bindings.facts(row_buildings!(self.rows))).expect("current native AI post") }

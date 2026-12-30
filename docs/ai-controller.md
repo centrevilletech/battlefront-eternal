@@ -351,7 +351,15 @@ setup say. The native owner binds them all:
   `28adda49`) can mute the four priorities; stock data sets it only on
   vehicle classes (speeder bike, AT-TE, MTT, AT-ST...). Flyers inside a
   danger box padded by max(15, traversal radius) are muted too.
-- **A player's squad keys depend on their seat.** Up, down, right and left
+- **Battlefront II has one squad button.** On foot the host uses the player's
+  aim to pick one visible friendly AI soldier. A press calls him to follow,
+  and another press on the same soldier dismisses him. A soldier already
+  following another player keeps that order. Pending orders count toward the
+  limit too. A private can lead one soldier, a sergeant two, a captain three
+  and a general four. Network battles have no career profile and use one.
+  At the limit a new recruit replaces a follower. In a vehicle, the button
+  calls bots aboard or tells the crew to get out.
+- **Battlefront's four squad keys depend on the player's seat.** Up, down, right and left
   give move out, hold, follow and at ease on foot. In any vehicle seat or
   turret, right gives board (dropped, silently, when no seat is free) and left
   gives unboard. Board goes to friends near the vehicle; the other three go to

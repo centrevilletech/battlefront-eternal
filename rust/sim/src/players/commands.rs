@@ -348,9 +348,9 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
     players.reserve_shadows(unit.slot as usize + 1);
     let names = players.names.take().expect("activated players");
     let Some(p) = players.pool.get_mut(key) else { players.names = Some(names); return };
-    for index in 0..4 {
-        if p.controls.take(names.squads[index]) && ai_present(w) { squad(w, p, unit, index, time); }
-    }
+    // Only Follow carries the 2005 squad button. Consume the other game's
+    // directions too, without turning them into area orders.
+    let squad_pressed = names.squads.map(|code| p.controls.take(code))[2];
     while p.controls.take(names.next_spawn) {}
     if let (Some(first_person), Some(u)) = (command.first_person, w.sim.store.unit.get_mut(unit)) {
         u.combat.first_person = first_person;
@@ -488,6 +488,9 @@ fn swbf2_apply(w: &mut World, players: &mut Players, key: usize, unit: Ref<Unit>
             (true, Some(context)) => remote_look(w, context, x, y, scale, command.invert_mouse),
             _ => body_look(w, unit, x, y, scale, command.invert_mouse),
         }
+    }
+    if squad_pressed && !remotes_active && ai_present(w) {
+        squad(w, p, unit, 2, time);
     }
     if let Some(policy) = p.policy.as_mut() {
         let body = if remotes_active { None } else { super::fair_play::Look::capture(w, unit, tick) };

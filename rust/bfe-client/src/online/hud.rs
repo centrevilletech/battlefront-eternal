@@ -1615,6 +1615,12 @@ impl Prepared {
             bridge.hud_model_text("VICTORY", false),
             bridge.hud_model_text("DEFEAT", false),
         ];
+        let mut feed = super::hud_feed::Feed::new(self.feed);
+        for (line, key) in feed.squad_lines.iter_mut().zip(["731fd493", "0e0280e5", "f00699ad", "7e3c4096"]) {
+            if let Some(value) = strings.get(key).filter(|value| !value.trim().is_empty()) {
+                line.clone_from(value);
+            }
+        }
         let mut hud = Hud {
             loadouts: self.loadouts,
             sharp: self.sharp,
@@ -1659,7 +1665,7 @@ impl Prepared {
             lock_target: None,
             marked: None,
             aimed_space: None,
-            feed: super::hud_feed::Feed::new(self.feed),
+            feed,
             team_names: self.team_names,
             post_changes: Vec::new(),
             targets: super::hud_target::Targets::new(self.target_classes, self.turrets),

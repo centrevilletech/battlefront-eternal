@@ -363,6 +363,7 @@ impl Tables {
 
 pub struct Feed {
     tables: Tables,
+    pub(super) squad_lines: [String; 4],
     units: HashMap<u32, UnitState>,
     // Each distinct name is interned once. Keys are the source text, so a
     // repeated name is found without building an uppercase copy.
@@ -406,6 +407,7 @@ impl Feed {
     pub fn new(tables: Tables) -> Self {
         Self {
             tables,
+            squad_lines: ["Follow me", "Move out", "Get in", "Get out"].map(String::from),
             // A battle admits a few hundred unit lives at once; the maps
             // grow only for a battle beyond that.
             units: HashMap::with_capacity(1024),
@@ -681,7 +683,19 @@ impl Feed {
                     // shows, as the line BattleHud.squadCommand lights.
                     if let Ok(squad) = serde_json::from_slice::<Squad>(bytes) {
                         if let Some((line, menu)) = squad_order(squad.label).filter(|_| self.squads && own.is((squad.owner_id, squad.owner_generation))) {
-                            self.raise(hud, "squad", C::SQUAD, [line, menu, 0., 0.]);
+                            if receiver.control_family == bfe_family::GameFamily::Swbf2 {
+                                let index = match squad.label {
+                                    "follow" => 0,
+                                    "moveout" => 1,
+                                    "pilein" | "hopin" => 2,
+                                    "everyoneout" | "bailout" => 3,
+                                    _ => continue,
+                                };
+                                let id = text(&mut self.texts, hud, &self.squad_lines[index]);
+                                self.raise(hud, "squad", C::MESSAGE, [id as f64, 1., 0., 0.]);
+                            } else {
+                                self.raise(hud, "squad", C::SQUAD, [line, menu, 0., 0.]);
+                            }
                         }
                     }
                 }

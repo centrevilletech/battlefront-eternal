@@ -3981,6 +3981,53 @@ mod tests {
         assert_eq!(sent(new, &receiver), (vec![0.], vec!["KeyW"]));
     }
 
+    #[test]
+    fn swbf2_squad_command_reaches_local_and_joined_play_once_per_press() {
+        use crate::{input::{controller::PadKey, BattleInput}, local::commands::{Commands, Names}};
+        use bfe_family::GameFamily::Swbf2;
+        use bfe_interface::{hotkeys::ControlContext::Infantry, Settings};
+        use winit::keyboard::KeyCode;
+
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        let inputs = WireInputs::new(Swbf2);
+        let action = inputs.action_id("squadFollow").unwrap();
+        let context = bfe_sim::abi::context::Context::new();
+        let names = Names::new(&context, inputs).unwrap();
+        let code = names.actions[action];
+        let mut local = Commands::new(names);
+        let mut sender = Sender::for_inputs(inputs);
+        let mut tick = 0;
+        for key in [Some(KeyCode::F4), Some(KeyCode::Numpad4), None, Some(KeyCode::KeyJ)] {
+            let mut input = BattleInput::default();
+            let mut settings = Settings::new();
+            if key == Some(KeyCode::KeyJ) {
+                Infantry.rebind(&mut settings, "presses.squadCommand", Some("KeyJ"));
+            }
+            input.set_profile(Swbf2, &settings);
+            input.controller.occupy(Swbf2, Infantry);
+            for (down, pressed) in [(true, true), (true, false), (false, false), (true, true)] {
+                match key {
+                    Some(key) => input.key(key, down),
+                    None => input.pad_button(PadKey::Up, down),
+                }
+                tick += 1;
+                let ((mut cmd, look, flight, _), extra) = input.sample_battle(tick, 1, true, 1., 1., false);
+                local.capture(&cmd, &look, &flight, 1., 1., tick.into(), false, 1., None, false).unwrap();
+                extra.put(&mut cmd);
+                let start = sender.edge_count;
+                sender.tick(&cmd, &look, &flight, &receiver, 0., 0.);
+                let online = sender.edges[start..sender.edge_count].iter().filter(|row| row[e::ACTION] == action as f64).count();
+                let offline = local.actions.actions.iter().filter(|&&id| id == code).count();
+                assert_eq!([offline, online], [usize::from(pressed); 2], "{key:?} tick {tick}");
+            }
+        }
+        context.dispose().unwrap();
+    }
+
     // The roll button held for ten seconds puts its level in the held codes of
     // every command and sends one press edge, as a tap does: never an edge a
     // tick. The command after the release no longer carries the level.
