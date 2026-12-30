@@ -27,6 +27,7 @@ struct GridWorld {
     walled: usize,
     /// Walls besides the two invented ones (`[x0, z0, x1, z1]`).
     extra: Vec<[f64; 4]>,
+    enhanced_post_walk: bool,
 }
 
 impl GridWorld {
@@ -38,6 +39,7 @@ impl GridWorld {
             busy: false,
             walled: 0,
             extra: Vec::new(),
+            enhanced_post_walk: false,
         }
     }
 
@@ -85,6 +87,9 @@ impl GotoWorld for GridWorld {
 }
 
 impl Swbf2GotoWorld for GridWorld {
+    fn enhanced_post_walk(&self, _: &NavUnit, _: Vec3) -> bool {
+        self.enhanced_post_walk
+    }
     fn as_goto_world_mut(&mut self) -> &mut dyn GotoWorld {
         self
     }
@@ -268,8 +273,7 @@ fn routing_and_large_group_toggles_do_not_allocate() {
     run::<64>();
 }
 
-#[test]
-fn a_soldier_leaves_a_room_inside_one_hub_without_allocating() {
+fn room_with_a_back_door() -> Vec<serde_json::Value> {
     // The only door is behind the soldier. Overlapping panels around the
     // room use up the first local search before it can turn back outside.
     let mut panels = Vec::new();
@@ -288,6 +292,12 @@ fn a_soldier_leaves_a_room_inside_one_hub_without_allocating() {
         }
         panel(side * 5., -8., 3., 0.6);
     }
+    panels
+}
+
+#[test]
+fn a_soldier_leaves_a_room_inside_one_hub_without_allocating() {
+    let panels = room_with_a_back_door();
     let data = serde_json::json!({"schema": 2, "plan": {
         "hubs": [{"position":[0,0,0],"radius":16}, {"position":[0,0,60],"radius":3}],
         "arcs": [{"start":0,"end":1,"filterFlags":1}]
@@ -332,6 +342,59 @@ fn a_soldier_leaves_a_room_inside_one_hub_without_allocating() {
         "the soldier must leave through the door and head for the next hub"
     );
     assert_eq!(allocations, 0);
+}
+
+#[test]
+fn a_distant_post_walk_takes_the_back_door_on_a_streamed_leg() {
+    // The first hub is inside the room. The path to the next hub crosses
+    // its front wall. The only way out is to turn back through the door.
+    let data = serde_json::json!({"schema": 2, "plan": {
+        "hubs": [
+            {"position":[0,0,-5],"radius":1},
+            {"position":[0,0,0],"radius":0.5},
+            {"position":[0,0,60],"radius":3}
+        ],
+        "arcs": [{"start":0,"end":1,"filterFlags":1},{"start":1,"end":2,"filterFlags":1}]
+    }, "barriers": room_with_a_back_door()});
+    let parsed = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    nav.store.reserve_paths(8);
+    let mut world = GridWorld::new(7);
+    world.enhanced_post_walk = true;
+    let mut unit = make_bot(1);
+    unit.position = Vec3::new(0., 0., -5.);
+    let mut walk = Swbf2GroundGoto::new(nav.new_control());
+    let goal = Vec3::new(0., 0., 60.);
+    let (arrived, allocations) = bfe_test_alloc::measure_thread(|| {
+        nav.swbf2_ground_goto(&mut walk, &mut unit, &mut world, goal, GotoMode::Route);
+        let mut through_door = false;
+        for tick in 1..=1200 {
+            let dt = 1. / 60.;
+            world.time += dt;
+            nav.swbf2.as_mut().unwrap().begin_tick(tick);
+            if tick % 60 == 0 {
+                nav.swbf2_ground_goto(&mut walk, &mut unit, &mut world, goal, GotoMode::Route);
+            }
+            nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
+            assert!(!walk.failed, "lost the route at tick {tick}");
+            if nav.swbf2_ground_arrived(&walk) {
+                return through_door && (unit.position.z - goal.z).abs() < 1.25;
+            }
+            nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, &mut world);
+            let target = nav.controls[walk.control].request.steering_target;
+            let p = unit.position;
+            let (dx, dz) = (target.x - p.x, target.z - p.z);
+            let scale = 0.1 / v8math::max(0.1, v8math::hypot(dx, dz));
+            unit.position = Vec3::new(p.x + dx * scale, 0., p.z + dz * scale);
+            assert!(nav.barriers.point_clear(unit.position, 0., 1).0, "entered a wall");
+            through_door |= unit.position.z < -9. && unit.position.x.abs() < 2.;
+        }
+        false
+    });
+    assert_eq!(allocations, 0);
+    assert!(arrived, "the soldier failed to get through the door and reach the post");
+    assert_eq!(nav.swbf2.as_ref().unwrap().route_starts[2], 1);
 }
 
 fn run<const BOTS: usize>() {

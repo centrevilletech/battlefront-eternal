@@ -129,7 +129,7 @@ pub struct Swbf2Nav {
     pub(crate) wall_press: Vec<WallPress>,
     /// Dedicated pre-sized corner search for live 2005 leg barrier detours.
     pub(crate) barrier_search: super::search::BarrierSearch,
-    /// Extra barrier tests shared by all soldiers leaving their first hub this tick.
+    /// Extra barrier tests shared by soldiers leaving a hub this tick.
     exit_work: super::barriers::Work,
     /// Ground routes that found no way, by why: an observation for tests and
     /// tools; nothing in the battle reads it.

@@ -372,6 +372,10 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn objective_area(&self, _unit: &NavUnit, _point: Vec3) -> bool {
         false
     }
+    /// An Enhanced bot walking to its assigned post in a ground battle.
+    fn enhanced_post_walk(&self, _unit: &NavUnit, _point: Vec3) -> bool {
+        false
+    }
     /// Ground battles attach floorless goals horizontally; space battles refuse
     /// off-graph floorless goals outside capital-ship interiors.
     fn attaches_floorless_goals(&self) -> bool {
@@ -2599,7 +2603,7 @@ impl super::super::route::MapNavigation {
         let mut flags = [0i32; 32];
         let n = {
             let state = self.swbf2.as_mut().unwrap();
-            match build_local_leg(
+            let leg = build_local_leg(
                 &mut self.common.barriers,
                 &mut state.barrier_search,
                 from,
@@ -2609,7 +2613,29 @@ impl super::super::route::MapNavigation {
                 arc_flags,
                 &mut pts,
                 &mut flags,
-            ) {
+            );
+            // A long post walk can reach a hub with work left on the search
+            // around the next bend. Streaming the blocked line sends the
+            // soldier back to this same hub on every lookahead replan.
+            // Share the first leg's exit allowance before falling back.
+            let search = &mut state.barrier_search;
+            let leg = if leg.is_none()
+                && !search.finished
+                && search.start == from
+                && arc.is_some()
+                && unit.kind == kind::SOLDIER
+                && !h.combat
+                && h.target.is_none()
+                && state.orders[h.control].is_none()
+                && h2(unit.position.x, unit.position.z, h.requested.x, h.requested.z) >= GRAPH_RANGE_SQ
+                && world.enhanced_post_walk(unit, h.requested)
+            {
+                search.step(&mut self.common.barriers, &mut state.exit_work);
+                search.collect_path(&mut pts)
+            } else {
+                leg
+            };
+            match leg {
                 Some(n) => n,
                 None => {
                     pts[0] = from;

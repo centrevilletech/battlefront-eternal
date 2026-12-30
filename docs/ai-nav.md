@@ -588,9 +588,14 @@ arc. If the local search reaches its 128 barrier tests and the single-barrier
 detour fails, a soldier can continue a search that started at its feet.
 This excludes droidekas and searches whose start was moved clear of a wall.
 A walk onto the graph with a drop beside it finishes its search the same way.
+In Enhanced ground battles, a soldier headed to its assigned command post
+at least 50 m away can also finish a pending search when queuing the
+next arc. Otherwise a blocked line can send the soldier back to the same
+hub on every replan, as on the ramp on Endor. This excludes flag battles,
+combat and follow orders, fixed paths and starts moved out of a barrier.
 All such exits share 1,536 extra barrier tests per tick in route order.
 The search checks the limit between nodes, so the last expansion can go
-over it. Later legs, lookahead and jump arcs keep their usual budgets.
+over it. Live lookahead and jump arcs keep their usual budgets.
 
 The point query and the routed ground order share the same attachments, corridor
 directions, class bits and enabled barriers. Both endpoints require support and
