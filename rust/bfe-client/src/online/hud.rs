@@ -140,8 +140,7 @@ pub fn post_change_line(strings: &HashMap<String, String>, change: &PostChange, 
 
 #[derive(Clone, Debug)]
 pub struct HudPostMeta {
-    /// The large chart prints the authored HUD index, or the zero-based
-    /// mission order when the post opts in without assigning a number.
+    /// The large chart shares the post's positive number with the captions.
     pub map_number: Option<u32>,
     /// A hidden control zone can still be active and have a spawn path.
     pub mapped: bool,
@@ -1232,7 +1231,11 @@ impl Prepared {
             .unwrap_or("Command Post")
             .to_string();
         let map_name = content.content.battle.world.get("name").and_then(bfe_content::Value::as_str).unwrap_or("");
-        let facts = descs.iter().map(super::post_names::facts).collect::<Vec<_>>();
+        let mut facts = descs.iter().map(super::post_names::facts).collect::<Vec<_>>();
+        if family == bfe_family::GameFamily::Swbf2 {
+            let world = content.map["world"].as_str().unwrap_or("");
+            super::post_names::localize_2005(&mut facts, map_name, world, &result.strings);
+        }
         let post_names = super::post_names::post_names(family, map_name, &facts, &word);
         let ai_mission = bfe_content::mission::select_ai_mission(
             content.content.battle.ai_mission.as_ref(),
@@ -1316,7 +1319,7 @@ impl Prepared {
             let label = named.title;
             let y = d["matrix"][13].as_f64().unwrap_or(0.);
             let position = [row[P::X], y, row[P::Z]];
-            let map_number = facts[index].show_index.then_some(facts[index].index.unwrap_or(index as u32));
+            let map_number = named.number;
             result.post_meta.push(HudPostMeta {
                 map_number, mapped, id, name: name.clone(), display_name: label.clone(), position,
                 team: row[P::TEAM] as u8, active: true,
