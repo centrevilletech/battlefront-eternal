@@ -67,9 +67,11 @@ impl PosedBounds {
 /// The largest absolute row sum of M transpose times M bounds the squared stretch.
 /// For perpendicular axes this gives the length of the longest axis after the square root.
 fn stretch(m: &[f64; 16]) -> f64 {
+    use jsrt::conv::js_max;
     let dot = |a: usize, b: usize| m[a] * m[b] + m[a + 1] * m[b + 1] + m[a + 2] * m[b + 2];
     let (xy, xz, yz) = (dot(0, 4).abs(), dot(0, 8).abs(), dot(4, 8).abs());
-    (dot(0, 0) + xy + xz).max(dot(4, 4) + xy + yz).max(dot(8, 8) + xz + yz).sqrt()
+    let longest = js_max(dot(0, 0) + xy + xz, dot(4, 4) + xy + yz);
+    js_max(longest, dot(8, 8) + xz + yz).sqrt()
 }
 
 /// The middle of the box round some spheres.
