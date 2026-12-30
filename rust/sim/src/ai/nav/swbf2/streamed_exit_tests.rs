@@ -49,13 +49,9 @@ fn streamed_exit(hazard: &str) {
         world.time += dt;
         nav.swbf2.as_mut().unwrap().begin_tick(tick);
         if hazard == "large" && tick % 60 == 0 {
-            nav.swbf2_ground_goto(
-                &mut walk,
-                &mut unit,
-                &mut world,
-                Vec3::new(0., 0., 60.),
-                GotoMode::Route,
-            );
+            // An order may choose a fresh offset at the post after a failure.
+            let goal = Vec3::new(if tick % 120 == 0 { 0.8 } else { 0. }, 0., 60.);
+            nav.swbf2_ground_goto(&mut walk, &mut unit, &mut world, goal, GotoMode::Route);
         }
         nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
         nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, &mut world);
@@ -115,6 +111,7 @@ fn busy_exit(copies: usize, limited: bool) {
     nav.store.reserve_paths(200);
     let mut world = TestWorld::new(7);
     world.enhanced_post_walk = true;
+    world.deck = Some([-100., -100., 100., 100.]);
     let mut walkers: Vec<_> = (1..=64)
         .map(|i| {
             (
@@ -210,6 +207,7 @@ fn a_short_tick_pauses_the_search_and_steering_without_restarting() {
     nav.store.reserve_paths(8);
     let mut world = TestWorld::new(7);
     world.enhanced_post_walk = true;
+    world.deck = Some([-100., -100., 100., 100.]);
     let mut unit = make_soldier(1, Vec3::new(0., 0., -5.), false);
     let mut walk = Swbf2GroundGoto::new(nav.new_control());
     let dt = 1. / 60.;

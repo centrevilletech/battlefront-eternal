@@ -175,6 +175,29 @@ enum ExitCheck {
     Clear(Vec3),
 }
 
+/// A steady climb and a single high ledge can have the same endpoints.
+/// At 0.2 m spacing even the steepest walkable ramp rises less than the
+/// mover's step height. Check each rise, including the final one.
+pub(in crate::ai) fn exit_climb(
+    from: Vec3, to: Vec3, mut floor: impl FnMut(Vec3) -> Option<Vec3>,
+) -> bool {
+    use crate::movement::soldier::STEP_HEIGHT;
+    let mut y = from.y;
+    for part in [0.25, 0.5, 0.75] {
+        let probe = Vec3::new(
+            from.x + (to.x - from.x) * part,
+            from.y + (to.y - from.y) * part,
+            from.z + (to.z - from.z) * part,
+        );
+        let Some(sample) = floor(probe) else { return false };
+        if !(-LEG_DROP..=STEP_HEIGHT).contains(&(sample.y - y)) {
+            return false;
+        }
+        y = sample.y;
+    }
+    (-LEG_DROP..=STEP_HEIGHT).contains(&(to.y - y))
+}
+
 /// Check one step on the current floor, including moving platforms. Short
 /// wall rays follow the slope so a crest cannot hide a wall further on.
 /// Check both shoulders during planning and the actual step while steering.
@@ -203,9 +226,20 @@ fn exit_step(world: &mut dyn Swbf2GotoWorld, from: Vec3, to: Vec3, wide: bool) -
         Vec3::new(from.x + dx * t, y, from.z + dz * t)
     };
     let Some(at) = world.leg_floor_below(next) else { return ExitCheck::Blocked };
-    if !(-LEG_DROP..=RISE).contains(&(at.y - from.y)) || (at.x == from.x && at.z == from.z)
-        || world.corner_wall(from, at, f64::INFINITY)
-    {
+    let rise = at.y - from.y;
+    if !(-LEG_DROP..=RISE).contains(&rise) || (at.x == from.x && at.z == from.z) {
+        return ExitCheck::Blocked;
+    }
+    if rise > crate::movement::soldier::STEP_HEIGHT {
+        // Three more floor samples, then the remaining wall rays.
+        if !world.corner_room(if wide { 6 + EXIT_LIVE_RAYS } else { 4 }) {
+            return ExitCheck::Wait;
+        }
+        if !exit_climb(from, at, |p| world.leg_floor_below(p)) {
+            return ExitCheck::Blocked;
+        }
+    }
+    if world.corner_wall(from, at, f64::INFINITY) {
         return ExitCheck::Blocked;
     }
     if wide {
@@ -1609,7 +1643,7 @@ impl super::super::route::MapNavigation {
         combat: bool,
     ) {
         h.target = None;
-        if mode != GotoMode::Route || combat || d2(h.requested, point) >= 0.01 {
+        if mode != GotoMode::Route || combat {
             h.guarded_post = false;
         }
         let same = h.combat == combat;
@@ -1704,7 +1738,7 @@ impl super::super::route::MapNavigation {
         point: Vec3,
     ) {
         h.guarded_post = h.guarded_post && h.mode == GotoMode::Route && h.target.is_none()
-            && !h.combat && d2(h.requested, point) < 0.01 && world.enhanced_post_walk(unit, point);
+            && !h.combat && unit.kind == kind::SOLDIER && world.enhanced_post_walk(unit, point);
         self.swbf2.as_mut().unwrap().exits.forget(h.control);
         self.control_attach(h.control, Some(unit));
         h.deferred = false;
@@ -2294,7 +2328,13 @@ impl super::super::route::MapNavigation {
                 self.fail_walk(h, unit);
                 return;
             }
-            self.fill_stream(h, unit, world);
+            // On a retry, verify the replacement ground leg before
+            // streaming anything past it (which may itself be a jump).
+            if !h.guarded_post || self.swbf2.as_ref().unwrap().legs[h.control]
+                .is_some_and(|leg| leg.exit != Exit::Ordinary || leg.movement != 0)
+            {
+                self.fill_stream(h, unit, world);
+            }
             return;
         }
 
@@ -2590,7 +2630,8 @@ impl super::super::route::MapNavigation {
             // become the first leg. Give it the same queue and live checks.
             // A stationary anchor keeps the follower parked until fill_stream
             // installs the detour, without drawing another waypoint.
-            if leg.is_none() && !entering && arc.is_some()
+            if (h.guarded_post || state.legs[h.control].is_some_and(|l| l.exit == Exit::Guarded))
+                && leg.is_none() && !entering && arc.is_some()
                 && !state.barrier_search.finished && state.barrier_search.start == from
                 && self.post_exit(h, unit, world)
             {
@@ -2707,11 +2748,12 @@ impl super::super::route::MapNavigation {
         if landing {
             // A hub can name the planning level above a lower landing.
             // Project before checking the first step after the jump.
-            if !world.corner_room(1 + EXIT_LIVE_RAYS) {
+            if !world.corner_room(2 + EXIT_LIVE_RAYS) {
                 self.hold_exit(h.control, unit);
                 return;
             }
-            let Some(floor) = world.leg_floor_below(at) else {
+            let takeoff = Vec3::new(at.x, unit.position.y, at.z);
+            let Some(floor) = world.leg_floor_below(takeoff).or_else(|| world.leg_floor_below(at)) else {
                 self.fail_walk(h, unit);
                 return;
             };
