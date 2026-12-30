@@ -527,7 +527,8 @@ impl SteppedBattle {
             client.sender.feedback(&mut client.receiver);
             client.receiver.clock.advance(1. / 60.).unwrap();
             let (cmd, look) = command(i, &client.receiver);
-            let measured = rtt.unwrap_or(30. + client.delay_ms + client.up_ms);
+            let measured = client.link.as_mut().and_then(|link| link.round_trip(now))
+                .unwrap_or(rtt.unwrap_or(30. + client.delay_ms + client.up_ms));
             client.sender.tick(&cmd, &look, &ClientFlightCommand::default(), &client.receiver, measured, now);
             client.sender.spawn(&client.receiver);
             let (to_server, link) = (&mut client.to_server, &mut client.link);
