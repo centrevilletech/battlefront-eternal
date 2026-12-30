@@ -329,6 +329,9 @@ fn an_end_timer_reads_back_as_written_and_refuses_what_cannot_be() {
         body.push(0);
         assert_eq!(read_end_timer(&body), Err(INVALID), "a byte left over");
         body.pop();
+        body[1] = 8;
+        assert_eq!(read_end_timer(&body), Err(INVALID), "no such team");
+        body[1] = timer.team;
         body[0] |= 4;
         assert_eq!(read_end_timer(&body), Err(INVALID), "an unknown bit");
     }

@@ -106,7 +106,7 @@ impl MissionView<'_> {
     /// authority and a local world both read it. None once the match is over.
     pub fn end_timer(&self, observed_tick: u32) -> Option<EndTimer> {
         let (id, team, victory) = self.host.post_rules.end_timer()?;
-        if self.battle.over { return None; }
+        if self.battle.over || team > 7 { return None; }
         let shown = ShownTimer::of(self.host.timer(id)?, self.timer_due(id, observed_tick));
         Some(EndTimer { victory, team: u8::try_from(team.max(0)).ok()?, due: shown.due, left: if shown.due.is_some() { 0 } else { shown.left } })
     }

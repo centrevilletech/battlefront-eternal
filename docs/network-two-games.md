@@ -711,7 +711,7 @@ without one.
 
 **End countdown, `0x022b`** (kind 43, optional), id 0, life the epoch:
 `flags:u8` (bit 0 a victory, else a defeat; bit 1 running), `team:u8` (whose
-victory or defeat, 0 for everyone) and `ticks:u32` (the tick it is due at
+victory or defeat, 1 to 7 or 0 for everyone) and `ticks:u32` (the tick it is due at
 while it runs, else the ticks it has left). Sent while the mission script
 shows an end timer and the match is not over. The other side reads the same
 record as the opposite. A client that does not read the field shows no

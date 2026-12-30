@@ -673,7 +673,7 @@ pub fn write_end_timer(timer: &EndTimer, out: &mut Vec<u8>) {
 pub fn read_end_timer(body: &[u8]) -> Result<EndTimer, &'static str> {
     let mut r = Reader(body);
     let (bits, team, ticks) = (r.u8()?, r.u8()?, r.u32()?);
-    if bits >> 2 != 0 { return Err(INVALID); }
+    if team > 7 || bits >> 2 != 0 { return Err(INVALID); }
     r.end()?;
     let running = bits & 2 != 0;
     Ok(EndTimer { victory: bits & 1 != 0, team, due: running.then_some(ticks), left: if running { 0 } else { ticks } })
