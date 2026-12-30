@@ -113,6 +113,7 @@ impl Key {
     fn vote_key(self) -> Option<&'static str> {
         match self {
             Self::South => Some("PadConfirm"),
+            Self::Start => Some("PadStart"),
             Self::North | Self::East | Self::Back | Self::Up | Self::Down | Self::Left | Self::Right => self.menu(),
             _ => None,
         }
@@ -1077,7 +1078,7 @@ impl StandaloneWindowApp {
             && matches!(&self.state, AppState::SitOut { session, .. } if session.client.lobby.voting.ballot.is_some())
         {
             // The join screen otherwise treats Start as a request to leave
-            // the lobby to get content. A battle keeps its normal pause key.
+            // the lobby to get content, even on the sit-out scoreboard.
             return;
         }
         if !(down && self.pad.pointer && menu_key == Key::South) {
@@ -1787,7 +1788,7 @@ mod tests {
     #[test]
     fn vote_uses_the_confirm_button_but_never_start_or_shoulder_shortcuts() {
         assert_eq!(Key::Start.menu(), Some("Enter"));
-        assert_eq!(Key::Start.vote_key(), None);
+        assert_eq!(Key::Start.vote_key(), Some("PadStart"));
         assert_eq!(Key::South.vote_key(), Some("PadConfirm"));
         assert_eq!(Key::North.vote_key(), Some("Tab"));
         assert_eq!(Key::Rb.vote_key(), None);

@@ -193,6 +193,11 @@ impl Ballot {
     }
 
     pub fn key(&mut self, code: &'static str, down: bool, columns: usize, endpoint: &mut Endpoint) -> bool {
+        // In an online 2004 battle Start becomes Escape on the end table,
+        // which leaves the server. Only pass it on when the table is visible.
+        if code == "PadStart" {
+            return !self.scores;
+        }
         if !down {
             let Some((_, slot)) = self.pressed.filter(|(held, _)| *held == code) else {
                 return false;
@@ -209,7 +214,7 @@ impl Ballot {
             return false;
         }
         match code {
-            "Enter" | "Space" | "PadConfirm" => self.pressed = Some((code, self.focus)),
+            "Enter" | "NumpadEnter" | "Space" | "PadConfirm" => self.pressed = Some((code, self.focus)),
             "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => self.navigate(code, columns.max(1)),
             "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6" => {
                 self.pressed = Some((code, usize::from(code.as_bytes()[5] - b'1')));
@@ -338,8 +343,24 @@ mod tests {
     }
 
     #[test]
+    fn vote_keeps_start_off_the_hidden_2004_end_table() {
+        let mut voting = Voting::new(&round());
+        let mut endpoint = Endpoint::detached();
+        voting.receive(&event(1, Some(offer()), Counts::default()), 0.);
+        let b = voting.ballot.as_mut().unwrap();
+        assert!(b.key("PadStart", true, 3, &mut endpoint));
+        assert!(b.key("PadStart", false, 3, &mut endpoint));
+        assert_eq!(b.serial, 0);
+        assert!(!b.scores);
+        assert!(b.key("Tab", true, 3, &mut endpoint));
+        assert!(b.scores);
+        assert!(!b.key("PadStart", true, 3, &mut endpoint));
+        assert_eq!(b.serial, 0);
+    }
+
+    #[test]
     fn vote_requires_a_press_and_release_on_the_same_set_and_device() {
-        for code in ["Enter", "Space", "PadConfirm", "Digit3"] {
+        for code in ["Enter", "NumpadEnter", "Space", "PadConfirm", "Digit3"] {
             let mut voting = Voting::new(&round());
             let mut endpoint = Endpoint::detached();
             voting.receive(&event(1, Some(offer()), Counts::default()), 0.);
