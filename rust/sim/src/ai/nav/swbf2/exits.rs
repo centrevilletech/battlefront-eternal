@@ -24,6 +24,7 @@ pub(crate) enum Exit {
 pub(in crate::ai::nav) struct Exits {
     line: Line<usize, ()>,
     owner: Option<usize>,
+    resume_left: f64,
     saved: BarrierSearch,
 }
 
@@ -34,6 +35,7 @@ impl Exits {
         Self {
             line: Line::with_capacity(256),
             owner: None,
+            resume_left: EXIT_WORK_PER_TICK / 2.,
             saved,
         }
     }
@@ -53,14 +55,11 @@ impl Exits {
         if self.owner != self.line.first().map(|w| w.who) {
             self.owner = None;
         }
-        // Leave half of this tick for the waiting head until it has a turn.
-        // New first legs can use the rest, even when called before the head.
+        // A waiting head gets half even when a first leg runs before it.
+        // Conversely, the early resume pass leaves half for new orders.
+        self.resume_left = EXIT_WORK_PER_TICK / 2.;
         work.count = 0.;
-        work.cap = if self.line.is_empty() {
-            EXIT_WORK_PER_TICK
-        } else {
-            EXIT_WORK_PER_TICK / 2.
-        };
+        work.cap = if self.line.is_empty() { EXIT_WORK_PER_TICK } else { self.resume_left };
     }
 
     pub(in crate::ai::nav) fn forget(&mut self, control: usize) {
@@ -88,6 +87,7 @@ impl Exits {
         control: usize,
         tick: u32,
         waiting: bool,
+        resuming: bool,
         search: &mut BarrierSearch,
         barriers: &mut BarrierSet,
         work: &mut Work,
@@ -104,10 +104,19 @@ impl Exits {
         } else if waiting {
             search.begin_local(barriers, from, to, radius, mask);
         }
-        work.cap = EXIT_WORK_PER_TICK;
+        let before = work.count;
+        work.cap = if resuming {
+            v8math::min(EXIT_WORK_PER_TICK, before + self.resume_left)
+        } else {
+            EXIT_WORK_PER_TICK
+        };
         if !search.finished {
             search.step(barriers, work);
         }
+        if resuming {
+            self.resume_left -= work.count - before;
+        }
+        work.cap = EXIT_WORK_PER_TICK;
         if search.finished {
             // A completed path keeps its place until the last floor and wall check.
             self.owner = None;

@@ -2321,7 +2321,7 @@ impl super::super::route::MapNavigation {
                 self.fail_walk(h, unit);
                 return;
             }
-            self.fill_stream(h, unit, world);
+            self.fill_stream(h, unit, world, false);
             return;
         }
 
@@ -2814,6 +2814,7 @@ impl super::super::route::MapNavigation {
         h: &mut Swbf2GroundGoto,
         unit: &mut NavUnit,
         world: &mut dyn Swbf2GotoWorld,
+        resuming: bool,
     ) {
         if h.mode != GotoMode::Route {
             return;
@@ -2897,7 +2898,7 @@ impl super::super::route::MapNavigation {
         let n = if continued {
             h.guarded_post = true;
             if !state.exits.finish(
-                h.control, state.query_tick.unwrap_or(0), waiting,
+                h.control, state.query_tick.unwrap_or(0), waiting, resuming,
                 &mut state.barrier_search, &mut self.common.barriers, &mut state.exit_work,
                 from, wp, radius, mask,
             ) {
@@ -3096,7 +3097,7 @@ impl super::super::route::MapNavigation {
             let point = h.requested;
             self.begin_walk(h, unit, world, point);
         } else if !h.deferred && !airborne(unit) && h.cursor.is_some() {
-            self.resume_exit(h, unit, world);
+            self.resume_exit(h, unit, world, true);
         }
     }
 
@@ -3251,7 +3252,13 @@ impl super::super::route::MapNavigation {
         }
     }
 
-    fn resume_exit(&mut self, h: &mut Swbf2GroundGoto, unit: &mut NavUnit, world: &mut dyn Swbf2GotoWorld) -> bool {
+    fn resume_exit(
+        &mut self,
+        h: &mut Swbf2GroundGoto,
+        unit: &mut NavUnit,
+        world: &mut dyn Swbf2GotoWorld,
+        resuming: bool,
+    ) -> bool {
         let state = self.swbf2.as_ref().unwrap();
         let Some(leg) = state.legs[h.control]
             .filter(|l| matches!(l.exit, Exit::Waiting | Exit::Checking { .. }))
@@ -3261,7 +3268,7 @@ impl super::super::route::MapNavigation {
         if h.cursor.as_ref().unwrap().revision != state.revision || self.common.controls[h.control].executor.is_none() {
             self.begin_walk(h, unit, world, h.requested);
         } else if leg.exit == Exit::Waiting {
-            self.fill_stream(h, unit, world);
+            self.fill_stream(h, unit, world, resuming);
         } else {
             self.check_exit(h, unit, world);
         }
@@ -3321,7 +3328,7 @@ impl super::super::route::MapNavigation {
             self.fail_walk(h, unit);
             return;
         }
-        if self.resume_exit(h, unit, world) {
+        if self.resume_exit(h, unit, world, false) {
             return;
         }
         let state_rev = self.swbf2.as_ref().unwrap().revision;
@@ -3444,7 +3451,7 @@ impl super::super::route::MapNavigation {
         }
 
         if self.common.controls[h.control].executor.is_some() {
-            self.fill_stream(h, unit, world);
+            self.fill_stream(h, unit, world, false);
             return;
         }
 
@@ -3480,7 +3487,7 @@ impl super::super::route::MapNavigation {
             self.replan_walk(h, unit, world);
             return;
         }
-        self.fill_stream(h, unit, world);
+        self.fill_stream(h, unit, world, false);
     }
 
     pub fn swbf2_ground_stop(

@@ -599,10 +599,11 @@ combat and follow orders, fixed paths and starts moved out of a barrier.
 All such exits share 1,536 extra barrier tests per tick. The search checks
 the limit between nodes, so the last expansion can go over it. If a queued
 arc needs more work, the soldier waits with the same waypoint. The oldest
-request keeps its search across ticks. Until it runs, new first legs can
-use half the shared allowance. The same pass that resumes waiting walks
-also resumes queued exits every tick, even between the soldier's decisions.
-Later requests keep their place in line.
+request keeps its search across ticks. At the start of each tick, the
+pass that resumes waiting walks can spend half the allowance on queued
+exits, even between decisions. This leaves room for new first legs.
+The usual decision pass can use the rest. Later requests keep their place
+in line.
 Cancelling a walk frees its place and its search. A retry starting inside
 the hub keeps these checks when its first arc needs extra work.
 

@@ -138,6 +138,18 @@ fn busy_exit(copies: usize, limited: bool, cycle: usize) {
                 }
             }
         }
+        if cycle > 1 && tick == 2 {
+            // A new first leg still gets to search after the queue resumes.
+            let state = nav.swbf2.as_mut().unwrap();
+            let work = &mut state.exit_work;
+            let barriers = &mut nav.common.barriers;
+            let fresh = &mut state.barrier_search;
+            assert!(fresh.begin_local(barriers, Vec3::new(0., 0., 0.), goal, 0.5, 1));
+            let before = work.count;
+            assert!(before > 0., "the queue had no work to resume");
+            fresh.step(barriers, work);
+            assert!(work.count > before, "no first-leg work left at {before}");
+        }
         // Earlier slots keep requesting fresh routes even once served.
         for (slot, (walk, unit, seen)) in walkers.iter_mut().enumerate() {
             if tick as usize % cycle != slot % cycle {
