@@ -1135,9 +1135,9 @@ fn a_peer_that_never_acknowledges_reliable_data_is_closed() {
 // A client that sends a command every second tick of 60 Hz and a server that sends a state every
 // third, 75 ms each way. For a while nothing passes, or only the server's packets are lost and the
 // client, hearing nothing, stops sending after half a second. The first acknowledgement after that
-// has waited for the whole silence. Neither end may count that wait as travel time.
+// has waited for the whole silence. It must not raise the input lead.
 #[test]
-fn a_silence_of_the_link_is_not_measured_as_its_round_trip() {
+fn a_silence_of_the_link_does_not_raise_the_input_lead() {
     const TICK: f64 = 1000.0 / 60.0;
     const WAY: f64 = 75.0;
     const SILENT_FROM: u32 = 600;
@@ -1172,7 +1172,7 @@ fn a_silence_of_the_link_is_not_measured_as_its_round_trip() {
                 if one_way || !is_silent(now) { up.extend(sent.into_iter().map(|(bytes, _)| (now + WAY, bytes))); }
                 let sent = std::mem::take(&mut p.server_obs.packets);
                 if !is_silent(now) { down.extend(sent.into_iter().map(|(bytes, _)| (now + WAY, bytes))); }
-                let measured = [p.client.rtt, p.server.rtt];
+                let measured = [p.client.input_rtt, p.server.input_rtt];
                 if tick < SILENT_FROM { before = measured; }
                 for (most, measured) in most.iter_mut().zip(measured) { *most = most.max(measured); }
             }
@@ -1238,10 +1238,11 @@ fn a_client_that_always_claims_a_long_wait_is_still_measured() {
         for (bytes, _) in std::mem::take(&mut p.client_obs.packets) {
             p.server.receive(&bytes, client_addr(), sent + 2.0 * WAY + LATE, &mut p.server_obs);
         }
+        let now = sent + 2.0 * WAY + LATE;
+        assert_eq!(p.server.rtt_sample_at, Some(now), "no measure at turn {turn}");
         if turn >= 30 {
-            let now = sent + 2.0 * WAY + LATE;
-            assert_eq!(p.server.rtt_sample_at, Some(now), "no measure at turn {turn}");
             let least = 2.0 * WAY + LATE - 40.0;
+            assert!((least - 10.0..=least + 40.0).contains(&p.server.input_rtt));
             assert!((least - 10.0..=least + 40.0).contains(&p.server.rtt), "{:.0} ms at turn {turn}", p.server.rtt);
         }
     }

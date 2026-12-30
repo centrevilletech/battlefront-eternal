@@ -109,7 +109,7 @@ impl Link {
     /// The round trip as the player's end measures it, in runs with a real connection.
     pub(super) fn round_trip(&mut self, now: f64) -> Option<f64> {
         for end in 0..2 { self.serve(end, now); }
-        self.ends.as_ref().map(|ends| ends.at[0].rtt)
+        self.ends.as_ref().map(|ends| ends.at[0].input_rtt)
     }
     /// One end receives what has arrived and sends what it wants to answer.
     fn serve(&mut self, end: usize, now: f64) {

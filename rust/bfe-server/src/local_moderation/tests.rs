@@ -94,16 +94,6 @@ fn name_collisions_and_word_filter_preserve_unicode_and_bound_names() {
     assert_ne!(name, other);
 }
 
-/// A player's connection that measured this round trip at `at`.
-fn link(rtt: f64, at: f64) -> bfe_transport::connection::Connection {
-    use bfe_transport::{connection::Connection, crypto::Aead, handshake::Keys};
-    let key = |own: u8| Aead::new([own; 32]).unwrap();
-    let keys = Keys { send: key(1), receive: key(2), local: 1, remote: 2 };
-    let mut link = Connection::new(keys, "127.0.0.1:9000".parse().unwrap(), at, rtt);
-    link.rtt_sample_at = Some(at);
-    link
-}
-
 #[test]
 fn neutral_commands_and_keepalives_do_not_reset_inactivity_or_supply_ping() {
     let rules = Rules {
@@ -116,45 +106,28 @@ fn neutral_commands_and_keepalives_do_not_reset_inactivity_or_supply_ping() {
     p.input(20_000., [0., 1.], false);
     p.input(30_000., [0., 1.], true);
     p.input(89_999., [0., 1.], false);
-    assert_eq!(p.removal(&rules, 89_999., &link(20., 89_999.)), None);
+    assert_eq!(p.removal(&rules, 89_999., None), None);
     assert!(p
-        .removal(&rules, 90_000., &link(20., 90_000.))
+        .removal(&rules, 90_000., None)
         .unwrap()
         .contains("inactivity"));
     let mut p = Participant::new(0.);
     for (at, rtt) in [
-        (0., 400.),
-        (29_999., 251.),
-        (29_999.5, 249.),
-        (31_000., 400.),
-        (40_000., 250.),
-        (42_000., 700.),
+        (0., Some(400.)),
+        (29_999., Some(251.)),
+        (30_000., None),
+        (31_000., Some(400.)),
+        (40_000., Some(250.)),
+        (42_000., Some(700.)),
     ] {
-        assert_eq!(p.removal(&rules, at, &link(rtt, at)), None);
+        assert_eq!(p.removal(&rules, at, rtt), None);
     }
     p.input(58_000., [0., 0.], true);
     assert!(p
-        .removal(&rules, 72_000., &link(251., 72_000.))
+        .removal(&rules, 72_000., Some(251.))
         .unwrap()
         .contains("Latency"));
-    assert!(p.removal(&Rules::default(), 1e8, &link(9999., 1e8)).is_none());
-}
-
-// His client stops reporting (or he goes silent) five seconds after the first high measure. The time above the limit goes
-// on; it starts anew only when a lower round trip is measured.
-#[test]
-fn a_player_above_the_ping_limit_gains_nothing_by_holding_back_measures() {
-    let rules = Rules { ping_limit_ms: 250, ..Default::default() };
-    let mut p = Participant::new(0.);
-    let held_back = link(400., 5_000.);
-    for second in 0..30 { assert_eq!(p.removal(&rules, f64::from(second) * 1000., &held_back), None, "{second} s"); }
-    assert!(p.removal(&rules, 30_000., &held_back).unwrap().contains("Latency"));
-    let mut p = Participant::new(0.);
-    assert_eq!(p.removal(&rules, 0., &held_back), None);
-    assert_eq!(p.removal(&rules, 20_000., &link(100., 20_000.)), None);
-    assert_eq!(p.removal(&rules, 30_000., &held_back), None);
-    assert_eq!(p.removal(&rules, 59_999., &held_back), None);
-    assert!(p.removal(&rules, 60_000., &held_back).is_some());
+    assert!(p.removal(&Rules::default(), 1e8, Some(9999.)).is_none());
 }
 
 #[test]
@@ -176,7 +149,7 @@ fn a_gunner_who_turns_only_by_the_stick_is_not_removed_for_inactivity() {
     let mut play = |at: f64, axis: f64| {
         let command = &packet(axis).commands[0];
         p.input(at, command.look_total, command.moves());
-        p.removal(&rules, at, &link(20., at))
+        p.removal(&rules, at, None)
     };
     for second in 1..=120 { assert_eq!(play(f64::from(second) * 1000., 0.125), None, "{second} s"); }
     assert_eq!(play(179_999., 0.), None);

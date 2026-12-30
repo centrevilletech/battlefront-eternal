@@ -1516,7 +1516,10 @@ impl UdpGameServer {
                     if !connected.session.started {
                         connected.controls.waiting(now_ms);
                     } else if !connected.watching && connected.sitting_out.is_none() {
-                        if let Some(reason) = connected.controls.removal(&self.room.rules, now_ms, &ts.connection) {
+                        let fresh_rtt = ts.connection.rtt_sample_at
+                            .filter(|at| (0.0..2000.0).contains(&(now_ms - at)))
+                            .map(|_| ts.connection.rtt);
+                        if let Some(reason) = connected.controls.removal(&self.room.rules, now_ms, fresh_rtt) {
                             close_req = Some((close_code::KICKED as u16, reason.into()));
                         }
                     }

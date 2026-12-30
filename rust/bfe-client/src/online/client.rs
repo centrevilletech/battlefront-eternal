@@ -491,7 +491,7 @@ impl World for Client {
         if !self.receiver.own.alive && c.actions & 1 != 0 {
             self.sender.spawned = false;
         }
-        let rtt = self.endpoint.connection.as_ref().map_or(100., |c| c.rtt);
+        let rtt = self.endpoint.connection.as_ref().map_or(100., |c| c.input_rtt);
         self.sender.tick(c, look, flight, &self.receiver, rtt, self.endpoint.now());
         Ok(())
     }

@@ -156,13 +156,11 @@ impl Participant {
         }
     }
 
-    /// The ping limit goes by the round trip this server measured last. A player for whom no new measure comes in keeps
-    /// it, and the time he has been above the limit: only a lower measure ends that.
     pub(crate) fn removal(
         &mut self,
         rules: &Rules,
         now: f64,
-        link: &bfe_transport::connection::Connection,
+        rtt: Option<f64>,
     ) -> Option<&'static str> {
         if rules.idle_kick_seconds != 0
             && now - self.last_active >= 1000. * f64::from(rules.idle_kick_seconds)
@@ -170,7 +168,7 @@ impl Participant {
             return Some("Removed for inactivity.");
         }
         if rules.ping_limit_ms != 0
-            && link.rtt.is_finite() && link.rtt > f64::from(rules.ping_limit_ms)
+            && rtt.is_some_and(|v| v.is_finite() && v > f64::from(rules.ping_limit_ms))
         {
             if now - *self.high_since.get_or_insert(now) >= 30_000. {
                 return Some("Latency above this server's limit for 30 seconds.");

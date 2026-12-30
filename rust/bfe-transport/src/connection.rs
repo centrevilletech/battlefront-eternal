@@ -7,12 +7,9 @@ use crate::layout::{data as d,frame as f,packet as p,limits as l,close_code as c
 const PLAIN:usize=l::MAX_DATAGRAM-d::BYTES-l::TAG;
 // How long reliable data may wait for any acknowledgement while the peer keeps sending.
 const STALL_MS:f64=30_000.;
-// A peer normally acknowledges within about 50 ms. One that waited longer than this waited because
-// the link was silent, and at least four packets that could have carried it were lost.
+// A long wait for an acknowledgement can be a gap in delivery. Keep it out
+// of the client's input lead unless those waits persist for two seconds.
 const SILENT_WAIT_MS:f64=250.;
-// A peer that says so again and again is slow, not silent. After this many such acknowledgements over
-// this long, with no better one between them, they are measured like any other: a peer that claims a
-// long wait each time must not go without a measure.
 const SLOW_WAITS:u32=3;
 const SLOW_WAITS_MS:f64=2000.;
 // Recent loss is tracked in 21 rolling 50 ms buckets covering a 1000 ms window,
@@ -71,7 +68,9 @@ pub struct Connection{
     largest_at:f64,ack_needed:bool,ack_deadline:f64,largest_acked:Option<u32>,loss_time:f64,pto_count:u32,
     // Time of a transport ACK sample, independent of application echoes.
     pub rtt_sample_at:Option<f64>,
-    // Acknowledgements since the last sample that waited too long to be one, and when the first came.
+    /// Round trip for stamping local inputs. Transport and server decisions use the full RTT.
+    pub input_rtt:f64,
+    // Long waits since the last ordinary acknowledgement, and when the first came.
     long_waits:u32,long_waits_from:f64,
     pub rtt:f64,pub rtt_var:f64,pub latest_rtt:f64,pub min_rtt:f64,has_rtt:bool,pub window:usize,threshold:usize,recovery:f64,reorder:u32,time_threshold:f64,
     control:[[u8;9];l::MAX_CONTROL_FRAMES],control_count:usize,ping:bool,handshake_done:bool,pub handshake_confirmed:bool,
@@ -91,7 +90,7 @@ impl Connection{
             number:0,floor:0,sent:vec![Meta::default();l::MAX_SENT_PACKETS],lost_history:[None;256],lost_head:0,reliable:0,stream_flight:0,last_reliable:f64::NEG_INFINITY,
             tx:[SendStream::new(),SendStream::new()],rx:[ReceiveStream::new(),ReceiveStream::new()],state:Queue::new(),fragments:Fragments::new(),received:Ranges::new(l::MAX_RECEIVED_RANGES+1),replay:Replay::default(),
             largest_at:f64::NEG_INFINITY,ack_needed:false,ack_deadline:f64::INFINITY,largest_acked:None,loss_time:f64::INFINITY,pto_count:0,
-            rtt_sample_at:None,long_waits:0,long_waits_from:0.,rtt,rtt_var:rtt/2.,latest_rtt:rtt,min_rtt:f64::INFINITY,has_rtt:false,window:32*l::MAX_DATAGRAM,threshold:usize::MAX,recovery:f64::NEG_INFINITY,reorder:3,time_threshold:9./8.,
+            rtt_sample_at:None,input_rtt:rtt,long_waits:0,long_waits_from:0.,rtt,rtt_var:rtt/2.,latest_rtt:rtt,min_rtt:f64::INFINITY,has_rtt:false,window:32*l::MAX_DATAGRAM,threshold:usize::MAX,recovery:f64::NEG_INFINITY,reorder:3,time_threshold:9./8.,
             control:[[0;9];l::MAX_CONTROL_FRAMES],control_count:0,ping:false,handshake_done:false,handshake_confirmed:false,path,challenge:None,last_challenge:f64::NEG_INFINITY,probe_tokens:64.,probe_at:now,
             last_received:now,last_sent:now,pending_close:None,closed:None,close_at:f64::NEG_INFINITY,last_echo:f64::NEG_INFINITY,ack_progress:now,
             loss_bucket_id: [-1; LOSS_BUCKETS],
@@ -297,15 +296,13 @@ impl Connection{
             }
         }
         self.trim_sent();if !newly{return Ok(());}self.largest_acked=Some(self.largest_acked.map_or(ack.largest as u32,|n|n.max(ack.largest as u32)));
-        // The first acknowledgement after a silence is no measure of the link: at most 40 ms of its
-        // wait is taken off, so the rest would count as travel time and keep the lead too high.
-        if let Some(time)=largest_time.filter(|_|self.measurable(ack.delay,now)){self.rtt_sample(now-time,ack.delay.min(40.));self.rtt_sample_at=Some(now);}
+        if let Some(time)=largest_time{self.rtt_sample(now-time,ack.delay,now);self.rtt_sample_at=Some(now);}
         if stream_bytes>0{self.ack_progress=now;}
         if stream_bytes>0{let gain=if self.window<self.threshold{stream_bytes}else{(l::MAX_DATAGRAM*stream_bytes/self.window).max(1)};self.window=(self.window+gain).min(l::MAX_STREAM_BUFFER);}
         self.pto_count=0;self.detect_loss(now)
     }
-    // Whether an acknowledgement that waited this long at the peer measures the link.
-    fn measurable(&mut self,delay:f64,now:f64)->bool{
+    // Whether this sample should move the input lead.
+    fn use_for_input(&mut self,delay:f64,now:f64)->bool{
         if delay<=SILENT_WAIT_MS{self.long_waits=0;return true;}
         if self.long_waits==0{self.long_waits_from=now;}
         self.long_waits=self.long_waits.saturating_add(1);
@@ -313,8 +310,13 @@ impl Connection{
     }
     // Remove the peer's bounded ACK delay before smoothing. Otherwise frame
     // cadence would become part of the network lead and inflate input latency.
-    fn rtt_sample(&mut self,sample:f64,delay:f64){
-        if sample<0.||!sample.is_finite(){return;}let adjusted=(sample-delay).max(1.);self.latest_rtt=adjusted;self.min_rtt=self.min_rtt.min(adjusted);
+    fn rtt_sample(&mut self,sample:f64,delay:f64,now:f64){
+        if sample<0.||!sample.is_finite(){return;}let adjusted=(sample-delay.min(40.)).max(1.);self.latest_rtt=adjusted;self.min_rtt=self.min_rtt.min(adjusted);
+        // A delayed acknowledgement still measures the transport. Never let
+        // the input filter suppress a timing observation on the server.
+        if self.use_for_input(delay,now){
+            self.input_rtt=if self.has_rtt{0.875*self.input_rtt+0.125*adjusted}else{adjusted};
+        }
         if !self.has_rtt{self.rtt=adjusted;self.rtt_var=adjusted/2.;self.has_rtt=true;}
         else{self.rtt_var=0.75*self.rtt_var+0.25*(self.rtt-adjusted).abs();self.rtt=0.875*self.rtt+0.125*adjusted;}
     }
