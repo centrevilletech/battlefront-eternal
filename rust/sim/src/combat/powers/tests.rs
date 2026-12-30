@@ -832,7 +832,7 @@ mod live {
 
     #[test]
     fn only_an_equipped_enhanced_bot_with_a_clear_opening_commits_to_choke() {
-        for case in ["classic", "other", "unarmed", "swapped", "hot", "tired", "reserve", "wall", "weak", "close",
+        for case in ["classic", "other", "unarmed", "swapped", "hot", "tired", "wall", "weak", "close",
             "far", "ally", "danger", "hidden", "wounded", "crossing", "edge"] {
             let mut a = duel(if case == "other" { "inv_hero" } else { EMPEROR }, case != "classic");
             let mut energy = State::new(&tuning(100.));
@@ -842,7 +842,6 @@ mod live {
                 "swapped" => a.caster.unit_mut(&mut a.w.sim.store).unwrap().combat.weapons.swap(0, 1),
                 "hot" => a.caster.unit_mut(&mut a.w.sim.store).unwrap().combat.weapons[2].overheated = true,
                 "tired" => energy.energy = 33.,
-                "reserve" => energy.energy = 50.,
                 "wall" => wall(&mut a),
                 "weak" => victim.unit_mut(&mut a.w.sim.store).unwrap().combat.health = 35.,
                 "hidden" => victim.unit_mut(&mut a.w.sim.store).unwrap().targetable = Some(false),
@@ -862,6 +861,64 @@ mod live {
             let state = world::powers_in(&a.w).unwrap().state(a.caster).unwrap();
             assert!(!state.is_active(1), "{case}");
             assert_eq!(state.is_winding_up(0), !matches!(case, "wall" | "far"), "{case}");
+        }
+    }
+
+    #[test]
+    fn the_pair_needs_exactly_the_two_cast_costs_and_half_a_cone_of_space() {
+        // The synthetic cone reaches nine metres. The other enemy is off
+        // to the side, clear of both the ray and the intended victim.
+        for (stamina, offset, starts) in [(34., 5., true), (33., 5., false), (34., 4.1, false)] {
+            let mut a = duel(EMPEROR, true);
+            *a.others[1].unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [offset, 0., 0.], 0.);
+            let mut energy = State::new(&tuning(100.));
+            energy.energy = stamina;
+            duel_tick(&mut a, &mut energy, press(0), true);
+            let state = world::powers_in(&a.w).unwrap().state(a.caster).unwrap();
+            assert_eq!(state.is_winding_up(1), starts, "{stamina} at {offset}");
+            assert_eq!(state.is_winding_up(0), !starts);
+            if starts {
+                for _ in 1..=28 { duel_tick(&mut a, &mut energy, hold(0), true); }
+                assert_eq!(energy.energy, 0.);
+                assert!(!energy.exhausted);
+                assert_eq!(health(&a.w, a.others[0]), 900.);
+            }
+        }
+    }
+
+    #[test]
+    fn choke_can_start_during_lightning_recovery_without_shortening_it() {
+        let mut a = duel(DOOKU, true);
+        let mut energy = State::new(&tuning(100.));
+        let victim = a.others[0];
+        *victim.unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [0., 0., 3.], 0.);
+        for _ in 0..=18 { duel_tick(&mut a, &mut energy, hold(0), true); }
+        assert!(world::powers_in(&a.w).unwrap().state(a.caster).unwrap().is_recovering(0));
+        *victim.unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [0., 0., 6.], 0.);
+        for tick in 19..=30 {
+            duel_tick(&mut a, &mut energy, hold(0), true);
+            let state = world::powers_in(&a.w).unwrap().state(a.caster).unwrap();
+            assert_eq!(state.is_winding_up(1), tick < 28);
+            assert_eq!(state.is_holding(1), tick >= 28);
+            assert_eq!(state.is_recovering(0), tick < 30);
+            assert_eq!(state.is_winding_up(0), tick == 30);
+        }
+    }
+
+    #[test]
+    fn a_fresh_target_during_recovery_cannot_bypass_the_three_second_wait() {
+        for delay in [2, 180, 181] {
+            let mut a = duel(DOOKU, true);
+            let mut energy = State::new(&tuning(100.));
+            for _ in 0..=28 { duel_tick(&mut a, &mut energy, hold(0), true); }
+            assert!(world::powers_in(&a.w).unwrap().state(a.caster).unwrap().is_holding(1));
+            duel_tick(&mut a, &mut energy, let_go(0), true);
+            a.others[0].unit_mut(&mut a.w.sim.store).unwrap().generation += 1.;
+            for _ in 1..delay { duel_tick(&mut a, &mut energy, let_go(0), true); }
+            duel_tick(&mut a, &mut energy, press(0), true);
+            let state = world::powers_in(&a.w).unwrap().state(a.caster).unwrap();
+            assert_eq!(state.is_winding_up(1), delay > 180, "{delay}");
+            assert_eq!(state.is_winding_up(0), delay == 180, "{delay}");
         }
     }
 

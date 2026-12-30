@@ -39,9 +39,9 @@ impl Chain {
             // another press accidentally acquire a different target.
             return row.state.is_winding_up(self.choke).then(PowerInput::default);
         }
-        if starting && (row.state.active().is_some() || row.state.is_recovering(self.choke)
-            || row.state.is_recovering(self.lightning) || row.state.spent())
-        {
+        // Choke can start while Lightning recovers. Switching back still
+        // waits for Lightning's own recovery in the casting state machine.
+        if starting && (row.state.active().is_some() || row.state.is_recovering(self.choke) || row.state.spent()) {
             return None;
         }
         let victim = (trigger.held && trigger.selected == Some(self.lightning) && !energy.exhausted)
@@ -65,8 +65,7 @@ impl Chain {
         let bolt = kit.get(self.lightning)?;
         let (Effect::Area(area), Effect::Cone(cone)) = (grip.effect, bolt.effect) else { return None };
         let starting = self.victim.is_none();
-        // Leave a third of the initial stamina for movement or a follow-up.
-        let cost = if starting { 1.5 * (grip.cost.energy + bolt.cost.energy) } else { bolt.cost.energy };
+        let cost = if starting { grip.cost.energy + bolt.cost.energy } else { bolt.cost.energy };
         if energy < cost { return None; }
         let caster = row.life.unit(&w.sim.store)?;
         // Do not risk a second wind-up while wounded.
@@ -133,7 +132,7 @@ impl Chain {
             let risk = if enemy(c.team, other.team) {
                 // Prefer the quicker attack in a crowd. Once committed,
                 // break off if another opponent closes to saber range.
-                let danger = if starting { cone.length } else { SABER_RANGE };
+                let danger = if starting { 0.5 * cone.length } else { SABER_RANGE };
                 u.targetable != Some(false) && om::distance_to(c.origin, other.center) < danger
             } else {
                 cone.relations.friends && geometry::in_cone(&cone, c.origin, frame.forward, other.center).is_some()
