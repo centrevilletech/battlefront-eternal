@@ -182,9 +182,11 @@ export component VotePanel inherits Rectangle {
             color: Theme.bfe-text-dim; letter-spacing: 0px; horizontal-alignment: center;
             font-size: min(root.line * 0.62, root.span / 46); overflow: elide;
             text: VoteModel.failed ? Theme.localized("Vote not sent. Try again.") :
-                (Theme.controller-confirm == "" ? Theme.localized("Arrows") : "D-pad") + "   " + Theme.localized("Move")
-                + "       " + (Theme.controller-confirm == "" ? "Enter" : Theme.controller-confirm) + "   " + Theme.localized("Vote")
-                + "       " + (Theme.controller-confirm == "" ? "Tab" : VoteModel.pad-toggle) + "   " + Theme.localized("Scoreboard");
+                Theme.controller-confirm == ""
+                    ? Theme.localized("Arrows") + "   " + Theme.localized("Move")
+                        + "       Enter   " + Theme.localized("Vote") + "       Tab   " + Theme.localized("Scoreboard")
+                    : "D-pad   " + Theme.localized("Move") + "       " + Theme.controller-confirm + "   " + Theme.localized("Vote")
+                        + "       " + VoteModel.pad-toggle + "   " + Theme.localized("Scoreboard");
         }
     }
     if VoteModel.scores: Rectangle {
