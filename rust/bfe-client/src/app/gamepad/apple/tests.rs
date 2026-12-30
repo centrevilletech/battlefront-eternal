@@ -87,6 +87,9 @@ fn both_games_receive_one_jump_and_shot_per_press_and_unplug_stops_movement_and_
                     } else if step == 2 {
                         pads.update(vec![], true, false, &mut out);
                         assert_eq!(out.back(), Some(&Detached));
+                        for key in [Key::South, Key::Rt] {
+                            assert!(out.contains(&Button(key, false)), "{key:?} stays held");
+                        }
                     }
                     for event in out.drain(..) {
                         match event {
