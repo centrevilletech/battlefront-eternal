@@ -1131,3 +1131,56 @@ fn a_peer_that_never_acknowledges_reliable_data_is_closed() {
     assert!(now - queued_at >= 30_000.0 && now - queued_at <= 31_000.0, "closed after {} ms", now - queued_at);
     assert_eq!(closed.reason(), b"reliable data not acknowledged");
 }
+
+// A client that sends a command every second tick of 60 Hz and a server that sends a state every
+// third, 75 ms each way. For a while nothing passes, or only the server's packets are lost and the
+// client, hearing nothing, stops sending after half a second. The first acknowledgement through
+// after that has waited the silence out: neither end may take the wait for way.
+#[test]
+fn a_silence_of_the_link_is_not_measured_as_its_round_trip() {
+    const TICK: f64 = 1000.0 / 60.0;
+    const WAY: f64 = 75.0;
+    const SILENT_FROM: u32 = 600;
+    // Three ticks of 60 Hz: how far the lead of a client may move on the measure alone.
+    const MOVED: f64 = 3.0 * TICK;
+    let mut wrong = Vec::new();
+    for one_way in [false, true] {
+        for silent in [18, 36, 60, 90, 114, 180] {
+            let mut p = NativePair::establish(false);
+            let start = p.now;
+            let is_silent = |at: f64| (SILENT_FROM..SILENT_FROM + silent).contains(&(((at - start) / TICK).round() as u32));
+            let (mut up, mut down) = (Vec::<(f64, Vec<u8>)>::new(), Vec::<(f64, Vec<u8>)>::new());
+            let (mut before, mut most) = ([0.0; 2], [0.0f64; 2]);
+            for tick in 0..SILENT_FROM + silent + 60 {
+                let now = start + f64::from(tick) * TICK;
+                p.now = now;
+                while up.first().is_some_and(|(at, _)| *at <= now) {
+                    let (at, bytes) = up.remove(0);
+                    p.server.receive(&bytes, client_addr(), at, &mut p.server_obs);
+                }
+                while down.first().is_some_and(|(at, _)| *at <= now) {
+                    let (at, bytes) = down.remove(0);
+                    p.client.receive(&bytes, server_addr(), at, &mut p.client_obs);
+                }
+                let hears = !one_way || !(SILENT_FROM + 30..SILENT_FROM + silent).contains(&tick);
+                if tick.is_multiple_of(2) && hears { p.client.queue(Lane::State, false, b"command").unwrap(); }
+                if tick.is_multiple_of(3) { p.server.queue(Lane::State, false, b"state").unwrap(); }
+                p.client.poll(now, &mut p.client_obs).unwrap();
+                p.server.poll(now, &mut p.server_obs).unwrap();
+                // What is under way as the silence begins still comes.
+                let sent = std::mem::take(&mut p.client_obs.packets);
+                if one_way || !is_silent(now) { up.extend(sent.into_iter().map(|(bytes, _)| (now + WAY, bytes))); }
+                let sent = std::mem::take(&mut p.server_obs.packets);
+                if !is_silent(now) { down.extend(sent.into_iter().map(|(bytes, _)| (now + WAY, bytes))); }
+                let measured = [p.client.rtt, p.server.rtt];
+                if tick < SILENT_FROM { before = measured; }
+                for (most, measured) in most.iter_mut().zip(measured) { *most = most.max(measured); }
+            }
+            assert!(before.iter().all(|way| (way - 2.0 * WAY).abs() < TICK), "a quiet link is measured as {before:?} ms");
+            for (end, (before, most)) in ["client", "server"].iter().zip(before.iter().zip(most)) {
+                if most - before > MOVED { wrong.push(format!("the {end}'s after {silent} ticks, one way {one_way}: {before:.0} to {most:.0} ms")); }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "a silence was measured as way: {wrong:#?}");
+}

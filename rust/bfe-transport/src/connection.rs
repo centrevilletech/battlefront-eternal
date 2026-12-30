@@ -7,6 +7,9 @@ use crate::layout::{data as d,frame as f,packet as p,limits as l,close_code as c
 const PLAIN:usize=l::MAX_DATAGRAM-d::BYTES-l::TAG;
 // How long reliable data may wait for any acknowledgement while the peer keeps sending.
 const STALL_MS:f64=30_000.;
+// An acknowledgement that waited longer than this waited out a silence of the link, not the pace
+// of the peer: at least four of the packets that could have carried it were lost.
+const SILENT_WAIT_MS:f64=250.;
 // Recent loss is tracked in 21 rolling 50 ms buckets covering a 1000 ms window,
 // matching connection.js LOSS_WINDOW / LOSS_BUCKET_MS / LOSS_BUCKETS.
 const LOSS_WINDOW_MS: f64 = 1000.0;
@@ -287,7 +290,9 @@ impl Connection{
             }
         }
         self.trim_sent();if !newly{return Ok(());}self.largest_acked=Some(self.largest_acked.map_or(ack.largest as u32,|n|n.max(ack.largest as u32)));
-        if let Some(time)=largest_time{self.rtt_sample(now-time,ack.delay.min(40.));self.rtt_sample_at=Some(now);}
+        // The first one through after a silence tells nothing of the way. All of its wait beyond the
+        // peer's pace would count as way, and hold the network lead up for a second after.
+        if let Some(time)=largest_time.filter(|_|ack.delay<=SILENT_WAIT_MS){self.rtt_sample(now-time,ack.delay.min(40.));self.rtt_sample_at=Some(now);}
         if stream_bytes>0{self.ack_progress=now;}
         if stream_bytes>0{let gain=if self.window<self.threshold{stream_bytes}else{(l::MAX_DATAGRAM*stream_bytes/self.window).max(1)};self.window=(self.window+gain).min(l::MAX_STREAM_BUFFER);}
         self.pto_count=0;self.detect_loss(now)
