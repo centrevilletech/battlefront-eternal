@@ -30,6 +30,9 @@ it did before Enhanced was added (checked by comparing whole headless battles).
 | `rust/sim` | `createNativeAI("enhanced", ...)` sets the native owner's `enhanced` flag |
 | `rust/sim/src/ai/control/difficulty.rs` | the Enhanced flavor of `Difficulty`: one skill for both teams; decision cycle by tier |
 | `rust/sim/src/ai/control/goals.rs`, `control/mod.rs` | `Objectives` with `enhanced` set (the objective draw, defense, recruitment), `Core::enhanced_objectives_tick` |
+| `rust/sim/src/ai/control/assault.rs` | attacks on a held post: reports from the soldiers on their way, the group sent round, the gathering and push, the cover a taken post keeps |
+| `rust/sim/src/ai/nav/lanes.rs` | the search for a way to a post that keeps clear of given places, over the planning graph of either game |
+| `rust/sim/src/host/attacks.rs` | a record of every attack in a battle, for comparing builds |
 | `rust/sim/src/battle/spawning.rs` | the Enhanced spawn-post choice |
 | `rust/sim/src/ai/control/mod.rs` | Trooper, scout and repair agents that keep going for their post |
 | `rust/sim/src/ai/combat/enhanced.rs` | `EnhancedAimer`, the player's spread rules for bots, the combat overrides (`EnhancedCombat`) |
@@ -65,7 +68,8 @@ post the map weighs 0 is still never chosen) and multiplies in:
 | Nearness | (nearest candidate's distance / this one's)^2; distances under 20 m count as 20 m. Measured from the bot when it is alive, else from the nearest post its team spawns at. In a 2004 battle it is the length of the map's own route on foot, so a post on the deck above is as far as the ramp makes it; without a route, and in 2005 battles, the flat distance |
 | Neutral post | x1.5 |
 | Standing destructible enemy objective (Hoth's generator, Geonosis' ships, Endor's bunker) | x2 |
-| Crowding | past 6 teammates already sent there who can take it, weight / (1 + (n - 6) / 6) |
+| Crowding | past 6 teammates already sent there who can take it, weight / (1 + (n - 6) / 6). At a post not the team's own where nobody on that side has met an enemy for 20 s, from 4 teammates on, weight / (n - 2): an open post takes an attack, not the whole team |
+| A post that threw back two pushes (below) | x0.3 for 30 s |
 | A friendly post whose capture meter runs against its owner, and for 8 s after unless it gets another owner | a candidate at x2 (authored value, or 100 when it has none) |
 
 With nothing worth drawing it falls back to Classic's uniform pick.
@@ -104,6 +108,64 @@ so they are not sent.
 A bot under a player's order keeps it through all of this. A post he is given
 meanwhile waits until the order ends. Bots also board vehicles on their own and
 call each other aboard. Those orders give way to a new post, as in Classic.
+
+### Attacks on a held post
+
+The bots of a side attack a post from what their own soldiers met on the way
+(`rust/sim/src/ai/control/assault.rs`), in both games:
+
+- **Reports.** Once a second each soldier sent to a post tells of the enemy he
+  sees within 60 m of it. He is held up when he has stood and fought for 2 s. A
+  soldier who falls on his way reports the place, for the post he was sent to and
+  not the one drawn for his next life. The held place lies up to
+  15 m in front of the enemy, outside the capture region. Reports last 20 s. Nothing else is
+  known: no unseen enemy, no spawn and no count of defenders.
+- **The way is held** when at least two such reports stand, one of them from a
+  soldier held up or fallen, and nobody of the side who can take the post is in it.
+- **Going round.** `MapNavigation::survey` searches the map's planning graph
+  back from the post, for the usual way and for one that stays 10 m clear of the
+  held places. A teammate already on a link adds 4 m. The second way is
+  taken when it is no longer than the usual one plus 40 m, 20 m more per soldier
+  held up and 40 m more per soldier fallen (240 m at most). Only a soldier whose
+  usual way is held is sent round. One who comes by a clear way already goes on.
+  With at least three attackers outside and two who can go, a
+  third of the attackers go, two to four, nearest by that way first and those not in a
+  fight before the others. The rest keep the enemy busy in front.
+- **Commitment.** They break off an ordinary fight to go. Nobody is sent whose enemy
+  is within the distance below, or while a
+  player's order, a mission's target, a repair, a vehicle or a step out of danger
+  holds him. They walk the way link by link, so the route tables of
+  the game cannot lead them back to the held door. They stop only for an enemy within 15 m
+  (25 m in the 2005 game) and have the way's length at 5 m/s plus 20 s, 30 to
+  100 s in all, to get in. When more than half are lost, the rest rejoin. A way that cannot be
+  walked is reported as held for 45 s.
+- **One way in.** With no such second way, or fewer than two who can take it, soldiers not in a fight wait 25 m
+  short of the held place, facing the post, until four of them (or all) are there,
+  14 s at most. Then they and those at the door go in together for 22 s
+  and stop only for an enemy within 10 m (12 m in the 2005 game). After two
+  pushes in a row that nobody got in with, those beyond four draw another post.
+- **A post taken past an enemy** in the last 20 s keeps its nearest soldiers
+  for 25 s, 3 in the 2004 game and 4 in the 2005 game. The others go on at once. A
+  post nobody defended keeps nobody.
+
+All of this is for posts that soldiers take by standing in them. A target to destroy
+and a craft that spawns troops keep the choice above alone.
+
+Only soldiers who count for the post, as above, are sent round, gather or
+cover. Heroes who take no posts go by the usual way, and so do snipers and
+droidekas. A player's order or a mission goal ends a bot's part at the next
+look, and a post under attack does not call soldiers who are going round. The
+extra weight and the walks change no speed, damage or sight. A map without a planning
+graph has no second way to offer and plays as before.
+
+`AttackTrace` writes down each attack of a prepared battle: first contact, first
+entry and from which side, the meter, the capture and how long it held, losses,
+and what the groups did. Run the same battles and seeds on two builds:
+
+```sh
+BFE_ATTACKS=bes2,mus1:cw:con BFE_ATTACK_SEEDS=1,2 \
+  cargo test --release -p bfe-client --test world_digest attack_trace -- --ignored --nocapture
+```
 
 ### Posts on two floors (2004)
 
@@ -352,9 +414,7 @@ The planned Enhanced design goes further. Still to build:
   and a reserve by travel time and ticket value, instead of each bot drawing
   its own post;
 - perception limited to what a bot could see or hear (no hearing through
-  walls, rain and fog), threat-aware routes, cover and flanking, and small
-  fireteams. A flank needs a second way in: the route planner answers with one
-  way between two places and cannot yet be asked for another that avoids a
-  defended entrance;
+  walls, rain and fog), threat-aware routes for bots who are not sent round a
+  held post, cover, and small fireteams;
 - Enhanced vehicle and turret behavior, and Enhanced killable heroes;
 - an Expert tier, and calibration against human players' win rates.

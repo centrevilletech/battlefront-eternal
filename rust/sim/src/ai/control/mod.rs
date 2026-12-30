@@ -9,6 +9,7 @@
 //! drives them all in the JavaScript's order, quirks included.
 
 pub mod agents;
+pub mod assault;
 pub mod classes;
 pub mod controller;
 pub mod difficulty;
@@ -185,6 +186,9 @@ impl Core {
         self.objectives.recruit_at.reserve(posts.saturating_mul(7));
         self.objectives.support_at.reserve(posts.saturating_mul(7));
         self.objectives.last_owner.reserve(posts);
+        if self.objectives.enhanced {
+            self.objectives.attacks.reserve(posts);
+        }
         self.repair.reservations.reserve(self.character_count);
         self.repair.futile.reserve(repair_jobs);
         self.human_order.reserve(targets.saturating_sub(self.human_order.len()));
@@ -354,6 +358,7 @@ impl Core {
         if self.controllers[ci].unit.is_none() {
             return;
         }
+        self.attack_leaves(w, ci);
         self.remove_live(ci);
         self.unbind(w, d, ci);
     }
@@ -1566,7 +1571,9 @@ impl Core {
             // with a post in practice; keep the guard narrow.
             return;
         };
-        let _ = post_i;
+        if self.march_from(w, ci) {
+            return;
+        }
         let post = post.unwrap();
         let population = self.options.bind.population;
         let center = patrol::cp_center(&post, population);
@@ -2142,6 +2149,7 @@ impl Core {
                     self.aim(w, ci, stance, if look { Some(look_point) } else { None });
                 }
             }
+            3.0 if self.marching(ci) => self.march_on(w, d, ci),
             3.0 => {
                 let offset = self.objective(ci).map(|o| o.offset);
                 let arrived = self.arrived(w, ci, offset);
@@ -2230,6 +2238,7 @@ impl Core {
                 };
                 self.aim(w, ci, stance, if look { Some(look_point) } else { None });
             }
+            3.0 if self.marching(ci) => self.march_on(w, d, ci),
             3.0 => {
                 let offset = self.objective(ci).map(|o| o.offset);
                 let helper_arrived = self.controllers[ci].agent.as_ref().is_some_and(|a| a.helper_arrived());
@@ -2305,6 +2314,7 @@ impl Core {
             self.update_combat_target(w, ci);
         }
         match state {
+            2.0 if self.marching(ci) => self.march_on(w, d, ci),
             2.0 => {
                 if self.job_check(w, d, ci) {
                     self.request_state(Owner::Agent(ci), 3.0);
@@ -4786,6 +4796,10 @@ impl Core {
     fn objectives_reassign<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, post: usize, team: f64) {
         for ch in 0..self.character_count {
             if w.character(ch).team == team && !w.character(ch).human && w.character(ch).objective == Some(post) {
+                // Those who cover the post they just took stay there.
+                if self.enhanced_holds(&*w, ch, post) {
+                    continue;
+                }
                 let waits = self.enhanced_goal_wait(&*w, ch);
                 self.objectives_request(w, d, ch, false, None);
                 if let Some(ci) = waits {
@@ -4892,6 +4906,9 @@ impl Core {
             return;
         }
         let enhanced = self.objectives.enhanced;
+        if enhanced {
+            self.attack_ends(w, post, new_owner);
+        }
         let mut lost = false;
         for team in 1..8 {
             let team = team as f64;
@@ -4985,17 +5002,23 @@ impl Core {
         if self.options.swbf2 { (120.0, 6.0) } else { (80.0, 4.0) }
     }
 
-    /// Whether a soldier at a friendly post under attack is one of the defenders it needs, whichever team of its side
-    /// they are on: the nearest of them, as many as `enhanced_defend` calls. Those farther off are free to go for
-    /// another post. A defender in the post never leaves it to others who are still on their way.
+    /// Whether a soldier at a friendly post under attack, or one just taken past an enemy, is one of the defenders it
+    /// needs, whichever team of its side they are on: the nearest of them, as many as `enhanced_defend` calls. Those
+    /// farther off are free to go for another post. A defender in the post never leaves it to others who are still on
+    /// their way.
     fn enhanced_holds<W:AiWorld+?Sized>(&self, w: &W, character: usize, post: usize) -> bool {
         let team = w.character(character).team;
         let owner = goals::owner_of(&w.post(post));
-        if !self.objectives.enhanced || !self.enhanced_threatened(w, post, team)
-            || !same_side(w, team, owner) || !self.enhanced_serves(w, character, post) {
+        if !self.objectives.enhanced || !same_side(w, team, owner) || !self.enhanced_serves(w, character, post) {
             return false;
         }
-        let needed = self.enhanced_defense().1;
+        let needed = if self.enhanced_threatened(w, post, team) {
+            self.enhanced_defense().1
+        } else if let Some(cover) = self.covers(w, post, team) {
+            cover
+        } else {
+            return false;
+        };
         let position = w.post(post).position;
         let away = |i: usize| w.character(i).unit.map(|u| v::distance_sq(w.unit_scalars(u).position, position));
         let Some(own) = away(character) else { return false };
@@ -5009,11 +5032,13 @@ impl Core {
         nearer < needed
     }
 
-    /// Whether the bot stands in the post he was sent to take, or defends another one of his own side's under attack.
+    /// Whether the bot stands in the post he was sent to take, goes round to it with others, or defends another one of
+    /// his own side's under attack.
     fn enhanced_engaged<W:AiWorld+?Sized>(&self, w: &W, character: usize, at: Vec3, post: usize) -> bool {
         let c = w.character(character);
         c.objective.is_some_and(|taking| {
-            taking != post && (goals::post_contains(&w.post(taking), at) || self.enhanced_threatened(w, taking, c.team))
+            taking != post && (goals::post_contains(&w.post(taking), at) || self.enhanced_threatened(w, taking, c.team)
+                || self.marches_for(character, taking))
         })
     }
 
@@ -5103,7 +5128,9 @@ impl Core {
                 weight *= 2.0;
             }
             let crowd = self.enhanced_crowding(w, i, team, character);
-            if crowd > 6.0 {
+            if !defend {
+                weight *= self.attack_weight(&*w, i, team, crowd);
+            } else if crowd > 6.0 {
                 weight /= 1.0 + (crowd - 6.0) / 6.0;
             }
             list.push(i);
@@ -5172,7 +5199,7 @@ impl Core {
     }
 
     /// EnhancedObjectives.tick (called by the AI wrapper each step).
-    pub fn enhanced_objectives_tick<W:AiWorld+?Sized>(&mut self, w: &mut W, _d: &mut dyn Draws) {
+    pub fn enhanced_objectives_tick<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws) {
         if !self.objectives.enhanced {
             return;
         }
@@ -5206,6 +5233,7 @@ impl Core {
             }
             self.enhanced_defend(w, post, owner, now);
         }
+        self.attacks_tick(w, d, now);
     }
 
     /// Calls the owner's friends to its post under attack: up to the number that defends it in all, whichever team

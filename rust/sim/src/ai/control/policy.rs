@@ -36,6 +36,8 @@ pub struct Input {
     pub snipe_full: bool,
     pub snipe_hint: Option<usize>,
     pub snipe_ready: bool,
+    /// How near an enemy must be for a soldier on an Enhanced march to stop for him (0: the usual rule).
+    pub stops_within: f64,
 }
 impl Input {
     pub fn read(c: &Controller) -> Self {
@@ -88,6 +90,7 @@ impl Input {
                 // Classic does.
                 out.patrol_taking = o.patrol.fsm.state == 2. && o.captures;
                 out.patrol_post = o.patrol.post;
+                out.stops_within = o.stops_within;
                 out.snipe_full = o.snipe.full;
                 out.snipe_hint = o.snipe.hint;
                 out.snipe_ready = o.snipe.fsm.state == 3.;
@@ -210,8 +213,9 @@ pub fn accepts_alert(
             if input.enhanced {
                 if let Some(unit) = input.unit {
                     if input.on_run() {
+                        let reach = if input.stops_within > 0. { input.stops_within } else { 25. };
                         let near = super::agents::horizontal_distance_sq(point, w.position(unit))
-                            < 25. * 25.;
+                            < reach * reach;
                         if input.capturing(w) || !near {
                             let until = w.time() + 2.5;
                             let memory = state.enhanced.get_or_insert_with(|| w.new_memory());
@@ -253,7 +257,11 @@ pub fn accepts_target(
                     // `can_engage` below) at any distance; one standing in the capture region fights an enemy within
                     // 25 m and otherwise keeps capturing.
                     let gap = super::agents::horizontal_distance_sq(w.position(target), w.position(unit));
-                    let far = !input.swbf2 && !(gap < 20. * 20.);
+                    let far = if input.stops_within > 0. {
+                        !(gap < input.stops_within * input.stops_within)
+                    } else {
+                        !input.swbf2 && !(gap < 20. * 20.)
+                    };
                     let hold = input.capturing(w) && !(input.swbf2 && gap < 25. * 25.);
                     if input.on_run() && (hold || far) {
                         return false;

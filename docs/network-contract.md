@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-68`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-71`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -66,6 +66,18 @@ is no change to the handshake, match token, simulation or player input.
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Enhanced attacks after Preview 506.** Revision `bfe-sim-71` changes how
+Enhanced bots attack a command post, in both games:
+- When enemies stop soldiers on the usual way to a post, a small group goes
+  round by another way if the map has a reachable one worth the walk. The others
+  stay in front.
+- With one way in, soldiers gather short of it and push in together.
+- A post taken past an enemy keeps a few soldiers for 25 seconds while the
+  others go on. A post nobody is seen to defend draws fewer of the team.
+
+Bots use only what soldiers of their own side saw. Classic play, mission
+rules on who takes posts, player orders and the wire layout are unchanged.
 
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II

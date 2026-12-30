@@ -201,6 +201,10 @@ pub struct Navigation {
     input_body_changed: bool,
 }
 impl Navigation {
+    /// How many soldiers walk by the 2005 game's own route helper now.
+    #[cfg(test)]
+    pub(crate) fn sequel_walkers(&self) -> usize { self.ground_helpers.iter().flatten().count() }
+
     pub(crate) fn set_swbf2(
         &mut self,
         state: Box<crate::ai::nav::swbf2::Swbf2Nav>,

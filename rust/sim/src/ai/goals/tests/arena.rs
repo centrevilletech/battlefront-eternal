@@ -192,6 +192,13 @@ fn register_js_class(w: &mut World, id: u32, val: &Js) {
     cmb::cmb_class_in(w, id);
 }
 
+thread_local! {
+    /// Walls 14 m high of the next arena, seen and hit from both sides: (x, z) to (x, z).
+    static ARENA_WALLS: RefCell<Vec<[f32; 4]>> = const { RefCell::new(Vec::new()) };
+    /// The next arena's 2005 planning graph: that arena goes through the 2005 game's own AI admission.
+    static ARENA_SEQUEL_PLAN: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
 fn install_flat_floor_opt_wall(w: &mut World, wall_at_x0: bool) -> u32 {
     let floor = |y: f32| vec![-150.0, y, -150.0, 150.0, y, -150.0, 150.0, y, 150.0, -150.0, y, 150.0];
     let mut positions = floor(-100.0);
@@ -213,6 +220,12 @@ fn install_flat_floor_opt_wall(w: &mut World, wall_at_x0: bool) -> u32 {
             base + 4, base + 6, base + 5, base + 4, base + 7, base + 6,
         ]);
         polygons.extend(std::iter::repeat_n(0u32, 8));
+    }
+    for [x0, z0, x1, z1] in ARENA_WALLS.take() {
+        let base = (positions.len() / 3) as u32;
+        positions.extend_from_slice(&[x0, -2.0, z0, x1, -2.0, z1, x1, 14.0, z1, x0, 14.0, z0]);
+        indices.extend([0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|i| base + i));
+        polygons.extend(std::iter::repeat_n(0u32, 4));
     }
     let map = MapCollision {
         masks: Vec::new().into(),
@@ -333,6 +346,10 @@ impl Arena {
         let mut arena = Self::build(bots, None, 9999, rules);
         ARENA_AI.with(|c| c.set((false, 3.0)));
         let battle = arena.w.ai.battle_mut().unwrap();
+        if battle.state.navigation.nav.swbf2.is_some() {
+            assert!(battle.runtime.core.options.swbf2 && battle.combat.shared.enhanced_swbf2 == enhanced);
+            return arena;
+        }
         let mut swbf2 = crate::ai::nav::swbf2::Swbf2Nav::new(None, Default::default(), 0);
         swbf2.reserve_controls(battle.state.navigation.nav.controls.len());
         battle.state.navigation.nav.swbf2 = Some(Box::new(swbf2));
@@ -341,6 +358,25 @@ impl Arena {
         battle.settings.difficulty.borrow_mut().swbf2 = true;
         battle.combat.shared.enhanced_swbf2 = enhanced;
         arena
+    }
+
+    /// Walls for the arena built next.
+    pub(crate) fn next_walls(walls: &[[f32; 4]]) { ARENA_WALLS.set(walls.to_vec()); }
+
+    /// The planning graph of the 2005 arena built next ([`Arena::build_ai`]).
+    pub(crate) fn next_sequel_plan(hubs: &[[f64; 3]], links: &[(usize, usize)], radius: f64) {
+        let hubs: Vec<_> = hubs.iter().map(|&hub| (hub, radius)).collect();
+        ARENA_SEQUEL_PLAN.set(Some(crate::ai::owned::tests::swbf2_plan_json(&hubs, links)));
+    }
+
+    /// The planning graph of a 2004 arena, with the Enhanced AI's lane search over it.
+    pub(crate) fn plan(&mut self, hubs: &[[f64; 3]], links: &[(usize, usize)], radius: f64) {
+        let battle = self.w.ai.battle_mut().unwrap();
+        let nav = &mut battle.state.navigation.nav;
+        assert!(nav.swbf2.is_none(), "a 2005 arena gets its graph at admission");
+        nav.graph = Some(crate::ai::nav::lanes::fixture::released(hubs, links, radius));
+        nav.prepare_owned();
+        if battle.runtime.core.objectives.enhanced { nav.prepare_lanes(); }
     }
 
     pub(crate) fn build_with_wall(
@@ -374,6 +410,9 @@ impl Arena {
             other => (other, None, true, Vec::new(), None),
         };
         let space = station.is_some();
+        let sequel = ARENA_SEQUEL_PLAN.take();
+        let admits_sequel = space || sequel.is_some();
+        let plan = sequel.unwrap_or(plan);
         let collision_world = install_flat_floor_opt_wall(&mut w, wall_at_x0);
         w.fleet.collision = Some(crate::vehicles::native::Collision::new(collision_world as usize, None));
         f3::f3_init_in(&mut w, collision_world, f64::NAN, 0);
@@ -925,7 +964,7 @@ impl Arena {
             },
         };
         w.sim.calls.result(AiWorldSetup::WORDS, |row, heap| ai_setup.put(row, heap));
-        if space {
+        if admits_sequel {
             assert_eq!(crate::ai::owned::entry::ai_world_begin_swbf2(&mut w, None, &[], &[]).unwrap(), 1);
         } else {
             assert_eq!(ai_world_begin_in(&mut w), 1);

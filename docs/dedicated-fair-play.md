@@ -1,6 +1,6 @@
 # Dedicated server fair play
 
-Use matching `bfe-sim-68` clients and servers. Application protocol 5, the
+Use matching `bfe-sim-71` clients and servers. Application protocol 5, the
 input tables and the correction format stay the same. The dedicated server resolves Battlefront II hits and reinforcement counts. Offline play retains its deterministic rules.
 
 Trust the operator and machine running the match. A signed handshake proves
