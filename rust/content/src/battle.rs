@@ -4166,6 +4166,9 @@ mod swbf2_tests {
                         "properties": [["SalvoCount", "4"], ["OrdnanceName", "test_droid_strike"]]},
                     "test_orbital_destruct": {"name": "test_orbital_destruct", "base": "test_droid_destruct",
                         "properties": [["StrikeOrdnanceName", "test_droid_bolt"]]},
+                    "test_strike_only": {"base": "destruct", "properties": [["StrikeOrdnanceName", "test_droid_bolt"]]},
+                    "test_missing_strike": {"base": "destruct", "properties": [["StrikeOrdnanceName", "absent"]]},
+                    "test_broken_strike": {"base": "test_droid_destruct", "properties": [["StrikeOrdnanceName", "broken"]]},
                     "test_unmade_destruct": {"name": "test_unmade_destruct", "base": "test_droid_destruct",
                         "properties": [["StrikeOrdnanceName", ""]]},
                     "test_strike_gun": {"name": "test_strike_gun", "base": "cannon",
@@ -4174,6 +4177,7 @@ mod swbf2_tests {
                 "ordc": {
                     "test_turret_bolt": {"name": "test_turret_bolt", "base": "bolt", "properties": [["Velocity", "100.0"], ["LifeSpan", ".8"], ["MaxDamage", "100"]]},
                     "test_droid_bolt": {"name": "test_droid_bolt", "base": "bolt", "properties": [["Velocity", "160.0"], ["LifeSpan", "0.8"]]},
+                    "broken": null,
                     "test_droid_strike": {"name": "test_droid_strike", "base": "bolt", "properties": [["Velocity", "60.0"], ["LifeSpan", "5"]]}
                 },
                 "expc": {}
@@ -4190,8 +4194,10 @@ mod swbf2_tests {
             let gun = materialize_swbf2_weapon_from_classes(&classes, gun).unwrap();
             gun.get(key)?.get("class").and_then(Value::as_str).map(String::from)
         };
+        assert_eq!(ordnance("test_strike_only", "strike").as_deref(), Some("test_droid_bolt"));
+        assert_eq!(ordnance("test_missing_strike", "strike"), None);
         assert_eq!(ordnance("test_orbital_destruct", "strike").as_deref(), Some("test_droid_bolt"));
-        for named_by_ordnance_name in ["test_droid_destruct", "test_unmade_destruct"] {
+        for named_by_ordnance_name in ["test_droid_destruct", "test_unmade_destruct", "test_broken_strike"] {
             assert_eq!(ordnance(named_by_ordnance_name, "strike").as_deref(), Some("test_droid_strike"));
         }
         assert_eq!(ordnance("test_strike_gun", "ordnance").as_deref(), Some("test_droid_bolt"), "no destruct weapon");
