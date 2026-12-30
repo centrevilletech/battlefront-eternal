@@ -59,6 +59,11 @@ fn restart_walker(walker: &mut bfe_pose::rig::droideka::DroidekaAnimator) {
     walker.unfold_turn = 0.0;
 }
 
+/// The sphere a soldier is culled by: over his feet and how wide (metres). It holds every pose but one: a blast
+/// turns him about his pelvis, as far as his body and clips reach (`Units::set_thrown_radius`).
+pub const BODY_HEIGHT: f64 = 0.9;
+pub const BODY_RADIUS: f64 = 2.2;
+
 struct Actor {
     content: usize,
     rig: DisplayRig,
@@ -136,6 +141,8 @@ pub struct Units {
     pub header: [f64; h::STRIDE],
     pub weapon_input: Vec<f64>,
     contents: Vec<std::sync::Arc<Content>>,
+    /// By content, the sphere of a thrown body.
+    thrown: Vec<f64>,
     actors: Vec<Actor>,
     views: Vec<View>,
     weapons: [Weapon; MAX_WEAPONS],
@@ -178,6 +185,7 @@ impl Units {
             header: [0.0; h::STRIDE],
             weapon_input: vec![0.0; weapons * w::STRIDE],
             contents: Vec::new(),
+            thrown: Vec::new(),
             actors: Vec::with_capacity(actors),
             views: Vec::new(),
             weapons: [Weapon::default(); MAX_WEAPONS],
@@ -194,10 +202,21 @@ impl Units {
     pub fn share(&mut self, content: std::sync::Arc<Content>) -> usize {
         let id = self.contents.len();
         self.contents.push(content);
+        self.thrown.push(BODY_RADIUS);
         id
     }
     pub fn content(&self, id: usize) -> std::sync::Arc<Content> {
         self.contents[id].clone()
+    }
+    /// The sphere the bodies of `content` have while a blast throws them.
+    pub fn set_thrown_radius(&mut self, content: usize, radius: f64) {
+        self.thrown[content] = max(radius, BODY_RADIUS);
+    }
+    /// The radius of the sphere, `BODY_HEIGHT` over his feet, that holds this soldier as he is posed now. Every
+    /// view, shadow and reflection culls him by it.
+    pub fn body_radius(&self, actor: usize) -> f64 {
+        let a = &self.actors[actor];
+        body_radius(a, self.output[actor * o::STRIDE + o::AIR], self.thrown[a.content])
     }
     pub fn actor(&mut self, content: usize, inverses: &[[f64; 16]]) -> usize {
         assert!(
@@ -460,7 +479,7 @@ impl Units {
 
     /// Extra visibility affects only the off-screen pose cadence. The base
     /// camera still owns distance LOD, near shadows and all gameplay inputs.
-    pub fn pose_frame_with_visibility(&mut self, extra: Option<&dyn Fn(&Vector3) -> bool>) {
+    pub fn pose_frame_with_visibility(&mut self, extra: Option<&Sees>) {
         self.rider_sources.fill(&mut self.input);
         self.network.units(&mut self.input);
         self.header.fill(0.0);
@@ -821,7 +840,8 @@ impl Units {
                 if input[i::OWN] != 0.0 || a.walker.is_some() || self.input[f::HAS_VIEW] == 0.0 {
                     1
                 } else {
-                    lod(&self.input, input, position, extra)
+                    let radius = body_radius(a, out[o::AIR], self.thrown[a.content]);
+                    lod(&self.input, input, position, radius, extra)
                 };
             let d2 = vector(input, i::AUTHORITATIVE_POSITION)
                 .distance_to_squared(&vector(&self.input, f::CAMERA_POSITION));
@@ -1366,16 +1386,26 @@ fn interpolate(a: &mut Actor, input: &[f64], dt: f64, out: &mut [f64]) {
     out[o::DEAD] = input[i::DEAD];
 }
 
-/// Unit.present's frustum sphere, centered 0.9 m over the drawn feet.
-fn lod(frame: &[f64], input: &[f64], position: Vector3, extra: Option<&dyn Fn(&Vector3) -> bool>) -> u32 {
+/// Whether another view sees a sphere.
+pub type Sees<'a> = dyn Fn(&Vector3, f64) -> bool + 'a;
+
+/// A throw keeps the wider sphere until he is up again or lies still: getting up takes a tall body out of the
+/// usual one too. His state can be some frames newer than his pose, so either is enough.
+fn body_radius(a: &Actor, air: f64, thrown: f64) -> f64 {
+    if a.walker.is_none() && (air == 3.0 || a.animator.tossed()) { thrown } else { BODY_RADIUS }
+}
+
+/// Unit.present's frustum sphere, centered over the drawn feet. The original lets an ordinary body's poses rest
+/// a little before it is out of the picture; a wider body's never do while any of it can show.
+fn lod(frame: &[f64], input: &[f64], position: Vector3, radius: f64, extra: Option<&Sees>) -> u32 {
     for plane in 0..6 {
         let p = f::FRUSTUM + plane * 4;
         let distance = frame[p] * position.x
-            + frame[p + 1] * (position.y + 0.9)
+            + frame[p + 1] * (position.y + BODY_HEIGHT)
             + frame[p + 2] * position.z
             + frame[p + 3];
-        if distance < -1.5 {
-            if extra.is_some_and(|sees| sees(&Vector3::new(position.x, position.y + 0.9, position.z))) {
+        if distance < -(if radius > BODY_RADIUS { radius } else { 1.5 }) {
+            if extra.is_some_and(|sees| sees(&Vector3::new(position.x, position.y + BODY_HEIGHT, position.z), radius)) {
                 break;
             }
             return 6;
@@ -1397,15 +1427,15 @@ fn extra_view_only_removes_the_offscreen_pose_penalty() {
     let mut actor = [0.; i::STRIDE];
     frame[f::FRUSTUM + 2] = -1.;
     let feet = Vector3::new(0., 1., 15.);
-    let tracked = |center: &Vector3| *center == Vector3::new(0., 1.9, 15.);
-    assert_eq!(lod(&frame, &actor, feet, None), 6);
-    assert_eq!(lod(&frame, &actor, feet, Some(&|_| false)), 6);
+    let tracked = |center: &Vector3, radius: f64| *center == Vector3::new(0., 1.9, 15.) && radius == BODY_RADIUS;
+    assert_eq!(lod(&frame, &actor, feet, BODY_RADIUS, None), 6);
+    assert_eq!(lod(&frame, &actor, feet, BODY_RADIUS, Some(&|_, _| false)), 6);
     actor[i::AUTHORITATIVE_POSITION + 2] = 120.;
-    assert_eq!(lod(&frame, &actor, feet, Some(&tracked)), 1);
+    assert_eq!(lod(&frame, &actor, feet, BODY_RADIUS, Some(&tracked)), 1);
     actor[i::AUTHORITATIVE_POSITION + 2] = 121.;
-    assert_eq!(lod(&frame, &actor, feet, Some(&tracked)), 2);
-    assert_eq!(lod(&frame, &actor, feet, None), 6);
-    assert_eq!(lod(&frame, &actor, Vector3::new(0., 0., -1.), Some(&|_| panic!())), 2);
+    assert_eq!(lod(&frame, &actor, feet, BODY_RADIUS, Some(&tracked)), 2);
+    assert_eq!(lod(&frame, &actor, feet, BODY_RADIUS, None), 6);
+    assert_eq!(lod(&frame, &actor, Vector3::new(0., 0., -1.), BODY_RADIUS, Some(&|_, _| panic!())), 2);
 }
 
 /// riderSample/ninePose and props.js Turret.riderSample. Clip

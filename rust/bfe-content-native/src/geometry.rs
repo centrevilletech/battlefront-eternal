@@ -228,6 +228,40 @@ impl Geometry {
         geometry.validate()?;
         Ok(geometry)
     }
+    /// Every vertex with each joint it follows; a mesh without joints follows `alone`.
+    pub fn skinned(&self, alone: usize) -> Vec<(usize, three::Vector3)> {
+        let find = |name: &str| self.attributes.iter().find(|a| a.name == name);
+        let read = |a: &Attribute, vertex: usize, i: usize| {
+            let size = a.scalar.bytes();
+            let stride = if a.stride == 0 { size * a.size as usize } else { a.stride };
+            self.buffers.get(a.buffer)?.get(a.offset + vertex * stride + i * size..)
+        };
+        let float = |a: &Attribute, vertex, i| {
+            Some(f64::from(f32::from_le_bytes(*read(a, vertex, i)?.first_chunk()?)))
+        };
+        let Some(position) = find("position").filter(|a| a.scalar == Scalar::Float) else { return Vec::new() };
+        let joints = find("skinIndex").filter(|a| a.scalar == Scalar::U16);
+        let weights = find("skinWeight").filter(|a| a.scalar == Scalar::Float);
+        let mut out = Vec::with_capacity(self.vertices);
+        for vertex in 0..self.vertices {
+            let at = |i| float(position, vertex, i);
+            let (Some(x), Some(y), Some(z)) = (at(0), at(1), at(2)) else { continue };
+            let p = three::Vector3::new(x, y, z);
+            let Some(joints) = joints else {
+                out.push((alone, p));
+                continue;
+            };
+            for i in 0..joints.size as usize {
+                // Without weights a vertex follows its first joint.
+                if weights.map_or(i == 0, |w| float(w, vertex, i).is_some_and(|w| w != 0.)) {
+                    if let Some(joint) = read(joints, vertex, i).and_then(|b| b.first_chunk()) {
+                        out.push((usize::from(u16::from_le_bytes(*joint)), p));
+                    }
+                }
+            }
+        }
+        out
+    }
     pub fn validate(&self) -> Result<(), String> {
         if let Some(element) = self.indices.iter().position(|&i| i as usize >= self.vertices) {
             return Err(format!(
