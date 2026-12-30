@@ -10,6 +10,12 @@ const MAX_EVENTS: usize = 1024;
 const MAX_BATCH: usize = 4096;
 const PROJECTILES: usize = 32768;
 const RESEND: f64 = 30.;
+/// A cue sent once already goes again in a later publication, after everything
+/// else, while it is recent enough to matter. The receiver drops the copy it has.
+const REPEAT: u8 = 5;
+const REPEAT_WITHIN: f64 = 8.;
+/// `journal` keeps a presentation cue this long after its tick.
+const CUE_LIFE: f64 = 24.;
 // Every encoded event has a 15-byte header, a length and a payload. Two
 // datagrams therefore retain at most this many receipts in one publication.
 const RECEIPTS: usize = 104;
@@ -125,6 +131,7 @@ impl Outbox {
     /// rank/distance sort. Sent batches retain events, never borrowed producers.
     pub fn pack(&mut self, tick: f64, first_budget: f64, second_budget: f64, confirmable: bool, spare: f64) -> Result<()> {
         self.entries.retain(|entry| {
+            if entry.rank == REPEAT && tick > entry.event.meta.expires - CUE_LIFE + REPEAT_WITHIN { return false; }
             if entry.event.meta.expires >= tick || entry.event.meta.expires.is_nan() { return true; }
             if entry.sent_tick < 0. { self.dropped += 1.; if entry.rank <= OWED { self.owed_dropped += 1.; } } false
         });
@@ -175,6 +182,8 @@ impl Outbox {
             if confirmable && entry.rank <= OWED {
                 if let Some(e) = self.entries.iter_mut().find(|e| e.event.meta.key == event.meta.key) { e.sent_tick = tick; }
                 if let Some(receipt) = Receipt::of(&event) { owed.events.push(receipt); }
+            } else if event.view.repeat && entry.rank != REPEAT {
+                if let Some(e) = self.entries.iter_mut().find(|e| e.event.meta.key == event.meta.key) { e.rank = REPEAT; }
             } else { self.entries.retain(|e| e.event.meta.key != event.meta.key); }
         }
         // CosmeticOutbox stores receipts only for confirmable owed records.
@@ -245,6 +254,49 @@ mod tests {
         assert_eq!(outbox.owed_dropped, 0.0, "owed explosion must not expire before RESEND = 30 ticks");
         assert!(outbox.resent >= 1.0, "lost explosion must be marked for resend at tick 40");
         assert!(!outbox.bytes().0.is_empty(), "resent packet at tick 40 must carry the explosion");
+    }
+
+    /// Ids in the packets of one publication.
+    fn sent(outbox: &Outbox) -> Vec<u32> {
+        let mut ids = Vec::new();
+        for mut rest in [outbox.bytes().0, outbox.bytes().1] {
+            while let [a, b, tail @ ..] = rest {
+                let (event, after) = tail.split_at(u16::from_le_bytes([*a, *b]).into());
+                ids.push(u32::from_le_bytes(event[..4].try_into().unwrap()));
+                rest = after;
+            }
+        }
+        ids
+    }
+
+    #[test]
+    fn a_blast_goes_twice_but_only_in_room_that_nothing_else_wants() {
+        let cue = |journal: &mut Events, id: f64, tick: f64, distance: f64, repeat: bool| {
+            let body = br#"{"kind":"shot","ownerId":9,"ownerGeneration":1,"fireId":0,"channel":0,"weaponId":1,"position":[1,2,3]}"#;
+            journal.emit_raw(id, 1., tick, 8., body, View { schema: 8., position: Some([distance, 0., 0.]),
+                owner: Owner::number(9.), repeat, ..Default::default() });
+        };
+        let me = Owner::number(7.);
+        let (mut journal, mut outbox) = (Events::default(), Outbox::new(300.));
+        outbox.prepare(8).unwrap();
+        cue(&mut journal, 1., 10., 5., true);
+        cue(&mut journal, 2., 10., 5., false);
+        outbox.offer(journal.cosmetics(), Some([0.; 3]), me);
+        let publish = |outbox: &mut Outbox, tick: f64, first: f64| { outbox.pack(tick, first, 0., true, 10_000.).unwrap(); sent(outbox) };
+        assert_eq!(publish(&mut outbox, 12., 700.), [1, 2]);
+        assert_eq!(publish(&mut outbox, 15., 700.), [1], "only the blast repeats");
+        assert_eq!(publish(&mut outbox, 18., 700.), [0u32; 0], "and only once");
+        // A full packet sends a new distant cue before a near repeat.
+        journal.begin();
+        cue(&mut journal, 3., 20., 5., true);
+        outbox.offer(journal.cosmetics(), Some([0.; 3]), me);
+        assert_eq!(publish(&mut outbox, 21., 200.), [3]);
+        journal.begin();
+        cue(&mut journal, 4., 23., 200., false);
+        outbox.offer(journal.cosmetics(), Some([0.; 3]), me);
+        assert_eq!(publish(&mut outbox, 24., 200.), [4]);
+        assert_eq!(publish(&mut outbox, 30., 200.), [0u32; 0], "too late for a repeat");
+        assert_eq!((outbox.load().0, outbox.dropped), (0, 0.));
     }
 
     #[test]

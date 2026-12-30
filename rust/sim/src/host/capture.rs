@@ -213,6 +213,19 @@ impl Capture {
         Ok(id)
     }
 
+    /// The ID the next record will take.
+    pub fn next_id(&self, context: &Context) -> Result<f64, String> {
+        context.world(|w| w.wire.as_ref().and_then(|wire| wire.combat.get(self.combat as usize)).map(|c| c.next_id()))
+            .map_err(|e| e.message().to_string())?
+            .ok_or_else(|| "combat capture missing".into())
+    }
+
+    /// Record `id` stands for a whole blast: each client gets it twice when there is room.
+    pub fn repeat(&self, context: &Context, id: f64) -> Result<(), String> {
+        context.world(|w| if let Some(c) = w.wire.as_mut().and_then(|wire| wire.combat.get_mut(self.combat as usize)) { c.repeat(id) })
+            .map_err(|e| e.message().to_string())
+    }
+
     /// `WireCombat.encode(op, args)`: the combat encoder's bytes for a
     /// record (`wire_combat_encode`), or its error text.
     pub fn encode(&self, context: &Context, encode: &WbEncode) -> Result<Vec<u8>, String> {
