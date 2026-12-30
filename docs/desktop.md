@@ -1289,6 +1289,21 @@ picture. **Options > Video** holds four settings:
 A profile that never changes them stores none of them in
 `player-settings.json`.
 
+## On-foot camera (2004)
+
+**Options > Video > ON-FOOT CAMERA** sets how the third-person camera follows
+your soldier in Battlefront (2004). It can be changed during a battle.
+
+- **ENHANCED** (the default) keeps up with your soldier and your aim at once,
+  so shots land on the reticle.
+- **CLASSIC** trails him a little when he runs, turns and jumps, as in the
+  original game. In a fast turn shots land beside the reticle, as they did
+  there.
+
+While you zoom, both keep up at once. First person, vehicles, turrets,
+droidekas, recon droids and Battlefront II have their own cameras and are the
+same with either. The option is not shown in a Battlefront II battle.
+
 ## Controllers
 
 Connect a controller before launch or during play. Xbox, PlayStation

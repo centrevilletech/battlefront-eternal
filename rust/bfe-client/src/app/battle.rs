@@ -1854,6 +1854,8 @@ pub struct BattleController {
     forced_end: bool,
     /// The deathCamera setting as last read (`"classic"` or `"enhanced"`).
     death_classic: bool,
+    /// The footCamera setting as last read, likewise.
+    foot_classic: bool,
     /// The field of view settings as last read: the player's lens and whether
     /// a first-person weapon follows the on-foot angle.
     lens: bfe_presentation::cameras::lens::Lens,
@@ -2802,6 +2804,7 @@ impl BattleController {
             seek_receiver: None,
             forced_end: false,
             death_classic: false,
+            foot_classic: false,
             lens: bfe_presentation::cameras::lens::Lens::player(1.0, 1.0, 1.0),
             weapon_scales: false,
             player_spawns: 0,
@@ -3439,6 +3442,7 @@ impl BattleController {
         };
         self.input.device.flight_invert = flight_invert(&settings.interface);
         self.death_classic = settings.interface.get_string("deathCamera") == "classic";
+        self.foot_classic = settings.interface.get_string("footCamera") == "classic";
         self.lens = bfe_presentation::cameras::lens::Lens::from_settings(
             settings.interface.get_f64("fieldOfView"),
             settings.interface.get_f64("vehicleFieldOfView"),
@@ -4265,6 +4269,7 @@ impl BattleController {
         if let Some(online) = &mut self.scene.online {
             online.first_person.pause_steps = paused || self.playback.as_ref().is_some_and(|p| p.paused);
             online.cameras.death_classic = self.death_classic;
+            online.cameras.foot_classic = self.foot_classic;
             online.cameras.lens = self.lens;
             online.cameras.weapon_scales = self.weapon_scales;
             if let Some(fleet) = &mut online.space_fleet {
