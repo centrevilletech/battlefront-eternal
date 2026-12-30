@@ -249,6 +249,11 @@ the mission sets them; the battle service must use the same default.
   tries the remaining points in path order, wrapping around without another
   draw. Battlefront II checks the same headroom a soldier needs to stand up.
   This catches thick rocks that surround the torso but intersect the head.
+  It also looks where the soldier comes down: a point can lie well above the
+  floor, clear itself but over a gap too narrow for a body (two consoles on
+  Tantive IV). Scenery close on two opposite sides of him there means the next
+  point is tried. Scenery on one side alone does not, since it pushes him
+  clear. A Classic change of unit at a post passes over such a point too.
   When all points are obstructed the original fallback still applies.
 - Death: the timer is set to 4 s; a bot draws a fresh objective and forgets
   its post (a human keeps his); living count and reinforcement as above.

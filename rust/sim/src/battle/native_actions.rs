@@ -556,6 +556,37 @@ fn spawn_intersects_wall(w: &mut Root, [x, y, z]: [f64; 3]) -> bool {
         [0.6, 0.65]
     };
     fixed_cast_in(w, world, [x, y + from, z], [0., 1., 0.], length, SOLDIER, true).is_some()
+        || spawn_lands_wedged(w, [x, y, z])
+}
+
+/// Whether a soldier made at this 2005 spawn point comes down wedged between fixed scenery. The body is set on the
+/// floor under the point, which can lie well below it: a point of Tantive IV over the narrow gap between two
+/// consoles is clear itself, but the soldier lands in the gap and cannot leave. Scenery on one side alone pushes
+/// him clear of it, so only scenery close on two opposite sides counts. False in a 2004 battle.
+pub(crate) fn spawn_lands_wedged(w: &mut Root, [x, y, z]: [f64; 3]) -> bool {
+    use crate::units::native::{cast_in, fixed_cast_in};
+    use bfe_content::collision::mask::SOLDIER;
+    if !w.battle.has_rule_events() {
+        return false;
+    }
+    let world = f3::collision_world_in(&w.units);
+    // As the body itself is set down (`units::body::Soldier::spawn_with`).
+    let Some(floor) = cast_in(w, world, &Vector3::new(x, y + 1.5, z), &Vector3::new(0., -1., 0.), 50.) else {
+        return false;
+    };
+    let feet = floor.point.y;
+    let r = crate::ai::nav::units::DEFAULT_RADIUS;
+    for height in [0.6, 1.25] {
+        for side in [[1., 0., 0.], [0., 0., 1.]] {
+            let from = [x, feet + height, z];
+            if fixed_cast_in(w, world, from, side, r, SOLDIER, true).is_some()
+                && fixed_cast_in(w, world, from, side.map(|v: f64| -v), r, SOLDIER, true).is_some()
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The 2005 game's spawn placement: from the spawn point a cast 10 m up (to just under a roof, else 9.9 m), then a
@@ -645,6 +676,41 @@ mod settle_tests {
         assert!(super::spawn_intersects_wall(&mut w, at));
         assert!(!super::spawn_intersects_wall(&mut w, [0., -2., 0.]), "clear below");
         assert!(!super::spawn_intersects_wall(&mut w, [0., 1.7, 0.]), "clear on top");
+    }
+
+    #[test]
+    fn a_2005_spawn_is_refused_where_the_soldier_would_land_wedged_between_props() {
+        use bfe_content::install::CollisionKernel;
+        let mut w = crate::world::owner::World::new();
+        // Tantive IV: a floor, and two consoles 1.4 m high 0.2 m apart, under a ceiling. The point lies 1.9 m up.
+        let (mut verts, mut indices) = (Vec::new(), Vec::new());
+        let mut quad = |corners: [[f32; 3]; 4]| {
+            let n = verts.len() as u32 / 3;
+            verts.extend(corners.into_iter().flatten());
+            indices.extend([n, n + 1, n + 2, n, n + 2, n + 3]);
+        };
+        for y in [0., 8.] {
+            quad([[-9., y, -9.], [-9., y, 9.], [9., y, 9.], [9., y, -9.]]);
+        }
+        for (near, far) in [(-0.1, -2.), (0.1, 2.)] {
+            for x in [near, far] {
+                quad([[x, 0., -1.], [x, 1.4, -1.], [x, 1.4, 1.], [x, 0., 1.]]);
+            }
+            quad([[far, 1.4, -1.], [far, 1.4, 1.], [near, 1.4, 1.], [near, 1.4, -1.]]);
+        }
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&verts), &indices);
+        let pos = w.collision.positions(&verts);
+        let tree = w.collision.tree(pos, &indices, &bvh);
+        let world = w.collision.world_new(tree, -1, -1);
+        crate::units::f3::f3_init_in(&mut w, world, f64::NAN, 0);
+        let gap = [0., 1.9, 0.];
+        assert!(!super::spawn_intersects_wall(&mut w, gap), "2004 placement stays unchanged");
+        w.battle.rule_events = Some(crate::battle::rules::events::EventQueue::new(1));
+        assert_eq!(super::settle_spawn_in(&mut w, gap), gap, "indoors a point stays as authored");
+        assert!(super::spawn_intersects_wall(&mut w, gap));
+        assert!(!super::spawn_intersects_wall(&mut w, [1., 1.9, 0.]), "clear on top of a console");
+        assert!(!super::spawn_intersects_wall(&mut w, [0., 1.9, 2.]), "clear beside them");
+        assert!(!super::spawn_intersects_wall(&mut w, [2.3, 1.9, 0.]), "one side alone pushes him clear");
     }
 
     #[test]
