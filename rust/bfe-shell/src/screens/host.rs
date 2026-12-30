@@ -4,6 +4,7 @@
 //! connection facts said in plain words.
 use crate::launch::PlaylistEntry;
 use bfe_family::GameFamily;
+use bfe_online::gameplay_rules::{self, Rule, Rules};
 
 /// Longest playlist the screen builds (the server rotates any length; this
 /// keeps the list readable).
@@ -184,6 +185,22 @@ pub fn same_variant(a: &PlaylistEntry, b: &PlaylistEntry, settings: &super::matc
         return false;
     }
     effective_rule(a, left, settings) == effective_rule(b, right, settings)
+        && effective_gameplay_rules(left, settings) == effective_gameplay_rules(right, settings)
+}
+
+/// The optional gameplay rules a battle is played by: its own choices over the Host page's.
+pub fn effective_gameplay_rules(draft: &bfe_online::scenario::Scenario, settings: &super::match_pages::Values) -> Rules {
+    gameplay_rules::effective(&super::match_pages::gameplay_rules(settings), Some(&draft.gameplay_rules))
+}
+
+/// The next choice for a battle's optional gameplay rule: the host's, on, off.
+pub fn step_gameplay_rule(draft: &mut bfe_online::scenario::Scenario, rule: Rule, delta: i32) {
+    let values = [None, Some(true), Some(false)];
+    let at = values.iter().position(|v| *v == draft.gameplay_rules.get(&rule).copied()).unwrap_or(0);
+    match values[(at as i32 + delta.signum()).rem_euclid(3) as usize] {
+        Some(on) => { draft.gameplay_rules.insert(rule, on); }
+        None => { draft.gameplay_rules.remove(&rule); }
+    }
 }
 
 /// Resolve just the rule the editor can change. Leave an unconfigured capture

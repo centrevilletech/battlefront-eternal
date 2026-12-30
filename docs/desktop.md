@@ -1326,7 +1326,8 @@ Aim assist is on by default. In Instant Action it slows the right stick
 over a visible enemy on foot, gently follows the target when the left stick
 leaves the dead zone and bends a primary shot toward it within a small cone.
 Raising Movement Threshold leaves this behavior unchanged. Online it only slows the
-stick, and only on servers that allow it (`padAimAssist`, off by default).
+stick, and only on servers whose host turned on **Controller Aim Assist** (off
+by default, [optional gameplay rules](native-server.md#optional-gameplay-rules)).
 The mouse uses its normal look and shot direction in every mode. Vibration
 works on Linux (including Switch Pro via `hid-nintendo`) and Windows (Switch
 Pro rumble on Windows uses Steam Input); every pulse is bounded and stops

@@ -63,7 +63,7 @@ impl NextMatch {
     /// Descriptive text is optional. An invalid extension cannot refuse a valid battle or
     /// substitute the server's actual game, era, mode or rule.
     pub(super) fn read_scenario(&mut self, bytes: &[u8]) {
-        use crate::app::text_language::{caption, scenario_rule};
+        use crate::app::text_language::{caption, gameplay_rules, scenario_rule};
         use bfe_online::{scenario::{Labels, LABEL_LENGTH, TITLE_LENGTH}, text::display_text};
         #[derive(serde::Deserialize)]
         struct Announcement {
@@ -105,9 +105,12 @@ impl NextMatch {
         }
         let label = display_text(&scenario.label, LABEL_LENGTH);
         let mut detail = format!("{game} · {} · {}", display_text(era, 12).to_uppercase(), display_text(&localized(mode_name), 36));
-        if !rule.is_empty() {
-            detail.push_str(" · ");
-            detail.push_str(&rule);
+        let on = bfe_online::gameplay_rules::in_query(&self.query);
+        for rule in [rule, gameplay_rules(on.into_iter().map(|rule| (rule, true)))] {
+            if !rule.is_empty() {
+                detail.push_str(" · ");
+                detail.push_str(&rule);
+            }
         }
         self.scenario = Some(ScenarioCaption { title: name, label, detail });
     }
@@ -253,7 +256,8 @@ mod tests {
             ("?map=swbf2/yard&side=all&mode=con&heroes=1", "BFII · GCW · Conquest · Heroes on"),
             ("?map=swbf2/yard&side=all&mode=con&heroes=0", "BFII · GCW · Conquest · Heroes off"),
             ("?map=swbf2/yard&side=rep&mode=1flag&era=k&limit=5", "BFII · K · 1-flag CTF · First to 5"),
-            ("?map=yard&side=rep", "BF · CW · Conquest")
+            ("?map=yard&side=rep", "BF · CW · Conquest"),
+            ("?map=yard&side=rep&padAimAssist=1", "BF · CW · Conquest · Controller Aim Assist: On")
         ] {
             let query = format!("{query}&match=0123456789abcdef0123456789abcdef");
             let mut message = serde_json::json!({

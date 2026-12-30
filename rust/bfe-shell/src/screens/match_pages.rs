@@ -3,6 +3,7 @@
 //! Hero, and one page per mode, each control in the game's own words with the
 //! game's starting value. A control this build honours is wired through to
 //! the battle; one it does not honour yet is shown greyed with "not yet".
+use bfe_online::gameplay_rules::{Rule, Rules};
 use std::collections::BTreeMap;
 
 /// A settings page, in the game's order.
@@ -63,6 +64,16 @@ pub struct Control {
     pub help: &'static str,
 }
 
+/// An optional gameplay rule as the Host page's switch, off until the host turns it on.
+const fn gameplay_rule(rule: Rule) -> Control {
+    Control { id: rule.key(), page: Page::Host, label: rule.label(), kind: Kind::Choice(ON_OFF), start: 1, wired: true, help: rule.help() }
+}
+
+/// The optional gameplay rules the host turned on.
+pub fn gameplay_rules(values: &Values) -> Rules {
+    Rule::ALL.into_iter().filter(|rule| value(values, rule.key()) == 0).collect()
+}
+
 const ON_OFF: &[&str] = &["On", "Off"];
 
 /// Every control, page by page, in the game's order. Starting values are the
@@ -88,6 +99,7 @@ pub const CONTROLS: &[Control] = &[
     // Our own addition: hold both teams' bots (and the battle itself) until players are in.
     Control { id: "botHold", page: Page::Host, label: "Hold Bots at Start", kind: Kind::Choice(&["Off", "First Player", "Countdown"]), start: 0, wired: true, help: "No bot spawns and no clock runs until the first player spawns, or for the countdown below once a player is in." },
     Control { id: "botHoldSeconds", page: Page::Host, label: "Start Countdown", kind: Kind::Slider { min: 5, max: 60, step: 5, zero: None }, start: 10, wired: true, help: "Seconds to choose a class once the first player is in, with Hold Bots at Start on Countdown." },
+    gameplay_rule(Rule::ControllerAimAssist),
     Control { id: "awards", page: Page::Host, label: "Player Awards", kind: Kind::Choice(ON_OFF), start: 0, wired: false, help: "Award weapons for good play." },
     Control { id: "heroes", page: Page::Hero, label: "Heroes", kind: Kind::Choice(ON_OFF), start: 0, wired: true, help: "Whether heroes join the battle." },
     Control { id: "heroUnlockBy", page: Page::Hero, label: "Unlock Hero", kind: Kind::Choice(&["Points", "Timer"]), start: 0, wired: true, help: "When a player can become the hero: after earning points, or after a time." },
@@ -221,12 +233,24 @@ mod tests {
     #[test]
     fn every_page_has_its_controls_in_the_games_order_and_instant_action_has_no_host_page() {
         assert_eq!(controls(Page::Global).map(|c| c.label).collect::<Vec<_>>(), ["AI Units Per Team", "AI Difficulty Level", "Map Playlist", "AI"]);
-        assert_eq!(controls(Page::Host).count(), 12);
+        assert_eq!(controls(Page::Host).count(), 13);
         assert_eq!(controls(Page::Hero).map(|c| c.label).collect::<Vec<_>>(),
             ["Heroes", "Unlock Hero", "Points", "Timer", "Assign To", "Human players only", "Hero Respawn"]);
         assert!(!Page::of(false).contains(&Page::Host) && Page::of(true).contains(&Page::Host));
         let ids: std::collections::BTreeSet<&str> = CONTROLS.iter().map(|c| c.id).collect();
         assert_eq!(ids.len(), CONTROLS.len(), "ids are unique");
+    }
+
+    // Every optional gameplay rule has its switch, off until the host turns it on.
+    #[test]
+    fn gameplay_rules_start_off_and_each_has_a_switch() {
+        for rule in Rule::ALL {
+            let mut values = Values::new();
+            assert_eq!(shown(&values, rule.key()), "Off");
+            assert!(gameplay_rules(&values).is_empty());
+            set(&mut values, rule.key(), 0);
+            assert_eq!((shown(&values, rule.key()).as_str(), gameplay_rules(&values)), ("On", Rules::from([rule])));
+        }
     }
 
     #[test]

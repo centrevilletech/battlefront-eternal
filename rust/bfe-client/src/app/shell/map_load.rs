@@ -152,6 +152,7 @@ impl ShellHost {
         self.suspend_movies();
         self.loading_time = 0.;
         self.loading_map = Some(map.into());
+        self.loading_rules.clear();
         self.loading_planet.clear();
         self.loading_overlay = None;
         audio.set_live(None);
@@ -164,6 +165,7 @@ impl ShellHost {
     ) -> Result<(), String> {
         let dir = self.content_dir.as_deref().ok_or("missing prepared content directory")?;
         let root = crate::app::instant::content_root(dir, family).into_owned();
+        self.loading_rules.clear();
         self.start_backdrop(&root, map, None, audio, false)
     }
 

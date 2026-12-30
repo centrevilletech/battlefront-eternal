@@ -108,6 +108,8 @@ export global MpModel {
     in property <string> scenario-default;
     in property <string> scenario-battle;
     in property <string> scenario-rule;
+    // The optional gameplay rules of the edited battle, one button each.
+    in property <[string]> scenario-gameplay-rules;
     in-out property <bool> scenario-focused;
     // The session's password as typed (shown as dots; held in memory only).
     in-out property <string> host-password: "";
@@ -216,6 +218,7 @@ export global MpModel {
     callback scenario-name-edited(string);
     callback scenario-label-edited(string);
     callback scenario-step(int);
+    callback scenario-gameplay-step(int, int);
     callback scenario-save(bool);
     callback host-password-edited(string);
     callback host-field-focused(int);
@@ -1263,7 +1266,7 @@ export component HostScreen inherits Rectangle {
                     placeholder: Theme.localized("Optional");
                     text <=> MpModel.scenario-label;
                     edited(value) => { MpModel.scenario-label-edited(value); }
-                    accepted(value) => { MpModel.host-field-focused(MpModel.scenario-rule != "" ? 16 : 18); }
+                    accepted(value) => { MpModel.host-field-focused(MpModel.scenario-rule != "" ? 16 : 19); }
                 }
                 if MpModel.scenario-rule != "": PageButton {
                     min-btn-width: 0px;
@@ -1272,6 +1275,14 @@ export component HostScreen inherits Rectangle {
                     highlighted: MpModel.host-focus == 16;
                     focus-on-hover: false;
                     activated => { MpModel.scenario-step(1); }
+                }
+                for rule[i] in MpModel.scenario-gameplay-rules: PageButton {
+                    min-btn-width: 0px;
+                    variant: ButtonVariant.small;
+                    label: rule;
+                    highlighted: MpModel.host-focus == 19 + i;
+                    focus-on-hover: false;
+                    activated => { MpModel.scenario-gameplay-step(i, 1); }
                 }
             }
             card := Rectangle {

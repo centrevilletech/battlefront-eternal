@@ -87,7 +87,7 @@ triggers; LS and RS a click of the left and right stick.
 | Look acceleration | 40% faster after holding the stick fully over for 0.4 s | 0 to 100% |
 | Invert look | Off | |
 | Vibration | Medium (Linux and Windows) | Off, Low, Medium, High. Dual-motor pulses scale by weapon class, incoming damage, explosion distance, vehicle crashes, hard landings, saber clashes, Force powers, and one firm pulse on death, and cut to zero on pause, battle exit, focus loss, or disconnect |
-| Aim assist | On. In Instant Action the reticle slows over a visible enemy, gently follows it when the left stick leaves the dead zone and bends a shot slightly toward it. Online only the slowdown applies, and only on servers that allow it. | |
+| Aim assist | On. In Instant Action the reticle slows over a visible enemy, gently follows it when the left stick leaves the dead zone and bends a shot slightly toward it. Online only the slowdown applies, and only on servers whose host turned on [Controller Aim Assist](native-server.md#optional-gameplay-rules). | |
 | Menu confirm | Bottom face button (A / × / B) | Bottom or Right (B / ○ / A), useful for Nintendo-style A-to-confirm menus without changing battle bindings |
 
 As a soldier or hero, push the left stick a little to walk and farther to move faster.

@@ -62,6 +62,14 @@ limit still applies. The existing `heroes` and
 `limit` query fields carry the effective Battlefront II overrides. There
 is no change to the handshake, match token, simulation or player input.
 
+The [optional gameplay rules](native-server.md#optional-gameplay-rules) that
+are on travel in the same query, one `<name>=1` each, in `/info`, the LAN reply,
+the directory listing and the `match` event. None is written while off.
+`padAimAssist` changes only how a client turns its own right stick into a look
+direction: the input it sends, the prediction and the server's hits are as
+without it. Clients since 29 November 2026 already follow it. An older client
+ignores it and plays the same battle without the slowdown.
+
 ## Simulation revisions
 
 Each revision is a mandatory contract change: clients that cannot run it must

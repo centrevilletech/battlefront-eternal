@@ -212,6 +212,7 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
             _ => None,
         },
         bot_hold_seconds: (value(s, "botHold") == 2).then_some(value(s, "botHoldSeconds").clamp(1, 60) as u32),
+        gameplay_rules: bfe_shell::screens::match_pages::gameplay_rules(s),
         // In the server's environment only (`bfe_desktop::host::PASSWORD_ENV`).
         password: bfe_desktop::host::HostPassword::new(cfg.password.reveal()),
         ..HostOptions::default()
@@ -1044,6 +1045,8 @@ pub struct ShellHost {
     pub(super) loading_map: Option<String>,
     /// Said once per server on its loading screen: the player's mods turned off for the session.
     pub(super) session_note: Option<String>,
+    /// The optional gameplay rules of the online battle being loaded.
+    pub(super) loading_rules: bfe_online::gameplay_rules::Rules,
     /// The sit-out screen's panel while a battle is sat out (`SitOut::panel`), drawn over the
     /// loading screen behind it.
     pub(super) sit_out: Option<crate::online::sitout::Panel>,
@@ -1334,6 +1337,7 @@ impl ShellHost {
             mod_maps: ModMaps::default(),
             loading_map: None,
             session_note: None,
+            loading_rules: Default::default(),
             sit_out: None,
             told_mods_off: std::collections::BTreeSet::new(),
             movie_library: Default::default(),
@@ -2274,10 +2278,12 @@ impl ShellHost {
                 }
             }
         }
+        self.loading_rules = map.rules;
     }
 
     pub fn prepare_map_loading(&mut self, map_id: &str, audio_router: &SharedAudioRouter) {
         self.pending_load = None;
+        self.loading_rules.clear();
         self.start_planet_loading(map_id, None, None, audio_router);
     }
 
@@ -3172,6 +3178,19 @@ impl ShellHost {
     }
 
     /// "<mod> by <authors>" while a mod's map loads; nothing for the game's own maps.
+    /// The loading screen's notice: its heading and words, none when there is nothing to say.
+    /// The server's rules follow a mod's credit or a note about the player's mods.
+    pub(super) fn loading_notice(&self) -> Option<(&'static str, String)> {
+        let first = self.loading_mod_credit().map(|credit| ("A MOD", credit))
+            .or_else(|| self.session_note.clone().map(|note| ("YOUR MODS", note)));
+        let rules = super::text_language::gameplay_rules(self.loading_rules.iter().map(|rule| (*rule, true)));
+        match first {
+            _ if rules.is_empty() => first,
+            None => Some(("SERVER RULES", rules)),
+            Some((heading, words)) => Some((heading, format!("{words}\n{rules}"))),
+        }
+    }
+
     pub(super) fn loading_mod_credit(&self) -> Option<String> {
         let map = self.loading_map.as_deref()?;
         let id = map.rsplit('/').next().unwrap_or(map);

@@ -801,5 +801,9 @@
   "That player has already left.": "Dieser Spieler ist schon weg.",
   "This server cannot play that battle:": "Dieser Server kann dieses Gefecht nicht spielen:",
   "Cannot manage the hosted server": "Der Server antwortet nicht.",
-  "The previous server is still stopping. Try again in a moment.": "Der vorherige Server wird noch beendet. Versuche es gleich noch einmal."
+  "The previous server is still stopping. Try again in a moment.": "Der vorherige Server wird noch beendet. Versuche es gleich noch einmal.",
+  "Controller Aim Assist": "Controller-Zielhilfe",
+  "CONTROLLER AIM ASSIST": "CONTROLLER-ZIELHILFE",
+  "Slows the right stick over a visible enemy, for controller players who have Aim Assist on. Both games. Hits are decided as always.": "Bremst den rechten Stick über einem sichtbaren Gegner, für Controller-Spieler mit eingeschalteter Zielhilfe (AIM ASSIST). Beide Spiele. Treffer zählen wie immer.",
+  "SERVER RULES": "SERVERREGELN"
 }

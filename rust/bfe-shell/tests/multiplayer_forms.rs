@@ -98,7 +98,9 @@ fn scenario_editing_is_staged_and_only_the_edited_entry_changes() {
     app.host_control(HostControl::ScenarioLabel("  Sunrise\u{202e} \n".into()));
     app.host_key("Tab", false);
     app.host_key("Tab", false);
-    assert_eq!(app.host_form.focus, 17, "no rule override for a 2004 battle");
+    assert_eq!(app.host_form.focus, 19, "a 2004 battle has the optional rules only");
+    app.host_key("Tab", false);
+    assert_eq!(app.host_form.focus, 17);
     app.host_control(HostControl::Start);
     assert!(app.take_action().is_none());
     app.host_key("Escape", false);
@@ -154,6 +156,7 @@ fn scenario_copy_keeps_the_selected_mission_and_gives_each_rule_its_own_id() {
     assert!(app.host_form.error.is_some());
     app.host_key("Tab", false);
     app.host_key("Tab", false);
+    app.host_key("Tab", false);
     app.host_key("Enter", false);
     app.host_control(HostControl::EditScenario);
     app.host_control(HostControl::ScenarioRule(1));
@@ -166,6 +169,39 @@ fn scenario_copy_keeps_the_selected_mission_and_gives_each_rule_its_own_id() {
     assert_ne!(a.id, b.id);
     assert_eq!((a.heroes, b.heroes), (Some(true), Some(false)));
     assert!(app.take_action().is_none());
+}
+
+// One battle of a playlist chooses an optional rule for itself, in either game: the host's own
+// choice, on or off. A copy that would play the same is refused, and the choice is saved.
+#[test]
+fn a_battle_can_choose_an_optional_gameplay_rule_for_itself() {
+    use bfe_online::gameplay_rules::{Overrides, Rule};
+    let rule = Rule::ALL[0];
+    let mut app = app();
+    let plain = app.host_config.playlist.clone();
+    app.host_control(HostControl::Entry(0));
+    app.host_control(HostControl::EditScenario);
+    app.host_control(HostControl::Field(19));
+    for (key, own) in [("ArrowRight", Some(true)), ("Enter", Some(false)), ("ArrowRight", None), ("ArrowLeft", Some(false))] {
+        app.host_key(key, false);
+        assert_eq!(app.host_form.scenario.as_ref().unwrap().gameplay_rules.get(&rule).copied(), own, "{key}");
+    }
+    app.host_control(HostControl::SaveScenario { copy: true });
+    assert!(app.host_form.error.is_some(), "off is the host's own choice already");
+    app.host_control(HostControl::ScenarioGameplayRule(0, -1));
+    app.host_control(HostControl::SaveScenario { copy: true });
+    assert_eq!(app.host_config.playlist.len(), plain.len() + 1);
+    assert_eq!(app.host_config.playlist[1].scenario.as_ref().unwrap().gameplay_rules, Overrides::from([(rule, true)]));
+    let saved = serde_json::to_string(&app.host_config).unwrap();
+    app.host_config = serde_json::from_str(&saved).unwrap();
+    assert_eq!(serde_json::to_string(&app.host_config).unwrap(), saved);
+    app.host_control(HostControl::Entry(1));
+    app.host_control(HostControl::EditScenario);
+    app.host_control(HostControl::ScenarioGameplayRule(0, -1));
+    app.host_control(HostControl::ScenarioGameplayRule(7, 1));
+    app.host_control(HostControl::ScenarioName("Plain".into()));
+    app.host_control(HostControl::SaveScenario { copy: false });
+    assert!(!serde_json::to_string(&app.host_config).unwrap().contains("gameplayRules"));
 }
 
 #[test]
