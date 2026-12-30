@@ -144,6 +144,8 @@ pub struct HostForm {
     pub choice_cursor: usize,
     pub error: Option<String>,
     pub pending_start: bool,
+    /// Changes become part of the playlist only on Save or Save Copy.
+    pub scenario: Option<bfe_online::scenario::Scenario>,
     /// The map, mode and era picker with its playlist cursor.
     pub picker: picker::PickerState,
     /// The settings page shown in place of the session (None: the session).
@@ -160,6 +162,7 @@ impl Default for HostForm {
             choice_cursor: 0,
             error: None,
             pending_start: false,
+            scenario: None,
             picker: picker::PickerState::default(),
             page: None,
             connection: host::ConnectionFacts::default(),
@@ -186,6 +189,11 @@ pub enum HostControl {
     AddMaps,
     /// A row of the playlist.
     Entry(usize),
+    EditScenario,
+    ScenarioName(String),
+    ScenarioLabel(String),
+    ScenarioRule(i32),
+    SaveScenario { copy: bool },
     /// Removes the playlist row under the cursor.
     Remove,
     /// Empties the playlist.
@@ -623,10 +631,75 @@ impl ShellApp {
         match_pages::Page::of(true)
     }
 
+    fn save_scenario(&mut self, copy: bool) {
+        let index = self.host_form.picker.entry;
+        let list = &mut self.host_config.playlist;
+        let Some(entry) = list.get(index) else { return };
+        if copy && list.len() >= host::MAX_HOST_PLAYLIST {
+            self.host_form.error = Some("The playlist is full. Remove a battle before saving a copy.".into());
+            return;
+        }
+        let Some(draft) = self.host_form.scenario.take() else { return };
+        let mut edited = entry.clone();
+        let mut scenario = draft.for_display();
+        if copy || scenario.id == 0 {
+            scenario.id = (1..=list.len() as u32 + 1)
+                .find(|id| !list.iter().any(|e| e.scenario.as_ref().is_some_and(|s| s.id == *id)))
+                .expect("one more ID than entries");
+        }
+        edited.scenario = (!scenario.display_name.is_empty() || !scenario.label.is_empty()
+            || scenario.heroes.is_some() || scenario.ctf_score.is_some()).then_some(scenario);
+        if (copy || edited != *entry) && list.iter().enumerate().any(|(i, other)| {
+            (copy || i != index) && host::same_variant(&edited, other, &self.host_config.settings)
+        }) {
+            self.host_form.error = Some("Change the name, label or rule to distinguish this battle.".into());
+            self.host_form.scenario = Some(draft);
+            return;
+        }
+        if copy {
+            list.insert(index + 1, edited);
+            self.host_form.picker.entry += 1;
+        } else {
+            list[index] = edited;
+        }
+        self.host_form.focus = 6;
+    }
+
     /// The Host Server screen's controls share one form owner with the text editors.
     pub fn host_control(&mut self, control: HostControl) {
         self.host_form.error = None;
+        if let Some(draft) = self.host_form.scenario.as_mut() {
+            use bfe_online::scenario::{LABEL_LENGTH, TITLE_LENGTH};
+            let text = |s: String, max: usize| s.chars().filter(|c| !bfe_online::text::is_hidden_control(*c)).take(max).collect();
+            match control {
+                HostControl::Field(field @ 14..=18) => self.host_form.focus = field,
+                HostControl::ScenarioName(name) => draft.display_name = text(name, TITLE_LENGTH),
+                HostControl::ScenarioLabel(label) => draft.label = text(label, LABEL_LENGTH),
+                HostControl::ScenarioRule(delta) => {
+                    if let Some(rule) = self.host_config.playlist.get(self.host_form.picker.entry).and_then(host::variant_rule) {
+                        rule.step(draft, delta);
+                        self.host_form.focus = 16;
+                    }
+                }
+                HostControl::SaveScenario { copy } => self.save_scenario(copy),
+                HostControl::Cancel => {
+                    self.host_form.scenario = None;
+                    self.host_form.focus = 6;
+                }
+                _ => {}
+            }
+            return;
+        }
         match control {
+            HostControl::EditScenario => {
+                if let Some(entry) = self.host_config.playlist.get(self.host_form.picker.entry) {
+                    self.host_form.scenario = Some(entry.scenario.clone().unwrap_or_default());
+                    self.host_form.choice = None;
+                    self.host_form.focus = 14;
+                }
+            }
+            HostControl::ScenarioName(_) | HostControl::ScenarioLabel(_) | HostControl::ScenarioRule(_)
+            | HostControl::SaveScenario { .. } => {}
             HostControl::Field(field) => {
                 self.host_form.focus = field;
                 self.host_form.choice = None;
@@ -705,7 +778,7 @@ impl ShellApp {
             HostControl::AddMaps => {
                 let maps = self.host_maps();
                 let mut battles = self.host_form.picker.battles(&maps);
-                battles.retain(|b| !self.host_config.playlist.contains(b));
+                battles.retain(|b| !self.host_config.playlist.iter().any(|entry| host::same_mission(entry, b)));
                 if battles.is_empty() {
                     self.host_form.error = Some("Tick a mode and an era this map can play.".into());
                 } else {
@@ -778,6 +851,23 @@ impl ShellApp {
 
     /// Native select keys stay inside the screen; Tab visits the controls in order.
     pub fn host_key(&mut self, key: &str, shift: bool) -> bool {
+        if self.host_form.scenario.is_some() {
+            let focus = self.host_form.focus;
+            let has_rule = self.host_config.playlist.get(self.host_form.picker.entry).and_then(host::variant_rule).is_some();
+            let order: &[usize] = if has_rule { &[14, 15, 16, 17, 18] } else { &[14, 15, 17, 18] };
+            match key {
+                "Escape" => self.host_control(HostControl::Cancel),
+                "Tab" => {
+                    let at = order.iter().position(|f| *f == focus).unwrap_or(0);
+                    self.host_form.focus = order[(at + if shift { order.len() - 1 } else { 1 }) % order.len()];
+                }
+                "ArrowLeft" if focus == 16 => self.host_control(HostControl::ScenarioRule(-1)),
+                "ArrowRight" | "Enter" if focus == 16 => self.host_control(HostControl::ScenarioRule(1)),
+                "Enter" if matches!(focus, 17 | 18) => self.host_control(HostControl::SaveScenario { copy: focus == 17 }),
+                _ => {}
+            }
+            return true;
+        }
         if let Some(field) = self.host_form.choice {
             let last = self.host_choices(field).len().saturating_sub(1);
             match key {
@@ -832,10 +922,10 @@ impl ShellApp {
             "Enter" => self.host_control(match focus {
                 f if selects(f) => HostControl::Select(f),
                 4 => HostControl::AddMaps,
+                6 => HostControl::EditScenario,
                 12 => HostControl::Cancel,
                 13 => HostControl::Start,
-                // Confirming a playlist row or an unfocused editor must never
-                // start a server. The two text inputs handle their own Return.
+                // Unfocused editors must never start a server.
                 _ => return true,
             }),
             _ => {}
@@ -1319,12 +1409,16 @@ impl ShellApp {
 
     /// Drops the battles this computer cannot host, naming the first, and fills an empty list.
     pub(super) fn prepare_host_playlist(&mut self) {
+        // A refreshed catalog can replace the selected entry while an editor is open.
+        if self.host_form.scenario.take().is_some() {
+            self.host_form.focus = 6;
+        }
         // A saved form from before the Max Players setting existed gets the first-host count too.
         self.host_config.settings.entry("maxPlayers".to_string()).or_insert(FIRST_HOST_MAX_PLAYERS);
         let (swbf1, swbf2) = self.host_offers();
         let mut skipped = None;
         self.host_config.playlist.retain(|entry| {
-            let available = swbf1.contains(entry) || swbf2.contains(entry);
+            let available = swbf1.iter().chain(&swbf2).any(|battle| host::same_mission(entry, battle));
             if !available && skipped.is_none() {
                 skipped = Some(host::rotation_entry(entry));
             }

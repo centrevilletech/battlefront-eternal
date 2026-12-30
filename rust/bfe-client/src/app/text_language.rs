@@ -35,6 +35,16 @@ fn translated(index: usize, text: &str) -> &str {
         .map_or(text, String::as_str)
 }
 
+/// Only the actual rule is translated. Names and labels supplied by hosts are literal.
+pub(crate) fn scenario_rule(heroes: Option<bool>, captures: Option<u32>) -> String {
+    match (heroes, captures) {
+        (Some(true), _) => caption("Heroes on").into(),
+        (Some(false), _) => caption("Heroes off").into(),
+        (_, Some(score)) => format!("{} {score}", caption("First to")),
+        _ => String::new(),
+    }
+}
+
 /// A key's name as German keyboards print it.
 fn german_key(key: &str) -> Option<&'static str> {
     Some(match key {

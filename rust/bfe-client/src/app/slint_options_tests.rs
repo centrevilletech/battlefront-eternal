@@ -479,6 +479,57 @@ fn host_shoulders_release_both_editors_and_the_game_popup_covers_the_next_column
     assert!(!mp.get_host_games_open());
 }
 
+#[test]
+fn scenario_editor_releases_the_session_fields_and_returns_to_the_playlist() {
+    let menu = Menu::new();
+    menu.root.show().unwrap();
+    menu.root.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    menu.resize([1280, 800], 1.25);
+    menu.root.set_active_screen("host".into());
+    let mp = menu.root.global::<MpModel>();
+    mp.set_host_active(true);
+    mp.set_host_focus(0);
+    menu.settle();
+    assert!(mp.get_host_name_focused());
+    let edit = Rc::new(Cell::new(false));
+    let hit = edit.clone();
+    mp.on_scenario_edit(move || hit.set(true));
+    let saved = Rc::new(Cell::new(None));
+    let hit = saved.clone();
+    mp.on_scenario_save(move |copy| hit.set(Some(copy)));
+    let theme = menu.root.global::<Theme>();
+    let foot = theme.get_viewport_height() - theme.get_footer_bottom() - theme.get_button_small_height() / 2.;
+    mp.set_host_playlist(Rc::new(slint::VecModel::from(vec![super::super::slint_ui::ListEntry::default()])).into());
+    menu.settle();
+    menu.click(512., foot);
+    assert!(edit.get());
+    mp.set_scenario_default("A synthetic map".into());
+    mp.set_scenario_name("Field".repeat(8).into());
+    mp.set_scenario_battle("BFII · CW · Conquest".into());
+    mp.set_scenario_rule("Heroes off".into());
+    mp.set_scenario_label("A long label for the preview".into());
+    mp.set_host_has_picture(false);
+    mp.set_scenario_open(true);
+    mp.set_host_focus(14);
+    menu.settle();
+    assert!(mp.get_scenario_focused() && mp.get_any_input_focused());
+    assert!(!mp.get_host_name_focused() && !mp.get_host_password_focused());
+    mp.set_host_focus(15);
+    menu.settle();
+    assert!(mp.get_scenario_focused());
+    mp.set_host_focus(16);
+    menu.settle();
+    assert!(!mp.get_any_input_focused());
+    menu.click(512., foot);
+    assert_eq!(saved.get(), Some(true));
+    menu.click(900., foot);
+    assert_eq!(saved.get(), Some(false));
+    mp.set_host_focus(6);
+    mp.set_scenario_open(false);
+    menu.settle();
+    assert!(!mp.get_any_input_focused());
+}
+
 /// Direct Connection over the server browser, with the shell that owns it. Its edits and
 /// clicks reach the shell as the client's own actions do.
 struct Direct {
