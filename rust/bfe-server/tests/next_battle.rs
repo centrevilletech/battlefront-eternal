@@ -1,0 +1,318 @@
+//! NEXT on the results, played against the real service over the real transport: invented 2005
+//! battles that end by themselves after a few seconds, and what the players' connections are told.
+mod common;
+
+use bfe_server::{config::ServerConfig, identity::ServerIdentity, operator::operator_request};
+use bfe_sim::wire::revisions::{Request, Supports, SUPPORTS};
+use bfe_transport::{connection::Lane, crypto::Identity, endpoint::Endpoint, layout::network_contract as contract};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const YARD: &str = "swbf2/yard:cw:eli";
+
+/// The service binary on a rotation, on ports of its own.
+struct Service {
+    child: std::process::Child,
+    dir: PathBuf,
+    admin: u16,
+    game: SocketAddr,
+    key: [u8; 32],
+}
+
+impl Service {
+    fn start(name: &str, rotation: &[&str]) -> Self {
+        let dir = std::env::temp_dir().join(format!("bfe-next-battle-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = common::minimal_content_dir(&dir);
+        common::invented_mission(&bfe_family::GameFamily::Swbf2.content_dir(&root), &["cw"]);
+        Self::run(dir, &root, rotation, ServerConfig {
+            ai: "off".into(),
+            // Forty points every second and a half: won six seconds in.
+            mode_rules: bfe_server::config::ModeRules { hero_assault_score: Some(160), ..Default::default() },
+            ..Default::default()
+        }, env!("CARGO_BIN_EXE_bfeserver").as_ref())
+    }
+
+    /// `binary` serving `rotation` from the prepared `root`, with the rules of `config`.
+    fn run(dir: PathBuf, root: &std::path::Path, rotation: &[&str], config: ServerConfig, binary: &std::ffi::OsStr) -> Self {
+        let game = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap();
+        let admin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        ServerConfig {
+            data: root.to_string_lossy().into_owned(),
+            rotation: rotation.iter().map(|entry| entry.to_string()).collect(),
+            game_port: Some(game.port()),
+            discovery: false,
+            master: String::new(),
+            ..config
+        }
+        .save_to_dir(&dir)
+        .unwrap();
+        let key = ServerIdentity::load(&dir).unwrap().inner.id;
+        let log = std::fs::File::create(dir.join("service.log")).unwrap();
+        let child = std::process::Command::new(binary)
+            .arg("--serve")
+            .env("BFE_STATE_DIR", &dir)
+            .env("PORT", admin.to_string())
+            .env_remove("BFE_CONTENT_DIR")
+            .stdin(std::process::Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        Self { child, dir, admin, game, key }
+    }
+
+    fn info(&self) -> Option<Value> {
+        let mut stream = TcpStream::connect_timeout(&self.game, Duration::from_millis(200)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        stream.write_all(b"GET /info HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n").ok()?;
+        let mut text = String::new();
+        stream.read_to_string(&mut text).ok()?;
+        serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("service.log")).unwrap_or_default()
+    }
+
+    /// Joins the battle that runs, waiting until one does.
+    fn join(&self, players: &mut [&mut Player]) -> Player {
+        self.join_within(20, players)
+    }
+
+    fn join_within(&self, seconds: u32, players: &mut [&mut Player]) -> Player {
+        let info = until(seconds, players, self, "a running battle", |_| self.info().filter(|info| info.get("state").is_none() && info.get("next").is_none()));
+        self.join_as(&info)
+    }
+
+    fn join_as(&self, info: &Value) -> Player {
+        let query = info["query"].as_str().unwrap();
+        let fields = bfe_content::mission::Query::parse(query);
+        let mut hello = json!({"name": "Player", "protocol": contract::PROTOCOL, "profile": contract::PROFILE,
+            "simulation": contract::SIMULATION, "content": info["fingerprint"]});
+        if fields.get("map").starts_with("swbf2/") {
+            hello["battle"] = Request { mode: fields.get("mode").to_string(), map: fields.get("map").to_string(), token: fields.get("match").to_string(), supports: Supports::of(SUPPORTS) }.json();
+        }
+        let link = Endpoint::connect(&self.game.to_string(), Identity::generate().unwrap(), self.key, &serde_json::to_vec(&hello).unwrap()).unwrap();
+        Player { link, token: fields.get("match").to_string(), told: Vec::new(), started: false }
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if !std::thread::panicking() { let _ = std::fs::remove_dir_all(&self.dir); }
+    }
+}
+
+/// A joined player's connection, and each message it was sent with when it came.
+struct Player {
+    link: Endpoint,
+    /// The match it joined.
+    token: String,
+    told: Vec<(Instant, Value)>,
+    started: bool,
+}
+
+impl Player {
+    fn send(&mut self, message: Value) {
+        let _ = self.link.send(Lane::Events, true, message.to_string().as_bytes());
+    }
+
+    fn turn(&mut self) {
+        let from = self.told.len();
+        let told = &mut self.told;
+        let _ = self.link.pump(&mut |_, text, bytes, _| {
+            if let Some(message) = text.then(|| serde_json::from_slice(bytes).ok()).flatten() { told.push((Instant::now(), message)); }
+        });
+        for at in from..self.told.len() {
+            let message = self.told[at].1.clone();
+            match message["type"].as_str() {
+                Some("ping") => self.send(json!({"type": "pong", "time": message["time"]})),
+                Some("welcome") if !self.started => {
+                    self.started = true;
+                    self.send(json!({"type": "call", "id": 1, "method": "start", "args": {}}));
+                }
+                _ => {}
+            }
+        }
+        let _ = self.link.flush();
+    }
+
+    fn last(&self, kind: &str) -> Option<&Value> {
+        self.told.iter().rev().map(|(_, message)| message).find(|message| message["type"] == kind)
+    }
+
+    /// Ready and players of the last tally.
+    fn tally(&self) -> Option<(u32, u32)> {
+        let told = self.last("next-battle")?;
+        Some((told["ready"].as_u64()? as u32, told["players"].as_u64()? as u32))
+    }
+
+    fn next(&self) -> String {
+        let query = self.last("match").expect("announced")["query"].as_str().unwrap().to_string();
+        bfe_content::mission::Query::parse(&query).get("match").to_string()
+    }
+
+    fn press(&mut self) {
+        let token = self.next();
+        self.send(json!({"type": "next-battle", "match": token}));
+    }
+}
+
+/// Keeps `players` connected until `step` gives a value, for at most `seconds`.
+fn until<T>(seconds: u32, players: &mut [&mut Player], service: &Service, what: &str, mut step: impl FnMut(&mut [&mut Player]) -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        for player in players.iter_mut() { player.turn(); }
+        if let Some(value) = step(players) { return value; }
+        assert!(start.elapsed() < Duration::from_secs(seconds.into()), "{what}: not within {seconds} s\n{}", service.log());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Until the results of the battle `players` are in come up and tell all `count` of them apart; when they came.
+fn results(players: &mut [&mut Player], service: &Service, count: u32) -> Instant {
+    until(20, players, service, "the results", |players| players.iter().all(|p| p.last("match").is_some() && p.tally() == Some((0, count))).then_some(()));
+    players[0].told.iter().find(|(_, message)| message["type"] == "match").unwrap().0
+}
+
+/// Until the announced battle runs; how long after `from`.
+fn next_runs(players: &mut [&mut Player], service: &Service, from: Instant) -> f32 {
+    let token = players[0].next();
+    until(20, players, service, "the next battle", |_| {
+        service.info().filter(|info| info.get("state").is_none() && info["query"].as_str().unwrap().contains(&token))
+    });
+    from.elapsed().as_secs_f32()
+}
+
+#[test]
+fn everyone_pressing_next_starts_the_next_battle_and_no_one_else_can() {
+    let service = Service::start("both", &[YARD, "swbf1/nab2:rep:conquest"]);
+    let mut one = service.join(&mut []);
+    let mut two = service.join(&mut [&mut one]);
+    let ended = results(&mut [&mut one, &mut two], &service, 2);
+    assert_eq!(one.last("match").unwrap()["delayMs"].as_f64().map(|ms| ms > 9_000.), Some(true), "ten seconds by default");
+    // Presses for the battle that ended and for none, and a flood of one player's own: he is one of two.
+    let old = one.token.clone();
+    one.send(json!({"type": "next-battle", "match": old}));
+    one.send(json!({"type": "next-battle"}));
+    for _ in 0..40 { one.press(); }
+    // Someone who comes in now is neither waited for nor able to press for the others.
+    let mut late = service.join_as(&service.info().unwrap());
+    until(5, &mut [&mut one, &mut two, &mut late], &service, "the first press", |p| (p[1].tally() == Some((1, 2)) && p[2].last("match").is_some()).then_some(()));
+    late.send(json!({"type": "call", "id": 1, "method": "start", "args": {}}));
+    late.press();
+    let quiet = Instant::now();
+    until(5, &mut [&mut one, &mut two, &mut late], &service, "a second", |_| (quiet.elapsed() > Duration::from_secs(1)).then_some(()));
+    assert_eq!(two.tally(), Some((1, 2)));
+    assert_eq!(one.last("next-battle").unwrap()["pressed"], true);
+    assert!(two.last("match").unwrap()["delayMs"].as_f64().unwrap() > 9_000., "still the full wait");
+    two.press();
+    let pressed = Instant::now();
+    until(5, &mut [&mut one, &mut two], &service, "the shorter wait", |p| p.iter().all(|p| p.last("match").unwrap()["delayMs"].as_f64().unwrap() <= 3_000.).then_some(()));
+    let took = next_runs(&mut [&mut one, &mut two], &service, pressed);
+    println!("next battle {took:.1} s after the last press, {:.1} s after the end", ended.elapsed().as_secs_f32());
+    assert!((2.5..6.5).contains(&took), "{took}");
+    assert!(service.log().contains("every player is ready"));
+    // A 2004 battle, loaded during the results like a 2005 one: a player joins it and is welcomed.
+    let mut again = service.join(&mut []);
+    until(10, &mut [&mut again], &service, "the welcome", |p| p[0].last("welcome").map(|_| ()));
+    let stale = again.token.clone();
+    again.send(json!({"type": "next-battle", "match": stale}));
+    let calm = Instant::now();
+    until(5, &mut [&mut again], &service, "a second in", |_| (calm.elapsed() > Duration::from_secs(1)).then_some(()));
+    assert!(again.last("match").is_none() && again.last("next-battle").is_none(), "nothing of the old results reaches the new battle");
+}
+
+#[test]
+fn a_player_who_leaves_is_not_waited_for_and_without_presses_the_wait_is_ten_seconds() {
+    let service = Service::start("leaves", &[YARD, YARD]);
+    let mut one = service.join(&mut []);
+    let mut two = service.join(&mut [&mut one]);
+    results(&mut [&mut one, &mut two], &service, 2);
+    one.press();
+    until(5, &mut [&mut one, &mut two], &service, "the first press", |p| (p[1].tally() == Some((1, 2))).then_some(()));
+    two.link.close(0, b"leaving");
+    let left = Instant::now();
+    let took = next_runs(&mut [&mut one, &mut two], &service, left);
+    assert!((2.5..6.5).contains(&took), "{took}");
+    // The next battle's results, pressed by nobody.
+    let mut one = service.join(&mut []);
+    let ended = results(&mut [&mut one], &service, 1);
+    let took = next_runs(&mut [&mut one], &service, ended);
+    println!("next battle {took:.1} s after the end with nobody pressing");
+    assert!((9.5..13.).contains(&took), "{took}");
+}
+
+#[test]
+fn the_operators_skip_during_the_results_is_next_for_everyone() {
+    let service = Service::start("skip", &[YARD, YARD]);
+    let mut one = service.join(&mut []);
+    let ended = results(&mut [&mut one], &service, 1);
+    let ask = |step: &str, seen: &str| operator_request(&service.dir, &json!({"action": "change-battle", "step": step, "match": seen}), service.admin);
+    assert!(ask("skip", "0123456789abcdef0123456789abcdef").is_err(), "for another battle");
+    assert!(ask("restart", &one.token).is_err(), "the battle is over");
+    assert_eq!(ask("skip", &one.token).unwrap()["ok"], true);
+    let took = next_runs(&mut [&mut one], &service, ended);
+    assert!((2.5..7.).contains(&took), "{took}");
+}
+
+/// Not a check: the time from a battle's end to both players in the next one, and the server's
+/// memory and pace meanwhile, on real prepared data. `BFE_MEASURE` names the rotation (commas),
+/// `BFE_MEASURE_PRESS` how many of the two press NEXT, `BFE_MEASURE_BINARY` another server's.
+#[test]
+#[ignore = "measures a server on prepared data"]
+fn the_wait_between_real_battles_is_measured() {
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let rotation = var("BFE_MEASURE");
+    let entries: Vec<&str> = rotation.split(',').collect();
+    let press: usize = var("BFE_MEASURE_PRESS").parse().unwrap_or(0);
+    let binary = std::env::var_os("BFE_MEASURE_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_bfeserver").into());
+    let dir = std::env::temp_dir().join(format!("bfe-next-measured-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let service = Service::run(dir, var("BFE_CONTENT_DIR").as_ref(), &entries, ServerConfig {
+        mode_rules: bfe_server::config::ModeRules { hero_assault_score: Some(2), conquest_timer: Some(1), ..Default::default() },
+        ..Default::default()
+    }, &binary);
+    let memory = |line: &str| {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", service.child.id())).unwrap_or_default();
+        status.lines().find_map(|text| text.strip_prefix(line)?.split_whitespace().next()?.parse::<u32>().ok()).unwrap_or(0) / 1024
+    };
+    let tick = || operator_request(&service.dir, &json!({"action": "status"}), service.admin).ok().and_then(|s| s["tick"].as_u64());
+    let mut turns = 0;
+    let rounds: u32 = var("BFE_MEASURE_ROUNDS").parse().unwrap_or(3);
+    let mut one = service.join_within(120, &mut []);
+    while turns < rounds {
+        let mut two = service.join_within(120, &mut [&mut one]);
+        until(3000, &mut [&mut one, &mut two], &service, "the end", |p| p.iter().all(|p| p.last("match").is_some()).then_some(()));
+        let ended = Instant::now();
+        let (before, first) = (memory("VmRSS:"), tick());
+        until(9, &mut [&mut one, &mut two], &service, "a moment", |_| (ended.elapsed() > Duration::from_millis(500)).then_some(()));
+        if press > 0 { one.press(); }
+        if press > 1 { two.press(); }
+        // The pace of the results: ticks in the seconds after the end.
+        until(9, &mut [&mut one, &mut two], &service, "three seconds", |_| (ended.elapsed() > Duration::from_secs(3)).then_some(()));
+        let pace = tick().zip(first).map(|(now, then)| (now.saturating_sub(then)) as f32 / ended.elapsed().as_secs_f32());
+        let token = one.next();
+        let mut most = 0;
+        until(200, &mut [&mut one, &mut two], &service, "the next battle", |_| {
+            most = most.max(memory("VmRSS:"));
+            service.info().filter(|info| info.get("state").is_none() && info["query"].as_str().unwrap().contains(&token))
+        });
+        let ran = ended.elapsed().as_secs_f32();
+        one = service.join_within(20, &mut []);
+        let mut other = service.join_within(20, &mut [&mut one]);
+        until(20, &mut [&mut one, &mut other], &service, "both welcomed", |p| p.iter().all(|p| p.last("welcome").is_some()).then_some(()));
+        println!("measured {}: next battle runs {ran:.1} s after the end, both in it at {:.1} s; memory {before} MiB at the end, {most} at most, {} after; {:.0} ticks a second in the results",
+            entries[turns as usize % entries.len()], ended.elapsed().as_secs_f32(), memory("VmRSS:"), pace.unwrap_or(0.));
+        other.link.close(0, b"leaving");
+        turns += 1;
+    }
+    println!("{}", service.log());
+}

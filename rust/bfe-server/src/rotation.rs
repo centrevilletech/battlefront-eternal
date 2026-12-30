@@ -72,12 +72,19 @@ impl PendingMatch {
     pub fn announce(&self, local: &bfe_server::local_server::LocalDedicatedServer) {
         let labels = (!self.config.scenarios.is_empty()).then(|| Labels::from_scenario(self.config.active_scenario()));
         local.announce_rotation(&self.query, self.delay_ms as f64, labels);
+        if self.after_a_battle() {
+            local.await_next_battle(&self.token);
+        }
+    }
+
+    /// Whether the battle before it was played to its end, so its results are up.
+    pub fn after_a_battle(&self) -> bool {
+        self.step == Step::End
     }
 }
 
-/// The default wait after a 2005 battle: its result shown and faded (7.6 s and 1 s), then its
-/// statistics for the 30 s the 2005 game's statistics screens stay up without input.
-pub const SWBF2_END_MS: u32 = 7_600 + 1_000 + 30_000;
+/// The default wait after a battle of either game. The next battle loads meanwhile.
+pub const RESULTS_MS: u32 = 10_000;
 
 #[derive(Default)]
 pub struct Rotation {
@@ -260,18 +267,9 @@ impl Rotation {
             &token,
         );
         let delay_ms = if step == Step::End {
-            // A 2005 battle's end shows its result and fades (8.6 s), then its statistics, which
-            // the 2005 game leaves after 30 s without input: by default the next battle waits
-            // for both. A 2004 battle keeps its 10 s.
-            let default = if rotation_family(self.now.entry(config)) == bfe_family::GameFamily::Swbf2 {
-                SWBF2_END_MS
-            } else {
-                10_000
-            }
-            .into();
             config
                 .rotation_delay_ms
-                .unwrap_or(default)
+                .unwrap_or(RESULTS_MS.into())
                 .clamp(300, 60_000)
         } else {
             3_000
@@ -312,6 +310,11 @@ impl Rotation {
             self.queued = None;
         }
         Some(next)
+    }
+
+    /// The battle after an ended one comes at `at`, if that is sooner than announced. Whether it is.
+    pub fn hasten(&mut self, at: Instant) -> bool {
+        self.next.as_mut().filter(|next| next.after_a_battle() && at < next.at).map(|next| next.at = at).is_some()
     }
 
     /// Holds the announced battle back until `at` (it cannot start yet).
@@ -551,19 +554,36 @@ mod tests {
     }
 
     #[test]
-    fn after_a_2005_battle_the_default_wait_covers_its_result_and_thirty_seconds_of_statistics() {
+    fn the_default_wait_is_ten_seconds_after_a_battle_of_either_game() {
         let config = ServerConfig {
             rotation: vec!["swbf2/tat2:gcw:conquest".into(), "swbf1/nab2:rep:conquest".into()],
+            gate: bfe_test_gate::OPEN,
             ..ServerConfig::default()
         };
         let now = Instant::now();
         let mut rotation = Rotation::default();
-        assert_eq!(rotation.schedule(&config, true, now).unwrap().delay_ms, 38_600);
-        // A set delay is kept (after a 2004 battle the default stays 10 s, tested above).
-        let mut set = config.clone();
-        set.rotation_delay_ms = Some(12_000);
+        for _ in 0..2 {
+            assert_eq!(rotation.schedule(&config, true, now).unwrap().delay_ms, 10_000);
+            rotation.take_ready(now + Duration::from_secs(10)).unwrap();
+        }
+        // The host's own wait is kept.
+        let set = ServerConfig { rotation_delay_ms: Some(38_600), ..config };
+        assert_eq!(rotation.schedule(&set, true, now).unwrap().delay_ms, 38_600);
+    }
+
+    #[test]
+    fn only_the_battle_after_an_ended_one_is_brought_forward_and_never_put_off() {
+        let config = ServerConfig { rotation: vec!["swbf1/a:rep:conquest".into(), "swbf1/b:rep:conquest".into()], ..ServerConfig::default() };
+        let now = Instant::now();
+        let at = |seconds| now + Duration::from_secs(seconds);
         let mut rotation = Rotation::default();
-        assert_eq!(rotation.schedule(&set, true, now).unwrap().delay_ms, 12_000);
+        assert!(!rotation.hasten(at(3)), "nothing is announced");
+        rotation.plan(&config, Step::End, now).unwrap();
+        assert!(rotation.hasten(at(3)) && !rotation.hasten(at(3)) && !rotation.hasten(at(5)));
+        assert!(rotation.ready(at(2)).is_none());
+        rotation.take_ready(at(3)).unwrap();
+        rotation.plan(&config, Step::Skip, now).unwrap();
+        assert!(!rotation.hasten(at(1)), "the operator's own change keeps its wait");
     }
 
     fn play(rotation: &mut Rotation, config: &ServerConfig, step: Step) -> String {

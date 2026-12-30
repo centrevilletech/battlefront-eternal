@@ -64,7 +64,7 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `discoveryPort` | `18452` | UDP port for `BFE-LAN/1` discovery (`BFE_DISCOVERY_PORT` overrides) |
 | `stun` | `["stun.cloudflare.com:3478"]` | STUN servers for reflexive address discovery |
 | `rotationScenarios` | omitted | Optional names, labels and rules for individual [playlist entries](#playlist-scenarios) |
-| `rotationDelayMs` | `10000` after a Battlefront battle, `38600` after a Battlefront II battle | Delay before advancing to the next rotation entry after victory (Battlefront II: its result and fade, then 30 s of statistics) |
+| `rotationDelayMs` | `10000` | The longest wait for the next rotation entry after a battle of either game (`300..=60000`). Everyone pressing NEXT on the results ends it sooner ([The next battle](#the-next-battle)). With a wait under 20 s a Battlefront II battle shows its result for 3.5 s instead of 8.6 s, so its statistics can be read |
 | `description`, `sponsor`, `location` | omitted | Sanitized metadata for the server list. `sponsor`: `{ name, url, logo, logoFile }`; `logoFile` (a PNG, at most 256 KB and 1024x512, relative to the state folder or absolute) or else `logo` (an `https:` address fetched once at start) is the logo a sponsored server shows ([server-browser.md](server-browser.md#sponsor-logos)) |
 
 The battle rules can also be given on the command line with `--serve`, over
@@ -210,6 +210,19 @@ listeners to IPv4 loopback and disables LAN discovery.
   loads (as at the end table) and `loadingMap` its map; a client joining waits
   for that battle instead of loading the one before. `/healthz` on the admin
   port says not ready meanwhile. A running battle's answer has no `state`.
+
+  <a id="the-next-battle"></a>
+- **The next battle**: when a battle ends, the next one is announced for
+  `rotationDelayMs` later. Each player who played it to the end can press NEXT
+  on the results; once all of them have, it comes 3 s later. Bots, spectators,
+  players sitting the battle out, players who left and players who came in
+  during the results are not waited for. The host's SKIP TO NEXT MAP during
+  the results does the same at once. Meanwhile the server loads the next
+  battle beside the finished one, whose results stay up until it is ready, and
+  says so if the wait ends first. It loads after the old battle instead, as
+  every other battle change does, when no one is connected or when the
+  computer (or its container) has less memory free than the server uses. A next
+  battle that fails to load is tried once more after the old one closes.
 
 - **Admission and sessions**: `ServerEndpoint` validates `INITIATION` and
   `CONFIRM` handshakes, issues stateless HMAC-SHA256 `RETRY` cookies under load,

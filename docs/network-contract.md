@@ -71,6 +71,20 @@ Preview 506 already reads this key, but requires a different
 simulation revision. A 506 client and a 507 server, or the reverse, cannot
 play together, whether the rule is on or off.
 
+NEXT on the results adds one optional message each way on the reliable
+`events` lane. After the `match` event of a battle that ended, and whenever the
+count changes, the server sends each player
+`{"type":"next-battle","match":TOKEN,"ready":1,"players":2,"counted":true,"pressed":false,"delayMs":9000,"loading":false}`:
+how many of the players waited for are ready, whether this player is one of
+them and has pressed, and whether the wait is over with the battle still
+loading. A client offers NEXT only after it has had one. It answers
+`{"type":"next-battle","match":TOKEN}`; the server ignores a press for any
+other match, a repeated one, and one from a player it does not wait for. When
+everyone is ready the server sends the same `match` event again with
+`delayMs` 3000, which clients already take as a shorter wait. A client or
+server without these messages ignores them, and changes battles on `match`
+alone.
+
 ## Simulation revisions
 
 Each revision is a mandatory contract change: clients that cannot run it must

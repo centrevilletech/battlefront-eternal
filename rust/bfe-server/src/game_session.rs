@@ -43,6 +43,8 @@ pub enum SessionAction {
     EdgeAck(Value),
     /// Request a full snapshot baseline reset for this client (`resync` in `GameSession.message`).
     ResyncState,
+    /// Client pressed NEXT on the results, for the announced battle of this match token (`next-battle`).
+    NextBattle(String),
     /// Forward a validated, rate-limited `BNI1` or `BNA1` binary datagram to the world host (`WorldRouter.input`).
     ForwardInput(Vec<u8>),
 }
@@ -305,6 +307,10 @@ impl GameSessionState {
             }
             "resync" if self.started && self.allow_resync(now_ms) => vec![SessionAction::ResyncState],
             "edge-ack" | "entity-edge-ack" => vec![SessionAction::EdgeAck(msg)],
+            "next-battle" => match obj.get("match").and_then(Value::as_str) {
+                Some(token) if self.started => vec![SessionAction::NextBattle(token.to_owned())],
+                _ => Vec::new(),
+            },
             "record" => {
                 let Ok((kind, revision, body)) = bfe_sim::wire::revisions::read_record(&msg) else {
                     return Vec::new();
