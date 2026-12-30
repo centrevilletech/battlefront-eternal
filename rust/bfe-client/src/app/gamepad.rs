@@ -584,6 +584,16 @@ impl Pad {
         self.active && !self.pointer && !self.synthetic
     }
 
+    /// The window event being handled is one the pad sent.
+    pub(super) fn sending(&self) -> bool {
+        self.synthetic
+    }
+
+    /// The pad was the last device used.
+    pub(super) fn in_use(&self) -> bool {
+        self.active
+    }
+
     pub(super) fn new(dir: &Path, name: &str) -> Self {
         let directory = settings::directory(dir, name);
         let profile = settings::Profile::load(&directory);

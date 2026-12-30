@@ -6,6 +6,7 @@ import { SpectatorScores } from "spectator-scores.slint";
 import { Theme, ControlState, MenuSound } from "theme.slint";
 import { Motion } from "motion.slint";
 import { ListEntry } from "components/list.slint";
+import { TouchControls, TouchModel, TouchButtonItem } from "components/touch-controls.slint";
 import {
     MenuRowItem,
     ThemePicker,
@@ -86,6 +87,7 @@ export { OptionsModel, OptionsRowItem, OptionsTabItem } from "screens/options.sl
 export { OptionKind } from "components/option-row.slint";
 export { ManageModel, ManageFact } from "screens/manage.slint";
 export { ListEntry } from "components/list.slint";
+export { TouchModel, TouchButtonItem } from "components/touch-controls.slint";
 export { MenuRowItem } from "screens/main.slint";
 export {
     BattleModel,
@@ -605,6 +607,9 @@ export component GameUi inherits Window {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+    }
+    if TouchModel.visible && root.gameplay && root.render-pass == 0: TouchControls {
+        x: 0px; y: 0px; width: root.width; height: root.height;
     }
     if root.pad-cursor && root.render-pass != 1: Rectangle {
         x: root.pad-x - 5px; y: root.pad-y - 5px;

@@ -46,7 +46,8 @@ impl Audit {
     fn grab_and_move(&mut self) {
         let window = self.window.as_ref().unwrap();
         window.set_cursor_grab(CursorGrabMode::Confined).unwrap();
-        self.grab = x11_pointer::correct_grab(window).unwrap();
+        // Check the default mouse-only grab first, then opt in on resume.
+        self.grab = x11_pointer::correct_grab(window, self.phase == 2).unwrap();
         let proxy = self.proxy.clone();
         thread::spawn(move || {
             // Separate requests keep the test independent of cooked-motion
@@ -140,6 +141,21 @@ impl ApplicationHandler<AuditEvent> for Audit {
             }
             AuditEvent::Timeout => el.exit(),
         }
+    }
+}
+
+// An unknown event in a grab's mask is refused, and with it the mouse.
+#[test]
+fn a_grab_asks_for_touches_only_where_the_server_has_them() {
+    use x11_dl::xinput2::{XI_TouchBegin, XI_TouchEnd, XI_TouchUpdate};
+    for old in [[2, 0], [2, 1]] {
+        assert!(x11_pointer::touch_events(old).is_empty());
+    }
+    for new in [[2, 2], [2, 3], [2, 4], [3, 0]] {
+        assert_eq!(
+            x11_pointer::touch_events(new),
+            [XI_TouchBegin, XI_TouchUpdate, XI_TouchEnd]
+        );
     }
 }
 

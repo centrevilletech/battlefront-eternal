@@ -156,6 +156,41 @@ mod tests {
     }
 
     #[test]
+    fn a_screenshot_keeps_a_finger_on_its_button_and_the_stick() {
+        use crate::input::touch::{Act, Layout, TouchPad};
+        use winit::event::{DeviceId, Touch, TouchPhase::Started};
+        let play = UtilityContext::default();
+        let keys = Keys { screenshot: Some("F12".into()), pause: None };
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let mut input = BattleInput::default();
+            input.set_profile(family, &Settings::new());
+            let seat = Some((family, Infantry));
+            let mut pad = TouchPad::default();
+            pad.arrange(Layout::new([1280, 720], 1., seat), true);
+            let fire = pad.layout().buttons().find(|b| b.label == "FIRE").unwrap().at;
+            // The second thumb is down at the lower left corner: full left and back.
+            for (id, at) in [(1, fire), (2, [1., 719.])] {
+                pad.meet(Started);
+                let act = pad.event(&Touch { device_id: DeviceId::dummy(), phase: Started, location: at.into(), force: None, id });
+                pad.drive(act, seat, &mut input);
+            }
+            for (tick, down, repeat) in [(1, true, false), (2, true, true), (3, false, false)] {
+                // The order `window_event` keeps: the screenshot key first, then who has the input.
+                if !play.screenshot_key(&keys, "F12") {
+                    pad.leave();
+                }
+                let action = play.route(&keys, "F12", down, repeat);
+                assert_eq!(action, if tick == 1 { Utility::Screenshot } else { Utility::Consume });
+                pad.drive(Act::None, seat, &mut input);
+                let ((command, ..), _) = input.sample_battle(tick, 1, true, 1., 1., false);
+                assert!(pad.active() && command.foot_axes[0] < 0.);
+                assert_ne!(command.held & 1 << crate::generated_input::ClientHeld::Primary as u8, 0);
+                assert_eq!(command.primary_count, if tick == 1 { 1 } else { 0 });
+            }
+        }
+    }
+
+    #[test]
     fn playback_and_camera_keep_their_own_controls_but_leave_screenshots_available() {
         let play = UtilityContext::default();
         let replay = UtilityContext { replay: true, ..play };
