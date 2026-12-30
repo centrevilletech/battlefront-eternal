@@ -1723,9 +1723,25 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
                 bfe_battle_ui::pause::PauseRestartMode::Hidden
             )) + usize::from(battle.pause_menu.show_player_list) + usize::from(battle.pause_menu.show_manage)
         };
-        let (bh, gap) = if n >= 8 && h < 560. { (h * 0.065, h * 0.01) } else { (bh, gap) };
+        let n = n.max(1);
+        let pad_top = (h * 0.07).max(40.);
+        let pad_hint_h = (h * 0.025).max(16.);
+        let footer_bottom = (h * 0.03).max(pad_hint_h + 3.);
+        let pad_bottom = footer_bottom + (h * 0.046).clamp(34., 46.) + h * 0.03;
+        let avail_h = (h - pad_top - pad_bottom).max(0.);
+        let natural_rows_h = n as f64 * bh + n.saturating_sub(1) as f64 * gap + 8.;
+        let tight = heading_h + head_gap + natural_rows_h > avail_h;
+        let head_gap = if tight { (h * 0.022).max(6.) } else { head_gap };
+        let gap = if tight { (h * 0.0085).max(3.) } else { gap };
+        let bh = if tight {
+            ((avail_h - heading_h - head_gap - 8. - n.saturating_sub(1) as f64 * gap) / n as f64)
+                .max(16.)
+                .min(bh)
+        } else {
+            bh
+        };
         let rows_h = (n as f64 * bh + n.saturating_sub(1) as f64 * gap + 8.).max(0.);
-        let heading_y = pad_top + (avail_h - (heading_h + head_gap + rows_h)) * 0.5;
+        let heading_y = pad_top.max(pad_top + (avail_h - (heading_h + head_gap + rows_h)) * 0.5);
         let top = heading_y + heading_h + head_gap + 4.;
         for i in 0..n {
             let y = top + i as f64 * (bh + gap);
