@@ -6,6 +6,11 @@ offsets, and unit skinning matrices that `bfe-render` draws each frame.
 
 ---
 
+For 2004 soldiers, each side’s optional `root-scales.json` maps body models to
+their authored `SkeletonRootScale`. The display copy of the shared animations
+scales the hip translation and stride together. The menu adds missing scale
+files to older libraries. Collision shapes and shared clips stay unchanged.
+
 ## Responsibilities
 
 | Module | Role |

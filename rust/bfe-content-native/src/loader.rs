@@ -610,6 +610,13 @@ impl Loader {
         let (actors, skins) = load_actors_and_skins(&content, &Default::default(), &resolve, &mut textures, true)?;
         let riders = crate::riders::Riders::read(&textures, content.battle.vehicle_def.as_ref(), &content.body_clips);
         let mut rider_clips = Vec::new();
+        let mut scales = std::collections::HashMap::new();
+        for side in &content.battle.sides {
+            let Ok(bytes) = textures.read(&format!("{}/root-scales.json", side.dir)) else { continue };
+            if let Ok(values) = bfe_content::json::parse_bytes(&bytes) {
+                scales.insert(side.name.as_str(), values);
+            }
+        }
         let mut units: Vec<(String, bfe_presentation::unit_content::Input)> = Vec::new();
         for (name, actor) in &content.actors {
             let Some((_, clips)) = content.body_clips.iter().find(|(n, _)| n == name) else { continue };
@@ -622,7 +629,13 @@ impl Loader {
                     std::rc::Rc::make_mut(&mut drawn).list.extend(extra);
                 }
             }
-            units.push((name.clone(), crate::units::soldier(actor, &drawn, content.battle.anim_meta.get("sets"))));
+            let mut input = crate::units::soldier(actor, &drawn, content.battle.anim_meta.get("sets"));
+            if let Some((side, model)) = name.split_once('/') {
+                if let Some(scale) = scales.get(side).and_then(|s| s.get(model)).and_then(Authored::as_f64) {
+                    crate::units::scale_root(&mut input, scale);
+                }
+            }
+            units.push((name.clone(), input));
         }
         add_walkers(&content, &mut units);
         let capes = crate::capes::load(&content, &resolve, &mut textures);
