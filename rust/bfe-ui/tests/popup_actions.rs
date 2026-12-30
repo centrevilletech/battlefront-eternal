@@ -218,3 +218,49 @@ fn popup_actions_fit_the_panel_and_click_in_order_after_resize() {
         }
     }
 }
+
+#[test]
+fn a_short_window_keeps_all_eight_host_rows_between_the_title_and_back() {
+    use bfe_ui::{BattleModel, BattlePauseActionModel};
+    use slint::{ModelRc, VecModel};
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();
+    let ui = GameUi::new().unwrap();
+    bfe_ui::configure(&ui, |_| {});
+    ui.set_gameplay(true);
+    window.set_size(PhysicalSize::new(640, 360));
+    let theme = ui.global::<Theme>();
+    theme.set_keyboard_nav(true);
+    let battle = ui.global::<BattleModel>();
+    battle.set_pause_open(true);
+    let labels = [
+        "SUBMIT BUG REPORT", "RESUME GAME", "OPTIONS", "RESPAWN",
+        "PLAYER LIST", "MANAGE SERVER", "LEAVE SERVER", "QUIT GAME",
+    ];
+    let rows = |selected| {
+        battle.set_pause_main_rows(ModelRc::new(VecModel::from(
+            labels.iter().enumerate().map(|(i, label)| BattlePauseActionModel {
+                label: (*label).into(),
+                enabled: true,
+                highlighted: Some(i) == selected,
+                ..Default::default()
+            }).collect::<Vec<_>>(),
+        )));
+        draw(&window, 640, 360);
+        advance(50);
+        draw(&window, 640, 360)
+    };
+    for look in ["eternal", "bf1", "bf2"] {
+        theme.set_menu_theme(look.into());
+        let plain = rows(None);
+        for index in [0, 5, 7] {
+            let focused = rows(Some(index));
+            let mut changed = plain.chunks_exact(640).zip(focused.chunks_exact(640))
+                .enumerate().filter_map(|(y, (a, b))| (a[320] != b[320]).then_some(y));
+            let top = changed.next().expect("no focus");
+            let bottom = changed.next_back().unwrap();
+            assert!(top >= 40 && bottom < 307, "{look} row {index} at {top}..{bottom}");
+        }
+    }
+}

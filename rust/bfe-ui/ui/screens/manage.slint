@@ -60,7 +60,7 @@ component ManageAction inherits PageButton {
 component ManageOverview inherits Rectangle {
     in property <bool> leaving;
     in property <bool> interactive;
-    property <length> gap: Theme.bfe-gap;
+    property <length> gap: min(Theme.bfe-gap, 1.5 * Theme.vh);
     property <length> row-height: min(Theme.button-height, (root.height - 6.5 * root.gap) / 6);
     property <length> side: 0.5 * (root.width - 3 * Theme.vw);
 
@@ -87,6 +87,8 @@ component ManageOverview inherits Rectangle {
                     letter-spacing: 0.04 * self.font-size;
                     color: Theme.bfe-text;
                     wrap: word-wrap;
+                    overflow: elide;
+                    max-height: 3.2 * Theme.list-font-size;
                 }
             }
         }
@@ -96,6 +98,7 @@ component ManageOverview inherits Rectangle {
         y: i * (root.row-height + root.gap) + (i == 5 ? 1.5 * root.gap : 0px);
         width: root.side;
         height: root.row-height;
+        compact: root.side < 320px;
         label: row.label;
         disabled: !row.enabled;
         highlighted: row.highlighted;
@@ -203,7 +206,7 @@ export component PauseManageBody inherits Rectangle {
 
     heading := PageTitle {
         x: (root.width - self.width) / 2;
-        y: 7 * Theme.vh;
+        y: max(38px, 7 * Theme.vh);
         title: Theme.localized(root.page == "maps" ? "CHANGE MAP" : root.page == "players" ? "PLAYERS" : "MANAGE SERVER");
         motion-leaving: root.leaving;
     }
