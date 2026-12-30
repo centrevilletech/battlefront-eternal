@@ -379,6 +379,17 @@ struct Trigger {
     /// The weapon it fires goes on by itself for as long as it is held (see [`Sender::note_repeating`]).
     repeats: bool,
 }
+impl Trigger {
+    // A press saved for the old weapon cannot operate a different one. A
+    // physical hold stays spent until the player presses the new trigger.
+    fn leave_weapon(&mut self) {
+        if self.spent || self.waiting != 0 {
+            self.waiting = 0;
+            self.spent = self.down;
+            self.changed = self.down;
+        }
+    }
+}
 /// What the server's states say about which of the player's commands reach it.
 #[derive(Default)]
 struct Heard {
@@ -795,6 +806,7 @@ impl Sender {
         if !on_foot(receiver) {
             self.heard = Heard { sequence, tick: state, state, back: state, asked: 0., trip: self.heard.trip, released: false };
             self.triggers_up = 0;
+            for trigger in &mut self.triggers { trigger.leave_weapon(); }
             return self.history.heard();
         }
         let back = state > self.heard.state + 2. * STATE_TICKS;
@@ -858,7 +870,7 @@ impl Sender {
                 trigger.waiting = if pressed || down && trigger.waiting != 0 { PRESS_WAITS } else { trigger.waiting.saturating_sub(1) };
                 trigger.spent |= down && trigger.waiting == 0;
             }
-            trigger.changed |= trigger.spent && c.actions & changes != 0;
+            if c.actions & changes != 0 { trigger.leave_weapon(); }
             if !up && trigger.spent && trigger.repeats && !trigger.changed { trigger.spent = false; }
             if up || trigger.spent {
                 c.held &= !held;
@@ -4473,6 +4485,55 @@ mod tests {
                     assert!(presses.iter().all(|(made, _)| *made < 134 || *made >= back), "{case}: pressed while cut off");
                 }
             }
+        }
+    }
+
+    // He taps or holds fire on foot while the link is silent. The first state back puts
+    // him in a seat. The old press must never fire the seat's weapon.
+    #[test]
+    fn boarding_does_not_turn_a_waiting_press_into_a_vehicle_shot() {
+        use crate::generated_input::ClientAction::FirePrimary;
+        const PRIMARY: u32 = 1 << ClientHeld::Primary as u32;
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            for held in [0, PRIMARY] {
+                let mut r = Receiver::new(serde_json::Value::Null);
+                (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+                (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 100., 100.);
+                r.estimator.arrive(100., 0., 0.);
+                let mut sender = Sender::for_inputs(WireInputs::new(family));
+                sender.feedback(&mut r);
+                sender.note_repeating([true, false]);
+                let press = ClientCommand { held, actions: 1 << FirePrimary as u32, primary_count: 1, ..Default::default() };
+                sender.tick(&press, &Default::default(), &Default::default(), &r, 100., 600.);
+                assert_eq!(sender.edge_count, 0);
+                (r.own.tick, r.latest, r.own.vehicle) = (138., 138., 4.);
+                r.estimator.arrive(138., 0.64, 0.);
+                sender.feedback(&mut r);
+                let still = ClientCommand { held, ..Default::default() };
+                sender.tick(&still, &Default::default(), &Default::default(), &r, 100., 640.);
+                let shots = |s: &Sender| s.edges[..s.edge_count].iter().filter(|edge| edge[e::KIND] == 1. && edge[e::PRESSED] == 1.).count();
+                assert_eq!(shots(&sender), 0, "{family:?} held {held}");
+                sender.tick(&Default::default(), &Default::default(), &Default::default(), &r, 100., 657.);
+                sender.tick(&press, &Default::default(), &Default::default(), &r, 100., 674.);
+                assert_eq!(shots(&sender), 1, "{family:?} held {held}");
+            }
+        }
+    }
+
+    #[test]
+    fn changing_weapons_discards_a_press_still_waiting_for_the_link() {
+        use crate::generated_input::ClientAction::{FirePrimary, NextPrimary};
+        for held in [0, 1 << ClientHeld::Primary as u32] {
+            let mut sender = Sender::for_inputs(WireInputs::new(bfe_family::GameFamily::Swbf2));
+            sender.note_repeating([true, false]);
+            let mut press = ClientCommand { held, actions: 1 << FirePrimary as u32, primary_count: 1, ..Default::default() };
+            sender.settle_triggers(&mut press, true);
+            let mut switch = ClientCommand { held, actions: 1 << NextPrimary as u32, ..Default::default() };
+            sender.settle_triggers(&mut switch, true);
+            assert_eq!(switch.actions, 1 << NextPrimary as u32);
+            let mut after = ClientCommand { held, ..Default::default() };
+            sender.settle_triggers(&mut after, false);
+            assert_eq!((after.held, after.actions, after.primary_count), (0, 0, 0));
         }
     }
 
