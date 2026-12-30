@@ -2126,6 +2126,7 @@ mod swbf2_cadence_tests {
 
     struct TestWeaponWorld {
         swbf2: bool,
+        barrel: Option<Vector3>,
         cloaked: Option<Obj>,
         throw_reloading: bool,
         line_clear: bool,
@@ -2149,6 +2150,7 @@ mod swbf2_cadence_tests {
         fn default() -> Self {
             Self {
                 swbf2: false,
+                barrel: None,
                 cloaked: None,
                 throw_reloading: false,
                 line_clear: true,
@@ -2216,6 +2218,7 @@ mod swbf2_cadence_tests {
         fn weapon_settings(&self, _u: Obj, _index: usize) -> super::super::world::WeaponSettings { unimplemented!() }
         fn edit_weapon<R>(&mut self, _u: Obj, _index: usize, _edit: impl FnOnce(&mut super::super::world::WeaponSettings) -> R) -> R { unimplemented!() }
         fn origin(&mut self, u: Obj) -> Vector3 { self.unit(u).position }
+        fn fire_line_start(&mut self, u: Obj) -> Vector3 { self.barrel.unwrap_or_else(|| self.origin(u)) }
         fn forward(&mut self, _u: Obj) -> Vector3 { Vector3 { x: 1.0, y: 0.0, z: 0.0 } }
         fn aim_point(&mut self, u: Obj) -> Vector3 { self.unit(u).position }
         fn sphere(&mut self, _u: Obj) -> super::super::world::Sphere { super::super::world::Sphere { center: Vector3::default(), radius: 1.0 } }
@@ -3424,6 +3427,19 @@ mod swbf2_cadence_tests {
         w.shooter.seat = None;
         w.cloaked = Some(1);
         assert_eq!(broadcast_acoustic(&mut w, 1), 0.);
+    }
+
+    #[test]
+    fn a_friend_above_the_pivot_can_still_be_in_the_barrels_line_of_fire() {
+        let mut w = grenade_world(vec![small_rifle_view("60")], 20.);
+        w.ctl.perception.as_mut().unwrap().aimer.direction = Vector3::new(1., 0., 0.);
+        w.nearby.push(UnitView {
+            obj: 3, alive: true, team: 1., kind: 0., generation: 1.,
+            position: Vector3::new(12., 1.2, 0.), ..Default::default()
+        });
+        assert!(!crate::ai::combat::enhanced::friend_in_line_of_fire(&mut w, 10, 1, Some(2)));
+        w.barrel = Some(Vector3::new(0., 1.2, 0.));
+        assert!(crate::ai::combat::enhanced::friend_in_line_of_fire(&mut w, 10, 1, Some(2)));
     }
 
     #[test]

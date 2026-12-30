@@ -245,6 +245,19 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
     fn weapon_settings(&self,u:Obj,index:usize)->WeaponSettings { self.rows.weapon_settings(u,index) }
     fn edit_weapon<R>(&mut self,u:Obj,index:usize,edit:impl FnOnce(&mut WeaponSettings)->R)->R { self.rows.edit_weapon(u,index,edit) }
     fn origin(&mut self, u: Obj)-> Vector3 { self.hooks.origin(self.rows,self.random,u) }
+    fn fire_line_start(&mut self, u: Obj) -> Vector3 {
+        if let Some(super::entities::Entity::Control(control)) = self.rows.state.entities.get(u) {
+            let rows = &mut *self.rows;
+            if let Some(lease) = rows.state.turrets.lease_reference(row_store!(rows), row_seats!(rows), row_buildings!(rows), control) {
+                // Cover the full barrel, including a friend between its base and tip.
+                let gun = row_seats_mut!(rows).crews.turrets.iter_mut().find(|gun| gun.lease == Some(lease));
+                if let Some(base) = gun.and_then(|gun| gun.barrel_base()) {
+                    return base;
+                }
+            }
+        }
+        self.origin(u)
+    }
     fn forward(&mut self, u: Obj)-> Vector3 { self.hooks.forward(self.rows,self.random,u) }
     fn aim_point(&mut self, u: Obj)-> Vector3 { self.hooks.aim_point(self.rows,self.random,u) }
     fn sphere(&mut self, u: Obj)-> Sphere { self.hooks.sphere(self.rows,self.random,u) }

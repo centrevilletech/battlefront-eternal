@@ -749,7 +749,8 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   Without a length, the model's usual markers still apply.
   If the sight target is closer than the tip or the barrel crosses a wall,
   a soldier or a shield, both the simulation and the gunner's client start
-  the round at the barrel base.
+  the round at the barrel base. Enhanced bots check for teammates along
+  the aim from that base. Bots still judge visibility from the gun pivot.
 - A Battlefront II fixed gun's recoil moves only the displayed barrel.
   A named barrel uses its stated `BarrelRecoil`, including zero. Without
   that setting it kicks by a quarter of its `BarrelLength`, or stays still

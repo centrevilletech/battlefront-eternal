@@ -698,6 +698,8 @@ pub trait World: Draws {
     fn edit_weapon<R>(&mut self,u:Obj,index:usize,edit:impl FnOnce(&mut WeaponSettings)->R)->R;
     /// `unit.origin(out)`: where it looks from.
     fn origin(&mut self, u: Obj) -> Vector3;
+    /// Where to start checking for friends along the next shot.
+    fn fire_line_start(&mut self, u: Obj) -> Vector3 { self.origin(u) }
     /// `unit.forward(out)`: its aim direction.
     fn forward(&mut self, u: Obj) -> Vector3;
     /// `unit.aimPoint(out)`: the point others aim at.

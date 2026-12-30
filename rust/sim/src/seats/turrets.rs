@@ -389,7 +389,7 @@ impl TurretSide {
     }
 
     /// Where the barrel of the next muzzle begins, for a muzzle that is a length along one.
-    fn barrel_base(&mut self) -> Option<Vector3> {
+    pub(crate) fn barrel_base(&mut self) -> Option<Vector3> {
         if self.barrel_length() == 0.0 {
             return None;
         }
