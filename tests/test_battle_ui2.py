@@ -177,6 +177,34 @@ class IconProjectionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ui.ConfigError, "too many archive nodes"):
                     ui.hud_files(game)
 
+    def test_a_map_weapon_without_a_skin_still_takes_its_hud_turn(self):
+        from test_extract_swbf2 import _make_modl_swbf2
+        from ucfb import iter_all_archives
+        from zero_class_art2 import write_map_art
+        from zero_texture import Image
+
+        # Barrels along Z, one unit high. Only the first has a place in the HUD.
+        shape = [(0, 0, 0), (0, 0, 4), (0, 1, 0)]
+        source = archive(_make_modl_swbf2("reed", "ink", shape), _make_modl_swbf2("stray", "ink", shape))
+        view = config(b"hud_", name_chunk("1playerhud"), data("Model3D", "player1weapon1mesh") + scope(
+            data("MeshInfo", "reed") + scope(data("rotation", 0., 90., 0.))))
+        with tempfile.TemporaryDirectory() as tmp:
+            game = fake_install(tmp)
+            (game / "ingame.lvl").write_bytes(archive(view[8:]))
+            classes = {"wpnc": {"tools": {"props": [("HUDTag", "reed"), ("HUDTag", "stray")]}}}
+            hud = Path(tmp) / "hud"
+            write_map_art(hud, classes, {"ink": Image(1, 1, rgba=bytes([90, 90, 90, 40]))}, game,
+                          [(source, list(iter_all_archives(source)))])
+            catalog = json.loads((hud / "catalog.json").read_bytes())
+            left, bottom, right, top = catalog["bounds"]["mesh.reed"]
+            self.assertAlmostEqual(right - left, 4)
+            self.assertAlmostEqual(top - bottom, 1)
+            self.assertEqual(catalog["facings"], {"mesh.reed": [0., 90., 0.]})
+            w, h, pixels = decode_png((hud / catalog["textures"]["mesh.reed"]).read_bytes())
+            self.assertGreater(w, h)
+            self.assertIn(255, pixels[3::4])
+            self.assertEqual(catalog["bounds"]["mesh.stray"], [0, 0, 1, 4])
+
     def test_weapon_pose_leaves_model_space_and_unrelated_skins_alone(self):
         from ucfb import chunks
 

@@ -188,6 +188,15 @@ fn facing(node: &Node, name: &str) -> Result<Option<[f64; 3]>, String> {
     Ok(turned.then_some(degrees))
 }
 
+/// Whether a weapon's picture shows its barrel on end although its placement lays it across the
+/// row: a map's picture made without the placement (its maker's HUD had none for the weapon, or
+/// an older preparation left it out). `extent` is the picture's left, bottom, right and top.
+pub fn stands_on_end(facing: [f64; 3], [left, bottom, right, top]: [f64; 4]) -> bool {
+    let [x, y, z] = facing.map(f64::to_radians);
+    let across = y.sin().abs() > 0.9 && x.cos() > 0.9 && z.cos() > 0.9;
+    across && right > left && top - bottom > 1.25 * (right - left)
+}
+
 /// The furthest a prepared picture may lean for [`weapon_centre`], in radians (30 degrees).
 const MAX_LEAN: f64 = std::f64::consts::FRAC_PI_6;
 
