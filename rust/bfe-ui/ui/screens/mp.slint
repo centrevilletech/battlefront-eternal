@@ -1205,7 +1205,9 @@ export component HostScreen inherits Rectangle {
 
     frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        title: root.editing-scenario ? Theme.localized("EDIT SCENARIO") : Theme.localized("HOST A SERVER");
+        // The theme selector shares the heading row in a short window.
+        title: !root.editing-scenario ? Theme.localized("HOST A SERVER")
+            : root.height < 540px ? Theme.localized("SCENARIO") : Theme.localized("EDIT SCENARIO");
         layout: ScreenLayout.wide;
         left-label: root.editing-scenario ? Theme.localized("CANCEL") : Theme.localized("BACK");
         middle-label: root.editing-scenario ? Theme.localized("SAVE COPY")
@@ -1247,6 +1249,7 @@ export component HostScreen inherits Rectangle {
                 spacing: editor.gap;
                 PageText { text: Theme.localized("DISPLAY NAME"); horizontal-alignment: left; }
                 scenario-title := InputField {
+                    width: editor.field-width;
                     height: Theme.field-height;
                     placeholder: MpModel.scenario-default;
                     text <=> MpModel.scenario-name;
@@ -1255,6 +1258,7 @@ export component HostScreen inherits Rectangle {
                 }
                 PageText { text: Theme.localized("SCENARIO LABEL"); horizontal-alignment: left; }
                 scenario-label := InputField {
+                    width: editor.field-width;
                     height: Theme.field-height;
                     placeholder: Theme.localized("Optional");
                     text <=> MpModel.scenario-label;
