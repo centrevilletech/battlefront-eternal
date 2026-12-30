@@ -881,25 +881,24 @@ impl OnlineSpace {
                         progress,
                     ))
                 });
-                // A pilot correction can precede the rest of its snapshot. Clear
-                // a lost lock immediately, but don't advance an older frame's
-                // launcher or give it a lock on a different ship.
-                if let Some(now) = cockpit.as_mut().filter(|c| {
-                    self.own_ack_tick > tick && c.target.is_some_and(|t| t.launcher.is_some())
-                }) {
-                    let prior = previous.filter(|frame| {
-                        let Some(old) = frame.cockpit else { return false };
-                        let Some((a, b)) = old.target.zip(now.target) else { return false };
-                        let weapons = |c: &Cockpit| c.weapons.map(|slot| slot.map(|w| w.index));
-                        frame.tick <= tick
-                            && (old.mount, old.slot, old.generation, old.seat) == (now.mount, now.slot, now.generation, now.seat)
-                            && weapons(&old) == weapons(now)
-                            && (a.id, a.life, a.name) == (b.id, b.life, b.name)
-                            && (!a.locked || b.locked)
-                            && a.fraction <= b.fraction
-                    });
-                    now.target = prior.and_then(|frame| frame.cockpit?.target);
-                    fighter_lock = prior.and_then(|frame| frame.fighter_lock);
+                // A pilot correction can precede the rest of its snapshot. Show a
+                // new, dropped or restarted target at once, but never advance an
+                // older frame's launcher. It keeps that frame's own progress on the
+                // same target, or none.
+                if let Some(now) = cockpit.as_mut().filter(|_| self.own_ack_tick > tick) {
+                    let weapons = |c: &Cockpit| c.weapons.map(|slot| slot.map(|w| w.index));
+                    let seat = |c: &Cockpit| (c.mount, c.slot, c.generation, c.seat, weapons(c));
+                    let old = previous.filter(|frame| frame.tick <= tick).and_then(|frame| frame.cockpit)
+                        .filter(|old| seat(old) == seat(now)).and_then(|old| old.target);
+                    if let Some(target) = now.target.as_mut() {
+                        let (launcher, locked, fraction) = old.filter(|old| {
+                            (old.id, old.life, old.name) == (target.id, target.life, target.name)
+                                && (!old.locked || target.locked)
+                                && old.fraction <= target.fraction
+                        }).map_or((None, false, 0.), |old| (old.launcher, old.locked, old.fraction));
+                        (target.launcher, target.locked, target.fraction) = (launcher, locked, fraction);
+                        if let Some(lock) = fighter_lock.as_mut() { lock.3 = fraction.into(); }
+                    }
                 }
                 let gunner_aim = if p.is_gunner {
                     let q = Quaternion::new(
@@ -3416,14 +3415,25 @@ pub(crate) mod tests {
         let after = history.latest().unwrap().cockpit.unwrap().target.unwrap();
         assert_eq!((after.id, after.fraction, after.locked), (1, 1., true));
 
-        // Losing the target need not wait for a complete world update.
-        ships[0].weapon_locks[0] = SpaceLockState::default();
-        let mut own = Vec::new();
-        write_own_pilot(&ships[0], profile, 0, None, [0.; 2], false, [0.; 2], false, &DoubleTapDetector::default(), &mut own).unwrap();
-        online.receive_own(&own, 16, 16).unwrap();
-        online.apply_own_to_latest(1, None, &mut history);
-        let frame = history.latest().unwrap();
-        assert!(frame.cockpit.unwrap().target.is_none() && frame.fighter_lock.is_none());
+        // A restarted lock, a lost target and a new pick need not wait for a
+        // complete world update. The pick itself stays while its lock restarts.
+        for (tick, picked) in [(16, true), (18, false), (20, true)] {
+            ships[0].weapon_locks[0] = if picked {
+                SpaceLockState {
+                    kind: SpaceLockTargetKind::Fighter, target_index: 1, target_generation: 1, progress: 0.03125,
+                    ..Default::default()
+                }
+            } else { SpaceLockState::default() };
+            let mut own = Vec::new();
+            write_own_pilot(&ships[0], profile, 0, None, [0.; 2], false, [0.; 2], false, &DoubleTapDetector::default(), &mut own).unwrap();
+            online.receive_own(&own, tick, tick).unwrap();
+            online.apply_own_to_latest(1, None, &mut history);
+            let frame = history.latest().unwrap();
+            assert_eq!(frame.tick, 14);
+            let target = frame.cockpit.unwrap().target.map(|t| (t.id, t.launcher, t.locked, t.fraction));
+            assert_eq!(target, picked.then_some((1, None, false, 0.)), "tick {tick}");
+            assert_eq!(frame.fighter_lock, picked.then_some((1, 1, 1, 0.)));
+        }
     }
 
     #[test]
