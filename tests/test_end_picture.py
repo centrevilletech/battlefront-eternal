@@ -133,12 +133,15 @@ class Additions(unittest.TestCase):
         write(self.content / "common/riders.bin", b"")
         write(self.content / "common/riders.json", b"{}")
         side = self.content / "sides/local"
-        units = b'{"units":{"small":{"model":"short"},"other":{"model":"ordinary"}}}'
+        units = b'{"units":{"small":{"model":"short"},"other":{"model":"ordinary"},"shared":{"model":"human"}}}'
         write(side / "units.json", units)
         archive = self.game / "SIDE/local.lvl"
         prop = struct.pack("<I", fnv1a("SkeletonRootScale")) + b"0.5\0"
-        write(archive, ucfb(chunk(b"entc", chunk(b"TYPE", b"small\0") + chunk(b"PROP", prop))
-                            + chunk(b"entc", chunk(b"TYPE", b"other\0"))))
+        skeleton = struct.pack("<I", fnv1a("SkeletonName")) + b"short\0"
+        write(archive, ucfb(chunk(b"entc", chunk(b"TYPE", b"small\0") + chunk(b"PROP", skeleton) + chunk(b"PROP", prop))
+                            + chunk(b"entc", chunk(b"TYPE", b"other\0"))
+                            # A scale without a skeleton of its own changes nothing in the game.
+                            + chunk(b"entc", chunk(b"TYPE", b"shared\0") + chunk(b"PROP", prop))))
         with mock.patch.object(extract, "PUBLIC", self.content), \
                 mock.patch.object(extract, "side_archive", return_value=archive):
             self.assertEqual(self.run_additions(), 0)
@@ -157,7 +160,8 @@ class Additions(unittest.TestCase):
         write(side / "units.json", b'{"units":{"small":{"model":"short"}}}')
         archive = self.game / "SIDE/local.lvl"
         prop = struct.pack("<I", fnv1a("SkeletonRootScale")) + b"0.5\0"
-        whole = ucfb(chunk(b"entc", chunk(b"TYPE", b"small\0") + chunk(b"PROP", prop)))
+        skeleton = struct.pack("<I", fnv1a("SkeletonName")) + b"short\0"
+        whole = ucfb(chunk(b"entc", chunk(b"TYPE", b"small\0") + chunk(b"PROP", skeleton) + chunk(b"PROP", prop)))
         with mock.patch.object(extract, "PUBLIC", self.content), \
                 mock.patch.object(extract, "side_archive", return_value=archive):
             write(archive, ucfb(b""))

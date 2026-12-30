@@ -1892,8 +1892,12 @@ def write_root_scales(data, units, out, *, whole=False):
         model = unit.get("model")
         if not model:
             continue
+        cls = classes.get(name) or classes.get(name.lower())
+        # The game leaves a body on the shared human skeleton at its own size.
+        if not class_prop(cls, "SkeletonName"):
+            continue
         try:
-            scale = float(class_prop(classes.get(name) or classes.get(name.lower()), key, 1))
+            scale = float(class_prop(cls, key, 1))
         except ValueError:
             continue
         if math.isfinite(scale) and scale > 0 and scale != 1:
