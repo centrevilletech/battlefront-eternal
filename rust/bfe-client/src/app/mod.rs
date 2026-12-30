@@ -39,6 +39,7 @@ mod content_manage;
 mod first_run;
 mod mac_steam;
 pub(crate) mod gamepad;
+mod touch;
 pub mod games;
 mod pace;
 pub(crate) mod instant;
@@ -534,6 +535,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         focused: true,
         hidden: false,
         pointer_locked: false,
+        touch: Default::default(),
         mission_cursor_hidden: false,
         pointer_icon: winit::window::CursorIcon::Default,
         cursor_physical: [0.0; 2],
@@ -743,6 +745,7 @@ struct StandaloneWindowApp {
     gl: Option<glow::Context>,
     /// Whether the OS window currently has input focus.
     pad: gamepad::Pad,
+    touch: touch::TouchScreen,
     focused: bool,
     /// Whether the compositor says the window cannot be seen (minimized or
     /// covered): the client's `document.hidden`, which suspends a local battle.
@@ -1000,7 +1003,8 @@ impl StandaloneWindowApp {
             self.pointer_icon = icon;
         }
         let want_lock = match &self.state {
-            AppState::Battle(battle) => self.focused && battle.wants_pointer_lock(),
+            // A captured mouse can keep fingers from the window (an X11 grab), and touch play needs none.
+            AppState::Battle(battle) => self.focused && battle.wants_pointer_lock() && !self.touch.active(),
             _ => false,
         };
         #[cfg(target_os = "linux")]
@@ -2534,6 +2538,9 @@ impl ApplicationHandler for StandaloneWindowApp {
         if self.window.as_ref().is_some_and(|window| window.id() != window_id) {
             return;
         }
+        if self.touch_event(&event, event_loop) {
+            return;
+        }
         // A screenshot is independent of the input device. Claim both edges
         // before switching devices, which would release held controller inputs.
         if let (AppState::Battle(battle), WindowEvent::KeyboardInput { event, is_synthetic, .. }) = (&mut self.state, &event) {
@@ -3164,6 +3171,7 @@ impl StandaloneWindowApp {
             self.updates.set_in_battle(in_battle);
         }
         self.poll_pad(event_loop, now);
+        self.step_touch(event_loop);
         self.step_optional_later();
         if let Some(progress) = self.sound_session.as_ref().and_then(|s| s.events.try_iter().last()) {
             if matches!(progress.status.as_str(), "done" | "failed" | "cancelled") {

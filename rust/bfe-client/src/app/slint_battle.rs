@@ -233,6 +233,7 @@ pub(super) fn battle_overlay_visible(root: &GameUi) -> bool {
         || !bm.get_battle_notice().is_empty()
         || (bm.get_spawn_visible() && bm.get_page_spawn_look())
         || bm.get_spawn_waiting()
+        || root.global::<super::slint_ui::TouchModel>().get_visible()
         || (bm.get_scoreboard_visible() && bm.get_page_score_look())
 }
 

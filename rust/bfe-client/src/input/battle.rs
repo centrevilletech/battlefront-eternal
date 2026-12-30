@@ -545,11 +545,23 @@ fn slot_text(slot: &[InputTrigger]) -> String {
     slot.iter().map(|trigger| trigger_name(*trigger)).collect::<Vec<_>>().join(",")
 }
 
+fn release_pad(device: &mut Input, pad: &mut super::controller::Controller) {
+    for (i, action) in [Action::FirePrimary, Action::FireSecondary].into_iter().enumerate() {
+        if pad.fire_presses[i] > 0 {
+            device.fire[i] = device.fire[i].saturating_sub(pad.fire_presses[i]);
+            if device.fire[i] == 0 { device.actions &= !(1 << action as u8); }
+        }
+    }
+    pad.clear();
+}
+
 /// One local or online battle. The device owns shared motion, fire identities and the sample clock.
 #[derive(Default)]
 pub struct BattleInput {
     pub device: Input,
     pub controller: super::controller::Controller,
+    /// The touch screen's own virtual pad ([`super::touch`]); without touches it has no seat and does nothing.
+    pub touch: super::controller::Controller,
     swbf2: Option<Swbf2Input>,
     // Rising presses per device since the battle began, kept across focus and
     // overlay clears. A bug report prints only the ones bound to movement or
@@ -840,6 +852,10 @@ impl BattleInput {
         if let Some(side) = self.controller.button(key, down) { self.device.press_fire(side); }
     }
 
+    pub(super) fn touch_button(&mut self, key: super::controller::PadKey, down: bool) {
+        if let Some(side) = self.touch.button(key, down) { self.device.press_fire(side); }
+    }
+
     pub(crate) fn gunner_boost(&self, flight: &mut ClientFlightCommand) {
         let Some(input) = &self.swbf2 else { return };
         let pilot = &input.banks[ControlContext::Starfighter as usize];
@@ -857,17 +873,17 @@ impl BattleInput {
     }
 
     pub(crate) fn release_controller(&mut self) {
-        for (i, action) in [Action::FirePrimary, Action::FireSecondary].into_iter().enumerate() {
-            if self.controller.fire_presses[i] > 0 {
-                self.device.fire[i] = self.device.fire[i].saturating_sub(self.controller.fire_presses[i]);
-                if self.device.fire[i] == 0 { self.device.actions &= !(1 << action as u8); }
-            }
-        }
-        self.controller.clear();
+        release_pad(&mut self.device, &mut self.controller);
+    }
+
+    /// Lets go of everything the touch screen holds, with any tap no command has taken yet.
+    pub(crate) fn release_touch(&mut self) {
+        release_pad(&mut self.device, &mut self.touch);
     }
 
     pub fn clear(&mut self) {
         self.controller.clear();
+        self.touch.clear();
         self.device.clear();
         if let Some(input) = &mut self.swbf2 {
             input.down.fill(false);
@@ -939,7 +955,10 @@ impl BattleInput {
         }
         let mut commands = self.device.sample(tick, generation, active, aspect, mouse_scale, invert);
         let mut extra = self.swbf2.as_mut().map(|input| input.sample(&mut commands)).unwrap_or_default();
-        if active { self.controller.sample(&mut commands, &mut extra); }
+        if active {
+            self.controller.sample(&mut commands, &mut extra);
+            self.touch.sample(&mut commands, &mut extra);
+        }
         (commands, extra)
     }
 }

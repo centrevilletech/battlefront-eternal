@@ -1,0 +1,306 @@
+//! Touch screens in a battle. winit sends fingers as `WindowEvent::Touch` and no mouse button
+//! beside it (Windows, X11 and Wayland alike), so a battle that listens to the mouse alone hears
+//! nothing. In play the fingers work the controls of [`crate::input::touch`], drawn from the first
+//! touch until another device is used. Over the battle's menus one finger is the mouse pointer.
+use super::{slint_models::sync_rows, slint_ui, AppState, BattleAuthority, StandaloneWindowApp};
+use crate::input::{
+    controller::PadKey,
+    touch::{Act, Layout, Seat, TouchPad},
+};
+use slint::ComponentHandle;
+use slint_ui::{TouchButtonItem, TouchModel};
+use std::rc::Rc;
+use winit::{
+    application::ApplicationHandler,
+    event::{DeviceId, ElementState, MouseButton, TouchPhase, WindowEvent},
+    event_loop::ActiveEventLoop,
+};
+
+#[derive(Default)]
+pub(super) struct TouchScreen {
+    pad: TouchPad,
+    /// Touch is the device in use: the controls show and the mouse is not captured.
+    active: bool,
+    /// A finger holds the left mouse button over a menu.
+    pressing: bool,
+    /// The event being handled is one this file made for that finger.
+    synthetic: bool,
+    /// The cursor is hidden for touch play, with the lock and mission state it was hidden under
+    /// (either changing shows it again).
+    hid_cursor: Option<(bool, bool)>,
+    rows: Rc<slint::VecModel<TouchButtonItem>>,
+    /// What `rows` was made from.
+    drawn: Option<(Layout, u32, f64)>,
+}
+
+impl TouchScreen {
+    pub(super) fn active(&self) -> bool {
+        self.active
+    }
+
+    fn held(&self) -> u32 {
+        self.pad
+            .layout()
+            .buttons()
+            .filter(|b| self.pad.held(b.key))
+            .fold(0, |bits, b| bits | 1 << b.key as u8)
+    }
+}
+
+/// Whether this event is another device taking over. Motion alone is not: X11 moves the mouse
+/// cursor along with the first finger.
+fn takes_over(event: &WindowEvent) -> bool {
+    match event {
+        WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+        WindowEvent::MouseWheel { .. } => true,
+        WindowEvent::KeyboardInput {
+            event,
+            is_synthetic,
+            ..
+        } => !is_synthetic && !event.repeat && event.state == ElementState::Pressed,
+        _ => false,
+    }
+}
+
+impl StandaloneWindowApp {
+    /// A window event before anything else reads it; true when it was a finger's and is done with.
+    pub(super) fn touch_event(&mut self, event: &WindowEvent, el: &ActiveEventLoop) -> bool {
+        let WindowEvent::Touch(touch) = event else {
+            if matches!(event, WindowEvent::Focused(false)) {
+                self.cancel_touches(el);
+            } else if self.touch.active && !self.touch.synthetic && takes_over(event) {
+                self.leave_touch(el);
+            }
+            return false;
+        };
+        if !matches!(self.state, AppState::Battle(_)) || self.score_replay.is_some() {
+            return false;
+        }
+        if touch.phase == TouchPhase::Started && !self.touch.active {
+            self.touch.active = true;
+            self.pad_keyboard_mouse();
+            self.sync_pointer_lock();
+        }
+        let seat = self.arrange_touch();
+        let act = self.touch.pad.event(touch);
+        match act {
+            Act::PointerDown(at) => {
+                self.cancel_touch_press(el);
+                self.touch_pointer(at, el);
+                self.touch_button(true, el);
+            }
+            Act::PointerMove(at) => self.touch_pointer(at, el),
+            Act::PointerUp(at) => {
+                self.touch_pointer(at, el);
+                self.touch_button(false, el);
+            }
+            Act::Cancel => self.cancel_touches(el),
+            Act::Press(PadKey::Start) => {
+                if let AppState::Battle(battle) = &mut self.state {
+                    battle.handle_key("Escape", true, false, &mut self.settings);
+                    battle.handle_key("Escape", false, false, &mut self.settings);
+                }
+                self.sync_battle_options();
+                self.sync_pointer_lock();
+            }
+            Act::Press(_) | Act::Look(_) | Act::None => {
+                if let AppState::Battle(battle) = &mut self.state {
+                    self.touch.pad.drive(act, seat, &mut battle.input);
+                    if matches!(act, Act::Look(_)) {
+                        // As for the mouse (`device_event`): no turn is saved up past the view's stops.
+                        let sender = match &battle.authority {
+                            BattleAuthority::InstantAction { sender, .. } => &**sender,
+                            BattleAuthority::Online { client, .. } => &*client.sender,
+                        };
+                        sender.limit_pitch(battle.authority.receiver(), &mut battle.input.device);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Once a frame: the seat, an overlay or the window may have changed under resting fingers.
+    pub(super) fn step_touch(&mut self, el: &ActiveEventLoop) {
+        if !self.touch.active {
+            return;
+        }
+        if self.pad.in_use() || !matches!(self.state, AppState::Battle(_)) {
+            self.leave_touch(el);
+            return;
+        }
+        let seat = self.arrange_touch();
+        if let AppState::Battle(battle) = &mut self.state {
+            self.touch.pad.drive(Act::None, seat, &mut battle.input);
+        }
+        let playing = self.touch_plays();
+        self.hide_touch_cursor(playing);
+        self.draw_touch(playing);
+    }
+
+    /// The battle itself has the input: no menu over it, and the window has the focus.
+    fn touch_plays(&self) -> bool {
+        self.focused
+            && matches!(&self.state, AppState::Battle(b) if !b.is_overlay_open() && !b.options_open)
+    }
+
+    fn arrange_touch(&mut self) -> Seat {
+        let seat = match &self.state {
+            AppState::Battle(b) if b.scene.spectator.is_none() && b.playback.is_none() => {
+                Some((b.authority.family(), b.controller_context()))
+            }
+            _ => None,
+        };
+        let scale = self.window.as_ref().map_or(1., |w| w.scale_factor());
+        let playing = self.touch_plays();
+        self.touch
+            .pad
+            .arrange(Layout::new(self.opts.size, scale, seat), playing);
+        seat
+    }
+
+    /// Another device is in use: the controls go and the mouse is captured again.
+    fn leave_touch(&mut self, el: &ActiveEventLoop) {
+        self.cancel_touches(el);
+        self.touch.active = false;
+        self.draw_touch(false);
+        self.hide_touch_cursor(false);
+        self.sync_pointer_lock();
+    }
+
+    /// Lets go of everything without acting on it (focus lost, or the system took the touches).
+    fn cancel_touches(&mut self, el: &ActiveEventLoop) {
+        self.touch.pad.clear();
+        if let AppState::Battle(battle) = &mut self.state {
+            battle.input.release_touch();
+        }
+        self.cancel_touch_press(el);
+    }
+
+    /// Lets go of a menu press outside everything, so that it is no click.
+    fn cancel_touch_press(&mut self, el: &ActiveEventLoop) {
+        if self.touch.pressing {
+            self.touch_pointer([-1.; 2], el);
+            self.touch_button(false, el);
+        }
+    }
+
+    fn touch_pointer(&mut self, at: [f64; 2], el: &ActiveEventLoop) {
+        self.touch_mouse(
+            WindowEvent::CursorMoved {
+                device_id: DeviceId::dummy(),
+                position: at.into(),
+            },
+            el,
+        );
+    }
+
+    fn touch_button(&mut self, down: bool, el: &ActiveEventLoop) {
+        if self.touch.pressing == down {
+            return;
+        }
+        self.touch.pressing = down;
+        let state = if down {
+            ElementState::Pressed
+        } else {
+            ElementState::Released
+        };
+        self.touch_mouse(
+            WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state,
+                button: MouseButton::Left,
+            },
+            el,
+        );
+    }
+
+    fn touch_mouse(&mut self, event: WindowEvent, el: &ActiveEventLoop) {
+        if let Some(id) = self.window.as_ref().map(|w| w.id()) {
+            self.touch.synthetic = true;
+            self.window_event(el, id, event);
+            self.touch.synthetic = false;
+        }
+    }
+
+    /// The mouse is free while touch plays (see `sync_released_pointer_lock`), but not in the picture.
+    fn hide_touch_cursor(&mut self, hide: bool) {
+        let under = (self.pointer_locked, self.mission_cursor_hidden);
+        let next = hide.then_some(under);
+        if self.touch.hid_cursor == next {
+            return;
+        }
+        self.touch.hid_cursor = next;
+        if let Some(window) = &self.window {
+            window.set_cursor_visible(!hide && !self.pointer_locked && !self.mission_cursor_hidden);
+        }
+    }
+
+    fn draw_touch(&mut self, show: bool) {
+        let scale = self.ui_scale();
+        let Some(ui) = &self.slint_ui else { return };
+        let model = ui.root.global::<TouchModel>();
+        if model.get_visible() != show {
+            model.set_buttons(slint::ModelRc::from(self.touch.rows.clone()));
+            model.set_visible(show);
+        }
+        if !show {
+            return;
+        }
+        let layout = *self.touch.pad.layout();
+        let points = |v: f64| (v / scale) as f32;
+        let drawn = Some((layout, self.touch.held(), scale));
+        if self.touch.drawn != drawn {
+            self.touch.drawn = drawn;
+            let rows: Vec<_> = layout
+                .buttons()
+                .map(|b| TouchButtonItem {
+                    x: points(b.at[0]),
+                    y: points(b.at[1]),
+                    radius: points(b.radius),
+                    label: b.label.into(),
+                    held: self.touch.pad.held(b.key),
+                })
+                .collect();
+            sync_rows(&self.touch.rows, &rows);
+        }
+        let [middle, knob] = self.touch.pad.stick();
+        model.set_steers(layout.steers());
+        model.set_stick_radius(points(layout.stick_radius()));
+        model.set_stick_x(points(middle[0]));
+        model.set_stick_y(points(middle[1]));
+        model.set_knob_x(points(knob[0]));
+        model.set_knob_y(points(knob[1]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::event::MouseScrollDelta;
+
+    // A press or the wheel is the mouse in use again. Its motion is not: X11 sends one with every
+    // first finger, and it would hide the controls as they are touched.
+    #[test]
+    fn a_mouse_press_takes_over_and_the_motion_x11_sends_with_a_finger_does_not() {
+        let device_id = DeviceId::dummy();
+        let button = |state| WindowEvent::MouseInput {
+            device_id,
+            state,
+            button: MouseButton::Left,
+        };
+        assert!(takes_over(&button(ElementState::Pressed)));
+        assert!(!takes_over(&button(ElementState::Released)));
+        let delta = MouseScrollDelta::LineDelta(0., 1.);
+        assert!(takes_over(&WindowEvent::MouseWheel {
+            device_id,
+            delta,
+            phase: TouchPhase::Moved
+        }));
+        assert!(!takes_over(&WindowEvent::CursorMoved {
+            device_id,
+            position: [4., 5.].into()
+        }));
+        assert!(!takes_over(&WindowEvent::Focused(true)));
+    }
+}

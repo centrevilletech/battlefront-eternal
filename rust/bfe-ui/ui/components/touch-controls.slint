@@ -1,0 +1,65 @@
+// The controls a touch screen gets over a battle. They only draw: the client
+// (rust/bfe-client/src/input/touch.rs) places them and reads the fingers, so
+// nothing here takes a pointer.
+
+import { Theme } from "../theme.slint";
+
+export struct TouchButtonItem { x: length, y: length, radius: length, label: string, held: bool }
+
+export global TouchModel {
+    in-out property <bool> visible: false;
+    in-out property <[TouchButtonItem]> buttons;
+    in-out property <bool> steers: false;
+    in-out property <length> stick-x;
+    in-out property <length> stick-y;
+    in-out property <length> stick-radius;
+    in-out property <length> knob-x;
+    in-out property <length> knob-y;
+}
+
+component Disc inherits Rectangle {
+    in property <length> middle-x;
+    in property <length> middle-y;
+    in property <length> radius;
+    x: root.middle-x - root.radius;
+    y: root.middle-y - root.radius;
+    width: 2 * root.radius;
+    height: 2 * root.radius;
+    border-radius: root.radius;
+    border-width: 2px;
+    border-color: Theme.bfe-text-faint;
+    background: Theme.bfe-dim;
+}
+
+export component TouchControls inherits Rectangle {
+    if TouchModel.steers: Disc {
+        middle-x: TouchModel.stick-x;
+        middle-y: TouchModel.stick-y;
+        radius: TouchModel.stick-radius;
+    }
+    if TouchModel.steers: Disc {
+        middle-x: TouchModel.knob-x;
+        middle-y: TouchModel.knob-y;
+        radius: 0.42 * TouchModel.stick-radius;
+        border-color: Theme.bfe-text;
+    }
+    for button in TouchModel.buttons: Disc {
+        middle-x: button.x;
+        middle-y: button.y;
+        radius: button.radius;
+        border-color: button.held ? Theme.bfe-accent : Theme.bfe-text-faint;
+        Text {
+            x: 0.12 * button.radius;
+            width: parent.width - 2 * self.x;
+            height: parent.height;
+            text: Theme.localized(button.label);
+            color: button.held ? Theme.bfe-accent : Theme.bfe-text;
+            font-family: Theme.font-family;
+            font-size: 0.36 * button.radius;
+            font-weight: 700;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
