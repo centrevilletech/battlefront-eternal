@@ -741,7 +741,7 @@ export component BattleScoreboardScreen inherits Rectangle {
 
     heading := PageTitle {
         x: (parent.width - self.width) * 0.5;
-        y: 5.0 * Theme.vh;
+        y: BattleModel.next-scenario != "" && !BattleModel.chat-open ? 5.6 * Theme.vh : 5.0 * Theme.vh;
         title: Theme.localized("STATS");
     }
 
@@ -882,22 +882,28 @@ export component BattleScoreboardScreen inherits Rectangle {
 component PauseMainBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    // With eight rows, keep the first and last in reach in a short window.
-    property <bool> tight: BattleModel.pause-main-rows.length >= 8 && root.height < 560px;
-    property <length> row-height: root.tight ? 6.5 * Theme.vh : Theme.button-height;
-    property <length> gap: root.tight ? Theme.vh : Theme.bfe-gap;
-    property <length> rows-height: BattleModel.pause-main-rows.length * root.row-height
-        + max(0, BattleModel.pause-main-rows.length - 1) * root.gap + 8px;
-    property <length> pad-top: 7 * Theme.vh;
+    property <int> row-count: max(1, BattleModel.pause-main-rows.length);
+    // Keep GAME PAUSED below the top-right ThemePicker (which ends at 36px in a 640x360 window)
+    // and fit every pause row, including MANAGE SERVER when hosting, above BACK.
+    property <length> pad-top: max(40px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
-    property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
-    property <length> head-body-gap: 5 * Theme.vh;
+    property <length> avail-height: max(0px, root.height - root.pad-top - root.pad-bottom);
+    property <length> natural-rows-height: root.row-count * Theme.button-height
+        + max(0, root.row-count - 1) * Theme.bfe-gap + 8px;
+    property <bool> tight: heading.height + 5 * Theme.vh + root.natural-rows-height > root.avail-height;
+    property <length> head-body-gap: root.tight ? max(6px, 2.2 * Theme.vh) : 5 * Theme.vh;
+    property <length> gap: root.tight ? max(3px, 0.85 * Theme.vh) : Theme.bfe-gap;
+    property <length> fit-row-height: max(16px,
+        (root.avail-height - heading.height - root.head-body-gap - 8px - max(0, root.row-count - 1) * root.gap) / root.row-count);
+    property <length> row-height: root.tight ? min(Theme.button-height, root.fit-row-height) : Theme.button-height;
+    property <length> rows-height: root.row-count * root.row-height
+        + max(0, root.row-count - 1) * root.gap + 8px;
 
     m-pause := VerticalLayout { visible: false; x: 0px; y: 0px; for item in BattleModel.pause-main-rows: PageButton { label: item.label; } }
 
     heading := PageTitle {
         x: (root.width - self.width) / 2;
-        y: root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2;
+        y: max(root.pad-top, root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2);
         title: Theme.localized("GAME PAUSED");
         motion-leaving: root.leaving;
     }
@@ -1550,6 +1556,7 @@ export component BattleScreen inherits Rectangle {
         page: BattleModel.score-page;
         is-end: BattleModel.score-is-end;
         network: BattleModel.score-show-ping;
+        next-banner: BattleModel.next-scenario != "" && !BattleModel.chat-open;
         detail-lines: BattleModel.score-detail-lines;
         left-foot-label: BattleModel.score-left-foot-label;
         show-left-foot: BattleModel.score-show-left-foot;
@@ -1620,30 +1627,57 @@ export component BattleScreen inherits Rectangle {
     }
 
     // No input surface: every scoreboard page and control stays usable.
-    if BattleModel.next-scenario != "" && !BattleModel.pause-open && !BattleModel.chat-open : Rectangle {
-        // Both page headings start at 5 vh. Keep the chat column free when in use.
+    if BattleModel.next-scenario != "" && !BattleModel.pause-open && !BattleModel.chat-open : next-bar := Rectangle {
+        // Leave clear air above the STATS heading, and keep the chat column free when in use.
         x: BattleModel.chat-lines.length > 0 || BattleModel.chat-ink-width > 0px ? 40 * Theme.vw : 0px;
-        y: 0px; width: parent.width - self.x; height: 5 * Theme.vh;
+        y: 0px; width: parent.width - self.x; height: clamp(3.9 * Theme.vh, 15px, 46px);
         background: #07111bee;
         property <length> edge: 1.2 * Theme.vw;
-        property <length> label-w: BattleModel.next-scenario-label == "" ? 0px : self.width * 0.39;
-        for line[i] in [
-            Theme.localized("NEXT BATTLE") + " · " + BattleModel.next-scenario,
-            BattleModel.next-scenario-label, BattleModel.next-scenario-detail
-        ]: PageText {
-            x: i == 1 ? parent.width - parent.label-w : parent.edge;
-            width: i == 1 ? max(0px, parent.label-w - parent.edge)
-                : parent.width - 2 * parent.edge - (i == 0 ? parent.label-w : 0px);
-            y: i == 2 ? self.height : 0px;
-            height: parent.height / 2;
+        property <length> line-h: self.height / 2;
+        property <length> font: min(Theme.note-font-size, self.line-h * 0.85);
+        HorizontalLayout {
+            x: next-bar.edge;
+            y: 0px;
+            width: next-bar.width - 2 * next-bar.edge;
+            height: next-bar.line-h;
+            alignment: center;
+            spacing: 0px;
+            PageText {
+                min-width: 0px;
+                height: parent.height;
+                role: TextRole.note;
+                font-size: next-bar.font;
+                letter-spacing: 0.02 * self.font-size;
+                vertical-alignment: center;
+                overflow: elide;
+                color: Theme.bfe-text;
+                text: Theme.localized("NEXT BATTLE") + " · " + BattleModel.next-scenario;
+            }
+            if BattleModel.next-scenario-label != "": PageText {
+                min-width: 0px;
+                height: parent.height;
+                role: TextRole.note;
+                font-size: next-bar.font;
+                letter-spacing: 0.02 * self.font-size;
+                vertical-alignment: center;
+                overflow: elide;
+                color: Theme.bfe-note;
+                text: " · " + BattleModel.next-scenario-label;
+            }
+        }
+        PageText {
+            x: next-bar.edge;
+            y: next-bar.line-h;
+            width: next-bar.width - 2 * next-bar.edge;
+            height: next-bar.line-h;
             role: TextRole.note;
-            font-size: min(Theme.note-font-size, self.height * 0.88);
+            font-size: next-bar.font;
             letter-spacing: 0.02 * self.font-size;
-            horizontal-alignment: i == 2 || parent.label-w == 0px ? center : i == 0 ? right : left;
+            horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
-            color: i == 0 ? Theme.bfe-text : Theme.bfe-note;
-            text: line;
+            color: Theme.bfe-note;
+            text: BattleModel.next-scenario-detail;
         }
     }
 

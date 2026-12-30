@@ -1649,7 +1649,7 @@ impl SlintHost {
                 let variant = scenario.for_display();
                 let title = if variant.display_name.is_empty() { &row[1] } else { &variant.display_name };
                 let rule = super::text_language::scenario_rule(variant.heroes, variant.ctf_score);
-                row[1] = [rule.as_str(), &variant.label, title].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                row[1] = playlist_scenario_cell(title, rule.as_str(), &variant.label);
             }
         }
         sync_cells(&self.mp_models.host_playlist, &self.mp_models.host_playlist_shown, rows);
@@ -2001,4 +2001,32 @@ fn swbf2_mode_name(data: &bfe_shell::data::ShellData, map: &str, era: &str, mode
 fn shown_name(name: &str) -> String {
     let shown = bfe_online::text::display_text(name, 80);
     if shown.is_empty() { "UNNAMED SERVER".to_string() } else { shown }
+}
+
+/// Format a named playlist entry's title cell so its display name always leads
+/// (never pushed to the elided tail by a rule or scenario label).
+pub(super) fn playlist_scenario_cell(title: &str, rule: &str, label: &str) -> String {
+    [title, rule, label]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::playlist_scenario_cell;
+
+    #[test]
+    fn named_playlist_entry_places_display_name_first() {
+        assert_eq!(
+            playlist_scenario_cell("Night Assault", "Heroes off", "Evening"),
+            "Night Assault · Heroes off · Evening"
+        );
+        assert_eq!(
+            playlist_scenario_cell("Night Assault", "", "Evening"),
+            "Night Assault · Evening"
+        );
+        assert_eq!(playlist_scenario_cell("Night Assault", "", ""), "Night Assault");
+    }
 }
