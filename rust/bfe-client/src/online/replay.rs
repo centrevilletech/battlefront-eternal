@@ -435,7 +435,7 @@ pub struct Shot {
     // The display resolves the posed gun before sound and rumble read
     // this same replay. A gun held at its authored limit emits no shot.
     pub(crate) suppressed: std::cell::Cell<bool>,
-    // Posed barrel muzzle origin and aim direction filled by display for mounted shots.
+    // Displayed firing ray for mounted shots and Battlefront II weapon effects.
     pub(crate) origin: std::cell::Cell<Option<[f64; 3]>>,
     pub(crate) direction: std::cell::Cell<Option<[f64; 3]>>,
 }
