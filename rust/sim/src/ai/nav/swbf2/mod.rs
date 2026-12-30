@@ -6,6 +6,7 @@
 //! game family. The portable route query also supports the released graph.
 
 pub mod cursor;
+mod exits;
 pub mod flyer;
 pub mod goto;
 pub mod graph;
@@ -47,6 +48,7 @@ pub(crate) struct WalkLeg {
     pub radius: f64,
     pub mask: u32,
     pub arc: Option<usize>,
+    pub exit: exits::Exit,
     pub queued_arc: Option<usize>,
     pub queued_end: super::math::Vec3,
     pub queued_movement: u8,
@@ -129,6 +131,7 @@ pub struct Swbf2Nav {
     pub(crate) wall_press: Vec<WallPress>,
     /// Dedicated pre-sized corner search for live 2005 leg barrier detours.
     pub(crate) barrier_search: super::search::BarrierSearch,
+    pub(super) exits: exits::Exits,
     /// Extra barrier tests shared by soldiers leaving a hub this tick.
     exit_work: super::barriers::Work,
     /// Ground routes that found no way, by why: an observation for tests and
@@ -202,6 +205,7 @@ impl Swbf2Nav {
                 s.reserve();
                 s
             },
+            exits: exits::Exits::new(),
             exit_work: super::barriers::Work {
                 count: 0.0,
                 cap: goto::EXIT_WORK_PER_TICK,
@@ -224,7 +228,7 @@ impl Swbf2Nav {
     pub fn begin_tick(&mut self, tick: u32) {
         if self.query_tick != Some(tick) {
             self.query_tick = Some(tick);
-            self.exit_work.count = 0.0;
+            self.exits.begin_tick(tick, &mut self.exit_work);
             self.route_starts[1] = self.route_starts[1].max(self.route_starts[0]);
             self.route_starts[0] = 0;
             #[cfg(test)]
@@ -279,6 +283,7 @@ impl Swbf2Nav {
     /// The walk on `control` was cancelled or given up: it leaves the line and holds none of the tick's starts or
     /// rays, so no later walk on the control inherits its place.
     pub(crate) fn forget_walk(&mut self, control: usize) {
+        self.exits.forget(control);
         self.waiting_walks.take(control);
         self.admitted.retain(|&c| c != control);
         self.started_walks.retain(|w| w.who != control);
@@ -494,6 +499,7 @@ impl Swbf2Nav {
             self.wall_press.resize(capacity, WallPress::default());
         }
         // Room in the line of waiting walks for every control's one request.
+        self.exits.reserve_controls(capacity);
         if self.waiting_walks.capacity() < capacity && self.waiting_walks.is_empty() {
             self.waiting_walks = crate::ai::line::Line::with_capacity(capacity);
         }

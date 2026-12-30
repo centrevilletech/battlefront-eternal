@@ -596,9 +596,20 @@ match the capture area's height and horizontal extents. For posts without
 a capture area, such as Endor's control panel, it must match the post's
 height and lie within 3 m on each horizontal axis. This excludes flag battles,
 combat and follow orders, fixed paths and starts moved out of a barrier.
-All such exits share 1,536 extra barrier tests per tick in route order.
-The search checks the limit between nodes, so the last expansion can go
-over it. Live lookahead and jump arcs keep their usual budgets.
+All such exits share 1,536 extra barrier tests per tick. The search checks
+the limit between nodes, so the last expansion can go over it. If a queued
+arc needs more work, the soldier waits with the same waypoint. The oldest
+request keeps its search across ticks. Until it runs, new first legs can
+use half the shared allowance. Later requests keep their place in line.
+A cancelled walk gives up its place and its search.
+
+Before taking this detour, the soldier checks the path after rounding,
+including the join with the first leg. Floor samples at most 0.8 m apart
+include the ends of turns. Wall checks run down the centre and 0.4 m to
+either side. The soldier checks the next 1.6 m of actual steering again
+while walking, so a moving platform can no longer leave a usable route
+over empty space. A check that runs out of the tick's rays cannot approve
+a step. Jump arcs keep their usual budgets.
 
 The point query and the routed ground order share the same attachments, corridor
 directions, class bits and enabled barriers. Both endpoints require support and

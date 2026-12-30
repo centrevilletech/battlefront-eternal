@@ -36,6 +36,7 @@ pub(in crate::ai::nav) struct TestWorld {
     /// Every walk goes into the soldier's own objective area.
     objective: bool,
     enhanced_post_walk: bool,
+    no_corner_room: bool,
     /// The drop check finds no rays left in the tick (it cannot tell unless forced); the forced checks made.
     no_drop_rays: bool,
     forced_drops: usize,
@@ -71,6 +72,7 @@ impl TestWorld {
             min_clear_above_y: f64::NEG_INFINITY,
             objective: false,
             enhanced_post_walk: false,
+            no_corner_room: false,
             no_drop_rays: false,
             forced_drops: 0,
             forced_left: usize::MAX,
@@ -216,6 +218,9 @@ impl Swbf2GotoWorld for TestWorld {
     }
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         self.carrier
+    }
+    fn corner_room(&mut self, _rays: u32) -> bool {
+        !self.no_corner_room
     }
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
         if let Some(height) = self.ledge {
@@ -1751,6 +1756,8 @@ fn soldiers_share_the_exit_allowance_until_the_next_tick() {
 
 #[path = "../../../../tests/support/walled_room.rs"]
 mod walled_room;
+#[path = "streamed_exit_tests.rs"]
+mod streamed_exit_tests;
 
 #[test]
 fn a_queued_post_walk_needs_both_eligibility_and_exit_work() {
@@ -1773,8 +1780,18 @@ fn a_queued_post_walk_needs_both_eligibility_and_exit_work() {
         nav.swbf2_ground_goto(&mut walk, &mut unit, &mut world, goal, GotoMode::Route);
         let state = nav.swbf2.as_ref().unwrap();
         assert_eq!(state.legs[walk.control].unwrap().queued_arc, Some(1));
-        if eligible && !spent {
-            assert!(state.exit_work.count > before);
+        if eligible {
+            if spent {
+                assert_eq!(state.exit_work.count, before);
+                assert_eq!(nav.controls[walk.control].segments, 1);
+                assert!(!nav.controls[walk.control].request.valid);
+                nav.swbf2.as_mut().unwrap().begin_tick(2);
+                nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, 1. / 60.);
+                assert_eq!(nav.swbf2.as_ref().unwrap().route_starts[2], 1);
+            } else {
+                assert!(state.exit_work.count > before);
+            }
+            let state = nav.swbf2.as_ref().unwrap();
             assert!(state.barrier_search.finished && state.barrier_search.success);
             // Follow the path actually handed to the soldier, including the
             // join and the final turn outside the room.
