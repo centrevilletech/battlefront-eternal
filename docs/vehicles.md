@@ -815,18 +815,20 @@ feet are up to 0.1 m below the floor, where the 2004 rule settles it to exactly
 times a second), and with its feet over the floor it falls by its speed, to be
 lifted back by the next step, where the 2004 rule stops the fall at the floor.
 
-On a map with terrain every walker with leg records, in both games, feels
-ahead: two level lines from 0.85 x `LegRayHitLength` over its origin, 0.68 of
-that length along its heading (against it when it backs) and 0.6 to either
-side; it is moved back by the part of each line the terrain blocks. A walker
-with two leg pairs feels from over its front pair, or its back pair when it
-backs, and 1.3 times as far. So no walker climbs, forward or backward, a long
-slope that rises over its feelers: about 22 degrees for the AT-TE, 36 for the
-AT-AT, 42 for the spider and 51 for the AT-ST. Without them a rise the walker
-could not step onto was found by its legs' rays from up to `LegRayHitLength`
-above its feet and it was lifted onto it (an AT-TE went up the ridge of Rhen Var
-Harbor, and on Felucia a 2005 walker bobbed up and down by metres against the
-bigger roots and banks).
+In both games, a walker with leg records checks the terrain along two level
+lines. They start 0.85 x `LegRayHitLength` above the hull's origin and extend
+0.8 times that height along its heading and 0.7 times that height to either
+side. When backing, it checks behind instead. A walker with two leg pairs
+starts over the leading pair (the rear pair when backing) and extends both
+lines 1.3 times as far. Each line pushes the hull back by its blocked part.
+A line that starts inside a bank must emerge before it can hit terrain.
+
+Viewed from the side of a level walker, the angle from its origin to the
+ends of the lines is about 22 degrees for the AT-TE, 36 for the AT-AT, 42 for
+the spider and 51 for the AT-ST. The slope a walker can climb also depends
+on how its feet lift the hull. Without these checks the leg rays could lift
+an AT-TE up the ridge on Rhen Var Harbor or make a walker bob up and down
+by metres against roots and banks on Felucia.
 
 A 2005 walker's leg rays meet a map triangle only from its front, as that
 game's ray test does: a ray that starts inside a slab passes its underside.

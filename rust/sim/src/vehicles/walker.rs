@@ -166,9 +166,9 @@ pub fn walk_ground<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, input: &In
 /// it when it backs) and 0.6 to either side. A walker with more than one leg
 /// pair feels from over its leading pair, the second one when it backs, and
 /// 1.3 times as far. The walker is moved back by each line's blocked part, so
-/// it never walks, either way, into terrain that rises higher than the
-/// feelers: its legs' rays would otherwise find the top and lift it there. On
-/// maps without terrain there is nothing to feel.
+/// a bank that crosses the lines can stop the walker before its legs' rays
+/// find the top and lift it there. On maps without terrain there is nothing
+/// to feel.
 fn feel_terrain_ahead<W: VehicleWorld>(v: &mut Hull, w: &mut W, legs: &super::hull::Legs) {
     let mut reach = FEELER_HEIGHT * legs.ray_length;
     let mut start = Vector3::new(v.position.x, v.position.y + reach, v.position.z);
@@ -588,6 +588,27 @@ mod steering_tests {
 mod feeler_tests {
     use super::super::hull::{boost_tests::tick_world::RegionWorld, Legs, Seat};
     use super::*;
+
+    #[test]
+    fn both_lines_reach_past_the_leading_pair() {
+        let legs = Legs {
+            ray_length: 5.0,
+            pairs: vec![[[1.0, 0.0, 6.0], [-1.0, 0.0, 6.0]], [[1.0, 0.0, -4.0], [-1.0, 0.0, -4.0]]],
+            ..Default::default()
+        };
+        for (forward_input, edge) in [(1.0, 10.0), (-1.0, -8.0)] {
+            // Both lines meet the slope 4 m beyond the leading pair. Each
+            // reaches 4.42 m along the heading and pushes back by 0.42 m.
+            let mut w = RegionWorld {
+                terrain: Some(Box::new(move |_, z| 4.25 + (z - edge) * forward_input)),
+                ..Default::default()
+            };
+            let mut v = Hull { forward_input, ..Default::default() };
+            feel_terrain_ahead(&mut v, &mut w, &legs);
+            assert!(abs(v.position.z + forward_input * 0.84) < 1e-9);
+            assert!(abs(v.position.x) < 1e-9);
+        }
+    }
 
     /// How high a walker gets in a minute, forward or backward, from the floor of a valley whose sides rise at
     /// `degrees` from 20 m out, both ways along its heading.
