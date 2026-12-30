@@ -818,7 +818,7 @@ fn prepared_campaign(map: &str, era: &str, side: &str, seed: u32) -> (Box<Root>,
     let options = Options {
         family: GameFamily::Swbf2, mode: "c".into(), map: map.into(), side: side.into(),
         practice_target: None, enhanced: false, seed, heroes: false, unit: None, name: None,
-        bots: Bots { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0 },
+        bots: Bots { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0, reinforcement_percent: None },
     };
     let selection = MissionSelection {
         family: options.family, map: options.map.clone(), era: era.into(), mode: options.mode.clone(), seed: options.seed,

@@ -199,7 +199,10 @@ pub fn construct(world: &mut World, cx: &mut Cx, calls: &mut Calls) -> Result<()
     let mut heap = Vec::new();
     let rows = vec![row_of(0, 0, MobilePosts::IMPORT_STRIDE, &mut heap, |r, h| mobile.put_import(r, h))];
     import(world, cx, calls, Stage::Ai, u32::from(KIND_MOBILE_POSTS), MobilePosts::IMPORT_STRIDE, &rows, &heap)?;
-    let battle = super::initial(cx.battle, Vec::new())?;
+    let percent = (cx.battle.family == bfe_family::GameFamily::Swbf1)
+        .then_some(cx.options.bots.reinforcement_percent)
+        .flatten();
+    let battle = super::initial_with_percent(cx.battle, Vec::new(), percent)?;
     let mut heap = Vec::new();
     let rows = vec![row_of(0, 0, Battle::IMPORT_STRIDE, &mut heap, |r, h| battle.put_import(r, h))];
     import(world, cx, calls, Stage::Ai, u32::from(KIND_BATTLE), Battle::IMPORT_STRIDE, &rows, &heap)?;
