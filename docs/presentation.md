@@ -32,6 +32,11 @@ window keeps drawing the loading screen while, in a Battlefront II battle, a sha
 particle programs; a 2004 battle draws its batches on the window's own context and opens no second one. A fence completes the display context’s final batch before play. If the
 driver rejects a warm draw, ordinary particle drawing initializes it in play.
 The reserved instance buffers retain their capacity as the live count changes.
+In both games, particles with animated hue, saturation or value use the
+CPU colour track. It converts to RGB after interpolation, so a spray that
+loses its saturation fades toward grey or white. Alpha-only moves can
+still use the GPU track.
+
 A Battlefront II streak joins consecutive particle positions from the same
 emitter. A turn bends the strip. A parked socket whose particles have no
 motion of their own uses no contrail slots or particle budget.
