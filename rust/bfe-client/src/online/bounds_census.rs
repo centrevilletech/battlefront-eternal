@@ -1,7 +1,7 @@
 //! Sample poses and camera angles for guns, vehicles, ships, doors and animated scenery in both games.
 //! This ignored test reads prepared content.
 use super::hulls::{integers, rig_records};
-use bfe_content::{content::CraftRig, vehicle_swbf2::placed_barrels, Value};
+use bfe_content::{vehicle_swbf2::placed_barrels, Value};
 use bfe_content_native::{
     loader::{authored_json, Loader},
     placed::{admit_attached_look, admit_look, admit_turrets, Part, PosedBounds},
@@ -325,11 +325,7 @@ fn vehicles(content: &BattleContent, rows: &mut Rows, done: &mut BTreeSet<String
         let t = &content.content.vehicle_templates[template];
         if !done.insert(format!("{name} {}", t.name)) { continue; }
         let records = rig_records(t, class, authored_json(&class.record)).unwrap();
-        let source = t.rig.get("drawModel").and_then(Value::as_str).unwrap_or(&t.name);
-        let (model, drawn) = CraftRig::drawn_parts(source, &t.parts, &content.craft_rigs);
-        let recipe = integers(json!({"rig":authored_json(&t.rig),"parts":packed(drawn),"separate":[]}));
-        let batches = bfe_pose::rig::construction::batches(&serde_json::to_vec(&recipe).unwrap()).unwrap();
-        let batches: Vec<serde_json::Value> = serde_json::from_slice(&batches).unwrap();
+        let (model, batches) = super::hulls::hull_batches(t, &content.craft_rigs).unwrap();
         let parts: Vec<_> = batches.iter().map(|b| part_of(b, &model, bfe_content::derived::rig_bones(&t.rig).len() + 1)).collect();
         let mut rig = Rig::new(&t.rig, Matrix4::default().elements, |hull| {
             let mut moves = Movers::default();

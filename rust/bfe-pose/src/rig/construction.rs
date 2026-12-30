@@ -123,6 +123,60 @@ pub fn turret_view(settings: Option<&Value>) -> Record {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn hull_parts_bind_on_their_own_skeleton_and_follow_named_pose_bones() {
+        use serde_json::json;
+        let bone = |name: &str, parent: i32, x: i32| json!({
+            "name": name, "parent": parent, "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, x,0,0,1]
+        });
+        let input = json!({
+            "rig": {"bones": [bone("root", -1, 0), bone("turret", 0, 5)]},
+            "bindBones": [bone("root", -1, 0), bone("body", 0, 2), bone("TURRET", 1, 3), bone("sight", 2, 1)],
+            "separate": [],
+            "parts": [
+                {"data": [0,0,0, 0,1,0, 0,0, 5,0,0, 0,1,0, 0,0], "index": [], "joints": [1,2]},
+                {"data": [1,0,0, 0,1,0, 0,0], "index": [], "bone": "sight"},
+                {"data": [2,0,0, 0,1,0, 0,0], "index": [], "joints": [1],
+                 "skinJoints": [1,2,3], "skinWeights": [0.5,0.25,0.25]},
+                {"data": [3,0,0, 0,1,0, 0,0], "index": []}
+            ]
+        });
+        let bytes = super::batches(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let batches: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let part = &batches[0];
+        assert_eq!(part["joints"], json!([0,0,0,0, 1,0,0,0, 1,0,0,0, 0,1,1,0, 2,0,0,0]));
+        assert_eq!(part["positions"][6], 7.0);
+        assert_eq!(part["weights"][13], 0.25);
+    }
+
+    #[test]
+    fn an_unusable_mesh_skeleton_keeps_the_hulls_joints() {
+        use serde_json::json;
+        let bone = |name: &str, parent: i32| json!({
+            "name": name, "parent": parent, "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+        });
+        let build = |bind: serde_json::Value| {
+            let input = json!({
+                "rig": {"bones": [bone("root", -1), bone("turret", 0)]}, "bindBones": bind, "separate": [],
+                "parts": [{"data": [1,0,0, 0,1,0, 0,0], "index": [], "joints": [1]}]
+            });
+            super::batches(&serde_json::to_vec(&input).unwrap()).unwrap()
+        };
+        let plain = build(json!(null));
+        assert_eq!(build(json!([bone("a", 1), bone("b", 0)])), plain);
+        assert_eq!(build(json!([bone("a", 7)])), plain);
+        // Of joints with one name the hull poses the last, and joints without a name follow their parent.
+        let input = json!({
+            "rig": {"bones": [bone("root", -1), bone("gun", 0), bone("Gun", 0)]},
+            "bindBones": [bone("root", -1), bone("GUN", 0), bone("", 1), bone("", -1)], "separate": [],
+            "parts": [{"data": [0,0,0, 0,1,0, 0,0, 0,0,0, 0,1,0, 0,0, 0,0,0, 0,1,0, 0,0, 0,0,0, 0,1,0, 0,0],
+                       "index": [], "joints": [1,2,3,60000]}]
+        });
+        let bytes = super::batches(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let batches: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(batches[0]["joints"], json!([2,0,0,0, 2,0,0,0, 3,0,0,0, 3,0,0,0]));
+    }
+
+    #[test]
     fn a_walkers_driver_looks_inside_his_yaw_limits_or_straight_ahead() {
         let arc = |json: &str| super::steer_arc(&bfe_content::json::parse(json).unwrap());
         let limited = arc(r#"{"base":"walker","seats":[{"settings":{"YawLimits":"-90 90"}}]}"#).unwrap();
@@ -257,7 +311,13 @@ struct Part {
     skin_weights: Option<Vec<f32>>,
 }
 #[derive(Deserialize)]
-struct BatchInput { rig: Record, parts: Vec<Part>, separate: Vec<String> }
+#[serde(rename_all = "camelCase")]
+struct BatchInput {
+    rig: Record,
+    bind_bones: Option<Record>,
+    parts: Vec<Part>,
+    separate: Vec<String>,
+}
 struct Batch { first: usize, attach: Option<String>, parts: Vec<usize> }
 /// vehicleBatches: material grouping, bind-frame vertices, normals and skin
 /// weights. The cold result is already rounded to the typed GPU attributes;
@@ -272,13 +332,52 @@ pub fn batches_with_materials(bytes: &[u8], materials: &[usize]) -> Result<Vec<u
     build_batches(bytes, Some(materials))
 }
 
+/// A side's mesh indexes its own skeleton. The map's hull can have other
+/// bones in those slots. Follow the closest named ancestor the hull poses,
+/// or its static bone (one past the last joint) if none is shared.
+fn joint_map(bind: &[bfe_content::derived::RigBone], pose: &[bfe_content::derived::RigBone]) -> Option<Vec<u16>> {
+    if bind.len() == pose.len() && bind.iter().zip(pose).all(|(a, b)| a.name.eq_ignore_ascii_case(&b.name)) {
+        return None;
+    }
+    let named: std::collections::HashMap<_, _> = pose.iter().enumerate()
+        .filter(|(_, b)| !b.name.is_empty())
+        .map(|(i, b)| (b.name.to_ascii_lowercase(), i as u16))
+        .collect();
+    let mut joints = Vec::with_capacity(bind.len() + 1);
+    for mut bone in bind {
+        let joint = loop {
+            if let Some(&joint) = named.get(&bone.name.to_ascii_lowercase()) {
+                break joint;
+            }
+            if bone.parent >= 0.0 {
+                bone = &bind[bone.parent as usize];
+            } else {
+                break pose.len() as u16;
+            }
+        };
+        joints.push(joint);
+    }
+    joints.push(pose.len() as u16);
+    Some(joints)
+}
+
 fn build_batches(bytes: &[u8], materials: Option<&[usize]>) -> Result<Vec<u8>, String> {
     use three::Matrix4;
     let input: BatchInput = serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
     if materials.is_some_and(|m| m.len() != input.parts.len()) { return Err("model part material count".into()); }
     let model = json::parse(&input.rig.to_string()).map_err(|e|e.to_string())?;
     bfe_content::derived::validate_rig(&model)?;
-    let bones = bfe_content::derived::rig_bones(&model);
+    let pose = bfe_content::derived::rig_bones(&model);
+    let bind = if let Some(records) = input.bind_bones {
+        let source = json::parse(&record!({"bones": records}).to_string()).map_err(|e| e.to_string())?;
+        // A skeleton with a parent cycle cannot place the mesh. Keep the hull's
+        // own joints then, so one bad model does not stop the battle.
+        bfe_content::derived::validate_rig(&source).is_ok().then(|| bfe_content::derived::rig_bones(&source))
+    } else {
+        None
+    };
+    let bones = bind.as_deref().unwrap_or(&pose);
+    let remap = bind.as_deref().and_then(|source| joint_map(source, &pose));
     let mut world: Vec<Matrix4> = vec![Matrix4::default();bones.len()+1];
     // Authored locals are used directly for rigid vertices. Recomposition
     // here would introduce rounding before the GPU attribute conversion.
@@ -296,7 +395,7 @@ fn build_batches(bytes: &[u8], materials: Option<&[usize]>) -> Result<Vec<u8>, S
             world[index].multiply_matrices(&matrix,&local);
         } else {world[index]=local;}
     }
-    for i in 0..bones.len() {resolve(i,&bones,&mut world,&mut ready);}
+    for i in 0..bones.len() {resolve(i,bones,&mut world,&mut ready);}
     let named = |name:Option<&str>| bones.iter().rposition(|b|b.name.to_lowercase()==name.unwrap_or("").to_lowercase());
     // A separate drum or gun owns every part below it, including parts on
     // unnamed descendants. Other parts stay attached to the model root.
@@ -352,6 +451,17 @@ fn build_batches(bytes: &[u8], materials: Option<&[usize]>) -> Result<Vec<u8>, S
                 vertex+=1;
             }
             indices.extend(p.index.iter().map(|&i|(base as u32).wrapping_add(i)));
+        }
+        // Rigid vertices are now in model space. Translate all influences,
+        // including soft skins, only after resolving the mesh's bind frames.
+        if let Some(map) = &remap {
+            for (joint, &weight) in joints.iter_mut().zip(&weights) {
+                *joint = if weight == 0.0 {
+                    0
+                } else {
+                    map.get(usize::from(*joint)).copied().unwrap_or(pose.len() as u16)
+                };
+            }
         }
         // Bounds use the packed f32 positions, just as computeBoundingSphere
         // did. The radius allowance keeps animated barrels and feet visible.
