@@ -237,10 +237,10 @@ fn step_flags<W: PhaseWorld + ?Sized>(dt: f64, s: &mut Store, world: &mut W, scr
             None => if let Some(c) = s.character.get(character) { scratch.walkers.push(craft(c.team)) },
         }
     }
-    // A flag brought into a hangar goes home, as in the game, whose campaign missions do not have this rule.
-    if !campaign {
+    // Campaign missions let carriers keep the flag in a hangar.
+    if ctf.space && !campaign {
         for walker in &mut scratch.walkers {
-            walker.landing = ctf.carried_by(walker.character).is_some() && world.in_landing_region(s, walker.character, walker.position);
+            walker.landing = ctf.carried_by(walker.character).is_some() && world.in_landing_region(s, walker.character, walker.flag_position());
         }
     }
     scratch.flag_events.clear();

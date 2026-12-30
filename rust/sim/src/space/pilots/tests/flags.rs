@@ -561,6 +561,21 @@ fn a_one_flag_missions_script_scores_the_flag_a_pilot_brings_and_he_takes_it_aga
         let flag = &flags(&w).flags[0];
         assert_eq!((flag.carrier, flag.at_home()), (carrier, carrier.is_none()), "{step}");
     }
+
+    // The same pilot in the same bay keeps the flag only in a campaign.
+    let bay = [0.0, 300.0, 0.0];
+    let space = w.space_mut().unwrap();
+    space.fighters[0].position = bay;
+    space.bounds.landing_zones.push(crate::space::bounds::OrientedRegion::from_matrix(
+        "bay".into(), 1, pad(1, bay).matrix, [15.0; 3], None,
+    ));
+    for campaign in [true, false] {
+        w.event_rules_mut().unwrap().mission_mut().unwrap().host_mut().config.is_campaign = campaign;
+        script::tests::tick_world(&mut w, SPACE_FIXED_DT);
+        assert_eq!(flags(&w).flags[0].carrier, campaign.then_some(who));
+    }
+    script::tests::tick_world(&mut w, SPACE_FIXED_DT);
+    assert_eq!(points(), (1, 202), "one return and no extra capture");
 }
 
 #[test]
@@ -579,8 +594,14 @@ fn a_flag_flown_into_a_hangar_goes_home_in_classic_and_enhanced() {
         w.space_mut().unwrap().bounds.landing_zones.push(zone([craft[0], craft[1], craft[2] + 16.0]));
         tick_world(&mut w, SPACE_FIXED_DT);
         assert_eq!(flags(&w).flags[0].carrier, Some(who), "beside the hangar he keeps it");
+        w.space_mut().unwrap().bounds.landing_zones.push(zone([craft[0], craft[1], craft[2] + 15.0]));
+        tick_world(&mut w, SPACE_FIXED_DT);
+        assert_eq!(flags(&w).flags[0].carrier, Some(who), "on the face he keeps it");
         w.space_mut().unwrap().bounds.landing_zones.push(zone(craft));
         tick_world(&mut w, SPACE_FIXED_DT);
         assert!(flags(&w).flags[0].at_home() && flags(&w).flags[0].position == FLAG, "enhanced {enhanced}");
+        if enhanced {
+            assert_eq!(errands(&mut w)[0].map(|e| (e.to, e.carrying)), Some((FLAG, false)));
+        }
     }
 }

@@ -93,7 +93,8 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
         let craft = space.fighters.iter().find(|f| {
             f.alive && f.pilot.and_then(|p| s.owner_snapshot.get(p.owner)).and_then(|o| o.character) == Some(who)
         });
-        space.bounds.landing_zone_at(craft.map_or(at, |f| f.position)).is_some()
+        let point = craft.map_or(at, |f| f.position);
+        space.bounds.landing_zones.iter().any(|zone| zone.strictly_contains(point))
     }
     fn flag_carriers(&mut self, s: &Store, carriers: &[Ref<Character>]) {
         let Some(infantry) = self.w.units.infantry.as_deref_mut() else { return };

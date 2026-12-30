@@ -112,6 +112,12 @@ impl OrientedRegion {
             && local.z.abs() <= self.half_extents[2]
     }
 
+    /// Mission region tests exclude points exactly on a face.
+    pub(crate) fn strictly_contains(&self, point: [f64; 3]) -> bool {
+        let p = self.local_point(point);
+        p.x.abs() < self.half_extents[0] && p.y.abs() < self.half_extents[1] && p.z.abs() < self.half_extents[2]
+    }
+
     /// Positive overlap with a flyer's model sphere. At a corner the distance
     /// is to the corner itself. A sphere just tangent to a face is clear.
     pub(super) fn overlaps_sphere(&self, center: [f64; 3], radius: f64) -> bool {

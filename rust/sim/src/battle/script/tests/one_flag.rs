@@ -17,6 +17,7 @@ fn prepared_one_flag_missions_mark_the_region_where_the_carrier_scores() {
     use crate::world::admit::{mission::*, Bots, Options};
     let family = GameFamily::Swbf2;
     let files = bfe_content::files::DirFiles::from_resolved_root(prepared_root(), family);
+    let mut returns = 0;
     for (map, era) in MISSIONS {
         let mut checked = [false; 2];
         for side in if era == "cw" { ["rep", "cis"] } else { ["all", "imp"] } {
@@ -39,9 +40,21 @@ fn prepared_one_flag_missions_mark_the_region_where_the_carrier_scores() {
             let team = body.team as usize;
             let who = body.character.unwrap();
             let on = format!("{map} {era} {side} team {team}");
-            if map.starts_with("spa") {
-                // He deploys in a hangar, where no flag stays: bring him to the flag.
+            if let Some(bay) = w.space().and_then(|s| s.bounds.landing_zones.first()).map(|z| z.center) {
+                // Take the flag into a hangar, then collect it again and score.
                 let home = w.event_rules().unwrap().ctf().unwrap().flags[0].position;
+                let before = w.event_rules().unwrap().team_points()[team];
+                super::flight_sorties::put_soldier(&mut w, unit, home);
+                for _ in 0..3 { step(&mut w); }
+                assert_eq!(w.event_rules().unwrap().ctf().unwrap().flags[0].carrier, Some(who), "{on}");
+                super::flight_sorties::put_soldier(&mut w, unit, bay);
+                for _ in 0..3 { step(&mut w); }
+                let mut sights = Vec::new();
+                w.flag_sights(&mut sights);
+                assert_eq!((sights[0].position, sights[0].carrier, sights[0].dropped, sights[0].home_in), (home, None, false, None), "{on}");
+                assert_flags_on_the_wire(&w, &sights);
+                returns += 1;
+                assert_eq!(w.event_rules().unwrap().team_points()[team], before, "{on}");
                 super::flight_sorties::put_soldier(&mut w, unit, home);
             } else {
                 let ctf = w.event_rules_mut().unwrap().ctf_mut().unwrap();
@@ -68,4 +81,5 @@ fn prepared_one_flag_missions_mark_the_region_where_the_carrier_scores() {
         }
         assert_eq!(checked, [true; 2], "{map} {era}");
     }
+    assert_eq!(returns, 12, "both teams on all six space maps");
 }
