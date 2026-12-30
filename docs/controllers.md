@@ -76,6 +76,10 @@ triggers; LS and RS a click of the left and right stick.
 | D-pad down | Target an enemy | | | Change view | |
 | D-pad left / right | Accept / decline a hero offer | same | same | same | same |
 
+On foot, face a nearby friendly AI soldier and press D-pad up to call him
+to follow. Aim at him again and press D-pad up to dismiss him. The default
+keyboard bindings are F4 and Numpad 4.
+
 ## Feel
 
 | Setting | Default | Range |

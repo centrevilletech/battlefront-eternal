@@ -958,6 +958,11 @@ impl BattleInput {
         if active {
             self.controller.sample(&mut commands, &mut extra);
             if self.touch.seat.is_some() { self.touch.sample(&mut commands, &mut extra); }
+            // Both hosts send this durable press. Only the authority knows whether
+            // the soldier in the player's sights already follows this player.
+            if extra.squad_command {
+                commands.0.actions |= 1 << Action::SquadFollow as u8;
+            }
         }
         (commands, extra)
     }

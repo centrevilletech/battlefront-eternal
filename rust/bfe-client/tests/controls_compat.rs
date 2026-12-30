@@ -439,7 +439,7 @@ fn actions_follow_the_2005_actor_while_a_button_is_held() {
     input.key(ShiftRight, true);
     input.key(F4, true);
     let ((cmd, _, _, _), extra) = tick(&mut input);
-    assert_eq!(cmd.actions, 1 << A::Zoom as u8);
+    assert_eq!(cmd.actions, (1 << A::Zoom as u8) | (1 << A::SquadFollow as u8));
     assert!(extra.roll && extra.sprint && extra.squad_command);
     assert!(!extra.block && !extra.target_lock);
 

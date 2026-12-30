@@ -251,6 +251,7 @@ pub fn ai_world_activate_in(w:&mut World)->u32 {
                 battle.state.prepare_hints(|index|posts.get(index as usize).copied().flatten());
                 crate::units::f3::bind_ai_stream_in(&mut w.units,battle.stream_a,battle.runtime.random.weapon_stream());
                 if battle.runtime.core.options.bind.random_b {crate::units::f3::bind_ai_stream_in(&mut w.units,battle.stream_b,battle.runtime.random.command_stream());}
+                if battle.runtime.core.options.swbf2 { battle.voices.prepare_swbf2(&mut w.sim.strings); }
                 battle.activate();
 
                 battle.attach_initial(w,services.recon,services.queries);
