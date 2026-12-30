@@ -65,10 +65,9 @@ fn keep(name: &str, (w, h): (u32, u32), pixels: &[Rgb8Pixel]) {
 
 /// The first and last line that differ, from line `start` on.
 fn changed_lines(a: &[Rgb8Pixel], b: &[Rgb8Pixel], w: u32, start: usize) -> Option<(usize, usize)> {
-    let mut lines = a.chunks_exact(w as usize).zip(b.chunks_exact(w as usize)).enumerate().skip(start)
+    let lines = a.chunks_exact(w as usize).zip(b.chunks_exact(w as usize)).enumerate().skip(start)
         .filter_map(|(y, (a, b))| (a != b).then_some(y));
-    let first = lines.next()?;
-    Some((first, lines.last().unwrap_or(first)))
+    lines.fold(None, |span, y| Some((span.map_or(y, |(first, _)| first), y)))
 }
 
 fn click(window: &MinimalSoftwareWindow, x: f32, y: f32) {
@@ -136,7 +135,7 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
                     light(page, None);
                     let plain = draw(&window, size);
                     // The theme picker's strip ends at 36. White in it left of the picker is the title.
-                    if w == 640 && plain.chunks_exact(640).take(36)
+                    if w == 640 && plain.as_chunks::<640>().0.iter().take(36)
                         .any(|row| row[240..345].iter().any(|p| p.r >= 200 && p.g >= 200 && p.b >= 200))
                     {
                         wrong.push(format!("{name}: the title reaches the theme picker"));
@@ -157,7 +156,7 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
                     }
                     light(page, None);
                     battle.set_pause_back_focused(true);
-                    let back = changed_lines(&plain, &draw(&window, size), w, 0).expect("no BACK focus").0;
+                    let (back, back_end) = changed_lines(&plain, &draw(&window, size), w, 0).expect("no BACK focus");
                     battle.set_pause_back_focused(false);
                     // The two notes differ, so what changes under the last row is the note itself.
                     if page == "console" {
@@ -180,7 +179,7 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
                         if got != [(page, row as i32)] { wrong.push(format!("{name}: click on row {row} gave {got:?}")); }
                     }
                     battle.set_console_ammo(false);
-                    click(&window, (w as f32 * 0.03).clamp(20., 56.) + 30., h as f32 * 0.945);
+                    click(&window, (w as f32 * 0.03).clamp(20., 56.) + 30., (back + back_end) as f32 / 2.);
                     // Leave no hover behind for the next page.
                     window.dispatch_event(WindowEvent::PointerExited);
                     let got = clicks.take();
