@@ -1293,7 +1293,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         } else if let Some(hit) = wall {
             // Scenery can have a collision body too. Only game objects
             // receive the direct hit, with their usual health and team scales.
-            if let Some(body) = hit.body.filter(|&body| self.w.hull_of(body).is_some() || self.w.building_state(body).is_some()) {
+            if let Some(body) = hit.body.filter(|&body| self.w.vehicle_body(body) || self.w.building_state(body).is_some()) {
                 let g = self.grenade(r);
                 g.position = hit.point;
                 g.gone = Some(true);
@@ -1349,6 +1349,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             }
             g.velocity = [0.0, 0.0, 0.0];
             g.resting = true;
+            if let Some(body) = hit.body.filter(|_| swbf2) {
+                self.w.attach_grenade(r, body);
+            }
             return;
         }
         let mut v = add_scaled(g.velocity, n, -d);
@@ -1381,7 +1384,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             return self.ord(def).stick_building.positive();
         }
         let Some(body) = hit.body else { return false };
-        if self.w.hull_of(body).is_some() {
+        if self.w.vehicle_body(body) {
             return self.ord(def).stick_vehicle.positive();
         }
         let state = self.w.building_state(body);
