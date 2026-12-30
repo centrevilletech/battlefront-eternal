@@ -1349,6 +1349,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             }
             g.velocity = [0.0, 0.0, 0.0];
             g.resting = true;
+            if let Some(body) = hit.body.filter(|_| swbf2) {
+                self.w.attach_grenade(r, body);
+            }
             return;
         }
         let mut v = add_scaled(g.velocity, n, -d);

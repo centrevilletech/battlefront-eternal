@@ -260,6 +260,8 @@ pub trait World {
     fn hull_of(&mut self, _body: Ref<Body>) -> Option<Ref<Vehicle>> { None }
     /// Whether a collision body is a vehicle's: a ground hull or a 2005 space craft.
     fn vehicle_body(&mut self, body: Ref<Body>) -> bool { self.hull_of(body).is_some() }
+    /// Remember a sticky grenade's contact on a moving spacecraft.
+    fn attach_grenade(&mut self, _grenade: Ref<Grenade>, _body: Ref<Body>) {}
     /// The state of the building a collision body belongs to (none: the body
     /// is no building's), for a 2005 grenade that may hold to it.
     fn building_state(&mut self, _body: Ref<Body>) -> Option<crate::battle::props::State> { None }

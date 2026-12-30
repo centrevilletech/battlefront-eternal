@@ -256,6 +256,9 @@ pub fn ord_args_words(which: u32) -> u32 {
 }
 
 pub(crate) fn ord_update_in(w: &mut crate::world::owner::World, dt: f64) -> u32 {
+    if let Some(space) = w.space.as_mut() {
+        space.carry_grenades(&mut w.sim.store, dt);
+    }
     let boundary = crate::units::f3::external_in(w);
     let result = crate::units::f3::with_services_in(w, |w,recon| {
         let mut world = JsWorld::with_services(w, recon);
@@ -270,6 +273,9 @@ pub(crate) fn ord_update_in(w: &mut crate::world::owner::World, dt: f64) -> u32 
         world.finish();
         result
     });
+    if let Some(space) = w.space.as_mut() {
+        space.release_grenades(&w.sim.store);
+    }
     boundary.finish(w,true);
     result
 }
@@ -983,6 +989,10 @@ impl World for JsWorld<'_, '_> {
     fn hull_of(&mut self, body: Ref<Body>) -> Option<Ref<Vehicle>> {
         if !crate::units::f3::active_in(&self.w.units) { return None; }
         crate::units::f3_hulls::hull_of_in(self.w, body)
+    }
+
+    fn attach_grenade(&mut self, grenade: Ref<Grenade>, body: Ref<Body>) {
+        crate::space::attach_grenade(self.w, grenade, body);
     }
 
     fn vehicle_body(&mut self, body: Ref<Body>) -> bool {
