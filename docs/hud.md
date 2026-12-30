@@ -104,6 +104,8 @@ On the Battlefront II minimap and expanded map, a command post pulses toward the
 
 Battlefront II uses the mission's `mapbounds` box to place the map picture. Without that box, the map centres on the extent of the placed command posts and adds 100 metres at each end of the longer axis to make a square.
 
+When the mission requests a half turn of the map picture with `SetMapNorthAngle(180)`, deployment and both in-game maps share the turned picture. The marker coordinates and headings stay in world space.
+
 The small map stays centred on the player and turns with their heading. Terrain, contacts and the north mark turn together under the upright field-of-view cone. Up to 128 contacts inside the circle are drawn. Headings interpolate along the shortest arc. An equipment name appears on a change of slot and fades on the viewport's schedule. An empty round count uses the unlimited-ammunition mesh. The recording can supply an image for equipment without a dedicated HUD icon. The example uploads that image. A model silhouette must already have been projected when the recording was prepared.
 
 During play the reticle, target, gauges, radar, system grid and scores have first claim on the overlay batch. Up to four objectives share twelve text rows. Each visible objective gets a line before any continuation uses the draw budget. Up to three timers follow, with the countdown reserved before the label. The named system readout and the four most recent visible notices share the remaining space. Labels shrink to a nine-pixel minimum before shortening. Narrow strokes align with device pixels in small windows. The draw reports the number of omitted glyph layers and quads when it reaches a presentation budget.

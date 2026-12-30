@@ -20,6 +20,7 @@ use glow::HasContext;
 use std::path::Path;
 use three::{CoordinateSystem, Matrix4, Vector3};
 
+mod chart;
 mod infantry;
 mod targets;
 mod terrain;
@@ -645,6 +646,7 @@ pub(crate) use bfe_render::profile::CpuSample;
 pub use crate::particle_worker::install as set_particle_loading_context;
 
 pub(crate) struct FlightChart {
+    half_turn: bool,
     pub symbols: std::collections::BTreeMap<u32, String>,
     pub path: String,
     pub center: [f64; 2],
@@ -704,7 +706,8 @@ impl FlightChart {
                 }
             }
         }
-        Some(Self { path: path.to_owned(), center, half, symbols })
+        let half_turn = chart::turned(content).unwrap_or(false);
+        Some(Self { path: path.to_owned(), center, half, symbols, half_turn })
     }
 }
 
