@@ -33,6 +33,7 @@ mod curtain;
 mod folder_dialog;
 mod gpu_probe;
 mod host_check;
+mod host_manage;
 mod host_watch;
 mod instance;
 mod content_manage;
@@ -502,6 +503,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         settings,
         host_controller,
         host_watch: host_watch::HostWatch::default(),
+        host_manage: Default::default(),
         sound_session: None,
         additions: Default::default(),
         later: None,
@@ -688,6 +690,7 @@ struct StandaloneWindowApp {
     host_controller: Arc<Mutex<HostController>>,
     /// The hosted server's status as the Host Server screen last read it.
     host_watch: host_watch::HostWatch,
+    host_manage: host_manage::HostManage,
     sound_session: Option<bfe_desktop::prepare::PrepareSession>,
     /// Files added to prepared content since it was prepared, added in the menus.
     additions: content_additions::Additions,
@@ -4567,6 +4570,7 @@ impl StandaloneWindowApp {
                         &mut self.slint_ui,
                         &self.settings,
                     );
+                    self.host_manage.step(battle, self.shell.as_deref().map(|shell| &shell.app.data), &self.host_controller);
                     // SEND on the bug report sheet: what this program knows goes with the
                     // battle's moment to a thread that sends it; the frame only starts it.
                     if battle.take_bug_send() {
@@ -4815,6 +4819,7 @@ impl StandaloneWindowApp {
                             // Restore front-end shell audio, return to `ScreenId::Multiplayer`, and
                             // display a `DISCONNECTED` notice popup if the session ended with a network fault.
                             BattleTransition::LeaveOnline { reason } => {
+                                let shut_down = self.host_manage.take_shut_down();
                                 if self.gate.is_some() {
                                     if let Some(message) = reason.as_ref() {
                                         return Err(format!(
@@ -4836,7 +4841,9 @@ impl StandaloneWindowApp {
                                 };
                                 if let Some(shell) = &mut self.shell {
                                     shell.app.return_to_battle_menu(ScreenId::Multiplayer);
-                                    if let Some(msg) = reason {
+                                    if shut_down {
+                                        shell.app.popup = Some(PopupState::Notice { message: "YOUR SERVER IS SHUT DOWN. YOU CAN HOST AGAIN AT ANY TIME.".into() });
+                                    } else if let Some(msg) = reason {
                                         // A server that refused the password (its answer comes once the
                                         // battle opens the connection): its prompt again, saying why.
                                         let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &msg));
