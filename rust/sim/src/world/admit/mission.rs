@@ -809,30 +809,35 @@ fn script_spawn_paths(map: &Value, entry: &str) -> Vec<(String, Vec<[f64; 4]>)> 
             }
         }
     }
+    // The game searches its paths in load order and takes the first of a
+    // name, in any letter case, even when that one has no points.
+    enum PathRows<'a> { Nodes(&'a Value), Points(&'a Value) }
     let mut selected = BTreeMap::new();
+    for path in sources.iter().flat_map(|source| source["paths"].as_array().into_iter().flatten()) {
+        if let Some(name) = path["name"].as_str() {
+            selected.entry(name.to_ascii_lowercase()).or_insert(PathRows::Nodes(&path["nodes"]));
+        }
+    }
+    // Maps may supply only the compact table. Keep those script paths,
+    // without replacing even an empty first definition in the ordered list.
     for source in sources {
-        // A later layer replaces all earlier spellings, even with an empty
-        // path. Preserve ambiguous spellings within a single layer.
-        let mut layer = BTreeMap::<_, Vec<_>>::new();
         for (name, rows) in source["spawns"].as_object().into_iter().flatten() {
-            layer.entry(name.to_ascii_lowercase()).or_default().push(rows);
+            selected.entry(name.to_ascii_lowercase()).or_insert(PathRows::Points(rows));
         }
-        selected.append(&mut layer);
     }
-    let mut paths = Vec::with_capacity(selected.len());
-    for (name, entries) in selected {
-        for entry in entries {
-            let Some(rows) = entry.as_array().filter(|r| !r.is_empty()) else { continue };
-            let points: Option<Vec<_>> = rows.iter().map(|p| {
-                let yaw = p.get(3).map_or(Some(0.), Value::as_f64)?;
-                Some([p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?, yaw])
-            }).collect();
-            if let Some(points) = points {
-                paths.push((name.clone(), points));
+    selected.into_iter().filter_map(|(name, path)| {
+        let rows = match path { PathRows::Nodes(v) | PathRows::Points(v) => v.as_array()? };
+        let points = rows.iter().map(|node| {
+            if matches!(path, PathRows::Points(_)) {
+                let yaw = node.get(3).map_or(Some(0.), Value::as_f64)?;
+                return Some([node[0].as_f64()?, node[1].as_f64()?, node[2].as_f64()?, yaw]);
             }
-        }
-    }
-    paths
+            let [position, rotation] = [&node["position"], &node["rotation"]];
+            let yaw = 2. * bfe_content::js::js_atan2(rotation[2].as_f64()?, rotation[0].as_f64()?);
+            Some([position[0].as_f64()?, position[1].as_f64()?, position[2].as_f64()?, yaw])
+        }).collect::<Option<Vec<_>>>()?;
+        (!points.is_empty()).then_some((name, points))
+    }).collect()
 }
 
 fn camera_shots(shots: &[[f64; 7]]) -> ContentValue {

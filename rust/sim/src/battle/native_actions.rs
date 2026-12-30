@@ -556,6 +556,36 @@ fn spawn_intersects_wall(w: &mut Root, [x, y, z]: [f64; 3]) -> bool {
         [0.6, 0.65]
     };
     fixed_cast_in(w, world, [x, y + from, z], [0., 1., 0.], length, SOLDIER, true).is_some()
+        || spawn_lands_wedged(w, [x, y, z])
+}
+
+/// A clear Battlefront II spawn point can be above a narrow gap, as on Tantive IV.
+/// Check for fixed scenery on opposite sides at the landing height. A single wall
+/// can push the soldier clear, so a hit on only one side does not count.
+pub(crate) fn spawn_lands_wedged(w: &mut Root, [x, y, z]: [f64; 3]) -> bool {
+    use crate::units::native::{cast_in, fixed_cast_in};
+    use bfe_content::collision::mask::SOLDIER;
+    if !w.battle.has_rule_events() {
+        return false;
+    }
+    let world = f3::collision_world_in(&w.units);
+    // As the body itself is set down (`units::body::Soldier::spawn_with`).
+    let Some(floor) = cast_in(w, world, &Vector3::new(x, y + 1.5, z), &Vector3::new(0., -1., 0.), 50.) else {
+        return false;
+    };
+    let feet = floor.point.y;
+    let r = crate::ai::nav::units::DEFAULT_RADIUS;
+    for height in [0.6, 1.25] {
+        for side in [[1., 0., 0.], [0., 0., 1.]] {
+            let from = [x, feet + height, z];
+            if fixed_cast_in(w, world, from, side, r, SOLDIER, true).is_some()
+                && fixed_cast_in(w, world, from, side.map(|v: f64| -v), r, SOLDIER, true).is_some()
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The 2005 game's spawn placement: from the spawn point a cast 10 m up (to just under a roof, else 9.9 m), then a
@@ -645,6 +675,64 @@ mod settle_tests {
         assert!(super::spawn_intersects_wall(&mut w, at));
         assert!(!super::spawn_intersects_wall(&mut w, [0., -2., 0.]), "clear below");
         assert!(!super::spawn_intersects_wall(&mut w, [0., 1.7, 0.]), "clear on top");
+    }
+
+    fn consoles() -> Box<crate::world::owner::World> {
+        use bfe_content::install::CollisionKernel;
+        let mut w = crate::world::owner::World::new();
+        // Tantive IV: a floor, and two consoles 1.4 m high 0.2 m apart, under a ceiling. The point lies 1.9 m up.
+        let (mut verts, mut indices) = (Vec::new(), Vec::new());
+        let mut quad = |corners: [[f32; 3]; 4]| {
+            let n = verts.len() as u32 / 3;
+            verts.extend(corners.into_iter().flatten());
+            indices.extend([n, n + 1, n + 2, n, n + 2, n + 3]);
+        };
+        for y in [0., 8.] {
+            quad([[-9., y, -9.], [-9., y, 9.], [9., y, 9.], [9., y, -9.]]);
+        }
+        for (near, far) in [(-0.1, -2.), (0.1, 2.)] {
+            for x in [near, far] {
+                quad([[x, 0., -1.], [x, 1.4, -1.], [x, 1.4, 1.], [x, 0., 1.]]);
+            }
+            quad([[far, 1.4, -1.], [far, 1.4, 1.], [near, 1.4, 1.], [near, 1.4, -1.]]);
+        }
+        let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&verts), &indices);
+        let pos = w.collision.positions(&verts);
+        let tree = w.collision.tree(pos, &indices, &bvh);
+        let world = w.collision.world_new(tree, -1, -1);
+        crate::units::f3::f3_init_in(&mut w, world, f64::NAN, 0);
+        w
+    }
+
+    #[test]
+    fn a_2005_spawn_is_refused_where_the_soldier_would_land_wedged_between_props() {
+        let mut w = consoles();
+        let gap = [0., 1.9, 0.];
+        assert!(!super::spawn_intersects_wall(&mut w, gap), "2004 placement stays unchanged");
+        w.battle.rule_events = Some(crate::battle::rules::events::EventQueue::new(1));
+        assert_eq!(super::settle_spawn_in(&mut w, gap), gap, "indoors a point stays as authored");
+        assert!(super::spawn_intersects_wall(&mut w, gap));
+        assert!(!super::spawn_intersects_wall(&mut w, [1., 1.9, 0.]), "clear on top of a console");
+        assert!(!super::spawn_intersects_wall(&mut w, [0., 1.9, 2.]), "clear beside them");
+        assert!(!super::spawn_intersects_wall(&mut w, [2.3, 1.9, 0.]), "one side alone is allowed");
+    }
+
+    #[test]
+    fn a_change_of_unit_skips_a_gap_but_never_prefers_a_covered_point() {
+        use crate::battle::spawning::change_point;
+        use crate::gen::{Post, PostAi, SpawnPath, Vehicle};
+        let mut w = consoles();
+        w.battle.rule_events = Some(crate::battle::rules::events::EventQueue::new(1));
+        let path = SpawnPath { present: true, points: vec![[7., 1.9, 0., 0.], [0., 1.9, 0., 0.]] };
+        let ai = PostAi { spawn_path: Some(path), ..Default::default() };
+        let post = w.sim.store.post.insert(Post { ai: Some(ai), ..Default::default() });
+        let gap = [0., 1.9, 0.];
+        assert_eq!(change_point(&mut w, post, gap), [7., 1.9, 0.]);
+        let mut matrix = [0.; 16];
+        for i in [0, 5, 10, 15] { matrix[i] = 1.; }
+        matrix[12] = 7.;
+        w.sim.store.vehicle.insert(Vehicle { alive: true, matrix, size: [2., 4., 2.], ..Default::default() });
+        assert_eq!(change_point(&mut w, post, gap), gap, "only the gap is clear of the hull");
     }
 
     #[test]

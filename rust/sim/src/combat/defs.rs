@@ -537,6 +537,12 @@ pub struct Bubble {
 }
 
 impl Bubble {
+    pub fn center(&self, position: [f64; 3], yaw: f64) -> three::Vector3 {
+        let (sin, cos) = v8math::sin_cos(yaw);
+        let [x, y, z] = self.offset;
+        three::Vector3::new(position[0] + cos * x + sin * z, position[1] + y, position[2] - sin * x + cos * z)
+    }
+
     /// From a shield class; None without a positive radius on every axis.
     pub fn read(obj: &JsObj) -> Option<Bubble> {
         let radius = numbers(obj.get("ShieldRadius"));

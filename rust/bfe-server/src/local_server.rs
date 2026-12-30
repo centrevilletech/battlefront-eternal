@@ -11,7 +11,7 @@ use bfe_transport::crypto::random;
 use bfe_transport::layout::{close_code, network_contract};
 use serde_json::{json, Map, Value};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
@@ -34,6 +34,8 @@ struct WorldLoop {
     udp_c: Arc<Mutex<UdpGameServer>>,
     info_c: Arc<RwLock<Value>>,
     tick_c: Arc<AtomicU64>,
+    health_tick_c: Arc<AtomicU32>,
+    waiting_c: Arc<AtomicBool>,
     finished_c: Arc<AtomicBool>,
     world_ticks_c: Arc<WorldTickCounters>,
     stop_c: Arc<AtomicBool>,
@@ -161,7 +163,7 @@ impl StartHold {
     /// (the client's `start` after its welcome, so the battle's first messages never reach a client
     /// still taking its join); players sitting a 2005 battle out are not in it, and a player who
     /// only watches never releases the hold.
-    fn waits(&mut self, u: &mut UdpGameServer, asked: bool, now: Instant) -> bool {
+    fn waits(&mut self, u: &mut UdpGameServer, world: &NativeWorldHost, now: Instant) -> bool {
         if self.started {
             return false;
         }
@@ -171,6 +173,7 @@ impl StartHold {
             .filter(|(_, p)| !p.watching && p.sitting_out.is_none() && p.session.started)
             .map(|(id, _)| id.clone())
             .collect();
+        let asked = self.hold.mode == BotHold::FirstPlayer && playing.iter().any(|id| world.spawn_asked(id));
         if self.ready(playing.len(), asked, now) {
             self.started = true;
             eprintln!("battle starts with {} players in", playing.len());
@@ -380,6 +383,11 @@ pub struct LocalDedicatedServer {
     pub ready: Arc<AtomicBool>,
     /// Current 60 Hz simulation tick (`tick`).
     pub tick: Arc<AtomicU64>,
+    /// Live 60 Hz world-loop tick reported on `/healthz`: advances with the world and also while
+    /// the battle loop waits for Min Players to Start, and stops if the loop hangs or stepping fails.
+    pub health_tick: Arc<AtomicU32>,
+    /// Whether the battle is waiting for players (Min Players to Start or bot hold).
+    pub waiting: Arc<AtomicBool>,
     /// The active battle has finished; the service keeps its end table alive
     /// until the announced rotation deadline, then replaces this host.
     pub finished: Arc<AtomicBool>,
@@ -406,8 +414,21 @@ impl Drop for BattleReadiness<'_> {
     }
 }
 
+// Records one completed 60 Hz world-loop iteration on `/healthz`.
+// While waiting for Min Players to Start without a bot hold the simulation does not step, so an
+// admitted, unpoisoned world still counts live loop turns; once the battle runs (or publishes
+// during a bot hold), only a successful tick advance counts, so a refused or stalled world is caught.
+fn should_advance_health_tick(
+    tick_advanced: bool,
+    waits_without_step: bool,
+    failed: bool,
+    live_world: bool,
+) -> bool {
+    live_world && !failed && (waits_without_step || tick_advanced)
+}
+
 fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
-    let WorldLoop { udp_c, info_c, tick_c, finished_c, world_ticks_c, stop_c, world_rx, server_id, server_name,
+    let WorldLoop { udp_c, info_c, tick_c, health_tick_c, waiting_c, finished_c, world_ticks_c, stop_c, world_rx, server_id, server_name,
         content_for_tick, rotation, auto_spawn, auto_assign_teams, browser_c, is_banned, max_players, actual_port, min_players, bot_hold, record_to, manage_replays, show_names } = state;
     world_ticks_c.requested.store(record_to.is_some(), Ordering::Relaxed);
     let mut recording = record_to.as_deref().and_then(|dir|crate::replay::start(w, dir, show_names, manage_replays));
@@ -589,7 +610,9 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 }
             }
             let unix_ms = UdpGameServer::unix_ms();
-            let waits = hold.waits(&mut u, w.spawn_asked, now);
+            let prev_tick = w.tick;
+            let waits = hold.waits(&mut u, w, now);
+            waiting_c.store(waits, Ordering::Relaxed);
             if !waits { world_ticks_c.attempted.fetch_add(1, Ordering::Relaxed); }
             let publication = match if !waits { w.step(now_ms, unix_ms) } else if hold.shows() { w.step_held(now_ms, unix_ms as f64) } else { Ok(None) } {
                 Ok(publication) => {
@@ -663,6 +686,14 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             u.flush();
 
             tick_c.store(w.tick as u64, Ordering::Relaxed);
+            if should_advance_health_tick(
+                w.tick != prev_tick,
+                waits && !hold.shows(),
+                world_tick_failed,
+                w.world_admitted && !w.context.is_poisoned(),
+            ) {
+                health_tick_c.fetch_add(1, Ordering::Relaxed);
+            }
             finished_c.store(w.ended, Ordering::Release);
             if w.ended && !end_told {
                 end_told = true;
@@ -695,7 +726,7 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
 }
 
 fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
-    let WorldLoop { udp_c, info_c, tick_c, finished_c, world_ticks_c, stop_c, world_rx, server_id, server_name,
+    let WorldLoop { udp_c, info_c, tick_c, health_tick_c, waiting_c, finished_c, world_ticks_c, stop_c, world_rx, server_id, server_name,
         content_for_tick, rotation, auto_spawn, auto_assign_teams, browser_c, is_banned, max_players, actual_port, min_players, bot_hold, record_to, manage_replays, show_names } = state;
     world_ticks_c.requested.store(record_to.is_some(), Ordering::Relaxed);
     let mut recording = record_to.as_deref().and_then(|dir|crate::replay::start(w, dir, show_names, manage_replays));
@@ -863,7 +894,9 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
                 }
             }
             let unix_ms = UdpGameServer::unix_ms();
-            let waits = hold.waits(&mut u, w.spawn_asked, now);
+            let prev_tick = w.tick;
+            let waits = hold.waits(&mut u, w, now);
+            waiting_c.store(waits, Ordering::Relaxed);
             if !waits { world_ticks_c.attempted.fetch_add(1, Ordering::Relaxed); }
             let publication = match if !waits { w.step(now_ms, unix_ms) } else if hold.shows() { w.step_held(now_ms, unix_ms as f64) } else { Ok(None) } {
                 Ok(publication) => {
@@ -925,6 +958,14 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             u.flush();
 
             tick_c.store(w.tick as u64, Ordering::Relaxed);
+            if should_advance_health_tick(
+                w.tick != prev_tick,
+                waits && !hold.shows(),
+                world_tick_failed,
+                w.world_admitted && !w.context.is_poisoned(),
+            ) {
+                health_tick_c.fetch_add(1, Ordering::Relaxed);
+            }
             finished_c.store(w.ended, Ordering::Release);
             if w.ended && !end_told {
                 end_told = true;
@@ -1165,6 +1206,9 @@ impl LocalDedicatedServer {
 
         let ready = Arc::new(AtomicBool::new(false));
         let tick = Arc::new(AtomicU64::new(0));
+        let bot_hold = BotHoldSettings::of(config);
+        let health_tick = Arc::new(AtomicU32::new(0));
+        let waiting = Arc::new(AtomicBool::new(config.min_players > 0 || bot_hold.mode != BotHold::Off));
         let finished = Arc::new(AtomicBool::new(false));
         let world_ticks = Arc::new(WorldTickCounters::default());
         let tick_stop = Arc::new(AtomicBool::new(false));
@@ -1180,6 +1224,8 @@ impl LocalDedicatedServer {
             udp_c: Arc::clone(&udp),
             info_c: Arc::clone(&info_snapshot),
             tick_c: Arc::clone(&tick),
+            health_tick_c: Arc::clone(&health_tick),
+            waiting_c: Arc::clone(&waiting),
             finished_c: Arc::clone(&finished),
             world_ticks_c: Arc::clone(&world_ticks),
             stop_c: Arc::clone(&tick_stop),
@@ -1195,7 +1241,7 @@ impl LocalDedicatedServer {
             max_players,
             actual_port,
             min_players: config.min_players as usize,
-            bot_hold: BotHoldSettings::of(config),
+            bot_hold,
             manage_replays: config.manage_replays,
             record_to: config.record_replays.then(||config.replay_directory.clone().unwrap_or_else(||crate::config::state_dir().join("replays"))),
             show_names: config.show_names,
@@ -1243,6 +1289,8 @@ impl LocalDedicatedServer {
             fingerprint: fp,
             ready,
             tick,
+            health_tick,
+            waiting,
             finished,
             world_ticks,
             info_snapshot,
@@ -1403,6 +1451,9 @@ impl LocalDedicatedServer {
         };
 
         let tick = Arc::new(AtomicU64::new(0));
+        let bot_hold = BotHoldSettings::of(config);
+        let health_tick = Arc::new(AtomicU32::new(0));
+        let waiting = Arc::new(AtomicBool::new(config.min_players > 0 || bot_hold.mode != BotHold::Off));
         let finished = Arc::new(AtomicBool::new(false));
         let world_ticks = Arc::new(WorldTickCounters::default());
         let tick_stop = Arc::new(AtomicBool::new(false));
@@ -1413,6 +1464,8 @@ impl LocalDedicatedServer {
             udp_c: Arc::clone(&udp),
             info_c: Arc::clone(&info_snapshot),
             tick_c: Arc::clone(&tick),
+            health_tick_c: Arc::clone(&health_tick),
+            waiting_c: Arc::clone(&waiting),
             finished_c: Arc::clone(&finished),
             world_ticks_c: Arc::clone(&world_ticks),
             stop_c: Arc::clone(&tick_stop),
@@ -1428,7 +1481,7 @@ impl LocalDedicatedServer {
             max_players,
             actual_port,
             min_players: config.min_players as usize,
-            bot_hold: BotHoldSettings::of(config),
+            bot_hold,
             manage_replays: config.manage_replays,
             record_to: config.record_replays.then(||config.replay_directory.clone().unwrap_or_else(||crate::config::state_dir().join("replays"))),
             show_names: config.show_names,
@@ -1443,6 +1496,8 @@ impl LocalDedicatedServer {
             fingerprint: fp,
             ready,
             tick,
+            health_tick,
+            waiting,
             finished,
             world_ticks,
             info_snapshot,
@@ -1497,11 +1552,18 @@ impl LocalDedicatedServer {
     /// A 2005 next battle is named by its query alone (`map=swbf2/...`): the client
     /// decides what it joins from the server's fresh reply when the battle starts.
     pub fn match_rotate(&self, query: &str, delay_ms: u64) {
+        self.announce_rotation(query, delay_ms as f64, None);
+    }
+
+    /// Keep optional labels with this announcement, including for players joining the end table.
+    pub fn announce_rotation(&self, query: &str, delay_ms: f64, labels: Option<bfe_online::scenario::Labels>) {
         let Ok(mut u) = self.udp.lock() else { return };
-        let deadline = u.now_ms() + delay_ms as f64;
-        u.pending_match = Some((query.to_string(), deadline));
+        let now = u.now_ms();
+        u.pending_match = Some((query.to_string(), now + delay_ms, labels));
         u.announced_running = false;
-        u.broadcast_events(&crate::udp_server::match_event(query, delay_ms));
+        if let Some(event) = u.match_event_at(now) {
+            u.broadcast_events(&event);
+        }
         u.flush();
     }
 
@@ -1537,7 +1599,7 @@ impl LocalDedicatedServer {
     /// [`GamePort`], [`InfoRoute`]).
     pub fn hand_over(mut self) -> GamePort {
         let info = self.info_route.take();
-        let next = self.udp.lock().ok().and_then(|u| u.pending_match.as_ref().map(|(query, _)| query.clone()));
+        let next = self.udp.lock().ok().and_then(|u| u.pending_match.as_ref().map(|(query, ..)| query.clone()));
         if let Some(route) = &info {
             route.loading(self.info(), next.as_deref());
         }
@@ -1937,6 +1999,20 @@ mod bot_hold_tests {
         assert_eq!(of("anything", 0, 0).mode, BotHold::Off);
         assert_eq!(of("countdown", 0, 99999).mode, BotHold::Countdown(1));
         assert_eq!(of("countdown", 0, 99999).longest, Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn health_tick_advances_while_waiting_only_for_a_live_admitted_world() {
+        use super::should_advance_health_tick as adv;
+        // Normal running battle or bot hold: advances on a real tick, stops on failure or stalled tick.
+        assert!(adv(true, false, false, true));
+        assert!(!adv(false, false, false, true));
+        assert!(!adv(true, false, true, true));
+        assert!(!adv(true, false, false, false));
+        // Min Players to Start (no bot hold, world stays at tick 0): advances only while admitted and unpoisoned.
+        assert!(adv(false, true, false, true));
+        assert!(!adv(false, true, false, false));
+        assert!(!adv(false, true, true, true));
     }
 }
 

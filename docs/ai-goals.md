@@ -147,10 +147,8 @@ What each kind does:
   away to escort a teammate patrol the flag's home region when it has one.
   Enhanced bots first walk into the defense area so a failed approach
   cannot start a patrol far from the stand.
-  They go for the flag again as soon as it drops or returns. In Enhanced, a ground
-  flag carrier blocked by a low ledge tries to jump onto it if the floor
-  stays raised across the landing. If the jump gets nowhere it steps
-  aside before trying again. When a planning barrier blocks the
+  They go for the flag again as soon as it drops or returns. In Enhanced, a
+  soldier blocked by a low ledge tries to jump onto it (see ai-nav.md). When a planning barrier blocks the
   route to a distant enemy carrier, pursuers keep their detour for up to
   four seconds. A flag defense defends, as the
   game's defend order does, either the flag itself wherever it is (at home,
@@ -177,9 +175,9 @@ heroes. The 2005 game adds Hero Assault's roster as ordinary classes, and a
   object's placement to its current life. An exact object handle suspends across a rebuild. A saved mission prop
   follows its placement through a rebuild while its storage generation matches.
 - Only a name no mission object has is looked up among the command posts
-  and then among the map's named regions. A name two objects (or two posts,
-  or two regions) share is ambiguous and is never found, not even as a post
-  or region of that name.
+  and then among the map's named regions. Two objects or two posts with
+  the same name stop the search without a match. For regions that share a
+  name, the first in map load order supplies the goal's position.
 - Where a subject is and whether it lives come from the object itself: a
   building's placement, a trap's point, an animated prop's position, a
   command post, a mobile post's vehicle (or its last position), a hull, a

@@ -10,7 +10,7 @@ use winit::{event::MouseButton, keyboard::KeyCode};
 
 // KeyCode discriminants are local device identifiers, never ABI offsets.
 // Unsupported physical keys are ignored with checked access below.
-const KEYS: usize = 256;
+pub(crate) const KEYS: usize = 256;
 // Match the protocol fire-edge bound when events arrive without a tick.\n// Counts saturate; the latest edge id still identifies the observed press.
 const MAX_FIRE: u32 = 32;
 
@@ -1120,6 +1120,7 @@ impl TurnAssist {
 }
 
 pub mod controller;
+pub mod touch;
 mod battle;
 pub use battle::{BattleCommands, BattleInput, Swbf2Actions};
 

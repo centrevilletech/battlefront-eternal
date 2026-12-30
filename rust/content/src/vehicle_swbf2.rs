@@ -550,15 +550,29 @@ pub struct KickingBarrel {
     pub node: String,
     /// The fire point its rounds leave from, where the class ties one to it.
     pub fire_point: Option<String>,
-    /// `BarrelRecoil`, in metres.
+    /// `BarrelRecoil` in metres, else a quarter of the barrel's `BarrelLength`.
     pub recoil: f64,
 }
 
-/// The barrels a class both names and gives a `BarrelRecoil` under its weapon `weapon`, in order. As
+/// The barrels a class both names and gives a `BarrelRecoil` or a `BarrelLength` under its weapon
+/// `weapon`, in order. A length alone kicks a quarter of itself; a stated recoil, 0 too, stands. As
 /// for the hulls, a recoil without a barrel of its own (our record then names the aimer's node) kicks
 /// nothing, and neither does an aimer that only carries others. An aimer the class puts under no named
 /// weapon is `weapon`'s only when the class names no other.
 pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<KickingBarrel> {
+    placed_barrels(properties, weapon).kicks
+}
+
+/// A fixed weapon's independent recoil settings and barrel lengths.
+/// A barrel with no recoil may still have a length.
+#[derive(Default)]
+pub struct PlacedBarrels {
+    pub kicks: Vec<KickingBarrel>,
+    /// Every barrel in firing order with its `BarrelLength`, 0 where it gives none.
+    pub lengths: Vec<(String, f64)>,
+}
+
+pub fn placed_barrels(properties: &[(String, String)], weapon: &str) -> PlacedBarrels {
     let value = |barrel: &[(String, String)], key: &str| -> Option<String> {
         barrel
             .iter()
@@ -573,7 +587,7 @@ pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<Kic
         .flat_map(|s| &s.weapons)
         .filter_map(|w| w.class.as_deref())
         .all(wanted);
-    let mut out = Vec::new();
+    let mut out = PlacedBarrels::default();
     for seat in &seats {
         let unnamed = seat.aimers.iter().filter(|_| only);
         let weapons = seat
@@ -591,6 +605,8 @@ pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<Kic
                 let Some(node) = value(barrel, "BarrelNodeName") else {
                     continue;
                 };
+                let length = value(barrel, "BarrelLength").and_then(|v| leading_number(&v)).unwrap_or(0.);
+                out.lengths.push((node.clone(), length));
                 if aimer
                     .node
                     .as_deref()
@@ -598,19 +614,17 @@ pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<Kic
                 {
                     continue;
                 }
-                let Some(recoil) = value(barrel, "BarrelRecoil")
-                    .and_then(|v| leading_number(&v))
-                    .filter(|r| *r != 0.0)
-                else {
+                let recoil = value(barrel, "BarrelRecoil").and_then(|v| leading_number(&v)).unwrap_or(length * 0.25);
+                if recoil == 0.0 {
                     continue;
-                };
+                }
                 // A fire point named before the aimer's only barrel is that barrel's.
                 let shared = aimer
                     .fire_point
                     .as_ref()
                     .filter(|_| aimer.barrels.len() == 1);
                 let fire_point = value(barrel, "FirePointName").or_else(|| shared.cloned());
-                out.push(KickingBarrel {
+                out.kicks.push(KickingBarrel {
                     node,
                     fire_point,
                     recoil,
@@ -1789,7 +1803,7 @@ mod tests {
     }
 
     #[test]
-    fn a_placed_gun_kicks_only_the_barrels_its_class_names_with_a_recoil() {
+    fn a_placed_gun_uses_the_stated_kick_or_a_quarter_of_the_barrel_length() {
         let kicking = |props: &[(&str, &str)]| kicking_barrels(&pairs(props), "zed_gun");
         let barrel = |node: &str, fire_point: Option<&str>, recoil: f64| KickingBarrel {
             node: node.into(),
@@ -1825,17 +1839,29 @@ mod tests {
             ]),
             [barrel("barrel", Some("hp"), 0.3)]
         );
-        // No barrel named, no recoil given, or a recoil of 0: nothing moves.
+        // A length alone kicks a quarter of it, with a fire point or without.
+        assert_eq!(
+            kicking(&[("AimerNodeName", "aimer"), ("BarrelNodeName", "barrel"), ("BarrelLength", "2.0")]),
+            [barrel("barrel", None, 0.5)]
+        );
+        assert_eq!(
+            kicking(&[
+                ("AimerNodeName", "aimer"), ("BarrelNodeName", "barrel"), ("BarrelLength", "1.0"), ("FirePointName", "hp"),
+                ("NextBarrel", "-"), ("BarrelNodeName", "barrel_b"), ("BarrelLength", "2.0"), ("BarrelRecoil", "0.18"),
+            ]),
+            [barrel("barrel", Some("hp"), 0.25), barrel("barrel_b", None, 0.18)]
+        );
+        // No barrel named, neither recoil nor length given, or a recoil of 0: nothing moves.
         for still in [
             &[("AimerNodeName", "aimer"), ("BarrelRecoil", "0.3")][..],
             &[
                 ("AimerNodeName", "aimer"),
                 ("BarrelNodeName", "barrel"),
-                ("BarrelLength", "2.0"),
             ],
             &[
                 ("AimerNodeName", "aimer"),
                 ("BarrelNodeName", "barrel"),
+                ("BarrelLength", "2.0"),
                 ("BarrelRecoil", "0.0"),
             ],
         ] {

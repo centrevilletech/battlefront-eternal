@@ -356,6 +356,7 @@ pub struct SpaceBattlefield {
     pub soldier_targets_truncated: bool,
     blast_queue: Vec<PendingBlast>,
     pending_hits: Vec<PendingHit>,
+    attached: Vec<AttachedGrenade>,
     /// Bot pilots, reserved at admission.
     pub pilots: pilots::PilotBots,
     /// This tick's impacts (see `SpaceImpact`), and how many did not fit.
@@ -499,6 +500,10 @@ pub(crate) fn rule_property_in(
 pub const PROVISIONAL_RETICLE_RANGE: f64 = 1024.0;
 /// Provisional distance outside the hull where a soldier can reach a seat.
 pub const PROVISIONAL_BOARDING_REACH: f64 = 2.0;
+
+fn in_boarding_reach(gaps: [f64; 3]) -> bool {
+    gaps.iter().all(|&gap| gap <= PROVISIONAL_BOARDING_REACH)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpaceSeat { pub fighter: usize, pub generation: u32, pub seat: u8, pub owner: SpaceOwner }
@@ -1353,6 +1358,7 @@ impl SpaceBattlefield {
             soldier_targets_truncated: false,
             blast_queue: Vec::with_capacity(blast_capacity),
             pending_hits: Vec::with_capacity(MAX_PENDING_HITS),
+            attached: Vec::with_capacity(1024),
             pilots,
             impacts: Vec::with_capacity(SPACE_IMPACT_CAPACITY),
             impacts_dropped: 0,
@@ -1453,6 +1459,7 @@ impl SpaceBattlefield {
             soldier_targets_truncated: false,
             blast_queue: Vec::with_capacity(blast_capacity),
             pending_hits: Vec::with_capacity(MAX_PENDING_HITS),
+            attached: Vec::with_capacity(1024),
             pilots: pilots::PilotBots::default(),
             impacts: Vec::with_capacity(SPACE_IMPACT_CAPACITY),
             impacts_dropped: 0,
@@ -3556,6 +3563,15 @@ impl SpaceBattlefield {
             hash = door.mix_digest(hash);
         }
         for barrier in &self.passage_barriers { hash = barrier.digest(hash); }
+        for a in &self.attached {
+            let mut m = Fnv::new(hash);
+            m.small(a.grenade.slot);
+            m.small(a.grenade.gen);
+            m.count(a.fighter);
+            m.small(a.generation);
+            for n in a.point.into_iter().chain(a.rotation) { m.bits(n); }
+            hash = m.finish();
+        }
         for hit in &self.pending_hits {
             let mut m = Fnv::new(hash);
             m.count(hit.fighter);
@@ -3664,6 +3680,54 @@ fn blast_attacker(world: &mut World, owner: OrdnanceOwner) -> (Option<SpaceOwner
         _ => None,
     };
     (attacker_unit, team as i32, !human)
+}
+
+/// A hull contact belongs to one life of each object. A replacement on
+/// the same pad must never take the previous craft's grenade with it.
+struct AttachedGrenade {
+    grenade: crate::store::Ref<crate::gen::Grenade>,
+    fighter: usize,
+    generation: u32,
+    point: [f64; 3],
+    rotation: [f64; 4],
+}
+
+pub(crate) fn attach_grenade(world: &mut World, grenade: crate::store::Ref<crate::gen::Grenade>, body: crate::store::Ref<crate::gen::Body>) {
+    let Some(space) = world.space.as_mut() else { return };
+    let Some(kernel) = world.fleet.collision.as_ref().and_then(|c| c.kernel_of(body)) else { return };
+    let SpaceBodyOwner::Fighter(fighter) = space.body_owner(kernel as i32) else { return };
+    let f = &space.fighters[fighter];
+    let g = world.sim.store.grenade.get(grenade).unwrap();
+    let [x, y, z, w] = f.quaternion;
+    space.attached.push(AttachedGrenade {
+        grenade, fighter, generation: f.generation,
+        point: crate::collision::apply_matrix4(&f.inverse, g.position),
+        rotation: crate::ordnance::math::multiply([-x, -y, -z, w], g.quaternion),
+    });
+}
+
+impl SpaceBattlefield {
+    /// After flight, before the fuse advances. If the craft is gone, the
+    /// grenade continues its flight with the last contact velocity.
+    pub(crate) fn carry_grenades(&mut self, store: &mut crate::gen::Store, dt: f64) {
+        use crate::ordnance::math::{divide, multiply, sub};
+        self.attached.retain(|a| {
+            let Some(g) = store.grenade.get_mut(a.grenade) else { return false };
+            let Some(f) = self.fighters.get(a.fighter).filter(|f| f.alive && f.generation == a.generation) else {
+                g.resting = false;
+                return false;
+            };
+            g.previous = g.position;
+            g.position = crate::collision::apply_matrix4(&f.matrix, a.point);
+            g.quaternion = multiply(f.quaternion, a.rotation);
+            if dt > 0. { g.velocity = divide(sub(g.position, g.previous), dt); }
+            true
+        });
+    }
+
+    pub(crate) fn release_grenades(&mut self, store: &crate::gen::Store) {
+        self.attached.retain(|a| store.grenade.get(a.grenade).is_some());
+    }
 }
 
 /// Whether `body` is a craft's hull, for a blade that met it.
@@ -3877,7 +3941,7 @@ impl World {
             crate::combat::owners::resolve(&self.sim.store, p.owner) == Some(unit.reference()))) { return None; }
         let position = self.space_unit_position(unit.reference())?;
         let model = &sp.profiles[f.profile_index];
-        if !model.boarding_gaps(f, position, u.human).iter().all(|&gap| gap <= PROVISIONAL_BOARDING_REACH) {
+        if !in_boarding_reach(model.boarding_gaps(f, position, u.human)) {
             return None;
         }
         let (team, is_human, generation) = (u.team as i32, u.human, f.generation);
@@ -3916,6 +3980,25 @@ impl World {
         (0..count).find(|&s| f.occupant(s).is_none_or(|p| !p.is_human))
     }
 
+    fn space_offers_seat(&self, f: &SpaceFighter, team: i32) -> bool {
+        f.alive && f.state == SpaceFlightState::Landed && f.team == team && self.space_person_seat(f.id).is_some()
+    }
+
+    /// Instant Action's Use hint for a living player on foot. The seat driver
+    /// ranks reachable hulls first, so the hint can stop at the first match.
+    pub(crate) fn space_craft_in_reach(&self, unit: crate::store::Ref<crate::gen::Unit>) -> bool {
+        let Some(space) = self.space().filter(|s| !s.fighters.is_empty()) else { return false };
+        let Some(u) = self.sim.store.unit.get(unit) else { return false };
+        if space.terminal_feet(unit.slot, u.generation).is_some() { return false; }
+        let team = u.team as i32;
+        let p = u.position();
+        let point = [p.x, p.y, p.z];
+        space.fighters.iter().any(|f| {
+            self.space_offers_seat(f, team)
+                && in_boarding_reach(space.profiles[f.profile_index].boarding_gaps(f, point, true))
+        }) && !local::terminal::takes_use(self, space, team, point)
+    }
+
     /// The live landed craft of `team` a person could board whose hull is
     /// nearest him: measured to the craft's box, so a soldier beside a large
     /// craft takes it, not a small one whose middle is nearer.
@@ -3923,7 +4006,7 @@ impl World {
         let space = self.space()?;
         let mut best: Option<(usize, (bool, f64, f64))> = None;
         for f in &space.fighters {
-            if !f.alive || f.state != SpaceFlightState::Landed || f.team != team || self.space_person_seat(f.id).is_none() {
+            if !self.space_offers_seat(f, team) {
                 continue;
             }
             let model = &space.profiles[f.profile_index];
@@ -5736,7 +5819,14 @@ pub(crate) mod tests {
             assert!(w.space_step_tick(SPACE_FIXED_DT));
             let [a, b] = bots.map(|bot| entities.register(Entity::Unit(bot)));
             let (from, to) = (three::Vector3::new(0.0, 0.0, from), three::Vector3::new(0.0, 0.0, 60.0));
-            Sight::new(16).los(&mut w, &entities, &controls, &queries, &mut F3, &from, &to, looker.then_some(a), Some(b))
+            let sight = Sight::new(16);
+            let clear = sight.los(&mut w, &entities, &controls, &queries, &mut F3, &from, &to, looker.then_some(a), Some(b));
+            let mut impact = crate::ai::owned::sight::Impact(to);
+            assert_eq!(sight.los(&mut w, &entities, &controls, &queries, &mut impact, &from, &to, looker.then_some(a), Some(b)), clear);
+            if clear {
+                assert!((impact.0.z - 57.8).abs() < 0.1, "the blast starts 0.2 m outside the near face");
+            }
+            clear
         };
         // From its seat a bot sees the other at its controls, but not past the
         // empty craft; someone on foot does not see through the first craft.
@@ -5951,6 +6041,138 @@ pub(crate) mod tests {
             assert_eq!(w.sim.store.unit.get(bystander).unwrap().combat.health, hurt, "{state:?}");
             assert_eq!(w.sim.store.unit.get(pilot).unwrap().combat.health, 117., "{state:?}");
             assert!(w.in_space_craft(pilot));
+        }
+    }
+
+    #[test]
+    fn a_direct_throw_strikes_a_craft_once_without_a_blast() {
+        use crate::gen::{BeamSource, F3HitPolicy, OrdnanceOwner};
+        use crate::ordnance::{self, defs::{Field, OrdnanceDef}, module as ordnance_module};
+        let mut w = round_scene(SpaceFlightProfile::default(), &[(2, [0., 0., 20.])], true, |_| vec![]);
+        name_craft(&mut w);
+        w.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+        let shooter = add_synthetic_soldier(&mut w, 1., [0., 0., -20.]);
+        prepare_synthetic_tail(&mut w);
+        let defs = ordnance_module::defs_in(&mut w.ordnance);
+        let spear = crate::store::DefId(defs.ordnance.len() as u32);
+        defs.ordnance.push(OrdnanceDef::read(|field| match field {
+            "base" => Field::Str("sticky".into()),
+            "Velocity" => Field::Num(25.),
+            "Damage" => Field::Num(80.),
+            _ => Field::Undefined,
+        }));
+        w.sim.calls.result(F3HitPolicy::WORDS, |r, h| F3HitPolicy {
+            ordnance: spear, damage: 80., person: 1., animal: 1., droid: 1., vehicle: 0.25, building: 1., shield: 1.,
+        }.put(r, h));
+        f3::f3_hit_policy_in(&mut w);
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        let health = w.space().unwrap().fighters[0].health;
+        f3::with_services_in(&mut w, |w, services| {
+            let mut world = ordnance_module::JsWorld::with_services(w, services);
+            let mut cx = ordnance::Cx::new(&mut world);
+            cx.fire_round(spear, [0., 0., 12.], [0., 0., 1.], OrdnanceOwner::Unit(shooter), None, None, BeamSource::Null, 0., None, None);
+            world.finish();
+        });
+        for _ in 0..20 { ordnance_module::ord_update_in(&mut w, SPACE_FIXED_DT); }
+        assert!(w.sim.store.ordnance.grenades.is_empty());
+        assert_eq!(w.space().unwrap().pending_hits.len(), 1);
+        assert!(w.space().unwrap().blast_queue.is_empty());
+        assert!(w.space_step_tick(SPACE_FIXED_DT));
+        assert_eq!(health - w.space().unwrap().fighters[0].health, 20.);
+    }
+
+    /// A 2005 thermal detonator holds to a craft's hull as to any vehicle's, so its
+    /// blast goes off on the hull and not where the throw bounced to.
+    #[test]
+    fn a_thermal_detonator_holds_to_a_crafts_hull_and_goes_off_there() {
+        use crate::gen::{BeamSource, F3BlastBinding, OrdnanceOwner};
+        use crate::ordnance::{self, defs::{Field, OrdnanceDef}, module as ordnance_module};
+        for state in [SpaceFlightState::Landed, SpaceFlightState::Flying] {
+            for (sticks, team, lost, hurt) in [
+                (1., 2, false, 200.), (0., 2, false, 0.), (1., 1, false, 0.), (1., 2, true, 0.),
+            ] {
+                let mut w = round_scene(SpaceFlightProfile::default(), &[(team, [0.0, 0.0, 20.0])], true, |_| vec![]);
+                name_craft(&mut w);
+                w.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+                let shooter = add_synthetic_soldier(&mut w, 1.0, [0.0, 0.0, -20.0]);
+                prepare_synthetic_tail(&mut w);
+                // A prepared explosion of 200 within 4 m, to nothing at 5 m.
+                let fields = ["Damage", "DamageRadiusInner", "DamageRadiusOuter"].map(|name| w.sim.strings.intern_str(name));
+                let words = [7., 3., fields[0].0 as f64, 4., 200., fields[1].0 as f64, 4., 4., fields[2].0 as f64, 4., 5.];
+                w.sim.calls.result(words.len(), |r, _| r.copy_from_slice(&words));
+                crate::combat::module::cmb_explosion_in(&mut w, 0);
+                w.sim.calls.result(F3BlastBinding::WORDS, |r, h| F3BlastBinding::default().put(r, h));
+                f3::f3_blast_binding_in(&mut w);
+                let defs = ordnance_module::defs_in(&mut w.ordnance);
+                let thermal = crate::store::DefId(defs.ordnance.len() as u32);
+                defs.ordnance.push(OrdnanceDef::read(|field| match field {
+                    "base" => Field::Str("sticky".into()),
+                    "Velocity" => Field::Num(25.0),
+                    "LifeSpan" => Field::Num(0.6),
+                    "StickVehicle" => Field::Num(sticks),
+                    "ExplosionExpire" => Field::Explosion(crate::store::DefId(0)),
+                    _ => Field::Undefined,
+                }));
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+                w.space_mut().unwrap().fighters[0].state = state;
+                let health = w.space().unwrap().fighters[0].health;
+                f3::with_services_in(&mut w, |w, services| {
+                    let mut world = ordnance_module::JsWorld::with_services(w, services);
+                    let mut cx = ordnance::Cx::new(&mut world);
+                    cx.fire_round(thermal, [0.0, 0.0, 12.0], [0.0, 0.0, 1.0], OrdnanceOwner::Unit(shooter), None, None, BeamSource::Null, 0.0, None, None);
+                    world.finish();
+                });
+                let r = w.sim.store.ordnance.grenades[0];
+                for _ in 0..20 { ordnance_module::ord_update_in(&mut w, SPACE_FIXED_DT); }
+                let g = w.sim.store.grenade.get(r).unwrap();
+                assert_eq!(g.resting, sticks > 0.);
+                let contact = g.position;
+                if lost {
+                    // A wreck, or its replacement in the same slot, must not carry the grenade.
+                    let craft = &mut w.space_mut().unwrap().fighters[0];
+                    if state == SpaceFlightState::Flying { craft.alive = false; } else { craft.generation += 1; }
+                    craft.position[0] += 30.;
+                    craft.recompute_matrix();
+                    w.space.as_mut().unwrap().sync_craft_bodies(&mut w.collision, w.movement.flags_mut());
+                    ordnance_module::ord_update_in(&mut w, SPACE_FIXED_DT);
+                    let g = w.sim.store.grenade.get(r).unwrap();
+                    assert!(!g.resting && g.position[1] < contact[1]);
+                    assert!(w.space().unwrap().attached.is_empty());
+                } else if sticks > 0. {
+                    // Move and roll well outside the blast radius of the original spot.
+                    for step in 1..=10 {
+                        let craft = &mut w.space_mut().unwrap().fighters[0];
+                        craft.state = match step {
+                            1 if state == SpaceFlightState::Landed => SpaceFlightState::TakingOff,
+                            9 => SpaceFlightState::Landing,
+                            10 => SpaceFlightState::Landed,
+                            _ => SpaceFlightState::Flying,
+                        };
+                        craft.position[0] += 3.;
+                        craft.quaternion = [0., 0., 1., 0.];
+                        craft.recompute_matrix();
+                        ordnance_module::ord_update_in(&mut w, SPACE_FIXED_DT);
+                        let g = w.sim.store.grenade.get(r).unwrap();
+                        let expected = [3. * f64::from(step) - contact[0], -contact[1], contact[2]];
+                        assert!(dist_sq(g.position, expected) < 1e-12);
+                        assert_eq!(g.velocity[0], 180.);
+                    }
+                }
+                for _ in 0..40 { ordnance_module::ord_update_in(&mut w, SPACE_FIXED_DT); }
+                assert!(w.space().unwrap().attached.is_empty());
+                if sticks > 0. {
+                    assert!(w.sim.store.ordnance.grenades.is_empty());
+                    assert!(w.sim.store.grenade.get(r).is_none());
+                    let blasts = &w.space().unwrap().blast_queue;
+                    assert_eq!(blasts.len(), 1);
+                    assert_eq!(w.sim.store.owner_snapshot.get(blasts[0].attacker_unit.unwrap()).unwrap().source_unit, shooter);
+                }
+                assert!(w.space_step_tick(SPACE_FIXED_DT));
+                assert!(w.space().unwrap().blast_queue.is_empty());
+                if w.space().unwrap().fighters[0].alive {
+                    assert_eq!(health - w.space().unwrap().fighters[0].health, hurt, "{state:?} StickVehicle {sticks}");
+                }
+            }
         }
     }
 

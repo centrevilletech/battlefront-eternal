@@ -854,11 +854,20 @@ pub(crate) mod boost_tests {
             pub(crate) dmg_rate: f64,
             pub(crate) dmg_queries: usize,
             pub(crate) env: crate::flight::Environment,
+            /// The terrain's height at (x, z). None: a map without terrain.
+            pub(crate) terrain: Option<Box<dyn Fn(f64, f64) -> f64>>,
         }
         impl VehicleWorld for RegionWorld {
-            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<u32>) -> Option<Hit> { None }
+            fn cast(&mut self, from: &Vector3, direction: &Vector3, far: f64, _: Option<u32>) -> Option<Hit> {
+                let height = self.ground(from.x, from.z, from.y)?.height;
+                let distance = from.y - height;
+                (direction.y == -1.0 && (0.0..=far).contains(&distance))
+                    .then(|| Hit { distance, point: Vector3::new(from.x, height, from.z), normal: crate::vehicles::hull::UP, terrain: true, body: None })
+            }
             fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool) -> bool { self.wall }
-            fn ground(&mut self, _: f64, _: f64, _: f64) -> Option<Ground> { None }
+            fn ground(&mut self, x: f64, z: f64, _: f64) -> Option<Ground> {
+                self.terrain.as_ref().map(|height| Ground { height: height(x, z), normal: crate::vehicles::hull::UP })
+            }
             fn spring_polygons<'a>(&'a mut self, _: usize, _: usize, _: &Vector3, _: f64, _: &'a mut Vec<Polygon>) -> SpringPolygons<'a> { SpringPolygons::Native(&[]) }
             fn move_body(&mut self, _: u32, _: &Matrix4) {}
             fn enable_body(&mut self, _: u32, _: bool) {}

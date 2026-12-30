@@ -210,7 +210,7 @@ pub struct OnlineSpace {
     anim_published: bool,
     prev_prop_matrices: Vec<[f64; 16]>,
     fighters: Vec<Option<FighterWireState>>,
-    prev_fighters: Vec<Option<(u32, Pose)>>,
+    prev_fighters: Vec<Option<(u32, Pose, u32)>>,
     seated: [Option<(u8, u8)>; 512],
     turret_aims: Vec<[f64; 2]>,
     prev_turret_aims: Vec<[f64; 2]>,
@@ -1142,16 +1142,21 @@ impl OnlineSpace {
 
         // 1. Fighters in slot order (`0x0211`).
         frame.hulls.clear();
+        let mut gunners = [false; MAX_FIGHTERS];
+        for &(mount, seat) in self.seated.iter().flatten() {
+            if seat != 0 {
+                gunners[usize::from(mount)] = true;
+            }
+        }
         for (slot, entry) in self.fighters.iter().enumerate() {
             let Some(f) = entry else {
                 self.prev_fighters[slot] = None;
                 continue;
             };
-            let previous = match self.prev_fighters[slot] {
-                Some((gen, prev_pose)) if gen == f.generation => prev_pose,
-                _ => f.pose,
+            let (previous, map_fire_until) = match self.prev_fighters[slot] {
+                Some((gen, prev_pose, until)) if gen == f.generation => (prev_pose, until),
+                _ => (f.pose, 0),
             };
-            self.prev_fighters[slot] = Some((f.generation, f.pose));
             let piloted = self.pilots[slot].is_some() || (mount == Some(slot) && cockpit.is_some_and(|c| c.seat == 0));
             frame.hulls.push(Hull {
                 id: slot,
@@ -1163,14 +1168,16 @@ impl OnlineSpace {
                 health: f.health,
                 max_health: f.max_health,
                 max_speed: f.max_speed,
+                boost_speed: self.meta.data.profiles[f.profile].boost_speed,
                 thrusting: f.thrusting,
                 piloted,
+                has_gunner: gunners[slot],
+                map_fire_until,
                 pilot_unit: self.pilots[slot],
                 velocity: f.velocity,
                 state: f.state,
                 mobile_spawn: f.mobile_spawn,
-                // Boost speed, trick, bank and gear are not on the wire
-                // (the own craft's trick comes with its prediction).
+                // The trick is not on the wire (the own craft's comes with its prediction).
                 ..Default::default()
             });
         }
@@ -1323,6 +1330,7 @@ impl OnlineSpace {
                     Some((expected, left)) if expected == key => left,
                     _ => {
                         frame.launches.push((weapon, origin));
+                        mark_map_shot(frame, &self.fighters, &self.meta.data.profiles, l.team, weapon, origin, fired_at);
                         self.simultaneous_rounds[usize::from(l.weapon_idx)]
                     }
                 };
@@ -1451,8 +1459,42 @@ impl OnlineSpace {
             self.pending_tick = 0;
         }
 
+        for h in &frame.hulls {
+            self.prev_fighters[h.id] = Some((h.generation, h.current, h.map_fire_until));
+        }
         history.publish(&mut self.scratch);
         self.last_pub_tick = tick;
+    }
+}
+
+/// Launches carry no shooter ID. Use the closest occupied craft of that
+/// team with that weapon, within reach of a muzzle at the time of the shot.
+fn mark_map_shot(
+    frame: &mut Frame, fighters: &[Option<FighterWireState>], profiles: &[SpaceFlightProfile],
+    team: u8, weapon: u32, origin: [f64; 3], fired_at: u32,
+) {
+    use bfe_sim::space::{
+        combat::PROVISIONAL_MIN_MUZZLE_DISTANCE,
+        flight::{PROVISIONAL_DEFAULT_MUZZLE_PAD, PROVISIONAL_MIN_SHOT_INTERVAL},
+        SPACE_FIXED_DT,
+    };
+    let elapsed = f64::from(frame.tick.saturating_sub(fired_at)) * SPACE_FIXED_DT;
+    let source = frame.hulls.iter_mut().filter_map(|h| {
+        if h.team != team || !(h.piloted || h.has_gunner) { return None; }
+        let profile = profiles.get(fighters.get(h.id)?.as_ref()?.profile)?;
+        let gun = profile.weapons.iter().find(|w| zero_hash(&w.name) == weapon)?;
+        let delay = (gun.shot_delay.max(PROVISIONAL_MIN_SHOT_INTERVAL) / SPACE_FIXED_DT).ceil() as u32;
+        let distance_sq = (0..3)
+            .map(|i| (h.current.position[i] - h.velocity[i] * elapsed - origin[i]).powi(2))
+            .sum::<f64>();
+        let radius = gun.muzzles.iter().map(|p| p.iter().map(|x| x * x).sum::<f64>().sqrt())
+            .fold((profile.bounds_max[2] + PROVISIONAL_DEFAULT_MUZZLE_PAD).max(PROVISIONAL_MIN_MUZZLE_DISTANCE), f64::max);
+        // Launch and hull can be sampled a movement tick apart.
+        let reach = radius + profile.boost_speed.max(profile.max_speed) * SPACE_FIXED_DT;
+        (distance_sq <= reach * reach).then_some((distance_sq, h, delay))
+    }).min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((_, h, delay)) = source {
+        h.map_fire_until = h.map_fire_until.max(fired_at.saturating_add(delay));
     }
 }
 
@@ -1476,8 +1518,10 @@ pub struct SpacePredictor {
     cur_pose: Pose,
     pos_offset: [f64; 3],
     rot_offset: Quaternion,
+    prev_gunner_aim: Option<[f64; 3]>,
     gunner_aim: Option<[f64; 3]>,
     airspeed: f64,
+    velocity: [f64; 3],
     flight_state: SpaceFlightState,
     trick: SpaceTrick,
     active_chair: Option<(u16, Chair)>,
@@ -1580,8 +1624,10 @@ impl SpacePredictor {
             cur_pose: Pose::default(),
             pos_offset: [0.0; 3],
             rot_offset: Quaternion::default(),
+            prev_gunner_aim: None,
             gunner_aim: None,
             airspeed: 0.0,
+            velocity: [0.0; 3],
             flight_state: SpaceFlightState::Landed,
             trick: SpaceTrick::None,
             active_chair: None,
@@ -1604,6 +1650,7 @@ impl SpacePredictor {
         self.gun.leave();
         self.pos_offset = [0.0; 3];
         self.rot_offset = Quaternion::default();
+        self.prev_gunner_aim = None;
         self.gunner_aim = None;
         self.chair_offset = [0.0; 2];
         self.override_pose = None;
@@ -1784,6 +1831,7 @@ impl SpacePredictor {
             None
         };
 
+        let mut prev_gunner_dir = gunner_dir;
         let mut has_mine = false;
         let mut max_cmd_tick = ack_tick;
         for &(cmd_tick, _seq, cmd_gen, _) in pending {
@@ -1827,6 +1875,7 @@ impl SpacePredictor {
                 held = c;
                 last_seq = seq;
             }
+            (prev_pose, prev_gunner_dir) = (pose_of_fighter(&fighter), gunner_dir);
             let flying = own.seat == 0 && fighter.state == SpaceFlightState::Flying;
             let fl = advance_pilot_stick(&mut stick, &mut boarding_use, &mut taps, flying, held, STEP_DT);
             if own.seat == 0 {
@@ -1836,7 +1885,6 @@ impl SpacePredictor {
                     place_animated(&self.anims, &self.anim_bodies, &mut collision.state);
                     moved_bodies = true;
                 }
-                prev_pose = pose_of_fighter(&fighter);
                 fighter.pending_input = fl;
                 fighter.step_tick_with_motion(
                     STEP_DT,
@@ -1850,6 +1898,11 @@ impl SpacePredictor {
                 );
             } else {
                 fighter.extrapolate_attitude(STEP_DT);
+                // Left at the server's last word, the hull would lurch at each new one.
+                let velocity = fighter.velocity;
+                for (at, v) in fighter.position.iter_mut().zip(velocity) {
+                    *at += v * STEP_DT;
+                }
                 gunner_dir = Some(advance_gunner_aim(
                     &mut gunner_angles,
                     fl,
@@ -1927,8 +1980,10 @@ impl SpacePredictor {
         self.last_replayed_tick = end_tick;
         self.prev_pose = prev_pose;
         self.cur_pose = cur_pose;
+        self.prev_gunner_aim = prev_gunner_dir;
         self.gunner_aim = gunner_dir;
         self.airspeed = fighter.airspeed;
+        self.velocity = fighter.velocity;
         self.flight_state = fighter.state;
         self.trick = fighter.trick;
     }
@@ -2079,13 +2134,22 @@ impl SpacePredictor {
                 &smoothed_rot,
                 &Vector3::new(1., 1., 1.),
             );
+            // As the hull goes: between the last two ticks, and eased into a correction.
+            let gunner_aim = self.prev_gunner_aim.zip(self.gunner_aim).map(|(from, to)| {
+                let [x, y, z] = std::array::from_fn(|i| from[i] + alpha * (to[i] - from[i]));
+                let mut aim = Vector3::new(x, y, z);
+                aim.apply_quaternion(&self.rot_offset);
+                [aim.x, aim.y, aim.z]
+            });
             self.override_pose = Some(OwnSpaceOverride::Pilot {
                 fighter_id: usize::from(fighter_id),
                 seat,
                 class,
                 matrix,
+                bank,
+                velocity: self.velocity,
                 trick: self.trick,
-                gunner_aim: self.gunner_aim,
+                gunner_aim,
             });
         } else if let Some((_tb, chair)) = self.active_chair {
             let decay = (-dt / CHAIR_TAU).exp();
@@ -2603,6 +2667,158 @@ pub(crate) mod tests {
             }
         }
         assert!(turned && reversing > 30, "the craft never reversed");
+    }
+
+    /// A joined pilot weaves his craft, and his picture of its wingtips is the one a local
+    /// pilot has: the camera hangs from the craft as predicted, not as the last snapshot had it,
+    /// and both measure its speed against the class's boost speed.
+    #[test]
+    fn a_joined_pilots_craft_sits_in_his_view_as_a_local_pilots_does() {
+        use crate::local::flight_view::{tests::synthetic_fighter_def, Fleet};
+        use crate::local::space::{Frame, Hull};
+        const DELAY: usize = 8;
+        const DRAWN: usize = 2;
+        let (meta, collision) = test_meta();
+        let (profile, pad) = (&meta.data.profiles[0], &meta.data.pads[0]);
+        let class = meta.profile_hashes[0];
+        let mut predictor = SpacePredictor::new(meta.clone(), collision.clone(), 0);
+        let mut space = OnlineSpace::new(meta.clone(), PositionBounds::default());
+        let mut histories = [History::new(meta.counts), History::new(meta.counts)];
+        let mut fleets = [(); 2].map(|()| Fleet::of_one(class, &synthetic_fighter_def(), collision.clone(), 0));
+        let mut cameras = [(); 2].map(|()| crate::scene::MapCamera::new([0.0; 3], [1280, 720]).unwrap());
+
+        let mut server = SpaceFighter::spawned_on_pad(0, 1, 0, pad, 0, profile, 0.0, None, None);
+        server.state = SpaceFlightState::Flying;
+        server.airspeed = 72.0;
+        server.velocity = [0.0, 0.0, 72.0];
+        server.pilot = Some(bfe_sim::space::flight::SpacePilotId {
+            owner: bfe_sim::store::Ref::new(0, 1),
+            team: 1,
+            is_human: true,
+            repair_capable: false,
+        });
+        let mut col = CollisionOwner::new();
+        let _ = make_empty_world(&mut col);
+        let (mut flags, mut stick, mut boarding, mut taps) = (vec![0u8; 8], [0.0; 2], false, DoubleTapDetector::default());
+        let mut sent = Vec::new();
+        let mut delayed = std::collections::VecDeque::new();
+        let mut tips: [Vec<[f64; 2]>; 2] = Default::default();
+        let mut steepest = 0.0f64;
+        for tick in 1..=600u32 {
+            let controls = PilotControls {
+                flight: SpacePilotInput {
+                    stick_x: if tick / 40 % 2 == 0 { 1.0 } else { -1.0 },
+                    throttle: if tick / 90 % 2 == 0 { 1.0 } else { -1.0 },
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            sent.push((tick, tick, 1, controls));
+            let controls = quantize_pilot_controls(controls);
+            server.pending_input = advance_pilot_stick(&mut stick, &mut boarding, &mut taps, true, controls, STEP_DT);
+            let previous = pose_of_fighter(&server);
+            server.step_tick(STEP_DT, profile, pad, &meta.data.bounds, &mut col, 0, &mut flags);
+            let mut frame = Frame { tick, mount: Some(0), ..Default::default() };
+            frame.hulls.push(Hull {
+                class,
+                previous,
+                current: pose_of_fighter(&server),
+                max_speed: profile.max_speed,
+                boost_speed: profile.boost_speed,
+                velocity: server.velocity,
+                state: server.state,
+                ..Default::default()
+            });
+            histories[0].publish(&mut frame);
+
+            let mut own = Vec::new();
+            write_own_pilot(&server, profile, 0, None, stick, boarding, [0.0; 2], false, &taps, &mut own).unwrap();
+            let mut craft = REVISION.to_le_bytes().to_vec();
+            bfe_sim::wire::space::write_fighter_chunk(0, std::slice::from_ref(&server), &PositionBounds::default(), &mut craft).unwrap();
+            delayed.push_back((tick, controls, own, craft));
+            if delayed.len() <= DELAY {
+                continue;
+            }
+            let (ack, held, own, craft) = delayed.pop_front().unwrap();
+            let OwnSpaceBody::Pilot(own) = space.receive_own(&own, ack, ack).unwrap() else { unreachable!() };
+            // Snapshots of the whole battle come every third tick.
+            if ack % 3 == 1 {
+                space.receive_field(FIGHTER_SCHEMA, 0, &craft).unwrap();
+                space.publish_snapshot_headless(ack, 1, &mut histories[1]);
+            }
+            predictor.reconcile_pilot(&own, 1, 1, &space, held, true, &sent[ack as usize..]);
+            for part in 1..=DRAWN {
+                let (alpha, dt) = (part as f64 / DRAWN as f64, STEP_DT / DRAWN as f64);
+                predictor.present(alpha, dt);
+                let Some(own @ OwnSpaceOverride::Pilot { matrix, .. }) = &predictor.override_pose else { unreachable!() };
+                let shown = [f64::from(tick) - 1.0 + alpha, f64::from(ack) - 4.0 + alpha];
+                fleets[0].sample(&histories[0], shown[0], &mut cameras[0], dt, None, None);
+                fleets[1].sample(&histories[1], shown[1], &mut cameras[1], dt, Some(own), None);
+                let (frame, at) = histories[0].sample(shown[0]).unwrap();
+                let hulls = [frame.hulls[0].previous.matrix(&frame.hulls[0].current, at), *matrix];
+                if tick < 60 {
+                    continue;
+                }
+                steepest = steepest.max(server.bank.abs());
+                for ((hull, camera), tips) in hulls.iter().zip(&cameras).zip(&mut tips) {
+                    let values = &camera.snapshot().values;
+                    for x in [-5.0, 5.0] {
+                        let mut tip = Vector3::new(x, 0.0, 0.0);
+                        tip.apply_matrix4(hull);
+                        tip.apply_matrix4(&Matrix4 { elements: std::array::from_fn(|i| values[16 + i]) });
+                        // Pixels of a 1280x720 picture.
+                        tips.push([tip.x * values[0] / -tip.z * 640.0, tip.y * values[5] / -tip.z * 360.0]);
+                    }
+                }
+            }
+        }
+        let apart = tips[0].iter().zip(&tips[1]).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).fold(0.0, f64::max);
+        assert!(steepest > 0.15, "the craft never leaned");
+        assert!(apart < 1.0, "the joined pilot's craft is {apart} pixels from where a local pilot sees his");
+    }
+
+    /// A joined gunner's craft turns and moves evenly from one drawn frame to the next, and his
+    /// aim turns with it, though the server's word is old and comes only every third tick.
+    #[test]
+    fn a_joined_gunners_craft_turns_and_moves_evenly() {
+        const DELAY: usize = 12;
+        const DRAWN: u32 = 4;
+        let (meta, collision) = test_meta();
+        let (profile, pad) = (&meta.data.profiles[0], &meta.data.pads[0]);
+        let mut predictor = SpacePredictor::new(meta.clone(), collision, 0);
+        let mut space = OnlineSpace::new(meta.clone(), PositionBounds::default());
+        let mut server = SpaceFighter::spawned_on_pad(0, 1, 0, pad, 0, profile, 0.0, None, None);
+        server.state = SpaceFlightState::Flying;
+        server.yaw_rate = 1.0;
+        server.velocity = [0.0, 0.0, 90.0];
+        let sent: Vec<_> = (1..=120u32).map(|t| (t, t, 1, PilotControls::default())).collect();
+        let (mut own, mut ack) = (None, 0);
+        let mut last: Option<[f64; 3]> = None;
+        for tick in 1..=100usize {
+            server.extrapolate_attitude(STEP_DT);
+            server.position[2] += server.velocity[2] * STEP_DT;
+            let fresh = tick % 3 == 1;
+            if fresh {
+                let mut body = Vec::new();
+                write_own_pilot(&server, profile, 1, None, [0.0; 2], false, [0.0; 2], false, &DoubleTapDetector::default(), &mut body).unwrap();
+                let OwnSpaceBody::Pilot(body) = space.receive_own(&body, tick as u32, tick as u32).unwrap() else { unreachable!() };
+                (own, ack) = (Some(body), tick);
+            }
+            predictor.reconcile_pilot(own.as_ref().unwrap(), 1, 1, &space, PilotControls::default(), fresh, &sent[ack..tick + DELAY]);
+            for part in 1..=DRAWN {
+                let dt = STEP_DT / f64::from(DRAWN);
+                predictor.present(f64::from(part) / f64::from(DRAWN), dt);
+                let Some(OwnSpaceOverride::Pilot { matrix, gunner_aim: Some(aim), .. }) = &predictor.override_pose else { unreachable!() };
+                let shown = [matrix.elements[8].atan2(matrix.elements[10]), aim[0].atan2(aim[2]), matrix.elements[14]];
+                if let Some(last) = last {
+                    for ((now, last), rate) in shown.into_iter().zip(last).zip([1.0, 1.0, 90.0]) {
+                        let moved = (now - last) / dt / rate;
+                        assert!((moved - 1.0).abs() < 0.01, "tick {tick}, part {part}: {moved} of the even step in {shown:?}");
+                    }
+                }
+                last = Some(shown);
+            }
+        }
     }
 
     #[test]
@@ -3694,6 +3910,7 @@ pub(crate) mod tests {
             0, 1, 0, &meta.data.pads[0], 0, &meta.data.profiles[0], 0., None, None,
         );
         craft.state = SpaceFlightState::Flying;
+        craft.position = [120., 15., -30.];
         let mut f_payload = REVISION.to_le_bytes().to_vec();
         write_fighter_chunk(0, std::slice::from_ref(&craft), &bounds, &mut f_payload).unwrap();
         online.receive_field(FIGHTER_SCHEMA, 0, &f_payload).unwrap();
@@ -3759,6 +3976,8 @@ pub(crate) mod tests {
         assert!(tur.held, "turning remote turret must be marked held for whir audio");
 
         assert_eq!(frame.launches.len(), 1);
+        let until = frame.hulls[0].map_fire_until;
+        assert!(until > frame.tick, "the launch reveals this fighter");
         assert_eq!(frame.launches[0].0, weapon_hash);
         assert!((frame.launches[0].1[0] - 120.0).abs() < 1.0);
 
@@ -3775,12 +3994,20 @@ pub(crate) mod tests {
         let frame = history.latest().unwrap();
         assert!(frame.turrets[0].held, "an occupied gun remains held at rest");
         assert!(frame.launches.is_empty() && frame.door_events.is_empty());
+        assert_eq!(frame.hulls[0].map_fire_until, until, "a repeated launch cannot extend detection");
 
         online.receive_field(FIGHTER_SCHEMA, 256, &[]).unwrap();
         online.publish_snapshot_headless(4, 1, &mut history);
         let frame = history.latest().unwrap();
         assert!(!frame.turrets[0].held);
         assert!(!frame.hulls[0].piloted, "flight state alone does not imply occupancy");
+
+        craft.generation += 1;
+        let mut next = REVISION.to_le_bytes().to_vec();
+        write_fighter_chunk(0, &[craft], &bounds, &mut next).unwrap();
+        online.receive_field(FIGHTER_SCHEMA, 0, &next).unwrap();
+        online.publish_snapshot_headless(5, 1, &mut history);
+        assert_eq!(history.latest().unwrap().hulls[0].map_fire_until, 0);
 
         online.reset();
         history.reset();

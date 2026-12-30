@@ -430,6 +430,14 @@ pub trait OperatorControl: Send + Sync {
     fn status(&self) -> String;
     /// Latest simulation tick reported by the active battle world.
     fn tick(&self) -> u64;
+    /// Live 60 Hz world-loop tick for `/healthz`, or `None` to report [`Self::tick`].
+    fn health_tick(&self) -> Option<u32> {
+        None
+    }
+    /// Whether the running battle is waiting for players before starting.
+    fn waiting_for_players(&self) -> bool {
+        false
+    }
     /// Service start timestamp in milliseconds since Unix epoch.
     fn started_at(&self) -> u64;
     /// Latest fault message, or `None` when healthy.
@@ -601,11 +609,15 @@ fn handle_operator_connection(
             503
         };
         // `ok` is what the dedicated server updater of earlier releases waits for.
+        let tick = control
+            .health_tick()
+            .map_or_else(|| json!(control.tick()), |t| json!(t));
         let payload = json!({
             "ok": status != "fault",
             "service": "bfeserver",
             "status": status,
-            "tick": control.tick(),
+            "tick": tick,
+            "waitingForPlayers": control.waiting_for_players(),
             "error": control.error(),
             "multiplayerReady": control.multiplayer_ready(),
             "networkContract": control.network_contract(),
@@ -680,6 +692,7 @@ pub fn execute_admin_command(
             "ok": true,
             "status": control.status(),
             "multiplayerReady": control.multiplayer_ready(),
+            "waitingForPlayers": control.waiting_for_players(),
             "tick": control.tick(),
             "pid": std::process::id(),
             "startedAt": control.started_at(),

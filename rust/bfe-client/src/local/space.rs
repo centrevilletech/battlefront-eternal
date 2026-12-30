@@ -202,6 +202,9 @@ pub(crate) struct Hull {
     pub boost_speed: f64,
     pub thrusting: bool,
     pub piloted: bool,
+    pub has_gunner: bool,
+    /// The end of the weapon flash, in presentation ticks (exclusive).
+    pub map_fire_until: u32,
     /// The unit slot of the soldier at the controls.
     pub pilot_unit: Option<u32>,
     pub mobile_spawn: bool,
@@ -751,6 +754,10 @@ impl Frame {
                     SpaceFlightState::TakingOff | SpaceFlightState::Flying | SpaceFlightState::Landing
                 ),
                 piloted: f.pilot.is_some(),
+                has_gunner: f.gunners.iter().any(Option::is_some),
+                map_fire_until: if f.weapons[..weapon_count].iter().any(|w| !w.clock.done()) {
+                    self.tick.saturating_add(1)
+                } else { 0 },
                 pilot_unit: f.pilot.and_then(|p| world.space_owner_facts(p.owner)).map(|facts| facts.slot),
                 trick: f.trick,
                 velocity: f.velocity,

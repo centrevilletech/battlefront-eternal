@@ -377,13 +377,18 @@ export async function waitHealthy({ config, contract, fetchImpl = fetch, timeout
     const health = await getJson(config.health, fetchImpl, { signal, health: true }).catch(() => null);
     if (health) seen = health;
     if (health?.status === "fault") throw Error(`The server reports a fault: ${health.error}`);
-    if (health?.ok && health.status === "running" && health.multiplayerReady && JSON.stringify(health.networkContract) === JSON.stringify(contract)) {
+    // A loading interval can replace the battle and reset its clock. Require two
+    // consecutive ready samples so a previous battle cannot vouch for the next.
+    if (health?.ok && health.status === "running" && health.multiplayerReady &&
+        Number.isInteger(health.tick) && JSON.stringify(health.networkContract) === JSON.stringify(contract)) {
       if (last !== null && health.tick > last) return health;
       last = health.tick;
+    } else {
+      last = null;
     }
     await sleep(pauseMs, undefined, { signal });
   }
-  const error = Error(`The server did not become healthy${seen ? ` (last: ${seen.status}${seen.error ? `, ${seen.error}` : ""})` : ""}`);
+  const error = Error(`The server did not become healthy${seen ? ` (last: ${seen.status}${seen.waitingForPlayers ? ", waiting for players" : ""}${seen.error ? `, ${seen.error}` : ""})` : ""}`);
   error.code = "HEALTH_TIMEOUT";
   throw error;
 }

@@ -63,6 +63,7 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `discovery` | `true` | Enables the `BFE-LAN/1` UDP discovery responder |
 | `discoveryPort` | `18452` | UDP port for `BFE-LAN/1` discovery (`BFE_DISCOVERY_PORT` overrides) |
 | `stun` | `["stun.cloudflare.com:3478"]` | STUN servers for reflexive address discovery |
+| `rotationScenarios` | omitted | Optional names, labels and rules for individual [playlist entries](#playlist-scenarios) |
 | `rotationDelayMs` | `10000` after a Battlefront battle, `38600` after a Battlefront II battle | Delay before advancing to the next rotation entry after victory (Battlefront II: its result and fade, then 30 s of statistics) |
 | `description`, `sponsor`, `location` | omitted | Sanitized metadata for the server list. `sponsor`: `{ name, url, logo, logoFile }`; `logoFile` (a PNG, at most 256 KB and 1024x512, relative to the state folder or absolute) or else `logo` (an `https:` address fetched once at start) is the logo a sponsored server shows ([server-browser.md](server-browser.md#sponsor-logos)) |
 
@@ -82,6 +83,51 @@ misspelling) is named on stderr at start; the file keeps it.
 | `manageReplays` | `false` | Use the bounded `server-review` archive when recording. Enables automatic expiry of recordings there. |
 | `enforceViewLimits` | `false` | Apply the measured view and infantry aim limits. With the default, collect counters only for those limits. |
 | `distancePilot` | `false` | Withhold selected distant enemies on 2004 maps. Qualify each map first. |
+
+## Playlist scenarios
+
+On **Host a Server**, select a playlist row and choose **Edit Scenario** or
+press Enter. Preview the battle with its map name, label and rule. **Save**
+edits this entry. **Save Copy** adds another version after it. Tab moves
+between fields, Left and Right step the rule, and Escape cancels. A blank
+name uses the map title. Clearing both fields and returning to the host rule
+removes the customization. An older editor can read the playlist, but
+saving it there can discard the custom names, labels and rules.
+
+For a dedicated server, keep the usual `rotation` strings. Here is a
+`config.json` example using a fictional map called `yard`. Substitute
+missions installed on the server in both places.
+
+```json
+{
+  "rotation": ["swbf2/yard:gcw:con", "swbf2/yard:gcw:con", "swbf2/yard:gcw:1flag"],
+  "rotationScenarios": {
+    "swbf2/yard:gcw:con": [
+      { "id": 1, "displayName": "Freight yard", "heroes": true },
+      { "id": 2, "displayName": "Freight yard", "label": "Infantry only", "heroes": false }
+    ],
+    "swbf2/yard:gcw:1flag": [{ "id": 3, "ctfScore": 5 }]
+  }
+}
+```
+
+- Each key is an exact battle string. Give one item per occurrence in
+  rotation order, using `null` for a plain occurrence. Omit keys with no
+  custom entries. When reordering repeats of the same battle, move the
+  objects in its list. Give each object its own positive 32-bit `id`
+  and keep it with that entry.
+- `displayName` and `label` take up to 40 and 28 characters respectively,
+  each on one line. Both are optional. Battlefront II Conquest accepts
+  `heroes` and Battlefront II CTF accepts `ctfScore` from 1 to 20. Omit
+  either setting to keep the usual host or mission rule.
+- If any entry is customized, the results screen shows the next scheduled
+  battle, including its game, era, mode and any configured Conquest hero
+  setting or CTF score limit. The order and delay still follow the server
+  settings. Clients that share the server's simulation revision but lack
+  this feature ignore the extra text. Older servers ignore the entire
+  setting, including the rule overrides.
+
+Playlist labels were suggested by Valzhar.
 
 ## Identity and bans across servers
 
@@ -272,8 +318,14 @@ heap allocations on the transport packet path.
 
 - `GET /healthz`: unauthenticated JSON readiness probe reporting `ok`,
   `service` (`"bfeserver"`), `status` (`"setup"`, `"loading"`, `"running"`,
-  `"fault"`, or `"stopping"`), `multiplayerReady`, `tick`, `error`, and
-  `networkContract`. `ok` is false only in a fault. `"stopping"` holds from a
+  `"fault"`, or `"stopping"`), `multiplayerReady`, `waitingForPlayers`, `tick`,
+  `error`, and `networkContract`. `ok` is false only in a fault. `tick` advances
+  with the 60 Hz battle loop even while the server waits for Min Players to
+  Start (while `/admin` `status` `tick` stays at the battle's simulation tick),
+  and stops advancing if the loop hangs or refuses ticks. The counter starts
+  over for each battle and wraps at 2^32. After a reset or a loading interval,
+  compare two fresh running, ready samples. `waitingForPlayers` covers both
+  Min Players to Start and Hold Bots at Start. `"stopping"` holds from a
   stop request (`stop` below, or `SIGINT`/`SIGTERM`) until the operator
   endpoint closes, last, after the server has left the online directory and
   closed its sessions; the desktop host counts a stopping server as not running

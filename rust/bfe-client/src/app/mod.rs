@@ -39,6 +39,7 @@ mod content_manage;
 mod first_run;
 mod mac_steam;
 pub(crate) mod gamepad;
+mod touch;
 pub mod games;
 mod pace;
 pub(crate) mod instant;
@@ -534,6 +535,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         focused: true,
         hidden: false,
         pointer_locked: false,
+        touch: touch::TouchScreen::new(),
         mission_cursor_hidden: false,
         pointer_icon: winit::window::CursorIcon::Default,
         cursor_physical: [0.0; 2],
@@ -743,6 +745,7 @@ struct StandaloneWindowApp {
     gl: Option<glow::Context>,
     /// Whether the OS window currently has input focus.
     pad: gamepad::Pad,
+    touch: touch::TouchScreen,
     focused: bool,
     /// Whether the compositor says the window cannot be seen (minimized or
     /// covered): the client's `document.hidden`, which suspends a local battle.
@@ -1000,7 +1003,8 @@ impl StandaloneWindowApp {
             self.pointer_icon = icon;
         }
         let want_lock = match &self.state {
-            AppState::Battle(battle) => self.focused && battle.wants_pointer_lock(),
+            // Touch play needs no captured mouse, and an X11 grab would keep its fingers.
+            AppState::Battle(battle) => self.focused && battle.wants_pointer_lock() && !self.touch.active(),
             _ => false,
         };
         #[cfg(target_os = "linux")]
@@ -1019,7 +1023,7 @@ impl StandaloneWindowApp {
                 .is_ok();
             #[cfg(target_os = "linux")]
             let locked = if locked {
-                match x11_pointer::correct_grab(window) {
+                match x11_pointer::correct_grab(window, self.touch.enabled) {
                     Ok(grab) => {
                         self.x11_grab = grab;
                         true
@@ -2547,6 +2551,9 @@ impl ApplicationHandler for StandaloneWindowApp {
                 }
             }
         }
+        if self.touch.enabled && self.touch_event(&event, event_loop) {
+            return;
+        }
         // Who has the menus' highlight, settled before the screen hears of this event: a pad that
         // hid the cursor keeps it from a mouse motion (the motion only shows the cursor again), and
         // a key press takes it before the screen applies anything the pointer queued.
@@ -3164,6 +3171,7 @@ impl StandaloneWindowApp {
             self.updates.set_in_battle(in_battle);
         }
         self.poll_pad(event_loop, now);
+        self.step_touch();
         self.step_optional_later();
         if let Some(progress) = self.sound_session.as_ref().and_then(|s| s.events.try_iter().last()) {
             if matches!(progress.status.as_str(), "done" | "failed" | "cancelled") {

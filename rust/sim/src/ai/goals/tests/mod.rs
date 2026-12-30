@@ -4,8 +4,8 @@ use super::assign::{Assignments, GoalSpec};
 use super::melee::{Binding, BlockMode, MeleeInput, Wanted, FIRE, FIRE_SECONDARY};
 use super::regions::{region_center, GoalRegions};
 use super::table::{GoalArg, GoalKind, GoalSlots, GoalTable, StoredArg, GOAL_SLOTS, MAX_GOAL_HANDLE};
-use crate::ai::control::controller::{goal, CommandQueue, SourceGoal};
-use crate::ai::control::goal_orders::{is_goal_base, publish_base, retire_orders, set_base, Base, Change};
+use crate::ai::control::controller::{combat_mode, goal, CommandQueue, SourceGoal};
+use crate::ai::control::goal_orders::{free_for_posts, is_goal_base, publish_base, retire_orders, set_base, Base, Change};
 use crate::ai::nav::math::Vec3;
 
 pub(crate) mod arena;
@@ -16,6 +16,8 @@ mod fights;
 mod hunt;
 mod live;
 mod orders;
+mod post_orders;
+mod posts;
 mod sight;
 mod subjects;
 
@@ -336,6 +338,48 @@ fn a_bound_bot_runs_its_base_order_next() {
 }
 
 #[test]
+fn a_players_order_or_a_goals_wait_keeps_a_bot_from_posts() {
+    let bound = |base| {
+        let mut q = CommandQueue::new();
+        set_base(&mut q, base);
+        q.pop_front();
+        q.latch = false;
+        q
+    };
+    assert!(free_for_posts(&CommandQueue::new()));
+    let (board, leave) = (SourceGoal::board(None), SourceGoal::new(goal::UNBOARD));
+    for order in [SourceGoal::new(goal::FOLLOW), SourceGoal::new(goal::HOLD), board.by_player(), leave.by_player()] {
+        let mut q = bound(Base::Objective(2));
+        assert!(free_for_posts(&q));
+        assert!(q.prepend_two(q.current_copy(), order));
+        assert!(!free_for_posts(&q), "{order:?} waits its turn");
+        q.pop_front();
+        assert!(!free_for_posts(&q), "{order:?} runs");
+        q.current_done = true;
+        assert!(free_for_posts(&q), "{order:?} ended, and his post comes next");
+    }
+    // Bots board and leave vehicles on their own too.
+    for order in [board, leave] {
+        let mut q = bound(Base::Objective(2));
+        assert!(q.prepend_two(q.current_copy(), order));
+        assert!(free_for_posts(&q), "{order:?}");
+    }
+    // A fight returns to the base order it interrupted.
+    for (base, free) in [(Base::Objective(2), true), (Base::Wait, false)] {
+        let mut q = bound(base);
+        assert_eq!(free_for_posts(&q), free);
+        assert!(q.prepend_two(q.current_copy(), SourceGoal::combat(combat_mode::TARGET, None, None)));
+        q.pop_front();
+        assert_eq!(free_for_posts(&q), free);
+    }
+    // The released controller's own wait is not a mission goal's.
+    let mut q = CommandQueue::new();
+    assert!(q.append(SourceGoal::new(goal::WAIT)));
+    q.pop_front();
+    assert!(free_for_posts(&q));
+}
+
+#[test]
 fn a_pending_hold_keeps_its_turn_when_the_base_order_changes() {
     let mut q = CommandQueue::new();
     set_base(&mut q, Base::Wait);
@@ -639,12 +683,12 @@ fn regions_read_the_prepared_matrix_the_older_transform_and_a_centre() {
         "[{},{},{},{}]",
         r#"{"name":"Gate","matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 10.5,2.25,-3.0,1]}"#,
         r#"{"name":"yard","xfrm":[1,0,0, 0,1,0, 0,0,1, 4.0,1.0,6.0]}"#,
-        r#"{"name":"twice","center":[0,0,0]}"#,
+        r#"{"name":"twice","center":[7,2,-6]}"#,
         r#"{"name":"TWICE","center":[1,1,1]}"#
     )));
     assert_eq!(regions.find(b"gate"), Some(Vec3::new(10.5, 2.25, -3.0)));
     assert_eq!(regions.find(b"YARD"), Some(Vec3::new(4.0, 1.0, -6.0)));
-    assert_eq!(regions.find(b"twice"), None, "an ambiguous name is never found");
+    assert_eq!(regions.find(b"Twice"), Some(Vec3::new(7.0, 2.0, -6.0)), "the first of a name");
     assert_eq!(regions.find(b"absent"), None);
 }
 

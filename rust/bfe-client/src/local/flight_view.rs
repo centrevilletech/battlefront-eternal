@@ -772,6 +772,10 @@ pub(crate) enum OwnSpaceOverride {
         seat: u8,
         class: u32,
         matrix: Matrix4,
+        /// The visual bank `matrix` has and the predicted velocity: the camera follows the
+        /// craft without its bank, and trails it by its speed.
+        bank: f64,
+        velocity: [f64; 3],
         /// The predicted manoeuvre, which the fighter snapshots leave out.
         trick: SpaceTrick,
         gunner_aim: Option<[f64; 3]>,
@@ -1341,9 +1345,9 @@ impl Fleet {
             let craft = &self.craft[index];
             // Online, the predicted own craft is drawn where the prediction puts it.
             let predicted = match own_override {
-                Some(&OwnSpaceOverride::Pilot { fighter_id, seat, matrix, trick, gunner_aim, .. }) if fighter_id == hull.id => {
+                Some(&OwnSpaceOverride::Pilot { fighter_id, seat, matrix, bank, velocity, trick, gunner_aim, .. }) if fighter_id == hull.id => {
                     own_pilot_drawn = true;
-                    Some((matrix, trick, seat, gunner_aim))
+                    Some((matrix, bank, velocity, trick, seat, gunner_aim))
                 }
                 _ => None,
             };
@@ -1354,12 +1358,13 @@ impl Fleet {
                 mounted_found = true;
                 // The prediction knows the seat before the delayed frame does. Without
                 // one, a joined frame carries the seat in its cockpit record alone.
-                let mount_seat = predicted.map(|(_, _, seat, _)| seat).or_else(|| {
+                let mount_seat = predicted.map(|(.., seat, _)| seat).or_else(|| {
                     frame.cockpit.filter(|c| matches!(c.mount, super::space::instruments::Mount::Fighter(_))
                         && c.slot == hull.id && (c.generation ^ hull.generation) & 0xffff == 0)
                         .map(|c| c.seat)
                 }).unwrap_or(frame.mount_seat);
-                let bank = hull.previous.bank + alpha * (hull.current.bank - hull.previous.bank);
+                let bank = predicted.map_or_else(|| hull.previous.bank + alpha * (hull.current.bank - hull.previous.bank), |(_, bank, ..)| bank);
+                let velocity = predicted.map_or(hull.velocity, |(_, _, velocity, ..)| velocity);
                 let mut bank_q = Quaternion::default();
                 bank_q.set_from_axis_angle(&Vector3::new(0.0, 0.0, 1.0), bank);
                 let (unbanked_q, drawn_q, unbanked_pos) = match predicted {
@@ -1496,10 +1501,10 @@ impl Fleet {
                     unbanked_pos,
                     unbanked_q,
                     drawn_q,
-                    Vector3::new(hull.velocity[0], hull.velocity[1], hull.velocity[2]),
+                    Vector3::new(velocity[0], velocity[1], velocity[2]),
                     hull.max_speed,
                     hull.boost_speed,
-                    predicted.map_or(hull.trick, |(_, trick, ..)| trick),
+                    predicted.map_or(hull.trick, |(_, _, _, trick, ..)| trick),
                     gunner_aim,
                     camera.effective_first_person(),
                     (hull.id, hull.generation, mount_seat),
@@ -1561,7 +1566,7 @@ impl Fleet {
     /// One modelless class over an empty world, to test its cameras.
     #[cfg(test)]
     pub(crate) fn of_one(class: u32, def: &Value, collision: Collision, world: u32) -> Self {
-        let model = Model { rows: Vec::new(), radius: 1.0, bounds: Vec::new() };
+        let model = Model { rows: Vec::new(), radius: 1.0, bounds: Vec::new(), culled: Vec::new() };
         let camera = parse_craft_camera(Some(def), [0.0; 3], [0.0; 3]);
         Self {
             craft: vec![Craft { class, model, rig: None, camera, rocket: None }],
@@ -1641,7 +1646,7 @@ pub(crate) mod tests {
         let mut matrix = Matrix4::default();
         matrix.make_translation(10., 0., 0.);
         let predicted = OwnSpaceOverride::Pilot {
-            fighter_id: 1, seat: 0, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: None,
+            fighter_id: 1, seat: 0, class: 7, matrix, bank: 0., velocity: [0.; 3], trick: SpaceTrick::None, gunner_aim: None,
         };
         for (own, x) in [(None, 0.), (Some(&predicted), 10.)] {
             let mut camera = MapCamera::new([0.; 3], [1280, 720]).unwrap();
@@ -2497,10 +2502,10 @@ pub(crate) mod tests {
         // Across the nose, which points along +z.
         let aim = [1., 0., 0.];
         let predicted = OwnSpaceOverride::Pilot {
-            fighter_id: 1, seat: 1, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: Some(aim),
+            fighter_id: 1, seat: 1, class: 7, matrix, bank: 0., velocity: [0.; 3], trick: SpaceTrick::None, gunner_aim: Some(aim),
         };
         let took_the_helm = OwnSpaceOverride::Pilot {
-            fighter_id: 1, seat: 0, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: None,
+            fighter_id: 1, seat: 0, class: 7, matrix, bank: 0., velocity: [0.; 3], trick: SpaceTrick::None, gunner_aim: None,
         };
         for first_person in [false, true] {
             // `own`: the prediction, over a frame that shows him in `cockpit`'s seat or not aboard.
@@ -2590,7 +2595,7 @@ pub(crate) mod tests {
         let mut matrix = Matrix4::default();
         matrix.set_position_v3(&Vector3::new(0., 0., 35.));
         let predicted = OwnSpaceOverride::Pilot {
-            fighter_id: 0, seat: 1, class: 7, matrix, trick: SpaceTrick::None, gunner_aim: Some([0., 0., 1.]),
+            fighter_id: 0, seat: 1, class: 7, matrix, bank: 0., velocity: [0.; 3], trick: SpaceTrick::None, gunner_aim: Some([0., 0., 1.]),
         };
         // Local pilot midway between frames, then a joined gunner with a
         // predicted hull and the seat carried by the own cockpit record.

@@ -8,6 +8,7 @@ use bfe_sim::space::SpaceDoorSkin;
 pub(super) struct Door {
     pub skin: SpaceDoorSkin,
     pub rows: Vec<[f64; draw::REC_STRIDE]>,
+    culled: Vec<placed::PosedBounds>,
 }
 
 impl Door {
@@ -27,6 +28,7 @@ impl Door {
             doors.push(Self {
                 skin,
                 rows: admission.records,
+                culled: admission.bounds,
             });
         }
         Ok(doors)
@@ -50,11 +52,12 @@ impl Door {
         mut bones: usize,
     ) -> (usize, usize) {
         let count = self.skin.bone_count();
-        for recipe in &self.rows {
+        for (recipe, culled) in self.rows.iter().zip(&self.culled) {
             if records >= draw::MAX_RECORDS || bones + count > draw::MAX_BONES {
                 break;
             }
             let mut row = *recipe;
+            culled.place(self.skin.matrices(), &mut row);
             row[draw::REC_BONES] = count as f64;
             row[draw::REC_BONE_AT] = bones as f64;
             bridge.r.core.bones[bones * 16..(bones + count) * 16]

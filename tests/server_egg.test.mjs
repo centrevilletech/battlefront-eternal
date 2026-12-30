@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Egg } from "../build/native/host-runtime/update/egg.js";
+import { waitHealthy } from "../build/native/host-runtime/update/server.js";
 import { platformKey } from "../build/native/host-runtime/update/state.js";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -408,4 +409,56 @@ test("a broken cold start restores the previous healthy pair and keeps that choi
   await fallback.running.exited;
   assert.equal(await ctx.boot().maintain(), "started");
   assert.deepEqual(ctx.egg.running.pair, good);
+});
+
+test("waitHealthy accepts a live server waiting for players and still rejects a hung server", async () => {
+  const contract = { schema: 1 };
+  const config = { health: "http://127.0.0.1:18450/healthz", healthTimeoutMs: 120 };
+  let liveTick = 0;
+  const healthy = await waitHealthy({
+    config,
+    contract,
+    pauseMs: 10,
+    fetchImpl: async () => Response.json({
+      ok: true,
+      status: "running",
+      tick: (liveTick += 60),
+      waitingForPlayers: true,
+      multiplayerReady: true,
+      networkContract: contract,
+    }),
+  });
+  assert.equal(healthy.waitingForPlayers, true);
+  assert.equal(healthy.tick, 120);
+
+  for (const [label, payload] of [
+    ["hung while waiting at tick 0", { ok: true, status: "running", tick: 0, waitingForPlayers: true, multiplayerReady: true, networkContract: contract }],
+    ["hung while waiting at nonzero tick", { ok: true, status: "running", tick: 60, waitingForPlayers: true, multiplayerReady: true, networkContract: contract }],
+    ["hung while running", { ok: true, status: "running", tick: 42, waitingForPlayers: false, multiplayerReady: true, networkContract: contract }],
+  ]) {
+    await assert.rejects(
+      () => waitHealthy({ config, contract, pauseMs: 10, fetchImpl: async () => Response.json(payload) }),
+      (error) => error.code === "HEALTH_TIMEOUT",
+      label,
+    );
+  }
+});
+
+test("waitHealthy needs fresh progress after loading, a reset or a tick wrap", async () => {
+  const contract = { schema: 1 };
+  const config = { health: "http://127.0.0.1:18450/healthz", healthTimeoutMs: 2000 };
+  // Older servers have no waitingForPlayers field.
+  const running = (tick) => ({ ok: true, status: "running", tick, multiplayerReady: true, networkContract: contract });
+  for (const samples of [
+    [running(1), { status: "loading" }, running(20), running(21)],
+    [running(1), running("2"), running(20), running(21)],
+    [running(100), running(0), running(21)],
+    [running(0xffff_ffff), running(0), running(21)],
+  ]) {
+    const result = await waitHealthy({
+      config, contract, pauseMs: 1,
+      fetchImpl: async () => Response.json(samples.shift()),
+    });
+    assert.equal(result.tick, 21);
+  }
 });

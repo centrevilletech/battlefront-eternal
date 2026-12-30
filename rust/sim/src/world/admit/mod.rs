@@ -572,7 +572,8 @@ mod bot_settings {
             ["DestroyedGeometryName", "STATIC_CRATE"], ["UnbuiltGeometryName", "STATIC_CRATE"]
         ]}});
         map["paths"] = json!([{"name":"trail","spline":"Linear",
-            "nodes":[{"position":[0,10,0]},{"position":[40,10,0]}]}]);
+            "nodes":[{"position":[0,10,0]},{"position":[40,10,0]}]},
+            {"name":"TRAIL","spline":"Linear","nodes":[{"position":[0,90,0]},{"position":[40,90,0]}]}]);
         map["layers"]["other"] = json!({"regions":[{"name":"hidden","type":"box","size":[1,1,1],"center":[0,0,0]}]});
         map["layers"]["belt"] = json!({"regions":[{"name":"field","type":"box","size":[9,8,7],"center":[40,0,30]}]});
         map["missions"]["bay1c_ass"]["layers"] = json!(["belt"]);
@@ -1444,17 +1445,31 @@ mod bot_settings {
     }
 
     #[test]
-    fn a_post_whose_spawn_path_has_no_points_leaves_the_battle_playable() {
+    fn a_post_without_spawn_points_or_its_region_leaves_the_battle_playable() {
         use crate::abi::context::Context;
         use bfe_content::{files::Files, GameFamily};
         let mut files = bay_turret_files();
         let map = String::from_utf8(files.read("maps/bay1/map.json").unwrap().to_vec()).unwrap();
         let bare = r#""commandPosts": [{"name":"cp0","team":1,"spawnPath":"sp_bare","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,20,1,0,1]},"#;
-        let map = map.replace(r#""spawns": {"#, r#""spawns": {"sp_bare": [], "#).replace(r#""commandPosts": ["#, bare);
-        files.insert("maps/bay1/map.json", map.into_bytes());
-        let ctx = Context::new();
-        ctx.world_admit_for_family(&files, GameFamily::Swbf2, &bay_options(), Some("bay1c_ass"), false).unwrap();
-        ctx.owned(|w| assert_eq!(w.sim.store.command_posts.posts.len(), 2)).unwrap();
+        let bare = map.replace(r#""spawns": {"#, r#""spawns": {"sp_bare": [], "#).replace(r#""commandPosts": ["#, bare);
+        // The same for a post naming a path and a region the mission does not have.
+        let absent = bare.replace(r#""sp_bare": [], "#, "").replace(r#""spawnPath":"sp_bare""#, r#""spawnPath":"sp_bare","captureRegion":"cp0_capture""#);
+        // Losing only the capture region must leave the owner's spawn available.
+        let fixed = absent.replace(r#""spawnPath":"sp_bare""#, r#""spawnPath":"sp_blue""#);
+        for (map, can_spawn) in [(bare, false), (absent, false), (fixed, true)] {
+            files.insert("maps/bay1/map.json", map.into_bytes());
+            let ctx = Context::new();
+            ctx.world_admit_for_family(&files, GameFamily::Swbf2, &bay_options(), Some("bay1c_ass"), false).unwrap();
+            ctx.owned(|w| {
+                let posts = &w.sim.store.command_posts.posts;
+                assert_eq!(posts.len(), 2);
+                let post = w.sim.store.post.get(posts[0]).unwrap();
+                assert!(post.active && post.team == 1. && post.capture.is_none());
+                let key = crate::gen::SpawnPost::Post(posts[0]);
+                assert_eq!(crate::battle::spawning::may_spawn_at(&w.sim.store, key, 1.), can_spawn);
+                assert!(!crate::battle::spawning::may_spawn_at(&w.sim.store, key, 2.));
+            }).unwrap();
+        }
     }
 
     #[test]

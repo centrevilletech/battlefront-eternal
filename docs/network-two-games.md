@@ -1,7 +1,7 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-67`. Preview 504 used `bfe-sim-66`. Preview 503 used `bfe-sim-65`. Preview 502 used `bfe-sim-64`. Preview 501 used `bfe-sim-63`. Preview 500 used `bfe-sim-62`. Preview 499 used `bfe-sim-61`. Previews 497 and 498 used `bfe-sim-60`. Preview 496 used `bfe-sim-59`. Preview 495 used `bfe-sim-58`. Preview 494 used `bfe-sim-57`. Previews 490 to 493 used `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
+and simulation revision `bfe-sim-68`. Preview 505 used `bfe-sim-67`. Preview 504 used `bfe-sim-66`. Preview 503 used `bfe-sim-65`. Preview 502 used `bfe-sim-64`. Preview 501 used `bfe-sim-63`. Preview 500 used `bfe-sim-62`. Preview 499 used `bfe-sim-61`. Previews 497 and 498 used `bfe-sim-60`. Preview 496 used `bfe-sim-59`. Preview 495 used `bfe-sim-58`. Preview 494 used `bfe-sim-57`. Previews 490 to 493 used `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
 `bfe-sim-46`, the one before that (Preview 462) protocol 5 and `bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
@@ -33,7 +33,7 @@ features will fill in without another protocol change.
 ## A 2004 battle
 
 A 2004 battle keeps its input and snapshot formats with protocol 5 and
-`bfe-sim-67`. This applies to
+`bfe-sim-68`. This applies to
 every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
@@ -300,6 +300,12 @@ probes wait out their own timeouts (60 seconds, two minutes for a listed
 server) before the player sees it. A protocol 4 client meeting a protocol 3
 server reports the older server at once. Clients and servers on protocol 4
 or later report a version change in the probe's first answer.
+
+A join refused for its battle asks which battle the server runs before it
+reports anything. Another battle is joined; the same battle, with no next one
+announced, confirms the refusal. While the server is between battles (an end
+table, or loading) the join keeps asking for up to two minutes, otherwise for
+one. Escape leaves at any time.
 
 A 2005 battle is read by the 2005 loader from its prepared content, and its
 verified digest is the approved 2005 fingerprint of those files for the

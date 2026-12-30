@@ -737,16 +737,27 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   over a quarter second: in a world on the tick clock (its fire point moves
   with it, so a round fired during the kick leaves from further back), and
   in every client from the shot, on the client's own clock. A client's kick
-  is drawn only: its own rounds and flashes leave from the resting fire point.
+  is drawn only: its own rounds leave from the resting fire point. On a
+  Battlefront II fixed turret, the flash follows the drawn muzzle during recoil.
   A Battlefront II aimer that gives a recoil without naming a barrel (the
   AT-AT's chin guns, the combat speeder's guns) draws no kick, as in the
   original.
-- Battlefront II's stationary turrets kick by the same rule, as drawn only: a
-  shot moves the barrel the fired weapon ties to that fire point, else, of its
-  barrels that name no fire point, the one that carries it in the model. A
-  weapon that names no barrel, or gives it no `BarrelRecoil`, draws none,
-  whatever the class's other weapons do. The fire point is the nearest to the
-  shot's start with the gun posed at the aim it had on the shot's tick. The guns of a space battle's capital ships draw
+- A Battlefront II fixed gun with an aimer uses its named fire points.
+  If none of them exist, a gun with a barrel length fires from each
+  `BarrelNodeName` in turn, `BarrelLength` along its local Z axis. This
+  puts Hoth's dish and laser shots at the tips specified by their classes.
+  Without a length, the model's usual markers still apply.
+  If the sight target is closer than the tip or the barrel crosses a wall,
+  a soldier or a shield, both the simulation and the gunner's client start
+  the round at the barrel base. Enhanced bots check for teammates along
+  the aim from that base. Bots still judge visibility from the gun pivot.
+- A Battlefront II fixed gun's recoil moves only the displayed barrel.
+  A named barrel uses its stated `BarrelRecoil`, including zero. Without
+  that setting it kicks by a quarter of its `BarrelLength`, or stays still
+  if it has no length. A shot moves the barrel assigned to its fire point
+  or the barrel that carries the point if it has no assignment.
+  The client chooses the fire point nearest to the shot's start
+  with the gun posed as it was on that tick. Capital ships in space draw
   none yet, since an online launch does not say which gun it left.
 - A walker's turret, aimer and barrel nodes start from the model's rest pose
   on every frame, crewed or empty, standing, walking or dying: only the aim
@@ -795,11 +806,11 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
 
 ### Standing on the ground
 
-A walker with `LegPair` records (the AT-AT and the spider walker two, the AT-ST
-one; the AT-TE and the riding animals none) stands on its legs as the
+A walker with `LegPair` records (the AT-AT, the AT-TE and the spider walker two,
+the AT-ST one; the riding animals stand by rules of their own) stands on its legs as the
 original's leg rays and body update have it (`Vehicle.standOnLegs`): each foot
 casts down from `LegRayHitLength` above its `TerrainLeft`/`TerrainRight`
-primitive's bottom (16 m for the AT-AT, 5 for the AT-ST, 10 for the spider), a
+primitive's bottom (16 m for the AT-AT, 5 for the AT-TE and the AT-ST, 10 for the spider), a
 pair stands at its lower foot (drawn toward the higher once that is over half
 the reach up), a four-legged walker pitches 0.01 of its front pair's height
 over its back pair's each step (up to 0.2955) and rises to its first two pairs'
@@ -809,19 +820,26 @@ side difference (`legSide`) draws that pair's legs toward `leftfoot_up` or
 `rightfoot_up`, so on a slope both of an AT-ST's feet reach the snow; a client
 works it out for the hulls it draws from the ground under them (`feelLegs`).
 
-A 2005 walker with one leg pair (the AT-RT, the AT-ST) walks by two more of
-that game's rules. It stands still while its feet are up to 0.1 m below the
-floor, where the 2004 rule settles it to exactly 0.1 m every step (on uneven
-ground that rule made it twitch up and down several times a second), and with
-its feet over the floor it falls by its speed, to be lifted back by the next
-step, where the 2004 rule stops the fall at the floor. And on a
-map with terrain it feels ahead: two level lines from 0.85 x
-`LegRayHitLength` over its origin, 0.68 of that length along its heading
-(against it when it backs) and 0.6 to either side; it is moved back by the
-part of each line the terrain blocks. Without them a rise the walker could not
-step onto was found by its legs' rays from up to 5 m above its feet and it was
-lifted onto the top in one step, then slid or fell back (on Felucia it bobbed
-up and down by metres against the bigger roots and banks).
+A 2005 walker with one leg pair (the AT-RT, the AT-ST) stands still while its
+feet are up to 0.1 m below the floor, where the 2004 rule settles it to exactly
+0.1 m every step (on uneven ground that rule made it twitch up and down several
+times a second), and with its feet over the floor it falls by its speed, to be
+lifted back by the next step, where the 2004 rule stops the fall at the floor.
+
+In both games, a walker with leg records checks the terrain along two level
+lines. They start 0.85 x `LegRayHitLength` above the hull's origin and extend
+0.8 times that height along its heading and 0.7 times that height to either
+side. When backing, it checks behind instead. A walker with two leg pairs
+starts over the leading pair (the rear pair when backing) and extends both
+lines 1.3 times as far. Each line pushes the hull back by its blocked part.
+A line that starts inside a bank must emerge before it can hit terrain.
+
+Viewed from the side of a level walker, the angle from its origin to the
+ends of the lines is about 22 degrees for the AT-TE, 36 for the AT-AT, 42 for
+the spider and 51 for the AT-ST. The slope a walker can climb also depends
+on how its feet lift the hull. Without these checks the leg rays could lift
+an AT-TE up the ridge on Rhen Var Harbor or make a walker bob up and down
+by metres against roots and banks on Felucia.
 
 A 2005 walker's leg rays meet a map triangle only from its front, as that
 game's ray test does: a ray that starts inside a slab passes its underside.
@@ -1411,6 +1429,9 @@ A shot hurts the craft at the next step of the battlefield, by its scale for
 vehicles and the friendly-fire rule; a craft it destroys loses its crew, to the
 shooter's credit. The blasts of soldiers' weapons reach craft the same way, by
 the same falloff, cover and friendly-fire rules as a craft round's own blast.
+A thermal detonator that touches a craft holds to its hull as it does to a ground
+vehicle's. It moves with the craft until its fuse runs out. If the craft is
+destroyed first, the detonator comes loose and its fuse keeps running.
 
 Ship self-turrets test range, line of sight, angle and warm-up before firing. A
 ship gun's placed class, its weapon, the weapon's ordnance and the ordnance's
@@ -1582,9 +1603,14 @@ and BoostSpeed, while the horizontal field of view moves from ThirdPersonFOV
 to FOVEffect3rd (eased at 25 per second; the cockpit uses FirstPersonFOV and
 FOVEffect1st). The position eases toward that point along each camera axis at
 MoveTensionX, MoveTensionY and MoveTensionZ, so the camera trails further back
-at speed. It turns with the hull at once and looks 0.0877 rad down; only a
-trick with a camera detach eases its aim, at 20 per second at full detach
-tightening to 50 as the detach decays at 0.9 per second. Walls and decks pull
+at speed. When a joined pilot's hull is drawn from his prediction, the camera
+uses that prediction's lean and velocity too: the delayed snapshot's would make
+the hull sway in his picture as he turns. A joined gunner's hull goes on at the
+speed and turn the server last gave it, and his view eases into each correction
+with it. The camera turns with the hull at once and
+looks 0.0877 rad down; only a trick with a camera detach eases its aim, at 20
+per second at full detach tightening to 50 as the detach decays at 0.9 per
+second. Walls and decks pull
 it in as the game's chase camera does: one ray a frame from 1.5 m over the
 craft's middle toward the camera, cycling through five starts 0.4 m to its
 sides; the nearest clear share of the last five rays is taken at once, a gain

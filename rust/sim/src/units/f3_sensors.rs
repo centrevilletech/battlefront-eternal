@@ -819,9 +819,7 @@ pub(crate) fn live_bubble(defs: &crate::combat::combat::CombatDefs, unit: &Unit)
         return None;
     }
     let bubble = defs.weapons.classes.get(shield.def.0 as usize)?.as_ref()?.base().bubble?;
-    let (sin, cos) = v8math::sin_cos(d.aim_yaw);
-    let [x, y, z] = bubble.offset;
-    let center = Vector3::new(d.position[0] + cos * x + sin * z, d.position[1] + y, d.position[2] - sin * x + cos * z);
+    let center = bubble.center(d.position, d.aim_yaw);
     Some(history::SavedBubble { center, yaw: d.aim_yaw, radii: bubble.radii })
 }
 

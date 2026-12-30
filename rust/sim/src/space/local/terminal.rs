@@ -78,6 +78,15 @@ pub(in crate::space) fn nearby(world: &World, team: i32, feet: [f64; 3]) -> Opti
         .map(|v| v.1)
 }
 
+/// Use tries the nearest chair before a craft. A free chair can share a gun
+/// that's already in use, in which case the press falls through to the craft.
+pub(in crate::space) fn takes_use(world: &World, space: &SpaceBattlefield, team: i32, feet: [f64; 3]) -> bool {
+    nearby(world, team, feet)
+        .and_then(|chair| attachment(space, chair)?.terminal.as_ref()?.remote_turret)
+        .and_then(|gun| attachment(space, gun)?.turret.as_ref())
+        .is_some_and(|t| t.pilot_type == crate::space::objects::SpaceTurretPilotType::Remote && t.remote_operator.is_none())
+}
+
 impl Connection {
     pub(super) fn step_terminal(
         &mut self,

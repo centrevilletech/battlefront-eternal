@@ -10,7 +10,7 @@ use bfe_desktop::mods::archive_io::CANCELLED_MSG;
 use bfe_desktop::mods::catalogue::{self, validate_url, MAX_DOWNLOAD_BYTES};
 use bfe_desktop::mods::{
     download_arrived, size_text, CancelToken, Catalogue, CatalogueEntry, CatalogueFetchResult, CatalogueTestStatus,
-    InstalledMod, ModConflict, ModContext, ModImpact, ModInspection, ModInstallMetadata,
+    InstalledMod, ModCleanup, ModConflict, ModContext, ModImpact, ModInspection, ModInstallMetadata,
     ModInstallPhase, ModInstallProgress, ModKind, ModOptionScope, ModRecord, SessionModPlan,
 };
 use bfe_family::GameFamily;
@@ -544,6 +544,15 @@ pub(super) enum Outcome {
 
 const CLEANING: &str = "Clearing removed mod files in the background. You can keep using Mods.";
 
+/// Deletes what removals left (`left`, which holds the mod just removed too). When that could
+/// not be looked for, the mod just removed (`own`) still goes and the warning stays.
+fn clear_removed(own: Option<ModCleanup>, left: Result<Option<ModCleanup>, String>) -> Result<(), String> {
+    match left {
+        Ok(left) => left.map_or(Ok(()), ModCleanup::finish),
+        Err(error) => own.map_or(Ok(()), ModCleanup::finish).and(Err(error)),
+    }
+}
+
 struct CheckedMods {
     installed: Result<Vec<InstalledMod>, String>,
     cleaning: bool,
@@ -572,7 +581,9 @@ pub(super) struct ModsManager {
     // Closing the screen must not let another check race a worker still
     // preparing or moving a mod. Deleting a detached folder needs no hold.
     pub(super) reader: std::sync::Weak<()>,
-    cleanups: Vec<Receiver<Result<(), String>>>,
+    /// How the newest cleanup went. It tries again what an earlier one could not clear, so
+    /// nothing waits for the earlier one's answer.
+    cleanup: Option<Receiver<Result<(), String>>>,
     pub(super) changed: bool,
     pub(super) ctx: ModContext,
     pub(super) tab: Tab,
@@ -772,7 +783,7 @@ impl ModsManager {
         Self {
             opening: None,
             reader: std::sync::Weak::new(),
-            cleanups: Vec::new(),
+            cleanup: None,
             changed: false,
             ctx,
             tab: Tab::Installed,
@@ -844,11 +855,16 @@ impl ModsManager {
         let (tx, list) = mpsc::channel();
         let (done, cleanup) = mpsc::channel();
         if let Err(error) = std::thread::Builder::new().name("bfe-installed-mods".into()).spawn(move || {
-            let pending = match remove {
-                Some(id) => ctx.detach_mod(&id),
-                None => ctx.interrupted_removals(),
+            // Files still held from an earlier removal are tried again with this one, so the
+            // cleanup is only called complete when nothing is left.
+            let (own, left) = match remove {
+                Some(id) => match ctx.detach_mod(&id) {
+                    Ok(own) => (own, ctx.interrupted_removals()),
+                    Err(error) => (None, Err(error)),
+                },
+                None => (None, ctx.interrupted_removals()),
             };
-            let cleaning = matches!(pending, Ok(Some(_)));
+            let cleaning = own.is_some() || matches!(left, Ok(Some(_)));
             if !removing {
                 let _ = tx.send(CheckedMods { installed: ctx.list_as_known(&[]), cleaning, checked: false });
             }
@@ -856,12 +872,11 @@ impl ModsManager {
             drop(reader);
             let _ = tx.send(CheckedMods { installed: result, cleaning, checked: true });
             // No more reads of live mods or writes to profiles from here.
-            let result = pending.and_then(|work| work.map_or(Ok(()), |old| old.finish()));
-            let _ = done.send(result);
+            let _ = done.send(clear_removed(own, left));
         }) {
             eprintln!("Cannot check installed mods: {error}");
         }
-        self.cleanups.push(cleanup);
+        self.cleanup = Some(cleanup);
         self.opening = Some(Opening { list, dropped: None, removing, listed: false, work });
     }
 
@@ -1617,18 +1632,18 @@ impl ModsManager {
             return true;
         }
         let mut changed = false;
-        self.cleanups.retain(|cleanup| {
-            match cleanup.try_recv() {
-                Err(TryRecvError::Empty) => return true,
-                Err(TryRecvError::Disconnected) => self.status = Some(("Cleanup stopped. Reopen Mods to retry.".into(), true)),
+        let cleaned = self.cleanup.as_ref().map(Receiver::try_recv);
+        if let Some(result) = cleaned.filter(|result| *result != Err(TryRecvError::Empty)) {
+            self.cleanup = None;
+            changed = true;
+            match result {
+                Err(_) => self.status = Some(("Cleanup stopped. Reopen Mods to retry.".into(), true)),
                 Ok(Err(error)) => self.status = Some((error, true)),
+                Ok(Ok(())) if self.status.as_ref().is_some_and(|(text, _)| text == CLEANING) => {
+                    self.status = Some(("Cleanup complete. Your games were not touched.".into(), false));
+                }
                 Ok(Ok(())) => {}
             }
-            changed = true;
-            false
-        });
-        if self.cleanups.is_empty() && self.status.as_ref().is_some_and(|(text, _)| text == CLEANING) {
-            self.status = Some(("Cleanup complete. Your games were not touched.".into(), false));
         }
         if matches!(self.sheet, Some(Sheet::Progress(ref p)) if p.outcome.is_none()) {
             self.tick = self.tick.wrapping_add(1);
@@ -3415,11 +3430,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn another_removal_clears_leftovers_but_keeps_a_reinstall() {
+        let dir = temp_profile("retry-reinstall");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        for id in ["ridge", "cove"] {
+            install_record(&ctx, &record(id, id, GameFamily::Swbf2, &[]));
+            ctx.set_enabled(id, true).unwrap();
+        }
+        let mut manager = ModsManager::new(ctx.clone(), [true, true]);
+        let old = ctx.mods_dir.join(".removing-cove-0123456789abcdef");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("old.lvl"), b"left").unwrap();
+        let row = manager.shown_rows().iter().position(|m| m.record.id == "ridge").unwrap();
+        manager.ask_remove(row);
+        manager.sheet_choose(0);
+        finish_cleanup(&mut manager);
+        assert!(!old.exists(), "{:?}", manager.status);
+        assert!(ctx.mods_dir.join("cove/source").is_dir());
+        assert_eq!(ctx.load_state().unwrap().default.enabled, ["cove"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn finish_cleanup(manager: &mut ModsManager) {
         let start = std::time::Instant::now();
         let mut slowest = std::time::Duration::ZERO;
         let mut polls = 0;
-        while manager.settling() || !manager.cleanups.is_empty() {
+        while manager.settling() || manager.cleanup.is_some() {
             assert!(start.elapsed().as_secs() < 30, "cleanup did not finish");
             let tick = std::time::Instant::now();
             manager.poll();
@@ -3494,6 +3531,97 @@ mod tests {
         assert!(ctx.mods_dir.join("base-patch/source").is_dir());
         assert!(ctx.interrupted_removals().unwrap().is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_later_removal_retries_files_still_held_from_an_earlier_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_profile("held-leftover");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        for id in ["cove", "ridge", "vale"] {
+            install_record(&ctx, &record(id, id, GameFamily::Swbf2, &[]));
+            ctx.set_enabled(id, true).unwrap();
+        }
+        let old = ctx.mods_dir.join(".removing-dune-0123456789abcdef");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("held.lvl"), b"held").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(old.join("held.lvl")).unwrap();
+        let mut manager = ModsManager::open(ctx.clone(), [true, true], std::sync::Arc::new(()));
+        finish_cleanup(&mut manager);
+        let warned = |m: &ModsManager| m.status.as_ref().is_some_and(|(_, warn)| *warn);
+        assert!(warned(&manager));
+        let remove = |manager: &mut ModsManager, id: &str| {
+            let row = manager.shown_rows().iter().position(|m| m.record.id == id).unwrap();
+            manager.ask_remove(row);
+            manager.sheet_choose(0);
+            finish_cleanup(manager);
+        };
+        // The old files are still there: the cleanup is not complete.
+        remove(&mut manager, "ridge");
+        assert!(old.exists() && warned(&manager), "{:?}", manager.status);
+        // Once they are let go, the next removal clears them too.
+        drop(held);
+        remove(&mut manager, "cove");
+        assert!(!old.exists() && !warned(&manager), "{:?}", manager.status);
+        let left: Vec<_> = manager.installed.iter().map(|m| m.record.id.as_str()).collect();
+        assert_eq!(left, ["vale"]);
+        assert_eq!(ctx.load_state().unwrap().default.enabled, ["vale"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_removed_mod_is_deleted_even_when_earlier_ones_cannot_be_looked_for() {
+        let dir = temp_profile("failed-scan");
+        let ctx = ModContext::new(&dir, &dir.join("content"));
+        for id in ["cove", "ridge"] {
+            install_record(&ctx, &record(id, id, GameFamily::Swbf2, &[]));
+            ctx.set_enabled(id, true).unwrap();
+        }
+        let old = ctx.mods_dir.join(".removing-dune-0123456789abcdef");
+        std::fs::create_dir_all(&old).unwrap();
+        let own = ctx.detach_mod("ridge").unwrap();
+        let state = ctx.mods_dir.join("state.json");
+        let saved = std::fs::read(&state).unwrap();
+        std::fs::write(&state, "broken").unwrap();
+        let left = ctx.interrupted_removals();
+        let warning = left.as_ref().err().cloned().unwrap();
+        assert_eq!(clear_removed(own, left), Err(warning));
+        std::fs::write(&state, saved).unwrap();
+        // Only the earlier folder waits, for the next time Mods opens.
+        let waiting = || {
+            std::fs::read_dir(&ctx.mods_dir).unwrap().flatten().map(|e| e.path())
+                .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(".removing-")).collect::<Vec<_>>()
+        };
+        assert_eq!(waiting(), [old]);
+        let mut manager = ModsManager::open(ctx.clone(), [true, true], std::sync::Arc::new(()));
+        finish_cleanup(&mut manager);
+        assert!(waiting().is_empty());
+        assert_eq!(manager.installed.iter().map(|m| m.record.id.as_str()).collect::<Vec<_>>(), ["cove"]);
+        assert_eq!(ctx.load_state().unwrap().default.enabled, ["cove"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_newest_cleanup_says_how_it_went_whichever_ends_first() {
+        for earlier_ends_first in [true, false] {
+            let dir = temp_profile("newest-cleanup");
+            let ctx = ModContext::new(&dir, &dir.join("content"));
+            install_record(&ctx, &record("ridge", "Ridge", GameFamily::Swbf2, &[]));
+            let mut manager = ModsManager::new(ctx, [true, true]);
+            let (earlier, rx) = mpsc::channel();
+            manager.cleanup = Some(rx);
+            if earlier_ends_first {
+                earlier.send(Err("held".into())).unwrap();
+            }
+            manager.ask_remove(0);
+            manager.sheet_choose(0);
+            finish_cleanup(&mut manager);
+            let _ = earlier.send(Err("held".into()));
+            manager.poll();
+            assert_eq!(manager.status, Some(("Cleanup complete. Your games were not touched.".into(), false)));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

@@ -162,9 +162,10 @@ human-triggered objective pending while bots deploy. A mission can use
 spawn point. The first Kamino objective uses both mechanisms.
 
 Before running the script, the host collects the base map’s spawn paths
-and those from the selected mission layers, in read order. A later layer
-can replace or clear an earlier path, including one spelled with different
-capitalization. A saved path handle stays valid across setup and deployment.
+and those from the selected mission layers, in read order. The first path
+of a name is used, whatever its capitalization, as in the game. The compact
+spawn table supplies names absent from all ordered path lists. A saved
+path handle stays valid across setup and deployment.
 `SetProperty(post, "SpawnPath", name)` can select a path that no post used
 at startup. These additional paths do not change the default spawn order.
 
@@ -427,7 +428,9 @@ With the battle's heroes on, the hero award (`battle::rules::hero_award`) gives 
 page sets: it unlocks when the team's best human's points reach the page's value (a team of bots: its members' points
 together) or after the page's seconds; it goes to a human before any bot, by points, fewest points or at random; a bot
 chosen leaves its body and comes back as the hero, a human is offered it for their next spawn (thirty seconds); a fallen
-hero's team has one again after the page's seconds, or unlocks it anew. The page's settings reach the battle as
+hero's team has one again after the page's seconds, as does the team of a hero who leaves the battle or changes
+side. With **Never**, the team gets no automatic return,
+even if it still meets the points or time threshold. The page's settings reach the battle as
 `MissionPreferences::heroes` (default: by points, 10, the best player, back after 90 seconds). A member's points
 count kills by the game's own table (an enemy bot 1, an enemy human 2, a teammate -2, oneself -1) and taking a
 command post alone: one soldier who neutralizes an enemy post and then captures it, nobody else in its region at

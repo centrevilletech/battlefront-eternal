@@ -32,7 +32,7 @@ fn a_slow_first_draw_waits_for_both_authentication_and_the_welcome_or_rotation()
     r.welcomed = false;
     r.next_match = Some(super::rotation::NextMatch {
         query: String::new(), family: bfe_family::GameFamily::Swbf1, map: "kas2".into(),
-        side: "rep".into(), era: "cw".into(), ready_at: 1000.,
+        side: "rep".into(), era: "cw".into(), ready_at: 1000., scenario: None,
     });
     assert!(!admitted(false, &r));
     assert!(admitted(true, &r));
@@ -323,8 +323,7 @@ impl Client {
                     self.rotation_ready = true;
                 }
                 Some(false) => return Err(error.clone()),
-                None if self.endpoint.now() - since > 60_000. => return Err(error.clone()),
-                None => return Ok(()),
+                None => return probe.gave_up(self.endpoint.now() - since, error).map_or(Ok(()), Err),
             }
         }
 

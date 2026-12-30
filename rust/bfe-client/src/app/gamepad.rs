@@ -584,6 +584,16 @@ impl Pad {
         self.active && !self.pointer && !self.synthetic
     }
 
+    /// The window event being handled is one the pad sent.
+    pub(super) fn sending(&self) -> bool {
+        self.synthetic
+    }
+
+    /// The pad was the last device used.
+    pub(super) fn in_use(&self) -> bool {
+        self.active
+    }
+
     pub(super) fn new(dir: &Path, name: &str) -> Self {
         let directory = settings::directory(dir, name);
         let profile = settings::Profile::load(&directory);
@@ -862,7 +872,7 @@ impl StandaloneWindowApp {
     }
 
     fn pad_gameplay(&self) -> bool {
-        matches!(&self.state, AppState::Battle(b) if !b.is_overlay_open() && !b.options_open)
+        matches!(&self.state, AppState::Battle(b) if !b.is_overlay_open() && !b.options_open && !b.free_camera_active())
     }
 
     fn pad_rumble_allowed(&self) -> bool {
@@ -1302,7 +1312,7 @@ impl StandaloneWindowApp {
                 .map(|(seat, key)| self.pad.profile.caption(game, seat, key, face));
                 if self.pad.battle_captions != Some(captions) {
                     let hints = if game == bfe_family::GameFamily::Swbf2 {
-                        settings::hint_texts(&self.pad.profile, face)
+                        settings::hint_texts(&self.pad.profile, face, b.craft_entry_pattern())
                     } else {
                         Vec::new()
                     };
@@ -1565,7 +1575,8 @@ impl StandaloneWindowApp {
             return;
         }
         let Some(ui) = &self.slint_ui else { return };
-        let menu = !self.pad_gameplay();
+        let menu = !self.pad_gameplay()
+            && !matches!(&self.state, AppState::Battle(b) if b.free_camera_active());
         let host = matches!(self.state, AppState::Shell)
             && ui.root.get_active_screen() == "host"
             && !ui.root.get_modal_open();

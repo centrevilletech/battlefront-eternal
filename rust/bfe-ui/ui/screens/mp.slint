@@ -102,6 +102,13 @@ export global MpModel {
     // Host Server screen state
     in property <bool> host-active: false;
     in-out property <string> host-name: "My Battlefront server";
+    in property <bool> scenario-open;
+    in-out property <string> scenario-name;
+    in-out property <string> scenario-label;
+    in property <string> scenario-default;
+    in property <string> scenario-battle;
+    in property <string> scenario-rule;
+    in-out property <bool> scenario-focused;
     // The session's password as typed (shown as dots; held in memory only).
     in-out property <string> host-password: "";
     in property <[string]> host-network-options: ["INTERNET", "LAN"];
@@ -178,7 +185,7 @@ export global MpModel {
     in-out property <bool> direct-port-focused: false;
     out property <bool> any-input-focused:
         (root.browser-active && root.search-focused)
-        || (root.host-active && (root.host-name-focused || root.host-password-focused))
+        || (root.host-active && (root.host-name-focused || root.host-password-focused || root.scenario-focused))
         || (root.direct-active && (root.direct-addr-focused || root.direct-port-focused))
         || (root.password-active && root.password-focused);
 
@@ -205,6 +212,11 @@ export global MpModel {
     callback open-sponsor-url(string);
 
     callback host-name-edited(string);
+    callback scenario-edit();
+    callback scenario-name-edited(string);
+    callback scenario-label-edited(string);
+    callback scenario-step(int);
+    callback scenario-save(bool);
     callback host-password-edited(string);
     callback host-field-focused(int);
     callback host-network-selected(int);
@@ -1138,6 +1150,14 @@ export component HostScreen inherits Rectangle {
     // the next D-pad press moves a list instead of changing the typed character.
     property <int> focused-field: MpModel.host-focus;
     function sync-editor() {
+        if (root.is-active && root.focused-field == 14 && MpModel.scenario-open) {
+            if (!scenario-title.focused) { scenario-title.focus-at-end(); }
+        } else if (root.is-active && root.focused-field == 15 && MpModel.scenario-open) {
+            if (!scenario-label.focused) { scenario-label.focus-at-end(); }
+        } else {
+            if (scenario-title.focused) { scenario-title.release-focus(); }
+            if (scenario-label.focused) { scenario-label.release-focus(); }
+        }
         if (root.is-active && root.focused-field == 0) {
             if (!name-input.focused) { name-input.focus-at-end(); }
         } else if (root.is-active && root.focused-field == 2) {
@@ -1154,6 +1174,18 @@ export component HostScreen inherits Rectangle {
     init => { root.sync-editor(); }
     changed is-active => { root.sync-editor(); }
     changed focused-field => { root.sync-editor(); }
+    property <bool> editing-scenario: MpModel.scenario-open;
+    changed editing-scenario => { root.sync-editor(); }
+    property <bool> title-has-focus: scenario-title.focused;
+    property <bool> label-has-focus: scenario-label.focused;
+    changed title-has-focus => {
+        MpModel.scenario-focused = self.title-has-focus || self.label-has-focus;
+        if (self.title-has-focus && self.focused-field != 14) { MpModel.host-field-focused(14); }
+    }
+    changed label-has-focus => {
+        MpModel.scenario-focused = self.title-has-focus || self.label-has-focus;
+        if (self.label-has-focus && self.focused-field != 15) { MpModel.host-field-focused(15); }
+    }
     property <bool> name-has-focus: name-input.focused;
     changed name-has-focus => {
         MpModel.host-name-focused = self.name-has-focus;
@@ -1173,17 +1205,28 @@ export component HostScreen inherits Rectangle {
 
     frame := ScreenFrame {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
-        title: Theme.localized("HOST A SERVER");
+        // The theme selector shares the heading row in a short window.
+        title: !root.editing-scenario ? Theme.localized("HOST A SERVER")
+            : root.height < 540px ? Theme.localized("SCENARIO") : Theme.localized("EDIT SCENARIO");
         layout: ScreenLayout.wide;
-        left-label: Theme.localized("BACK");
-        middle-label: "";
-        right-label: Theme.localized("START SERVER");
+        left-label: root.editing-scenario ? Theme.localized("CANCEL") : Theme.localized("BACK");
+        middle-label: root.editing-scenario ? Theme.localized("SAVE COPY")
+            : MpModel.host-page-index < 0 && MpModel.host-playlist.length > 0 ? Theme.localized("EDIT SCENARIO") : "";
+        right-label: root.editing-scenario ? Theme.localized("SAVE") : Theme.localized("START SERVER");
         right-disabled: MpModel.host-busy;
         footer-focus-on-hover: false;
         left-highlighted: MpModel.host-focus == 12;
-        right-highlighted: MpModel.host-focus == 13;
+        right-highlighted: MpModel.host-focus == 13 || MpModel.host-focus == 18;
+        middle-highlighted: MpModel.host-focus == 17;
         left-activated => { MpModel.host-close(); }
-        right-activated => { MpModel.host-submit(); }
+        middle-activated => {
+            if (root.editing-scenario) { MpModel.scenario-save(true); }
+            else { MpModel.scenario-edit(); }
+        }
+        right-activated => {
+            if (root.editing-scenario) { MpModel.scenario-save(false); }
+            else { MpModel.host-submit(); }
+        }
 
         property <length> gap: 1.2 * Theme.vw;
         property <length> top-h: Theme.field-height + 2.6 * Theme.vh;
@@ -1191,7 +1234,85 @@ export component HostScreen inherits Rectangle {
         property <length> setup-w: self.body-width - self.conn-w - 1.6 * Theme.vw;
         property <length> left-w: max(128px, min(230px, 0.13 * self.setup-w));
 
+        // The editor replaces the picker. Use the selected playlist entry's own picture,
+        // even when the map list is browsing another game.
+        editor := Rectangle {
+            visible: root.editing-scenario;
+            width: frame.body-width; height: frame.body-height;
+            property <length> field-width: self.width * 0.46;
+            property <length> gap: max(4px, 1.2 * Theme.vh);
+            fields := VerticalLayout {
+                x: 0px;
+                y: max(0px, (parent.height - self.preferred-height) / 2);
+                width: editor.field-width;
+                height: self.preferred-height;
+                spacing: editor.gap;
+                PageText { text: Theme.localized("DISPLAY NAME"); horizontal-alignment: left; }
+                scenario-title := InputField {
+                    width: editor.field-width;
+                    height: Theme.field-height;
+                    placeholder: MpModel.scenario-default;
+                    text <=> MpModel.scenario-name;
+                    edited(value) => { MpModel.scenario-name-edited(value); }
+                    accepted(value) => { MpModel.host-field-focused(15); }
+                }
+                PageText { text: Theme.localized("SCENARIO LABEL"); horizontal-alignment: left; }
+                scenario-label := InputField {
+                    width: editor.field-width;
+                    height: Theme.field-height;
+                    placeholder: Theme.localized("Optional");
+                    text <=> MpModel.scenario-label;
+                    edited(value) => { MpModel.scenario-label-edited(value); }
+                    accepted(value) => { MpModel.host-field-focused(MpModel.scenario-rule != "" ? 16 : 18); }
+                }
+                if MpModel.scenario-rule != "": PageButton {
+                    min-btn-width: 0px;
+                    variant: ButtonVariant.small;
+                    label: MpModel.scenario-rule;
+                    highlighted: MpModel.host-focus == 16;
+                    focus-on-hover: false;
+                    activated => { MpModel.scenario-step(1); }
+                }
+            }
+            card := Rectangle {
+                x: parent.width - self.width; y: 0px;
+                width: parent.width * 0.5; height: parent.height;
+                clip: true;
+                background: Theme.bfe-panel-bg;
+                property <length> picture-h: max(0px, self.height - 4 * self.line-h - 2 * editor.gap);
+                property <length> line-h: min(self.height / 4.5, 1.7 * Theme.label-font-size);
+                if MpModel.host-has-picture: Image {
+                    x: 0px; y: 0px; width: parent.width; height: card.picture-h;
+                    source: MpModel.host-picture;
+                    image-fit: cover;
+                }
+                if !MpModel.host-has-picture: PageText {
+                    x: 0px; y: 0px; width: parent.width; height: card.picture-h;
+                    text: MpModel.host-picture-mark;
+                    role: TextRole.note;
+                    color: Theme.bfe-text-dim;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                for line[i] in [
+                    MpModel.scenario-name == "" ? MpModel.scenario-default : MpModel.scenario-name,
+                    MpModel.scenario-battle, MpModel.scenario-rule, MpModel.scenario-label
+                ]: PageText {
+                    x: Theme.label-inset; width: parent.width - 2 * self.x;
+                    y: card.picture-h + editor.gap + i * card.line-h;
+                    height: card.line-h;
+                    role: i == 0 ? TextRole.label : TextRole.note;
+                    color: i == 2 ? Theme.bfe-note : Theme.bfe-text;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    text: line;
+                }
+            }
+        }
+
         setup := MatchSetup {
+            visible: !root.editing-scenario;
             x: 0px;
             y: frame.top-h;
             width: frame.setup-w;
@@ -1243,6 +1364,7 @@ export component HostScreen inherits Rectangle {
 
         // How players reach this server: checked before START, then the running server's own facts.
         Rectangle {
+            visible: !root.editing-scenario;
             x: frame.body-width - frame.conn-w;
             y: frame.top-h;
             width: frame.conn-w;
@@ -1307,6 +1429,7 @@ export component HostScreen inherits Rectangle {
 
         // Top row: who can join, the session's name and its password.
         Rectangle {
+            visible: !root.editing-scenario;
             x: 0px;
             y: 0px;
             width: frame.body-width;

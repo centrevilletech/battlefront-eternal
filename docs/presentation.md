@@ -102,6 +102,16 @@ of 32 prepared steps by its display age; the wire is unchanged. An explosion
 class's `LightColor`, `LightRadius` and `LightDuration` flash a light where
 and when the explosion goes off, once per published explosion.
 
+Battlefront II launchers and guns firing `bullet` rounds use the firing weapon
+and barrel from the shot event. Pellets from the same barrel on the same tick
+share one flash, even when they arrive in different frames.
+The first network sample can arrive after the missile has left the barrel.
+A local prediction starts the flash immediately, and its confirmation leaves
+the timer alone. A remote flash starts at its shot's time on the display clock,
+or on the first frame drawn less than four ticks later. A later one keeps its
+age and is skipped once its time is over.
+Space launches use the origin and time recorded for the round.
+
 A Battlefront II blurred particle samples the scene behind its textured mask.
 Visible blur batches use one color copy of the current view, with the strength
 and sampling level selected by the emitter. Its authored lifetime, size and
@@ -113,7 +123,12 @@ and light color. Weapons can override these and the mesh tint. Posed guns and
 observed fire points resolve the same settings and fade on the fractional
 display tick. Simultaneous multi-barrel salvos draw a flash at each separated
 barrel, and predicted mounted shots flash immediately without duplicating when
-the authoritative round arrives.
+the authoritative round arrives. On a manned fixed turret the flash follows
+the displayed barrel as it turns and recoils. A named fire marker gives the
+flash position. For a gun that fires by barrel length, Classic bolts put the
+flash at that length along the barrel's local Z axis, as in the original.
+On Hoth's dish this is 1.05 m ahead of the model. Enhanced bolts put the
+flash at the drawn barrel's end when the model has vertices near the bore.
 
 Battlefront II can display up to 4,096 particles. Combat uses the pool first
 each frame. Exhaust, contrails and damage effects can use the smaller of the

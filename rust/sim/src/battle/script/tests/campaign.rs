@@ -156,6 +156,10 @@ fn campaign_human_spawn_starts_one_delayed_objective_and_releases_the_team() {
             let (body, captures) = host.campaign.unit_capture.values().next().unwrap();
             assert!(!captures);
             assert_eq!(body.validate(&w.sim.store).unwrap().team, 2.);
+            // The other bots count him out as the meter does, though his class takes posts.
+            let bot = body.reference();
+            assert!(f4_tail::captures_posts_in(&w.battle, w.sim.store.unit.get(bot).unwrap().class_def));
+            assert!(!f4_tail::bot_captures_in(&w.battle, &w.sim.store, bot, None));
         }
         if tick < 180 {
             assert!(host.objectives.is_empty());
@@ -180,6 +184,11 @@ fn campaign_human_spawn_starts_one_delayed_objective_and_releases_the_team() {
     let north = host.campaign.capture[0].1.unwrap();
     assert!(w.sim.store.post.get(north).unwrap().active);
     assert_eq!(host.campaign.capture[0].2, 1 << 2);
+    let south = w.sim.store.post.iter().map(|(post, _)| post).find(|post| *post != north).unwrap();
+    let limits = &w.battle.capture_limits;
+    assert_eq!([limits.bars(north, 2.), limits.bars(north, 1.), limits.bars(south, 2.)], [true, false, false]);
+    let ally = w.sim.store.character.iter().filter(|(_, c)| !c.human && c.team == 1.).find_map(|(_, c)| c.unit).unwrap();
+    assert!(f4_tail::bot_captures_in(&w.battle, &w.sim.store, ally, Some(SpawnPost::Post(north))));
     assert_eq!(host.campaign.team_delay[2], Some((2., 0.25)));
     let path = w.sim.store.post.get(north).unwrap().ai.as_ref().unwrap().spawn_path.as_ref().unwrap();
     assert_eq!(path.points, [[0.; 4]]);
@@ -897,25 +906,32 @@ fn multiplayer_scripts_see_spawn_paths_only_in_the_selected_world() {
     let mut map: serde_json::Value = serde_json::from_slice(&files.read(path).unwrap()).unwrap();
     map["missions"]["01_arena_match"]["layers"] = serde_json::json!(["FIRST_READ", "abcd", "first_read"]);
     map["layerIndex"] = serde_json::json!({"ABCD": "active"});
-    map["spawns"]["remove"] = serde_json::json!([[1, 0, 2, 1]]);
+    map["spawns"]["bare"] = serde_json::json!([[9, 0, 9, 0]]);
+    let named = |name: &str, points: &[[f64; 3]]| serde_json::json!({"name": name,
+        "nodes": points.iter().map(|p| serde_json::json!({"position": p, "rotation": [1, 0, 0, 0]})).collect::<Vec<_>>()});
+    map["paths"] = serde_json::json!([named("north_spawn", &[[0.; 3], [1.5, 0., 0.], [-1.5, 0., 0.]]),
+        named("remove", &[[1., 0., 2.]]), named("bare", &[]),
+        {"name": "turned", "nodes": [{"position": [2, 0, 1], "rotation": [0, 0, 1, 0]}]}]);
     map["layers"] = serde_json::json!({
-        "lower": {"name": "first_read", "spawns": {"Late": [[2, 0, 2, 1]], "early": [[3, 1, 2]]}},
-        "active": {"spawns": {"late": [[4, 0, 6, 0.25]], "fresh": [[3, 0, 8, 0.5]],
-            "FIRST": [[3, 4, 5]], "REMOVE": [], "twin": [[2, 0, 1]], "Twin": [[7, 0, 2]]}},
-        "other": {"spawns": {"late": [[7, 0, 8, 0]], "unused": [[9, 0, 6, 0]]}}
+        "lower": {"name": "first_read", "paths": [named("Late", &[[2., 0., 2.]]), named("early", &[[3., 1., 2.]])]},
+        "active": {"paths": [named("late", &[[4., 0., 6.]]), named("fresh", &[[3., 0., 8.]]), named("REMOVE", &[]),
+            named("bare", &[[5., 0., 5.]]), named("twin", &[[2., 0., 1.]]), named("Twin", &[[7., 0., 2.]])]},
+        "other": {"paths": [named("late", &[[7., 0., 8.]]), named("unused", &[[9., 0., 6.]])]}
     });
     files.insert(path, serde_json::to_vec(&map).unwrap());
     let mut w = Root::new();
     admit_developer_mission(&mut w, &files, &options, &selection, MissionPreferences::default()).unwrap();
     let host = w.mission_view().unwrap().host;
+    assert_eq!(spawn_path(host, "SOUTH_SPAWN").unwrap().1.len(), 3, "compact table only");
     assert_eq!(spawn_path(host, "NORTH_SPAWN").unwrap().1.len(), 3);
-    assert_eq!(spawn_path(host, "LATE").unwrap().1, [[4., 0., 6., 0.25]]);
-    assert_eq!(spawn_path(host, "fresh").unwrap().1, [[3., 0., 8., 0.5]]);
-    assert_eq!(spawn_path(host, "first").unwrap().1, [[3., 4., 5., 0.]]);
+    assert_eq!(spawn_path(host, "LATE").unwrap().1, [[2., 0., 2., 0.]], "the first of a name wins, as in the game");
+    assert_eq!(spawn_path(host, "twin").unwrap().1, [[2., 0., 1., 0.]]);
+    assert_eq!(spawn_path(host, "remove").unwrap().1, [[1., 0., 2., 0.]]);
+    assert_eq!(spawn_path(host, "fresh").unwrap().1, [[3., 0., 8., 0.]]);
     assert_eq!(spawn_path(host, "early").unwrap().1, [[3., 1., 2., 0.]]);
+    assert_eq!(spawn_path(host, "turned").unwrap().1, [[2., 0., 1., std::f64::consts::PI]]);
     assert!(matches!(spawn_path(host, "unused"), Err(RuleError::UnknownName)));
-    assert!(matches!(spawn_path(host, "remove"), Err(RuleError::UnknownName)));
-    assert!(matches!(spawn_path(host, "twin"), Err(RuleError::AmbiguousName)));
+    assert!(matches!(spawn_path(host, "bare"), Err(RuleError::UnknownName)), "an empty first path is not passed over");
 }
 
 #[test]

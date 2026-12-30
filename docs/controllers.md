@@ -183,3 +183,34 @@ Players with existing custom button rebinds in `controller-settings.json` keep t
 ## Tried so far
 
 The controller support has been played with virtual Xbox and Nintendo Switch Pro controllers on Linux (`uinput`, including kernel `EV_FF` rumble verification): the menus in both themes, both games' spawn screens and battles on foot, in vehicles and in starfighters, and the controller options and button layout pages. Real physical controllers on Linux, Windows, macOS and the Steam Deck have not been tried yet; reports of how yours behaves are welcome ([how to report](../CONTRIBUTING.md)). The settings are saved in `controller-settings.json` beside the player's other settings, only once one changes ([desktop app](desktop.md#controllers)).
+
+## Touch screens
+
+The new touch controls for Windows and Linux are off by default and untested on physical touch screens.
+To try them, set the environment variable `BFE_TOUCH_CONTROLS=1` before starting the game.
+In Steam on Linux, put `BFE_TOUCH_CONTROLS=1 %command%` in Launch Options. On Windows, run
+`$env:BFE_TOUCH_CONTROLS = "1"` in PowerShell and start the game from that window.
+
+Touching the screen in battle releases the mouse and shows the controls. Some pens and trackpads can
+do this too. Press a movement key, click, scroll or use a controller to switch back. Moving the mouse
+alone keeps the controls on screen. Taking a screenshot keeps them too.
+
+- Put your thumb on the lower left of the screen to move or drive. Push lightly to walk. In a
+  starfighter, move up or down for throttle and left or right to roll.
+- Drag elsewhere to look around or steer a starfighter. Mouse sensitivity and invert settings apply.
+  You can drag while holding FIRE to aim and shoot with one thumb.
+- The action buttons change with your seat. On foot you can fire, jump, crouch, reload, use, zoom
+  and switch weapons. The 2005 game also has buttons for sprinting, blocking and flight moves.
+- Tap PAUSE near the top right to open the pause menu. When watching a battle you only get PAUSE.
+- Use one finger to point and tap on the spawn screen, pause menu and its options. Lift your fingers
+  and tap again after a menu opens.
+
+On X11, the first touch after mouse or keyboard play may only show the controls. Try a second tap.
+
+The main menu, server list and other screens outside a battle do not support touch. There are no
+buttons for the map, scoreboard, chat, squad commands or 2005 hero offers. Touch has no aim assist.
+The buttons have fixed positions, sizes and actions. They can cover parts of the HUD, and some
+labels are in English. These controls are unavailable on macOS.
+
+If touch does not work, please report your operating system, desktop (X11 or Wayland on Linux)
+and screen model.

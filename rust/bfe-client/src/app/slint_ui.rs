@@ -1328,6 +1328,11 @@ impl SlintHost {
         });
     }
 
+    /// Lets go of a held press where it is: no click, and no move a dragged slider would follow.
+    pub(super) fn cancel_pointer(&mut self) {
+        focus_lost(self.root.window(), &mut self.pressed);
+    }
+
     pub fn event(&mut self, event: &WindowEvent, locked: bool) -> bool {
         // Direct Connection: a key goes to the control the last one moved to, and a click's
         // new focus reaches the shell with the click, even with no frame drawn between them.

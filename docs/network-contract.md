@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-67`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-68`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -49,10 +49,67 @@ rules are in [Snapshot and delta encoding](snapshot-delta-design.md), and
 everything protocol 4 adds for the 2005 game is in
 [Network contract for both games](network-two-games.md).
 
+A server using [playlist scenarios](native-server.md#playlist-scenarios)
+adds an optional `scenario` object to the existing reliable `match` event.
+It holds only `displayName` and `label` strings, both optional. Joining
+during the results screen gets the same object with the remaining delay.
+An empty object requests the standard map name and rule summary. Plain
+rotations omit the object. Players still need matching simulation revisions.
+Protocol 5 readers that ignore unknown fields continue to follow `query`
+and `delayMs`. On a valid match event the client skips the caption if its
+fields are malformed or the event exceeds 4 KiB. The usual message size
+limit still applies. The existing `heroes` and
+`limit` query fields carry the effective Battlefront II overrides. There
+is no change to the handshake, match token, simulation or player input.
+
 ## Simulation revisions
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
+in both games can prefer a missile launcher against a vehicle. Battlefront II
+soldiers can also prefer it against a turret or building. They hold fire
+if cover blocks the shot or the estimated blast could reach them or a
+friendly soldier. Classic play, player controls, weapon data and the wire
+layout are unchanged.
+
+**Enhanced command posts after Preview 505.** Revision `bfe-sim-68` changes
+which bots Enhanced sends to a command post, in both games:
+- Only soldiers the capture rule would count, with the mission's limits on who
+  takes a post, and whose orders leave them free to come, count toward the crowd
+  at a post, its defenders and the soldiers sent to win it back. Heroes who
+  cannot take posts have a limit of their own.
+- The defenders a post needs stay while it is under attack. Friendly teams share
+  one defense. The threat ends when the post gets another owner.
+- A post that turned neutral no longer pulls bots off a post they are taking
+  or defending, and only the side that lost it answers.
+- In Battlefront (2004), a bot keeps a player's order (follow, hold, get in or
+  get out) when a post changes hands. Battlefront II missions with scripted bot
+  goals already did this. In both games a bot under such an order is not called
+  to a post.
+
+Classic battles and the wire layout are unchanged.
+
+**Other changes after Preview 505.** Revision `bfe-sim-68` also covers these.
+The wire layout is unchanged.
+- **Spawning in Battlefront II:** where a mission repeats a spawn path name, the
+  first path is used. A command post that names a missing region or path no
+  longer stops the mission. On Tantive IV in one-flag Capture the Flag, a
+  soldier who would land in the gap between two consoles takes the next
+  spawn point.
+- **Hero offers in Battlefront II:** with the return rule set to Never, a hero who
+  dies or whose player leaves is not replaced.
+- **Thermal detonators in Battlefront II space battles** stick to starfighters
+  and gunships and move with them.
+- **Fixed guns in Battlefront II:** shots start at the barrel ends the game data
+  gives, or at the base of the barrel when something is in the way. The Hoth
+  laser cannon and the Geonosis sonic turret kick back.
+- **Enhanced heroes in Battlefront II:** the Emperor and Count Dooku can hold an
+  enemy with Force Choke and switch to Force Lightning.
+- **Vehicles in Battlefront (2004):** an AT-TE stops at the steep ridge on Rhen
+  Var Harbor, and bots driving AT-ATs no longer turn on the spot at a
+  waypoint.
 
 **Battlefront II space battles after Preview 504.** In `bfe-sim-67`, remote
 guns with a full turn of yaw can track and fire through the rear heading

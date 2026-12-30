@@ -94,7 +94,9 @@ export component SpawnWaveCount inherits Rectangle {
     height: 100%;
 
     if root.alone && root.shown : Surface {
-        property <length> w: max(root.size * 1.9, 58 * Theme.vh);
+        // Keep the localized key hint on its backing even in a short window.
+        property <length> w: min(parent.width - 2 * Theme.bfe-gutter,
+            max(max(root.size * 1.9, 58 * Theme.vh), hint.preferred-width + 4.8 * Theme.vh));
         property <length> h: root.size + 13 * Theme.vh;
         x: (parent.width - self.w) / 2;
         y: (parent.height - root.size) / 2 - 6.6 * Theme.vh;
@@ -176,37 +178,38 @@ export component SpawnWaveCount inherits Rectangle {
             color: Theme.bfe-text;
             horizontal-alignment: center;
         }
-        if root.alone : HorizontalLayout {
-            x: 0px;
-            y: (parent.height + root.size) / 2 + 1.6 * Theme.vh;
-            width: parent.width;
-            height: root.key-size * 2.2;
-            alignment: center;
-            spacing: 1.2 * Theme.vh;
-            opacity: root.panel-opacity;
-            Rectangle {
-                width: key-label.preferred-width + root.key-size * 1.4;
-                border-radius: Theme.bf2 ? self.height / 2 : 3px;
-                border-width: 1px;
-                border-color: Theme.bfe-text;
-                background: Theme.bfe-text.with-alpha(0.12);
-                key-label := Text {
-                    width: 100%;
-                    height: 100%;
-                    text: Theme.controller-back != "" ? Theme.controller-back : Theme.bf2 ? "Esc" : "ESC";
-                    font-family: Theme.font-family;
-                    font-size: root.key-size;
-                    font-weight: 700;
-                    color: Theme.bfe-text;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
-            }
-            PageText {
-                role: TextRole.prompt;
-                text: root.note;
+    }
+    hint := HorizontalLayout {
+        visible: root.alone && root.shown;
+        x: 0px;
+        y: (parent.height + root.size) / 2 + 1.6 * Theme.vh;
+        width: parent.width;
+        height: root.key-size * 2.2;
+        alignment: center;
+        spacing: 1.2 * Theme.vh;
+        opacity: root.panel-opacity;
+        Rectangle {
+            width: key-label.preferred-width + root.key-size * 1.4;
+            border-radius: Theme.bf2 ? self.height / 2 : 3px;
+            border-width: 1px;
+            border-color: Theme.bfe-text;
+            background: Theme.bfe-text.with-alpha(0.12);
+            key-label := Text {
+                width: 100%;
+                height: 100%;
+                text: Theme.controller-back != "" ? Theme.controller-back : Theme.bf2 ? "Esc" : "ESC";
+                font-family: Theme.font-family;
+                font-size: root.key-size;
+                font-weight: 700;
+                color: Theme.bfe-text;
+                horizontal-alignment: center;
                 vertical-alignment: center;
             }
+        }
+        PageText {
+            role: TextRole.prompt;
+            text: root.note;
+            vertical-alignment: center;
         }
     }
 }

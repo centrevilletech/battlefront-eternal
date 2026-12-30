@@ -104,6 +104,9 @@ pub struct TurretRig {
     pub gun: Option<NodeId>,
     pub seat: Option<NodeId>,
     pub fire_points: Vec<NodeId>,
+    /// How far each fire point's muzzle lies along its node: a barrel's `BarrelLength`. Empty where
+    /// every fire point is the muzzle itself.
+    pub fire_lengths: Vec<f64>,
 }
 
 impl TurretRig {
@@ -139,7 +142,7 @@ impl TurretRig {
             tree.node_mut(parent).children.push(ids[i]);
             tree.node_mut(ids[i]).parent = Some(parent);
         }
-        TurretRig { tree, root, bones: ids, drum: None, gun: None, seat: None, fire_points: Vec::new() }
+        TurretRig { tree, root, bones: ids, drum: None, gun: None, seat: None, fire_points: Vec::new(), fire_lengths: Vec::new() }
     }
 }
 
@@ -187,6 +190,10 @@ pub struct Shot {
 /// own calls: the turret's weapon (the combat package's) and its rounds.
 /// `turret` names a turret by its place among the battle's turrets.
 pub trait CrewWorld: SeatWorld {
+    /// A soldier or shield can cross the barrel without crossing the gunner's sight.
+    fn barrel_blocked(&mut self, _turret: usize, from: &Vector3, along: &Vector3, reach: f64, owner: Option<u32>, _body: Option<Ref<Body>>) -> bool {
+        self.raycast_units(from, along, reach, owner).is_some()
+    }
     /// updateWeaponLock for the turret's weapon (its view from `origin`
     /// along `dir`, the turret's own target and body left out), its bot's
     /// target given (seatLockTarget(lease)).
@@ -375,6 +382,24 @@ impl TurretSide {
         self.present();
     }
 
+    /// How far the next muzzle lies along its barrel.
+    fn barrel_length(&self) -> f64 {
+        let lengths = &self.rig.fire_lengths;
+        if lengths.is_empty() { 0.0 } else { lengths[(self.barrel % lengths.len() as f64) as usize] }
+    }
+
+    /// Where the barrel of the next muzzle begins, for a muzzle that is a length along one.
+    pub(crate) fn barrel_base(&mut self) -> Option<Vector3> {
+        if self.barrel_length() == 0.0 {
+            return None;
+        }
+        self.update_rig();
+        let node = self.rig.fire_points[(self.barrel % self.rig.fire_points.len() as f64) as usize];
+        let mut base = Vector3::default();
+        self.rig.tree.get_world_position(node, &mut base);
+        Some(base)
+    }
+
     /// Turret.muzzle: its fire point in the world (barrels
     /// take turns when it has several; advance moves on to the next), and
     /// the direction the gun points.
@@ -382,12 +407,16 @@ impl TurretSide {
         self.update_rig();
         let n = self.rig.fire_points.len();
         let point = if n > 1 { Some(self.rig.fire_points[(self.barrel % n as f64) as usize]) } else { self.rig.fire_points.first().copied() };
+        let length = self.barrel_length();
         if advance {
             self.barrel += 1.0;
         }
         let node = point.or(self.rig.gun).unwrap_or(self.rig.root);
         let mut position = Vector3::default();
         self.rig.tree.get_world_position(node, &mut position);
+        if length != 0.0 {
+            position.set(0.0, 0.0, length).apply_matrix4(&self.rig.tree.node(node).matrix_world);
+        }
         if let Some(direction) = direction {
             let node = self.rig.gun.unwrap_or(self.rig.root);
             let m = self.rig.tree.node(node).matrix_world;
@@ -497,8 +526,8 @@ impl TurretSide {
     }
 
     /// turretOrigin (740): a turret's gun pivot (the gun node, else
-    /// its fire point, else the drum's bounding centre), what its gunner
-    /// sees and fires from.
+    /// its fire point, else the drum's bounding centre). Bots judge the
+    /// line of sight here. A shot starts at the muzzle.
     pub fn origin(&mut self) -> Vector3 {
         match self.rig.gun.or(self.rig.fire_points.first().copied()) {
             Some(node) => {
@@ -538,6 +567,22 @@ impl TurretSide {
         let e = self.rig.tree.node(node).matrix_world.elements;
         math::atan2(e[8], e[10])
     }
+}
+
+/// Where a round leaves a barrel that reaches from `base` to `tip`: the tip, but the base when a wall
+/// stands between them or what the gun aims at is nearer than the tip, so that no round starts past
+/// what it should strike. `blocked` casts from a point along a direction within a distance.
+pub fn clear_muzzle(base: Vector3, tip: Vector3, target: &Vector3, blocked: impl FnOnce(&Vector3, &Vector3, f64) -> bool) -> Vector3 {
+    let mut along = tip;
+    along.sub(&base);
+    let reach = along.length();
+    if reach.is_nan() || reach <= 1e-6 {
+        return tip;
+    }
+    along.divide_scalar(reach);
+    let mut ahead = *target;
+    ahead.sub(&tip);
+    if ahead.dot(&along) <= 0.0 || blocked(&base, &along, reach) { base } else { tip }
 }
 
 /// turretAimPoint (759): along `direction` from the turret's aim
@@ -854,7 +899,15 @@ impl Crews {
         for (k, shot) in shots.iter().enumerate() {
             let t = &mut self.turrets[turret];
             let mut gun_dir = Vector3::default();
+            let base = t.barrel_base();
             muzzle = t.muzzle(true, Some(&mut gun_dir));
+            if let Some(base) = base {
+                muzzle = clear_muzzle(base, muzzle, &target, |from, along, reach| {
+                    foreign!(self, st, w, (collide && w.cast_sight(from, along, reach, body).is_some())
+                        || w.barrel_blocked(index, from, along, reach, unit, body))
+                });
+            }
+            let t = &mut self.turrets[turret];
             if t.rig.gun.is_some() { t.fire_direction(&muzzle, &target, &mut gun_dir); }
             if super::truthy(shot.yaw) { gun_dir.apply_axis_angle(&UP, shot.yaw); }
             if super::truthy(shot.pitch) {

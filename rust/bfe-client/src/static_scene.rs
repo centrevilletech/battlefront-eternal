@@ -33,6 +33,8 @@ pub(crate) enum SkyMode {
 // neither allocates nor destroys an object that may be visible later.
 pub struct Admission {
     pub records: Vec<[f64; I::REC_STRIDE]>,
+    /// Each record's bounds as its bones move it, unless its pose is baked.
+    pub bounds: Vec<bfe_content_native::placed::PosedBounds>,
     pub record_names: Vec<Option<String>>,
     /// Each record's prop instance (a 2005 map's placed props).
     pub record_instances: Vec<Option<usize>>,
@@ -371,6 +373,7 @@ pub fn props(
 ) -> Result<Admission, String> {
     let mut a = Admission {
         records: vec![],
+        bounds: vec![],
         record_names: vec![],
         record_instances: vec![],
         ground_anims: None,
@@ -520,6 +523,9 @@ pub fn props(
             row[I::REC_BLEND + 3] = a.records.len() as f64;
         }
         a.records.push(row);
+        if !bake {
+            a.bounds.push(bfe_content_native::placed::PosedBounds::new(&part));
+        }
         a.props += 1;
     }
     Ok(a)
@@ -608,6 +614,7 @@ pub fn props_swbf2(
 ) -> Result<Admission, String> {
     let mut a = Admission {
         records: vec![],
+        bounds: vec![],
         record_names: vec![],
         record_instances: vec![],
         ground_anims: None,
@@ -794,6 +801,9 @@ pub fn props_swbf2(
             .and_then(bfe_content::Value::as_str)
             .map(str::to_owned);
         a.records.push(row);
+        if !bake {
+            a.bounds.push(bfe_content_native::placed::PosedBounds::new(&part));
+        }
         a.record_names.push(instance_name);
         a.record_instances.push(Some(part.instance));
         if let Some((floor, speed)) = energy_of(&content.energy, &material.record, &mesh.name) {

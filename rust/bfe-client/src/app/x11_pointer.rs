@@ -38,33 +38,62 @@ fn handles(window: &Window) -> Result<Option<(*mut xlib::Display, xlib::Window)>
     Ok(Some((display.as_ptr().cast(), handle.window)))
 }
 
-fn pointer(api: &Api, display: *mut xlib::Display, window: xlib::Window) -> Result<i32, String> {
+/// The master pointer, and the XInput version the server speaks.
+fn pointer(
+    api: &Api,
+    display: *mut xlib::Display,
+    window: xlib::Window,
+    touch: bool,
+) -> Result<(i32, [i32; 2]), String> {
     let mut device = 0;
+    // As winit asked on this connection: a server may refuse a lower version later.
+    let [mut major, mut minor] = [2, 3];
     // SAFETY: the caller holds the live winit window and its borrowed connection.
-    if unsafe { (api.xi.XIGetClientPointer)(display, window, &mut device) } == 0 {
-        Err("X11 client pointer is unavailable".into())
+    let (found, known) = unsafe {
+        (
+            (api.xi.XIGetClientPointer)(display, window, &mut device),
+            touch && (api.xi.XIQueryVersion)(display, &mut major, &mut minor) == i32::from(xlib::Success),
+        )
+    };
+    if found == 0 {
+        return Err("X11 client pointer is unavailable".into());
+    }
+    Ok((device, if known { [major, minor] } else { [2, 0] }))
+}
+
+/// What the grab asks for besides the mouse. Without these the server hands a grab's first finger
+/// over as mouse input, and winit never reports a touch. Servers before XI 2.2 have no touches and
+/// refuse a grab that names them.
+pub(crate) fn touch_events(version: [i32; 2]) -> &'static [i32] {
+    if version >= [2, 2] {
+        &[
+            xinput2::XI_TouchBegin,
+            xinput2::XI_TouchUpdate,
+            xinput2::XI_TouchEnd,
+        ]
     } else {
-        Ok(device)
+        &[]
     }
 }
 
 /// Replace winit's owner-events core grab on its existing connection. XI2
 /// button events must stay selected because winit consumes them, not core buttons.
 /// The tracked winit confinement state is retained for its normal lifecycle.
-pub(crate) fn correct_grab(window: &Window) -> Result<Option<Grab>, String> {
+pub(crate) fn correct_grab(window: &Window, touch: bool) -> Result<Option<Grab>, String> {
     let Some((display, window)) = handles(window)? else {
         return Ok(None);
     };
     let api = api()?;
-    let device = pointer(api, display, window)?;
+    let (device, version) = pointer(api, display, window, touch)?;
     let mut bits = [0u8; (xinput2::XI_LASTEVENT as usize / 8) + 1];
-    for event in [
+    let mouse = [
         xinput2::XI_ButtonPress,
         xinput2::XI_ButtonRelease,
         xinput2::XI_Motion,
         xinput2::XI_Enter,
         xinput2::XI_Leave,
-    ] {
+    ];
+    for &event in mouse.iter().chain(touch_events(version)) {
         bits[event as usize / 8] |= 1 << (event as usize % 8);
     }
     let mut mask = xinput2::XIEventMask {

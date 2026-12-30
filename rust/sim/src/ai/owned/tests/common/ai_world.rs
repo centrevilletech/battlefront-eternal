@@ -38,6 +38,7 @@ fn query(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,center: &Vecto
 fn relation(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,a: f64,b: f64)-> f64 {if a==b&&a!=0. {1.}else if a!=0.&&b!=0. {-1.}else{0.}}
 fn living(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState)-> List<Obj> {panic!("disabled canonical fixture service living")}
 fn los(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,from: &Vector3,to: &Vector3,a: Option<Obj>,b: Option<Obj>)-> bool {panic!("disabled canonical fixture service los")}
+fn rocket_impact(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,from:&Vector3,to:&Vector3,unit:Obj,target:Obj)->Option<Vector3> {panic!("disabled canonical fixture service rocket_impact")}
 fn set_stance(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,c:Obj,stance:f64) {panic!("disabled canonical fixture service set_stance")}
 fn human_target(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,hull:Obj)->Option<Obj> {panic!("unprepared native human reticle target")}
 fn interrupts_tick(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,agent: Obj,combat:&mut bfe_sim::ai::combat::binding::CombatAi)-> bool {panic!("disabled canonical fixture service interrupts_tick")}

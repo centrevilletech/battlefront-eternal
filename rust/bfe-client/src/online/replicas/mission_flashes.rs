@@ -120,8 +120,28 @@ impl Replicas {
         let lights = &mut self.lights;
         let shown = &mut self.presented.shown[10];
         let tick = self.tick;
+        use crate::online::combat::swbf2::FlashAnchor;
         for (actor, flash) in mission.barrel_flashes_mut() {
-            if let Some((owner, weapon)) = *actor {
+            // Round-based launches include predicted and replicated mounted shots.
+            // A held weapon already identified by its registry id stays with the actor.
+            if let Some(FlashAnchor::Actor(owner, 0)) = *actor {
+                if !flash.lit {
+                    if let Some(gun) = self.turrets.flash_gun(receiver, owner, flash.position()) {
+                        *actor = Some(FlashAnchor::Turret(gun, owner == own));
+                    }
+                }
+            }
+            if matches!(actor, Some(FlashAnchor::Vehicle(true))) && (arms_visible || self.cameras.scoped_eye) {
+                continue;
+            }
+            if let Some(FlashAnchor::Turret(gun, local)) = *actor {
+                if local && (arms_visible || self.cameras.scoped_eye) {
+                    continue;
+                }
+                let Some((at, direction)) = self.turrets.flash_pose(gun) else { continue };
+                flash.pose(at, direction);
+            }
+            if let Some(FlashAnchor::Actor(owner, weapon)) = *actor {
                 // A flash can outlive the switch into the scope. Hidden
                 // arms must not bring back the third-person barrel there.
                 if owner == own && (arms_visible || self.cameras.scoped_eye) {
@@ -155,6 +175,12 @@ impl Replicas {
                         }
                         continue;
                     }
+                }
+                // A mounted shot is first drawn with no gun in the shooter's hand. Keep its
+                // barrel point if they get out before it fades. The newest seat record is no
+                // guide: it runs ahead of the display clock.
+                if weapon == 0 && !flash.lit {
+                    *actor = Some(FlashAnchor::Vehicle(owner == own));
                 }
             }
             // Vehicles, turrets, seated units, and event flashes: light once at barrel, draw billboard.

@@ -221,7 +221,7 @@ fn rows_with(t: Tuning, face: Option<Face>, playstation_path: bool) -> Vec<PadRo
 
 /// The 2005 control hints worded for a game pad, in the game's hint order and its bracket
 /// style, naming the buttons the player's layout gives each action on this pad.
-pub(super) fn hint_texts(profile: &Profile, face: Face) -> Vec<String> {
+pub(super) fn hint_texts(profile: &Profile, face: Face, craft_entry: Option<&str>) -> Vec<String> {
     use crate::input::controller::{default_key, Binding::*};
     use crate::generated_input::{ClientAction as Action, ClientFlightAction as FlightAction};
     use ControlContext::{Infantry, Jedi, Starfighter, Vehicle};
@@ -242,7 +242,10 @@ pub(super) fn hint_texts(profile: &Profile, face: Face) -> Vec<String> {
         ),
         format!("[{}] to target an enemy; hold down to deselect.", key(Infantry, Lock)),
         format!("Activate boost: push forward and click [{}].", key(Vehicle, Boost)),
-        format!("Enter/Exit vehicle: [{}]", key(Infantry, Press(Action::Use))),
+        bfe_battle_ui::battle2::tips::bind(
+            craft_entry.filter(|text| !text.is_empty()).unwrap_or("Enter/Exit vehicle: [E]"),
+            &[key(Infantry, Press(Action::Use)).to_owned()],
+        ),
         format!("Enter/Exit turret: [{}]", key(Infantry, Press(Action::Use))),
         format!("Take off / land: [{land}]"),
         format!("Switch seats in vehicle: [{}]", key(Vehicle, Press(Action::NextPrimary))),
@@ -501,17 +504,32 @@ mod tests {
     #[test]
     fn every_2005_hint_names_the_pads_buttons_and_follows_a_rebind() {
         let mut profile = Profile::default();
-        let xbox = hint_texts(&profile, Face::Xbox);
+        let xbox = hint_texts(&profile, Face::Xbox, None);
         assert_eq!(xbox.len(), 21);
         assert!(xbox.iter().all(|t| !t.is_empty() && !t.contains('?')), "{xbox:?}");
         assert_eq!(xbox[0], "Jetpack: [A] twice to activate, [A] again to deactivate.");
         assert_eq!(xbox[7], "Take off / land: [A]");
-        assert_eq!(hint_texts(&profile, Face::PlayStation)[5], "Enter/Exit vehicle: [△]");
+        assert_eq!(hint_texts(&profile, Face::PlayStation, None)[5], "Enter/Exit vehicle: [△]");
         let seat = ControlContext::Infantry;
         let mut layout = profile.layout(GameFamily::Swbf2, seat);
         layout.swap(0, 2);
         profile.layouts.entry(GameFamily::Swbf2).or_default().insert(seat.tab().into(), layout);
-        assert_eq!(hint_texts(&profile, Face::Xbox)[0], "Jetpack: [X] twice to activate, [X] again to deactivate.");
+        assert_eq!(hint_texts(&profile, Face::Xbox, None)[0], "Jetpack: [X] twice to activate, [X] again to deactivate.");
+    }
+
+    #[test]
+    fn craft_entry_hint_binds_the_pad_button_in_the_missions_language() {
+        use bfe_battle_ui::battle2::tips::slot::ENTER_VEHICLE;
+        let mut profile = Profile::default();
+        let seat = ControlContext::Infantry;
+        let mut layout = profile.layout(GameFamily::Swbf2, seat);
+        for button in &mut layout {
+            *button = match *button { Key::North => Key::West, Key::West => Key::North, other => other };
+        }
+        profile.layouts.entry(GameFamily::Swbf2).or_default().insert(seat.tab().into(), layout);
+        for (pattern, expected) in [("Board [E]", "Board [X]"), ("Einsteigen", "Einsteigen [X]"), ("Monter [E]", "Monter [X]")] {
+            assert_eq!(hint_texts(&profile, Face::Xbox, Some(pattern))[ENTER_VEHICLE], expected);
+        }
     }
 
     // PLAYSTATION CONTROLLER: Direct by default (also for a file written before the row

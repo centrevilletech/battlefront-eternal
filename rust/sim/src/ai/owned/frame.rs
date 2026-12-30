@@ -56,6 +56,7 @@ pub trait Hooks<C:Changes+?Sized,M:Mounted>:super::navigation::Environment {
     fn relation(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,a: f64,b: f64)-> f64;
     fn living(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState)-> List<Obj>;
     fn los(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,from: &Vector3,to: &Vector3,a: Option<Obj>,b: Option<Obj>)-> bool;
+    fn rocket_impact(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,from:&Vector3,to:&Vector3,unit:Obj,target:Obj)->Option<Vector3>;
     fn set_stance(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,c:Obj,stance:f64);
     fn human_target(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,hull:Obj)->Option<Obj>;
     fn interrupts_tick(&mut self,rows:&mut Rows<'_,C,M>,random:&mut RandomState,agent: Obj,combat:&mut crate::ai::combat::binding::CombatAi)-> bool;
@@ -244,6 +245,19 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
     fn weapon_settings(&self,u:Obj,index:usize)->WeaponSettings { self.rows.weapon_settings(u,index) }
     fn edit_weapon<R>(&mut self,u:Obj,index:usize,edit:impl FnOnce(&mut WeaponSettings)->R)->R { self.rows.edit_weapon(u,index,edit) }
     fn origin(&mut self, u: Obj)-> Vector3 { self.hooks.origin(self.rows,self.random,u) }
+    fn fire_line_start(&mut self, u: Obj) -> Vector3 {
+        if let Some(super::entities::Entity::Control(control)) = self.rows.state.entities.get(u) {
+            let rows = &mut *self.rows;
+            if let Some(lease) = rows.state.turrets.lease_reference(row_store!(rows), row_seats!(rows), row_buildings!(rows), control) {
+                // Cover the full barrel, including a friend between its base and tip.
+                let gun = row_seats_mut!(rows).crews.turrets.iter_mut().find(|gun| gun.lease == Some(lease));
+                if let Some(base) = gun.and_then(|gun| gun.barrel_base()) {
+                    return base;
+                }
+            }
+        }
+        self.origin(u)
+    }
     fn forward(&mut self, u: Obj)-> Vector3 { self.hooks.forward(self.rows,self.random,u) }
     fn aim_point(&mut self, u: Obj)-> Vector3 { self.hooks.aim_point(self.rows,self.random,u) }
     fn sphere(&mut self, u: Obj)-> Sphere { self.hooks.sphere(self.rows,self.random,u) }
@@ -276,6 +290,13 @@ impl<C:Changes+?Sized,M:Mounted,H:Hooks<C,M>> World for Frame<'_, '_,C,M,H> {
     fn relation(&mut self, a: f64, b: f64)-> f64 { self.hooks.relation(self.rows,self.random,a,b) }
     fn living(&mut self)-> List<Obj> { self.hooks.living(self.rows,self.random) }
     fn los(&mut self, from: &Vector3, to: &Vector3, a: Option<Obj>, b: Option<Obj>)-> bool { self.hooks.los(self.rows,self.random,from,to,a,b) }
+    fn rocket_impact(&mut self,from:&Vector3,to:&Vector3,unit:Obj,target:Obj)->Option<(Vector3,Sphere)> {
+        let point=self.hooks.rocket_impact(self.rows,self.random,from,to,unit,target)?;
+        let super::entities::Entity::Unit(body)=self.rows.state.entities.get(unit)? else {return None};
+        let defs=crate::combat::module::defs_in(&mut self.rows.w.combat);
+        let (center,radius)=defs.soldier_blast_sphere(self.rows.w.sim.store.unit.get(body)?,self.uses_swbf2());
+        Some((point,Sphere {center,radius}))
+    }
     fn curves_for(&mut self, team: f64)-> Option<Curves> { {let c=self.settings.difficulty.borrow().curves(team);Some(Curves {a:c.a,d:c.d,b:Some(c.b),s:Some(c.s)})} }
     fn character_team(&self, character: Obj)-> f64 { self.rows.character_team(character) }
     fn fresh_perception(&mut self,c:Obj)->crate::ai::combat::perception::Perception { self.rows.state.controllers.fresh_perception(&self.rows.state.entities,c).expect("prepared native perception") }

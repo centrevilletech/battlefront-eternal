@@ -1034,7 +1034,7 @@ impl OnlineServer {
             .udp
             .as_ref()
             .and_then(|u| u.lock().ok())
-            .and_then(|u| u.pending_match.as_ref().map(|(query, _)| query.clone()));
+            .and_then(|u| u.pending_match.as_ref().map(|(query, ..)| query.clone()));
         if let Some(fields) = answer.as_object_mut() {
             fields.insert("battle".to_string(), Value::String(self.battle_query()));
             if let Some(next) = next {

@@ -479,6 +479,57 @@ fn host_shoulders_release_both_editors_and_the_game_popup_covers_the_next_column
     assert!(!mp.get_host_games_open());
 }
 
+#[test]
+fn scenario_editor_releases_the_session_fields_and_returns_to_the_playlist() {
+    let menu = Menu::new();
+    menu.root.show().unwrap();
+    menu.root.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+    menu.resize([1280, 800], 1.25);
+    menu.root.set_active_screen("host".into());
+    let mp = menu.root.global::<MpModel>();
+    mp.set_host_active(true);
+    mp.set_host_focus(0);
+    menu.settle();
+    assert!(mp.get_host_name_focused());
+    let edit = Rc::new(Cell::new(false));
+    let hit = edit.clone();
+    mp.on_scenario_edit(move || hit.set(true));
+    let saved = Rc::new(Cell::new(None));
+    let hit = saved.clone();
+    mp.on_scenario_save(move |copy| hit.set(Some(copy)));
+    let theme = menu.root.global::<Theme>();
+    let foot = theme.get_viewport_height() - theme.get_footer_bottom() - theme.get_button_small_height() / 2.;
+    mp.set_host_playlist(Rc::new(slint::VecModel::from(vec![super::super::slint_ui::ListEntry::default()])).into());
+    menu.settle();
+    menu.click(512., foot);
+    assert!(edit.get());
+    mp.set_scenario_default("A synthetic map".into());
+    mp.set_scenario_name("Field".repeat(8).into());
+    mp.set_scenario_battle("BFII · CW · Conquest".into());
+    mp.set_scenario_rule("Heroes off".into());
+    mp.set_scenario_label("A long label for the preview".into());
+    mp.set_host_has_picture(false);
+    mp.set_scenario_open(true);
+    mp.set_host_focus(14);
+    menu.settle();
+    assert!(mp.get_scenario_focused() && mp.get_any_input_focused());
+    assert!(!mp.get_host_name_focused() && !mp.get_host_password_focused());
+    mp.set_host_focus(15);
+    menu.settle();
+    assert!(mp.get_scenario_focused());
+    mp.set_host_focus(16);
+    menu.settle();
+    assert!(!mp.get_any_input_focused());
+    menu.click(512., foot);
+    assert_eq!(saved.get(), Some(true));
+    menu.click(900., foot);
+    assert_eq!(saved.get(), Some(false));
+    mp.set_host_focus(6);
+    mp.set_scenario_open(false);
+    menu.settle();
+    assert!(!mp.get_any_input_focused());
+}
+
 /// Direct Connection over the server browser, with the shell that owns it. Its edits and
 /// clicks reach the shell as the client's own actions do.
 struct Direct {
@@ -955,6 +1006,123 @@ fn a_scroll_bar_stays_in_hand_outside_the_window_until_its_release_or_a_lost_foc
         row > 9 && row < ReadyLists::LAST - 5,
         "row {row}: the drag outlived the focus"
     );
+}
+
+// A finger's drag ends without its release: a cancelled touch, a lost focus, another device or a
+// second finger. The setting keeps the last place the finger was.
+#[test]
+fn a_cancelled_slider_drag_keeps_its_last_value_and_the_next_tap_works() {
+    use super::super::{
+        slint_ui::focus_lost,
+        touch::{claim, Claim},
+    };
+
+    let menu = Menu::new();
+    menu.resize([1280, 720], 1.);
+    menu.page("options-game", 1, 0);
+    let slider = OptionsRowItem {
+        label: "VOLUME".into(),
+        kind: SlintOptionKind::Slider,
+        fraction: 0.5,
+        ..Default::default()
+    };
+    sync_rows(&menu.models.option_rows, &[slider]);
+    menu.settle();
+    let value = Rc::new(Cell::new(-1.));
+    let set = value.clone();
+    menu.root
+        .global::<OptionsModel>()
+        .on_option_slider_changed(move |_, v| set.set(v));
+    let send = |event| {
+        menu.root.window().dispatch_event(event);
+        menu.settle();
+    };
+    let at = slint::LogicalPosition::new;
+    let button = PointerEventButton::Left;
+    let press = |x, y| {
+        send(WindowEvent::PointerMoved { position: at(x, y) });
+        send(WindowEvent::PointerPressed {
+            position: at(x, y),
+            button,
+        });
+    };
+    // The track, found as the pointer finds it: the places a click gives a value strictly inside.
+    let mut track = Vec::new();
+    for y in (100..600).step_by(12) {
+        for x in (400..1270).step_by(20) {
+            value.set(-1.);
+            menu.click(x as f32, y as f32);
+            if value.get() > 0. && value.get() < 1. {
+                track.push([x as f32, value.get()]);
+            }
+        }
+        if !track.is_empty() {
+            track.insert(0, [y as f32, 0.]);
+            break;
+        }
+    }
+    let y = track.remove(0)[0];
+    assert!(track.len() > 8, "no slider: {track:?}");
+    let (low, high) = (track[1], track[track.len() - 2]);
+
+    // Another pointer's motion, as the window routes it while the finger is down.
+    let other = |x: f32, from_pad: bool, held: &mut u8| {
+        let motion = winit::event::WindowEvent::CursorMoved {
+            device_id: winit::event::DeviceId::dummy(),
+            position: [f64::from(x), f64::from(y)].into(),
+        };
+        match claim(&motion, from_pad, *held != 0) {
+            Claim::Drop => return,
+            Claim::TakeOver => focus_lost(menu.root.window(), held),
+            Claim::Nothing => {}
+        }
+        send(WindowEvent::PointerMoved { position: at(x, y) });
+    };
+    // Cancelled as it is, after the mouse moved (once to the far end), and by the pad's stick.
+    for (moves, from_pad) in [
+        (Vec::new(), false),
+        (vec![low[0], 0.], false),
+        (vec![low[0]], true),
+    ] {
+        press(low[0], y);
+        send(WindowEvent::PointerMoved {
+            position: at(high[0], y),
+        });
+        assert_eq!(value.get(), high[1]);
+        let mut held = 1;
+        for x in moves {
+            other(x, from_pad, &mut held);
+            assert_eq!(
+                value.get(),
+                high[1],
+                "another pointer's place, pad {from_pad}"
+            );
+            assert_eq!(held, u8::from(!from_pad), "only the pad's stick takes over");
+        }
+        if held != 0 {
+            // The finger still has its slider.
+            send(WindowEvent::PointerMoved {
+                position: at(low[0], y),
+            });
+            assert_eq!(value.get(), low[1]);
+            send(WindowEvent::PointerMoved {
+                position: at(high[0], y),
+            });
+        }
+        focus_lost(menu.root.window(), &mut held);
+        menu.settle();
+        assert_eq!((held, value.get()), (0, high[1]), "the drag's last place");
+        // Nothing follows a pointer now. A second finger or the next tap has a press of its own.
+        other(low[0], from_pad, &mut held);
+        assert_eq!(value.get(), high[1]);
+        press(low[0], y);
+        assert_eq!(value.get(), low[1]);
+        send(WindowEvent::PointerReleased {
+            position: at(low[0], y),
+            button,
+        });
+        assert_eq!(value.get(), low[1]);
+    }
 }
 
 #[test]

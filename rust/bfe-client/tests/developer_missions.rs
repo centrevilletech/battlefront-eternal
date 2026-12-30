@@ -1086,6 +1086,9 @@ fn instant_action_boards_every_parked_ship_in_every_space_mode() {
                 }).unwrap();
                 // The hull follows in the next step.
                 step(false);
+                let hint = context.owned(|w| w.screen_local_enterable_mount()).unwrap();
+                assert_eq!(hint, Some(bfe_sim::units::infantry::screen::EnterableMount::Vehicle),
+                    "{map}:{mode} {side} {name} enhanced={enhanced}");
                 // The seat he is in after each of two presses.
                 let [boarded, left] = [(); 2].map(|()| {
                     step(true);

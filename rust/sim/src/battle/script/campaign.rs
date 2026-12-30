@@ -287,12 +287,8 @@ pub(super) fn set_unit_capture(ctx: &mut ScriptCallCtx<'_, HostState>) -> Option
 pub(super) fn spawn_path<'a>(host: &'a HostState, name: &str) -> Result<(usize, &'a [[f64; 4]]), RuleError> {
     let name = name.to_ascii_lowercase();
     let paths = &host.spawn_paths;
-    let index = paths.partition_point(|(path, _)| path < &name);
-    let (_, points) = paths.get(index).filter(|(n, _)| n == &name).ok_or(RuleError::UnknownName)?;
-    if paths.get(index + 1).is_some_and(|(n, _)| n == &name) {
-        return Err(RuleError::AmbiguousName);
-    }
-    Ok((index, points))
+    let index = paths.binary_search_by(|(path, _)| path.cmp(&name)).map_err(|_| RuleError::UnknownName)?;
+    Ok((index, &paths[index].1))
 }
 
 // The point is a reference to the admitted path, never arbitrary script coordinates.

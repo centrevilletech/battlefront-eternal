@@ -58,6 +58,27 @@ impl OperatorControl for ServiceControl {
             .unwrap_or(0)
     }
 
+    /// Returns the live 60 Hz world-loop tick for `GET /healthz`.
+    fn health_tick(&self) -> Option<u32> {
+        self.local
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|l| l.health_tick.load(Ordering::Relaxed))
+    }
+
+    /// Reports whether an admitted, running battle is waiting for players before starting.
+    fn waiting_for_players(&self) -> bool {
+        if self.status() != "running" {
+            return false;
+        }
+        self.local
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|l| l.ready.load(Ordering::Acquire) && !l.worker_stopped() && l.waiting.load(Ordering::Relaxed))
+    }
+
     /// Returns the Unix millisecond timestamp when `serve()` started (`startedAt`).
     fn started_at(&self) -> u64 {
         self.started_at
@@ -428,7 +449,7 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
             "2" => {
                 if let Ok(d) = prompt(&mut handle, "Prepared game data directory: ") {
                     if !d.trim().is_empty() {
-                        if config.data.is_empty() && config.rotation == bfe_server::config::default_rotation() {
+                        if config.scenarios.is_empty() && config.data.is_empty() && config.rotation == bfe_server::config::default_rotation() {
                             config.rotation = bfe_server::config::library_rotation(d.trim());
                         }
                         config.data = fs::canonicalize(d.trim())
@@ -449,7 +470,9 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
                         .filter(|s| !s.is_empty())
                         .collect();
                     if !entries.is_empty() && entries.iter().all(|e| valid_playlist_entry(e)) {
-                        config.rotation = entries;
+                        if let Err(error) = config.replace_rotation(entries) {
+                            println!("{error}. Edit the playlist and its scenarios together in config.json.");
+                        }
                     } else {
                         println!("Invalid playlist entry.");
                     }
@@ -853,7 +876,9 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 Ok(next) => {
                     control.rotating.store(true, Ordering::Release);
                     if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                        local.match_rotate(&next.query, next.delay_ms);
+                        let labels = (!next.config.scenarios.is_empty())
+                            .then(|| bfe_online::scenario::Labels::from_scenario(next.config.active_scenario()));
+                        local.announce_rotation(&next.query, next.delay_ms as f64, labels);
                     }
                     eprintln!(
                         "battle rotation scheduled: query={} delayMs={}",

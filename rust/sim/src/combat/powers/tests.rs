@@ -760,6 +760,247 @@ mod live {
         assert!(world::held_in(&a.w, victim).is_none());
     }
 
+    const DOOKU: &str = "cis_hero_countdooku";
+    const EMPEROR: &str = "imp_hero_emperor";
+    const LIGHTNING: &str = "com_weap_inf_force_lightning";
+    const CHOKE: &str = "com_weap_inf_force_choke";
+
+    fn duel(hero_name: &str, enhanced: bool) -> Arena {
+        use crate::combat::defs::{Js, JsObj, WeaponClass};
+        use crate::gen::{AiCapacity, AiColdSettings, Weapon};
+        let storm = STORM.replace("inv_power_storm", LIGHTNING);
+        let grip = GRIP.replace("inv_power_grip", CHOKE).replace("\"MaxTargets\":\"6\"", "\"MaxTargets\":\"1\"");
+        let class = hero(&[&storm, &grip]);
+        let mut caster = soldier(1., [0.; 3], 0.);
+        let mut defs = crate::combat::combat::CombatDefs::default();
+        for (i, name) in ["sword", LIGHTNING, CHOKE].into_iter().enumerate() {
+            let id = crate::store::DefId(i as u32);
+            let fields = vec![("class".into(), Js::Str(name.into())), ("channel".into(), Js::Num(1.))];
+            defs.weapons.set(id, WeaponClass::new(std::rc::Rc::new(JsObj { fields, def: None })));
+            caster.combat.weapons.push(Weapon { def: id, ..Weapon::default() });
+        }
+        let mut a = arena(&class, caster, vec![soldier(2., [0., 0., 6.], 0.), soldier(1., [7., 0., 2.], 0.)]);
+        crate::combat::module::set_defs_in(&mut a.w, defs);
+        let settings = AiColdSettings { enhanced, capacity: AiCapacity { scopes: 2, ..Default::default() }, ..Default::default() };
+        a.w.ai.begin_swbf2(crate::ai::nav::Nav::empty(Default::default()), &settings, &mut a.w.sim.strings, Default::default());
+        let other = if hero_name == EMPEROR { DOOKU } else { EMPEROR };
+        let lone = record(&hero(&[&grip]));
+        world::install_in(&mut a.w, 8, [(hero_name, &record(&class)), (other, &lone)], |_| None).unwrap();
+        a
+    }
+
+    fn duel_tick(a: &mut Arena, energy: &mut State, power: PowerInput, bot: bool) {
+        let input = Forward { power, bot, prefer: None };
+        world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), 0, input, energy, &tuning(100.));
+        world::finish_tick_in(&mut a.w, 1. / 60.);
+    }
+
+    #[test]
+    fn enhanced_choke_then_lightning_matches_a_players_held_switch() {
+        use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
+
+        for name in [DOOKU, EMPEROR] {
+            let mut bot = duel(name, true);
+            let mut player = duel(name, false);
+            let victim = bot.others[0];
+            let mut energy = State::new(&tuning(100.));
+            let mut human = energy;
+            for tick in 0..=28 {
+                ALLOCATIONS.with(|c| c.set(0));
+                COUNTING.with(|c| c.set(true));
+                duel_tick(&mut bot, &mut energy, if tick == 0 { press(0) } else { hold(0) }, true);
+                COUNTING.with(|c| c.set(false));
+                assert_eq!(ALLOCATIONS.with(|c| c.get()), 0, "{name} at {tick}");
+                let wheel = match tick { 0 => press(1), 1..=9 => hold(1), _ => hold(0) };
+                duel_tick(&mut player, &mut human, wheel, false);
+                assert_eq!(energy.energy, human.energy, "{name} at {tick}");
+                assert_eq!(world::held_in(&bot.w, victim), world::held_in(&player.w, victim));
+                assert_eq!(health(&bot.w, victim), health(&player.w, victim));
+            }
+            let events = world::powers_in(&bot.w).unwrap().log();
+            assert!(events.since(0).all(|e| e.bot));
+            assert!(events.since(0).any(|e| e.tick == 28 && e.kind == PowerEventKind::Hit && e.target == Some(victim)));
+            assert_eq!(world::held_in(&bot.w, victim).unwrap().by, bot.caster);
+            assert_eq!(health(&bot.w, victim), 900.);
+        }
+    }
+
+    fn wall(a: &mut Arena) {
+        let tree = crate::space::flight::install_bounds_box_tree(&mut a.w.collision, [-2., -1., 3.], [2., 3., 3.2]);
+        a.w.collision.world_new(tree, -1, -1);
+    }
+
+    #[test]
+    fn only_an_equipped_enhanced_bot_with_a_clear_opening_commits_to_choke() {
+        for case in ["classic", "other", "unarmed", "swapped", "hot", "tired", "wall", "weak", "close",
+            "far", "ally", "danger", "hidden", "wounded", "crossing", "edge"] {
+            let mut a = duel(if case == "other" { "inv_hero" } else { EMPEROR }, case != "classic");
+            let mut energy = State::new(&tuning(100.));
+            let victim = a.others[0];
+            match case {
+                "unarmed" => a.caster.unit_mut(&mut a.w.sim.store).unwrap().combat.weapons.truncate(2),
+                "swapped" => a.caster.unit_mut(&mut a.w.sim.store).unwrap().combat.weapons.swap(0, 1),
+                "hot" => a.caster.unit_mut(&mut a.w.sim.store).unwrap().combat.weapons[2].overheated = true,
+                "tired" => energy.energy = 33.,
+                "wall" => wall(&mut a),
+                "weak" => victim.unit_mut(&mut a.w.sim.store).unwrap().combat.health = 35.,
+                "hidden" => victim.unit_mut(&mut a.w.sim.store).unwrap().targetable = Some(false),
+                "wounded" => a.caster.unit_mut(&mut a.w.sim.store).unwrap().combat.health = 300.,
+                "crossing" => {
+                    let UnitBody::Soldier(s) = &mut victim.unit_mut(&mut a.w.sim.store).unwrap().soldier else { unreachable!() };
+                    s.velocity[0] = 20.;
+                }
+                "close" => *victim.unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [0., 0., 3.], 0.),
+                "edge" => *victim.unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [0., 0., 8.], 0.),
+                "far" => *victim.unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [0., 0., 10.], 0.),
+                "ally" => *a.others[1].unit_mut(&mut a.w.sim.store).unwrap() = soldier(1., [2., 0., 6.], 0.),
+                "danger" => *a.others[1].unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [-3., 0., 0.], 0.),
+                _ => {}
+            }
+            duel_tick(&mut a, &mut energy, press(0), true);
+            let state = world::powers_in(&a.w).unwrap().state(a.caster).unwrap();
+            assert!(!state.is_active(1), "{case}");
+            assert_eq!(state.is_winding_up(0), !matches!(case, "wall" | "far"), "{case}");
+        }
+    }
+
+    #[test]
+    fn the_pair_needs_exactly_the_two_cast_costs_and_half_a_cone_of_space() {
+        // The synthetic cone reaches nine metres. The other enemy is off
+        // to the side, clear of both the ray and the intended victim.
+        for (stamina, offset, starts) in [(34., 5., true), (33., 5., false), (34., 4.1, false)] {
+            let mut a = duel(EMPEROR, true);
+            *a.others[1].unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [offset, 0., 0.], 0.);
+            let mut energy = State::new(&tuning(100.));
+            energy.energy = stamina;
+            duel_tick(&mut a, &mut energy, press(0), true);
+            let state = world::powers_in(&a.w).unwrap().state(a.caster).unwrap();
+            assert_eq!(state.is_winding_up(1), starts, "{stamina} at {offset}");
+            assert_eq!(state.is_winding_up(0), !starts);
+            if starts {
+                for _ in 1..=28 { duel_tick(&mut a, &mut energy, hold(0), true); }
+                assert_eq!(energy.energy, 0.);
+                assert!(!energy.exhausted);
+                assert_eq!(health(&a.w, a.others[0]), 900.);
+            }
+        }
+    }
+
+    #[test]
+    fn choke_can_start_during_lightning_recovery_without_shortening_it() {
+        let mut a = duel(DOOKU, true);
+        let mut energy = State::new(&tuning(100.));
+        let victim = a.others[0];
+        *victim.unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [0., 0., 3.], 0.);
+        for _ in 0..=18 { duel_tick(&mut a, &mut energy, hold(0), true); }
+        assert!(world::powers_in(&a.w).unwrap().state(a.caster).unwrap().is_recovering(0));
+        *victim.unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [0., 0., 6.], 0.);
+        for tick in 19..=30 {
+            duel_tick(&mut a, &mut energy, hold(0), true);
+            let state = world::powers_in(&a.w).unwrap().state(a.caster).unwrap();
+            assert_eq!(state.is_winding_up(1), tick < 28);
+            assert_eq!(state.is_holding(1), tick >= 28);
+            assert_eq!(state.is_recovering(0), tick < 30);
+            assert_eq!(state.is_winding_up(0), tick == 30);
+        }
+    }
+
+    #[test]
+    fn a_fresh_target_during_recovery_cannot_bypass_the_three_second_wait() {
+        for delay in [2, 180, 181] {
+            let mut a = duel(DOOKU, true);
+            let mut energy = State::new(&tuning(100.));
+            for _ in 0..=28 { duel_tick(&mut a, &mut energy, hold(0), true); }
+            assert!(world::powers_in(&a.w).unwrap().state(a.caster).unwrap().is_holding(1));
+            duel_tick(&mut a, &mut energy, let_go(0), true);
+            a.others[0].unit_mut(&mut a.w.sim.store).unwrap().generation += 1.;
+            for _ in 1..delay { duel_tick(&mut a, &mut energy, let_go(0), true); }
+            duel_tick(&mut a, &mut energy, press(0), true);
+            let state = world::powers_in(&a.w).unwrap().state(a.caster).unwrap();
+            assert_eq!(state.is_winding_up(1), delay > 180, "{delay}");
+            assert_eq!(state.is_winding_up(0), delay == 180, "{delay}");
+        }
+    }
+
+    #[test]
+    fn a_broken_chain_cancels_the_strike_and_returns_to_ordinary_fire() {
+        for case in ["wall", "ally", "death", "freed", "stolen", "switch", "swapped", "exhaustion", "thrown", "escape", "danger", "release"] {
+            let mut a = duel(DOOKU, true);
+            let mut energy = State::new(&tuning(100.));
+            let victim = a.others[0];
+            for _ in 0..12 { duel_tick(&mut a, &mut energy, hold(0), true); }
+            assert!(world::held_in(&a.w, victim).is_some());
+            match case {
+                "wall" => wall(&mut a),
+                "ally" => *a.others[1].unit_mut(&mut a.w.sim.store).unwrap() = soldier(1., [2., 0., 6.], 0.),
+                "death" => victim.unit_mut(&mut a.w.sim.store).unwrap().dead = true,
+                "freed" => a.w.combat.power_effects.clear_slot(victim.slot),
+                "stolen" => a.w.combat.power_effects.hold(victim, a.others[1], [0.; 3], 0),
+                "swapped" => a.caster.unit_mut(&mut a.w.sim.store).unwrap().combat.weapons.swap(1, 2),
+                "exhaustion" => energy.exhausted = true,
+                "thrown" => {
+                    let UnitBody::Soldier(s) = &mut a.caster.unit_mut(&mut a.w.sim.store).unwrap().soldier else { unreachable!() };
+                    s.air = Some(Air::Thrown);
+                }
+                "escape" => *victim.unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [6., 0., 0.], 0.),
+                "danger" => *a.others[1].unit_mut(&mut a.w.sim.store).unwrap() = soldier(2., [-3., 0., 0.], 0.),
+                _ => {}
+            }
+            let power = if case == "release" { let_go(0) } else { hold(u8::from(case == "switch")) };
+            duel_tick(&mut a, &mut energy, power, true);
+            assert_eq!(world::powers_in(&a.w).unwrap().state(a.caster).unwrap().active(), None, "{case}");
+            if matches!(case, "freed" | "switch" | "release") {
+                duel_tick(&mut a, &mut energy, press(0), true);
+                assert_eq!(world::powers_in(&a.w).unwrap().state(a.caster).unwrap().active(), Some(0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_dead_caster_cannot_finish_the_grab_or_pass_it_to_the_next_life() {
+        let mut a = duel(DOOKU, true);
+        let mut energy = State::new(&tuning(100.));
+        duel_tick(&mut a, &mut energy, press(0), true);
+        assert!(world::powers_in(&a.w).unwrap().state(a.caster).unwrap().is_winding_up(1));
+        a.caster.unit_mut(&mut a.w.sim.store).unwrap().dead = true;
+        duel_tick(&mut a, &mut energy, hold(0), true);
+        let caster = a.caster.unit_mut(&mut a.w.sim.store).unwrap();
+        caster.dead = false;
+        caster.generation += 1.;
+        a.caster.life = caster.generation;
+        for _ in 0..12 { duel_tick(&mut a, &mut energy, let_go(0), true); }
+        assert_eq!(world::powers_in(&a.w).unwrap().log().latest, 0);
+        assert_eq!(world::powers_in(&a.w).unwrap().state(a.caster).unwrap().active(), None);
+    }
+
+    #[test]
+    fn a_hero_change_during_windup_drops_the_plan_and_a_lone_choke_never_starts_it() {
+        let mut a = duel(DOOKU, true);
+        let mut energy = State::new(&tuning(100.));
+        duel_tick(&mut a, &mut energy, press(0), true);
+        assert_eq!(energy.energy, 78.);
+        let input = Forward { power: hold(0), bot: true, prefer: None };
+        for _ in 0..20 {
+            world::forward_in(&mut a.w, &mut NoHost, a.caster.reference(), 1, input, &mut energy, &tuning(100.));
+            world::finish_tick_in(&mut a.w, 1. / 60.);
+        }
+        assert_eq!(world::powers_in(&a.w).unwrap().log().latest, 0);
+        assert_eq!(energy.energy, 78.);
+    }
+
+    #[test]
+    fn a_missed_grab_never_switches_or_retargets_during_windup() {
+        let mut a = duel(EMPEROR, true);
+        let mut energy = State::new(&tuning(100.));
+        duel_tick(&mut a, &mut energy, press(0), true);
+        a.others[0].unit_mut(&mut a.w.sim.store).unwrap().generation += 1.;
+        for _ in 1..=9 { duel_tick(&mut a, &mut energy, hold(0), true); }
+        assert_eq!(world::powers_in(&a.w).unwrap().log().latest, 0);
+        assert_eq!(energy.energy, 78.);
+        duel_tick(&mut a, &mut energy, hold(0), true);
+        assert_eq!(world::powers_in(&a.w).unwrap().state(a.caster).unwrap().active(), Some(0));
+    }
+
     #[test]
     fn a_choked_soldier_stays_held_while_the_wheel_brings_a_cone_that_strikes_it_too() {
         let class = hero(&[STORM, GRIP]);

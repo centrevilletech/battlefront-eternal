@@ -841,7 +841,7 @@ pub(super) fn team_color(same: bool) -> Color {
 /// right edge: its centre and side, measured on that recording at 720 lines (68 pixels square, its
 /// centre 85 pixels in from the right of the 4:3 picture and 2.5 below its middle).
 const CAPTURE_ICON: &str = "hud_flag_timer";
-const CAPTURE_GREY: Color = [192. / 255., 192. / 255., 192. / 255., 1.];
+const NEUTRAL_GREY: Color = [192. / 255., 192. / 255., 192. / 255., 1.];
 const CAPTURE_AT: [f64; 2] = [933., 387.];
 const CAPTURE_SIDE: f64 = 72.5;
 
@@ -854,11 +854,11 @@ fn capture(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32) {
     if texture == 0 {
         return;
     }
-    let shade = |team: u8| if team == 0 { CAPTURE_GREY } else { team_color(team == v.team) };
+    let shade = |team: u8| if team == 0 { NEUTRAL_GREY } else { team_color(team == v.team) };
     let seconds = (f64::from(v.tick) + f64::from(f)) / 60.;
     let top = match c.contested {
         Some(team) if team != 0 && (seconds * 2.).floor() % 2. != 0. => shade(team),
-        _ => CAPTURE_GREY,
+        _ => NEUTRAL_GREY,
     };
     let share = f64::from(c.share.clamp(0., 1.));
     let [x, y] = CAPTURE_AT.map(|at| at - CAPTURE_SIDE / 2.);
@@ -1853,7 +1853,7 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
         (dx.hypot(dy) * r <= r - half).then_some((c, r * dx, r * dy, half))
     });
     for (c, dx, dy, half) in visible.take(128) {
-        let color = team_color(c.team == v.team);
+        let color = if c.team == 0 { NEUTRAL_GREY } else { team_color(c.team == v.team) };
         let texture = p.art(c.icon);
         if let Some(yaw) = c.yaw.filter(|_| texture != 0) {
             // The arrow points up at rest. Turn it on the chart, which already

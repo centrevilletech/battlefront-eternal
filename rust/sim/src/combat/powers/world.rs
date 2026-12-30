@@ -7,6 +7,8 @@
 //! hit. Pushes replace the soldier body's velocity, as the movement step reads
 //! it on the next tick.
 
+mod chain;
+
 use super::cast::{PowerInput, PowerKit, PowerState, PowerStep, Request, MAX_POWERS};
 use super::def::{self, Aura, Area, Cone, Effect, PowerDef, PowerDefError, MAX_AREA_TARGETS};
 use super::effects::{EffectTable, Held};
@@ -231,6 +233,7 @@ struct LifeRow {
     prefer: Option<LifeKey>,
     held: [Option<LifeKey>; MAX_AREA_TARGETS as usize],
     bot_wait: u32,
+    chain: Option<chain::Chain>,
 }
 
 /// The powers of every class and life in one battle.
@@ -630,12 +633,26 @@ impl Powers {
                 prefer: None,
                 held: [None; MAX_AREA_TARGETS as usize],
                 bot_wait: 0,
+                chain: if input.bot && w.ai.battle().is_some_and(|b| b.combat.shared.enhanced_swbf2) {
+                    chain::Chain::new(self.kits[usize::from(kit)].0, &kit_def)
+                } else { None },
             });
         }
         let mut row = slot.unwrap();
         row.state.sync_loaded(&kit_def, &u.combat.weapons);
         row.prefer = input.prefer;
-        let power_input = if input.bot { self.bot_input(w, &mut row, &kit_def, input.power, energy, tuning) } else { input.power };
+        let power_input = if input.bot {
+            let planned = if let Some(mut chain) = row.chain {
+                let trigger = if can_act { input.power } else { PowerInput::default() };
+                let planned = chain.input(w, host, &row, &kit_def, trigger, energy);
+                row.chain = Some(chain);
+                planned
+            } else { None };
+            planned.unwrap_or_else(|| self.bot_input(w, &mut row, &kit_def, input.power, energy, tuning))
+        } else {
+            row.chain = None;
+            input.power
+        };
         let before = row.state;
         let step = row.state.step(&kit_def, power_input, can_act, energy, tuning);
         if kit_def.iter().any(|(idx, _)| !before.is_active(idx) && row.state.is_winding_up(idx)) {
@@ -1054,9 +1071,10 @@ impl Powers {
         !energy.exhausted && energy.energy >= v8math::min(def.cost.energy, tuning.energy_capacity)
     }
 
-    /// Bot power gating: damaging cones follow weapon-AI triggers, auras cast
-    /// only in combat with enough nearby allies, and zero-damage cones or held
-    /// area weapons are never cast by bots.
+    /// Ordinary bot power gating, outside an Enhanced Choke and Lightning
+    /// sequence: damaging cones follow weapon-AI triggers, auras cast only in
+    /// combat with enough nearby allies, and zero-damage cones or held area
+    /// weapons are never cast.
     fn bot_input(&mut self, w: &mut World, row: &mut LifeRow, kit: &PowerKit, trigger: PowerInput, energy: &swbf2::State, tuning: &swbf2::Tuning) -> PowerInput {
         if let Some(index) = trigger.selected {
             if let Some(Effect::Cone(cone)) = kit.get(index).map(|d| d.effect).filter(|e| matches!(e, Effect::Cone(c) if c.damage > 0.0)) {

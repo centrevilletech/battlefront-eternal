@@ -133,10 +133,12 @@ fn shell_textures_to_interface_surface(
 pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
     use bfe_shell::screens::match_pages::value;
     let s = &cfg.settings;
-    let mut playlist: Vec<String> = cfg.playlist.iter().map(bfe_shell::screens::host::rotation_entry).collect();
+    let mut entries: Vec<_> = cfg.playlist.iter().collect();
     if value(s, "mapOrder") == 1 {
-        shuffle(&mut playlist);
+        shuffle(&mut entries);
     }
+    let playlist: Vec<String> = entries.iter().map(|entry| bfe_shell::screens::host::rotation_entry(entry)).collect();
+    let rotation_scenarios = bfe_online::scenario::group(playlist.iter().zip(entries.iter().map(|entry| entry.scenario.as_ref())));
     let units = value(s, "aiUnits").max(0) as u32;
     let hero = bfe_shell::screens::match_pages::hero_rule(s);
     let bots = match (units, value(s, "aiType")) {
@@ -146,6 +148,7 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
     };
     HostOptions {
         playlist,
+        rotation_scenarios,
         bots: Some(bots.to_string()),
         // At the game's own 16 nothing is written, so a host left at the game's settings sends the
         // battle query it always sent.
@@ -217,7 +220,7 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
 
 // Random Order: the playlist once in a random order (a small generator seeded
 // from the clock is enough to deal a playlist).
-fn shuffle(list: &mut [String]) {
+fn shuffle<T>(list: &mut [T]) {
     let mut state = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
@@ -4628,6 +4631,48 @@ mod multiplayer_form_tests {
         let hosted = rules(&cfg);
         assert_eq!(hosted["heroHumansOnly"], 1);
         assert_eq!(hosted["heroAssign"], 1);
+    }
+
+    #[test]
+    fn scenario_rules_follow_host_shuffle_into_the_dedicated_config() {
+        use bfe_online::scenario::Scenario;
+        use bfe_shell::{launch::PlaylistEntry, screens::match_pages::set};
+        let make = |id, label: &str, heroes| {
+            let mut entry = PlaylistEntry::with_family_and_mode(GameFamily::Swbf2, "yard", Some("gcw"), "con");
+            entry.scenario = Some(Scenario { id, label: label.into(), heroes: Some(heroes), ..Scenario::default() });
+            entry
+        };
+        let mut cfg = HostConfig {
+            playlist: vec![make(1, "Day", true), make(2, "Night", false), PlaylistEntry::new("hill", Some("cw"))],
+            ..HostConfig::default()
+        };
+        for shuffle in [0, 1] {
+            set(&mut cfg.settings, "mapOrder", shuffle);
+            let host = host_options_from_shell(&cfg);
+            host.validate().unwrap();
+            let wire = serde_json::to_string(&host).unwrap();
+            assert_eq!(host, serde_json::from_str::<HostOptions>(&wire).unwrap());
+            let saved = host.to_server_config_json(Path::new("."), Path::new("."), 18451, "");
+            let mut server = bfe_server::config::ServerConfig::from_json_value(&saved).unwrap();
+            assert_eq!(server.rotation, host.playlist);
+            for _ in 0..server.rotation.len() {
+                let entry = &server.rotation[0];
+                let base = bfe_server::config::query_for_rotation(entry, &server.ai).unwrap();
+                let query = bfe_server::config::with_ai_settings(&base, &server);
+                match server.active_scenario() {
+                    None => assert!(entry.contains("hill") && !query.contains("heroes=")),
+                    Some(s) => {
+                        assert!(entry.contains("yard"));
+                        assert_eq!(s.label, if s.id == 1 { "Day" } else { "Night" });
+                        assert_eq!(bfe_server::world_worker::parse_admit_options(&query, "").heroes, s.id == 1);
+                    }
+                }
+                server.rotate_to(1);
+            }
+        }
+        cfg.playlist = vec![PlaylistEntry::new("hill", Some("cw"))];
+        let plain = host_options_from_shell(&cfg).to_server_config_json(Path::new("."), Path::new("."), 18451, "");
+        assert!(plain.get("rotationScenarios").is_none());
     }
 
     #[test]

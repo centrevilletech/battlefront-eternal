@@ -110,7 +110,7 @@ impl Sources<'_> {
                 continue;
             }
             let sources = if fill.offset.is_some() { self.paths } else { self.regions };
-            let Some(source) = sources.iter().rev().find(|v| {
+            let Some(source) = sources.iter().find(|v| {
                 v.get("name").and_then(Value::as_str).is_some_and(|name| name.eq_ignore_ascii_case(fill.source.trim()))
             }) else {
                 notes.push(format!("asteroid field '{}' has no active {}",

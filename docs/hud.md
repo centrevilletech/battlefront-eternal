@@ -68,6 +68,8 @@ Received messages keep the Battlefront II HUD font on the spawn screen, pause me
 
 On the Battlefront II spawn screen, messages wrap in the preview column below the turn hint, clear of the class cards. If the wave clock would overlap them, it fits below the messages and above the class name. A narrow window can use the space to the left of the team emblem instead. The scrolling draft uses the page font so the caret stays in view.
 
+While a server waits to start, both games keep chat clear of the waiting line on Select Soldier. After Spawn closes the page, the newest messages and draft sit at the top left above the wave clock. If the last start notice is still visible when the clock appears, it sits below the clock.
+
 Each draw borrows a battle observation from the recording. Health, stamina, map contacts, target bounds and equipment energy interpolate between adjacent 60 Hz samples. Deadlines and message expiry use simulation ticks. The observation supplies team scores, victory conditions, hero health and message audiences. A roster hero uses the ordinary health bar. A hero awarded during play uses the hero meter. Developers can drive the interface with a recorded sequence while the 2005 family is unavailable in the player menu.
 
 The Battlefront (2004) scoreboard moves the shared chat box to the strip above its board ([scoreboard.md](scoreboard.md)).
@@ -75,6 +77,8 @@ The Battlefront (2004) scoreboard moves the shared chat box to the strip above i
 The player list key opens the battle's boards, drawn in the selected look like the 2004 game's themed scoreboard, with the 2005 game's own elements: Team Stats (player points, kills, deaths and flags under the game's column pictures, each team's emblem and headline figure, and the awards), Personal Stats, and in a network battle the player list (name, team, kills and ping). The end of a battle shows them on black after the end display. The local Battlefront II scoreboard keeps the connected player’s profile name and team through death and redeployment. That player appears on the opening score page. In multiplayer, the player list, scoreboard, name tags and kill feed keep human player names through hero changes. Bots playing heroes use the localized hero name. Hero Assault scores each character by the points its mission adds to the killer’s team during the death callback. Team changes outside a death callback have no personal recipient.
 
 A pilot sees hull, throttle, boost and the two current vehicle weapons. A fixed gun uses its own hull, equipment and target. Lock acquisition fills under the projected bracket. The Space Assault display groups the mission's ordered system icons by team, showing hull, optional shields and destruction. It appears online too, from the match records. A system the mission links to another adds its health to that one's icon, as in the 2005 game, and has no icon of its own. When a pilot can land or take off, the vehicle observation supplies the action text. The screen adds the current primary starfighter binding in the selected language. Clearing that binding leaves the action text visible.
+
+In Battlefront II Instant Action, a soldier in reach of a friendly landed starfighter can get the vehicle entry hint in Classic and Enhanced. The hint uses the infantry Use key or controller button. It follows the usual tooltip delay and repeat limit, and fades when the player boards. A nearby gun terminal that takes the same press has priority over the craft.
 
 In Battlefront II one-flag battles, the carrier sees “Take the flag to the enemy base” on the ground or “Take the flag to the marked zone” in Space. The instruction gets eight seconds on the tooltip strip. Time spent in menus, looking at the scoreboard or reading a higher-priority prompt does not count. Control hints resume afterward. The instruction, triangle and cockpit radar crop require Enhanced under AIMING RETICLE. Classic keeps the original small-map marker.
 
@@ -112,8 +116,14 @@ The developer Space Assault start opens the selected family's prepared battle
 screen at admission. A pilot or transport gunner sees the occupied craft's
 hull, airspeed and boost energy, the selected equipment on each seat channel,
 and any acquired target. Heat and finite clips come from the mounted weapon.
-The radar places living fighters on the prepared world chart using its
-map-bounds region. Without a chart it uses the playable bounds. The
+The radar and large map place living fighters on the prepared world chart
+using its map-bounds region. Without a chart they use the playable bounds.
+Friendly fighters and neutral ships show up throughout the chart. Empty
+fighters are neutral grey, while command transports keep their team.
+An enemy appears within the viewer's close scan or forward
+view cone, or when its weapons fire within their reveal range. Altitude
+counts toward distance. The fighter's `MapViewMin` extends its forward scan.
+Flag markers and ship systems remain independent of fighter detection. The
 mission supplies team points, their visibility and the target score. Gauges and
 projected target bounds interpolate consecutive observations of the same life.
 The pilot's landing permission displays the current starfighter binding over

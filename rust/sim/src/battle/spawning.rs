@@ -1102,29 +1102,38 @@ fn spawn_point<W: SpawningWorld + ?Sized>(s: &Store, post: SpawnPost, allied: bo
     [at[0], at[1], at[2], yaw]
 }
 
-/// Where the 2005 game puts a soldier who changes unit at his own team's post `post` (Classic): at one of the
-/// post's own spawn points, as a spawn there is (its spawn path, else its class spawn points, else the post
-/// itself), never where he stood. No draw is spent: of the points no living hull stands over, the one nearest
-/// `near` (where he stood); of two as near, the earlier in the table's order.
-pub(crate) fn change_point(s: &Store, post: Ref<crate::gen::Post>, near: [f64; 3]) -> [f64; 3] {
-    let p = s.post.get(post).expect("a post");
-    let ai = p.ai.as_ref();
-    let path = ai.and_then(|a| a.spawn_path.as_ref()).filter(|path| path.present && !path.points.is_empty()).map(|path| path.points.as_slice());
-    let points = path.or_else(|| ai.map(|a| a.class_spawn_world.as_slice()).filter(|points| !points.is_empty()));
-    let Some(points) = points else { return p.position };
-    let distance = |at: &[f64; 4]| v8math::hypot3(at[0] - near[0], at[1] - near[1], at[2] - near[2]);
-    let mut best: Option<(&[f64; 4], f64)> = None;
-    for at in points {
-        if s.vehicle.iter().any(|(_, v)| v.alive && hull_covers(v, [at[0], at[1], at[2]])) {
+/// The points a soldier who changes unit at `post` may be put at: its spawn path, else its class spawn points.
+fn change_points(s: &Store, post: Ref<crate::gen::Post>) -> &[[f64; 4]] {
+    let ai = s.post.get(post).expect("a post").ai.as_ref();
+    ai.and_then(|a| a.spawn_path.as_ref()).filter(|path| path.present && !path.points.is_empty()).map(|path| path.points.as_slice())
+        .or_else(|| ai.map(|a| a.class_spawn_world.as_slice())).unwrap_or(&[])
+}
+
+/// A Classic unit change uses the nearest point clear of hulls and tight gaps. Ties keep path order.
+/// If every uncovered point is in a gap, keep the nearest uncovered point. If all are covered, use the first.
+pub(crate) fn change_point(w: &mut crate::world::owner::World, post: Ref<crate::gen::Post>, near: [f64; 3]) -> [f64; 3] {
+    let points = change_points(&w.sim.store, post);
+    let Some(&[x, y, z, _]) = points.first() else { return w.sim.store.post.get(post).expect("a post").position };
+    let mut fallback = [x, y, z];
+    let mut nearest = f64::INFINITY;
+    let mut best = None;
+    // Copy one point at a time so the landing check can borrow the world's collision scratch.
+    for i in 0..points.len() {
+        let [x, y, z, _] = change_points(&w.sim.store, post)[i];
+        let at = [x, y, z];
+        let d = v8math::hypot3(x - near[0], y - near[1], z - near[2]);
+        if best.is_some_and(|(_, least)| d >= least) || w.sim.store.vehicle.iter().any(|(_, v)| v.alive && hull_covers(v, at)) {
             continue;
         }
-        let d = distance(at);
-        if best.is_none_or(|(_, least)| d < least) {
+        if d < nearest {
+            nearest = d;
+            fallback = at;
+        }
+        if !super::native_actions::spawn_lands_wedged(w, at) {
             best = Some((at, d));
         }
     }
-    let at = best.map_or(&points[0], |(at, _)| at);
-    [at[0], at[1], at[2]]
+    best.map_or(fallback, |(at, _)| at)
 }
 
 /// Whether a living hull stands over a point: the point in the hull's own frame lies inside its footprint, a

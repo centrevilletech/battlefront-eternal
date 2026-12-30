@@ -3,6 +3,22 @@ use crate::online::{replay::Replay, turrets::Turrets};
 use crate::scene::MapCamera;
 
 impl Cameras {
+    /// The paused camera draws the world from outside the soldier. The next
+    /// player frame selects eyes and scope again from the unchanged zoom.
+    pub(crate) fn free_camera(&mut self, camera: &mut MapCamera, class: usize, eye_fov: Option<f64>) {
+        self.eye_view = false;
+        self.scoped_eye = false;
+        // A scope can temporarily force eyes even when the player chose chase.
+        let eyes = eye_fov.filter(|_| camera.first_person);
+        let fov = eyes.unwrap_or_else(|| {
+            self.definitions
+                .get(class)
+                .and_then(|&id| self.foot_fovs.get(id))
+                .map_or_else(|| bfe_presentation::cameras::soldier::Def::default().third, |fov| fov.third)
+        });
+        camera.fit_free_camera_lens(fov, self.lens, eyes.is_some());
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn frame_infantry(
         &mut self,
@@ -48,8 +64,8 @@ impl Cameras {
                 let nominal = self
                     .definitions
                     .get(receiver.own.class)
-                    .and_then(|&id| self.first_fovs.get(id))
-                    .copied()
+                    .and_then(|&id| self.foot_fovs.get(id))
+                    .map(|fov| fov.first)
                     .unwrap_or(fov);
                 camera.fit_first_person_lens(nominal, fov, self.lens.widen);
             }

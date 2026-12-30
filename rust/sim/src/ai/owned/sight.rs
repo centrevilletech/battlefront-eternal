@@ -110,10 +110,29 @@ pub fn clear_above_unit(w: &mut crate::world::owner::World, world: &mut impl Wor
 
 pub struct F3;
 
+/// Use the cast that clears the shot. Sight rejects other bodies and terrain.
+/// With no body hit the aim point stands.
+pub struct Impact(pub Vector3);
+impl World for Impact {
+    fn cast(&mut self,w:&mut crate::world::owner::World,from:&Vector3,direction:&Vector3,span:f64,ignore:Option<Ref<Body>>)->Option<Option<Ref<Body>>> {
+        let hit=cast_hit(w,from,direction,span,ignore)?;
+        // Match ordnance::impact_at: the blast starts just outside the surface.
+        let [x,y,z]=crate::ordnance::math::add_scaled(hit.point,hit.normal,0.2);
+        self.0=Vector3::new(x,y,z);
+        Some(hit.body)
+    }
+    fn raycast(&mut self,w:&mut crate::world::owner::World,from:&Vector3,direction:&Vector3,span:f64,exclude:&[Member])->bool {
+        F3.raycast(w,from,direction,span,exclude)
+    }
+}
+fn cast_hit(w:&mut crate::world::owner::World,from:&Vector3,direction:&Vector3,span:f64,ignore:Option<Ref<Body>>)->Option<crate::ordnance::world::Hit> {
+    crate::units::native::ordnance_cast_in(w,crate::units::f3::collision_world_in(&w.units),
+        [from.x,from.y,from.z],[direction.x,direction.y,direction.z],span,ignore,false,false)
+}
+
 impl World for F3 {
     fn cast(&mut self,w:&mut crate::world::owner::World,from:&Vector3,direction:&Vector3,span:f64,ignore:Option<Ref<Body>>)->Option<Option<Ref<Body>>> {
-        crate::units::native::ordnance_cast_in(w,crate::units::f3::collision_world_in(&w.units),
-            [from.x,from.y,from.z],[direction.x,direction.y,direction.z],span,ignore,false,false).map(|hit|hit.body)
+        cast_hit(w,from,direction,span,ignore).map(|hit|hit.body)
     }
     fn raycast(&mut self,w:&mut crate::world::owner::World,from:&Vector3,direction:&Vector3,span:f64,exclude:&[Member])->bool {
         crate::units::f3::raycast_in(w,[from.x,from.y,from.z],[direction.x,direction.y,direction.z],span,

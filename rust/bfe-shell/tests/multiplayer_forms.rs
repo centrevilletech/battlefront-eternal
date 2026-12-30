@@ -76,11 +76,96 @@ fn confirm_only_launches_the_server_from_the_start_button() {
         app.host_control(HostControl::Field(field));
         app.host_key("Enter", false);
         assert!(app.take_action().is_none());
+        if field == 6 {
+            assert!(app.host_form.scenario.is_some());
+            app.host_key("Escape", false);
+        }
         assert_eq!(app.host_form.focus, field);
     }
     app.host_control(HostControl::Field(13));
     app.host_key("Enter", false);
     assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))));
+}
+
+#[test]
+fn scenario_editing_is_staged_and_only_the_edited_entry_changes() {
+    let mut app = app();
+    let old = serde_json::to_string(&app.host_config).unwrap();
+    assert!(!old.contains("scenario"));
+    app.host_control(HostControl::Entry(1));
+    app.host_key("Enter", false);
+    app.host_control(HostControl::ScenarioName("North field".into()));
+    app.host_control(HostControl::ScenarioLabel("  Sunrise\u{202e} \n".into()));
+    app.host_key("Tab", false);
+    app.host_key("Tab", false);
+    assert_eq!(app.host_form.focus, 17, "no rule override for a 2004 battle");
+    app.host_control(HostControl::Start);
+    assert!(app.take_action().is_none());
+    app.host_key("Escape", false);
+    assert_eq!(serde_json::to_string(&app.host_config).unwrap(), old);
+
+    app.host_control(HostControl::EditScenario);
+    app.host_control(HostControl::ScenarioName("North field".into()));
+    app.host_control(HostControl::ScenarioLabel("  Sunrise\u{202e} \n".into()));
+    app.host_control(HostControl::SaveScenario { copy: true });
+    assert_eq!(app.host_config.playlist.len(), 5);
+    assert!(app.host_config.playlist[1].scenario.is_none());
+    let saved = app.host_config.playlist[2].clone();
+    let variant = saved.scenario.as_ref().unwrap();
+    assert_eq!(variant.display_name, "North field");
+    assert_eq!(variant.label, "Sunrise");
+    assert_ne!(variant.id, 0);
+    app.host_key("ArrowUp", true);
+    app.host_key("ArrowUp", true);
+    app.host_config = serde_json::from_str(&serde_json::to_string(&app.host_config).unwrap()).unwrap();
+    app.back();
+    app.request_host();
+    assert_eq!(app.host_config.playlist[0], saved);
+    app.host_control(HostControl::EditScenario);
+    app.host_control(HostControl::ScenarioLabel("🌟".repeat(80)));
+    app.host_control(HostControl::SaveScenario { copy: false });
+    let changed = app.host_config.playlist[0].scenario.as_ref().unwrap();
+    assert_eq!(changed.id, variant.id);
+    assert_eq!(changed.label.chars().count(), 28);
+    // Remove the original occurrence before clearing its copy back to an ordinary row.
+    app.host_control(HostControl::Entry(2));
+    app.host_control(HostControl::Remove);
+    app.host_control(HostControl::Entry(0));
+    app.host_control(HostControl::EditScenario);
+    app.host_control(HostControl::ScenarioName(String::new()));
+    app.host_control(HostControl::ScenarioLabel(String::new()));
+    app.host_control(HostControl::SaveScenario { copy: false });
+    assert!(app.host_config.playlist[0].scenario.is_none());
+}
+
+#[test]
+fn scenario_copy_keeps_the_selected_mission_and_gives_each_rule_its_own_id() {
+    let mut app = app();
+    app.host_config.playlist = vec![PlaylistEntry::with_family_and_mode(GameFamily::Swbf2, "yard", Some("cw"), "con")];
+    app.host_control(HostControl::Entry(0));
+    app.host_key("Enter", false);
+    app.host_key("Tab", false);
+    app.host_key("Tab", false);
+    app.host_key("ArrowRight", false);
+    // An explicit "on" and the default "on" would look identical.
+    app.host_control(HostControl::SaveScenario { copy: true });
+    assert_eq!(app.host_config.playlist.len(), 1);
+    assert!(app.host_form.scenario.is_some());
+    assert!(app.host_form.error.is_some());
+    app.host_key("Tab", false);
+    app.host_key("Tab", false);
+    app.host_key("Enter", false);
+    app.host_control(HostControl::EditScenario);
+    app.host_control(HostControl::ScenarioRule(1));
+    app.host_control(HostControl::SaveScenario { copy: true });
+    let variants = &app.host_config.playlist;
+    assert_eq!(variants.len(), 2);
+    assert!(host::same_mission(&variants[0], &variants[1]));
+    let a = variants[0].scenario.as_ref().unwrap();
+    let b = variants[1].scenario.as_ref().unwrap();
+    assert_ne!(a.id, b.id);
+    assert_eq!((a.heroes, b.heroes), (Some(true), Some(false)));
+    assert!(app.take_action().is_none());
 }
 
 #[test]
@@ -170,6 +255,35 @@ fn removing_the_failed_mission_keeps_the_other_battles_in_saved_order() {
     app.host_control(HostControl::Start);
     assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))));
 }
+#[test]
+fn a_mod_refresh_keeps_scenarios_until_their_mission_leaves() {
+    for in_host in [true, false] {
+        let mut app = app();
+        let offers = app.host_offers().0;
+        let mission = offers[0].clone();
+        let other = offers.iter().find(|entry| entry.map != mission.map).unwrap().clone();
+        app.host_config.playlist = vec![mission.clone(), other.clone()];
+        app.host_control(HostControl::Entry(0));
+        for (label, copy) in [("First", false), ("Second", true)] {
+            app.host_control(HostControl::EditScenario);
+            app.host_control(HostControl::ScenarioLabel(label.into()));
+            app.host_control(HostControl::SaveScenario { copy });
+        }
+        let saved = app.host_config.playlist.clone();
+        assert_eq!(saved.len(), 3);
+        assert_ne!(saved[0].scenario.as_ref().unwrap().id, saved[1].scenario.as_ref().unwrap().id);
+        if !in_host {
+            app.stack.retain(|screen| *screen != ScreenId::HostDialog);
+        }
+        assert_eq!(app.stack.contains(&ScreenId::HostDialog), in_host);
+        app.settle_mod_maps();
+        assert_eq!(app.host_config.playlist, saved);
+        app.data.maps.retain(|map| map.id != mission.map);
+        app.settle_mod_maps();
+        assert_eq!(app.host_config.playlist, vec![other]);
+    }
+}
+
 #[test]
 fn saved_mod_battles_wait_for_the_mods_to_be_read() {
     let mut app = app();
