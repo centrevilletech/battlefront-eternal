@@ -1163,14 +1163,14 @@ impl OnlineSpace {
                 health: f.health,
                 max_health: f.max_health,
                 max_speed: f.max_speed,
+                boost_speed: self.meta.data.profiles[f.profile].boost_speed,
                 thrusting: f.thrusting,
                 piloted,
                 pilot_unit: self.pilots[slot],
                 velocity: f.velocity,
                 state: f.state,
                 mobile_spawn: f.mobile_spawn,
-                // Boost speed, trick, bank and gear are not on the wire
-                // (the own craft's trick comes with its prediction).
+                // The trick is not on the wire (the own craft's comes with its prediction).
                 ..Default::default()
             });
         }
@@ -2611,7 +2611,8 @@ pub(crate) mod tests {
     }
 
     /// A joined pilot weaves his craft, and his picture of its wingtips is the one a local
-    /// pilot has: the camera hangs from the craft as predicted, not as the last snapshot had it.
+    /// pilot has: the camera hangs from the craft as predicted, not as the last snapshot had it,
+    /// and both measure its speed against the class's boost speed.
     #[test]
     fn a_joined_pilots_craft_sits_in_his_view_as_a_local_pilots_does() {
         use crate::local::flight_view::{tests::synthetic_fighter_def, Fleet};
@@ -2664,6 +2665,7 @@ pub(crate) mod tests {
                 previous,
                 current: pose_of_fighter(&server),
                 max_speed: profile.max_speed,
+                boost_speed: profile.boost_speed,
                 velocity: server.velocity,
                 state: server.state,
                 ..Default::default()
@@ -2711,14 +2713,7 @@ pub(crate) mod tests {
                 }
             }
         }
-        // How far a wingtip's movement in the picture changes from one drawn frame to the next.
-        let shake = |tips: &[[f64; 2]]| {
-            let mut jerks: Vec<f64> = tips.windows(5).map(|w| (w[4][0] - 2.0 * w[2][0] + w[0][0]).hypot(w[4][1] - 2.0 * w[2][1] + w[0][1])).collect();
-            jerks.sort_by(f64::total_cmp);
-            [jerks[jerks.len() / 2], jerks[jerks.len() * 99 / 100], jerks[jerks.len() - 1]]
-        };
         let apart = tips[0].iter().zip(&tips[1]).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).fold(0.0, f64::max);
-        println!("JOINED VIEW bank {steepest:.3} apart {apart:.3} px, shake p50/p99/max local {:.3?} joined {:.3?}", shake(&tips[0]), shake(&tips[1]));
         assert!(steepest > 0.15, "the craft never leaned");
         assert!(apart < 1.0, "the joined pilot's craft is {apart} pixels from where a local pilot sees his");
     }
