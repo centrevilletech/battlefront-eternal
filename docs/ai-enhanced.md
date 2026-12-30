@@ -153,8 +153,9 @@ The bots of a side attack a post from what their own soldiers met on the way
   go in together for 22 s. With fewer than two who can fall back, all within 130
   m of the post go in from where they are. They stop only for an enemy within 10
   m (12 m in the 2005 game), and go on when he is farther than that. A gathering
-  that ends with nobody free to go in is no push. After two pushes in a row that
-  nobody got in with, those beyond four draw another post.
+  that ends with nobody free to go in is no push. If nobody gets in on two
+  successive pushes, the nearest four keep attacking. Of the others, only the
+  farthest soldier more than 60 m away and out of combat draws another post.
 - **A post taken past an enemy** in the last 20 s keeps its nearest soldiers for
   25 s, 3 in the 2004 game and 4 in the 2005 game. The others go on at once. A
   post nobody defended keeps nobody.

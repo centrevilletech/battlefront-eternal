@@ -225,6 +225,14 @@ fn group(force: usize, round: usize) -> Option<usize> {
     (force >= 3 && round >= 2).then(|| (force / 3).clamp(2, 4).min(round))
 }
 
+/// After two failed pushes keep the nearest four on the attack. Of the rest only the farthest
+/// soldier outside the approach and out of combat may be sent elsewhere. The force is nearest first.
+fn spare_attacker(force: &[(f64, usize)], fights: impl Fn(usize) -> bool) -> Option<usize> {
+    force.iter().skip(ENOUGH as usize).rev()
+        .find(|&&(away, character)| away > APPROACH && !fights(character))
+        .map(|&(_, character)| character)
+}
+
 fn flat(a: Vec3, b: Vec3) -> f64 {
     v8math::hypot(a.x - b.x, a.z - b.z)
 }
@@ -601,10 +609,7 @@ impl Core {
                 attack.thrown_back = 0;
                 attack.shunned_until = now + SHUNNED;
                 w.sort_recruits(&mut force);
-                // Keep pressure at the door. Only send the farthest unengaged reserve elsewhere.
-                if let Some(&(_, character)) = force.iter().skip(ENOUGH as usize).rev()
-                    .find(|&&(away, character)| away > APPROACH && !self.fights(character))
-                {
+                if let Some(character) = spare_attacker(&force, |c| self.fights(c)) {
                     self.objectives_request(w, d, character, true, Some(post));
                 }
             }
@@ -816,6 +821,16 @@ mod tests {
         assert_eq!([(8, 8), (12, 12), (20, 20), (9, 2)].map(|(force, round)| group(force, round)), [Some(2), Some(4), Some(4), Some(2)]);
         // One who could go, or nobody to keep the enemy busy: they gather instead.
         assert_eq!([(8, 0), (8, 1), (2, 2)].map(|(force, round)| group(force, round)), [None; 3]);
+    }
+
+    #[test]
+    fn a_failed_attack_keeps_the_front_and_releases_only_one_distant_reserve() {
+        let force = [(10.0, 8), (20.0, 7), (30.0, 6), (50.0, 5), (60.0, 4), (70.0, 3), (80.0, 2), (90.0, 1)];
+        assert_eq!(spare_attacker(&force[4..], |_| false), None, "keep four even if far away");
+        assert_eq!(spare_attacker(&force[..5], |_| false), None, "keep everyone on the approach");
+        assert_eq!(spare_attacker(&force, |c| c <= 3), None, "leave those fighting alone");
+        assert_eq!(spare_attacker(&force, |c| c == 1), Some(2));
+        assert_eq!(spare_attacker(&force, |_| false), Some(1));
     }
 
     #[test]
