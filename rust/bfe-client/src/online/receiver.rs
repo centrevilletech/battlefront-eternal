@@ -1100,13 +1100,8 @@ impl Receiver {
         self.facts_complete = Some(at);
         let world_tick = f64::from(at);
         let mut seen = [false; l::SLOTS];
-        for row in world.semantic_rows(&self.bounds) {
-            let kind = row[r::KIND] as u32;
-            if !matches!(kind, k::SOLDIER | k::DROIDEKA) {
-                continue;
-            }
-            let id = row[r::ID] as u32;
-            let Some(&index) = self.indices.get(&(kind, id)) else {
+        for row in world.body_rows(&self.bounds) {
+            let Some(&index) = self.indices.get(&(row[r::KIND] as u32, row[r::ID] as u32)) else {
                 continue;
             };
             seen[index] = true;
@@ -3514,6 +3509,28 @@ mod tests {
             assert_eq!(receiver.record(k::SOLDIER, 10., 1.), None, "late part removal reconciled swbf2={swbf2}");
             let untouched = receiver.record(k::SOLDIER, 11., 1.).expect("newer partial soldier kept");
             assert!(untouched[r::POSITION] > 70., "newer partial tick preserved swbf2={swbf2}");
+
+            // 3. The late last part of the tick soldier 11 died in arrives after he is back in
+            // a new life: the old death must not touch the new life.
+            let mut died = vec![soldier(0., 11., 1., 1., 7., 80.)];
+            died.extend(padding(300.));
+            died.push(soldier(80., 9., 1., 1., 7., 31.));
+            let died = send(&WireSnapshot { tick: 27., epoch: 1., world: vec![], slots: died }, Some(&delayed_snap));
+            let mut back = vec![soldier(0., 11., 2., 1., 0., 120.)];
+            back.extend(padding(400.));
+            let back = send(&WireSnapshot { tick: 30., epoch: 1., world: vec![], slots: back }, Some(&delayed_snap));
+            assert!(died.len() > 1 && back.len() > 1);
+            for part in &died[..died.len() - 1] {
+                receiver.message(false, part, 400.);
+            }
+            assert_eq!(receiver.record(k::SOLDIER, 11., 1.).unwrap()[r::STATE], 7.);
+            receiver.message(false, &back[0], 450.);
+            receiver.message(false, died.last().unwrap(), 451.);
+            receiver.message(false, &own(27., 18., 1.), 452.);
+            assert_eq!(receiver.fault, None, "swbf2={swbf2}");
+            assert_eq!(receiver.facts_complete, Some(27), "swbf2={swbf2}");
+            let reborn = receiver.record(k::SOLDIER, 11., 2.).expect("the new life stays");
+            assert!(crate::online::mission::snapshot_body_alive(reborn), "swbf2={swbf2}");
         }
     }
 
