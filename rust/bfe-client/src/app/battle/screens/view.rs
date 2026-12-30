@@ -1633,6 +1633,11 @@ mod tests {
             crew[r::SEAT_VEHICLE_ID] = 7.;
             crew[r::SEAT_VEHICLE_GENERATION] = 3.;
             receiver.insert_fact(k::SOLDIER, crew);
+            // A network battle: his health is of his newest correction, not of the battle's clock.
+            receiver.own.tick = 40.;
+            let team = |name: &str| bfe_sim::wire::mission::Team { name: name.into(), icons: Vec::new(), classes: Vec::new() };
+            let roster = bfe_sim::wire::mission::Roster { teams: [team("rep"), team("cis")] };
+            receiver.mission = Some(Box::new(crate::online::mission::Mission::new(&roster, |_| None)));
 
             for (large, viewer_yaw, expected_forward) in [
                 (true, FRAC_PI_2, large_forward),
@@ -1644,7 +1649,7 @@ mod tests {
                 }
                 let obs = Observation {
                     admission: std::sync::Arc::new(mission::Admission { teams: Default::default() }),
-                    tick: 1,
+                    tick: 43,
                     score: bfe_sim::battle::script::MissionScore {
                         script_tick: 1,
                         teams: [0, 0],
@@ -1723,6 +1728,7 @@ mod tests {
                     0.,
                     |_, _| false,
                     |view| {
+                        assert_eq!((view.tick, view.health_tick), (43, Some(40)));
                         let contact = view
                             .contacts
                             .iter()
