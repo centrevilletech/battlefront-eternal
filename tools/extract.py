@@ -1877,9 +1877,15 @@ def write_cape(data, models, skeletons, unit_class, out):
     return {p["texture"] for p in cape["parts"]}
 
 
-def write_root_scales(data, units, out):
-    """Keep animation scale separate from the unit definitions used by the simulation."""
+def write_root_scales(data, units, out, *, whole=False):
+    """Keep animation scale separate from the unit definitions used by the simulation.
+    With `whole`, an archive without one of the units is refused: a damaged or replaced
+    file would otherwise leave a side marked as done without its scales."""
     classes = entity_classes(data)
+    if whole:
+        lacking = sorted(name for name in units if name not in classes and name.lower() not in classes)
+        if lacking:
+            raise ValueError(f"no class {', '.join(lacking)} in its archive")
     key = property_name(fnv1a("SkeletonRootScale"))
     scales = {}
     for name, unit in units.items():
@@ -1914,7 +1920,7 @@ def add_actor_drawings():
                     continue
                 data = read_archive(side_archive(path.parent.name))
                 if scales:
-                    write_root_scales(data, units, path.parent)
+                    write_root_scales(data, units, path.parent, whole=True)
                 if not worn:
                     continue
                 models, skeletons = {}, {}
