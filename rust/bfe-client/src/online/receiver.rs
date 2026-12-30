@@ -1600,6 +1600,11 @@ impl Receiver {
                 }
                 continue;
             }
+            if kind == k::TURRET {
+                if let Some(space) = self.space_online.as_mut() {
+                    space.receive_gun(row[r::BUILDING] as usize, row[r::STATE], row[r::TEAM], row[r::HEALTH]);
+                }
+            }
             if kind > k::REMOTE {
                 continue;
             }
@@ -3154,6 +3159,42 @@ mod tests {
                 assert_eq!(row.map(|f| &f.bytes[..f.length]), expected);
                 assert_eq!(receiver.building_looks[5], Some(0), "visibility must leave the built collision look in place");
             }
+        }
+    }
+
+    // A gun's death comes only in its own record: the server's building
+    // summaries leave guns out. Before, the Space frame kept such a gun alive,
+    // and it stayed on the screen where its destroyed frigate had been.
+    #[test]
+    fn a_space_gun_stands_and_falls_with_its_own_record() {
+        use bfe_sim::gen::{WireClass, WireEntry, WireSlot, WireSnapshot};
+        use bfe_sim::wire::{codec::{own_datagram_into, OwnParts, Writer}, revisions as rev};
+        let (meta, _) = crate::online::space_receiver::tests::test_meta();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.registry, receiver.welcomed) = (true, true);
+        receiver.network.borrow_mut().admit_swbf2();
+        receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(rev::WRITES_SPACE), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+        receiver.space = Some(crate::local::space::History::new(meta.counts));
+        receiver.space_online = Some(Box::new(crate::online::space_receiver::OnlineSpace::new(meta, PositionBounds::default())));
+        let mut base: Option<WireSnapshot> = None;
+        // Its state (1 built, 2 destroyed), its health and what the frame shows.
+        for (tick, state, health) in [(3., 1., 2500.), (6., 2., 0.), (9., 2., 0.), (12., 1., 2500.)] {
+            let entry = WireEntry { cls: WireClass::Turret, entity_id: 40., generation: 1., class_id: 7., team: 1., seat_slot: -1.,
+                health, state, ..Default::default() };
+            let now = WireSnapshot { tick, epoch: 1., slots: vec![WireSlot { slot: 4., entry }], world: vec![] };
+            let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+            for part in encoder.encode(&now, base.as_ref(), 3., PositionBounds::LEGACY.width()).unwrap() {
+                receiver.message(false, part, tick * 50.);
+            }
+            let mut own = Writer::default();
+            own_datagram_into(&mut own, OwnParts { epoch: 1., tick, interval: 3., baseline: base.as_ref().map_or(0., |b| b.tick),
+                ack: 0., second: false, count: 1., correction: None, summaries: None, cosmetics: None }).unwrap();
+            receiver.message(false, &own.0, tick * 50.);
+            assert_eq!(receiver.fault, None);
+            let gun = receiver.space.as_ref().unwrap().latest().unwrap().turrets[0];
+            assert_eq!((gun.building, gun.alive, gun.health), (7, state == 1., Some(health as f32)), "tick {tick}");
+            base = Some(now);
         }
     }
 

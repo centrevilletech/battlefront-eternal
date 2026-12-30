@@ -1042,6 +1042,10 @@ clip time was zero; paused: the elapsed ticks at the pause; stopped: 0). A
 client derives every animated frigate and prop from the authority tick, with no
 per-frigate transforms. Sent whole on any change.
 
+**A gun's state in Space** comes in its own turret record, as on the ground
+(built, destroyed, health, team). The building summaries leave guns out, so a
+client must not read a missing summary as a gun that stands.
+
 **Space ordnance and bursts, `0x0214`** (kind 20, revision 1, required in Space
 matches). Two shared world fields:
 

@@ -762,27 +762,30 @@ impl OnlineSpace {
         let Some(look) = ["built", "destroyed", "unbuilt"].iter().position(|name| *name == state.1) else {
             return;
         };
-        let alive = look == 0;
         let health = state.2.filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0) as f32;
         let team = state
             .3
             .filter(|v| v.is_finite() && (0.0..=255.0).contains(v))
             .map_or(0u8, |v| v as u8);
-        let prev_max = self
-            .building_states
-            .get(slot)
-            .and_then(|s| s.map(|b| b.max_health))
-            .unwrap_or(0.0);
-        if let Some(entry) = self.building_states.get_mut(slot) {
-            *entry = Some(BuildingWireState {
-                alive,
-                look: look as u8,
-                team,
-                health,
-                max_health: prev_max.max(health).max(1.0),
-            });
-        }
-        if let Some(bidx_u16) = alive.then(|| u16::try_from(bidx).ok()).flatten() {
+        self.note_building(slot, bidx, look as u8, team, health);
+    }
+
+    /// A gun's own record: the server sends no building summary for a gun, so
+    /// this says whether it stands (`state` 0 unbuilt, 1 built, 2 destroyed).
+    pub fn receive_gun(&mut self, building: usize, state: f64, team: f64, health: f64) {
+        let Some(&slot) = self.meta.building_by_index.get(&building) else { return };
+        let look = match state as u32 { 1 => 0, 2 => 1, _ => 2 };
+        let team = if (0.0..=255.0).contains(&team) { team as u8 } else { 0 };
+        let health = if health.is_finite() { health.max(0.0) as f32 } else { 0.0 };
+        self.note_building(slot, building, look, team, health);
+    }
+
+    fn note_building(&mut self, slot: usize, building: usize, look: u8, team: u8, health: f32) {
+        let alive = look == 0;
+        let Some(entry) = self.building_states.get_mut(slot) else { return };
+        let prev_max = entry.map_or(0.0, |b| b.max_health);
+        *entry = Some(BuildingWireState { alive, look, team, health, max_health: prev_max.max(health).max(1.0) });
+        if let Some(bidx_u16) = alive.then(|| u16::try_from(building).ok()).flatten() {
             for seen in &mut self.seen_deaths[..self.seen_death_len] {
                 if seen.is_some_and(|s| s.is_building && s.class_idx == bidx_u16) {
                     *seen = None;
