@@ -197,7 +197,7 @@ struct Pending {
 // CombatCapture.emit keeps the validated payload at its original callback
 // point. Publication borrows these bytes without a host round trip.
 #[derive(Clone, Debug)]
-struct Saved { fact: crate::gen::WireJournalFact, payload: [u8;900], length: usize }
+struct Saved { fact: crate::gen::WireJournalFact, payload: [u8;900], length: usize, repeat: bool }
 fn same_key(a: f64, b: f64) -> bool {
     a == b || a.is_nan() && b.is_nan()
 }
@@ -235,9 +235,13 @@ impl Capture {
     pub fn commit(&mut self, key: f64, fact: crate::gen::WireJournalFact, payload: &[f64]) -> bool {
         if payload.len() > 900 { return false; }
         let Some(entry) = self.pending.iter_mut().find(|p| same_key(p.key,key)) else { return false };
-        let mut saved=Saved {fact,payload:[0;900],length:payload.len()};
+        let mut saved=Saved {fact,payload:[0;900],length:payload.len(),repeat:false};
         for (target,&byte) in saved.payload.iter_mut().zip(payload) {*target=jsrt::to_uint32(byte) as u8;}
         entry.saved=Some(saved);true
+    }
+    /// One record now stands for a whole blast, so a lost packet must not lose it.
+    pub(crate) fn repeat(&mut self, id: f64) {
+        if let Some(saved) = self.pending.iter_mut().rev().find(|p| p.key == id).and_then(|p| p.saved.as_mut()) { saved.repeat = true; }
     }
     pub(crate) fn len(&self)->usize {self.pending.len()}
     pub(crate) fn publish(&self, events: &mut super::journal::Events) {
@@ -245,7 +249,7 @@ impl Capture {
             let fact = &saved.fact;
             events.emit_raw(fact.id,fact.generation,fact.tick,fact.schema,&saved.payload[..saved.length],super::cosmetics::View {
                 schema:fact.schema,position:fact.has_position.then_some(fact.position),
-                owner:super::cosmetics::Owner {tag:fact.owner_tag,value:fact.owner},speed:fact.speed,life:fact.life,..Default::default() });
+                owner:super::cosmetics::Owner {tag:fact.owner_tag,value:fact.owner},speed:fact.speed,life:fact.life,repeat:saved.repeat,..Default::default() });
         }}
     }
     pub fn dynamic(&mut self, fact:crate::gen::WireDynamicFact) -> bool {

@@ -63,7 +63,8 @@ pub struct Drain<'a> {
     pub recon_definitions: &'a super::recon::Definitions, // matrix-b
     pub tick: f64,
     pub group_infantry_fire: bool,
-    pub last_blast: Option<InfantryBlast>,
+    /// The blast of the last infantry cue, and that cue's record ID.
+    pub last_blast: Option<(InfantryBlast, f64)>,
     /// The presentation capture over the wire's combat capture, when
     /// the host publishes one.
     pub capture: Option<&'a Capture>,
@@ -527,11 +528,13 @@ impl Drain<'_> {
                             fire,
                             position: e.position,
                         };
-                        if self.last_blast == Some(blast) {
+                        if let Some((_, id)) = self.last_blast.filter(|(last, _)| *last == blast) {
                             // Keep later projectile and feedback IDs stable.
                             capture.allocate(context)?;
+                            capture.repeat(context, id)?;
                             return Ok(());
                         }
+                        let id = capture.next_id(context)?;
                         // The on-foot mount, seat, repair and melee fields
                         // all have their default values for an ordinary round.
                         if capture.emit(context, self.tick, "shot", 0.0, &[
@@ -542,7 +545,7 @@ impl Drain<'_> {
                             ("weaponId", Token::Number(weapon_id)),
                             ("position", Token::Vector(Some(e.position))),
                         ])? {
-                            self.last_blast = Some(blast);
+                            self.last_blast = Some((blast, id));
                         }
                         return Ok(());
                     }
@@ -1576,6 +1579,9 @@ mod tests {
             }).unwrap();
             let cues = events.cosmetics();
             assert_eq!(cues.len(), if compact { 5 } else { 12 });
+            // Only the blast that several pellets share is worth a second copy.
+            assert_eq!(cues.iter().map(|cue| cue.view.repeat).collect::<Vec<_>>(),
+                (0..cues.len()).map(|at| compact && at == 0).collect::<Vec<_>>());
             let mut decoded = Vec::new();
             for cue in cues {
                 bfe_presentation::network::read::recorded_cosmetic(

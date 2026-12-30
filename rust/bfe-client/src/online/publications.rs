@@ -176,6 +176,26 @@ impl Recent {
 mod tests {
     use super::*;
 
+    /// A server sends the cue of a blast twice. It must flash and sound once.
+    #[test]
+    fn the_second_copy_of_a_cue_is_dropped_even_in_a_later_frame() {
+        let mut fields = Publications::default();
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = f64::from(k::COMBAT);
+        row[r::SCHEMA] = 8.;
+        (row[r::ID], row[r::GENERATION], row[r::TICK]) = (40., 1., 100.);
+        let cue = br#"{"kind":"shot","ownerId":9,"weaponId":1}"#;
+        fields.push(&row, cue);
+        assert_eq!(fields.iter().count(), 1);
+        fields.clear();
+        fields.push(&row, cue);
+        assert_eq!(fields.iter().count(), 0);
+        // IDs may skip: the pellets of a blast use up theirs.
+        row[r::ID] = 48.;
+        fields.push(&row, cue);
+        assert_eq!(fields.iter().count(), 1);
+    }
+
     #[test]
     fn tow_flags_belong_to_the_source_life_and_end_at_retirement_or_epoch_change() {
         let mut fields = Publications::default();
