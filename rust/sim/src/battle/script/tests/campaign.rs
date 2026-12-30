@@ -1080,3 +1080,34 @@ fn prepared_kamino_campaign() {
     let host = w.mission_view().unwrap().host;
     panic!("spawn {spawned:?}, objectives {:?}, diagnostics {:?}", host.objectives, host.diagnostics);
 }
+
+#[test]
+fn killing_a_placed_flag_removes_it_from_play_and_publication() {
+    use crate::battle::ctf::{Ctf, FlagHome};
+    let ret = abc(27, 0, 1, 0);
+    let setup = chunk(&[abx(5, 0, 0), abx(1, 1, 1), abc(25, 0, 2, 1), ret],
+        &["KillObject", "banner"], &[], 0, &[]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup]);
+    let mut w = synthetic_world();
+    let (unit, soldier) = spawn_soldier(&mut w, 1., true);
+    if let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(unit).unwrap().soldier {
+        body.position = [0.; 3];
+    }
+    let ctf = Ctf::new(vec![], vec![FlagHome { name: "banner".into(), team: 2., ..Default::default() }]);
+    let objects = vec![NamedObject { object: ObjectHandle::Flag(0), name: Some("banner".into()), class: None }];
+    let params = ModeParameters { command_limit: DEFAULT_SCRIPT_COMMAND_LIMIT, timer_limit: DEFAULT_SCRIPT_TIMER_LIMIT,
+        score_limit: None, time_limit: None };
+    let mut rules = ScriptRules::with_goal_handles(probe_chain("remove", &script),
+        ScriptRulesConfig::strict(1), w.goal_handles()).unwrap();
+    apply_load_setup_to_world(&rules.run_load().unwrap().clone(), &mut w);
+    w.prepare_script_rules("con", params, rules).unwrap();
+    prepare_mission_tail(&mut w);
+    f4_tail::select_rules_with_ctf(&mut w, GameFamily::Swbf2, "con", params, objects, Some(Box::new(ctf))).unwrap();
+    tick_world(&mut w, 0.);
+    tick_world(&mut w, 0.5);
+    let mut sights = Vec::new();
+    w.flag_sights(&mut sights);
+    assert!(sights.is_empty(), "{sights:?}");
+    assert_flags_on_the_wire(&w, &[]);
+    assert_eq!(w.event_rules().unwrap().ctf().unwrap().carried_by(soldier), None);
+}

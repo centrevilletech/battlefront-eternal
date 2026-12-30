@@ -112,6 +112,11 @@ static collision shared by clients and the host includes the shapes of
 props placed along paths. Reprepare the maps on both ends. The authored
 collision masks apply. The wire layout is unchanged.
 
+**Mission flags after Preview 506.** In `bfe-sim-69`, when a Battlefront II
+mission without flag gameplay kills a placed flag, it leaves play and the
+host stops publishing it. Flag games still send it home on capture.
+The wire layout is unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire
