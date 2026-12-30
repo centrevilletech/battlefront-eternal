@@ -198,6 +198,11 @@ pub struct Sender {
     // Instant Action's lead: one tick above the local world's next tick,
     // raised a tick when the world takes a command late.
     local: bool,
+    heard: Heard,
+    /// For how many more commands the triggers stay up after the server released them.
+    triggers_up: u32,
+    /// The primary and the secondary one.
+    triggers: [Trigger; 2],
     extra: f64,
     cooldown: u32,
     calm: u32,
@@ -212,6 +217,12 @@ pub struct Sender {
     // pass before lateness may raise the margin again, and on-time ticks in a row.
     lead_cooldown: f64,
     lead_calm: f64,
+    /// The tick the newest command would be stamped for without the cap of 30 ticks past the newest state.
+    /// In a silence the cap holds the stamps back.
+    meant: f64,
+    /// The first command after the capped ones and after those made while his commands were being lost. All these reach
+    /// the server late because of the silence, so their lateness must not raise the margin.
+    margin_from: f64,
     /// Commands the server ran after the tick they were stamped for, and by how many ticks in all.
     pub late: u64,
     pub late_ticks: f64,
@@ -320,6 +331,13 @@ impl PendingInfantry {
         HeldInfantry { forward, right, controls }
     }
 }
+/// The player is alive and moves by himself (walking, rolling or on a jetpack): not in a vehicle, turret or ship,
+/// and not steering a remote droid or rocket.
+fn on_foot(receiver: &Receiver) -> bool {
+    let own = &receiver.own;
+    own.alive && !own.removed && own.vehicle == 0. && own.mount.is_none() && own.remote.is_none()
+        && own.flight.is_none() && own.body_schema != bfe_sim::wire::space::OWN_BODY_SCHEMA && !receiver.space_mounted()
+}
 fn wrap_delta(delta: f64) -> f64 {
     delta.sin().atan2(delta.cos())
 }
@@ -332,6 +350,51 @@ pub(crate) fn local_on_foot(receiver: &Receiver) -> bool {
 }
 /// The furthest ahead of the server an online command may be stamped (the client's 24 ticks).
 const ONLINE_MAX_LEAD: f64 = 24.;
+/// The server releases a player's keys when it has received nothing from him for this many ticks (half a second).
+const SILENT_TICKS: f64 = 30.;
+/// The server sends a player his own state every third tick.
+const STATE_TICKS: f64 = 3.;
+/// How many commands the triggers stay up after a silence. The screen can be a tick or two past the first new command,
+/// and a round fired on a tick already drawn would not be seen.
+const TRIGGERS_UP: u32 = 3;
+/// The keys that move a soldier, and the presses that do.
+const CUT_OFF_HOLDS: u32 = 1 << ClientHeld::Forward as u32 | 1 << ClientHeld::Backward as u32 | 1 << ClientHeld::Right as u32
+    | 1 << ClientHeld::Left as u32 | 1 << ClientHeld::Space as u32 | 1 << ClientHeld::Sprint as u32;
+const CUT_OFF_PRESSES: u32 = 1 << crate::generated_input::ClientAction::Jump as u32 | 1 << ROLL as u32;
+/// A press he made and let go of while the triggers had to stay up is sent if they may go down within this many commands,
+/// a third of a second. States need part of that to come back. A press older than that is forgotten.
+const PRESS_WAITS: u32 = 20;
+/// One trigger of the soldier, as the player holds it and as his commands may say it.
+#[derive(Clone, Copy, Default)]
+struct Trigger {
+    /// He held it in the last command.
+    down: bool,
+    /// The same hold was down in a silence. The server has released it, so it counts as let go until he presses again.
+    spent: bool,
+    /// He has changed the weapon during that hold, so `repeats` may be about another one.
+    changed: bool,
+    /// He pressed it while it had to stay up, and the press is still to be sent: for how many more commands, once he
+    /// lets go of it.
+    waiting: u32,
+    /// The weapon it fires goes on by itself for as long as it is held (see [`Sender::note_repeating`]).
+    repeats: bool,
+}
+/// What the server's states say about which of the player's commands reach it.
+#[derive(Default)]
+struct Heard {
+    /// The newest command the server has applied, and roughly the tick on which it did.
+    sequence: f64,
+    tick: f64,
+    /// The tick of the newest state, and of the first state after the last gap in them.
+    state: f64,
+    back: f64,
+    /// The stamp of the first command made after that gap (0: none yet). No state before this tick can report it.
+    asked: f64,
+    /// The round trip in ticks.
+    trip: f64,
+    /// By the newest state it had released his keys (`let_go`).
+    released: bool,
+}
 // ClientCommand.held bit order, then a pilot's boost and roll lock (the
 // world's own keys for them), which only a craft's command carries. A 2005
 // soldier's sprint on foot uses the boost code; his own levels
@@ -417,6 +480,9 @@ impl Sender {
             frame_tick: 0.,
             last_ack: f64::NEG_INFINITY,
             local: false,
+            heard: Heard::default(),
+            triggers_up: 0,
+            triggers: Default::default(),
             extra: 0.,
             cooldown: 0,
             calm: 0,
@@ -426,6 +492,8 @@ impl Sender {
             acked_server_tick: 0.,
             lead_cooldown: 0.,
             lead_calm: 0.,
+            meant: 0.,
+            margin_from: 0.,
             late: 0,
             late_ticks: 0.,
             per_count: 0.,
@@ -513,7 +581,7 @@ impl Sender {
             self.late += 1;
             self.late_ticks += late;
             self.lead_calm = 0.;
-            if self.lead_cooldown == 0. {
+            if self.lead_cooldown == 0. && self.acked >= self.margin_from {
                 self.extra = (self.extra + late).min(ONLINE_MAX_LEAD);
                 self.lead_cooldown = 30.;
             }
@@ -681,6 +749,9 @@ impl Sender {
             self.last_acked_infantry = HeldInfantry::default();
             self.last_tick = 0.;
             self.ahead = 0.;
+            (self.heard.tick, self.heard.back, self.heard.asked) = (receiver.own.tick, receiver.own.tick, 0.);
+            (self.heard.released, self.triggers_up) = (false, 0);
+            for trigger in &mut self.triggers { (trigger.spent, trigger.changed, trigger.waiting) = (false, false, 0); }
         }
         let mut n = 0;
         for at in 0..self.edge_count {
@@ -712,10 +783,96 @@ impl Sender {
         let mut ignored = [0.; 2];
         let _ = self.owner.run(op::OUTBOUND_ACK, &mut Words::new(&[receiver.ack]), &mut Output { values: &mut ignored, at: 0 });
         self.history.acknowledge(receiver.corrected_sequence);
+        self.hear(receiver);
         while self.pointer_count != 0 && self.pointers[self.pointer_at].sequence <= receiver.corrected_sequence {
             self.pointer_at = (self.pointer_at + 1) % 128;
             self.pointer_count -= 1;
         }
+    }
+    /// Reads from the newest state whether the server receives the player's commands.
+    fn hear(&mut self, receiver: &Receiver) {
+        let (sequence, state) = (receiver.corrected_sequence, receiver.own.tick);
+        if !on_foot(receiver) {
+            self.heard = Heard { sequence, tick: state, state, back: state, asked: 0., trip: self.heard.trip, released: false };
+            self.triggers_up = 0;
+            return self.history.heard();
+        }
+        let back = state > self.heard.state + 2. * STATE_TICKS;
+        let news = sequence != self.heard.sequence;
+        // Another gap says nothing new while the server has his keys released and reports no command since. Were each one
+        // to start the wait again, a link that lets single states through would never show that his commands are lost.
+        if back && (news || !self.heard.released) { (self.heard.back, self.heard.asked) = (state, 0.); }
+        self.heard.state = state;
+        if news {
+            // After a gap this state may report a command applied long before it. One command is made every tick, so
+            // counting back from the newest one gives the tick it was applied on.
+            let meant = self.meant - (f64::from(self.sequence) - sequence);
+            self.heard.sequence = sequence;
+            self.heard.tick = if back { meant.min(state) } else { state };
+        }
+        let released = self.let_go(receiver);
+        if released && !self.heard.released { self.triggers_up = TRIGGERS_UP; }
+        self.heard.released = released;
+        if released {
+            self.history.let_go(if self.deaf() { f64::INFINITY } else { state });
+        } else if news {
+            self.history.heard();
+        }
+    }
+    /// Whether the server had released the soldier's keys by the newest state: it has applied no new command for half a
+    /// second. A command that has arrived but is not applied yet shows in the next state, hence the three ticks.
+    fn let_go(&self, receiver: &Receiver) -> bool {
+        !self.local && on_foot(receiver) && receiver.own.tick + STATE_TICKS > self.heard.tick + SILENT_TICKS
+    }
+    /// Whether the player's commands are being lost: states have kept coming for longer than a round trip, and past the
+    /// stamp of a command, and none reports it.
+    fn deaf(&self) -> bool {
+        let Heard { state, back, asked, trip, .. } = self.heard;
+        asked != 0. && state > asked.max(back + trip + self.extra) + 2. * STATE_TICKS
+    }
+    /// Whether the server may no longer receive the soldier's commands. Either its states show that they are lost, or
+    /// nothing at all has come from it for so long that it has released his keys if they are. The second holds whatever
+    /// the last state said: it may have come alone.
+    fn cut_off(&mut self, receiver: &Receiver, rtt: f64, now: f64) -> bool {
+        self.heard.trip = rtt.clamp(0., 1000.) * 0.06;
+        if self.local || !on_foot(receiver) { return false; }
+        self.let_go(receiver) && self.deaf() || receiver.silent_ticks(now) > SILENT_TICKS + STATE_TICKS
+    }
+    /// Settles the two triggers for one command. `up`: they have to stay up in it. A hold that was down while they were is
+    /// over for the server, and for a weapon that acts once on each press it may not become a second press: it stays up
+    /// until he presses again. Only a gun that fires for as long as it is held goes on by itself. A press he makes while
+    /// they are up is sent afterwards, unless he let go of it long before.
+    fn settle_triggers(&mut self, c: &mut ClientCommand, up: bool) {
+        use crate::generated_input::ClientAction as A;
+        for (trigger, (held, press, changes)) in self.triggers.iter_mut().zip([
+            (ClientHeld::Primary, A::FirePrimary, 1 << A::NextPrimary as u32 | 1 << A::PreviousPrimary as u32),
+            (ClientHeld::Secondary, A::FireSecondary, 1 << A::NextSecondary as u32),
+        ]) {
+            let (held, press) = (1u32 << held as u32, 1u32 << press as u32);
+            let count = if press == 1 << A::FirePrimary as u32 { &mut c.primary_count } else { &mut c.secondary_count };
+            let down = c.held & held != 0;
+            let pressed = c.actions & press != 0 || *count != 0 || down && !trigger.down;
+            trigger.down = down;
+            if pressed || !down { (trigger.spent, trigger.changed) = (false, false); }
+            if up {
+                trigger.waiting = if pressed || down && trigger.waiting != 0 { PRESS_WAITS } else { trigger.waiting.saturating_sub(1) };
+                trigger.spent |= down && trigger.waiting == 0;
+            }
+            trigger.changed |= trigger.spent && c.actions & changes != 0;
+            if !up && trigger.spent && trigger.repeats && !trigger.changed { trigger.spent = false; }
+            if up || trigger.spent {
+                c.held &= !held;
+                c.actions &= !press;
+                *count = 0;
+            } else if std::mem::take(&mut trigger.waiting) != 0 && !pressed {
+                c.actions |= press;
+                *count = 1;
+            }
+        }
+    }
+    /// For each trigger, whether the weapon it fires goes on by itself for as long as it is held.
+    pub fn note_repeating(&mut self, repeats: [bool; 2]) {
+        for (trigger, repeats) in self.triggers.iter_mut().zip(repeats) { trigger.repeats = repeats; }
     }
     // A 2004 battle: the newest command acknowledged by a snapshot or an
     // input-ack, whichever arrived first, with the timing the last input-ack
@@ -766,10 +923,34 @@ impl Sender {
         rtt: f64,
         now: f64,
     ) {
+        // While the server may not receive his commands the soldier stands still, both on screen and in the commands
+        // sent. If the server does receive them, it stops him as well, so either way both agree on where he is. His
+        // triggers are up too: the stamps are held back, and the server refuses a press stamped half a second ago and
+        // with it the whole hold. They stay up a moment longer, so that what is fired then is fired by a new press.
+        // Everything else he does is sent, but not shown until states come again.
+        let cut_off = self.cut_off(receiver, rtt, now);
+        let mut changed;
+        let mut c = c;
+        if !self.local {
+            changed = c.clone();
+            if cut_off {
+                self.triggers_up = TRIGGERS_UP + 1;
+                self.soldier.roll = false;
+                changed.held &= !CUT_OFF_HOLDS;
+                changed.actions &= !CUT_OFF_PRESSES;
+                changed.foot_axes = [0.; 2];
+            }
+            self.settle_triggers(&mut changed, self.triggers_up != 0);
+            self.triggers_up = self.triggers_up.saturating_sub(1);
+            c = &changed;
+        }
         match self.inputs.family {
             bfe_family::GameFamily::Swbf1 => self.released_tick(c, look, flight, infantry, receiver, rtt, now),
             bfe_family::GameFamily::Swbf2 => self.swbf2_tick(c, look, flight, receiver, rtt, now),
         }
+        if cut_off { self.history.unheard(); }
+        if cut_off || self.heard.released || self.meant > self.last_tick { self.margin_from = f64::from(self.sequence) + 1.; }
+        if self.heard.asked == 0. { self.heard.asked = self.last_tick; }
     }
     #[allow(clippy::too_many_arguments)]
     fn released_tick(
@@ -843,6 +1024,7 @@ impl Sender {
         }
         self.last_tick = tick;
         self.stamps[self.sequence as usize % 256] = (self.sequence, tick);
+        self.meant = target.floor().max(tick);
         self.history.push(c, look, flight, tick, receiver.own.generation, self.sequence as f64);
         // Instant Action sends these beside the command. Replay the same sprint and roll.
         if let Some(controls) = infantry {
@@ -1172,6 +1354,7 @@ impl Sender {
         }
         self.last_tick = tick;
         self.stamps[self.sequence as usize % 256] = (self.sequence, tick);
+        self.meant = target.floor().max(tick);
         self.history.push_with_seat(c, look, flight, seat_held, tick, receiver.own.generation, self.sequence as f64);
         let mut x = [0.; 512];
         let mut at = 0;
@@ -4086,6 +4269,299 @@ mod tests {
         assert_eq!(sent(&mut sender, &mut receiver), vec![(1., 22.)]);
         receiver.own.generation = 2.;
         assert_eq!(sent(&mut sender, &mut receiver), vec![(1., 22.)]);
+    }
+
+    // After half a second without anything from the server a soldier stands still: his movement keys and triggers are up
+    // in the commands sent, and the screen shows him standing and not firing. A trigger still down when states come again
+    // is pressed then, with a stamp the server takes. Nothing changes in a vehicle,
+    // turret or ship, for a remote, for a dead player or in a local battle.
+    #[test]
+    fn a_soldier_who_may_be_cut_off_stands_in_what_he_sends_and_in_what_he_is_shown() {
+        use crate::generated_input::ClientAction::{FirePrimary, Jump, Roll};
+        const FORWARD: u32 = 1 << ClientHeld::Forward as u32;
+        const PRIMARY: u32 = 1 << ClientHeld::Primary as u32;
+        let shown = |sender: &Sender| {
+            let mut words = Vec::new();
+            let (at, count) = sender.history.write(&mut words);
+            let newest = ClientCommand::take(&words[at as usize + (count as usize - 1) * ClientCommand::WORDS..], &[]);
+            (newest.held, newest.actions, newest.primary_count, newest.foot_axes)
+        };
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            for place in ["foot", "craft", "gun", "ship", "remote", "dead", "local"] {
+                let mut r = Receiver::new(serde_json::Value::Null);
+                (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+                (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 100., 100.);
+                r.estimator.arrive(100., 0., 0.);
+                let mut sender = Sender::for_inputs(WireInputs::new(family));
+                match place {
+                    "craft" => r.own.vehicle = 4.,
+                    "gun" => r.own.mount = Some((4, 1, 1)),
+                    "ship" => r.own.body_schema = bfe_sim::wire::space::OWN_BODY_SCHEMA,
+                    "remote" => r.own.remote = Some((4, 1, 1)),
+                    "dead" => r.own.alive = false,
+                    "local" => sender.local_lateness(0),
+                    _ => {}
+                }
+                sender.feedback(&mut r);
+                // By key and by stick.
+                let run = ClientCommand { held: FORWARD, foot_axes: [0.5, 0.], ..Default::default() };
+                let burst = ClientCommand {
+                    held: FORWARD | PRIMARY,
+                    foot_axes: [0.5, 0.],
+                    actions: 1 << FirePrimary as u32 | 1 << Jump as u32 | 1 << Roll as u32,
+                    primary_count: 1,
+                    ..Default::default()
+                };
+                // In ms after the last state: before half a second is over, and after.
+                for (now, does) in [(480., &run), (600., &run), (617., &burst)] {
+                    sender.tick(does, &Default::default(), &Default::default(), &r, 100., now);
+                    let stands = place == "foot" && now > 500.;
+                    let (sent, seen) = if stands { ((0, [0.; 2]), (0, 0, 0, [0.; 2])) } else { ((does.held, does.foot_axes), (does.held, does.actions, does.primary_count, does.foot_axes)) };
+                    let latest = sender.latest.unwrap();
+                    assert_eq!((latest.held, latest.foot_axes), sent, "{family:?} {place} sent at {now}");
+                    assert_eq!(shown(&sender), seen, "{family:?} {place} shown at {now}");
+                }
+                if place == "foot" {
+                    assert_eq!(sender.edge_count, 0, "{family:?}: no press is sent");
+                }
+                // The server had received every command, and he walks on.
+                (r.own.tick, r.latest, r.corrected_sequence) = (220., 220., 3.);
+                r.estimator.arrive(220., 2., 0.);
+                sender.feedback(&mut r);
+                sender.tick(&run, &Default::default(), &Default::default(), &r, 100., 2010.);
+                assert_eq!((sender.latest.unwrap().held, shown(&sender)), (FORWARD, (FORWARD, 0, 0, run.foot_axes)), "{family:?} {place} afterwards");
+            }
+        }
+    }
+
+    // After a silence both ways the round trip may be measured too long, and commands are then stamped far ahead. The
+    // server applies the first one only when its tick comes. The soldier keeps walking until a state past that tick could
+    // have reported it. If such a state does not, his commands are being lost and he stands.
+    #[test]
+    fn after_a_silence_he_walks_on_until_the_server_could_have_reported_his_first_command() {
+        const FORWARD: u32 = 1 << ClientHeld::Forward as u32;
+        const TICK_MS: f64 = 1000. / 60.;
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            for heard in [true, false] {
+                let mut r = Receiver::new(serde_json::Value::Null);
+                (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+                (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 99., 99.);
+                let mut sender = Sender::for_inputs(WireInputs::new(family));
+                let run = ClientCommand { held: FORWARD, ..Default::default() };
+                let (mut first, mut stood) = (None, None);
+                for tick in 100_u32..400 {
+                    let silent = (151..=270).contains(&tick);
+                    let state = f64::from(tick);
+                    if tick % 3 == 0 && !silent {
+                        // Before the silence each state reports the command stamped for its tick. After it nothing is
+                        // reported until the first new command is due.
+                        let due = if tick <= 150 { Some(state) } else { first.filter(|at| heard && *at <= state).map(|_| state) };
+                        if let Some(due) = due {
+                            if let Some((sequence, _)) = sender.stamps.iter().filter(|(_, at)| *at != 0. && *at <= due).max_by(|a, b| a.0.cmp(&b.0)) {
+                                r.corrected_sequence = r.corrected_sequence.max(f64::from(*sequence));
+                            }
+                        }
+                        (r.own.tick, r.latest) = (state, state);
+                        r.estimator.arrive(state, f64::from(tick) * TICK_MS / 1000., 0.);
+                    }
+                    sender.feedback(&mut r);
+                    // Each state after the silence corrects the measure by an eighth.
+                    let rtt = 150. + if tick > 270 { 240. * 0.875_f64.powi((tick as i32 - 270) / 3) } else { 0. };
+                    sender.tick(&run, &Default::default(), &Default::default(), &r, rtt, f64::from(tick) * TICK_MS);
+                    if r.own.tick > 270. {
+                        first.get_or_insert(sender.last_tick);
+                        let mut words = Vec::new();
+                        let (at, count) = sender.history.write(&mut words);
+                        let newest = ClientCommand::take(&words[at as usize + (count as usize - 1) * ClientCommand::WORDS..], &[]);
+                        if newest.held == 0 { stood.get_or_insert(state); }
+                    }
+                }
+                let first = first.unwrap();
+                assert!(first > 270. + 20., "{family:?}: the stamps are far ahead, {first}");
+                if heard {
+                    assert_eq!(stood, None, "{family:?}: his commands arrived, and he was made to stand");
+                } else {
+                    let stood = stood.expect("he stands when his commands are lost");
+                    assert!(stood > first && stood <= first + 12., "{family:?}: commands lost, he stood at {stood}, his first command was for {first}");
+                }
+            }
+        }
+    }
+
+    // A server that stalls for a second gives up the ticks it missed. Its states then come as before, each with a tick
+    // sixty lower than the clock says. He stands while nothing comes and walks from the first state on.
+    #[test]
+    fn a_soldier_walks_on_as_soon_as_a_stalled_server_is_back() {
+        const FORWARD: u32 = 1 << ClientHeld::Forward as u32;
+        const TICK_MS: f64 = 1000. / 60.;
+        const STALL: u32 = 60;
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let mut r = Receiver::new(serde_json::Value::Null);
+            (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+            (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 99., 99.);
+            let mut sender = Sender::for_inputs(WireInputs::new(family));
+            let run = ClientCommand { held: FORWARD, ..Default::default() };
+            let mut stood = Vec::new();
+            for tick in 100_u32..500 {
+                let now = f64::from(tick) * TICK_MS;
+                let stalled = (200..200 + STALL).contains(&tick);
+                if tick % 3 == 0 && !stalled {
+                    let state = f64::from(if tick < 200 { tick } else { tick - STALL });
+                    let applied = sender.stamps.iter().filter(|(_, at)| *at != 0. && *at <= state).map(|(sequence, _)| *sequence).max();
+                    r.corrected_sequence = r.corrected_sequence.max(applied.map_or(0., f64::from));
+                    (r.own.tick, r.latest) = (state, state);
+                    r.estimator.arrive(state, now / 1000., 0.);
+                }
+                sender.feedback(&mut r);
+                sender.tick(&run, &Default::default(), &Default::default(), &r, 100., now);
+                if sender.latest.unwrap().held == 0 { stood.push(tick); }
+            }
+            assert!(stood.first().is_some_and(|tick| (230..240).contains(tick)), "{family:?}: he stands from {:?} on", stood.first());
+            assert!(stood.last().is_some_and(|tick| *tick < 200 + STALL + 3), "{family:?}: he still stands at {:?}", stood.last());
+        }
+    }
+
+    // He holds a trigger as the link goes silent, or presses it during the silence. The server has released the first hold.
+    // When the first state is back only a gun that fires for as long as it is held is pressed again, with a new stamp. A
+    // press the client has not sent yet counts for every weapon, if he still holds it or has only just let go. A gap too
+    // short for the server to release his keys changes nothing.
+    #[test]
+    fn a_trigger_down_when_the_link_returns_is_pressed_again_only_for_a_gun_that_goes_on_by_itself() {
+        use crate::generated_input::ClientAction::{FirePrimary, FireSecondary};
+        const TICK_MS: f64 = 1000. / 60.;
+        // How long nothing comes, when he presses and lets go (ticks into it), and whether it is pressed again: for a gun
+        // that goes on by itself, and for any other weapon.
+        const CASES: [(u32, i32, i32, [bool; 2]); 8] = [(120, -10, 500, [true, false]), (120, 20, 500, [true, false]),
+            (120, 60, 500, [true; 2]), (120, 118, 500, [true; 2]), (120, 60, 90, [false; 2]), (120, 112, 115, [true; 2]),
+            (32, -10, 500, [true, false]), (20, -10, 500, [false; 2])];
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            for (held, action) in [(ClientHeld::Primary, FirePrimary), (ClientHeld::Secondary, FireSecondary)] {
+                for (silence, from, to, again, repeats) in CASES.into_iter().flat_map(|(silence, from, to, [gun, other])| [(silence, from, to, gun, true), (silence, from, to, other, false)]) {
+                    let mut r = Receiver::new(serde_json::Value::Null);
+                    (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+                    (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 60., 60.);
+                    let mut sender = Sender::for_inputs(WireInputs::new(family));
+                    sender.note_repeating([repeats; 2]);
+                    let back = 100 + silence;
+                    let mut presses = Vec::new();
+                    for tick in 61..back + 12 {
+                        let now = f64::from(tick) * TICK_MS;
+                        // A state on every tick but in the silence. A long silence loses his commands for good.
+                        if !(100..back).contains(&tick) {
+                            let state = f64::from(tick);
+                            let applied = sender.stamps.iter().filter(|(_, at)| *at != 0. && *at <= state && (tick < 100 || silence < 30)).map(|(sequence, _)| *sequence).max();
+                            r.corrected_sequence = r.corrected_sequence.max(applied.map_or(0., f64::from));
+                            (r.own.tick, r.latest) = (state, state);
+                            r.estimator.arrive(state, now / 1000., 0.);
+                        }
+                        sender.feedback(&mut r);
+                        let into = tick as i32 - 100;
+                        let mut command = ClientCommand { held: if (from..to).contains(&into) { 1 << held as u32 } else { 0 }, ..Default::default() };
+                        if into == from {
+                            command.actions = 1 << action as u32;
+                            if held == ClientHeld::Secondary { command.secondary_count = 1 } else { command.primary_count = 1 }
+                        }
+                        let id = sender.edge_id;
+                        sender.tick(&command, &Default::default(), &Default::default(), &r, 100., now);
+                        presses.extend(sender.edges[..sender.edge_count].iter()
+                            .filter(|edge| edge[e::ID] > f64::from(id) && edge[e::KIND] == 1. && edge[e::PRESSED] == 1.).map(|edge| (tick, edge[e::TICK])));
+                    }
+                    let case = format!("{family:?} {action:?} repeats {repeats} silent for {silence} pressed at {from} let go at {to}: {presses:?}");
+                    let after: Vec<_> = presses.iter().filter(|(made, _)| *made >= back).collect();
+                    assert_eq!(after.len(), usize::from(again), "{case}");
+                    assert!(after.iter().all(|(made, stamp)| *stamp >= f64::from(*made)), "{case}");
+                    assert!(presses.iter().all(|(made, _)| *made < 134 || *made >= back), "{case}: pressed while cut off");
+                }
+            }
+        }
+    }
+
+    // He holds a rifle's trigger into a silence and changes the weapon there. Whatever he has in hand afterwards was never
+    // fired by this hold, so he must press again. Without the change the rifle goes on.
+    #[test]
+    fn a_trigger_held_while_he_changes_the_weapon_in_a_silence_waits_for_a_new_press() {
+        use crate::generated_input::ClientAction::{NextPrimary, NextSecondary, PreviousPrimary};
+        for (held, change) in [(ClientHeld::Primary, None), (ClientHeld::Primary, Some(NextSecondary)), (ClientHeld::Primary, Some(NextPrimary)),
+            (ClientHeld::Primary, Some(PreviousPrimary)), (ClientHeld::Secondary, Some(NextSecondary)), (ClientHeld::Secondary, Some(NextPrimary))] {
+            let mut sender = Sender::for_inputs(WireInputs::new(bfe_family::GameFamily::Swbf2));
+            sender.note_repeating([true; 2]);
+            let own = change.is_some_and(|change| (held == ClientHeld::Secondary) == (change == NextSecondary));
+            for tick in 0..20 {
+                let mut c = ClientCommand { held: 1 << held as u32, ..Default::default() };
+                if let (Some(change), 8) = (change, tick) { c.actions = 1 << change as u32; }
+                sender.settle_triggers(&mut c, (5..12).contains(&tick));
+                let down = c.held != 0;
+                assert_eq!(down, tick < 5 || tick >= 12 && !own, "{held:?} {change:?} at {tick}");
+                if tick == 8 { assert_eq!(c.actions, change.map_or(0, |change| 1 << change as u32), "the change itself is sent"); }
+            }
+        }
+    }
+
+    // States can come without the link being back. One comes alone in a silence, or one now and then, and none reports a new
+    // command. He stands still all the same: a lone state may not hide the next silence, nor each new gap start the wait again.
+    #[test]
+    fn a_soldier_stands_when_single_states_come_and_none_reports_a_command() {
+        const TICK_MS: f64 = 1000. / 60.;
+        let run = ClientCommand { held: 1 << ClientHeld::Forward as u32, ..Default::default() };
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            // The ticks of the states after tick 120, and when he must be standing.
+            for (every, stands) in [(0, [(160, 240), (280, 361)]), (8, [(180, 361); 2]), (10, [(180, 361); 2]), (25, [(200, 361); 2])] {
+                let mut r = Receiver::new(serde_json::Value::Null);
+                (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+                (r.own.generation, r.own.alive) = (1., true);
+                let mut sender = Sender::for_inputs(WireInputs::new(family));
+                for tick in 60..361_u32 {
+                    let now = f64::from(tick) * TICK_MS;
+                    let comes = if tick <= 120 { tick.is_multiple_of(3) } else if every == 0 { tick == 240 } else { (tick - 120).is_multiple_of(every) };
+                    if comes {
+                        (r.latest, r.own.tick) = (f64::from(tick), f64::from(tick));
+                        if tick <= 120 { r.corrected_sequence = (sender.command_sequence() - 10.).max(0.); }
+                        r.estimator.arrive(r.latest, now / 1000., 0.);
+                    }
+                    sender.feedback(&mut r);
+                    sender.tick(&run, &Default::default(), &Default::default(), &r, 150., now);
+                    let runs = sender.latest.unwrap().held & run.held != 0;
+                    if tick <= 120 && tick > 66 { assert!(runs, "{family:?}: stands on a good link at {tick}"); }
+                    if stands.iter().any(|(from, to)| (*from..*to).contains(&tick)) { assert!(!runs, "{family:?}: a state every {every} ticks, and he runs at {tick}"); }
+                }
+            }
+        }
+    }
+
+    // A trigger he lets go of while his commands are lost is sent again until the server takes it. That command is late
+    // because of the silence and says nothing of the link: later commands must not be stamped further ahead for it.
+    #[test]
+    fn a_command_that_was_lost_in_a_silence_does_not_move_later_stamps_ahead() {
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let mut r = Receiver::new(serde_json::Value::Null);
+            (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+            (r.own.generation, r.own.alive) = (1., true);
+            let mut sender = Sender::for_inputs(WireInputs::new(family));
+            let mut lost = 0.;
+            // Every state comes. The server hears none of his commands from tick 100 to 160.
+            for tick in 61_u32..163 {
+                let (state, now) = (f64::from(tick), f64::from(tick) * 1000. / 60.);
+                (r.own.tick, r.latest) = (state, state);
+                r.estimator.arrive(state, now / 1000., 0.);
+                let mut late = |sequence: f64, late: f64| {
+                    (r.ack, r.ack_measured, r.ack_server_tick) = (sequence, sequence, state);
+                    r.ack_tick = sender.stamps[sequence as usize % 256].1 + late;
+                    r.corrected_sequence = sequence;
+                };
+                match tick {
+                    ..100 => r.corrected_sequence = sender.command_sequence(),
+                    160 => late(lost, 19.),
+                    162 => late(sender.command_sequence(), 2.),
+                    _ => {}
+                }
+                sender.feedback(&mut r);
+                if tick == 160 { assert_eq!(sender.extra, 0., "{family:?}: the lost command"); }
+                let held = if tick < 130 { 1 << ClientHeld::Primary as u32 } else { 0 };
+                sender.tick(&ClientCommand { held, ..Default::default() }, &Default::default(), &Default::default(), &r, 100., now);
+                if tick == 135 { lost = sender.command_sequence(); }
+            }
+            assert_eq!(sender.extra, 2., "{family:?}: a late command after the silence counts");
+        }
     }
 
     // A 2005 battle's receiver and sender: its text handler is the 2005 one.

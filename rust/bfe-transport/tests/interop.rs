@@ -1131,3 +1131,118 @@ fn a_peer_that_never_acknowledges_reliable_data_is_closed() {
     assert!(now - queued_at >= 30_000.0 && now - queued_at <= 31_000.0, "closed after {} ms", now - queued_at);
     assert_eq!(closed.reason(), b"reliable data not acknowledged");
 }
+
+// A client that sends a command every second tick of 60 Hz and a server that sends a state every
+// third, 75 ms each way. For a while nothing passes, or only the server's packets are lost and the
+// client, hearing nothing, stops sending after half a second. The first acknowledgement after that
+// has waited for the whole silence. Neither end may count that wait as travel time.
+#[test]
+fn a_silence_of_the_link_is_not_measured_as_its_round_trip() {
+    const TICK: f64 = 1000.0 / 60.0;
+    const WAY: f64 = 75.0;
+    const SILENT_FROM: u32 = 600;
+    // Three ticks of 60 Hz: the most a silence may change the measured round trip.
+    const MOVED: f64 = 3.0 * TICK;
+    let mut wrong = Vec::new();
+    for one_way in [false, true] {
+        for silent in [18, 36, 60, 90, 114, 180] {
+            let mut p = NativePair::establish(false);
+            let start = p.now;
+            let is_silent = |at: f64| (SILENT_FROM..SILENT_FROM + silent).contains(&(((at - start) / TICK).round() as u32));
+            let (mut up, mut down) = (Vec::<(f64, Vec<u8>)>::new(), Vec::<(f64, Vec<u8>)>::new());
+            let (mut before, mut most) = ([0.0; 2], [0.0f64; 2]);
+            for tick in 0..SILENT_FROM + silent + 60 {
+                let now = start + f64::from(tick) * TICK;
+                p.now = now;
+                while up.first().is_some_and(|(at, _)| *at <= now) {
+                    let (at, bytes) = up.remove(0);
+                    p.server.receive(&bytes, client_addr(), at, &mut p.server_obs);
+                }
+                while down.first().is_some_and(|(at, _)| *at <= now) {
+                    let (at, bytes) = down.remove(0);
+                    p.client.receive(&bytes, server_addr(), at, &mut p.client_obs);
+                }
+                let hears = !one_way || !(SILENT_FROM + 30..SILENT_FROM + silent).contains(&tick);
+                if tick.is_multiple_of(2) && hears { p.client.queue(Lane::State, false, b"command").unwrap(); }
+                if tick.is_multiple_of(3) { p.server.queue(Lane::State, false, b"state").unwrap(); }
+                p.client.poll(now, &mut p.client_obs).unwrap();
+                p.server.poll(now, &mut p.server_obs).unwrap();
+                // What is under way as the silence begins still comes.
+                let sent = std::mem::take(&mut p.client_obs.packets);
+                if one_way || !is_silent(now) { up.extend(sent.into_iter().map(|(bytes, _)| (now + WAY, bytes))); }
+                let sent = std::mem::take(&mut p.server_obs.packets);
+                if !is_silent(now) { down.extend(sent.into_iter().map(|(bytes, _)| (now + WAY, bytes))); }
+                let measured = [p.client.rtt, p.server.rtt];
+                if tick < SILENT_FROM { before = measured; }
+                for (most, measured) in most.iter_mut().zip(measured) { *most = most.max(measured); }
+            }
+            assert!(before.iter().all(|way| (way - 2.0 * WAY).abs() < TICK), "a quiet link is measured as {before:?} ms");
+            for (end, (before, most)) in ["client", "server"].iter().zip(before.iter().zip(most)) {
+                if most - before > MOVED { wrong.push(format!("the {end}'s after {silent} ticks, one way {one_way}: {before:.0} to {most:.0} ms")); }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "a silence was measured as travel time: {wrong:#?}");
+}
+
+// The rule for silences must not leave a slow link without a measure. Both ends run at five frames a
+// second and the way is long. Then it grows longer still: the measure follows at both ends.
+#[test]
+fn a_slow_but_steady_link_is_always_measured() {
+    const FRAME: f64 = 200.0;
+    let mut p = NativePair::establish(false);
+    let start = p.now;
+    let (mut up, mut down) = (Vec::<(f64, Vec<u8>)>::new(), Vec::<(f64, Vec<u8>)>::new());
+    for frame in 0..300_u32 {
+        let now = start + f64::from(frame) * FRAME;
+        let way = if frame < 150 { 150.0 } else { 450.0 };
+        while up.first().is_some_and(|(at, _)| *at <= now) {
+            p.server.receive(&up.remove(0).1, client_addr(), now, &mut p.server_obs);
+        }
+        while down.first().is_some_and(|(at, _)| *at <= now) {
+            p.client.receive(&down.remove(0).1, server_addr(), now, &mut p.client_obs);
+        }
+        p.client.queue(Lane::State, false, b"command").unwrap();
+        p.server.queue(Lane::State, false, b"state").unwrap();
+        p.client.poll(now, &mut p.client_obs).unwrap();
+        p.server.poll(now, &mut p.server_obs).unwrap();
+        up.extend(std::mem::take(&mut p.client_obs.packets).into_iter().map(|(bytes, _)| (now + way, bytes)));
+        down.extend(std::mem::take(&mut p.server_obs.packets).into_iter().map(|(bytes, _)| (now + way, bytes)));
+        if frame % 150 > 100 {
+            for (end, connection) in [("client", &p.client), ("server", &p.server)] {
+                let (least, most) = (2.0 * way, 2.0 * (way + FRAME));
+                assert!((least..=most).contains(&connection.rtt), "the {end} measures {:.0} ms at frame {frame}", connection.rtt);
+                assert!(connection.rtt_sample_at.is_some_and(|at| now - at <= 2.0 * FRAME), "the {end} has no new measure at frame {frame}");
+            }
+        }
+    }
+}
+
+// A client that answers late every time, or says it did, is slow and not silent. It answers every packet
+// 280 ms after it came. The server must still measure it, with at most 40 ms of the wait taken off.
+#[test]
+fn a_client_that_always_claims_a_long_wait_is_still_measured() {
+    const WAY: f64 = 50.0;
+    const LATE: f64 = 280.0;
+    let mut p = NativePair::establish(false);
+    let start = p.now;
+    // A turn: the server's state leaves, comes in, is answered late, and the answer comes in.
+    for turn in 0..60_u32 {
+        let sent = start + f64::from(turn) * 400.0;
+        p.server.queue(Lane::State, false, b"state").unwrap();
+        p.server.poll(sent, &mut p.server_obs).unwrap();
+        for (bytes, _) in std::mem::take(&mut p.server_obs.packets) {
+            p.client.receive(&bytes, server_addr(), sent + WAY, &mut p.client_obs);
+        }
+        p.client.poll(sent + WAY + LATE, &mut p.client_obs).unwrap();
+        for (bytes, _) in std::mem::take(&mut p.client_obs.packets) {
+            p.server.receive(&bytes, client_addr(), sent + 2.0 * WAY + LATE, &mut p.server_obs);
+        }
+        if turn >= 30 {
+            let now = sent + 2.0 * WAY + LATE;
+            assert_eq!(p.server.rtt_sample_at, Some(now), "no measure at turn {turn}");
+            let least = 2.0 * WAY + LATE - 40.0;
+            assert!((least - 10.0..=least + 40.0).contains(&p.server.rtt), "{:.0} ms at turn {turn}", p.server.rtt);
+        }
+    }
+}

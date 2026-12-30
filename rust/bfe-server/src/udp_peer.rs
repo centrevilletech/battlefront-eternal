@@ -219,12 +219,14 @@ impl UdpPeerState {
         }
     }
 
-    /// Transfer one fresh timing observation to the authority.
+    /// Transfer one fresh timing observation to the authority. When there has been none for two seconds it gets the
+    /// round trip measured last, or the handshake's: a player whose client reports nothing keeps his own measure.
     pub(crate) fn timing_sample(&mut self, now_ms: f64) -> (bool, Option<f64>) {
         // A client can stop sending game inputs while old transport data remains
         // queued. Do not let a stale sample start another observation window.
         let fresh = self.last_ack_sample.is_some_and(|at| (0.0..2000.0).contains(&(now_ms - at)));
-        (std::mem::take(&mut self.path_changed), self.measurement.take().filter(|_| fresh))
+        let last = if fresh { None } else { self.last_rtt };
+        (std::mem::take(&mut self.path_changed), self.measurement.take().filter(|_| fresh).or(last))
     }
 
     /// Updates RTT/loss metrics and evaluates the `CONGESTED_MS` (120 ms) / `CLEAR_MS` (50 ms)
@@ -394,5 +396,25 @@ mod tests {
         assert_eq!(peer.timing_sample(502.), (false, None));
         peer.measurement = Some(310.);
         assert_eq!(peer.timing_sample(2500.), (false, None));
+    }
+
+    // No sample at all, or none for two seconds: the authority gets the last measure, never its own default.
+    #[test]
+    fn a_player_without_new_samples_keeps_the_round_trip_measured_last() {
+        let path = PeerPath::direct("127.0.0.1:9000".parse().unwrap());
+        let mut peer = UdpPeerState::new("id".into(), "name".into(), 1, "127.0.0.1".into(), path, 0, 0.);
+        let key = |own: u8| bfe_transport::crypto::Aead::new([own; 32]).unwrap();
+        let keys = bfe_transport::handshake::Keys { send: key(1), receive: key(2), local: 1, remote: 2 };
+        let mut link = Connection::new(keys, "127.0.0.1:9000".parse().unwrap(), 0., 20.);
+        peer.update_congestion(&mut link, 100.);
+        assert_eq!(peer.timing_sample(100.), (true, Some(20.)), "the handshake's before the first sample");
+        (link.rtt, link.latest_rtt, link.rtt_sample_at) = (30., 34., Some(500.));
+        peer.update_congestion(&mut link, 500.);
+        assert_eq!(peer.timing_sample(500.), (false, Some(34.)));
+        assert_eq!(peer.timing_sample(2400.), (false, None));
+        for now in [2500., 3000., 60_000.] {
+            peer.update_congestion(&mut link, now);
+            assert_eq!(peer.timing_sample(now), (false, Some(30.)), "at {now}");
+        }
     }
 }
