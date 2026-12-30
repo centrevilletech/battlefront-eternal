@@ -77,6 +77,34 @@ pub(crate) fn goal_waits(orders: &CommandQueue) -> bool {
 /// mission goal has him wait in place of a post.
 pub(crate) fn free_for_posts(orders: &CommandQueue) -> bool { !orders.under_order() && !goal_waits(orders) }
 
+/// The post the bot's own orders last sent him to. They outlive his body, and a new post drawn for his next life does
+/// not reach them.
+pub(crate) fn assigned_post(orders: &CommandQueue) -> Option<usize> {
+    std::iter::once(&orders.current).chain(orders.queue.iter()).find(|order| order.kind == goal::OBJECTIVE && order.post.is_some())?.post
+}
+
+/// A fight the controller started over an enemy. A step out of danger and a goal attack are none.
+fn is_fight(order: &SourceGoal) -> bool {
+    order.kind == goal::COMBAT && order.mode != super::controller::combat_mode::EVADE && !is_goal_attack(order)
+}
+
+/// Whether a bot can set out for his post at once: he is on his way or in a fight he may leave, and nothing else
+/// (a player's order, a goal attack, a repair, a vehicle, a step out of danger) runs or waits its turn.
+pub(crate) fn can_set_out(orders: &CommandQueue) -> bool {
+    let free = |order: &SourceGoal| (order.kind == goal::OBJECTIVE && station_target(order).is_none()) || is_fight(order);
+    (orders.current_done || orders.current.kind == goal::NONE || free(&orders.current)) && orders.queue.iter().all(free)
+}
+
+/// End the fight the bot is in, so that the objective published next runs at the next service. Every other order
+/// keeps its turn.
+pub(crate) fn leave_fight(orders: &mut CommandQueue) {
+    orders.queue.retain(|order| !is_fight(order));
+    if is_fight(&orders.current) {
+        orders.current = SourceGoal::new(goal::NONE);
+        orders.current_done = true;
+    }
+}
+
 /// Base orders that make the controller do the same thing.
 fn same_base(a: &SourceGoal, b: &SourceGoal) -> bool {
     a.kind == b.kind && if a.kind == goal::OBJECTIVE { a.post == b.post } else { is_goal_base(a) == is_goal_base(b) }

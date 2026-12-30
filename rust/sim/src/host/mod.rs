@@ -26,6 +26,7 @@
 //! Publication stays the caller's (`world_publish_into`), as does input
 //! admission (mailbox, `players_input`, fire, acknowledgements).
 mod after;
+pub mod attacks;
 mod before;
 pub mod bot_motion;
 pub mod bot_states;
