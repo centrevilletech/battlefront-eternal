@@ -7,7 +7,7 @@ use crate::{
         settings::AppSettingsStore,
         startup::{build_fallback_ascii_font, StartupContentState},
     },
-    audio::{SharedAudioRouter, Status as AudioStatus},
+    audio::SharedAudioRouter,
     canvas::Canvas,
     resources::Ranges,
 };
@@ -4277,52 +4277,6 @@ impl ShellHost {
             );
             gl.bind_texture(glow::TEXTURE_2D, None);
             Ok(tex)
-        }
-    }
-}
-
-/// Helper to pump headless audio when no `cpal` stream is open.
-/// With no sound device the battle's sounds still move on as a device would move them: on their own thread, at the
-/// device's pace (48 kHz, 128-frame quanta), so they drain at the real rate; nothing is mixed, as nobody hears it.
-pub struct HeadlessAudio {
-    run: Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-impl HeadlessAudio {
-    pub fn start(router: Arc<SharedAudioRouter>, status: Arc<AudioStatus>) -> Self {
-        use std::sync::atomic::Ordering;
-        let run = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let running = run.clone();
-        let thread = std::thread::Builder::new()
-            .name("bfe-headless-audio".into())
-            .spawn(move || {
-                let mut scratch = [0f32; ::audio::FRAMES * 2];
-                let started = std::time::Instant::now();
-                let quantum = ::audio::FRAMES as f64 / 48_000.0;
-                let mut done = 0u64;
-                while running.load(Ordering::Relaxed) {
-                    let due = (started.elapsed().as_secs_f64() / quantum) as u64;
-                    // After a stall, catch up a little and drop the rest, as a device underrun would.
-                    if due > done + 8 { done = due - 8; }
-                    while done < due {
-                        router.pump_headless(&status, &mut scratch);
-                        done += 1;
-                    }
-                    // Nothing is heard, so nothing is mixed (Output::muted): a few
-                    // quanta at a time keep the battle's sounds moving on at the
-                    // device's pace.
-                    std::thread::sleep(std::time::Duration::from_millis(8));
-                }
-            })
-            .ok();
-        Self { run, thread }
-    }
-}
-impl Drop for HeadlessAudio {
-    fn drop(&mut self) {
-        self.run.store(false, std::sync::atomic::Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
         }
     }
 }
