@@ -1,5 +1,6 @@
 //! rotate's playlist position, fresh match token and admission deadline.
 //! Scheduling is cold: keep the finished world visible until its delay expires.
+use bfe_online::scenario::{Labels, Scenario};
 use bfe_server::{
     config::{check_families, entry_has_content_with, names_swbf2, played_entry, query_for_rotation_family, rotation_family, with_ai_settings, with_friendly_fire, ServerConfig},
     local_server::{random_match_hex, with_match_param},
@@ -30,6 +31,20 @@ struct Place {
 }
 
 impl Place {
+    /// The slot identifies a variant. A temporary map only borrows its resume position.
+    fn scenario(&self, config: &ServerConfig) -> Option<Scenario> {
+        if self.once.is_some() { return None; }
+        let mut scenario = config.scenarios.get(self.index)?.for_display();
+        if let Some(entry) = bfe_family::swbf2::Entry::parse_complete(self.entry(config)) {
+            match entry.mode.as_str() {
+                "con" | "conquest" => { scenario.heroes.get_or_insert(config.mode_rules.heroes == Some(1)); }
+                "ctf" | "1flag" => scenario.ctf_score = scenario.ctf_score.or(config.mode_rules.ctf_score),
+                _ => {}
+            }
+        }
+        Some(scenario)
+    }
+
     fn entry<'a>(&'a self, config: &'a ServerConfig) -> &'a str {
         self.once.as_deref().or_else(|| config.rotation.get(self.index).map(String::as_str)).unwrap_or_default()
     }
@@ -38,6 +53,7 @@ impl Place {
 /// The battles kept to go back to.
 const PLAYED: usize = 64;
 
+#[derive(Clone)]
 pub struct PendingMatch {
     pub config: ServerConfig,
     pub family: bfe_family::GameFamily,
@@ -47,6 +63,13 @@ pub struct PendingMatch {
     at: Instant,
     step: Step,
     place: Place,
+}
+
+impl PendingMatch {
+    pub fn announce(&self, local: &bfe_server::local_server::LocalDedicatedServer) {
+        let labels = (!self.config.scenarios.is_empty()).then(|| Labels::from_scenario(self.config.active_scenario()));
+        local.announce_rotation(&self.query, self.delay_ms as f64, labels);
+    }
 }
 
 /// The default wait after a 2005 battle: its result shown and faded (7.6 s and 1 s), then its
@@ -72,6 +95,10 @@ pub struct Outlook {
     pub once: bool,
     pub resume: String,
     pub pending: bool,
+    pub scenario: Option<Scenario>,
+    pub next_scenario: Option<Scenario>,
+    pub previous_scenario: Option<Scenario>,
+    pub resume_scenario: Option<Scenario>,
 }
 
 /// The entry from `first` on, in rotation order, that this server has prepared
@@ -103,6 +130,7 @@ pub fn randomize_order(config: &mut ServerConfig, mut draw: impl FnMut(usize) ->
     for last in (1..config.rotation.len()).rev() {
         let pick = draw(last + 1).min(last);
         config.rotation.swap(last, pick);
+        config.scenarios.swap(last, pick);
     }
 }
 
@@ -131,7 +159,7 @@ pub fn random_below(n: usize) -> usize {
 pub fn skip_missing_first(config: &mut ServerConfig) {
     if !config.rotation.is_empty() {
         let first = present_from(config, 0);
-        config.rotation.rotate_left(first);
+        config.rotate_to(first);
     }
 }
 
@@ -151,19 +179,25 @@ impl Rotation {
     }
 
     pub fn outlook(&self, config: &ServerConfig) -> Outlook {
-        let after = |place: &Place| {
-            let at = present_from(config, (place.index + 1) % config.rotation.len().max(1));
-            config.rotation.get(at).cloned().unwrap_or_default()
+        let after = |place: &Place| Place {
+            index: present_from(config, (place.index + 1) % config.rotation.len().max(1)),
+            once: None,
         };
-        let next = self.next.as_ref().map(|next| next.place.clone());
-        let once = next.as_ref().map_or(self.queued.is_some(), |place| place.once.is_some());
+        let next = self.next.as_ref().map(|next| next.place.clone()).unwrap_or_else(|| {
+            self.queued.as_ref().map_or_else(|| after(&self.now), |entry| Place { index: self.now.index, once: Some(entry.clone()) })
+        });
+        let resume = if self.next.is_some() { after(&next) } else { after(&self.now) };
+        let entry = |place: &Place| played_entry(&config.data, place.entry(config));
         Outlook {
-            entry: played_entry(&config.data, self.now.entry(config)),
-            next: next.as_ref().map(|place| place.entry(config).to_string())
-                .or_else(|| self.queued.clone()).unwrap_or_else(|| after(&self.now)),
-            previous: self.played.last().map(|place| place.entry(config).to_string()),
-            once,
-            resume: after(next.as_ref().unwrap_or(&self.now)),
+            entry: entry(&self.now),
+            next: entry(&next),
+            previous: self.played.last().map(entry),
+            once: next.once.is_some(),
+            resume: entry(&resume),
+            scenario: self.now.scenario(config),
+            next_scenario: next.scenario(config),
+            previous_scenario: self.played.last().and_then(|place| place.scenario(config)),
+            resume_scenario: resume.scenario(config),
             pending: self.next.is_some(),
         }
     }
@@ -204,12 +238,14 @@ impl Rotation {
         }
         let mut active = config.clone();
         if let Some(entry) = &place.once {
-            // The rotation shown with it goes on from the battle after this one.
-            active.rotation.rotate_left((place.index + 1) % config.rotation.len());
+            // The saved slots stay intact. Only the copy sent to the running battle changes.
+            let limit = config.rotation.len().max(PLAYED);
+            active.rotate_to((place.index + 1) % config.rotation.len());
             active.rotation.insert(0, entry.clone());
-            active.rotation.truncate(config.rotation.len().max(PLAYED));
+            active.rotation.truncate(limit);
+            active.scenarios.prepend_plain(limit);
         } else {
-            active.rotation.rotate_left(place.index);
+            active.rotate_to(place.index);
         }
         // The battle and its announcement name the era a 2005 entry that left it empty plays.
         active.rotation[0] = played_entry(&active.data, &active.rotation[0]);
@@ -254,8 +290,7 @@ impl Rotation {
         self.next.as_ref().filter(|next| now >= next.at)
     }
 
-    /// Take a plan once. Listener teardown and admission run on the service
-    /// thread, leaving the operator HTTP listener available during loading.
+    /// Commit the plan to history only after the new world has started.
     pub fn take_ready(&mut self, now: Instant) -> Option<PendingMatch> {
         self.ready(now)?;
         let next = self.next.take()?;
@@ -287,6 +322,58 @@ impl Rotation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenario_overrides_survive_reorder_shuffle_restart_and_one_complete_lap() {
+        let value = serde_json::json!({
+            "rotation": ["swbf2/yard:cw:con", "swbf2/yard:cw:con", "swbf2/yard:cw:1flag", "swbf2/hill:cw:con"],
+            "modeRules": {"heroes": 1, "heroAssign": 2, "ctfScore": 9},
+            "rotationScenarios": {
+                "swbf2/yard:cw:con": [
+                    {"id": 11, "displayName": "Old yard", "label": "Daybreak", "heroes": true},
+                    {"id": 12, "label": "Foot patrol", "heroes": false}
+                ],
+                "swbf2/yard:cw:1flag": [{"id": 13, "ctfScore": 5}]
+            },
+            "randomize": true,
+            "futureSetting": ["kept"]
+        });
+        let mut config = ServerConfig::from_json_value(&value).unwrap();
+        let saved = config.to_json_value();
+        assert_eq!(saved["rotationScenarios"], value["rotationScenarios"]);
+        assert_eq!(saved["futureSetting"], value["futureSetting"]);
+        let mut order = config.rotation.clone();
+        order.rotate_right(1);
+        config.replace_rotation(order.clone()).unwrap();
+        assert!(config.active_scenario().is_none());
+        order.remove(1);
+        assert!(config.replace_rotation(order).is_err());
+        assert_eq!(config.rotation.len(), 4);
+        randomize_order(&mut config, |_| 0);
+        assert_eq!(config.to_json_value(), saved);
+        let mut config = ServerConfig::from_json_value(&saved).unwrap();
+        config.gate = bfe_test_gate::OPEN;
+        let mut rotation = Rotation::default();
+        let now = Instant::now();
+        for (advance, id, heroes, limit) in [
+            (false, Some(11), true, None), (true, Some(12), false, None),
+            (false, Some(12), false, None), (true, Some(13), true, Some(5)),
+            (true, None, true, None), (true, Some(11), true, None)
+        ] {
+            let next = rotation.schedule(&config, advance, now).unwrap();
+            assert_eq!(next.config.active_scenario().map(|s| s.id), id);
+            assert_eq!(next.query.contains("&heroAssign=2"), heroes);
+            assert_eq!(next.query.contains("&heroes=0"), !heroes);
+            assert_eq!(next.query.matches("&heroes=").count(), 1);
+            assert_eq!(next.query.contains("&limit=5&"), limit.is_some());
+            assert!(!next.query.contains("&limit=9"));
+            assert!(!next.query.contains("Daybreak"));
+            let admitted = rotation.take_ready(now + Duration::from_secs(60)).unwrap();
+            assert_eq!(admitted.config.active_scenario().map(|s| s.id), id);
+            assert!(rotation.take_ready(now + Duration::from_secs(60)).is_none());
+        }
+        assert_eq!(config.to_json_value(), saved);
+    }
 
     #[test]
     fn human_only_heroes_survive_a_saved_mixed_rotation_and_apply_only_to_2005_battles() {
@@ -406,6 +493,23 @@ mod tests {
         let mut rotation = Rotation::default();
         assert!(ends(&mut rotation, &mixed).starts_with("?map=hot1&side=imp"));
         assert!(ends(&mut rotation, &mixed).starts_with("?map=nab2&side=rep"));
+        // A skipped battle cannot lend its name or rule to the one played in its place.
+        let mut labelled = ServerConfig::from_json_value(&serde_json::json!({
+            "data": dir.to_string_lossy(),
+            "rotation": ["swbf2/kam9:gcw:con", "swbf1/nab2:rep:conquest", "swbf1/cor1:rep:conquest", "swbf1/hot1:imp:conquest"],
+            "rotationScenarios": {
+                "swbf2/kam9:gcw:con": [{"id": 1, "heroes": true}],
+                "swbf1/nab2:rep:conquest": [{"id": 2, "label": "Opening"}],
+                "swbf1/cor1:rep:conquest": [{"id": 3, "label": "Missing"}],
+                "swbf1/hot1:imp:conquest": [{"id": 4, "label": "Winter"}]
+            }
+        })).unwrap();
+        skip_missing_first(&mut labelled);
+        assert_eq!(labelled.active_scenario().unwrap().id, 2);
+        let mut next = Rotation::default();
+        let scheduled = next.schedule(&labelled, true, now).unwrap();
+        assert_eq!(scheduled.config.active_scenario().unwrap().label, "Winter");
+        assert!(!scheduled.query.contains("heroes="));
         // Nothing that can start: the order stays and the load reports it.
         let mut none = config(&["swbf1/cor1:rep:conquest", "swbf2/kam9:gcw:hunt"]);
         skip_missing_first(&mut none);
@@ -508,6 +612,56 @@ mod tests {
         assert_eq!(play(&mut rotation, &config, Step::Previous), entry("x"));
         assert_eq!(play(&mut rotation, &config, Step::End), entry("b"));
         assert_eq!(config.rotation.len(), 3);
+    }
+
+    #[test]
+    fn host_navigation_keeps_variant_rules_and_one_offs_use_global_rules() {
+        let mut config = ServerConfig::from_json_value(&serde_json::json!({
+            "rotation": ["swbf2/yard:cw:con", "swbf2/yard:cw:con", "swbf2/yard:cw:ctf", "swbf2/yard:cw:ctf"],
+            "modeRules": {"heroes": 0, "ctfScore": 9},
+            "rotationScenarios": {
+                "swbf2/yard:cw:con": [
+                    {"id": 1, "displayName": "First", "heroes": true},
+                    {"id": 2, "displayName": "Second", "heroes": false}
+                ],
+                "swbf2/yard:cw:ctf": [
+                    {"id": 3, "displayName": "Short", "ctfScore": 3},
+                    {"id": 4, "displayName": "Long", "ctfScore": 7}
+                ]
+            }
+        })).unwrap();
+        config.gate = bfe_test_gate::OPEN;
+        let saved = config.to_json_value();
+        let mut rotation = Rotation::default();
+        let con = config.rotation[0].clone();
+        let ctf = config.rotation[2].clone();
+        let now = Instant::now();
+        let run = |rotation: &mut Rotation, step, id, rule: &str| {
+            let next = rotation.plan(&config, step, now).unwrap();
+            assert_eq!(next.config.active_scenario().map(|s| s.id), id);
+            assert!(next.query.contains(rule), "{}", next.query);
+            assert_eq!(rotation.outlook(&config).next_scenario.map(|s| s.id), id);
+            rotation.take_ready(now + Duration::from_secs(60)).unwrap();
+            assert_eq!(rotation.outlook(&config).scenario.map(|s| s.id), id);
+        };
+        run(&mut rotation, Step::Skip, Some(2), "&heroes=0");
+        run(&mut rotation, Step::Restart, Some(2), "&heroes=0");
+        assert_eq!(rotation.outlook(&config).previous_scenario.unwrap().display_name, "First");
+        run(&mut rotation, Step::Previous, Some(1), "&heroes=1");
+        run(&mut rotation, Step::Play(con), None, "&heroes=0");
+        run(&mut rotation, Step::Restart, None, "&heroes=0");
+        run(&mut rotation, Step::Skip, Some(2), "&heroes=0");
+        run(&mut rotation, Step::Skip, Some(3), "&limit=3");
+        rotation.queue(ctf);
+        let queued = rotation.outlook(&config);
+        assert!(queued.next_scenario.is_none());
+        assert_eq!(queued.resume_scenario.unwrap().display_name, "Long");
+        run(&mut rotation, Step::End, None, "&limit=9");
+        run(&mut rotation, Step::Restart, None, "&limit=9");
+        run(&mut rotation, Step::Skip, Some(4), "&limit=7");
+        run(&mut rotation, Step::Previous, None, "&limit=9");
+        run(&mut rotation, Step::Previous, Some(3), "&limit=3");
+        assert_eq!(config.to_json_value(), saved);
     }
 
     #[test]

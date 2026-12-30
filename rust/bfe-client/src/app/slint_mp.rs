@@ -501,6 +501,7 @@ pub(super) enum MpAction {
     Back,
     OpenSponsorUrl(String),
     HostNameEdited(String),
+    HostScenario(HostControl),
     /// The page's password as typed (a `Secret`: its Debug prints nothing).
     HostPasswordEdited(bfe_shell::screens::password::Secret),
     HostFieldFocused(i32),
@@ -749,6 +750,11 @@ impl SlintHost {
                 mp.$setter(move |$($arg),*| q.borrow_mut().push(UiAction::Mp($action)));
             }};
         }
+        host_callback!(on_scenario_edit, | | MpAction::HostScenario(HostControl::EditScenario));
+        host_callback!(on_scenario_name_edited, |name| MpAction::HostScenario(HostControl::ScenarioName(name.into())));
+        host_callback!(on_scenario_label_edited, |label| MpAction::HostScenario(HostControl::ScenarioLabel(label.into())));
+        host_callback!(on_scenario_step, |delta| MpAction::HostScenario(HostControl::ScenarioRule(delta)));
+        host_callback!(on_scenario_save, |copy| MpAction::HostScenario(HostControl::SaveScenario { copy }));
         host_callback!(on_host_field_focused, |idx| MpAction::HostFieldFocused(idx));
         host_callback!(on_host_network_selected, |idx| MpAction::HostNetworkSelected(idx));
         host_callback!(on_host_relay_selected, |idx| MpAction::HostRelaySelected(idx));
@@ -906,7 +912,7 @@ impl SlintHost {
     /// form's own step.
     pub(super) fn form_text_focused(&self) -> bool {
         let mp = self.root.global::<MpModel>();
-        mp.get_host_active() && (mp.get_host_name_focused() || mp.get_host_password_focused())
+        mp.get_host_active() && (mp.get_host_name_focused() || mp.get_host_password_focused() || mp.get_scenario_focused())
             || mp.get_direct_active() && (mp.get_direct_addr_focused() || mp.get_direct_port_focused())
     }
 
@@ -1479,7 +1485,7 @@ impl SlintHost {
         let mp = self.root.global::<MpModel>();
         // A pointer can toggle a SelectField directly. The keyboard and pad instead open
         // the host form's select and move its cursor. Publish just one open list either way.
-        let choice = if mp.get_modal_open() {
+        let choice = if mp.get_modal_open() || shell.app.host_form.scenario.is_some() {
             None
         } else {
             host_choice(
@@ -1564,11 +1570,39 @@ impl SlintHost {
             line = format!("{note} {line}");
         }
         mp.set_host_desc_line(line.trim_end().into());
-        let picture = picker::picture(picker, &maps);
-        // Without a picture, the frame names the map's game (as GAME INFO does), never an empty box.
-        let mark = match (&picture, maps.get(picker.map)) {
-            (None, Some(map)) if !picker.all => host::game_name(map.family),
-            _ => "",
+        let mut rows = playlist_cells(&app.data, &config.playlist);
+        mp.set_scenario_open(form.scenario.is_some());
+        let (picture, mark) = if let (Some(draft), Some(entry), Some(row)) =
+            (&form.scenario, config.playlist.get(picker.entry), rows.get(picker.entry))
+        {
+            if mp.get_scenario_name().as_str() != draft.display_name {
+                mp.set_scenario_name(draft.display_name.as_str().into());
+            }
+            if mp.get_scenario_label().as_str() != draft.label {
+                mp.set_scenario_label(draft.label.as_str().into());
+            }
+            mp.set_scenario_default(row[1].as_str().into());
+            mp.set_scenario_battle(format!("{} · {} · {}", row[0], row[3], row[2]).into());
+            let (heroes, captures) = host::effective_rule(entry, draft, &config.settings);
+            let mut rule = super::text_language::scenario_rule(heroes, captures);
+            if host::variant_rule(entry).is_some() && draft.heroes.is_none() && draft.ctf_score.is_none() {
+                if rule.is_empty() {
+                    rule = caption("Mission score limit").to_string();
+                } else {
+                    rule.push(' ');
+                    rule.push_str(caption("(host)"));
+                }
+            }
+            mp.set_scenario_rule(rule.into());
+            let picture = picker::host_maps_of(&app.data, entry.family).into_iter().find(|map| map.id == entry.map).and_then(|m| m.picture);
+            (picture, host::game_name(entry.family))
+        } else {
+            let picture = picker::picture(picker, &maps);
+            let mark = match (&picture, maps.get(picker.map)) {
+                (None, Some(map)) if !picker.all => host::game_name(map.family),
+                _ => "",
+            };
+            (picture, mark)
         };
         if mp.get_host_picture_mark().as_str() != mark {
             mp.set_host_picture_mark(mark.into());
@@ -1610,7 +1644,14 @@ impl SlintHost {
         drop(host_shown);
 
         // PLAYLIST: each battle with its game, both games in one list.
-        let rows = playlist_cells(&app.data, &config.playlist);
+        for (row, entry) in rows.iter_mut().zip(&config.playlist) {
+            if let Some(scenario) = &entry.scenario {
+                let variant = scenario.for_display();
+                let title = if variant.display_name.is_empty() { &row[1] } else { &variant.display_name };
+                let rule = super::text_language::scenario_rule(variant.heroes, variant.ctf_score);
+                row[1] = [rule.as_str(), &variant.label, title].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            }
+        }
         sync_cells(&self.mp_models.host_playlist, &self.mp_models.host_playlist_shown, rows);
         mp.set_host_playlist_index(picker.entry as i32);
         mp.set_host_playlist_summary(browser_label(&host::playlist_summary(&config.playlist)));
@@ -1643,7 +1684,7 @@ impl SlintHost {
             Some(err) => (err.clone(), true),
             None => (String::new(), false),
         };
-        mp.set_host_status_text(status_text.into());
+        mp.set_host_status_text(caption(&status_text).into());
         mp.set_host_status_error(status_err);
         mp.set_host_busy(false);
         mp.set_host_focus(form.focus as i32);
@@ -1786,6 +1827,7 @@ impl SlintHost {
                 sh.browser_footer_action(0);
             }
             MpAction::OpenSponsorUrl(_url) => {}
+            MpAction::HostScenario(control) => sh.app.host_control(control),
             MpAction::HostNameEdited(val) => {
                 sh.app.host_config.server_name = bfe_shell::screens::clip_server_name(&val);
                 sh.app.host_form.error = None;

@@ -161,7 +161,9 @@ impl ShellApp {
         self.ia_entries.retain(|entry| first.contains(entry) || second.contains(entry));
         self.finish_mod_read();
         let (first, second) = self.host_offers();
-        self.host_config.playlist.retain(|entry| first.contains(entry) || second.contains(entry));
+        self.host_config.playlist.retain(|entry| {
+            first.iter().chain(&second).any(|battle| host::same_mission(entry, battle))
+        });
         let maps = self.host_maps().len();
         let picker = &mut self.host_form.picker;
         picker.map = picker.map.min(maps.saturating_sub(1));

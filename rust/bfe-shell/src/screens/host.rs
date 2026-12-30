@@ -166,6 +166,75 @@ pub fn move_entry(playlist: &mut [PlaylistEntry], index: usize, delta: isize) ->
     target
 }
 
+/// A label or an override never changes which installed mission an entry needs.
+pub fn same_mission(a: &PlaylistEntry, b: &PlaylistEntry) -> bool {
+    a.family == b.family && a.map == b.map && a.era == b.era && a.mode == b.mode
+}
+
+/// Compare what players will see, including a rule inherited from the host page.
+/// IDs identify entries but do not by themselves make another choice useful.
+pub fn same_variant(a: &PlaylistEntry, b: &PlaylistEntry, settings: &super::match_pages::Values) -> bool {
+    if !same_mission(a, b) {
+        return false;
+    }
+    let plain = bfe_online::scenario::Scenario::default();
+    let left = a.scenario.as_ref().unwrap_or(&plain);
+    let right = b.scenario.as_ref().unwrap_or(&plain);
+    if left.display_name != right.display_name || left.label != right.label {
+        return false;
+    }
+    effective_rule(a, left, settings) == effective_rule(b, right, settings)
+}
+
+/// Resolve just the rule the editor can change. Leave an unconfigured capture
+/// count empty, since the mission's own limit can differ from the slider's start.
+pub fn effective_rule(
+    entry: &PlaylistEntry,
+    draft: &bfe_online::scenario::Scenario,
+    settings: &super::match_pages::Values,
+) -> (Option<bool>, Option<u32>) {
+    use super::match_pages::{hero_rule, value};
+    match variant_rule(entry) {
+        Some(VariantRule::Heroes) => (Some(draft.heroes.unwrap_or_else(|| hero_rule(settings).on)), None),
+        Some(VariantRule::Captures) => (None, draft.ctf_score.or_else(|| {
+            settings.get("ctfScore").map(|_| value(settings, "ctfScore") as u32)
+        })),
+        None => (None, None),
+    }
+}
+
+/// Which per-entry setting this host can offer. A 2004 battle keeps its existing rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariantRule {
+    Heroes,
+    Captures,
+}
+
+pub fn variant_rule(entry: &PlaylistEntry) -> Option<VariantRule> {
+    match (entry.family, entry.mode.as_str()) {
+        (GameFamily::Swbf2, "con" | "conquest") => Some(VariantRule::Heroes),
+        (GameFamily::Swbf2, "ctf" | "1flag") => Some(VariantRule::Captures),
+        _ => None,
+    }
+}
+
+impl VariantRule {
+    pub fn step(self, draft: &mut bfe_online::scenario::Scenario, delta: i32) {
+        match self {
+            Self::Heroes => {
+                let values = [None, Some(true), Some(false)];
+                let at = values.iter().position(|v| v == &draft.heroes).unwrap_or(0);
+                draft.heroes = values[(at as i32 + delta.signum()).rem_euclid(3) as usize];
+            }
+            Self::Captures => {
+                let current = draft.ctf_score.unwrap_or(0).min(20) as i32;
+                let next = (current + delta.signum()).rem_euclid(21);
+                draft.ctf_score = (next != 0).then_some(next as u32);
+            }
+        }
+    }
+}
+
 /// A public address of the hosted server as seen from outside.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SeenAddress {

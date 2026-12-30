@@ -200,13 +200,20 @@ fn drive(name: &str, gate: Gate, copy: Copy2005) {
     // 4. The server announces a 2005 battle: the battle's receiver takes it as
     //    a current one, the readiness probe finds the server running it, and the
     //    join sits it out.
-    second.match_rotate(&next_query("swbf2/yard:cw:duel", &third_token), 200);
+    let scenario = bfe_online::scenario::Labels { display_name: "The yard".into(), label: "Late shift".into() };
+    second.announce_rotation(&next_query("swbf2/yard:cw:duel", &third_token), 200., Some(scenario));
+    assert_eq!(second.udp.lock().unwrap().joiner_match_event().unwrap()["scenario"]["label"], "Late shift");
     until(10, "the 2005 announcement", || {
         endpoint.pump(&mut |_, text, bytes, now| if text { take(&mut receiver, &mut welcomed, text, bytes, now); }).unwrap();
         (receiver.next_match.is_some() || receiver.error().is_some()).then_some(())
     });
     assert!(receiver.error().is_none(), "an announced 2005 battle is not refused: {:?}", receiver.error());
-    let announced = receiver.next_match.as_ref().unwrap().query.clone();
+    let next = receiver.next_match.as_ref().unwrap();
+    let caption = next.scenario.as_ref().unwrap();
+    assert_eq!(caption.title, "The yard");
+    assert_eq!(caption.label, "Late shift");
+    assert_eq!(caption.detail, "BFII · CW · duel");
+    let announced = next.query.clone();
     let handed = second.hand_over();
     let third = LocalDedicatedServer::start_with_match_token(&config("swbf2/yard:cw:duel"), &identity, |_| false, |_, _, _, _, _, _| {},
         Some(&third_token), Some(handed)).unwrap();

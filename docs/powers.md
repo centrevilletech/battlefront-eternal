@@ -151,7 +151,8 @@ throw go where the soldier aims, whoever is marked.
 
 ### Bots
 
-Bots follow the 2005 game's weapon and power gating:
+Classic bots use the following rules. Enhanced bots use the same rules
+except for the two heroes described below.
 
 - **Zero-damage cones and held area weapons** (Force push, Force pull, Force
   choke) are never cast by bots, even if their offhand trigger is pressed or
@@ -172,6 +173,24 @@ Bots follow the 2005 game's weapon and power gating:
   casts an aura only when it is in combat, can pay the energy cost without
   overdrawing its stamina latch, and has at least three friendly or neutral
   soldiers (including itself) within the aura's radius.
+
+In Enhanced, Count Dooku and the Emperor can start Choke when the weapon
+AI calls for Lightning, even while a previous bolt is recovering. They
+need both powers equipped, at least half their health and enough stamina
+for the grab and first strike. The first exposed soldier along the Choke
+ray must be an enemy outside saber range, within the nearest three
+quarters of the Lightning cone and healthy enough to survive a single
+bolt. The bot checks whether both soldiers' movement would still allow
+the grab and strike after each wind-up. Another visible enemy within
+half of Lightning's reach or an ally in the cone rules out a start.
+
+The bot holds the offhand trigger through Choke's wind-up. It switches to
+Lightning only when its own Choke holds that same soldier. Lightning
+still has to finish its normal recovery before it can fire again.
+The bot releases if interrupted, if the victim escapes, if an ally
+enters the cone, if another enemy closes within four metres or if it
+can no longer afford Lightning. The ordinary weapon AI can keep fighting
+during the three seconds before the bot may try the sequence again.
 
 ## How a battle uses it
 

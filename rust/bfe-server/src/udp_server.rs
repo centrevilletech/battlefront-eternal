@@ -727,7 +727,7 @@ pub struct UdpGameServer {
     pub descriptor: Option<Descriptor>,
     /// The announced next battle (`query`, deadline in `now_ms` time) once this battle has
     /// ended: players who join during the end table are told it too, so they follow it.
-    pub pending_match: Option<(String, f64)>,
+    pub pending_match: Option<(String, f64, Option<bfe_online::scenario::Labels>)>,
     /// The announced battle is the one running on this port: it started on the handed-over port
     /// before the service cleared the announcement (it waits for the online registration to name
     /// the new battle). `/info` may still name it as the next one; a player who joins is
@@ -1693,9 +1693,17 @@ impl UdpGameServer {
     /// The pending rotation as the `match` event a newly welcomed player needs, with the
     /// delay that is left of it.
     pub fn pending_match_event(&self) -> Option<Value> {
-        let (query, deadline) = self.pending_match.as_ref()?;
-        let left = (deadline - self.now_ms()).max(0.).round() as u64;
-        Some(match_event(query, left))
+        self.match_event_at(self.now_ms())
+    }
+
+    pub(crate) fn match_event_at(&self, now: f64) -> Option<Value> {
+        let (query, deadline, labels) = self.pending_match.as_ref()?;
+        let left = (deadline - now).max(0.).round() as u64;
+        let mut event = match_event(query, left);
+        if let Some(labels) = labels {
+            event["scenario"] = json!(labels);
+        }
+        Some(event)
     }
 
     /// The announced next battle for a player who joins now: the one the ended battle's end

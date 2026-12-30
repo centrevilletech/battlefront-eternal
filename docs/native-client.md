@@ -161,7 +161,9 @@ SET GAME OPTIONS -> LAUNCH`):
   server, its battle, players and next map, and offers SKIP TO NEXT MAP,
   RESTART BATTLE, PREVIOUS MAP, CHANGE MAP (PLAY NOW or PLAY NEXT), PLAYERS
   (KICK) and SHUT DOWN SERVER. Each asks first, names the battle, player or
-  server, and has CANCEL lit. Every request goes to the loopback `/admin`
+  server, and has CANCEL lit. Named entries show their playlist names and
+  rules. CHANGE MAP uses the server's global rules for one battle and
+  shows where the playlist will resume. Every request goes to the loopback `/admin`
   endpoint with the server's token. Joining a game does not grant access. LEAVE SERVER
   leaves the server running, and closing the game asks as before.
 - **Keep-running and attach behavior**: When the user closes the client while a

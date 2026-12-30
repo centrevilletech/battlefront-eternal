@@ -274,6 +274,9 @@ pub struct HostOptions {
     /// When empty, `start()` constructs `["swbf1/<map>:<side>:conquest"]` exactly like the desktop host.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub playlist: Vec<String>,
+    /// Custom playlist entries, grouped by their original battle string.
+    #[serde(default)]
+    pub rotation_scenarios: bfe_online::scenario::Scenarios,
     /// Optional session password from the host page: the server then admits only players who
     /// give it. It reaches `bfeserver` in its environment ([`PASSWORD_ENV`]) only: never written
     /// to `config.json` or any other file, never serialized, never printed.
@@ -436,7 +439,7 @@ impl Serialize for HostOptions {
         let later = !self.family.is_default();
         let optional = [
             !self.playlist.is_empty(),
-            false,
+            !self.rotation_scenarios.is_empty(),
             self.ai_units_per_team.is_some(),
             self.ai_difficulty.is_some(),
             self.reinforcements_pct.is_some(),
@@ -474,6 +477,7 @@ impl Serialize for HostOptions {
             };
         }
         optional!(optional[0], "playlist", &self.playlist);
+        optional!(optional[1], "rotationScenarios", &self.rotation_scenarios);
         out.skip_field("password")?;
         optional!(optional[2], "aiUnitsPerTeam", &self.ai_units_per_team);
         optional!(optional[3], "aiDifficulty", &self.ai_difficulty);
@@ -511,6 +515,7 @@ impl Default for HostOptions {
             max_players: 8,
             relay: RelayPolicy::Auto,
             playlist: Vec::new(),
+            rotation_scenarios: Default::default(),
             password: None,
             ai_units_per_team: None,
             ai_difficulty: None,
@@ -578,6 +583,7 @@ impl HostOptions {
         if self.description.as_deref().is_some_and(|text| text.chars().count() > 280) {
             return Err("Invalid host settings".to_string());
         }
+        bfe_online::scenario::bind(&self.playlist, &self.rotation_scenarios)?;
         // Validate any explicit playlist rotation entries (`swbf1/<map>:<side>:<mode>`).
         for entry in &self.playlist {
             if !is_valid_rotation_entry(entry) {
@@ -636,6 +642,9 @@ impl HostOptions {
                     .collect(),
             ),
         );
+        if !self.rotation_scenarios.is_empty() {
+            obj.insert("rotationScenarios".into(), json!(self.rotation_scenarios));
+        }
         obj.insert("maxPlayers".to_string(), json!(self.max_players));
         obj.insert(
             "onlineNoticeAccepted".to_string(),
@@ -824,6 +833,10 @@ impl HostedPlayer {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostBattle {
+    pub scenario: Option<bfe_online::scenario::Scenario>,
+    pub next_scenario: Option<bfe_online::scenario::Scenario>,
+    pub previous_scenario: Option<bfe_online::scenario::Scenario>,
+    pub resume_scenario: Option<bfe_online::scenario::Scenario>,
     /// Names this run of the battle: a change asked for it is refused once it is over.
     #[serde(rename = "match")]
     pub seen: String,

@@ -1562,11 +1562,18 @@ impl LocalDedicatedServer {
     /// A 2005 next battle is named by its query alone (`map=swbf2/...`): the client
     /// decides what it joins from the server's fresh reply when the battle starts.
     pub fn match_rotate(&self, query: &str, delay_ms: u64) {
+        self.announce_rotation(query, delay_ms as f64, None);
+    }
+
+    /// Keep optional labels with this announcement, including for players joining the end table.
+    pub fn announce_rotation(&self, query: &str, delay_ms: f64, labels: Option<bfe_online::scenario::Labels>) {
         let Ok(mut u) = self.udp.lock() else { return };
-        let deadline = u.now_ms() + delay_ms as f64;
-        u.pending_match = Some((query.to_string(), deadline));
+        let now = u.now_ms();
+        u.pending_match = Some((query.to_string(), now + delay_ms, labels));
         u.announced_running = false;
-        u.broadcast_events(&crate::udp_server::match_event(query, delay_ms));
+        if let Some(event) = u.match_event_at(now) {
+            u.broadcast_events(&event);
+        }
         u.flush();
     }
 
@@ -1602,7 +1609,7 @@ impl LocalDedicatedServer {
     /// [`GamePort`], [`InfoRoute`]).
     pub fn hand_over(mut self) -> GamePort {
         let info = self.info_route.take();
-        let next = self.udp.lock().ok().and_then(|u| u.pending_match.as_ref().map(|(query, _)| query.clone()));
+        let next = self.udp.lock().ok().and_then(|u| u.pending_match.as_ref().map(|(query, ..)| query.clone()));
         if let Some(route) = &info {
             route.loading(self.info(), next.as_deref());
         }

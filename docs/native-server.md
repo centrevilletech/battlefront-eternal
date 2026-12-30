@@ -63,6 +63,7 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `discovery` | `true` | Enables the `BFE-LAN/1` UDP discovery responder |
 | `discoveryPort` | `18452` | UDP port for `BFE-LAN/1` discovery (`BFE_DISCOVERY_PORT` overrides) |
 | `stun` | `["stun.cloudflare.com:3478"]` | STUN servers for reflexive address discovery |
+| `rotationScenarios` | omitted | Optional names, labels and rules for individual [playlist entries](#playlist-scenarios) |
 | `rotationDelayMs` | `10000` after a Battlefront battle, `38600` after a Battlefront II battle | Delay before advancing to the next rotation entry after victory (Battlefront II: its result and fade, then 30 s of statistics) |
 | `description`, `sponsor`, `location` | omitted | Sanitized metadata for the server list. `sponsor`: `{ name, url, logo, logoFile }`; `logoFile` (a PNG, at most 256 KB and 1024x512, relative to the state folder or absolute) or else `logo` (an `https:` address fetched once at start) is the logo a sponsored server shows ([server-browser.md](server-browser.md#sponsor-logos)) |
 
@@ -82,6 +83,51 @@ misspelling) is named on stderr at start; the file keeps it.
 | `manageReplays` | `false` | Use the bounded `server-review` archive when recording. Enables automatic expiry of recordings there. |
 | `enforceViewLimits` | `false` | Apply the measured view and infantry aim limits. With the default, collect counters only for those limits. |
 | `distancePilot` | `false` | Withhold selected distant enemies on 2004 maps. Qualify each map first. |
+
+## Playlist scenarios
+
+On **Host a Server**, select a playlist row and choose **Edit Scenario** or
+press Enter. Preview the battle with its map name, label and rule. **Save**
+edits this entry. **Save Copy** adds another version after it. Tab moves
+between fields, Left and Right step the rule, and Escape cancels. A blank
+name uses the map title. Clearing both fields and returning to the host rule
+removes the customization. An older editor can read the playlist, but
+saving it there can discard the custom names, labels and rules.
+
+For a dedicated server, keep the usual `rotation` strings. Here is a
+`config.json` example using a fictional map called `yard`. Substitute
+missions installed on the server in both places.
+
+```json
+{
+  "rotation": ["swbf2/yard:gcw:con", "swbf2/yard:gcw:con", "swbf2/yard:gcw:1flag"],
+  "rotationScenarios": {
+    "swbf2/yard:gcw:con": [
+      { "id": 1, "displayName": "Freight yard", "heroes": true },
+      { "id": 2, "displayName": "Freight yard", "label": "Infantry only", "heroes": false }
+    ],
+    "swbf2/yard:gcw:1flag": [{ "id": 3, "ctfScore": 5 }]
+  }
+}
+```
+
+- Each key is an exact battle string. Give one item per occurrence in
+  rotation order, using `null` for a plain occurrence. Omit keys with no
+  custom entries. When reordering repeats of the same battle, move the
+  objects in its list. Give each object its own positive 32-bit `id`
+  and keep it with that entry.
+- `displayName` and `label` take up to 40 and 28 characters respectively,
+  each on one line. Both are optional. Battlefront II Conquest accepts
+  `heroes` and Battlefront II CTF accepts `ctfScore` from 1 to 20. Omit
+  either setting to keep the usual host or mission rule.
+- If any entry is customized, the results screen shows the next scheduled
+  battle, including its game, era, mode and any configured Conquest hero
+  setting or CTF score limit. The order and delay still follow the server
+  settings. Clients that share the server's simulation revision but lack
+  this feature ignore the extra text. Older servers ignore the entire
+  setting, including the rule overrides.
+
+Playlist labels were suggested by Valzhar.
 
 ## Identity and bans across servers
 
@@ -294,17 +340,20 @@ heap allocations on the transport packet path.
 `status` carries `battle`: `match` (names this run of the battle), `entry`,
 `next`, `previous` (the battle last played, also in a shuffled rotation),
 `once` and `resume` (a battle chosen once and where the rotation goes on after
-it) and `pending` (the next battle has been announced). Each player has a
-`connectionNumber`, never given twice while the server runs, and while the
-operator keeps asking his `team`, `teamName`, `kills`, `deaths` and `points`.
+it) and `pending` (the next battle has been announced). For named playlist
+entries, `scenario`, `nextScenario`, `previousScenario` and `resumeScenario`
+give the corresponding ID, name, label and applicable hero or capture rule.
+Each player has a `connectionNumber` for this run of the server. While the
+operator checks the list, it updates each player's `team`, `teamName`,
+`kills`, `deaths` and `points`.
 
-`change-battle` takes `step` (`skip`, `restart`, `previous`, `play` or `queue`;
-the last two with `entry`, a rotation entry) and the `match` it was chosen in.
-It is refused once that battle is over or another change is on its way, so a
-request sent twice acts once, and `entry` is checked against the server's
-content before the running battle is ended. The players are told in chat and go
-to the next battle as at the end of a round, three seconds later. `play` and
-`queue` play the battle once and leave the saved rotation as it is.
+`change-battle` takes a `step` and the `match` the host saw. The server
+refuses changes to an ended battle or one already changing. `skip`,
+`restart` and `previous` keep the selected playlist entry's rules.
+`play` and `queue` take a map, era and mode in `entry` and use the server's
+global rules for one battle. The saved rotation stays intact. Immediate
+changes announce the destination and start the transition after three
+seconds. A queued choice replaces any earlier choice for the next round.
 
 The pause menu also sends `match` with `stop` and `kick` so a request from a
 previous battle cannot affect a new server on the same port.

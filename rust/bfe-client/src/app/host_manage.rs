@@ -6,7 +6,7 @@ use super::{battle::BattleController, text_language::caption};
 use bfe_battle_ui::pause::manage::{ManageMap, ManagePage, ManagePerson, ManageRequest, ManageState};
 use bfe_desktop::host::{HostController, HostStatus, HostedPlayer, CANNOT_MANAGE};
 use bfe_family::GameFamily;
-use bfe_online::text::display_text;
+use bfe_online::{scenario::Scenario, text::display_text};
 use bfe_shell::{data::ShellData, screens::{host, picker}};
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -61,9 +61,16 @@ fn words(entry: &str, maps: &[picker::PickMap]) -> (String, String, String) {
     (caption(&title).to_string(), caption(&host::era_name(era)).to_string(), caption(&label).to_string())
 }
 
-fn battle_words(entry: &str, maps: &[picker::PickMap]) -> String {
+fn variant(map: String, scenario: Option<&Scenario>) -> String {
+    let Some(scenario) = scenario.map(Scenario::for_display) else { return map };
+    let rule = super::text_language::scenario_rule(scenario.heroes, scenario.ctf_score);
+    [scenario.display_name, rule, scenario.label, map].into_iter()
+        .filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+fn battle_words(entry: &str, maps: &[picker::PickMap], scenario: Option<&Scenario>) -> String {
     let (map, era, mode) = words(entry, maps);
-    format!("{map}, {era}, {mode}")
+    format!("{}, {era}, {mode}", variant(map, scenario))
 }
 
 /// The server's playable list, as the Host page offers it.
@@ -105,14 +112,26 @@ fn person(player: &HostedPlayer, own: &str) -> Option<ManagePerson> {
 /// The question for `request`, naming what it does and to whom, and its two buttons.
 fn question(request: &ManageRequest, status: &HostStatus, maps: &[picker::PickMap], own: &str) -> Option<(String, &'static str)> {
     let battle = status.battle.as_ref();
-    let named = |text: &str, entry: &str| caption(text).replace("{battle}", &battle_words(entry, maps));
+    let named = |text: &str, entry: &str, scenario: Option<&Scenario>| {
+        caption(text).replace("{battle}", &battle_words(entry, maps, scenario))
+    };
+    let one_off = |text: &str, entry: &str| {
+        let mut message = named(text, entry, None);
+        if let Some(now) = battle {
+            if let Some(resume) = &now.resume {
+                let destination = battle_words(resume, maps, now.resume_scenario.as_ref());
+                message.push_str(&format!(" {}: {destination}", caption("PLAYLIST")));
+            }
+        }
+        message
+    };
     Some(match request {
         ManageRequest::Change { step, entry, .. } => match (*step, entry) {
-            ("skip", _) => (named("END THIS BATTLE AND PLAY {battle} NOW?", &battle?.next), "PLAY NOW"),
-            ("restart", _) => (named("RESTART {battle} FROM THE BEGINNING?", &battle?.entry), "RESTART"),
-            ("previous", _) => (named("END THIS BATTLE AND GO BACK TO {battle}?", battle?.previous.as_deref()?), "PLAY NOW"),
-            ("play", Some(entry)) => (named("END THIS BATTLE AND PLAY {battle} NOW? THE PLAYLIST GOES ON AFTER IT.", entry), "PLAY NOW"),
-            ("queue", Some(entry)) => (named("PLAY {battle} AFTER THIS BATTLE? THE PLAYLIST GOES ON AFTER IT.", entry), "PLAY NEXT"),
+            ("skip", _) => (named("END THIS BATTLE AND PLAY {battle} NOW?", &battle?.next, battle?.next_scenario.as_ref()), "PLAY NOW"),
+            ("restart", _) => (named("RESTART {battle} FROM THE BEGINNING?", &battle?.entry, battle?.scenario.as_ref()), "RESTART"),
+            ("previous", _) => (named("END THIS BATTLE AND GO BACK TO {battle}?", battle?.previous.as_deref()?, battle?.previous_scenario.as_ref()), "PLAY NOW"),
+            ("play", Some(entry)) => (one_off("END THIS BATTLE AND PLAY {battle} NOW? THE PLAYLIST GOES ON AFTER IT.", entry), "PLAY NOW"),
+            ("queue", Some(entry)) => (one_off("PLAY {battle} AFTER THIS BATTLE? THE PLAYLIST GOES ON AFTER IT.", entry), "PLAY NEXT"),
             _ => return None,
         },
         ManageRequest::Kick { connection, .. } => {
@@ -158,13 +177,13 @@ fn show(battle: &mut BattleController, status: &HostStatus, maps: &[picker::Pick
         *previous = now.previous.is_some();
         *pending = now.pending;
         let (map, era, mode) = words(&now.entry, maps);
-        facts.extend([("MAP", map), ("ERA", era), ("MODE", mode)]);
+        facts.extend([("MAP", variant(map, now.scenario.as_ref())), ("ERA", era), ("MODE", mode)]);
     } else {
         seen.clear();
     }
     facts.push(("PLAYERS", format!("{} / {}", status.players.len(), status.max_players.unwrap_or_default())));
     if let Some(now) = &status.battle {
-        facts.push(("NEXT MAP", battle_words(&now.next, maps)));
+        facts.push(("NEXT MAP", battle_words(&now.next, maps, now.next_scenario.as_ref())));
     }
     *people = status.players.iter().filter_map(|player| person(player, own)).collect();
     battle.manage.facts = facts.into_iter().map(|(label, value)| (caption(label).to_string(), value)).collect();
@@ -375,6 +394,33 @@ mod tests {
         let own = person(&status.players[0], "a").unwrap();
         assert_eq!((own.own, own.team.as_str(), own.score.as_str(), own.ping.as_str()), (true, "REPUBLIC", "9", "20 MS"));
         assert_eq!((team_name("IMP"), team_name("Republic"), team_name("")), ("GALACTIC EMPIRE".into(), "REPUBLIC".into(), String::new()));
+    }
+
+    #[test]
+    fn duplicate_missions_name_the_selected_variant_and_its_rules() {
+        let mut status = status();
+        let now = status.battle.as_mut().unwrap();
+        now.entry = now.next.clone();
+        now.previous = Some(now.entry.clone());
+        now.resume = Some(now.entry.clone());
+        let scenario = |id, name: &str, heroes| Some(Scenario {
+            id, display_name: name.into(), heroes: Some(heroes), ..Default::default()
+        });
+        now.scenario = scenario(1, "Morning", true);
+        now.next_scenario = scenario(2, "Evening", false);
+        now.previous_scenario = scenario(3, "Night", true);
+        now.resume_scenario = now.next_scenario.clone();
+        let ask = |step, entry| {
+            let request = ManageRequest::Change { step, entry, seen: "m".into() };
+            question(&request, &status, &[], "a").unwrap().0
+        };
+        assert!(ask("restart", None).contains("Morning · Heroes on"));
+        assert!(ask("skip", None).contains("Evening · Heroes off"));
+        assert!(ask("previous", None).contains("Night · Heroes on"));
+        let once = ask("play", Some("swbf2/hot1:gcw:con".into()));
+        assert!(once.starts_with("END THIS BATTLE AND PLAY HOTH,"));
+        assert!(once.contains("PLAYLIST: Evening · Heroes off"));
+        assert_eq!(variant("Yard".into(), Some(&Scenario { id: 4, ctf_score: Some(5), ..Default::default() })), "First to 5 · Yard");
     }
 
     #[test]

@@ -184,6 +184,10 @@ impl OperatorControl for ServiceControl {
             "entry": seen.entry,
             "next": seen.next,
             "previous": seen.previous,
+            "scenario": seen.scenario,
+            "nextScenario": seen.next_scenario,
+            "previousScenario": seen.previous_scenario,
+            "resumeScenario": seen.resume_scenario,
             "once": seen.once,
             "resume": seen.resume,
             "pending": seen.pending || self.rotating.load(Ordering::Acquire),
@@ -239,10 +243,14 @@ impl OperatorControl for ServiceControl {
                 return Err(err);
             }
         };
-        let title = bfe_server::browser_info::entry_title(&config.data, &next.config.rotation[0]);
+        let mut title = bfe_server::browser_info::entry_title(&config.data, &next.config.rotation[0]);
+        if let Some(scenario) = next.config.active_scenario() {
+            let name = scenario.for_display().display_name;
+            if !name.is_empty() { title = format!("{name} ({title})"); }
+        }
         local.announce(&if restart { "The host is restarting this battle.".to_string() }
             else { format!("The host is changing the battle. Next: {title}") });
-        local.match_rotate(&next.query, next.delay_ms);
+        next.announce(local);
         eprintln!("battle change by the operator: query={} delayMs={}", next.query, next.delay_ms);
         Ok(json!({"ok": true, "entry": next.config.rotation[0]}))
     }
@@ -544,7 +552,7 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
             "2" => {
                 if let Ok(d) = prompt(&mut handle, "Prepared game data directory: ") {
                     if !d.trim().is_empty() {
-                        if config.data.is_empty() && config.rotation == bfe_server::config::default_rotation() {
+                        if config.scenarios.is_empty() && config.data.is_empty() && config.rotation == bfe_server::config::default_rotation() {
                             config.rotation = bfe_server::config::library_rotation(d.trim());
                         }
                         config.data = fs::canonicalize(d.trim())
@@ -565,7 +573,9 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
                         .filter(|s| !s.is_empty())
                         .collect();
                     if !entries.is_empty() && entries.iter().all(|e| valid_playlist_entry(e)) {
-                        config.rotation = entries;
+                        if let Err(error) = config.replace_rotation(entries) {
+                            println!("{error}. Edit the playlist and its scenarios together in config.json.");
+                        }
                     } else {
                         println!("Invalid playlist entry.");
                     }
@@ -964,7 +974,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|local| local.finished.load(Ordering::Acquire));
-        // Held until the battle to come has been taken: the operator's changes wait for it.
+        // Schedule under the same lock as operator changes. Release it while loading the world.
         let mut battles = control.battles();
         let Battles { config, rotation } = &mut *battles;
         if !rotation.pending() && (restart || finished) {
@@ -972,7 +982,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 Ok(next) => {
                     control.rotating.store(true, Ordering::Release);
                     if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                        local.match_rotate(&next.query, next.delay_ms);
+                        next.announce(local);
                     }
                     eprintln!(
                         "battle rotation scheduled: query={} delayMs={}",
@@ -1003,7 +1013,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 rotation.postpone(now + Duration::from_secs(10));
                 None
             }
-            None => rotation.take_ready(now),
+            None => rotation.ready(now).cloned(),
         };
         drop(battles);
         if let Some(next) = ready {
@@ -1028,6 +1038,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 port,
             ) {
                 Ok(()) => {
+                    control.battles().rotation.take_ready(now);
                     active_config = next.config;
                     eprintln!("battle rotation ready: query={}", next.query);
                     let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
@@ -1038,6 +1049,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 Err(err) => {
                     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".to_string();
                     *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
+                    control.battles().rotation.abandon();
                     eprintln!("battle rotation admission failed: {err}");
                 }
             }
