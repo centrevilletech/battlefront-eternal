@@ -93,9 +93,9 @@ impl Live {
         let solid = upload_rgba(bridge, 1, 1, &[255; 4])?;
         let catalog = &mut screens.catalog;
         load_map_hud_catalog(root, map, catalog).map_err(|error| format!("map interface: {error}"))?;
-        let mut art = ScreenArt::load_paced(catalog, fonts, solid, |path, resumed| {
+        let mut art = ScreenArt::load_paced(catalog, fonts, solid, |path, turn, resumed| {
             if resumed { bridge.r.core.state.reset(); }
-            upload_image(bridge, &super::art::read_laid(catalog, path)?)
+            upload_image(bridge, &super::art::read_laid(path, turn)?)
         }).await?;
         // Look up the actual strip from the mission layout, including map
         // overrides. Its transparent margins can occupy most of the image.
@@ -113,8 +113,8 @@ impl Live {
             for class in &replicas.hud.class_meta {
                 let icons = class.weapon_ids.iter().map(|&id| {
                     let (slot, channel) = replicas.hud.weapon_loadout(id)?;
-                    let path = catalog.loadout_picture(&slot.icon, &slot.icon_fallback, channel == 0)?;
-                    Some(images.entry(path).or_insert_with(|| super::art::card_picture(catalog, path)).clone())
+                    let (path, turn) = catalog.loadout_picture(&slot.icon, &slot.icon_fallback, channel == 0)?;
+                    Some(images.entry((path, turn)).or_insert_with(|| super::art::card_picture(path, turn)).clone())
                 }).map(Option::unwrap_or_default).collect();
                 weapon_icons.insert(class.class_name.clone(), icons);
             }
@@ -340,6 +340,12 @@ struct MapImages {
 }
 
 #[derive(serde::Deserialize)]
+struct PictureFacing {
+    file: String,
+    rotation: Option<[f64; 3]>,
+}
+
+#[derive(serde::Deserialize)]
 struct MapHudCatalog {
     #[serde(default)]
     textures: std::collections::BTreeMap<String, String>,
@@ -347,9 +353,9 @@ struct MapHudCatalog {
     meshes: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     bounds: std::collections::BTreeMap<String, [f64; 4]>,
-    /// The pictures that already show their HUD placement's turn.
+    /// A projected weapon's HUD turn, or null if prepared flat. Older catalogs omit this.
     #[serde(default)]
-    facings: std::collections::BTreeMap<String, [f64; 3]>,
+    facings: std::collections::BTreeMap<String, PictureFacing>,
 }
 
 /// Merge per-map class/weapon HUD icons prepared in `maps/<map>/hud/catalog.json`
@@ -375,6 +381,7 @@ fn load_map_hud_catalog(
     let index: MapHudCatalog = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     if index.textures.len() > 2048
         || index.meshes.len() > 4096
+        || index.facings.len() > 4096
         || index.bounds.len() > 4096
         || index.bounds.values().flatten().any(|v| !v.is_finite() || v.abs() > 1e4)
     {
@@ -386,14 +393,26 @@ fn load_map_hud_catalog(
         }
         active.textures.insert(key.to_ascii_lowercase(), child(folder, file)?);
     }
-    for (key, extent) in index.bounds {
+    for (key, &extent) in &index.bounds {
         active.bounds.insert(key.to_ascii_lowercase(), extent);
     }
     for (alias, target) in &index.meshes {
         active.meshes.insert(alias.to_ascii_lowercase(), target.to_ascii_lowercase());
     }
-    for (alias, _) in index.meshes.iter().filter(|(_, target)| !index.facings.contains_key(*target)) {
-        active.lay_down(&alias.to_ascii_lowercase());
+    let mut legacy = std::collections::HashMap::new();
+    for (alias, target) in &index.meshes {
+        // A bitmap or shared fallback is not a projection made by this map.
+        let Some(file) = index.textures.get(target) else { continue };
+        if !index.bounds.contains_key(target) {
+            continue;
+        }
+        let facing = index.facings.get(target).filter(|f| f.file == *file);
+        active.lay_down(&alias.to_ascii_lowercase(), |path| match facing {
+            Some(f) => f.rotation.is_none(),
+            // Older preparations could already turn a skinned model. Those projections are
+            // opaque, with only 2x2 sample coverage at the edges. Keep ambiguous pictures.
+            None => *legacy.entry(path.to_owned()).or_insert_with(|| super::art::was_flat(path)),
+        });
     }
     Ok(())
 }
@@ -411,21 +430,33 @@ mod tests {
         let root = root.canonicalize().unwrap();
         // Its muzzle is at the top and its sight on the right.
         let upright = [[1, 1, 1, 9], [2, 2, 2, 0], [3, 3, 3, 9], [4, 4, 4, 9], [5, 5, 5, 9], [6, 6, 6, 9]].concat();
-        for name in ["reed", "fern", "post", "drum", "stray"] {
+        for name in ["reed", "fern", "tower", "drum", "stray"] {
             let mut encoder = png::Encoder::new(std::fs::File::create(folder.join(format!("{name}.png"))).unwrap(), 2, 3);
             encoder.set_color(png::ColorType::Rgba);
-            encoder.write_header().unwrap().write_image_data(&upright).unwrap();
+            let mut pixels = upright.clone();
+            if name == "tower" {
+                // A tall model already turned by an older preparation, with 2x2 coverage.
+                for (p, alpha) in pixels.chunks_mut(4).zip([0, 64, 128, 191, 255, 255]) {
+                    p[3] = alpha;
+                }
+            }
+            encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
         }
         std::fs::write(folder.join("catalog.json"), br#"{
-            "textures":{"mesh.reed":"reed.png","mesh.fern":"fern.png","mesh.post":"post.png","mesh.drum":"drum.png","mesh.stray":"stray.png"},
-            "meshes":{"Reed":"mesh.reed","fern":"mesh.fern","post":"mesh.post","drum":"mesh.drum","stray":"mesh.stray"},
-            "bounds":{"mesh.reed":[-0.1,-1,0.3,2],"mesh.fern":[-0.1,-1,0.3,2],"mesh.post":[-0.1,-1,0.3,2],
+            "textures":{"mesh.reed":"reed.png","mesh.fern":"fern.png","mesh.post":"reed.png","mesh.tower":"tower.png","mesh.pole":"tower.png","mesh.drum":"drum.png","mesh.stray":"stray.png"},
+            "meshes":{"Reed":"mesh.reed","fern":"mesh.fern","post":"mesh.post","tower":"mesh.tower","pole":"mesh.pole","drum":"mesh.drum","stray":"mesh.stray"},
+            "bounds":{"mesh.reed":[-0.1,-1,0.3,2],"mesh.fern":[-0.1,-1,0.3,2],"mesh.post":[-0.1,-1,0.3,2],"mesh.tower":[-0.1,-1,0.3,2],"mesh.pole":[-0.1,-1,0.3,2],
                 "mesh.drum":[-0.1,-1,0.3,2],"mesh.stray":[-0.1,-1,0.3,2]},
-            "facings":{"mesh.post":[0,90,0]}}"#).unwrap();
+            "facings":{"mesh.post":{"file":"reed.png","rotation":[0,90,0]},
+                       "mesh.reed":{"file":"old.png","rotation":[0,90,0]},
+                       "mesh.pole":{"file":"tower.png","rotation":null},
+                       "mesh.tower":{"file":"other.png","rotation":null}}}"#).unwrap();
         let mut catalog = Catalog::default();
         catalog.layout = Layout::read(br#"{"file":"1playerhud","entries":[
             {"name":"Model3D","values":["player1weapon1mesh"],"children":[
                 {"name":"MeshInfo","values":["reed"],"children":[{"name":"rotation","values":[0.8,90.7,359.9]}]},
+                {"name":"MeshInfo","values":["pole"],"children":[{"name":"rotation","values":[0,90,0]}]},
+                {"name":"MeshInfo","values":["tower"],"children":[{"name":"rotation","values":[0,90,0]}]},
                 {"name":"MeshInfo","values":["post"],"children":[{"name":"rotation","values":[0,90,0]}]},
                 {"name":"MeshInfo","values":["drum"],"children":[{"name":"rotation","values":[10,26,7]}]}]},
             {"name":"Model3D","values":["player1weapon2mesh"],"children":[
@@ -435,12 +466,23 @@ mod tests {
         // The muzzle points right, or left where the placement turns the weapon the other way.
         assert_eq!(catalog.bounds["mesh.reed"], [-1., -0.1, 2., 0.3]);
         assert_eq!(catalog.bounds["mesh.fern"], [-2., -0.1, 1., 0.3]);
-        let read = |name: &str| super::super::art::read_laid(&catalog, &catalog.textures[name]).unwrap();
+        let read = |name: &str| super::super::art::read_laid(&catalog.textures[name], catalog.laid.get(name).copied()).unwrap();
         let pixels = |name: &str| read(name).rgba.chunks(4).map(|p| [p[0], p[3]]).collect::<Vec<_>>();
         assert_eq!([read("mesh.reed").width, read("mesh.reed").height], [3, 2]);
         assert_eq!(pixels("mesh.reed"), [[6, 255], [4, 255], [2, 0], [5, 255], [3, 255], [1, 255]]);
         assert_eq!(pixels("mesh.fern"), [[2, 0], [4, 255], [6, 255], [1, 255], [3, 255], [5, 255]]);
-        // A picture prepared with its turn, one seen at a slant and one the HUD does not place stay.
+        assert_eq!(catalog.loadout_picture("reed", "", true).unwrap().1, Some(true));
+        assert_eq!(catalog.loadout_picture("post", "", true).unwrap().1, None);
+        let mut uploads = 0;
+        let art = ScreenArt::load(&catalog, Default::default(), 1, |_| {
+            uploads += 1;
+            Ok((uploads, 2, 3))
+        }).unwrap();
+        assert_ne!(art.handle("mesh.reed"), art.handle("mesh.post"));
+        // A flat projection explicitly recorded as such can still turn despite opaque paint.
+        assert_eq!(catalog.bounds["mesh.pole"], [-1., -0.1, 2., 0.3]);
+        assert_eq!(catalog.bounds["mesh.tower"], [-0.1, -1., 0.3, 2.]);
+        // A turned picture sharing a file with an upright one, a slanted one and an unplaced one stay.
         for name in ["mesh.post", "mesh.drum", "mesh.stray"] {
             assert_eq!(catalog.bounds[name], [-0.1, -1., 0.3, 2.], "{name}");
             assert_eq!(read(name).rgba, upright, "{name}");
@@ -486,6 +528,10 @@ mod tests {
         )
         .unwrap();
         assert!(load_map_hud_catalog(&root, "tat2", &mut catalog).is_err());
+        let excess = (0..4097).map(|i| format!(r#""{i}":{{"file":"x","rotation":null}}"#))
+            .collect::<Vec<_>>().join(",");
+        std::fs::write(folder.join("catalog.json"), format!(r#"{{"facings":{{{excess}}}}}"#)).unwrap();
+        assert_eq!(load_map_hud_catalog(&root, "tat2", &mut catalog).unwrap_err(), "oversized map hud catalog entries");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -152,9 +152,9 @@ pub struct Catalog {
     pub meshes: HashMap<String, String>,
     /// A model picture's extent in model units: left, bottom, right, top.
     pub bounds: HashMap<String, [f64; 4]>,
-    /// Weapon pictures to lay down when they are read ([`Catalog::lay_down`]), by file, and
+    /// Weapon pictures to lay down when they are read ([`Catalog::lay_down`]), by texture key, and
     /// whether their upper end then points right.
-    pub laid: HashMap<PathBuf, bool>,
+    pub laid: HashMap<String, bool>,
     /// The language whose texts come first (a localized picture is named after it).
     pub language: String,
     languages: Vec<HashMap<u32, String>>,
@@ -163,21 +163,24 @@ pub struct Catalog {
 impl Catalog {
     /// Lay the picture of `mesh` along its row where it [stands on end](super::stands_on_end),
     /// with its extent.
-    pub fn lay_down(&mut self, mesh: &str) {
+    pub fn lay_down(&mut self, mesh: &str, is_flat: impl FnOnce(&Path) -> bool) {
         let Some(key) = self.meshes.get(mesh) else { return };
         let (Some(path), Some(extent)) = (self.textures.get(key), self.bounds.get_mut(key)) else { return };
         let facing = ["player1weapon1mesh", "player1weapon2mesh"]
             .into_iter()
             .find_map(|owner| self.layout.mesh_info(owner, mesh)?.facing);
         let Some(facing) = facing.filter(|&facing| super::stands_on_end(facing, *extent)) else { return };
+        if !is_flat(path) {
+            return;
+        }
         let ahead_right = facing[1].to_radians().sin() > 0.;
         let [left, bottom, right, top] = *extent;
         *extent = if ahead_right { [bottom, left, top, right] } else { [-top, left, -bottom, right] };
-        self.laid.insert(path.clone(), ahead_right);
+        self.laid.insert(key.clone(), ahead_right);
     }
 
     /// A class card lists every weapon, including one that another trigger draws in play.
-    pub fn loadout_picture(&self, tag: &str, fallback: &str, primary: bool) -> Option<&Path> {
+    pub fn loadout_picture(&self, tag: &str, fallback: &str, primary: bool) -> Option<(&Path, Option<bool>)> {
         let mut bindings = ["player1.weapon1.mesh", "player1.weapon2.mesh"];
         if !primary {
             bindings.swap(0, 1);
@@ -185,8 +188,9 @@ impl Catalog {
         for key in [tag, fallback] {
             for binding in bindings {
                 let mesh = self.layout.mesh(binding, key).to_ascii_lowercase();
-                if let Some(path) = self.textures.get(self.meshes.get(&mesh).unwrap_or(&mesh)) {
-                    return Some(path);
+                let picture = self.meshes.get(&mesh).unwrap_or(&mesh);
+                if let Some(path) = self.textures.get(picture) {
+                    return Some((path, self.laid.get(picture).copied()));
                 }
             }
         }
@@ -455,8 +459,8 @@ mod tests {
         catalog.meshes.insert("ink".into(), "nib".into());
         catalog.textures.insert("nib".into(), "nib.png".into());
         catalog.textures.insert("paper".into(), "paper.png".into());
-        assert_eq!(catalog.loadout_picture("PEN", "paper", false), Some(Path::new("nib.png")));
-        assert_eq!(catalog.loadout_picture("missing", "paper", true), Some(Path::new("paper.png")));
+        assert_eq!(catalog.loadout_picture("PEN", "paper", false), Some((Path::new("nib.png"), None)));
+        assert_eq!(catalog.loadout_picture("missing", "paper", true), Some((Path::new("paper.png"), None)));
         assert!(catalog.loadout_picture("missing", "", false).is_none());
     }
 

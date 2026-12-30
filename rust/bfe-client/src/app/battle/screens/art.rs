@@ -12,23 +12,34 @@ use bfe_shell::render::ShellFonts;
 use std::{collections::HashMap, fs::File, io::Read, path::Path};
 
 pub(super) fn read_image(path: &Path) -> Result<bfe_render::texture_image::Image, String> {
+    read_png(path, 64 << 20, 4096)
+}
+
+fn read_png(path: &Path, limit: u32, side: u32) -> Result<bfe_render::texture_image::Image, String> {
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take((64 << 20) + 1).read_to_end(&mut bytes))
+    File::open(path)
+        .and_then(|f| f.take((limit + 1).into()).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
-    if bytes.len() > 64 << 20 {
+    if bytes.len() > limit as usize {
         return Err("oversized battle image".into());
     }
-    bfe_render::texture_image::decode_png(&bytes, 4096)
+    bfe_render::texture_image::decode_png(&bytes, side)
+}
+
+/// A flat projection retains the diffuse alpha. Turned projections are opaque before
+/// resolving four samples per texel. Probe only the sizes written by the equipment tool.
+pub(super) fn was_flat(path: &Path) -> bool {
+    read_png(path, 2 << 20, 513).is_ok_and(|image| {
+        image.rgba.iter().skip(3).step_by(4).any(|&a| !matches!(a, 0 | 64 | 128 | 191 | 255))
+    })
 }
 
 /// Read a battle picture, laying down a weapon that stands on end ([`Catalog::lay_down`]).
-pub(super) fn read_laid(catalog: &Catalog, path: &Path) -> Result<bfe_render::texture_image::Image, String> {
-    let image = read_image(path)?;
-    Ok(match catalog.laid.get(path) {
-        Some(&ahead_right) => lay_down(&image, ahead_right),
-        None => image,
-    })
+pub(super) fn read_laid(path: &Path, turn: Option<bool>) -> Result<bfe_render::texture_image::Image, String> {
+    match turn {
+        Some(ahead_right) => Ok(lay_down(&read_png(path, 2 << 20, 513)?, ahead_right)),
+        None => read_image(path),
+    }
 }
 
 /// Swap a weapon picture's axes so its upper end points right (or left). It becomes solid like
@@ -48,11 +59,11 @@ fn lay_down(image: &bfe_render::texture_image::Image, ahead_right: bool) -> bfe_
 }
 
 /// A weapon's picture for the class cards.
-pub(super) fn card_picture(catalog: &Catalog, path: &Path) -> slint::Image {
-    if !catalog.laid.contains_key(path) {
+pub(super) fn card_picture(path: &Path, turn: Option<bool>) -> slint::Image {
+    if turn.is_none() {
         return slint::Image::load_from_path(path).unwrap_or_default();
     }
-    read_laid(catalog, path).map_or_else(|_| slint::Image::default(), |image| {
+    read_laid(path, turn).map_or_else(|_| slint::Image::default(), |image| {
         slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&image.rgba, image.width, image.height))
     })
 }
@@ -266,17 +277,17 @@ impl ScreenArt {
         solid: u32,
         mut upload: impl FnMut(&Path) -> Result<(u32, u32, u32), String>,
     ) -> Result<Self, String> {
-        crate::loading_work::finish(Self::load_paced(catalog, fonts, solid, |path, _| upload(path)))
+        crate::loading_work::finish(Self::load_paced(catalog, fonts, solid, |path, _, _| upload(path)))
     }
 
     /// Resolve map overrides before allocating textures. Several HUD names
-    /// can also share one prepared PNG. Only decode and upload it once.
+    /// can share a prepared PNG. Upload each orientation only once.
     /// A loading frame can draw between uploads, invalidating cached GL state.
     pub(super) async fn load_paced(
         catalog: &Catalog,
         fonts: [Font; 4],
         solid: u32,
-        mut upload: impl FnMut(&Path, bool) -> Result<(u32, u32, u32), String>,
+        mut upload: impl FnMut(&Path, Option<bool>, bool) -> Result<(u32, u32, u32), String>,
     ) -> Result<Self, String> {
         let mut art = Self {
             textures: HashMap::with_capacity(catalog.textures.len()),
@@ -286,12 +297,14 @@ impl ScreenArt {
         };
         let mut images = HashMap::with_capacity(catalog.textures.len());
         for (name, path) in &catalog.textures {
-            let image = match images.get(path.as_path()) {
+            let turn = catalog.laid.get(name).copied();
+            let key = (path.as_path(), turn);
+            let image = match images.get(&key) {
                 Some(&image) => image,
                 None => {
                     let resumed = crate::loading_work::checkpoint().await;
-                    let image = upload(path, resumed)?;
-                    images.insert(path.as_path(), image);
+                    let image = upload(path, turn, resumed)?;
+                    images.insert(key, image);
                     image
                 }
             };

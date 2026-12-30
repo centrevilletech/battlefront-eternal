@@ -195,11 +195,12 @@ rotation. Map overrides prefer their own `1playerhud` placement and fall back
 to the installed or companion HUD. Generation 24 refreshes the shared catalog
 and older map catalogs that contain projected meshes.
 
-A map catalog's `facings` lists the HUD turn, in degrees, that each turned weapon
-picture already shows. A mod's weapon can lack one: its picture came from an older
-preparation, or only another mod's HUD places that weapon. If the active HUD then
-lays the weapon across its row but the picture stands on end, the client lays the
-picture down as it loads. Existing libraries and mods need no new preparation.
+A map catalog's `facings` records each projected weapon picture's `file` and
+`rotation` in degrees, or a null rotation for a flat projection. The file ties
+the record to the image when mods replace the same key. A different HUD can
+lay a flat weapon across its row. The client then turns a tall picture at
+load time. For older catalogs without a matching record, it does so only
+when the alpha values rule out a model already turned during preparation.
 
 The single-viewport reader composes nested pixel or viewport positions and scales in a 1024 by 768 reference plane. A group, objective list or bordered box with a `Rect` places its children from the rect's aligned corner. A group's colour tints what it encloses, and alpha multiplies down the tree. Bitmap rectangles carry alignment and texture coordinates; text widgets carry their text box, horizontal and vertical alignment and shadow style; a model widget's `MeshInfo` children give each mesh's placement inside it. Number-to-colour transforms interpolate sorted stops, and equipment bindings choose a mesh from the current HUD tag. The localizer tries the requested and base languages, English and the other installed tables for each missing string.
 

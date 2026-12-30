@@ -686,11 +686,10 @@ impl Layout {
 
     /// Where a model widget draws one of its meshes (`MeshInfo`).
     pub fn mesh_info(&self, owner: &str, mesh: &str) -> Option<&Widget> {
-        self.widgets.iter().find(|w| {
-            w.kind == "MeshInfo"
-                && w.name.eq_ignore_ascii_case(mesh)
-                && w.owner.eq_ignore_ascii_case(owner)
-        })
+        let start = self.by_name.partition_point(|&id| folded(&self.widgets[id].name, mesh).is_lt());
+        self.by_name[start..].iter().map(|&id| &self.widgets[id])
+            .take_while(|w| w.name.eq_ignore_ascii_case(mesh))
+            .find(|w| w.kind == "MeshInfo" && w.owner.eq_ignore_ascii_case(owner))
     }
 
     pub fn named(&self, name: &str) -> Option<&Widget> {

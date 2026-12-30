@@ -1,10 +1,12 @@
 """The battle art named by classes in a prepared 2005 map."""
 import hashlib
 import json
+import math
 import mmap
 from pathlib import Path
 import tempfile
 
+from portable_math import cos, sin
 from ucfb import chunks, iter_all_archives, node_name
 from zero_hud_chunks2 import ArchiveBudget, checked_chunks
 from zero_hud_icon import equipment, extent, parts, pose_weapon, raster
@@ -100,9 +102,15 @@ def named_models(names, sources, game, weapons):
                 installed = installed_weapon_placements(game)
             placements = installed
         if name in placements:
-            # The placement turns every weapon. Only a hard skin can need its bones placed first.
-            pose_weapon(data, body, stop, name, model)
-            rotations[name] = weapon_rotation(name, placements)
+            # Keep the existing projection of upright gadgets. A rigid barrel needs its
+            # placement too when the HUD lays it across the row (see stands_on_end).
+            posed = pose_weapon(data, body, stop, name, model)
+            rotation = weapon_rotation(name, placements)
+            if rotation and not posed:
+                x, y, z = map(math.radians, rotation)
+                if not (abs(sin(y)) > 0.9 and cos(x) > 0.9 and cos(z) > 0.9):
+                    rotation = None
+            rotations[name] = rotation
 
     for data, sections in sources:
         source_placements = None
@@ -142,6 +150,9 @@ def publish(directory, images, catalog):
             check_existing(target, directory=False)
             replace(file, target)
         catalog["textures"] = paths
+        # Overlays merge these tables independently. A turn belongs to one image of a key.
+        for key, rotation in catalog.get("facings", {}).items():
+            catalog["facings"][key] = {"file": paths[key], "rotation": rotation}
         candidate = work / record.name
         write_text_lf(candidate, json.dumps(catalog, sort_keys=True))
         replace(candidate, record)
@@ -215,7 +226,7 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
         aliases[name] = key
         images[key] = projection
         extents[key] = extent(models[name][0], rotation)
-        if rotation:
+        if name in weapons:
             facings[key] = rotation
         absent = {part["texture"].lower() for model in models[name] for part in model
                   if part["texture"] and part["texture"].lower() not in bitmaps}
@@ -226,7 +237,7 @@ def write_map_art(directory, classes, textures, game, sources=(), loose=()):
         "equipmentArt": EQUIPMENT_ART,
         "meshes": aliases, "missingDiffuse": missing_diffuse,
         "bounds": {key: box for key, box in sorted(extents.items()) if box},
-        # The HUD turn a picture already shows. The client lays down an upright weapon without one.
+        # Record flat projections too. Older catalogs did not distinguish them from turned ones.
         "facings": facings,
         "missing": {"textures": sorted(names - bitmaps.keys() - ambiguous),
                     "meshes": sorted(tags - aliases.keys() - conflicting_models)},
