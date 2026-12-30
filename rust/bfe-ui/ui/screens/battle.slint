@@ -986,7 +986,8 @@ component PauseConsoleBody inherits Rectangle {
     property <length> gap: min(Theme.bfe-gap, 1.2 * Theme.vh);
     heading := PageTitle {
         x: (parent.width - self.width) / 2;
-        y: 10 * Theme.vh;
+        // The theme picker ends at 36px.
+        y: max(40px, 10 * Theme.vh);
         title: Theme.localized("FAKE CONSOLE");
         motion-leaving: root.leaving;
     }
