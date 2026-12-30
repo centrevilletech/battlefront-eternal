@@ -3,7 +3,7 @@
 //! a droid blown apart. The server decides each; this owner only shows it on
 //! the body the client already draws.
 use super::{command, f, kind, o, Replicas};
-use crate::online::receiver::Receiver;
+use crate::online::{combat::swbf2::LauncherShot, receiver::Receiver};
 use bfe_content::Value;
 use bfe_presentation::{
     layout::unit_node as node,
@@ -775,6 +775,17 @@ impl Replicas {
                 }
                 continue;
             }
+            if let (Some(mission), Some(position), Some(direction)) =
+                (&mut self.combat.mission_effects, shot.origin.get(), shot.direction.get())
+            {
+                let weapon = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
+                if !shot.suppressed.get() && mission.launcher(weapon) {
+                    mission.launch(LauncherShot {
+                        id: 0, owner: own, mount: shot.mount_key().unwrap_or_default(), weapon,
+                        channel: shot.button as usize, tick: shot.tick, position, direction,
+                    }, &mut self.presented.mounted_feedback, own, true, tick);
+                }
+            }
             if let Some(seat) = shot.mount_key() {
                 if classic_mounted_flashes && !shot.suppressed.get() {
                     let weapon = self.guns.ids.get(shot.weapon).copied().unwrap_or(0);
@@ -839,6 +850,25 @@ impl Replicas {
             let Ok(source) = serde_json::from_slice::<Input>(&field.bytes[..field.length]) else {
                 continue;
             };
+            if let (Some(mission), Some(position)) = (&mut self.combat.mission_effects, source.position) {
+                if source.kind == "shot" && !source.repair && !source.melee && mission.launcher(source.weapon_id) {
+                    let mount = (source.mount_id, source.mount_generation);
+                    // The event has no direction. A posed gun gives it, else its shooter's aim.
+                    let direction = self.hulls.barrel_direction(mount, source.seat, source.channel)
+                        .or_else(|| self.turrets.barrel_direction(mount))
+                        .or_else(|| {
+                            let row = receiver.record(k::SOLDIER, source.owner_id.into(), source.owner_generation.into())?;
+                            let (yaw, pitch) = (row[r::YAW], row[r::PITCH]);
+                            Some([yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()])
+                        })
+                        .unwrap_or([0., 0., 1.]);
+                    mission.launch(LauncherShot {
+                        id: field.row[r::ID] as u32, owner: (source.owner_id, source.owner_generation),
+                        mount: (mount.0, mount.1, source.seat), weapon: source.weapon_id,
+                        channel: source.channel, tick: field.row[r::TICK], position, direction,
+                    }, &mut self.presented.mounted_feedback, own, false, tick);
+                }
+            }
             if classic_mounted_flashes
                 && source.kind == "shot"
                 && source.mount_id != 0

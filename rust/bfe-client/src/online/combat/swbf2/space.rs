@@ -1,6 +1,6 @@
 //! Local space observations use the same mission bindings as replicated combat.
 use super::{
-    rounds::{Rounds, ShotAdmission},
+    rounds::{MeshFlash, Muzzle, Rounds, ShotAdmission},
     Burst, EffectBody, RoundClass, Shot,
 };
 use crate::local::space::{Aim, Frame, History, Hull};
@@ -27,6 +27,7 @@ struct Weapon {
     linear: Option<RoundClass>,
     tracer: Option<RoundClass>,
     flash: Option<usize>,
+    muzzle: Muzzle,
     trails: Vec<usize>,
     /// With Enhanced rockets: the trails its rounds fly with instead (the bomb's glowing
     /// orb), and the extras its explosion plays with its own.
@@ -232,7 +233,8 @@ fn beam_anchor(frame: &Frame, round: &Round, serial: [u32; 2]) -> Option<BeamAnc
     }
 }
 
-pub(crate) trait SpaceShotSink {
+pub(in crate::online) trait SpaceShotSink {
+    fn observe_flash(&mut self, flash: MeshFlash);
     fn observe_shot(&mut self, shot: Shot) -> bool;
     fn has_beam(&self, serial: [u32; 2]) -> bool;
     fn finish_live(&mut self, serial: [u32; 2], tick: f64, at: Option<[f64; 3]>);
@@ -241,6 +243,15 @@ pub(crate) trait SpaceShotSink {
 }
 
 impl SpaceShotSink for Combat {
+    fn observe_flash(&mut self, flash: MeshFlash) {
+        if let Some(fx) = &mut self.mission_effects {
+            if fx.barrel_flashes.len() < fx.barrel_flashes.capacity() {
+                fx.barrel_flashes.push((None, flash));
+            } else {
+                fx.refused = fx.refused.saturating_add(1);
+            }
+        }
+    }
     fn observe_shot(&mut self, shot: Shot) -> bool {
         self.observe_mission_shot(shot, true)
     }
@@ -267,12 +278,18 @@ impl SpaceShotSink for Combat {
 }
 
 struct RoundsSink {
+    #[cfg(test)]
+    flash: Option<MeshFlash>,
     rounds: Rounds,
     next_serial: u32,
     refused: u32,
 }
 
 impl SpaceShotSink for RoundsSink {
+    fn observe_flash(&mut self, _flash: MeshFlash) {
+        #[cfg(test)]
+        { self.flash = Some(_flash); }
+    }
     fn observe_shot(&mut self, shot: Shot) -> bool {
         match self.rounds.observe_shot(&mut self.next_serial, shot, true) {
             ShotAdmission::Accepted { .. } => true,
@@ -577,6 +594,7 @@ impl SpaceEffects {
                     linear: fx.round(key, 0),
                     tracer: fx.secondary_round(key, 0),
                     flash: fx.binding(key, "MuzzleFlashEffect", 0),
+                    muzzle: Muzzle::read(pack, key),
                     trails,
                     enhanced_trails,
                     enhanced_blast,
@@ -742,6 +760,9 @@ impl SpaceEffects {
             if has_rocket {
                 self.counts.rockets = self.counts.rockets.saturating_add(1);
             }
+            if let Some(mesh) = MeshFlash::at_point(r.origin, r.initial_velocity, tick, w.muzzle) {
+                sink.observe_flash(mesh);
+            }
             if let Some(group) = flash {
                 sink.observe_burst(Burst { serial, group, tick, position: r.origin, normal: None });
             }
@@ -890,7 +911,7 @@ impl SpaceEffects {
         }
     }
 
-    pub(crate) fn repose_beams(
+    pub(in crate::online) fn repose_beams(
         &mut self,
         history: &History,
         shown: f64,
@@ -1116,6 +1137,7 @@ impl SpaceEffects {
                 linear: Some(round_class),
                 tracer: None,
                 flash: None,
+                muzzle: Muzzle::default(),
                 trails: Vec::new(),
                 enhanced_trails: Vec::new(),
                 enhanced_blast: None,
@@ -1144,6 +1166,8 @@ impl SpaceEffects {
                 trace: None,
             },
             RoundsSink {
+                #[cfg(test)]
+                flash: None,
                 rounds,
                 next_serial: 0,
                 refused: 0,
@@ -1335,6 +1359,7 @@ mod tests {
             linear: None,
             tracer: None,
             flash: None,
+            muzzle: Muzzle::default(),
             trails: Vec::new(),
             enhanced_trails: Vec::new(),
             enhanced_blast: None,
@@ -1509,6 +1534,7 @@ mod tests {
             linear: None,
             tracer: None,
             flash: None,
+            muzzle: Muzzle::default(),
             trails: Vec::new(),
             enhanced_trails: Vec::new(),
             enhanced_blast: None,
@@ -1576,6 +1602,27 @@ mod tests {
         assert_eq!(draws[1].position, [20., 4., -8.]);
         assert_eq!(draws[1].end, [20., 4., 52.]);
         sink.rounds.return_beams(draws);
+    }
+
+    #[test]
+    fn guided_rocket_flashes_once_at_launch_even_when_first_seen_downrange() {
+        let (mut effects, mut sink) = SpaceEffects::harness_for_beam(8, 150., 1., 16);
+        let weapon = effects.weapons.get_mut(&8).unwrap();
+        weapon.linear = None;
+        weapon.muzzle = Muzzle { radius: 0.15, ticks: 6., ..Default::default() };
+        let origin = [5., 2., 1.];
+        let mut frame = Frame { tick: 53, prev_tick: Some(50), ..Frame::default() };
+        frame.rounds.push((0, Round {
+            weapon: 8, born: 51, active: true, origin,
+            position: [5., 2., 11.], initial_velocity: [0., 0., 100.], ..Default::default()
+        }));
+        effects.events(&frame, &mut sink);
+        let mesh = sink.flash.take().unwrap();
+        assert_eq!((mesh.position(), mesh.tick()), (origin, 50.));
+        frame.prev_tick = Some(53);
+        frame.tick = 56;
+        effects.events(&frame, &mut sink);
+        assert!(sink.flash.is_none());
     }
 
     /// The player's own ship gun shows its shot when he fires. The server's copy, some
