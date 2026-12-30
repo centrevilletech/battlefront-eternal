@@ -1168,6 +1168,7 @@ impl OnlineSpace {
                 health: f.health,
                 max_health: f.max_health,
                 max_speed: f.max_speed,
+                boost_speed: self.meta.data.profiles[f.profile].boost_speed,
                 thrusting: f.thrusting,
                 piloted,
                 has_gunner: gunners[slot],
@@ -1176,8 +1177,7 @@ impl OnlineSpace {
                 velocity: f.velocity,
                 state: f.state,
                 mobile_spawn: f.mobile_spawn,
-                // Boost speed, trick, bank and gear are not on the wire
-                // (the own craft's trick comes with its prediction).
+                // The trick is not on the wire (the own craft's comes with its prediction).
                 ..Default::default()
             });
         }
@@ -1520,6 +1520,7 @@ pub struct SpacePredictor {
     rot_offset: Quaternion,
     gunner_aim: Option<[f64; 3]>,
     airspeed: f64,
+    velocity: [f64; 3],
     flight_state: SpaceFlightState,
     trick: SpaceTrick,
     active_chair: Option<(u16, Chair)>,
@@ -1624,6 +1625,7 @@ impl SpacePredictor {
             rot_offset: Quaternion::default(),
             gunner_aim: None,
             airspeed: 0.0,
+            velocity: [0.0; 3],
             flight_state: SpaceFlightState::Landed,
             trick: SpaceTrick::None,
             active_chair: None,
@@ -1971,6 +1973,7 @@ impl SpacePredictor {
         self.cur_pose = cur_pose;
         self.gunner_aim = gunner_dir;
         self.airspeed = fighter.airspeed;
+        self.velocity = fighter.velocity;
         self.flight_state = fighter.state;
         self.trick = fighter.trick;
     }
@@ -2126,6 +2129,8 @@ impl SpacePredictor {
                 seat,
                 class,
                 matrix,
+                bank,
+                velocity: self.velocity,
                 trick: self.trick,
                 gunner_aim: self.gunner_aim,
             });
@@ -2645,6 +2650,114 @@ pub(crate) mod tests {
             }
         }
         assert!(turned && reversing > 30, "the craft never reversed");
+    }
+
+    /// A joined pilot weaves his craft, and his picture of its wingtips is the one a local
+    /// pilot has: the camera hangs from the craft as predicted, not as the last snapshot had it,
+    /// and both measure its speed against the class's boost speed.
+    #[test]
+    fn a_joined_pilots_craft_sits_in_his_view_as_a_local_pilots_does() {
+        use crate::local::flight_view::{tests::synthetic_fighter_def, Fleet};
+        use crate::local::space::{Frame, Hull};
+        const DELAY: usize = 8;
+        const DRAWN: usize = 2;
+        let (meta, collision) = test_meta();
+        let (profile, pad) = (&meta.data.profiles[0], &meta.data.pads[0]);
+        let class = meta.profile_hashes[0];
+        let mut predictor = SpacePredictor::new(meta.clone(), collision.clone(), 0);
+        let mut space = OnlineSpace::new(meta.clone(), PositionBounds::default());
+        let mut histories = [History::new(meta.counts), History::new(meta.counts)];
+        let mut fleets = [(); 2].map(|()| Fleet::of_one(class, &synthetic_fighter_def(), collision.clone(), 0));
+        let mut cameras = [(); 2].map(|()| crate::scene::MapCamera::new([0.0; 3], [1280, 720]).unwrap());
+
+        let mut server = SpaceFighter::spawned_on_pad(0, 1, 0, pad, 0, profile, 0.0, None, None);
+        server.state = SpaceFlightState::Flying;
+        server.airspeed = 72.0;
+        server.velocity = [0.0, 0.0, 72.0];
+        server.pilot = Some(bfe_sim::space::flight::SpacePilotId {
+            owner: bfe_sim::store::Ref::new(0, 1),
+            team: 1,
+            is_human: true,
+            repair_capable: false,
+        });
+        let mut col = CollisionOwner::new();
+        let _ = make_empty_world(&mut col);
+        let (mut flags, mut stick, mut boarding, mut taps) = (vec![0u8; 8], [0.0; 2], false, DoubleTapDetector::default());
+        let mut sent = Vec::new();
+        let mut delayed = std::collections::VecDeque::new();
+        let mut tips: [Vec<[f64; 2]>; 2] = Default::default();
+        let mut steepest = 0.0f64;
+        for tick in 1..=600u32 {
+            let controls = PilotControls {
+                flight: SpacePilotInput {
+                    stick_x: if tick / 40 % 2 == 0 { 1.0 } else { -1.0 },
+                    throttle: if tick / 90 % 2 == 0 { 1.0 } else { -1.0 },
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            sent.push((tick, tick, 1, controls));
+            let controls = quantize_pilot_controls(controls);
+            server.pending_input = advance_pilot_stick(&mut stick, &mut boarding, &mut taps, true, controls, STEP_DT);
+            let previous = pose_of_fighter(&server);
+            server.step_tick(STEP_DT, profile, pad, &meta.data.bounds, &mut col, 0, &mut flags);
+            let mut frame = Frame { tick, mount: Some(0), ..Default::default() };
+            frame.hulls.push(Hull {
+                class,
+                previous,
+                current: pose_of_fighter(&server),
+                max_speed: profile.max_speed,
+                boost_speed: profile.boost_speed,
+                velocity: server.velocity,
+                state: server.state,
+                ..Default::default()
+            });
+            histories[0].publish(&mut frame);
+
+            let mut own = Vec::new();
+            write_own_pilot(&server, profile, 0, None, stick, boarding, [0.0; 2], false, &taps, &mut own).unwrap();
+            let mut craft = REVISION.to_le_bytes().to_vec();
+            bfe_sim::wire::space::write_fighter_chunk(0, std::slice::from_ref(&server), &PositionBounds::default(), &mut craft).unwrap();
+            delayed.push_back((tick, controls, own, craft));
+            if delayed.len() <= DELAY {
+                continue;
+            }
+            let (ack, held, own, craft) = delayed.pop_front().unwrap();
+            let OwnSpaceBody::Pilot(own) = space.receive_own(&own, ack, ack).unwrap() else { unreachable!() };
+            // Snapshots of the whole battle come every third tick.
+            if ack % 3 == 1 {
+                space.receive_field(FIGHTER_SCHEMA, 0, &craft).unwrap();
+                space.publish_snapshot_headless(ack, 1, &mut histories[1]);
+            }
+            predictor.reconcile_pilot(&own, 1, 1, &space, held, true, &sent[ack as usize..]);
+            for part in 1..=DRAWN {
+                let (alpha, dt) = (part as f64 / DRAWN as f64, STEP_DT / DRAWN as f64);
+                predictor.present(alpha, dt);
+                let Some(own @ OwnSpaceOverride::Pilot { matrix, .. }) = &predictor.override_pose else { unreachable!() };
+                let shown = [f64::from(tick) - 1.0 + alpha, f64::from(ack) - 4.0 + alpha];
+                fleets[0].sample(&histories[0], shown[0], &mut cameras[0], dt, None, None);
+                fleets[1].sample(&histories[1], shown[1], &mut cameras[1], dt, Some(own), None);
+                let (frame, at) = histories[0].sample(shown[0]).unwrap();
+                let hulls = [frame.hulls[0].previous.matrix(&frame.hulls[0].current, at), *matrix];
+                if tick < 60 {
+                    continue;
+                }
+                steepest = steepest.max(server.bank.abs());
+                for ((hull, camera), tips) in hulls.iter().zip(&cameras).zip(&mut tips) {
+                    let values = &camera.snapshot().values;
+                    for x in [-5.0, 5.0] {
+                        let mut tip = Vector3::new(x, 0.0, 0.0);
+                        tip.apply_matrix4(hull);
+                        tip.apply_matrix4(&Matrix4 { elements: std::array::from_fn(|i| values[16 + i]) });
+                        // Pixels of a 1280x720 picture.
+                        tips.push([tip.x * values[0] / -tip.z * 640.0, tip.y * values[5] / -tip.z * 360.0]);
+                    }
+                }
+            }
+        }
+        let apart = tips[0].iter().zip(&tips[1]).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).fold(0.0, f64::max);
+        assert!(steepest > 0.15, "the craft never leaned");
+        assert!(apart < 1.0, "the joined pilot's craft is {apart} pixels from where a local pilot sees his");
     }
 
     #[test]
