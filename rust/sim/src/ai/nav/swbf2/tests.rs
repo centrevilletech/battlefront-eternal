@@ -55,6 +55,8 @@ pub(in crate::ai::nav) struct TestWorld {
     pursuit: bool,
     /// Stairs lead down from behind the ledge.
     stairs: bool,
+    /// Optional unit returned by `GotoWorld::resolve`.
+    resolved: Option<Resolved>,
 }
 
 impl TestWorld {
@@ -81,6 +83,7 @@ impl TestWorld {
             landing: None,
             pursuit: false,
             stairs: false,
+            resolved: None,
         }
     }
 
@@ -146,8 +149,8 @@ impl GotoWorld for TestWorld {
     fn random_b(&mut self) -> &mut dyn Random {
         &mut self.rb
     }
-    fn resolve(&mut self, _r: UnitRef) -> Option<Resolved> {
-        None
+    fn resolve(&mut self, r: UnitRef) -> Option<Resolved> {
+        self.resolved.filter(|a| a.id == r.unit)
     }
     fn leader(&mut self, _r: UnitRef) -> Option<NavUnit> {
         None
@@ -4337,6 +4340,39 @@ fn a_direct_walk_stalled_against_a_parapet_fails_instead_of_pressing_forever() {
         }
     }
     assert!(h.failed, "stalled GotoMode::Direct walk must fail rather than press forever");
+}
+
+#[test]
+fn reissuing_follow_for_the_same_live_target_preserves_the_walk_and_stall_clock() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":2},{"position":[20,0,0],"radius":2}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    }}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(73);
+    let target = UnitRef { unit: 99, generation: None };
+    world.resolved = Some(Resolved {
+        id: 99,
+        position: Vec3::new(20.0, 0.0, 0.0),
+        velocity: None,
+    });
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_follow(&mut h, &mut unit, &mut world, Some(target), 0.0, false);
+    assert!(!h.failed && nav.control_following(h.control));
+    // Reissue follow every 0.25 s (like repair_approach) while the unit is unable to advance.
+    for step in 1..=240 {
+        world.time += 1.0 / 60.0;
+        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
+        if h.failed {
+            break;
+        }
+        if step % 15 == 0 {
+            nav.swbf2_ground_follow(&mut h, &mut unit, &mut world, Some(target), 0.0, false);
+        }
+    }
+    assert!(h.failed, "repeated follow for the same live target must not reset the stall clock");
+    assert_eq!(nav.control_status(h.control, Some(&unit)), 1.0);
 }
 
 #[test]

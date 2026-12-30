@@ -96,6 +96,11 @@ aboard or sends out a full crew. Before, these actions gave the area orders of
 Battlefront (2004), whose rules are unchanged. No action, record or packet
 layout changed.
 
+**Battlefront II follow orders after Preview 506.** In `bfe-sim-69`, a bot
+keeps its active walk when asked again to follow the same live target. It
+still checks the target's position every half second. Battlefront (2004)
+and the wire format are unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire
