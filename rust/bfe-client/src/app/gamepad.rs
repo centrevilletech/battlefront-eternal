@@ -1565,7 +1565,8 @@ impl StandaloneWindowApp {
             return;
         }
         let Some(ui) = &self.slint_ui else { return };
-        let menu = !self.pad_gameplay();
+        let menu = !self.pad_gameplay()
+            && !matches!(&self.state, AppState::Battle(b) if b.free_camera_active());
         let host = matches!(self.state, AppState::Shell)
             && ui.root.get_active_screen() == "host"
             && !ui.root.get_modal_open();

@@ -9,6 +9,7 @@ fn available(local: Option<GameFamily>, receiver: &Receiver, playback: bool) -> 
         && !playback
         && !receiver.spectator
         && own.alive
+        && !own.walker
         && own.mount.is_none()
         && own.vehicle == 0.
         && own.flight.is_none()
@@ -113,12 +114,18 @@ mod tests {
         assert!(!available(local, &receiver, false));
         receiver.own.alive = true;
         assert!(available(local, &receiver, false));
+        receiver.own.zoom = 4.;
+        receiver.own.zoom_step = 1;
+        assert!(available(local, &receiver, false), "scoped infantry");
         assert!(!available(None, &receiver, false), "network match");
         assert!(!available(Some(GameFamily::Swbf1), &receiver, false));
         assert!(!available(local, &receiver, true), "recording playback");
         receiver.spectator = true;
         assert!(!available(local, &receiver, false));
         receiver.spectator = false;
+        receiver.own.walker = true;
+        assert!(!available(local, &receiver, false), "droideka");
+        receiver.own.walker = false;
         receiver.own.mount = Some((4, 2, 0));
         assert!(!available(local, &receiver, false));
         receiver.own.mount = None;

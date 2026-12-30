@@ -4528,6 +4528,9 @@ impl BattleController {
                     camera.follow([aim.eye.x, aim.eye.y, aim.eye.z], sender.yaw, sender.pitch, local_dt);
                 }
                 camera.present(alpha_interp);
+                if free_camera {
+                    self.scene.place_free_camera(camera, receiver.own.class, dt);
+                }
                 self.scene.bridge.r.core.profile.cpu("receive/predict",receive_timer);
                 self.scene.begin_headset_frame(graphics, camera.snapshot());
                 self.scene

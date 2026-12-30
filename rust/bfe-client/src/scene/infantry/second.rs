@@ -133,6 +133,16 @@ impl Second {
 }
 
 impl Scene {
+    /// Place the detached view before headset prediction and visibility tests.
+    pub(crate) fn place_free_camera(&mut self, camera: &mut MapCamera, class: usize, dt: f64) {
+        if let (Some(observer), Some(resources), Some(state)) =
+            (&mut self.spectator, &mut self.online, &self.infantry.second)
+        {
+            observer.place_paused(camera, dt);
+            resources.cameras.free_camera(camera, class, state.arms.class_fov(class));
+        }
+    }
+
     pub(in super::super) fn present_second(
         &mut self,
         receiver: &Receiver,
@@ -144,8 +154,11 @@ impl Scene {
     ) {
         let timer = self.bridge.r.core.profile.clock();
         if let Some(resources) = &mut self.online {
-            camera.drop_lift();
-            crate::app::bench::apply_camera(camera);
+            let free_camera = self.spectator.as_ref().is_some_and(|s| s.paused_camera());
+            if !free_camera {
+                camera.drop_lift();
+                crate::app::bench::apply_camera(camera);
+            }
             let mut world = Matrix4::default();
             world
                 .elements
@@ -182,16 +195,22 @@ impl Scene {
                     .killer()
                     .and_then(|(id, generation)| resources.drawn_feet(id, generation)),
             };
-            let cue = Second::camera(
-                &mut self.infantry,
-                resources,
-                receiver,
-                replay,
-                camera,
-                rider_eye,
-                drawn,
-                dt,
-            );
+            // Leave the soldier's camera phase (including partially eased zoom)
+            // where it was paused. Only the detached copy moves.
+            let cue = if free_camera {
+                0.
+            } else {
+                Second::camera(
+                    &mut self.infantry,
+                    resources,
+                    receiver,
+                    replay,
+                    camera,
+                    rider_eye,
+                    drawn,
+                    dt,
+                )
+            };
             let mut piloting = false;
             resources.hidden_crew.clear();
             if let Some(characters) = &mut self.characters {
@@ -251,7 +270,6 @@ impl Scene {
             }
             // Fixed comparison views must select the same lights and effects
             // as their drawn camera, after the player's camera phase too.
-            let free_camera = self.spectator.as_ref().is_some_and(|s| s.paused_camera());
             let fixed = if let Some(observer) = &mut self.spectator {
                 observer.present(receiver, resources, replay, camera, camera_dt);
                 true
@@ -299,9 +317,7 @@ impl Scene {
                     &mut self.bridge,
                 );
             }
-            let scope_view = if free_camera {
-                false
-            } else if receiver.own.remote.is_some() {
+            let scope_view = if receiver.own.remote.is_some() {
                 droid_eye
             } else {
                 resources.cameras.eye_view
@@ -500,6 +516,17 @@ impl Scene {
 }
 
 impl MapCamera {
+    /// Rebuild only the two lens scales. Dividing the frozen projection by
+    /// weapon zoom would assume the FOV had finished easing when paused.
+    pub(crate) fn fit_free_camera_lens(&mut self, fov: f64, lens: bfe_presentation::cameras::lens::Lens, eyes: bool) {
+        use bfe_presentation::cameras::lens::{Group, REFERENCE_ASPECT};
+        let aspect = self.aspect();
+        let released = if eyes && !lens.widen { REFERENCE_ASPECT } else { aspect };
+        let vertical = lens.half_tan((fov * 0.5).tan(), aspect, released, Group::Foot);
+        self.view.values[0] = 1. / (vertical * aspect);
+        self.view.values[5] = 1. / vertical;
+    }
+
     /// A class's horizontal angle describes a 4:3 viewport. Zoom has already
     /// been applied by the camera. Keep vertical coverage when the window widens.
     /// `widened`: the camera's lens already kept the 4:3 picture's height (the

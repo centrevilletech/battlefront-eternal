@@ -25,6 +25,11 @@ pub(crate) enum Turning {
 }
 
 mod infantry;
+struct FootFov {
+    first: f64,
+    third: f64,
+}
+
 pub struct Cameras {
     owner: Phase,
     gunner: bfe_presentation::camera_effects::Gunner,
@@ -39,7 +44,7 @@ pub struct Cameras {
     remote_defs: Vec<Option<(usize, [f64; 3], f64)>>,
     pub(super) recon_turns: Vec<(usize, super::replay::ReconTurn)>,
     remote_aim: Option<[f64; 3]>,
-    first_fovs: Vec<f64>,
+    foot_fovs: Vec<FootFov>,
     eye_heights: Vec<f64>,
     zoom_eyes: Vec<bool>,
     weapon_channels: Vec<usize>,
@@ -137,7 +142,7 @@ impl Cameras {
             });
         }
         let mut definitions = vec![usize::MAX; defs.registry.classes.len() + 1];
-        let mut first_fovs = Vec::new();
+        let mut foot_fovs = Vec::new();
         let mut eye_heights = Vec::new();
         let mut body_scales = Vec::new();
         for class in &defs.classes {
@@ -149,7 +154,7 @@ impl Cameras {
                     bfe_content::odf::num(class.record.get("CollisionRootScale"), 1.),
                 ));
                 let def = bfe_sim::units::class::camera_def(&class.record);
-                first_fovs.push(def.first);
+                foot_fovs.push(FootFov { first: def.first, third: def.third });
                 // Droideka.eyeHeight: the standing camera section's EyePointOffset.
                 let eye_h = class
                     .record
@@ -206,7 +211,7 @@ impl Cameras {
             remote_defs,
             recon_turns,
             remote_aim: None,
-            first_fovs,
+            foot_fovs,
             eye_heights,
             zoom_eyes,
             weapon_channels,
@@ -535,7 +540,7 @@ impl Cameras {
             } else {
                 2. * ((60_f64.to_radians() * 0.5).tan() * aspect).atan()
             };
-            let first = self.first_fovs.get(def_idx).copied().unwrap_or(70_f64.to_radians());
+            let first = self.foot_fovs.get(def_idx).map_or(70_f64.to_radians(), |fov| fov.first);
             let base = if zoom > 1. { first } else { across };
             // deadFov: one world step of 1/60 s toward DEAD_FOV at FOV_RATE.
             self.death_hfov = 0.837758 + (base - 0.837758) * (-25_f64 / 60.).exp();
@@ -1004,7 +1009,7 @@ mod mounted_tests {
             remote_defs: vec![],
             recon_turns: vec![],
             remote_aim: None,
-            first_fovs: vec![],
+            foot_fovs: vec![],
             eye_heights: vec![],
             zoom_eyes: vec![],
             weapon_channels: vec![],
@@ -1021,6 +1026,52 @@ mod mounted_tests {
             killer: None,
             killer_tick: f64::NEG_INFINITY,
             roll: Default::default(),
+        }
+    }
+
+    #[test]
+    fn free_camera_uses_the_saved_view_and_lens_even_halfway_into_a_scope() {
+        use crate::scene::MapCamera;
+
+        let mut cameras = cameras();
+        let first = 78_f64.to_radians();
+        let third = 66_f64.to_radians();
+        let arms = 63_f64.to_radians();
+        cameras.definitions = vec![usize::MAX, 0];
+        cameras.foot_fovs.push(FootFov { first, third });
+        cameras.owner.input[f::ZOOM] = 4.;
+        let scoped = 2. * ((first * 0.5).tan() / 4.).atan();
+        for lens in [Lens::RELEASED, Lens::from_settings(103., 1., 1.)] {
+            cameras.lens = lens;
+            for width in [900, 1280, 2560] {
+                let aspect = f64::from(width) / 720.;
+                for (eyes, base) in [(false, third), (true, arms)] {
+                    for frozen in [scoped, (first + scoped) * 0.5] {
+                        let mut player = MapCamera::new([0.; 3], [width, 720]).unwrap();
+                        player.first_person = eyes;
+                        let mut view = *player.snapshot();
+                        let vertical = lens.vertical::<V8>(frozen, aspect, aspect, Group::Foot);
+                        view.values[5] = 1. / (vertical.to_radians() * 0.5).tan();
+                        view.values[0] = view.values[5] / aspect;
+                        player.drawn_view(view);
+                        player.fit_first_person_lens(first, arms, lens.widen);
+                        let before = *player.snapshot();
+                        let mut detached = player.clone();
+                        cameras.eye_view = true;
+                        cameras.scoped_eye = true;
+                        cameras.free_camera(&mut detached, 1, Some(arms));
+                        let released = if eyes && !lens.widen { 4. / 3. } else { aspect };
+                        let expected = lens.half_tan((base * 0.5).tan(), aspect, released, Group::Foot);
+                        assert!((1. / detached.snapshot().values[5] - expected).abs() < 1e-12);
+                        assert!((detached.aspect() - aspect).abs() < 1e-12);
+                        assert_eq!(detached.snapshot().values[6..], before.values[6..]);
+                        assert!(!cameras.eye_view && !cameras.scoped_eye);
+                        assert_eq!(cameras.owner.input[f::ZOOM], 4.);
+                        assert_eq!(player.snapshot().values, before.values);
+                        assert_eq!(player.first_person, eyes);
+                    }
+                }
+            }
         }
     }
 

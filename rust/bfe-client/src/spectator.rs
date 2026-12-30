@@ -132,8 +132,18 @@ impl Spectator {
         self.eye[2] += step * (-sin * right - cos * forward);
     }
 
+    pub(crate) fn place_paused(&mut self, camera: &mut MapCamera, dt: f64) {
+        debug_assert!(self.paused_camera());
+        camera.drop_lift();
+        self.fly(dt);
+        self.place(camera);
+    }
+
     pub fn present(&mut self, receiver: &Receiver, replicas: &Replicas, replay: &Replay, camera: &mut MapCamera, dt: f64) {
-        if matches!(self.mode, Mode::Free | Mode::Paused) {
+        if self.paused_camera() {
+            return; // Already placed for this frame's headset and visibility checks.
+        }
+        if self.mode == Mode::Free {
             self.fly(dt);
         } else {
             self.target = select(targets(receiver), self.target, std::mem::take(&mut self.cycle));
@@ -229,9 +239,8 @@ mod tests {
             camera.key("Space", true, false);
             for _ in 0..60 {
                 camera.motion(2., 1.);
-                camera.fly(1. / 60.);
                 let mut detached = player.clone();
-                camera.place(&mut detached);
+                camera.place_paused(&mut detached, 1. / 60.);
                 assert!(detached.position[1] > player.position[1]);
             }
         });
@@ -242,6 +251,29 @@ mod tests {
         next.fly(0.1);
         assert_eq!(next.eye, player.position);
         assert!(!Spectator::new(player.position).paused_camera());
+    }
+
+    #[test]
+    fn free_camera_moves_out_of_the_first_person_body_before_it_draws_whole() {
+        use crate::characters::near;
+
+        let mut player = MapCamera::new([0., 1.8, 0.], [1280, 720]).unwrap();
+        player.first_person = true;
+        let mut camera = Spectator::paused(&player);
+        let mut detached = player.clone();
+        let fade = |camera: &MapCamera| {
+            let frame = &camera.snapshot().values;
+            let (forward, near) = near::view(frame, frame[16..32].try_into().unwrap());
+            near::fade(near::torso([0.; 3], 0), camera.position, forward, near)
+        };
+        camera.place_paused(&mut detached, 0.);
+        assert_eq!(fade(&detached), 1.);
+        camera.key("KeyS", true, false);
+        camera.place_paused(&mut detached, 0.05);
+        let halfway = fade(&detached);
+        assert!(halfway > 0. && halfway < 1.);
+        camera.place_paused(&mut detached, 0.05);
+        assert_eq!(fade(&detached), 0.);
     }
 
     #[test]
