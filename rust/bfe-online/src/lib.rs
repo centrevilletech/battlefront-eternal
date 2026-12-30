@@ -24,6 +24,7 @@ pub mod lan;
 pub mod logo;
 pub mod text;
 pub mod scenario;
+pub mod vote;
 pub mod master;
 pub mod mods;
 pub mod ping;

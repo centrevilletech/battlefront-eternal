@@ -2983,7 +2983,7 @@ impl BattleController {
     /// is currently open and capturing or overlaying the battle view.
     #[inline]
     pub fn is_overlay_open(&self) -> bool {
-        self.mission_overlay() || self.spawn_ctrl.is_open()
+        self.authority.receiver().voting.ballot.is_some() || self.mission_overlay() || self.spawn_ctrl.is_open()
             || self.scoreboard_ctrl.model.is_open()
             || self.pause_menu.is_open
             || self.pause_menu.waiting()
@@ -3125,7 +3125,7 @@ impl BattleController {
     /// Returns true when the window should lock/grab the mouse cursor for 3D camera look.
     #[inline]
     pub fn wants_pointer_lock(&self) -> bool {
-        !self.mission_overlay() && !self.spawn_ctrl.is_open()
+        self.authority.receiver().voting.ballot.is_none() && !self.mission_overlay() && !self.spawn_ctrl.is_open()
             && !self.scoreboard_ctrl.model.is_open()
             && !self.pause_menu.is_open
             && !self.chat.is_open()

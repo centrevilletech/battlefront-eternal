@@ -54,6 +54,7 @@ mod slint_motion;
 mod slint_pictures;
 mod slint_setup;
 mod slint_ui;
+mod slint_vote;
 mod sound_repair;
 mod battle_fault;
 mod content_additions;
@@ -2629,6 +2630,9 @@ impl ApplicationHandler for StandaloneWindowApp {
         }
         let consumed = self.slint_ui.as_mut()
             .is_some_and(|ui| ui.event(&event, self.pointer_locked));
+        if let Some(ui) = &self.slint_ui {
+            ui.vote_click(&mut self.state);
+        }
         let transition = if let (Some(ui), Some(shell)) = (&mut self.slint_ui, &mut self.shell) {
             ui.drain_actions(shell, &mut self.settings, &self.audio_router)
         } else {
@@ -2892,6 +2896,15 @@ impl ApplicationHandler for StandaloneWindowApp {
                         }
                     }
                     return;
+                }
+                if down && !event.repeat && !is_synthetic {
+                    if let PhysicalKey::Code(code) = event.physical_key {
+                        if let Some(key) = keycode_to_dom_code(code) {
+                            if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, key)) {
+                                return;
+                            }
+                        }
+                    }
                 }
                 let key_capture_active = matches!(self.state, AppState::Shell)
                     && self
@@ -3936,6 +3949,9 @@ impl StandaloneWindowApp {
                     }
                 }
             }
+            if let Some(ui) = &mut self.slint_ui {
+                ui.sync_vote(&mut self.state, self.shell.as_deref());
+            }
             // The sit-out panel is the sit-out screen's only: gone once that screen is.
             if !matches!(self.state, AppState::SitOut { .. }) {
                 if let Some(shell) = &mut self.shell {
@@ -4476,7 +4492,9 @@ impl StandaloneWindowApp {
                         shell.draw_battle_loading(dt);
                         if let Some(ui) = &mut self.slint_ui {
                             ui.sync_shell(shell, false);
-                            if launch.spectate { ui.sync_spectator_scores(session.client.lobby.board.as_ref()); }
+                            if launch.spectate || session.client.lobby.voting.ballot.is_some() {
+                                ui.sync_spectator_scores(session.client.lobby.board.as_ref());
+                            }
                         }
                         Some((shell.canvas.framebuffer, shell.size))
                     } else {

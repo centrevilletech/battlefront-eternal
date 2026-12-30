@@ -6,6 +6,7 @@
 // `BrowserFactsGrid`, `BrowserScanBar`, `BrowserPreviewCard`, `BrowserSponsorBox`) and
 // `Theme` tokens (`rust/bfe-ui/ui/theme.slint`).
 import { Theme, ControlState, MenuSound } from "../theme.slint";
+import { ScenarioCard } from "../components/map-vote.slint";
 import { Surface } from "../components/surface.slint";
 import { Motion, MotionClock, MotionRole } from "../motion.slint";
 import { Interaction } from "../components/interaction.slint";
@@ -1274,40 +1275,14 @@ export component HostScreen inherits Rectangle {
                     activated => { MpModel.scenario-step(1); }
                 }
             }
-            card := Rectangle {
+            ScenarioCard {
                 x: parent.width - self.width; y: 0px;
                 width: parent.width * 0.5; height: parent.height;
-                clip: true;
-                background: Theme.bfe-panel-bg;
-                property <length> picture-h: max(0px, self.height - 4 * self.line-h - 2 * editor.gap);
-                property <length> line-h: min(self.height / 4.5, 1.7 * Theme.label-font-size);
-                if MpModel.host-has-picture: Image {
-                    x: 0px; y: 0px; width: parent.width; height: card.picture-h;
-                    source: MpModel.host-picture;
-                    image-fit: cover;
-                }
-                if !MpModel.host-has-picture: PageText {
-                    x: 0px; y: 0px; width: parent.width; height: card.picture-h;
-                    text: MpModel.host-picture-mark;
-                    role: TextRole.note;
-                    color: Theme.bfe-text-dim;
-                    overflow: elide;
-                    vertical-alignment: center;
-                }
-                for line[i] in [
-                    MpModel.scenario-name == "" ? MpModel.scenario-default : MpModel.scenario-name,
-                    MpModel.scenario-battle, MpModel.scenario-rule, MpModel.scenario-label
-                ]: PageText {
-                    x: Theme.label-inset; width: parent.width - 2 * self.x;
-                    y: card.picture-h + editor.gap + i * card.line-h;
-                    height: card.line-h;
-                    role: i == 0 ? TextRole.label : TextRole.note;
-                    color: i == 2 ? Theme.bfe-note : Theme.bfe-text;
-                    horizontal-alignment: left;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    text: line;
-                }
+                title: MpModel.scenario-name == "" ? MpModel.scenario-default : MpModel.scenario-name;
+                battle: MpModel.scenario-battle; rule: MpModel.scenario-rule;
+                label: MpModel.scenario-label;
+                picture: MpModel.host-picture; has-picture: MpModel.host-has-picture;
+                placeholder: MpModel.host-picture-mark;
             }
         }
 

@@ -63,8 +63,7 @@ impl NextMatch {
     /// Descriptive text is optional. An invalid extension cannot refuse a valid battle or
     /// substitute the server's actual game, era, mode or rule.
     pub(super) fn read_scenario(&mut self, bytes: &[u8]) {
-        use crate::app::text_language::{caption, scenario_rule};
-        use bfe_online::{scenario::{Labels, LABEL_LENGTH, TITLE_LENGTH}, text::display_text};
+        use bfe_online::scenario::Labels;
         #[derive(serde::Deserialize)]
         struct Announcement {
             scenario: Labels,
@@ -75,11 +74,17 @@ impl NextMatch {
             return;
         }
         let Ok(Announcement { scenario }) = serde_json::from_slice(bytes) else { return };
-        let fields = bfe_content::mission::Query::parse(&self.query);
-        let second = self.family == bfe_family::GameFamily::Swbf2;
+        self.scenario = Some(Self::caption(&self.query, self.family, &self.map, &self.side, &self.era, &scenario));
+    }
+
+    pub(crate) fn caption(query: &str, family: bfe_family::GameFamily, map: &str, side: &str, era: &str, scenario: &bfe_online::scenario::Labels) -> ScenarioCaption {
+        use crate::app::text_language::{caption, scenario_rule};
+        use bfe_online::{scenario::{LABEL_LENGTH, TITLE_LENGTH}, text::display_text};
+        let fields = bfe_content::mission::Query::parse(query);
+        let second = family == bfe_family::GameFamily::Swbf2;
         let game = if second { "BFII" } else { "BF" };
-        let era = match self.era.as_str() {
-            "" if matches!(self.side.as_str(), "rep" | "cis") => "CW",
+        let era = match era {
+            "" if matches!(side, "rep" | "cis") => "CW",
             "" => "GCW",
             era => era,
         };
@@ -100,8 +105,8 @@ impl NextMatch {
         };
         let mut name = bfe_online::scenario::display_title(&scenario.display_name);
         if name.is_empty() {
-            let default = if second { bfe_family::swbf2::map_title(&self.map) } else { bfe_family::swbf1::map_title(&self.map) };
-            name = display_text(&default.map_or_else(|| self.map.clone(), localized), TITLE_LENGTH);
+            let default = if second { bfe_family::swbf2::map_title(map) } else { bfe_family::swbf1::map_title(map) };
+            name = display_text(&default.map_or_else(|| map.to_string(), localized), TITLE_LENGTH);
         }
         let label = display_text(&scenario.label, LABEL_LENGTH);
         let mut detail = format!("{game} · {} · {}", display_text(era, 12).to_uppercase(), display_text(&localized(mode_name), 36));
@@ -109,7 +114,7 @@ impl NextMatch {
             detail.push_str(" · ");
             detail.push_str(&rule);
         }
-        self.scenario = Some(ScenarioCaption { title: name, label, detail });
+        ScenarioCaption { title: name, label, detail }
     }
 
     pub(super) fn announce(pending: &mut Option<Self>, query: String, delay: Option<f64>, now: f64) -> Result<(), &'static str> {

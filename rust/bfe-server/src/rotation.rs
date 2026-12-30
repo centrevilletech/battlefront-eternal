@@ -6,6 +6,8 @@ use bfe_server::{
 };
 use std::time::{Duration, Instant};
 
+pub mod vote;
+
 pub struct PendingMatch {
     pub config: ServerConfig,
     pub family: bfe_family::GameFamily,
@@ -31,7 +33,7 @@ pub struct Rotation {
 /// so does one with no entry that can start; the load reports what is missing.
 fn present_from(config: &ServerConfig, first: usize) -> usize {
     let rotation = &config.rotation;
-    if !names_swbf2(rotation) {
+    if config.map_vote == bfe_online::vote::MapVote::Off && !names_swbf2(rotation) {
         return first;
     }
     let order = (0..rotation.len()).map(|step| (first + step) % rotation.len());
@@ -107,8 +109,27 @@ impl Rotation {
             return Err("No battle in the rotation".into());
         }
         let index = present_from(config, (self.index + usize::from(advance)) % config.rotation.len());
+        self.schedule_at(config, index, advance, now).map(|next| &*next)
+    }
+
+    /// A voted entry already had its results interval. Reserve the exact
+    /// slot, including the bound scenario, for the normal port handover.
+    pub fn selected(&mut self, config: &ServerConfig, index: usize, now: Instant) -> Result<&PendingMatch, String> {
+        if self.pending() || index >= config.rotation.len() {
+            return Err("Invalid battle vote transition".into());
+        }
+        let next = self.schedule_at(config, index, false, now)?;
+        next.delay_ms = 1_000;
+        next.at = now + Duration::from_secs(1);
+        Ok(next)
+    }
+
+    fn schedule_at(&mut self, config: &ServerConfig, index: usize, advance: bool, now: Instant) -> Result<&mut PendingMatch, String> {
         let mut active = config.clone();
         active.rotate_to(index);
+        if config.map_vote != bfe_online::vote::MapVote::Off {
+            vote::keep_available(&mut active)?;
+        }
         // The battle and its announcement name the era a 2005 entry that left it empty plays.
         active.rotation[0] = played_entry(&active.data, &active.rotation[0]);
         let family = rotation_family(&active.rotation[0]);

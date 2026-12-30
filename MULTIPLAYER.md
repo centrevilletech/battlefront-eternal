@@ -258,6 +258,15 @@ MAIN MENU -> MULTIPLAYER -> PICK CONNECTION TYPE:
   (`https://play.battlefronteternal.com/join/<server id>` or similar) to share
   on Discord and the like.
 
+On servers with [Next Map Vote](docs/native-server.md#voting-for-the-next-map)
+enabled, choose a card on the results screen. Click, press 1 through 6,
+or move with the arrow keys or D-pad and confirm with Enter or the
+controller's confirm button. The border shows focus. **YOUR VOTE** marks
+the choice the server has counted. Choose again to change it or select
+**Abstain** to withdraw it. **Other Scenarios** asks everyone to vote on
+a fresh set. Use **Scoreboard**, Tab or the top face button to switch
+between the results and voting. You can vote even while sitting out.
+
 LAN and ONLINE share one session list:
 
 - Columns: GAME NAME, GAME (BF, BFII or both), MAP, IN/MAX (and bots), PING,

@@ -74,6 +74,7 @@ pub struct GameSessionState {
     /// Reliable frames dropped before parsing.
     pub dropped_controls: u32,
     pub(crate) review: crate::review::Review,
+    pub(crate) vote: crate::vote::Ballot,
     /// Last sample of the dedicated player's decisions.
     pub decisions: Option<bfe_sim::players::fair_play::Decisions>,
     /// Full state requests coalesced within the recovery interval.
@@ -114,6 +115,7 @@ impl GameSessionState {
             dropped_state_text: 0,
             dropped_controls: 0,
             review: crate::review::Review::new(now_ms),
+            vote: Default::default(),
             decisions: None,
             limited_resyncs: 0,
             control_tokens: CONTROL_BURST,
@@ -314,6 +316,12 @@ impl GameSessionState {
                     revision,
                     body: body.clone(),
                 }]
+            }
+            "map-vote" if raw.len() <= 256 => {
+                if let Some(cast) = obj.get("vote").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                    self.vote.cast(cast, now_ms);
+                }
+                Vec::new()
             }
             "chat" | "player-report" | "player-command" => {
                 let Some(text) = obj.get("text").and_then(Value::as_str) else {

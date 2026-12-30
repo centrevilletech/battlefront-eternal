@@ -222,7 +222,7 @@ pub(super) fn register_battle_callbacks(
 
 pub(super) fn battle_overlay_visible(root: &GameUi) -> bool {
     let bm = root.global::<BattleModel>();
-    bm.get_pause_open()
+    root.global::<super::slint_ui::VoteModel>().get_active() || bm.get_pause_open()
         // The pause menu just closed is still drawn while it leaves (motion.slint).
         || root.global::<super::slint_ui::Motion>().get_leaving_drawing() == "pause"
         || bm.get_chat_open()

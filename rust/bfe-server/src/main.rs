@@ -796,6 +796,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
 
     let mut rotation = rotation::Rotation::default();
     let mut active_config = config.clone();
+    let mut voting = rotation::vote::Voting::default();
     let mut last_recovery = None;
     while !SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
         let now = std::time::Instant::now();
@@ -807,6 +808,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             let previous = control.local.lock().unwrap_or_else(|e| e.into_inner()).take();
             drop(previous);
             rotation = rotation::Rotation::default();
+            voting = rotation::vote::Voting::default();
             control.rotating.store(false, Ordering::Release);
             config = active_config.clone();
             if last_recovery.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60)) {
@@ -872,11 +874,32 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             .as_ref()
             .is_some_and(|local| local.finished.load(Ordering::Acquire));
         if !rotation.pending() && (restart || finished) {
-            match rotation.schedule(&config, !restart, now) {
+            use rotation::vote::Decision;
+            let decision = if restart || config.map_vote == bfe_online::vote::MapVote::Off {
+                Some(Decision::Scheduled)
+            } else {
+                control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                    .and_then(|local| voting.advance(&config, &rotation, local, now))
+            };
+            let Some(decision) = decision else {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            // An operator who reserved the transition while the votes were
+            // being counted wins. Never tell different peers different tokens.
+            if !restart && config.map_vote != bfe_online::vote::MapVote::Off && control.rotating.swap(true, Ordering::AcqRel) {
+                continue;
+            }
+            voting = rotation::vote::Voting::default();
+            let plan = match decision {
+                Decision::Scheduled => rotation.schedule(&config, !restart, now),
+                Decision::Selected(index) => rotation.selected(&config, index, std::time::Instant::now()),
+            };
+            match plan {
                 Ok(next) => {
                     control.rotating.store(true, Ordering::Release);
                     if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                        let labels = (!next.config.scenarios.is_empty())
+                        let labels = (!next.config.scenarios.is_empty() || config.map_vote != bfe_online::vote::MapVote::Off)
                             .then(|| bfe_online::scenario::Labels::from_scenario(next.config.active_scenario()));
                         local.announce_rotation(&next.query, next.delay_ms as f64, labels);
                     }
@@ -887,6 +910,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 }
                 Err(err) => {
                     *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
+                    control.rotating.store(false, Ordering::Release);
                     eprintln!("battle rotation failed: {err}");
                 }
             }

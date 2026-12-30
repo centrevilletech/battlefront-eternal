@@ -144,6 +144,7 @@ impl Client {
     pub fn connect(endpoint: Box<Endpoint>, resources: &mut Replicas, camera: MapCamera, target: String, query: String) -> Result<Self, String> {
         let mut receiver = Box::new(Receiver::with_bounds(resources.descriptor.clone(), resources.wire_bounds));
         receiver.clock = super::clock::Clock::online();
+        receiver.voting = super::vote::Voting::new(bfe_content::mission::Query::parse(&query).get("match"));
         let mut replay = Box::new(resources.replay.take().ok_or("native prediction resources already admitted")?);
         receiver.ground_doors = replay.ground_doors.take();
         if let Some(space) = &replay.space {

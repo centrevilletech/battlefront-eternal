@@ -1559,6 +1559,8 @@ impl LocalDedicatedServer {
     pub fn announce_rotation(&self, query: &str, delay_ms: f64, labels: Option<bfe_online::scenario::Labels>) {
         let Ok(mut u) = self.udp.lock() else { return };
         let now = u.now_ms();
+        // A manual change also closes an unfinished ballot immediately.
+        for peer in u.peers.values_mut() { peer.session.vote = Default::default(); }
         u.pending_match = Some((query.to_string(), now + delay_ms, labels));
         u.announced_running = false;
         if let Some(event) = u.match_event_at(now) {

@@ -328,6 +328,7 @@ pub(super) struct SlintHost {
     options_models: OptionsModels,
     battle_actions: Rc<RefCell<Vec<super::slint_battle::BattleUiAction>>>,
     battle_lists: super::slint_battle::BattleLists,
+    pub(super) vote: super::slint_vote::VoteUi,
     ia_actions: super::slint_ia::IaActionQueue,
     mods_ui: super::slint_mods::ModsUi,
     was_profile_editing: bool,
@@ -554,6 +555,7 @@ impl SlintHost {
         }
         root.show().map_err(|e| e.to_string())?;
         let mp_models = super::slint_mp::MpModels::install(&root);
+        let vote = super::slint_vote::VoteUi::install(&root);
         let pictures = super::slint_pictures::AsyncPictureCache::new(Some(window.clone()));
         let motion = super::slint_motion::MotionModels::install(&root);
         let mut host = Self {
@@ -568,6 +570,7 @@ impl SlintHost {
             options_models,
             battle_actions,
             battle_lists,
+            vote,
             ia_actions,
             mods_ui,
             was_profile_editing: false,

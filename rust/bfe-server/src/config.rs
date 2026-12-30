@@ -247,6 +247,7 @@ pub struct ServerConfig {
     /// In rotation order, or empty for a plain playlist. Only the first entry supplies
     /// overrides to a battle. The host's global mode rules stay unchanged.
     pub scenarios: bfe_online::scenario::BoundScenarios,
+    pub map_vote: bfe_online::vote::MapVote,
     /// Ordered mission playlist, e.g. `["swbf1/nab2:rep:conquest"]` (`defaults.rotation`).
     pub rotation: Vec<String>,
     /// HTTPS URL of the master directory and signaling service (`defaults.master`).
@@ -400,6 +401,7 @@ impl Default for ServerConfig {
             data,
             rotation: default_rotation(),
             scenarios: Default::default(),
+            map_vote: Default::default(),
             master: DEFAULT_MASTER_URL.to_string(),
             online_notice_accepted: false,
             relay_policy: "auto".to_string(),
@@ -587,6 +589,12 @@ impl ServerConfig {
                 cfg.rotation = arr.iter().filter_map(Value::as_str).map(str::to_string).collect();
             }
             Some(v) => bad.push(format!("\"rotation\" must be a list of playlist entries (strings), not {v}")),
+        }
+        if let Some(value) = get("mapVote") {
+            match serde_json::from_value(value.clone()) {
+                Ok(option) => cfg.map_vote = option,
+                Err(_) => bad.push("mapVote must be off, maps, playAgain, random or both".into()),
+            }
         }
         if let Some(value) = get("rotationScenarios") {
             if get("rotation").is_none() {
@@ -803,6 +811,7 @@ impl ServerConfig {
             "discoveryPort",
             "stun",
             "rotationDelayMs",
+            "mapVote",
             "networkThread",
             "content",
             "description",
@@ -892,6 +901,9 @@ impl ServerConfig {
                     .collect(),
             ),
         );
+        if self.map_vote != bfe_online::vote::MapVote::Off {
+            map.insert("mapVote".into(), json!(self.map_vote));
+        }
         if !self.scenarios.is_empty() {
             map.insert("rotationScenarios".into(), json!(self.scenarios.grouped(&self.rotation)));
         }
@@ -1212,13 +1224,18 @@ pub const DEFAULT_BOT_HOLD_SECONDS: u32 = 10;
 pub const DEFAULT_BOT_HOLD_MAX_SECONDS: u32 = 120;
 
 pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
+    with_slot_settings(query, config, 0)
+}
+
+/// The same query for a preview and for the slot actually admitted.
+pub fn with_slot_settings(query: &str, config: &ServerConfig, slot: usize) -> String {
     let field = |key: &str| {
         query.trim_start_matches('?').split('&').find_map(|pair| pair.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v))
     };
     // A Battlefront II battle also gets its mode page's values; a 2004 battle's query is as before.
     let mode = field("map").filter(|map| map.starts_with("swbf2/")).map(|_| field("mode").unwrap_or("con"));
     let mut rules = config.mode_rules;
-    if let Some(scenario) = config.active_scenario() {
+    if let Some(scenario) = config.scenarios.get(slot) {
         if let Some(heroes) = scenario.heroes {
             rules.heroes = Some(u32::from(heroes));
         }

@@ -463,3 +463,127 @@ fn a_2005_join_has_the_signed_answer_before_any_message_of_the_match() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Real encrypted connections, two different admission paths and a port
+/// handover. All content and identities are private to this test.
+#[test]
+fn vote_reaches_playing_and_sitting_clients_and_follows_one_match() {
+    use bfe_client::online::vote::{Voting, ABSTAIN};
+    use bfe_online::{scenario::Labels, vote::{Card, Choice, Offer, OTHER, VOTE_MS}};
+    use bfe_server::vote::Poll;
+    use serde_json::json;
+    let dir = scratch("vote");
+    let (root, _) = content_root(&dir.join("server"), None, true);
+    let only_second = dir.join("only-second");
+    common::invented_battle(&GameFamily::Swbf2.content_dir(&only_second));
+    let identity = ServerIdentity::load(&dir).unwrap();
+    let round = "a".repeat(32);
+    let token = "b".repeat(32);
+    let gate = bfe_test_gate::OPEN;
+    let mut config = ServerConfig {
+        data: root.to_string_lossy().into_owned(), game_port: Some(0), discovery: false, gate,
+        rotation: vec!["swbf1/nab2:rep:conquest".into(), "swbf2/yard:cw:duel".into()],
+        map_vote: bfe_online::vote::MapVote::Both, ..Default::default()
+    };
+    let first = LocalDedicatedServer::start_with_match_token(&config, &identity, |_| false, |_, _, _, _, _, _| {},
+        Some(&round), None).unwrap();
+    let address = format!("127.0.0.1:{}", first.port);
+    let (_, _, mut player) = info::prepare(&address, &root, &dir.join("first.key"), "First", None, None, gate).unwrap();
+    let mut receiver = Receiver::new(json!({}));
+    receiver.voting = Voting::new(&round);
+    let mut heard = false;
+    until(10, "player welcome", || {
+        player.pump(&mut |_, text, bytes, _| {
+            if text && serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["type"] == "welcome" { heard = true; }
+        }).unwrap();
+        heard.then_some(())
+    });
+    assert!(player.send(Lane::Events, true, br#"{"type":"call","id":1,"method":"start","args":{}}"#).unwrap());
+    player.flush().unwrap();
+    let selected = Card {
+        id: 7, labels: Labels { display_name: "The yard".into(), label: "Late shift".into() },
+        battle: bfe_server::config::with_friendly_fire(
+            &bfe_server::config::query_for_rotation(&config.rotation[1], &config.ai).unwrap(), config.friendly_fire),
+    };
+    let replay = Card { id: 8, labels: Labels::default(), battle: "?map=nab2&side=rep".into() };
+    let offer = Offer { cards: vec![selected.clone()], again: Some(replay), random: true, refreshes: 1 };
+    let mut poll = Poll::start(&round, 1, offer.clone(), first.udp.lock().unwrap().now_ms());
+    poll.sync(&mut first.udp.lock().unwrap());
+    let key = dir.join("second.key");
+    let join = || sit_out_of(&address, &only_second, &key, gate, Why::NoMap, &round, GameFamily::Swbf1, false);
+    let mut sitting = join();
+    let pump = |player: &mut bfe_transport::endpoint::Endpoint, receiver: &mut Receiver, sitting: &mut SitOut| {
+        player.pump(&mut |_, text, bytes, now| {
+            if text && matches!(serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["type"].as_str(), Some("map-ballot" | "match" | "ping")) {
+                receiver.message(true, bytes, now);
+            }
+        }).unwrap();
+        assert_eq!(sitting.step(), Ok(None));
+    };
+    let wait = |poll: &mut Poll, player: &mut bfe_transport::endpoint::Endpoint, receiver: &mut Receiver,
+                sitting: &mut SitOut, set, slot: usize, total| {
+        until(5, "same ballot and total on both clients", || {
+            poll.sync(&mut first.udp.lock().unwrap());
+            pump(player, receiver, sitting);
+            let one = receiver.voting.ballot.as_ref()?;
+            let two = sitting.client.lobby.voting.ballot.as_ref()?;
+            (one.set == set && two.set == set && one.offer == two.offer && one.counts.votes == two.counts.votes
+                && one.counts.votes[slot] == total).then_some(())
+        });
+    };
+    let second = |s: &mut SitOut, set, slot| {
+        let client = &mut s.client;
+        client.lobby.voting.ballot.as_mut().unwrap().activate(set, slot, &mut client.endpoint);
+    };
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 0);
+    receiver.voting.ballot.as_mut().unwrap().activate(1, OTHER, &mut player);
+    second(&mut sitting, 1, OTHER);
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 2);
+    second(&mut sitting, 1, ABSTAIN);
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 1);
+    second(&mut sitting, 1, OTHER);
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 2);
+    // Replacing the same signed identity cannot inherit a vote.
+    drop(sitting);
+    let mut sitting = join();
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 1);
+    assert_eq!(sitting.client.lobby.voting.ballot.as_ref().unwrap().counts.yours, Choice::Abstain);
+    // Exercise the actual closing clock without waiting a full break in CI.
+    let start = first.udp.lock().unwrap().now_ms() - f64::from(VOTE_MS) + 2_500.;
+    let mut poll = Poll::start(&round, 2, Offer { refreshes: 0, ..offer }, start);
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 2, OTHER, 0);
+    let delayed = json!({"type":"map-vote","vote":{"round":round,"set":1,"serial":10,"choice":"again"}});
+    assert!(player.send(Lane::Events, true, delayed.to_string().as_bytes()).unwrap());
+    receiver.voting.ballot.as_mut().unwrap().activate(2, 0, &mut player);
+    second(&mut sitting, 2, 0);
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 2, 0, 2);
+    let tally = until(5, "poll closed", || {
+        pump(&mut player, &mut receiver, &mut sitting);
+        poll.sync(&mut first.udp.lock().unwrap())
+    });
+    assert_eq!(tally, [2, 0, 0, 0, 0, 0, 0, 0, 0]);
+    poll.finish(selected.clone());
+    until(5, "both clients see the winning variant", || {
+        poll.sync(&mut first.udp.lock().unwrap());
+        pump(&mut player, &mut receiver, &mut sitting);
+        (receiver.voting.ballot.as_ref()?.winner.as_ref() == Some(&selected)
+            && sitting.client.lobby.voting.ballot.as_ref()?.winner.as_ref() == Some(&selected)).then_some(())
+    });
+    let query = bfe_server::local_server::with_match_param(&selected.battle, &token);
+    first.announce_rotation(&query, 200., Some(selected.labels));
+    until(5, "one announcement", || {
+        pump(&mut player, &mut receiver, &mut sitting);
+        (receiver.next_match.as_ref()?.query == query && sitting.client.lobby.next.as_ref()?.query == query).then_some(())
+    });
+    config.rotate_to(1);
+    let port = first.port;
+    let next = LocalDedicatedServer::start_with_match_token(&config, &identity, |_| false, |_, _, _, _, _, _| {},
+        Some(&token), Some(first.hand_over())).unwrap();
+    next.udp.lock().unwrap().pending_match = None;
+    assert_eq!((next.port, &next.query), (port, &query));
+    let probe = Probe::start(address, query.clone());
+    until(15, "player readiness", || probe.ready().then_some(()));
+    assert_eq!(until(15, "lobby readiness", || sitting.step().unwrap()), Next::Announced(query));
+    drop(next);
+    let _ = std::fs::remove_dir_all(dir);
+}

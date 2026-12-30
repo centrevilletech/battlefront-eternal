@@ -1,0 +1,335 @@
+//! Player and map-free sessions use the same ballot. Only a server receipt
+//! changes the recorded choice. The cursor and the scoreboard are local.
+use bfe_online::vote::{Card, Cast, Choice, Counts, Offer, Update, MAX_BYTES, REFRESHES, SLOTS, VOTE_MS};
+use bfe_transport::{connection::Lane, endpoint::Endpoint};
+
+pub const ABSTAIN: usize = SLOTS;
+pub const SCORE: usize = SLOTS + 1;
+
+#[derive(Default)]
+pub struct Voting {
+    round: String,
+    pub ballot: Option<Ballot>,
+}
+
+pub struct Ballot {
+    pub round: String,
+    pub set: u8,
+    pub counts: Counts,
+    pub offer: Option<Offer>,
+    pub winner: Option<Card>,
+    pub focus: usize,
+    pub scores: bool,
+    pub failed: bool,
+    serial: u32,
+    ends: f64,
+}
+
+impl Voting {
+    pub fn new(round: &str) -> Self {
+        Self {
+            round: round.into(),
+            ballot: None,
+        }
+    }
+
+    pub fn receive(&mut self, bytes: &[u8], now: f64) {
+        #[derive(serde::Deserialize)]
+        struct Event {
+            vote: Update,
+        }
+        if bytes.len() > MAX_BYTES || self.round.len() != 32 {
+            return;
+        }
+        let Ok(Event { vote }) = serde_json::from_slice(bytes) else {
+            return;
+        };
+        if vote.round != self.round
+            || !(1..=REFRESHES + 1).contains(&vote.set)
+            || vote.left > VOTE_MS
+            || vote.counts.votes.iter().map(|n| u32::from(*n)).sum::<u32>() > 256
+            || self
+                .ballot
+                .as_ref()
+                .is_some_and(|b| vote.set < b.set || (b.winner.is_some() && vote.winner.is_none()))
+        {
+            return;
+        }
+        let ends = now + f64::from(vote.left);
+        if let Some(card) = &vote.winner {
+            if !card.valid() || vote.offer.is_some() {
+                return;
+            }
+        } else {
+            let current = self.ballot.as_ref().filter(|b| b.set == vote.set);
+            if current.is_some() == vote.offer.is_some() {
+                return;
+            }
+            let Some(offer) = vote.offer.as_ref().or_else(|| current?.offer.as_ref()) else {
+                return;
+            };
+            if !offer.valid()
+                || vote.set + offer.refreshes > 1 + REFRESHES
+                || (vote.counts.yours != Choice::Abstain && offer.slot(vote.counts.yours).is_none())
+                || vote
+                    .counts
+                    .votes
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &n)| n != 0 && offer.choice(i).is_none())
+            {
+                return;
+            }
+            if let Some(b) = self.ballot.as_mut().filter(|b| b.set == vote.set) {
+                b.ends = b.ends.min(ends);
+                b.counts = vote.counts;
+                return;
+            }
+        }
+        self.ballot = Some(Ballot {
+            round: vote.round,
+            set: vote.set,
+            counts: vote.counts,
+            offer: vote.offer,
+            focus: if vote.winner.is_some() { SCORE } else { 0 },
+            winner: vote.winner,
+            scores: false,
+            failed: false,
+            serial: 0,
+            ends,
+        });
+    }
+
+    pub fn announced(&mut self, bytes: &[u8]) {
+        // Seal the round even if a late ballot follows the match notice.
+        self.round.clear();
+        let Some(ballot) = &mut self.ballot else { return };
+        // Show an operator override on the same screen, including in the
+        // map-free lobby. The normal match reader alone decides what to join.
+        #[derive(serde::Deserialize)]
+        struct Announcement {
+            query: String,
+            #[serde(default)]
+            scenario: bfe_online::scenario::Labels,
+        }
+        let Some(next) = (bytes.len() <= 4096)
+            .then(|| serde_json::from_slice::<Announcement>(bytes).ok())
+            .flatten()
+        else {
+            self.ballot = None;
+            return;
+        };
+        let battle = next.query.split("&match=").next().unwrap_or_default();
+        if ballot.winner.as_ref().is_some_and(|card| card.battle == battle) {
+            return;
+        }
+        ballot.winner = Some(Card {
+            id: 0,
+            battle: battle.into(),
+            labels: next.scenario,
+        });
+        ballot.offer = None;
+        ballot.failed = false;
+        ballot.scores = false;
+        ballot.focus = SCORE;
+    }
+}
+
+impl Ballot {
+    pub fn seconds(&self, now: f64) -> u32 {
+        ((self.ends - now) / 1000.).ceil() as u32
+    }
+
+    fn command(&mut self, slot: usize, now: f64) -> Option<Vec<u8>> {
+        if self.seconds(now) == 0 {
+            return None;
+        }
+        let offer = self.offer.as_ref()?;
+        let choice = if slot == ABSTAIN {
+            Choice::Abstain
+        } else {
+            offer.choice(slot)?
+        };
+        self.serial = self.serial.checked_add(1)?;
+        let vote = Cast {
+            round: self.round.clone(),
+            set: self.set,
+            serial: self.serial,
+            choice,
+        };
+        serde_json::to_vec(&serde_json::json!({"type":"map-vote", "vote":vote})).ok()
+    }
+
+    pub fn activate(&mut self, set: u8, slot: usize, endpoint: &mut Endpoint) {
+        if set != self.set {
+            return;
+        }
+        if slot == SCORE {
+            self.scores = !self.scores;
+            return;
+        }
+        if self.scores {
+            return;
+        }
+        if let Some(bytes) = self.command(slot, endpoint.now()) {
+            self.focus = slot;
+            self.failed = !matches!(endpoint.send(Lane::Events, true, &bytes), Ok(true)) || endpoint.flush().is_err();
+        }
+    }
+
+    pub fn key(&mut self, code: &str, columns: usize, endpoint: &mut Endpoint) -> bool {
+        if code == "Tab" || code == "KeyV" || (!self.scores && code == "Escape") {
+            self.scores = !self.scores;
+            return true;
+        }
+        if self.scores {
+            return false;
+        }
+        match code {
+            "Enter" | "Space" => self.activate(self.set, self.focus, endpoint),
+            "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" => self.navigate(code, columns.max(1)),
+            "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6" => {
+                self.activate(self.set, usize::from(code.as_bytes()[5] - b'1'), endpoint);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn navigate(&mut self, code: &str, columns: usize) {
+        let Some(offer) = &self.offer else { return };
+        let enabled = |i| i >= ABSTAIN || offer.choice(i).is_some();
+        let n = offer.cards.len();
+        let i = self.focus;
+        self.focus = match code {
+            "ArrowUp" if i >= n => n - 1,
+            "ArrowUp" if i >= columns => i - columns,
+            "ArrowUp" => SCORE,
+            "ArrowDown" if i >= n => 0,
+            "ArrowDown" if i + columns < n => i + columns,
+            "ArrowDown" => (n..=SCORE).find(|&s| enabled(s)).unwrap_or(ABSTAIN),
+            "ArrowLeft" => (0..i).rev().find(|&s| enabled(s)).unwrap_or(SCORE),
+            _ => (i + 1..=SCORE).find(|&s| enabled(s)).unwrap_or(0),
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn round() -> String {
+        "a".repeat(32)
+    }
+
+    fn offer() -> Offer {
+        let cards = (11..=16)
+            .map(|id| Card {
+                id,
+                battle: format!("?map=field{id}&side=rep"),
+                labels: bfe_online::scenario::Labels {
+                    display_name: "界".repeat(40),
+                    label: "🌠".repeat(28),
+                },
+            })
+            .collect();
+        Offer {
+            cards,
+            again: None,
+            random: true,
+            refreshes: 2,
+        }
+    }
+
+    fn event(set: u8, offer: Option<Offer>, counts: Counts) -> Vec<u8> {
+        serde_json::to_vec(&json!({"type":"map-ballot", "vote": Update {
+            round: round(), set, left: VOTE_MS, counts, offer, winner: None,
+        }}))
+        .unwrap()
+    }
+
+    #[test]
+    fn vote_keeps_focus_independent_rejects_old_sets_and_never_renews_the_clock() {
+        let mut voting = Voting::new(&round());
+        let first = event(1, Some(offer()), Counts::default());
+        voting.receive(&first, 0.);
+        let b = voting.ballot.as_mut().unwrap();
+        let mut endpoint = Endpoint::detached();
+        assert!(b.key("ArrowDown", 3, &mut endpoint));
+        assert_eq!(b.focus, 3);
+        let first_vote = b.command(0, 1.).unwrap();
+        let cast: serde_json::Value = serde_json::from_slice(&first_vote).unwrap();
+        assert_eq!(cast["vote"]["choice"], json!({"entry":11}));
+        assert_eq!(b.counts.yours, Choice::Abstain);
+        let mut counts = Counts {
+            yours: Choice::Entry(11),
+            ..Default::default()
+        };
+        counts.votes[0] = 1;
+        voting.receive(&event(1, None, counts), 3000.);
+        let b = voting.ballot.as_mut().unwrap();
+        assert_eq!((b.focus, b.counts.yours, b.seconds(3000.)), (3, Choice::Entry(11), 12));
+        assert!(b.command(1, 15_000.).is_none());
+        assert!(b.key("Tab", 3, &mut endpoint) && b.scores);
+        assert!(!b.key("Enter", 3, &mut endpoint));
+        assert!(b.key("Tab", 3, &mut endpoint) && !b.scores);
+        let (_, allocations) = bfe_test_alloc::measure_thread(|| {
+            for _ in 0..120 {
+                b.navigate("ArrowRight", 3);
+                assert_eq!(b.seconds(4000.), 11);
+            }
+        });
+        assert_eq!(allocations, 0);
+        let second = event(
+            2,
+            Some(Offer {
+                refreshes: 1,
+                ..offer()
+            }),
+            Counts::default(),
+        );
+        voting.receive(&second, 10_000.);
+        voting.receive(&first, 10_001.);
+        voting.receive(&event(1, None, counts), 10_002.);
+        let b = voting.ballot.as_mut().unwrap();
+        b.activate(1, 3, &mut endpoint);
+        assert_eq!((b.set, b.focus, b.serial, b.counts.yours), (2, 0, 0, Choice::Abstain));
+        voting.announced(b"{}");
+        voting.receive(&first, 15_000.);
+        assert!(voting.ballot.is_none());
+    }
+
+    #[test]
+    fn vote_ignores_unsupported_or_truncated_ballots_and_supersedes_on_match() {
+        let mut receiver = super::super::receiver::Receiver::new(json!({}));
+        receiver.voting = Voting::new(&round());
+        receiver.message(true, br#"{"type":"future-vote","unknown":1}"#, 0.);
+        let mut invalid = offer();
+        invalid.cards[0].id = invalid.cards[1].id;
+        receiver.message(true, &event(1, Some(invalid), Counts::default()), 1.);
+        assert!(receiver.voting.ballot.is_none());
+        let bytes = event(1, Some(offer()), Counts::default());
+        let mut wrong = Voting::new(&"b".repeat(32));
+        wrong.receive(&bytes, 0.);
+        assert!(wrong.ballot.is_none());
+        receiver.message(true, &bytes, 2.);
+        let voting = &mut receiver.voting;
+        for end in [0, 1, bytes.len() / 2, bytes.len() - 1] {
+            voting.receive(&bytes[..end], 0.);
+        }
+        voting.receive(&vec![b' '; MAX_BYTES + 1], 0.);
+        let b = voting.ballot.as_ref().unwrap();
+        assert_eq!(b.offer.as_ref().unwrap().cards[0].labels.label.chars().count(), 28);
+        let matched = json!({"type":"match","query":format!("?map=field&match={}", "c".repeat(32)), "scenario":{"label":"Admin"}});
+        receiver.message(true, matched.to_string().as_bytes(), 3.);
+        assert!(receiver.error().is_none());
+        let ballot = receiver.voting.ballot.as_ref().unwrap();
+        assert!(ballot.offer.is_none());
+        assert_eq!(ballot.winner.as_ref().unwrap().labels.label, "Admin");
+        assert_eq!(
+            receiver.next_match.as_ref().unwrap().scenario.as_ref().unwrap().label,
+            "Admin"
+        );
+    }
+}

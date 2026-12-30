@@ -64,6 +64,7 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `discoveryPort` | `18452` | UDP port for `BFE-LAN/1` discovery (`BFE_DISCOVERY_PORT` overrides) |
 | `stun` | `["stun.cloudflare.com:3478"]` | STUN servers for reflexive address discovery |
 | `rotationScenarios` | omitted | Optional names, labels and rules for individual [playlist entries](#playlist-scenarios) |
+| `mapVote` | `"off"` | [End-of-round voting](#voting-for-the-next-map) with `"maps"`, `"playAgain"`, `"random"` or `"both"` |
 | `rotationDelayMs` | `10000` after a Battlefront battle, `38600` after a Battlefront II battle | Delay before advancing to the next rotation entry after victory (Battlefront II: its result and fade, then 30 s of statistics) |
 | `description`, `sponsor`, `location` | omitted | Sanitized metadata for the server list. `sponsor`: `{ name, url, logo, logoFile }`; `logoFile` (a PNG, at most 256 KB and 1024x512, relative to the state folder or absolute) or else `logo` (an `https:` address fetched once at start) is the logo a sponsored server shows ([server-browser.md](server-browser.md#sponsor-logos)) |
 
@@ -127,7 +128,47 @@ missions installed on the server in both places.
   this feature ignore the extra text. Older servers ignore the entire
   setting, including the rule overrides.
 
-Playlist labels were suggested by Valzhar.
+## Voting for the next map
+
+On **Host a Server**, choose **Host** and set **Next Map Vote**. On a
+dedicated server, add `"mapVote": "both"` alongside `rotation` in
+`config.json` to enable all choices. The setting belongs to that server.
+
+| Host option | Server value | Choices |
+| --- | --- | --- |
+| Off | `"off"` or omitted | Normal rotation and delay |
+| Maps | `"maps"` | Playable battles after the current one, in scheduled order |
+| Maps + Play Again | `"playAgain"` | Also offer the exact current battle |
+| Maps + Random | `"random"` | Also let the server draw one of the displayed cards |
+| Maps + Both | `"both"` | Offer both extra choices |
+
+The server skips voting if there are fewer than two distinct battles,
+counting Play Again when enabled. Repeating a battle under a different
+name doesn't add a choice. Different hero settings or score limits do.
+Entries without saved IDs get temporary IDs. Voting leaves the saved
+playlist untouched.
+
+Each set has up to six cards and a 15-second clock. Battlefront II shows
+the result and fade first. **Other Scenarios** appears when there are
+unseen choices. If it wins, everyone gets a fresh clock and an empty tally.
+Unseen battles come first, then earlier cards fill any spare places.
+There can be at most two refreshes.
+
+Every connected human, including someone sitting out, can change or
+withdraw their vote. Disconnecting withdraws it. Rejoining gives a fresh
+ballot for the remaining time. Bots never vote. The most votes wins.
+Ties go to a displayed battle in scheduled order, then Play Again,
+Other Scenarios and Random, in that order. No votes means the scheduled
+next battle, even after a refresh.
+
+The server shows the winner for four seconds and gives clients one second
+to prepare for the normal handover. These intervals replace the normal
+rotation delay when a vote runs. If a battle becomes unavailable, the
+server checks the schedule for a playable replacement and announces it.
+Rotation resumes after the selected entry. An accepted admin restart
+overrides an open vote and announces the restart.
+
+Valzhar suggested playlist labels and voting for the next map.
 
 ## Identity and bans across servers
 

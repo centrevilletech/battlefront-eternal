@@ -1063,6 +1063,14 @@ impl StandaloneWindowApp {
             }
             return;
         }
+        if down && !(self.pad.pointer && menu_key == Key::South) {
+            if let Some(code) = menu_key.menu() {
+                if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, code)) {
+                    self.pad.pointer = false;
+                    return;
+                }
+            }
+        }
         if down && key == Key::Start && self.pad_can_edit() && !self.pad_theme_open() {
             self.open_controller_options();
             return;
@@ -1650,6 +1658,8 @@ impl StandaloneWindowApp {
         );
         if self.pad.last_hint != Some(stamp) {
             ui.controller_confirm(a);
+            slint::ComponentHandle::global::<super::slint_ui::VoteModel>(&ui.root)
+                .set_pad_toggle(settings::glyph(Key::North, self.pad.face()).into());
             ui.controller_back(b);
             let start = settings::glyph(Key::Start, self.pad.face());
             let shoulder = settings::glyph(Key::Rb, self.pad.face());
