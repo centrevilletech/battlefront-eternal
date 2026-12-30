@@ -12,7 +12,7 @@ use slint_ui::{TouchButtonItem, TouchModel};
 use std::rc::Rc;
 use winit::{
     application::ApplicationHandler,
-    event::{DeviceId, ElementState, MouseButton, TouchPhase, WindowEvent},
+    event::{DeviceId, ElementState, MouseButton, WindowEvent},
     event_loop::ActiveEventLoop,
 };
 
@@ -345,7 +345,7 @@ impl StandaloneWindowApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winit::event::MouseScrollDelta;
+    use winit::event::{MouseScrollDelta, TouchPhase};
 
     #[test]
     fn a_held_menu_press_is_deaf_to_the_mouses_motion_and_ends_before_the_pads() {
