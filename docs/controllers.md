@@ -144,7 +144,8 @@ Dying ends weapon vibration and gives one final pulse. Pausing, leaving
 the battle, switching away from the game or disconnecting the pad stops
 vibration.
 
-In Space, a local cockpit uses its selected guns. Online Space launch
+In Space, a local cockpit uses its selected guns. A kick already playing
+finishes when you change them, within 0.6 seconds. Online Space launch
 reports lack a shooter ID, so those reports cannot trigger vibration.
 When a server shot identifies the weapon but omits the charge level,
 Eternal uses the weapon's base recoil settings.
