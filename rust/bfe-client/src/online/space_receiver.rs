@@ -2659,7 +2659,7 @@ pub(crate) mod tests {
             server.pending_input = advance_pilot_stick(&mut stick, &mut boarding, &mut taps, true, controls, STEP_DT);
             let previous = pose_of_fighter(&server);
             server.step_tick(STEP_DT, profile, pad, &meta.data.bounds, &mut col, 0, &mut flags);
-            let mut frame = Frame { tick: tick.into(), mount: Some(0), ..Default::default() };
+            let mut frame = Frame { tick, mount: Some(0), ..Default::default() };
             frame.hulls.push(Hull {
                 class,
                 previous,
