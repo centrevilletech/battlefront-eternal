@@ -255,6 +255,13 @@ fn a_short_window_keeps_pause_and_fake_console_rows_between_the_title_and_back()
     let check = |look: &str, page: &str, count| {
         battle.set_pause_subscreen(page.into());
         let plain = rows(None);
+        if look == "eternal" && page == "main" {
+            // The closed theme picker occupies the first 36 pixels. The
+            // centered white title must begin below it even with nine rows.
+            assert!(plain.chunks_exact(640).take(36).all(|row| {
+                row[240..345].iter().all(|p| p.r < 200 || p.g < 200 || p.b < 200)
+            }));
+        }
         let mut previous = 39;
         for index in 0..count {
             let focused = rows(Some(index));

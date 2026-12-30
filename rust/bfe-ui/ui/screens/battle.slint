@@ -896,10 +896,13 @@ component PauseMainBody inherits Rectangle {
     property <length> gap: root.tight ? Theme.vh : Theme.bfe-gap;
     property <length> rows-height: BattleModel.pause-main-rows.length * root.row-height
         + max(0, BattleModel.pause-main-rows.length - 1) * root.gap + 8px;
-    property <length> pad-top: 7 * Theme.vh;
+    // Borrow space from the gap under the title so the ninth row cannot lift
+    // GAME PAUSED into the theme picker. Keep the button positions unchanged.
+    property <length> clearance: root.nine ? clamp(44px - 7 * Theme.vh, 0px, 5 * Theme.vh) : 0px;
+    property <length> pad-top: 7 * Theme.vh + root.clearance;
     property <length> pad-bottom: Theme.frame-bottom;
     property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
-    property <length> head-body-gap: 5 * Theme.vh;
+    property <length> head-body-gap: 5 * Theme.vh - root.clearance;
 
     m-pause := VerticalLayout { visible: false; x: 0px; y: 0px; for item in BattleModel.pause-main-rows: PageButton { label: item.label; } }
 
