@@ -244,6 +244,9 @@ pub struct ServerConfig {
     pub engine: String,
     /// Path to the prepared game data directory (`defaults.data` / `BFE_DATA_DIR`).
     pub data: String,
+    /// In rotation order, or empty for a plain playlist. Only the first entry supplies
+    /// overrides to a battle. The host's global mode rules stay unchanged.
+    pub scenarios: bfe_online::scenario::BoundScenarios,
     /// Ordered mission playlist, e.g. `["swbf1/nab2:rep:conquest"]` (`defaults.rotation`).
     pub rotation: Vec<String>,
     /// HTTPS URL of the master directory and signaling service (`defaults.master`).
@@ -396,6 +399,7 @@ impl Default for ServerConfig {
             engine,
             data,
             rotation: default_rotation(),
+            scenarios: Default::default(),
             master: DEFAULT_MASTER_URL.to_string(),
             online_notice_accepted: false,
             relay_policy: "auto".to_string(),
@@ -584,6 +588,18 @@ impl ServerConfig {
             }
             Some(v) => bad.push(format!("\"rotation\" must be a list of playlist entries (strings), not {v}")),
         }
+        if let Some(value) = get("rotationScenarios") {
+            if get("rotation").is_none() {
+                bad.push("rotationScenarios requires an explicit rotation".into());
+            }
+            match serde_json::from_value(value.clone()) {
+                Ok(grouped) => match bfe_online::scenario::bind(&cfg.rotation, &grouped) {
+                    Ok(slots) => cfg.scenarios = slots,
+                    Err(error) => bad.push(error),
+                },
+                Err(error) => bad.push(format!("invalid rotationScenarios: {error}")),
+            }
+        }
         if let Some(s) = text("master", &mut bad) {
             cfg.master = s;
         }
@@ -747,6 +763,7 @@ impl ServerConfig {
             "engine",
             "data",
             "rotation",
+            "rotationScenarios",
             "master",
             "onlineNoticeAccepted",
             "relayPolicy",
@@ -838,6 +855,25 @@ impl ServerConfig {
         lines
     }
 
+    /// The text menu edits battle strings. Reassociate by battle and reject a partial
+    /// deletion of repeated variants, which cannot be identified by battle alone.
+    pub fn replace_rotation(&mut self, rotation: Vec<String>) -> Result<(), String> {
+        let mut grouped = self.scenarios.grouped(&self.rotation);
+        grouped.retain(|battle, _| rotation.contains(battle));
+        self.scenarios = bfe_online::scenario::bind(&rotation, &grouped)?;
+        self.rotation = rotation;
+        Ok(())
+    }
+
+    pub fn rotate_to(&mut self, index: usize) {
+        self.rotation.rotate_left(index);
+        self.scenarios.rotate_left(index);
+    }
+
+    pub fn active_scenario(&self) -> Option<&bfe_online::scenario::Scenario> {
+        self.scenarios.get(0)
+    }
+
     /// Serializes the configuration back to a JSON object for `config.json` (`save()`).
     /// Serializes `self` into the exact camelCase JSON layout written to `<state_dir>/config.json`
     /// by `saveConfig(dir, cfg)`.
@@ -856,6 +892,9 @@ impl ServerConfig {
                     .collect(),
             ),
         );
+        if !self.scenarios.is_empty() {
+            map.insert("rotationScenarios".into(), json!(self.scenarios.grouped(&self.rotation)));
+        }
         map.insert("master".to_string(), Value::String(self.master.clone()));
         map.insert(
             "onlineNoticeAccepted".to_string(),
@@ -1178,7 +1217,15 @@ pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
     };
     // A Battlefront II battle also gets its mode page's values; a 2004 battle's query is as before.
     let mode = field("map").filter(|map| map.starts_with("swbf2/")).map(|_| field("mode").unwrap_or("con"));
-    let rules = config.mode_rules;
+    let mut rules = config.mode_rules;
+    if let Some(scenario) = config.active_scenario() {
+        if let Some(heroes) = scenario.heroes {
+            rules.heroes = Some(u32::from(heroes));
+        }
+        if scenario.ctf_score.is_some() {
+            rules.ctf_score = scenario.ctf_score;
+        }
+    }
     let mut out = query.to_string();
     if config.pad_aim_assist { out.push_str("&padAimAssist=1"); }
     // A Battlefront II battle's spawn wave seconds, when not the game's 15.

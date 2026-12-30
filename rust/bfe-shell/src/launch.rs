@@ -56,6 +56,9 @@ pub struct PlaylistEntry {
     pub era: Option<String>,
     /// Lowercase game mode identifier (defaults to `"conquest"` for 2004 content).
     pub mode: String,
+    /// Metadata set only in the multiplayer host editor. Older playlists have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<bfe_online::scenario::Scenario>,
 }
 
 impl PlaylistEntry {
@@ -63,6 +66,7 @@ impl PlaylistEntry {
     pub fn new(map: impl Into<String>, era: Option<impl Into<String>>) -> Self {
         Self {
             family: GameFamily::Swbf1,
+            scenario: None,
             map: map.into(),
             era: era.map(Into::into),
             mode: DEFAULT_MODE.to_string(),
@@ -79,6 +83,7 @@ impl PlaylistEntry {
         let mode = mode.into();
         Self {
             family,
+            scenario: None,
             map: map.into(),
             era: era.map(Into::into),
             mode: if mode.is_empty() {
@@ -452,6 +457,7 @@ pub fn parse_rotation(text: Option<&str>) -> Vec<PlaylistEntry> {
             .unwrap_or(DEFAULT_MODE)
             .to_string();
         entries.push(PlaylistEntry {
+            scenario: None,
             family,
             map: map.to_string(),
             era,

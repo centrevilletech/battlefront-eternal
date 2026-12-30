@@ -32,7 +32,7 @@ fn a_slow_first_draw_waits_for_both_authentication_and_the_welcome_or_rotation()
     r.welcomed = false;
     r.next_match = Some(super::rotation::NextMatch {
         query: String::new(), family: bfe_family::GameFamily::Swbf1, map: "kas2".into(),
-        side: "rep".into(), era: "cw".into(), ready_at: 1000.,
+        side: "rep".into(), era: "cw".into(), ready_at: 1000., scenario: None,
     });
     assert!(!admitted(false, &r));
     assert!(admitted(true, &r));

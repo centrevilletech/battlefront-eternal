@@ -231,6 +231,7 @@ pub(super) fn battle_overlay_visible(root: &GameUi) -> bool {
         || bm.get_spectate_available() || !bm.get_spectator_mode().is_empty()
         || bm.get_waiting_prompt_visible()
         || !bm.get_battle_notice().is_empty()
+        || !bm.get_next_scenario().is_empty()
         || (bm.get_spawn_visible() && bm.get_page_spawn_look())
         || bm.get_spawn_waiting()
         || (bm.get_scoreboard_visible() && bm.get_page_score_look())
@@ -337,6 +338,16 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
         _ => None,
     };
     bm.set_battle_notice(notice.unwrap_or("").into());
+    let scenario = match &battle.authority {
+        super::battle::BattleAuthority::Online { client, .. } if battle.scoreboard_ctrl.model.state == BoardState::End => {
+            client.receiver.next_match.as_ref().and_then(|next| next.scenario.as_ref())
+        }
+        _ => None,
+    };
+    let (title, label, detail) = scenario.map_or(("", "", ""), |s| (s.title.as_str(), s.label.as_str(), s.detail.as_str()));
+    if bm.get_next_scenario().as_str() != title { bm.set_next_scenario(title.into()); }
+    if bm.get_next_scenario_label().as_str() != label { bm.set_next_scenario_label(label.into()); }
+    if bm.get_next_scenario_detail().as_str() != detail { bm.set_next_scenario_detail(detail.into()); }
     if !pause_open && bm.get_theme_picker_open() {
         bm.set_theme_picker_open(false);
     }

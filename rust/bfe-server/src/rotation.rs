@@ -54,6 +54,7 @@ pub fn randomize_order(config: &mut ServerConfig, mut draw: impl FnMut(usize) ->
     for last in (1..config.rotation.len()).rev() {
         let pick = draw(last + 1).min(last);
         config.rotation.swap(last, pick);
+        config.scenarios.swap(last, pick);
     }
 }
 
@@ -82,7 +83,7 @@ pub fn random_below(n: usize) -> usize {
 pub fn skip_missing_first(config: &mut ServerConfig) {
     if !config.rotation.is_empty() {
         let first = present_from(config, 0);
-        config.rotation.rotate_left(first);
+        config.rotate_to(first);
     }
 }
 
@@ -107,7 +108,7 @@ impl Rotation {
         }
         let index = present_from(config, (self.index + usize::from(advance)) % config.rotation.len());
         let mut active = config.clone();
-        active.rotation.rotate_left(index);
+        active.rotate_to(index);
         // The battle and its announcement name the era a 2005 entry that left it empty plays.
         active.rotation[0] = played_entry(&active.data, &active.rotation[0]);
         let family = rotation_family(&active.rotation[0]);
@@ -165,6 +166,58 @@ impl Rotation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenario_overrides_survive_reorder_shuffle_restart_and_one_complete_lap() {
+        let value = serde_json::json!({
+            "rotation": ["swbf2/yard:cw:con", "swbf2/yard:cw:con", "swbf2/yard:cw:1flag", "swbf2/hill:cw:con"],
+            "modeRules": {"heroes": 1, "heroAssign": 2, "ctfScore": 9},
+            "rotationScenarios": {
+                "swbf2/yard:cw:con": [
+                    {"id": 11, "displayName": "Old yard", "label": "Daybreak", "heroes": true},
+                    {"id": 12, "label": "Foot patrol", "heroes": false}
+                ],
+                "swbf2/yard:cw:1flag": [{"id": 13, "ctfScore": 5}]
+            },
+            "randomize": true,
+            "futureSetting": ["kept"]
+        });
+        let mut config = ServerConfig::from_json_value(&value).unwrap();
+        let saved = config.to_json_value();
+        assert_eq!(saved["rotationScenarios"], value["rotationScenarios"]);
+        assert_eq!(saved["futureSetting"], value["futureSetting"]);
+        let mut order = config.rotation.clone();
+        order.rotate_right(1);
+        config.replace_rotation(order.clone()).unwrap();
+        assert!(config.active_scenario().is_none());
+        order.remove(1);
+        assert!(config.replace_rotation(order).is_err());
+        assert_eq!(config.rotation.len(), 4);
+        randomize_order(&mut config, |_| 0);
+        assert_eq!(config.to_json_value(), saved);
+        let mut config = ServerConfig::from_json_value(&saved).unwrap();
+        config.gate = bfe_test_gate::OPEN;
+        let mut rotation = Rotation::default();
+        let now = Instant::now();
+        for (advance, id, heroes, limit) in [
+            (false, Some(11), true, None), (true, Some(12), false, None),
+            (false, Some(12), false, None), (true, Some(13), true, Some(5)),
+            (true, None, true, None), (true, Some(11), true, None)
+        ] {
+            let next = rotation.schedule(&config, advance, now).unwrap();
+            assert_eq!(next.config.active_scenario().map(|s| s.id), id);
+            assert_eq!(next.query.contains("&heroAssign=2"), heroes);
+            assert_eq!(next.query.contains("&heroes=0"), !heroes);
+            assert_eq!(next.query.matches("&heroes=").count(), 1);
+            assert_eq!(next.query.contains("&limit=5&"), limit.is_some());
+            assert!(!next.query.contains("&limit=9"));
+            assert!(!next.query.contains("Daybreak"));
+            let admitted = rotation.take_ready(now + Duration::from_secs(60)).unwrap();
+            assert_eq!(admitted.config.active_scenario().map(|s| s.id), id);
+            assert!(rotation.take_ready(now + Duration::from_secs(60)).is_none());
+        }
+        assert_eq!(config.to_json_value(), saved);
+    }
 
     #[test]
     fn human_only_heroes_survive_a_saved_mixed_rotation_and_apply_only_to_2005_battles() {
@@ -284,6 +337,23 @@ mod tests {
         let mut rotation = Rotation::default();
         assert!(ends(&mut rotation, &mixed).starts_with("?map=hot1&side=imp"));
         assert!(ends(&mut rotation, &mixed).starts_with("?map=nab2&side=rep"));
+        // A skipped battle cannot lend its name or rule to the one played in its place.
+        let mut labelled = ServerConfig::from_json_value(&serde_json::json!({
+            "data": dir.to_string_lossy(),
+            "rotation": ["swbf2/kam9:gcw:con", "swbf1/nab2:rep:conquest", "swbf1/cor1:rep:conquest", "swbf1/hot1:imp:conquest"],
+            "rotationScenarios": {
+                "swbf2/kam9:gcw:con": [{"id": 1, "heroes": true}],
+                "swbf1/nab2:rep:conquest": [{"id": 2, "label": "Opening"}],
+                "swbf1/cor1:rep:conquest": [{"id": 3, "label": "Missing"}],
+                "swbf1/hot1:imp:conquest": [{"id": 4, "label": "Winter"}]
+            }
+        })).unwrap();
+        skip_missing_first(&mut labelled);
+        assert_eq!(labelled.active_scenario().unwrap().id, 2);
+        let mut next = Rotation::default();
+        let scheduled = next.schedule(&labelled, true, now).unwrap();
+        assert_eq!(scheduled.config.active_scenario().unwrap().label, "Winter");
+        assert!(!scheduled.query.contains("heroes="));
         // Nothing that can start: the order stays and the load reports it.
         let mut none = config(&["swbf1/cor1:rep:conquest", "swbf2/kam9:gcw:hunt"]);
         skip_missing_first(&mut none);

@@ -8,6 +8,14 @@ use std::{
     },
     time::Duration,
 };
+/// Prepared once per announcement, separate from the fields used to join.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ScenarioCaption {
+    pub title: String,
+    pub label: String,
+    pub detail: String,
+}
+
 #[derive(Debug)]
 pub struct NextMatch {
     pub query: String,
@@ -16,6 +24,7 @@ pub struct NextMatch {
     pub side: String,
     pub era: String,
     pub ready_at: f64,
+    pub scenario: Option<ScenarioCaption>,
 }
 impl NextMatch {
     // NetworkSession.receive clamps the server's delay and requires a fresh
@@ -47,7 +56,55 @@ impl NextMatch {
             side: next.side,
             era: next.era,
             ready_at: now + delay,
+            scenario: None,
         })
+    }
+
+    /// Descriptive text is optional. An invalid extension cannot refuse a valid battle or
+    /// substitute the server's actual game, era, mode or rule.
+    pub(super) fn read_scenario(&mut self, bytes: &[u8]) {
+        use crate::app::text_language::{caption, scenario_rule};
+        use bfe_online::{scenario::{Labels, LABEL_LENGTH, TITLE_LENGTH}, text::display_text};
+        #[derive(serde::Deserialize)]
+        struct Announcement {
+            scenario: Labels,
+        }
+        let Ok(Announcement { scenario }) = serde_json::from_slice(bytes) else { return };
+        let fields = bfe_content::mission::Query::parse(&self.query);
+        let second = self.family == bfe_family::GameFamily::Swbf2;
+        let game = if second { "BFII" } else { "BF" };
+        let era = match self.era.as_str() {
+            "" if matches!(self.side.as_str(), "rep" | "cis") => "CW",
+            "" => "GCW",
+            era => era,
+        };
+        let mode = if second { fields.get("mode") } else { "" };
+        let mode_name = match mode {
+            "" | "conquest" => "Conquest",
+            _ => bfe_family::swbf2::mode_name(mode).unwrap_or(mode),
+        };
+        let heroes = (second && matches!(mode, "" | "con" | "conquest"))
+            .then(|| matches!(fields.get("heroes"), "1" | "true"));
+        let captures = fields.get("limit").parse().ok()
+            .filter(|n| matches!(mode, "ctf" | "1flag") && (1..=100_000).contains(n));
+        let rule = scenario_rule(heroes, captures);
+        let localized = |text: &str| {
+            let upper = text.to_uppercase();
+            let translated = caption(&upper);
+            if translated == upper { caption(text).to_string() } else { translated.to_string() }
+        };
+        let mut name = display_text(&scenario.display_name, TITLE_LENGTH);
+        if name.is_empty() {
+            let default = if second { bfe_family::swbf2::map_title(&self.map) } else { bfe_family::swbf1::map_title(&self.map) };
+            name = display_text(&default.map_or_else(|| self.map.clone(), localized), TITLE_LENGTH);
+        }
+        let label = display_text(&scenario.label, LABEL_LENGTH);
+        let mut detail = format!("{game} · {} · {}", display_text(era, 12).to_uppercase(), display_text(&localized(mode_name), 36));
+        if !rule.is_empty() {
+            detail.push_str(" · ");
+            detail.push_str(&rule);
+        }
+        self.scenario = Some(ScenarioCaption { title: name, label, detail });
     }
 
     pub(super) fn announce(pending: &mut Option<Self>, query: String, delay: Option<f64>, now: f64) -> Result<(), &'static str> {
@@ -159,6 +216,59 @@ impl Drop for Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scenario_announcement_keeps_labels_out_of_the_query_and_shows_the_actual_rules() {
+        use crate::online::receiver::Receiver;
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        for (query, expected) in [
+            ("?map=swbf2/yard&side=all&mode=con&heroes=1", "BFII · GCW · Conquest · Heroes on"),
+            ("?map=swbf2/yard&side=all&mode=con&heroes=0", "BFII · GCW · Conquest · Heroes off"),
+            ("?map=swbf2/yard&side=rep&mode=1flag&era=k&limit=5", "BFII · K · 1-flag CTF · First to 5"),
+            ("?map=yard&side=rep", "BF · CW · Conquest")
+        ] {
+            let query = format!("{query}&match=0123456789abcdef0123456789abcdef");
+            let mut message = serde_json::json!({
+                "type": "match", "delayMs": 3000, "query": query,
+                "scenario": {"displayName": "Yard\nWest", "label": "Day\u{202e} &heroes=0", "mode": "fake"}
+            });
+            receiver.message(true, message.to_string().as_bytes(), 42.);
+            let next = receiver.next_match.as_ref().unwrap();
+            assert_eq!(next.query, query);
+            assert_eq!(next.ready_at, 3042.);
+            let caption = next.scenario.as_ref().unwrap();
+            assert_eq!(caption.title, "Yard West");
+            assert_eq!(caption.label, "Day &heroes=0");
+            assert_eq!(caption.detail, expected);
+            message["scenario"] = serde_json::json!({"label": 4});
+            receiver.message(true, message.to_string().as_bytes(), 45.);
+            let next = receiver.next_match.as_ref().unwrap();
+            assert_eq!(next.scenario, None);
+            assert_eq!(next.ready_at, 3042.);
+            assert!(receiver.error().is_none());
+        }
+    }
+
+    #[test]
+    fn a_plain_match_replaces_a_scenario_without_retaining_its_title_or_postponing_the_deadline() {
+        let mut receiver = crate::online::receiver::Receiver::new(serde_json::Value::Null);
+        let mut announcement = serde_json::json!({
+            "type": "match", "delayMs": 3000, "query": "?map=swbf2/kam1&side=rep&match=0123456789abcdef0123456789abcdef",
+            "scenario": {}
+        });
+        receiver.message(true, announcement.to_string().as_bytes(), 30.);
+        let next = receiver.next_match.as_ref().unwrap();
+        let caption = next.scenario.as_ref().unwrap();
+        assert_eq!(caption.title, "Kamino");
+        assert_eq!(caption.detail, "BFII · CW · Conquest · Heroes off");
+        announcement.as_object_mut().unwrap().remove("scenario");
+        announcement["query"] = "?map=yard&side=all&match=1123456789abcdef0123456789abcdef".into();
+        receiver.message(true, announcement.to_string().as_bytes(), 100.);
+        let next = receiver.next_match.as_ref().unwrap();
+        assert_eq!(next.ready_at, 3030.);
+        assert!(next.scenario.is_none());
+        assert_eq!(next.map, "yard");
+    }
+
     #[test]
     fn later_announcements_do_not_extend_the_first_wait() {
         let query = "?map=nab2&match=0123456789abcdef0123456789abcdef";

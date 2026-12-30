@@ -93,6 +93,9 @@ export global BattleModel {
     // A line from the server in the middle of the screen (its "Waiting for players ..." while the
     // battle waits for its Min Players to Start); empty: none.
     in-out property <string> battle-notice: "";
+    in property <string> next-scenario;
+    in property <string> next-scenario-label;
+    in property <string> next-scenario-detail;
     in-out property <float> waiting-prompt-opacity: 1.0;
 
     in-out property <int> theme-index: 2;
@@ -1559,6 +1562,34 @@ export component BattleScreen inherits Rectangle {
                 + (BattleModel.spectator-mode == "Free camera" ? "\nWASD: move    Mouse: look    Space / C: rise / descend    Shift: fast" : "");
             vertical-alignment: center;
             horizontal-alignment: center;
+        }
+    }
+
+    // No input surface: every scoreboard page and control stays usable.
+    if BattleModel.next-scenario != "" && !BattleModel.pause-open && !BattleModel.chat-open : Rectangle {
+        // Both page headings start at 5 vh. Keep the chat column free when in use.
+        x: BattleModel.chat-lines.length > 0 || BattleModel.chat-ink-width > 0px ? 40 * Theme.vw : 0px;
+        y: 0px; width: parent.width - self.x; height: 5 * Theme.vh;
+        background: #07111bee;
+        property <length> edge: 1.2 * Theme.vw;
+        property <length> label-w: BattleModel.next-scenario-label == "" ? 0px : self.width * 0.39;
+        for line[i] in [
+            Theme.localized("NEXT BATTLE") + " · " + BattleModel.next-scenario,
+            BattleModel.next-scenario-label, BattleModel.next-scenario-detail
+        ]: PageText {
+            x: i == 1 ? parent.width - parent.label-w : parent.edge;
+            width: i == 1 ? max(0px, parent.label-w - parent.edge)
+                : parent.width - 2 * parent.edge - (i == 0 ? parent.label-w : 0px);
+            y: i == 2 ? self.height : 0px;
+            height: parent.height / 2;
+            role: TextRole.note;
+            font-size: min(Theme.note-font-size, self.height * 0.88);
+            letter-spacing: 0.02 * self.font-size;
+            horizontal-alignment: i == 2 || parent.label-w == 0px ? center : i == 0 ? right : left;
+            vertical-alignment: center;
+            overflow: elide;
+            color: i == 0 ? Theme.bfe-text : Theme.bfe-note;
+            text: line;
         }
     }
 

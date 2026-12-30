@@ -1805,10 +1805,7 @@ impl Receiver {
             }
             "match" => {
                 // A refused announcement also ends the one it replaces: nothing pending stays.
-                if let Err(error) = super::rotation::NextMatch::announce(&mut self.next_match, m.query.unwrap_or_default(), m.delay_ms, now) {
-                    self.next_match = None;
-                    self.fault = Some(error);
-                }
+                self.announce_match(bytes, m.query.unwrap_or_default(), m.delay_ms, now);
             }
             "ping" => {
                 // A paused receiver retains a bounded heartbeat batch. A full
@@ -1827,6 +1824,15 @@ impl Receiver {
             _ => {}
         }
     }
+    fn announce_match(&mut self, bytes: &[u8], query: String, delay: Option<f64>, now: f64) {
+        if let Err(error) = super::rotation::NextMatch::announce(&mut self.next_match, query, delay, now) {
+            self.next_match = None;
+            self.fault = Some(error);
+        } else if let Some(next) = &mut self.next_match {
+            next.read_scenario(bytes);
+        }
+    }
+
     fn swbf2_text(&mut self, bytes: &[u8], now: f64) {
         let m = match read_server_message(bytes) {
             Ok(message) => message,
@@ -1966,10 +1972,7 @@ impl Receiver {
                 }
             }
             "match" => {
-                if let Err(error) = super::rotation::NextMatch::announce(&mut self.next_match, m.query.unwrap_or_default(), m.delay_ms, now) {
-                    self.next_match = None;
-                    self.fault = Some(error);
-                }
+                self.announce_match(bytes, m.query.unwrap_or_default(), m.delay_ms, now);
             }
             "ping" => {
                 if self.pong_count == self.pongs.len() {
