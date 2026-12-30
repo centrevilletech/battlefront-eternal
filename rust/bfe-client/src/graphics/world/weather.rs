@@ -47,7 +47,9 @@ impl World {
         let draws = Publication { input, data };
         if let Some(snow) = snow.and_then(Snow::published) {
             frame.snow(&draws, snow);
-        } else if let Some(rain) = rain {
+        }
+        // A rain map has both; its host draws one of them.
+        if let Some(rain) = rain.filter(|_| frame.instances == 0) {
             let (ids, cover) = rain.published();
             frame.rain(&draws, ids, cover);
         }
@@ -58,6 +60,11 @@ impl World {
 // followed by either the two flake planes and cells, or seeds and impacts.
 const HEADER: usize = 9;
 impl Frame {
+    /// The picture its quads show: the map's own for flakes and Classic's drops,
+    /// None for the streaks Enhanced's rain makes for itself.
+    fn picture(&self) -> Option<Option<usize>> {
+        self.rows.first().filter(|row| row[2] > 0.).map(|_| self.image)
+    }
     pub(super) fn counts(&self) -> [u32; 5] {
         if self.instances == 0 {
             [0; 5]
@@ -242,6 +249,7 @@ impl Pipelines {
 
 pub(super) struct Resident {
     data: Buffer,
+    picture: Option<Option<usize>>,
     bind: BindGroup,
     instances: u32,
 }
@@ -268,7 +276,7 @@ impl Resident {
         let bytes: &[u8] = bytemuck::cast_slice(&frame.rows);
         if slot
             .as_ref()
-            .is_none_or(|v| v.data.size() < bytes.len() as BufferAddress)
+            .is_none_or(|v| v.data.size() < bytes.len() as BufferAddress || v.picture != frame.picture())
         {
             let capacity = bytes.len().next_power_of_two();
             if capacity > device.limits().max_storage_buffer_binding_size as usize {
@@ -280,9 +288,9 @@ impl Resident {
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            let image = if frame.rows[0][2] > 0. {
-                frame
-                    .image
+            let picture = frame.picture();
+            let image = if let Some(own) = picture {
+                own
                     .and_then(|id| materials.images.get(id))
                     .unwrap_or(&materials.white)
                     .clone()
@@ -321,6 +329,7 @@ impl Resident {
             });
             *slot = Some(Self {
                 data,
+                picture,
                 bind,
                 instances: 0,
             });
@@ -390,6 +399,8 @@ mod tests {
         );
         assert_eq!(frame.instances, 4);
         assert_eq!(frame.image, Some(9));
+        // The rain of another look must not keep this picture, nor this one its streaks.
+        assert_eq!(frame.picture(), Some(Some(9)));
         assert_eq!(frame.rows[0], [1.5, 2., 2., 0.02]);
         assert_eq!(frame.rows[1], [1., 0.7, 0.6, 0.8]);
         assert_eq!(frame.rows[HEADER], [-1., 2., 3., 4.]);
@@ -430,6 +441,7 @@ mod tests {
             &cover,
         );
         assert_eq!(frame.instances, 3);
+        assert_eq!(frame.picture(), None);
         assert_eq!(frame.rows[6], [0., 1., 0., 2.]);
         assert_eq!(frame.rows[2][3], 7.);
         assert_eq!(frame.rows[8][2], 4.25);

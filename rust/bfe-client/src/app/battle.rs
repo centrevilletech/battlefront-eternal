@@ -5016,6 +5016,12 @@ impl BattleController {
                 else if tracked { Output::Tracked { eyes: eyes.as_ref(), direct: self.direct_allowed } }
                 else if self.direct_allowed { Output::Direct }
                 else { Output::StereoCanvas };
+            let mut view = view;
+            if let Some(thunder) = self.scene.lightning(&mut view).map(str::to_owned) {
+                if let Some(replicas) = self.scene.online.as_mut() {
+                    replicas.sound.interface(&thunder);
+                }
+            }
             graphics.draw_world(&mut self.scene, &view, output)?;
             if screenshot {
                 self.screenshots.capture(self.scene.pixels(), self.scene.size, &settings.paths.user_data);

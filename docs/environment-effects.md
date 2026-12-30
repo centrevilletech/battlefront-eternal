@@ -33,7 +33,14 @@ and the engine's rules are in docs/formats.md, "Sky and effects config"):
   It now falls as the engine's flakes: 100 spinning `fx_snow` squares 3 cm
   across in a 5 m box, the box repeated over the world grid through the
   view to 15 m, blown by the gusting wind. Roofs stop it, as they stop the
-  rain. Rain is unchanged.
+  rain.
+- **Rain** (Classic): `Type("Streaks")` is the same field, each drop drawn as
+  `StreakLength` thirtieths of a second of its motion past the eye. Kamino has
+  256 drops in each 5 m box. Enhanced draws its own denser rain.
+- **Lightning** (`rust/bfe-environment` (`lightning`)): the map's
+  `Effect("Lightning")` flashes the sun, the ambient light and the sky dome in
+  short bursts with their thunder; between flashes only the dome is darker
+  (docs/formats.md). The Enhanced storm sky keeps its own lightning.
 - **Placed effects** (`tools/zero_environment.py`, `rust/bfe-environment` (`environment`)):
   every effect a placed object's ODF attaches, on every map, not only
   Theed's fountains and Cloud City's steam. Geonosis's smoking Techno Union
@@ -71,8 +78,8 @@ is mostly fill rate, as in the original.
 
 Not yet drawn (data noted in docs/formats.md): sun shafts (`Godray` and the
 `godray` objects: Endor's 135 clusters, Yavin's trees), Tatooine's heat
-shimmer, sky lightning and thunder (Kamino's Enhanced storm sky has its
-own), Endor's canopy shadow map, colour control and the
+shimmer, the bolts of Kamino's and Yavin Arena's lightning (Kamino's Enhanced
+storm sky has its own), Endor's canopy shadow map, colour control and the
 Citadel's stars. The sky's flyers are drawn (below).
 
 Checks: `cargo test --locked --workspace`, `python3 -m unittest discover -s tests

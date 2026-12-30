@@ -333,6 +333,11 @@ fn model_texel(v: Interpolated) -> vec4f {
     return vec4f(diffuse.rgb * (2. * detail.rgb), diffuse.a);
 }
 
+// What a map's lightning leaves of its sky dome's light: all of it on every other map.
+fn sky_light() -> f32 {
+    return 1. - camera.fog_range_lights.w;
+}
+
 // Dome layers cover the whole screen and require no terrain or lighting.
 @fragment
 fn sky_fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
@@ -343,7 +348,8 @@ fn sky_fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
     let front = (ccw != (v.mirrored != 0u)) != (surface.raster.y > .5);
     if surface.raster.x < 2. && front != (surface.raster.x == 0.) { discard; }
     if texel.a < surface.flags.z { discard; }
-    let sky = texel * v.color;
+    var sky = texel * v.color;
+    sky = vec4f(sky.rgb * sky_light(), sky.a);
     return Pixel(vec4f(sky.rgb, select(1., sky.a, surface.flags.x > 1.5)), velocity(v));
 }
 
@@ -398,7 +404,7 @@ fn fragment(v: Interpolated, @builtin(front_facing) ccw: bool) -> Pixel {
         if surface.flags.x != 0. {
             if texel.a < surface.flags.z { discard; }
             let alpha = select(1., base.a, surface.flags.x > 1.5);
-            return Pixel(vec4f(base.rgb, alpha), motion);
+            return Pixel(vec4f(base.rgb * sky_light(), alpha), motion);
         }
         // Authored blends test the original texture before applying actor fade or tint.
         let mask_alpha = select(base.a, texel.a, surface.raster.w > .5);

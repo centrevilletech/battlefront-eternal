@@ -23,6 +23,7 @@ use three::{CoordinateSystem, Matrix4, Vector3};
 mod chart;
 mod far_ground;
 mod infantry;
+mod lightning;
 mod targets;
 mod terrain;
 
@@ -884,6 +885,7 @@ pub struct Scene {
     // The soldiers on foot, gathered each frame for the water's waders.
     water_soldiers: Vec<(u32, [f64; 3], [f64; 3])>,
     storm: Option<crate::storm_host::StormHost>,
+    lightning: Option<lightning::Sky>,
     flyers: Option<crate::sky_host::SkyHost>,
     sun: Option<crate::sun_host::SunHost>,
     pub online: Option<Box<crate::online::replicas::Replicas>>,
@@ -2765,6 +2767,7 @@ impl Scene {
                 water_time: f64::NAN,
                 water_soldiers: Vec::new(),
                 storm,
+                lightning: lightning::Sky::new(&content.map["weather"]),
                 flyers,
                 sun,
                 online,

@@ -76,7 +76,7 @@ in vec2 uv;
   uniform vec3 cameraRight, cameraUp;
   out vec2 vUv;
   out vec3 vWorld;
-  out float vAlpha, vDepth;
+  out float vAlpha, vDepth, vStreak;
   void main() {
     int flake = gl_InstanceID % flakeCount, cell = gl_InstanceID / flakeCount;
     vec4 at = texelFetch(flakes, ivec2(flake, 0), 0), spin = texelFetch(flakes, ivec2(flake, 1), 0);
@@ -85,6 +85,16 @@ in vec2 uv;
     float angle = spin.x * 6.2831853, c = cos(angle), s = sin(angle);
     vec2 turned = vec2(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
     vWorld = center + (cameraRight * turned.x + cameraUp * turned.y) * size;
+    // A raindrop: a streak along its motion relative to the eye (the row's last
+    // three values), running back from the drop. A flake has none.
+    vec3 motion = spin.yzw;
+    vStreak = step(1e-6, dot(motion, motion));
+    if (vStreak > 0.5) {
+      vec2 along = (mat3(viewMatrix) * motion).xy;
+      vec2 side = along * inversesqrt(max(dot(along, along), 1e-8));
+      vec3 across = cameraRight * -side.y + cameraUp * side.x;
+      vWorld = center + across * (corner.x * size) - motion * (0.5 - 0.5 * corner.y);
+    }
     vec4 view = viewMatrix * vec4(vWorld, 1.0);
     vUv = corner * 0.5 + 0.5;
     vAlpha = at.w * box.w;

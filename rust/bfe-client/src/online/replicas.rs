@@ -2648,6 +2648,7 @@ impl Replicas {
             }
         }
         if let Some(snow) = &mut self.snow {
+            snow.shown = self.rain.as_ref().is_none_or(|rain| !rain.enhanced);
             snow.advance(dt, eye, camera);
         }
         if let Some(atmosphere) = &mut self.atmosphere {
