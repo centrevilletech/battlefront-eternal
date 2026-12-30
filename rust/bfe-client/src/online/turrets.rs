@@ -5,7 +5,7 @@ use super::receiver::Receiver;
 use super::hull_effects::{Body, ClassFx, Frame, HullEffects};
 use crate::local::flight_view::OwnSpaceOverride;
 use crate::render_bridge::Bridge;
-use bfe_content_native::{placed::Placements, BattleContent};
+use bfe_content_native::{placed::{Placements, PosedBounds}, BattleContent};
 use bfe_presentation::{
     layout::{prop_frame as f, scene_node as n, turret_presentation_input as t, VERSION},
     network_layout::{net_kind as k, net_record as r},
@@ -149,8 +149,22 @@ impl AimHistory {
 }
 struct Part {
     row: [f64; draw::REC_STRIDE],
+    culled: PosedBounds,
     node: usize,
     enclosed: bool,
+}
+impl Part {
+    /// Its row where its node stands, culled round what the gun's bones draw of it.
+    fn drawn(&self, world: &[f64], skin: &[f32]) -> [f64; draw::REC_STRIDE] {
+        let mut inverse = Matrix4::default();
+        inverse.elements.copy_from_slice(world);
+        inverse.invert();
+        let mut row = self.row;
+        row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(world);
+        row[draw::REC_BIND_INVERSE..draw::REC_BIND_INVERSE + 16].copy_from_slice(&inverse.elements);
+        self.culled.place(skin, &mut row);
+        row
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub struct TurretMuzzle {
@@ -719,8 +733,8 @@ impl Turrets {
                     radius: part.radius,
                 };
                 let admission = crate::static_scene::moving_props(bridge, content, textures, Placements { parts: vec![part], deferred: 0 }, shadow_cascades)?;
-                for row in admission.records {
-                    recipes.push(Part { row, node, enclosed });
+                for (row, culled) in admission.records.into_iter().zip(admission.bounds) {
+                    recipes.push(Part { row, culled, node, enclosed });
                 }
             }
             // Camera owns obstruction and easing. Resource admission supplies
@@ -1352,15 +1366,10 @@ impl Turrets {
                 }
                 let at = t.start + part.node * n::STRIDE + n::WORLD;
                 let world = &self.owner.nodes[at..at + 16];
-                let mut inverse = Matrix4::default();
-                inverse.elements.copy_from_slice(world);
-                inverse.invert();
-                let mut row = part.row;
+                let mut row = part.drawn(world, &t.skin);
                 row[draw::REC_MOTION_ID] = motion_id(t.id, index, bridge.actors.enabled());
                 row[draw::REC_MOTION_GENERATION] = t.generation;
                 row[draw::REC_MOTION_PART] = part_index as f64;
-                row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(world);
-                row[draw::REC_BIND_INVERSE..draw::REC_BIND_INVERSE + 16].copy_from_slice(&inverse.elements);
                 row[draw::REC_BONES] = count as f64;
                 row[draw::REC_BONE_AT] = bones as f64;
                 bridge.r.core.bones[bones * 16..(bones + count) * 16].copy_from_slice(&t.skin);
@@ -2380,6 +2389,45 @@ mod recoil_tests {
         check(&mut turrets, [0., 0.5], "last shot");
         step(&mut turrets, &mut receiver, 2, 151.);
         assert_eq!(place(&turrets, 1), rest[1]);
+    }
+
+    #[test]
+    fn a_mesh_hung_on_the_root_is_culled_where_the_turned_and_kicked_barrels_carry_it() {
+        use bfe_render::math::sphere_to_world;
+        let mut turrets = turrets();
+        // One mesh over both barrels, 2 m along each, which the batch builder hangs on the root.
+        let same = Matrix4::default().elements;
+        let positions = vec![0., 0., 0., 0., 0.1, 2., 0., 0., 0., 0., 0.1, 2.];
+        let mesh = bfe_content_native::placed::Part {
+            instance: 0, attachment: None, model: String::new(), source: 0, geometry_key: String::new(), colours: None,
+            matrix: same, positions, normals: vec![], uv: vec![], index: vec![],
+            joints: [0, 0, 1, 1].iter().flat_map(|&j| [j, 0, 0, 0]).collect(), weights: [1., 0., 0., 0.].repeat(4),
+            bones: vec![0.; 32], bind_inverse: same, center: [0., 0.05, 1.], radius: 1.35,
+        };
+        let part = Part { row: [0.; draw::REC_STRIDE], culled: PosedBounds::new(&mesh), node: 0, enclosed: false };
+        for step in 0..48 {
+            let now = f64::from(step);
+            let mut input = [0.; t::STRIDE];
+            input[t::YAW] = now * 0.8;
+            input[t::GUN_PITCH] = [-0.7, 0., 0.7][step as usize % 3];
+            turrets.owner.kick_turret(0, step as usize % 2, now);
+            turrets.owner.pose_turret(0, &input, now);
+            let turret = &mut turrets.rows[0];
+            update_skin(&turrets.owner, turret);
+            let root = &turrets.owner.nodes[turret.start + n::WORLD..][..16];
+            let (row, allocations) = bfe_test_alloc::measure_thread(|| part.drawn(root, &turret.skin));
+            assert_eq!(allocations, 0);
+            let array = |at: usize| std::array::from_fn(|k| row[at + k]);
+            let centre = [row[draw::REC_SPHERE], row[draw::REC_SPHERE + 1], row[draw::REC_SPHERE + 2]];
+            let (centre, radius) = sphere_to_world(&array(draw::REC_WORLD), &centre, row[draw::REC_SPHERE + 3]);
+            for (v, at) in mesh.positions.as_chunks::<3>().0.iter().enumerate() {
+                let skin = std::array::from_fn(|k| f64::from(turret.skin[v / 2 * 16 + k]));
+                let (p, _) = sphere_to_world(&skin, &at.map(f64::from), 0.);
+                let away = (0..3).map(|k| (p[k] - centre[k]).powi(2)).sum::<f64>().sqrt();
+                assert!(away < radius + 1e-4, "step {step}: vertex {v} is {away} from a sphere of {radius}");
+            }
+            assert!(radius < 2.7, "step {step}: {radius}");
+        }
     }
 
     #[test]
