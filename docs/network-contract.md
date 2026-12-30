@@ -54,9 +54,11 @@ adds an optional `scenario` object to the existing reliable `match` event.
 It holds only `displayName` and `label` strings, both optional. Joining
 during the results screen gets the same object with the remaining delay.
 An empty object requests the standard map name and rule summary. Plain
-rotations omit the object. Protocol 5 readers that ignore unknown fields
-continue to follow `query` and `delayMs`. An unreadable label cannot
-override the query or prevent a transition. The existing `heroes` and
+rotations omit the object. Players still need matching simulation revisions.
+Protocol 5 readers that ignore unknown fields continue to follow `query`
+and `delayMs`. On a valid match event the client skips the caption if its
+fields are malformed or the event exceeds 4 KiB. The usual message size
+limit still applies. The existing `heroes` and
 `limit` query fields carry the effective Battlefront II overrides. There
 is no change to the handshake, match token, simulation or player input.
 

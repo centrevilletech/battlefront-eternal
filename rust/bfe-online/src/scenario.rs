@@ -32,6 +32,38 @@ pub fn display_title(text: &str) -> String {
 }
 
 impl Scenario {
+    /// Check a single saved edit before showing it or applying it to a battle.
+    pub fn validate_for(&self, battle: &str) -> Result<(), String> {
+        if self.id == 0 {
+            return Err("rotationScenarios IDs must be positive numbers".into());
+        }
+        let entry = bfe_family::swbf2::Entry::parse_complete(battle);
+        let mode = entry.as_ref().map(|e| e.mode.as_str());
+        if self.heroes.is_some() && !matches!(mode, Some("con" | "conquest")) {
+            return Err(format!(
+                "rotationScenarios heroes requires Battlefront II Conquest ({battle})"
+            ));
+        }
+        if let Some(score) = self.ctf_score {
+            if !matches!(mode, Some("ctf" | "1flag")) || !(1..=20).contains(&score) {
+                return Err(format!(
+                    "rotationScenarios ctfScore requires Battlefront II CTF and a score from 1 to 20 ({battle})"
+                ));
+            }
+        }
+        if self.display_name.chars().count() > TITLE_LENGTH
+            || self.label.chars().count() > LABEL_LENGTH
+            || self
+                .display_name
+                .chars()
+                .chain(self.label.chars())
+                .any(crate::text::is_hidden_control)
+        {
+            return Err(format!("rotationScenarios {battle} needs single-line displayName (up to {TITLE_LENGTH} characters) and label (up to {LABEL_LENGTH})"));
+        }
+        Ok(())
+    }
+
     /// Controls and direction overrides cannot push the game, era or rules out of view.
     pub fn for_display(&self) -> Self {
         Self {
@@ -130,34 +162,11 @@ pub fn bind(rotation: &[String], grouped: &Scenarios) -> Result<BoundScenarios, 
                 "rotationScenarios needs one item per occurrence of {battle} in rotation"
             ));
         }
-        let entry = bfe_family::swbf2::Entry::parse_complete(battle);
-        let mode = entry.as_ref().map(|e| e.mode.as_str());
         for ((index, _), variant) in indices.zip(variants) {
             let Some(variant) = variant else { continue };
-            if variant.id == 0 || by_id.insert(variant.id, variant.clone()).is_some() {
+            variant.validate_for(battle)?;
+            if by_id.insert(variant.id, variant.clone()).is_some() {
                 return Err("rotationScenarios IDs must be unique positive numbers".into());
-            }
-            if variant.heroes.is_some() && !matches!(mode, Some("con" | "conquest")) {
-                return Err(format!(
-                    "rotationScenarios heroes requires Battlefront II Conquest ({battle})"
-                ));
-            }
-            if let Some(score) = variant.ctf_score {
-                if !matches!(mode, Some("ctf" | "1flag")) || !(1..=20).contains(&score) {
-                    return Err(format!(
-                        "rotationScenarios ctfScore requires Battlefront II CTF and a score from 1 to 20 ({battle})"
-                    ));
-                }
-            }
-            if variant.display_name.chars().count() > TITLE_LENGTH
-                || variant.label.chars().count() > LABEL_LENGTH
-                || variant
-                    .display_name
-                    .chars()
-                    .chain(variant.label.chars())
-                    .any(crate::text::is_hidden_control)
-            {
-                return Err(format!("rotationScenarios {battle} needs single-line displayName (up to {TITLE_LENGTH} characters) and label (up to {LABEL_LENGTH})"));
             }
             order[index] = Some(variant.id);
         }

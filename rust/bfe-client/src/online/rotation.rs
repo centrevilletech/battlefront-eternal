@@ -69,6 +69,11 @@ impl NextMatch {
         struct Announcement {
             scenario: Labels,
         }
+        // Even with every scalar escaped, the two short fields and a server
+        // query fit in 4 KiB. Skip larger extensions before allocating strings.
+        if bytes.len() > 4096 {
+            return;
+        }
         let Ok(Announcement { scenario }) = serde_json::from_slice(bytes) else { return };
         let fields = bfe_content::mission::Query::parse(&self.query);
         let second = self.family == bfe_family::GameFamily::Swbf2;
@@ -270,6 +275,19 @@ mod tests {
             assert_eq!(next.ready_at, 3042.);
             assert!(receiver.error().is_none());
         }
+    }
+
+    #[test]
+    fn an_oversized_caption_is_ignored_without_losing_the_battle() {
+        let mut receiver = crate::online::receiver::Receiver::new(serde_json::Value::Null);
+        let query = "?map=yard&side=rep&match=0123456789abcdef0123456789abcdef";
+        let message = serde_json::json!({
+            "type": "match", "query": query, "scenario": {"label": "word ".repeat(20_000)}
+        });
+        receiver.message(true, message.to_string().as_bytes(), 0.);
+        let next = receiver.next_match.unwrap();
+        assert_eq!(next.query, query);
+        assert!(next.scenario.is_none());
     }
 
     #[test]

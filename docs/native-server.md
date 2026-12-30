@@ -91,7 +91,8 @@ press Enter. Preview the battle with its map name, label and rule. **Save**
 edits this entry. **Save Copy** adds another version after it. Tab moves
 between fields, Left and Right step the rule, and Escape cancels. A blank
 name uses the map title. Clearing both fields and returning to the host rule
-removes the customization.
+removes the customization. An older editor can read the playlist, but
+saving it there can discard the custom names, labels and rules.
 
 For a dedicated server, keep the usual `rotation` strings. Here is a
 `config.json` example using a fictional map called `yard`. Substitute
@@ -119,10 +120,12 @@ missions installed on the server in both places.
   each on one line. Both are optional. Battlefront II Conquest accepts
   `heroes` and Battlefront II CTF accepts `ctfScore` from 1 to 20. Omit
   either setting to keep the usual host or mission rule.
-- During the usual results screen, players see the next scheduled battle,
-  including its game, era, mode and applicable rule. The order and delay
-  still follow the server settings. Older clients ignore the extra text.
-  Older servers ignore the entire setting, including the rule overrides.
+- If any entry is customized, the results screen shows the next scheduled
+  battle, including its game, era, mode and any configured Conquest hero
+  setting or CTF score limit. The order and delay still follow the server
+  settings. Clients that share the server's simulation revision but lack
+  this feature ignore the extra text. Older servers ignore the entire
+  setting, including the rule overrides.
 
 Playlist labels were suggested by Valzhar.
 

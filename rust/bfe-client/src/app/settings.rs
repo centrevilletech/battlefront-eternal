@@ -194,8 +194,30 @@ fn extra_top_level_keys<'de, D: serde::Deserializer<'de>>(
 // A saved host section an earlier or later build wrote in another shape is dropped,
 // never the whole file.
 fn host_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<bfe_shell::screens::HostConfig>, D::Error> {
-    let value = <Value as serde::Deserialize>::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).ok())
+    let mut value = <Value as serde::Deserialize>::deserialize(deserializer)?;
+    // Read each optional edit separately. A damaged rule must not discard the
+    // host's other settings or reach the editor before validation.
+    let mut edits = Vec::new();
+    if let Some(rows) = value.get_mut("playlist").and_then(Value::as_array_mut) {
+        for (index, row) in rows.iter_mut().enumerate() {
+            if let Some(edit) = row.as_object_mut().and_then(|row| row.remove("scenario")) {
+                edits.push((index, edit));
+            }
+        }
+    }
+    let Ok(mut host) = serde_json::from_value::<bfe_shell::screens::HostConfig>(value) else {
+        return Ok(None);
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    for (index, edit) in edits {
+        let Some(entry) = host.playlist.get_mut(index) else { continue };
+        let Ok(scenario) = serde_json::from_value::<bfe_online::scenario::Scenario>(edit) else { continue };
+        let battle = bfe_shell::screens::host::rotation_entry(entry);
+        if scenario.validate_for(&battle).is_ok() && ids.insert(scenario.id) {
+            entry.scenario = Some(scenario);
+        }
+    }
+    Ok(Some(host))
 }
 
 /// A profile's Battlefront II career, as the 2005 game's profile keeps it: how many of each
@@ -1181,6 +1203,29 @@ mod tests {
             prepare_log_file: dir.join("logs/prepare.log"),
             update_root: None,
             project_root: dir,
+        }
+    }
+
+    #[test]
+    fn a_bad_saved_scenario_only_resets_that_entry() {
+        use bfe_shell::launch::PlaylistEntry;
+        let battle = PlaylistEntry::with_family_and_mode(bfe_family::GameFamily::Swbf2, "yard", Some("cw"), "ctf");
+        let host = bfe_shell::screens::HostConfig { playlist: vec![battle; 2], ..Default::default() };
+        let mut record = serde_json::json!({"host": host});
+        record["host"]["playlist"][0]["scenario"] = serde_json::json!({"id": 1, "ctfScore": 7});
+        for bad in [
+            serde_json::json!({"id": 2, "label": "a\n\u{202e}b"}),
+            serde_json::json!({"id": 2, "displayName": "x".repeat(41)}),
+            serde_json::json!({"id": 2, "ctfScore": 21}),
+            serde_json::json!({"id": 2, "ctfScore": -1}),
+            serde_json::json!({"id": 2, "heroes": true}),
+            serde_json::json!({"id": 1, "label": "Repeated ID"}),
+        ] {
+            record["host"]["playlist"][1]["scenario"] = bad;
+            let saved: PersistedPlayerSettings = serde_json::from_value(record.clone()).unwrap();
+            let list = saved.host.unwrap().playlist;
+            assert_eq!(list[0].scenario.as_ref().unwrap().ctf_score, Some(7));
+            assert_eq!(list[1], host.playlist[1]);
         }
     }
 
