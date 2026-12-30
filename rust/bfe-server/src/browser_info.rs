@@ -235,24 +235,6 @@ pub fn map_names(data_dir: &str) -> HashMap<String, String> {
     map_names_for(data_dir, GameFamily::Swbf1)
 }
 
-/// A rotation entry in words, for a line to the players: `Naboo: Theed (Clone Wars, Conquest)`.
-pub fn entry_title(data_dir: &str, entry: &str) -> String {
-    let (game, rest) = entry.split_once('/').unwrap_or(("", entry));
-    let mut parts = rest.split(':');
-    let (map, era, mode) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let family = crate::config::rotation_family(entry);
-    let names = map_names_for(data_dir, family);
-    let name = names.get(map).or_else(|| names.get(&format!("{game}/{map}"))).map(String::as_str)
-        .or_else(|| bfe_family::swbf2::map_title(map).filter(|_| family == GameFamily::Swbf2)).unwrap_or(map);
-    let era = match era {
-        "cw" | "rep" | "cis" => "Clone Wars",
-        "gcw" | "all" | "imp" => "Galactic Civil War",
-        other => other,
-    };
-    let mode = if family == GameFamily::Swbf1 { "Conquest" } else { bfe_family::swbf2::mode_name(mode).unwrap_or(mode) };
-    format!("{name} ({era}, {mode})")
-}
-
 /// Builds the full server browser metadata (`export function browserInfo`).
 pub fn browser_info(
     config: &ServerConfig,
