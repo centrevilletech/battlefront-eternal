@@ -182,6 +182,11 @@ craft, and each chair that works a ship's gun, holds one target
   lock for successive shots at the same craft. Once firing ends or the launcher
   reloads, it needs a fresh lock. A seat can also mark a ship's systems, but
   missiles lock on craft only.
+- The corners around a ship show which target the seat picked. The launcher's
+  mark closes and turns as it acquires that ship. Online it shows a full lock
+  when the display reaches the update that confirms it, even if the whole
+  acquisition fell between updates. Picking the same live ship again without
+  dropping the lock keeps its progress.
 - A missile speeds up from its own launch speed, reaches its full turn rate after
   a second and follows its target until one of them is gone. It steers at the
   middle of the craft. While the craft flips (a loop or an Immelmann) it steers

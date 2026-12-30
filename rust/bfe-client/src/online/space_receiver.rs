@@ -842,6 +842,8 @@ impl OnlineSpace {
         &self,
         own_team: u8,
         mission: Option<&Mission>,
+        tick: u32,
+        previous: Option<&Frame>,
     ) -> (
         Option<usize>,
         Option<Chair>,
@@ -854,8 +856,8 @@ impl OnlineSpace {
                 let slot = usize::from(p.fighter_id);
                 let prof_idx = usize::from(p.profile);
                 let profile = self.meta.data.profiles.get(prof_idx);
-                let cockpit = profile.map(|prof| self.cockpit_from_own(p, prof, own_team, mission));
-                let fighter_lock = profile.and_then(|prof| {
+                let mut cockpit = profile.map(|prof| self.cockpit_from_own(p, prof, own_team, mission));
+                let mut fighter_lock = profile.and_then(|prof| {
                     let lock = p.lock.as_ref()?;
                     if lock.kind != SpaceLockTargetKind::Fighter as u8 {
                         return None;
@@ -879,6 +881,26 @@ impl OnlineSpace {
                         progress,
                     ))
                 });
+                // A pilot correction can precede the rest of its snapshot. Clear
+                // a lost lock immediately, but don't advance an older frame's
+                // launcher or give it a lock on a different ship.
+                if let Some(now) = cockpit.as_mut().filter(|c| {
+                    self.own_ack_tick > tick && c.target.is_some_and(|t| t.launcher.is_some())
+                }) {
+                    let prior = previous.filter(|frame| {
+                        let Some(old) = frame.cockpit else { return false };
+                        let Some((a, b)) = old.target.zip(now.target) else { return false };
+                        let weapons = |c: &Cockpit| c.weapons.map(|slot| slot.map(|w| w.index));
+                        frame.tick <= tick
+                            && (old.mount, old.slot, old.generation, old.seat) == (now.mount, now.slot, now.generation, now.seat)
+                            && weapons(&old) == weapons(now)
+                            && (a.id, a.life, a.name) == (b.id, b.life, b.name)
+                            && (!a.locked || b.locked)
+                            && a.fraction <= b.fraction
+                    });
+                    now.target = prior.and_then(|frame| frame.cockpit?.target);
+                    fighter_lock = prior.and_then(|frame| frame.fighter_lock);
+                }
                 let gunner_aim = if p.is_gunner {
                     let q = Quaternion::new(
                         p.quaternion[0],
@@ -1089,7 +1111,7 @@ impl OnlineSpace {
             return;
         };
         let (mount, chair, cockpit, fighter_lock, gunner_aim) =
-            self.build_own_fields(own_team, mission);
+            self.build_own_fields(own_team, mission, frame.tick, Some(frame));
         frame.mount = mount;
         frame.chair = chair;
         frame.cockpit = cockpit;
@@ -1125,7 +1147,7 @@ impl OnlineSpace {
         self.world_anims.sync_from_applied(&self.anim_clocks, tick, None);
 
         let (mount, chair, cockpit, fighter_lock, gunner_aim) =
-            self.build_own_fields(own_team, mission);
+            self.build_own_fields(own_team, mission, tick, history.latest());
         let frame = &mut self.scratch;
         frame.tick = tick.into();
         frame.prev_tick = Some(prev_tick.into());
@@ -3345,6 +3367,63 @@ pub(crate) mod tests {
         // Unlocked door at 0.75 (192/255, flags=0x02 opening) clears passage.
         send_doors(&mut online, (192, 0x02), (192, 0x00));
         assert!(!online.door_states[0].collidable, "unlocked door above 0.5 must clear");
+    }
+
+    #[test]
+    fn space_lock_marks_follow_the_confirmation_tick_when_the_pilot_update_arrives_first() {
+        use bfe_sim::space::flight::{SpaceLockState, SpaceOrdnanceKind};
+
+        let mut data = Arc::try_unwrap(test_meta().0).ok().unwrap().data;
+        data.fighter_slots = 2;
+        data.fighter_pad_indices.push(0);
+        data.profiles[0].weapons = vec![SpaceWeaponSpec {
+            channel: 1, launcher: true, ordnance_kind: SpaceOrdnanceKind::Missile, lock_time: 0.125,
+            ..Default::default()
+        }];
+        let meta = SpaceClientMeta::from_client_data(data, None);
+        let bounds = PositionBounds::default();
+        let mut online = OnlineSpace::new(meta.clone(), bounds);
+        let mut history = History::new(meta.counts);
+        let profile = &meta.data.profiles[0];
+        let mut ships = [0, 1].map(|id| {
+            SpaceFighter::spawned_on_pad(id, 1, 0, &meta.data.pads[0], 0, profile, 0., None, None)
+        });
+        ships[1].team = 2;
+        let mut chunk = REVISION.to_le_bytes().to_vec();
+        bfe_sim::wire::space::write_fighter_chunk(0, &ships, &bounds, &mut chunk).unwrap();
+        online.receive_field(FIGHTER_SCHEMA, 0, &chunk).unwrap();
+
+        for (tick, progress, locked) in [(10, 0.0625, false), (14, 0.125, true)] {
+            ships[0].weapon_locks[0] = SpaceLockState {
+                kind: SpaceLockTargetKind::Fighter, target_index: 1, target_generation: 1,
+                progress, locked, ..Default::default()
+            };
+            let mut own = Vec::new();
+            write_own_pilot(&ships[0], profile, 0, None, [0.; 2], false, [0.; 2], false, &DoubleTapDetector::default(), &mut own).unwrap();
+            online.receive_own(&own, tick, tick).unwrap();
+            online.apply_own_to_latest(1, None, &mut history);
+            if tick == 14 {
+                // A delayed world update completes after a newer pilot correction.
+                online.publish_snapshot_headless(12, 1, &mut history);
+            }
+            online.publish_snapshot_headless(tick, 1, &mut history);
+        }
+        for frame in [history.previous(12).unwrap(), history.previous(14).unwrap()] {
+            let before = frame.cockpit.unwrap().target.unwrap();
+            assert_eq!((before.id, before.fraction, before.locked), (1, 0.5, false));
+            assert_eq!(frame.fighter_lock, Some((1, 1, 1, 0.5)));
+        }
+        let after = history.latest().unwrap().cockpit.unwrap().target.unwrap();
+        assert_eq!((after.id, after.fraction, after.locked), (1, 1., true));
+
+        // Losing the target need not wait for a complete world update.
+        ships[0].weapon_locks[0] = SpaceLockState::default();
+        let mut own = Vec::new();
+        write_own_pilot(&ships[0], profile, 0, None, [0.; 2], false, [0.; 2], false, &DoubleTapDetector::default(), &mut own).unwrap();
+        online.receive_own(&own, 16, 16).unwrap();
+        online.apply_own_to_latest(1, None, &mut history);
+        let frame = history.latest().unwrap();
+        assert!(frame.cockpit.unwrap().target.is_none() && frame.fighter_lock.is_none());
     }
 
     #[test]
