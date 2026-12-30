@@ -1430,7 +1430,7 @@ impl Turrets {
                 let at = t.start + part.node * n::STRIDE + n::WORLD;
                 let world = &self.owner.nodes[at..at + 16];
                 let mut row = part.drawn(world, &t.skin);
-                row[draw::REC_MOTION_ID] = motion_id(t.id, index, bridge.actors.enabled());
+                row[draw::REC_MOTION_ID] = motion_id(t.id, index);
                 row[draw::REC_MOTION_GENERATION] = t.generation;
                 row[draw::REC_MOTION_PART] = part_index as f64;
                 row[draw::REC_BONES] = count as f64;
@@ -1449,8 +1449,8 @@ impl Turrets {
 // A space placement can be presented solely from the interpolated space
 // snapshot. Its ordinary entity id stays -1 until a network row arrives.
 // The roster slot is stable for the whole map even when draw rows compact.
-fn motion_id(id: f64, slot: usize, modern: bool) -> f64 {
-    if modern && id < 0. {
+fn motion_id(id: f64, slot: usize) -> f64 {
+    if id < 0. {
         // Namespace 6 follows building looks (5). Switching to namespace 4
         // when a network id arrives also starts a new motion history.
         25_769_803_776. + slot as f64
@@ -1518,14 +1518,12 @@ mod gunner_tests {
     #[test]
     fn unnumbered_space_placements_do_not_share_history_with_hulls_or_each_other() {
         use super::motion_id;
-        let old = motion_id(-1., 0, false);
-        let a = motion_id(-1., 0, true);
-        let b = motion_id(-1., 1, true);
-        assert_eq!(old, 4. * 4_294_967_296. - 1.);
+        let a = motion_id(-1., 0);
+        let b = motion_id(-1., 1);
         assert_eq!(a, 6. * 4_294_967_296.);
         assert_eq!(b, a + 1.);
-        assert_ne!(b, motion_id(1., 1, true));
-        assert_eq!(motion_id(1., 0, false), motion_id(1., 7, true));
+        assert_ne!(b, motion_id(1., 1));
+        assert_eq!(motion_id(1., 0), motion_id(1., 7));
     }
 
     // A turret that faces south-west (2.2 rad from +Z) with its drum 0.3 rad off centre: the
