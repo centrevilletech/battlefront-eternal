@@ -79,7 +79,7 @@ mod tests {
     #[test]
     fn chart_turn_reverses_both_axes_and_keeps_channels_together() {
         let mut chart = super::super::FlightChart {
-            symbols: Default::default(), path: String::new(), center: [0.; 2], half: [1.; 2], half_turn: false,
+            symbols: Default::default(), path: None, center: [0.; 2], half: [1.; 2], half_turn: false,
         };
         let mut pixels: [u8; 16] = std::array::from_fn(|i| i as u8);
         let original = pixels;
