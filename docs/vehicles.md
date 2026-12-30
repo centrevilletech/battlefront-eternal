@@ -1595,7 +1595,9 @@ FOVEffect1st). The position eases toward that point along each camera axis at
 MoveTensionX, MoveTensionY and MoveTensionZ, so the camera trails further back
 at speed. When a joined pilot's hull is drawn from his prediction, the camera
 uses that prediction's lean and velocity too: the delayed snapshot's would make
-the hull sway in his picture as he turns. It turns with the hull at once and
+the hull sway in his picture as he turns. A joined gunner's hull goes on at the
+speed and turn the server last gave it, and his view eases into each correction
+with it. The camera turns with the hull at once and
 looks 0.0877 rad down; only a trick with a camera detach eases its aim, at 20
 per second at full detach tightening to 50 as the detach decays at 0.9 per
 second. Walls and decks pull

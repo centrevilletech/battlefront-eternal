@@ -1518,6 +1518,7 @@ pub struct SpacePredictor {
     cur_pose: Pose,
     pos_offset: [f64; 3],
     rot_offset: Quaternion,
+    prev_gunner_aim: Option<[f64; 3]>,
     gunner_aim: Option<[f64; 3]>,
     airspeed: f64,
     velocity: [f64; 3],
@@ -1623,6 +1624,7 @@ impl SpacePredictor {
             cur_pose: Pose::default(),
             pos_offset: [0.0; 3],
             rot_offset: Quaternion::default(),
+            prev_gunner_aim: None,
             gunner_aim: None,
             airspeed: 0.0,
             velocity: [0.0; 3],
@@ -1648,6 +1650,7 @@ impl SpacePredictor {
         self.gun.leave();
         self.pos_offset = [0.0; 3];
         self.rot_offset = Quaternion::default();
+        self.prev_gunner_aim = None;
         self.gunner_aim = None;
         self.chair_offset = [0.0; 2];
         self.override_pose = None;
@@ -1828,6 +1831,7 @@ impl SpacePredictor {
             None
         };
 
+        let mut prev_gunner_dir = gunner_dir;
         let mut has_mine = false;
         let mut max_cmd_tick = ack_tick;
         for &(cmd_tick, _seq, cmd_gen, _) in pending {
@@ -1871,6 +1875,7 @@ impl SpacePredictor {
                 held = c;
                 last_seq = seq;
             }
+            (prev_pose, prev_gunner_dir) = (pose_of_fighter(&fighter), gunner_dir);
             let flying = own.seat == 0 && fighter.state == SpaceFlightState::Flying;
             let fl = advance_pilot_stick(&mut stick, &mut boarding_use, &mut taps, flying, held, STEP_DT);
             if own.seat == 0 {
@@ -1880,7 +1885,6 @@ impl SpacePredictor {
                     place_animated(&self.anims, &self.anim_bodies, &mut collision.state);
                     moved_bodies = true;
                 }
-                prev_pose = pose_of_fighter(&fighter);
                 fighter.pending_input = fl;
                 fighter.step_tick_with_motion(
                     STEP_DT,
@@ -1894,6 +1898,11 @@ impl SpacePredictor {
                 );
             } else {
                 fighter.extrapolate_attitude(STEP_DT);
+                // Left at the server's last word, the hull would lurch at each new one.
+                let velocity = fighter.velocity;
+                for (at, v) in fighter.position.iter_mut().zip(velocity) {
+                    *at += v * STEP_DT;
+                }
                 gunner_dir = Some(advance_gunner_aim(
                     &mut gunner_angles,
                     fl,
@@ -1971,6 +1980,7 @@ impl SpacePredictor {
         self.last_replayed_tick = end_tick;
         self.prev_pose = prev_pose;
         self.cur_pose = cur_pose;
+        self.prev_gunner_aim = prev_gunner_dir;
         self.gunner_aim = gunner_dir;
         self.airspeed = fighter.airspeed;
         self.velocity = fighter.velocity;
@@ -2124,6 +2134,13 @@ impl SpacePredictor {
                 &smoothed_rot,
                 &Vector3::new(1., 1., 1.),
             );
+            // As the hull goes: between the last two ticks, and eased into a correction.
+            let gunner_aim = self.prev_gunner_aim.zip(self.gunner_aim).map(|(from, to)| {
+                let [x, y, z] = std::array::from_fn(|i| from[i] + alpha * (to[i] - from[i]));
+                let mut aim = Vector3::new(x, y, z);
+                aim.apply_quaternion(&self.rot_offset);
+                [aim.x, aim.y, aim.z]
+            });
             self.override_pose = Some(OwnSpaceOverride::Pilot {
                 fighter_id: usize::from(fighter_id),
                 seat,
@@ -2132,7 +2149,7 @@ impl SpacePredictor {
                 bank,
                 velocity: self.velocity,
                 trick: self.trick,
-                gunner_aim: self.gunner_aim,
+                gunner_aim,
             });
         } else if let Some((_tb, chair)) = self.active_chair {
             let decay = (-dt / CHAIR_TAU).exp();
@@ -2758,6 +2775,50 @@ pub(crate) mod tests {
         let apart = tips[0].iter().zip(&tips[1]).map(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1])).fold(0.0, f64::max);
         assert!(steepest > 0.15, "the craft never leaned");
         assert!(apart < 1.0, "the joined pilot's craft is {apart} pixels from where a local pilot sees his");
+    }
+
+    /// A joined gunner's craft turns and moves evenly from one drawn frame to the next, and his
+    /// aim turns with it, though the server's word is old and comes only every third tick.
+    #[test]
+    fn a_joined_gunners_craft_turns_and_moves_evenly() {
+        const DELAY: usize = 12;
+        const DRAWN: u32 = 4;
+        let (meta, collision) = test_meta();
+        let (profile, pad) = (&meta.data.profiles[0], &meta.data.pads[0]);
+        let mut predictor = SpacePredictor::new(meta.clone(), collision, 0);
+        let mut space = OnlineSpace::new(meta.clone(), PositionBounds::default());
+        let mut server = SpaceFighter::spawned_on_pad(0, 1, 0, pad, 0, profile, 0.0, None, None);
+        server.state = SpaceFlightState::Flying;
+        server.yaw_rate = 1.0;
+        server.velocity = [0.0, 0.0, 90.0];
+        let sent: Vec<_> = (1..=120u32).map(|t| (t, t, 1, PilotControls::default())).collect();
+        let (mut own, mut ack) = (None, 0);
+        let mut last: Option<[f64; 3]> = None;
+        for tick in 1..=100usize {
+            server.extrapolate_attitude(STEP_DT);
+            server.position[2] += server.velocity[2] * STEP_DT;
+            let fresh = tick % 3 == 1;
+            if fresh {
+                let mut body = Vec::new();
+                write_own_pilot(&server, profile, 1, None, [0.0; 2], false, [0.0; 2], false, &DoubleTapDetector::default(), &mut body).unwrap();
+                let OwnSpaceBody::Pilot(body) = space.receive_own(&body, tick as u32, tick as u32).unwrap() else { unreachable!() };
+                (own, ack) = (Some(body), tick);
+            }
+            predictor.reconcile_pilot(own.as_ref().unwrap(), 1, 1, &space, PilotControls::default(), fresh, &sent[ack..tick + DELAY]);
+            for part in 1..=DRAWN {
+                let dt = STEP_DT / f64::from(DRAWN);
+                predictor.present(f64::from(part) / f64::from(DRAWN), dt);
+                let Some(OwnSpaceOverride::Pilot { matrix, gunner_aim: Some(aim), .. }) = &predictor.override_pose else { unreachable!() };
+                let shown = [matrix.elements[8].atan2(matrix.elements[10]), aim[0].atan2(aim[2]), matrix.elements[14]];
+                if let Some(last) = last {
+                    for ((now, last), rate) in shown.into_iter().zip(last).zip([1.0, 1.0, 90.0]) {
+                        let moved = (now - last) / dt / rate;
+                        assert!((moved - 1.0).abs() < 0.01, "tick {tick}, part {part}: {moved} of the even step in {shown:?}");
+                    }
+                }
+                last = Some(shown);
+            }
+        }
     }
 
     #[test]
