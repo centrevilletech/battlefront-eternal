@@ -190,7 +190,9 @@ steps: the fastest rounds cross hundreds of metres in one. A contact plays its
 surface effect and the explosion its round names, including one that does no
 damage. Mounted, turret, space and tracer bolts with `FadeOutTime` fade as
 ordinary bolts rather than sniper rails, leaving the sniper trace for infantry
-sniper rifles.
+sniper rifles. This includes secondary tracers on handheld weapons. Each
+keeps its own bolt width, length and colour when Enhanced sniper effects
+are on.
 Fighter exhaust follows the mounted model and its throttle or boost input.
 Each hull and each mounted round is one `ship_state` body per fixed step at
 its published end point, retired on the fixed step its life ends. Rocket
