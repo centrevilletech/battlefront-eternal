@@ -351,7 +351,8 @@ impl ScoreboardController {
 
         // On the end-of-match screen, `model.update(dt)` counts down the 30-second idle clock
         // and returns `true` when it expires, advancing to the next battle via `self.quit(port)`.
-        if self.model.update(dt) {
+        // Online the server's own wait ends the results, and NEXT is the player's to press.
+        if self.model.update(dt) && port.next().is_none() {
             self.model.events.clear();
             self.quit(port);
             return;
