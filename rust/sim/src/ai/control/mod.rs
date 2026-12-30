@@ -183,6 +183,7 @@ impl Core {
         self.objective_scratch.reserve(posts);
         self.objectives.threat_at.reserve(posts);
         self.objectives.recruit_at.reserve(posts.saturating_mul(7));
+        self.objectives.support_at.reserve(posts.saturating_mul(7));
         self.objectives.last_owner.reserve(posts);
         self.repair.reservations.reserve(self.character_count);
         self.repair.futile.reserve(repair_jobs);
@@ -482,8 +483,14 @@ impl Core {
     }
 
     fn released_objective(&mut self, ci: usize, post: usize) {
+        let enhanced = self.objectives.enhanced;
         let c = &mut self.controllers[ci];
-        c.commands.overwrite(SourceGoal::objective(Some(post)));
+        if enhanced && c.commands.under_order() {
+            // The player's order runs on, and the new post waits behind it.
+            goal_orders::publish_base(&mut c.commands, post);
+        } else {
+            c.commands.overwrite(SourceGoal::objective(Some(post)));
+        }
         c.published = true;
     }
 
@@ -1979,7 +1986,9 @@ impl Core {
                 let kind = unit.map(|u| w.unit_scalars(u).kind);
                 if kind != Some(3.0) {
                     let r = self.ref_of(w, Some(vehicle));
-                    self.controllers[ci].commands.prepend_one(SourceGoal::board(r));
+                    let board = SourceGoal::board(r);
+                    let board = if self.objectives.enhanced { board.by_player() } else { board };
+                    self.controllers[ci].commands.prepend_one(board);
                 }
                 self.request_state(Owner::Agent(ci), fsm::DONE);
                 return;
@@ -2585,7 +2594,12 @@ impl Core {
                     !patrol::has_capture_region_pop(&snap, population) || patrol::friendly_spawn_eligible(&snap, team, population, &|a, b| self.relation(a, b))
                 }
             };
-            if stale {
+            if stale && post.is_some_and(|p| self.enhanced_holds(&*w, character, p)) {
+                // The post still needs him: his patrol goes on, and he asks again in 5 s.
+                if let Some(o) = self.objective_mut(ci) {
+                    o.patrol.start_time = now;
+                }
+            } else if stale {
                 let swbf2_classic = self.options.swbf2 && !self.options.bind.enhanced;
                 if swbf2_classic
                     && population
@@ -4059,6 +4073,10 @@ impl Core {
             }
             _ => {}
         }
+        let boards = command.kind == squads::command::BOARD || command.kind == squads::command::UNBOARD;
+        if boards && self.objectives.enhanced && command.source.is_some_and(|source| w.character(source).human) {
+            accepted = accepted.map(SourceGoal::by_player);
+        }
         self.controllers[ci].last_command = Some(command);
         accepted
     }
@@ -4768,9 +4786,26 @@ impl Core {
     fn objectives_reassign<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, post: usize, team: f64) {
         for ch in 0..self.character_count {
             if w.character(ch).team == team && !w.character(ch).human && w.character(ch).objective == Some(post) {
+                let waits = self.enhanced_goal_wait(&*w, ch);
                 self.objectives_request(w, d, ch, false, None);
+                if let Some(ci) = waits {
+                    goal_orders::set_base(&mut self.controllers[ci].commands, goal_orders::Base::Wait);
+                }
             }
         }
+    }
+
+    /// The controller of an Enhanced bot whose mission goal has him wait in place of a post. A new post takes the
+    /// wait's place in his orders until the goal bots put it back at the end of the tick; `objectives_reassign` does
+    /// so at once, so that a call for free soldiers in between does not take him for one. The goal bots leave
+    /// passengers alone, and so does this.
+    fn enhanced_goal_wait<W:AiWorld+?Sized>(&mut self, w: &W, character: usize) -> Option<usize> {
+        if !self.objectives.enhanced {
+            return None;
+        }
+        let bot = goal_orders::GoalCore::new(self).bot(w, character)?;
+        let steered = !bot.mounted || bot.driver;
+        (steered && goal_orders::goal_waits(&self.controllers[bot.ci].commands)).then_some(bot.ci)
     }
 
     fn objectives_recruit<W:AiWorld+?Sized>(&mut self, w: &mut W, post: usize, team: f64) -> f64 {
@@ -4801,6 +4836,40 @@ impl Core {
         sent
     }
 
+    /// Enhanced's answer to a post that turned neutral: up to five soldiers within 60 m who can win it back for the
+    /// side that lost it, and up to five of that side's heroes and crews beside them. Bots who take or defend
+    /// another post stay with it, and those whose orders keep them from posts are passed by.
+    fn enhanced_recapture<W:AiWorld+?Sized>(&mut self, w: &mut W, post: usize, owner: f64) {
+        let position = w.post(post).position;
+        let bans = w.post(post).ai.bans;
+        let teams = &self.teams;
+        let found = w.units_query(position, 60.0, &mut |u| !u.human && teams.relation(owner, u.team) > 0.0);
+        let (mut soldiers, mut beside) = (0.0, 0.0);
+        for unit in found {
+            let snap = w.unit(unit);
+            let Some(character) = snap.character else { continue };
+            if !self.unit_controller.contains_key(&unit) || snap.kind == 5.0 || !same_side(&*w, snap.team, owner) {
+                continue;
+            }
+            let mask = goals::class_travel_mask(snap.class_def.as_deref());
+            if v8math::to_int32(bans) & v8math::to_int32(mask) != 0 {
+                continue;
+            }
+            if !self.free_for_posts(character) || self.enhanced_engaged(&*w, character, snap.position, post) {
+                continue;
+            }
+            let sent = if w.counts_for_posts(unit, post) { &mut soldiers } else { &mut beside };
+            if *sent >= 5.0 {
+                continue;
+            }
+            *sent += 1.0;
+            // One who drew this post again when it was lost already has the order.
+            if w.character(character).objective != Some(post) {
+                self.objectives_publish(w, character, Some(post));
+            }
+        }
+    }
+
     pub fn objectives_on_owner_changed<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, post: usize, old_owner: f64, new_owner: f64) {
         if old_owner == new_owner {
             return;
@@ -4822,6 +4891,8 @@ impl Core {
             }
             return;
         }
+        let enhanced = self.objectives.enhanced;
+        let mut lost = false;
         for team in 1..8 {
             let team = team as f64;
             let before = self.relation(team, old_owner);
@@ -4829,9 +4900,16 @@ impl Core {
             if (before < 1.0 && after > 0.0) || (before >= 1.0 && after < 1.0) {
                 self.objectives_reassign(w, d, post, team);
                 if before > 0.0 && after == 0.0 {
-                    self.objectives_recruit(w, post, team);
+                    if enhanced {
+                        lost = true;
+                    } else {
+                        self.objectives_recruit(w, post, team);
+                    }
                 }
             }
+        }
+        if lost {
+            self.enhanced_recapture(w, post, old_owner);
         }
     }
 
@@ -4874,8 +4952,9 @@ impl Core {
         if snap.neutralize > 0.0 {
             return true;
         }
-        match self.objectives.threat_at.iter().find(|(p, _)| *p == post) {
-            Some((_, at)) => w.time() - at < 8.0,
+        // An attack on the owner before is none on this one, whoever changed it.
+        match self.objectives.threat_at.iter().find(|(p, ..)| *p == post) {
+            Some((_, at, on)) => *on == owner && w.time() - at < 8.0,
             None => false,
         }
     }
@@ -4883,16 +4962,57 @@ impl Core {
     fn enhanced_crowding<W:AiWorld+?Sized>(&self, w: &W, post: usize, team: f64, except: usize) -> f64 {
         let mut n = 0.0;
         for i in 0..self.character_count {
-            let c=w.character(i);
-            if i != except && c.team == team && c.objective == Some(post) {
-                if let Some(u) = c.unit {
-                    if w.unit_scalars(u).alive {
-                        n += 1.0;
-                    }
-                }
+            if i != except && w.character(i).team == team && self.enhanced_serves(w, i, post) {
+                n += 1.0;
             }
         }
         n
+    }
+
+    fn free_for_posts(&self, character: usize) -> bool {
+        self.controller_of_character(character).is_some_and(|ci| goal_orders::free_for_posts(&self.controllers[ci].commands))
+    }
+
+    /// Whether the bot was sent to the post, is free to go or stay there, and counts there as the capture rule counts.
+    fn enhanced_serves<W:AiWorld+?Sized>(&self, w: &W, character: usize, post: usize) -> bool {
+        let c = w.character(character);
+        c.objective == Some(post) && self.free_for_posts(character) && c.unit.is_some_and(|u| w.counts_for_posts(u, post))
+    }
+
+    /// How far (metres) a post under attack calls soldiers from, and how many defend it. A 2005 post is reinforced
+    /// from farther and by more than the 2004 rule.
+    fn enhanced_defense(&self) -> (f64, f64) {
+        if self.options.swbf2 { (120.0, 6.0) } else { (80.0, 4.0) }
+    }
+
+    /// Whether a soldier at a friendly post under attack is one of the defenders it needs, whichever team of its side
+    /// they are on. Those beyond the number `enhanced_defend` calls are free to go for another post.
+    fn enhanced_holds<W:AiWorld+?Sized>(&self, w: &W, character: usize, post: usize) -> bool {
+        let team = w.character(character).team;
+        let owner = goals::owner_of(&w.post(post));
+        if !self.objectives.enhanced || !self.enhanced_threatened(w, post, team)
+            || !same_side(w, team, owner) || !self.enhanced_serves(w, character, post) {
+            return false;
+        }
+        let (reach, needed) = self.enhanced_defense();
+        let position = w.post(post).position;
+        let mut others = 0.0;
+        for i in 0..self.character_count {
+            let c = w.character(i);
+            if i != character && same_side(w, c.team, owner) && self.enhanced_serves(w, i, post)
+                && c.unit.is_some_and(|u| v::distance_sq(w.unit_scalars(u).position, position) <= reach * reach) {
+                others += 1.0;
+            }
+        }
+        others < needed
+    }
+
+    /// Whether the bot stands in the post he was sent to take, or defends another one of his own side's under attack.
+    fn enhanced_engaged<W:AiWorld+?Sized>(&self, w: &W, character: usize, at: Vec3, post: usize) -> bool {
+        let c = w.character(character);
+        c.objective.is_some_and(|taking| {
+            taking != post && (goals::post_contains(&w.post(taking), at) || self.enhanced_threatened(w, taking, c.team))
+        })
     }
 
     fn enhanced_select<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, character: usize, exclude_previous: bool, previous: Option<usize>) -> Option<usize> {
@@ -4905,6 +5025,9 @@ impl Core {
         } else {
             0.0
         };
+        // A soldier who asks for another post than one under attack is beyond its defense, or cannot reach it.
+        let leaves = previous.filter(|_| exclude_previous)
+            .is_some_and(|post| w.character(character).unit.is_some_and(|u| w.counts_for_posts(u, post)));
         let mut list=w.index_buffer();
         let mut weights=w.weight_buffer();
         // Enhanced 2005 fairness: the posts each side holds, and this side's largest weight on the map.
@@ -4939,7 +5062,7 @@ impl Core {
             if driver && (v8math::to_int32(snap.ai.bans) & v8math::to_int32(mask)) != 0 {
                 continue;
             }
-            if exclude_previous && previous == Some(i) && !defend {
+            if exclude_previous && previous == Some(i) && (!defend || leaves) {
                 continue;
             }
             // A 2005 map writes its weights by the post's owner, not by team number (Enhanced 2005 only).
@@ -5070,32 +5193,31 @@ impl Core {
             if owner == 0.0 || !(neutral > 0.0) {
                 continue;
             }
-            if let Some(e) = self.objectives.threat_at.iter_mut().find(|(p, _)| *p == post) {
-                e.1 = now;
+            if let Some(e) = self.objectives.threat_at.iter_mut().find(|(p, ..)| *p == post) {
+                (e.1, e.2) = (now, owner);
             } else {
-                self.objectives.threat_at.push((post, now));
+                self.objectives.threat_at.push((post, now, owner));
             }
-            for team in 1..8 {
-                let team = team as f64;
-                if self.relation(team, owner) > 0.0 {
-                    self.enhanced_defend(w, post, team, now);
-                }
-            }
+            self.enhanced_defend(w, post, owner, now);
         }
     }
 
-    fn enhanced_defend<W:AiWorld+?Sized>(&mut self, w: &mut W, post: usize, team: f64, now: f64) -> f64 {
-        let key=goals::RecruitKey::of(team,w.post_name_id(post));
-        let last = self.objectives.recruit_at.iter().find(|(k, _)| *k == key).map(|e| e.1).unwrap_or(f64::NEG_INFINITY);
-        if now - last < 10.0 {
+    /// Calls the owner's friends to its post under attack: up to the number that defends it in all, whichever team
+    /// each is on.
+    fn enhanced_defend<W:AiWorld+?Sized>(&mut self, w: &mut W, post: usize, owner: f64, now: f64) -> f64 {
+        let key=goals::RecruitKey::of(owner,w.post_name_id(post));
+        let due = |calls: &[(goals::RecruitKey, f64)]| !calls.iter().any(|(k, at)| *k == key && now - at < 10.0);
+        // Heroes and friends who cannot hold the post are called apart: they neither fill nor delay a soldier's place.
+        let (call, call_support) = (due(&self.objectives.recruit_at), due(&self.objectives.support_at));
+        if !call && !call_support {
             return 0.0;
         }
         let position = w.post(post).position;
         let bans = w.post(post).ai.bans;
-        // Enhanced 2005: a contested post is reinforced from farther (120 m) and by more (6) than the 2004 rule.
-        let (reach, defenders) = if self.options.swbf2 { (120.0, 6.0) } else { (80.0, 4.0) };
-        let found_units = w.units_query(position, reach, &mut |u| u.team == team && !u.human);
-        let mut already = 0.0;
+        let (reach, defenders) = self.enhanced_defense();
+        let teams = &self.teams;
+        let found_units = w.units_query(position, reach, &mut |u| !u.human && teams.relation(u.team, owner) > 0.0);
+        let (mut soldiers, mut support) = (0.0, 0.0);
         let mut found=w.recruit_buffer();
         for unit in found_units {
             let snap = w.unit(unit).clone();
@@ -5106,8 +5228,16 @@ impl Core {
             if snap.kind != 0.0 && snap.kind != 3.0 {
                 continue;
             }
+            // A player's order or a mission goal can keep him elsewhere, whatever post he was sent to before.
+            if !self.free_for_posts(character) {
+                continue;
+            }
             if w.character(character).objective == Some(post) {
-                already += 1.0;
+                if takes_for(&*w, character, post, owner) {
+                    soldiers += 1.0;
+                } else {
+                    support += 1.0;
+                }
                 continue;
             }
             let ci = self.unit_controller[&unit];
@@ -5119,36 +5249,55 @@ impl Core {
             if v8math::to_int32(bans) & v8math::to_int32(mask) != 0 {
                 continue;
             }
-            if let Some(taking) = w.character(character).objective {
-                if taking != post {
-                    if goals::post_contains(&w.post(taking), snap.position) {
-                        continue;
-                    }
-                    if self.enhanced_threatened(w, taking, team) {
-                        continue;
-                    }
-                }
+            if self.enhanced_engaged(&*w, character, snap.position, post) {
+                continue;
             }
             found.push((v8math::hypot(snap.position.x - position.x, snap.position.z - position.z), character));
         }
         w.sort_recruits(&mut found);
-        let mut sent = 0.0;
+        let (mut sent, mut helped) = (0.0, 0.0);
         for (_, character) in found {
-            if already + sent >= defenders {
-                break;
+            let soldier = takes_for(&*w, character, post, owner);
+            let (open, there) = if soldier { (call, soldiers + sent) } else { (call_support, support + helped) };
+            if !open || there >= defenders {
+                continue;
             }
             self.objectives_publish(w, character, Some(post));
-            sent += 1.0;
-        }
-        if sent != 0.0 {
-            if let Some(e) = self.objectives.recruit_at.iter_mut().find(|(k, _)| *k == key) {
-                e.1 = now;
+            if soldier {
+                sent += 1.0;
             } else {
-                self.objectives.recruit_at.push((key, now));
+                helped += 1.0;
             }
         }
-        sent
+        if sent != 0.0 {
+            note_call(&mut self.objectives.recruit_at, key.clone(), now);
+        }
+        if helped != 0.0 {
+            note_call(&mut self.objectives.support_at, key, now);
+        }
+        sent + helped
     }
+}
+
+/// When a post last called for help.
+fn note_call(calls: &mut Vec<(goals::RecruitKey, f64)>, key: goals::RecruitKey, now: f64) {
+    if let Some(e) = calls.iter_mut().find(|(k, _)| *k == key) {
+        e.1 = now;
+    } else {
+        calls.push((key, now));
+    }
+}
+
+/// Whether soldiers of `team` take and hold posts for the side of `owner`.
+fn same_side<W:AiWorld+?Sized>(w: &W, team: f64, owner: f64) -> bool {
+    let side = w.capture_team(owner);
+    side != 0.0 && w.capture_team(team) == side
+}
+
+/// Whether the bot can hold the post for its owner.
+fn takes_for<W:AiWorld+?Sized>(w: &W, character: usize, post: usize, owner: f64) -> bool {
+    let c = w.character(character);
+    same_side(w, c.team, owner) && c.unit.is_some_and(|u| w.counts_for_posts(u, post))
 }
 
 /// pickStance: at most 64 draws, then stand.

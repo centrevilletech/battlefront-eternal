@@ -74,6 +74,23 @@ if cover blocks the shot or the estimated blast could reach them or a
 friendly soldier. Classic play, player controls, weapon data and the wire
 layout are unchanged.
 
+**Enhanced command posts after Preview 505.** Revision `bfe-sim-68` changes
+which bots Enhanced sends to a command post, in both games:
+- Only soldiers the capture rule would count, with the mission's limits on who
+  takes a post, and whose orders leave them free to come, count toward the crowd
+  at a post, its defenders and the soldiers sent to win it back. Heroes who
+  cannot take posts have a limit of their own.
+- The defenders a post needs stay while it is under attack. Friendly teams share
+  one defense. The threat ends when the post gets another owner.
+- A post that turned neutral no longer pulls bots off a post they are taking
+  or defending, and only the side that lost it answers.
+- In Battlefront (2004), a bot keeps a player's order (follow, hold, get in or
+  get out) when a post changes hands. Battlefront II missions with scripted bot
+  goals already did this. In both games a bot under such an order is not called
+  to a post.
+
+Classic battles and the wire layout are unchanged.
+
 **Battlefront II space battles after Preview 504.** In `bfe-sim-67`, remote
 guns with a full turn of yaw can track and fire through the rear heading
 in either direction. Narrow arcs keep their stops. When a ship loses its
