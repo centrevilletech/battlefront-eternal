@@ -44,12 +44,26 @@ fn critical_strike(context: &Context, drained: f64, hull: crate::store::Ref<crat
     }))).unwrap_or(false)
 }
 
+/// Pellets of a salvo are fired together. Their impacts can interleave with
+/// these notices, but their firing point and trigger are the same.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct InfantryBlast {
+    tick: f64,
+    owner: Life,
+    weapon: f64,
+    channel: f64,
+    fire: f64,
+    position: [f64; 3],
+}
+
 /// One tick's drain: the world's clock for the records, the observers'
 /// handles, and the units' rows (`store.unit`) for the facts the client read
 /// from its unit objects.
 pub struct Drain<'a> {
     pub recon_definitions: &'a super::recon::Definitions, // matrix-b
     pub tick: f64,
+    pub group_infantry_fire: bool,
+    pub last_blast: Option<InfantryBlast>,
     /// The presentation capture over the wire's combat capture, when
     /// the host publishes one.
     pub capture: Option<&'a Capture>,
@@ -504,6 +518,34 @@ impl Drain<'_> {
                         }
                         None => 0.0,
                     };
+                    if self.group_infantry_fire && e.shot.kind == CbShotKind::Round {
+                        let blast = InfantryBlast {
+                            tick: self.tick,
+                            owner: Life { id: slot, generation: life },
+                            weapon: e.shot.weapon,
+                            channel,
+                            fire,
+                            position: e.position,
+                        };
+                        if self.last_blast == Some(blast) {
+                            // Keep later projectile and feedback IDs stable.
+                            capture.allocate(context)?;
+                            return Ok(());
+                        }
+                        // The on-foot mount, seat, repair and melee fields
+                        // all have their default values for an ordinary round.
+                        if capture.emit(context, self.tick, "shot", 0.0, &[
+                            ("ownerId", Token::Number(f64::from(slot))),
+                            ("ownerGeneration", Token::Number(life)),
+                            ("fireId", Token::Number(fire)),
+                            ("channel", Token::Number(channel)),
+                            ("weaponId", Token::Number(weapon_id)),
+                            ("position", Token::Vector(Some(e.position))),
+                        ])? {
+                            self.last_blast = Some(blast);
+                        }
+                        return Ok(());
+                    }
                     capture.emit(
                         context,
                         self.tick,
@@ -1461,5 +1503,97 @@ impl Drain<'_> {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{Authority, UnitFacts};
+
+    #[test]
+    fn infantry_blast_keeps_every_journal_direction_and_only_one_network_cue() {
+        for compact in [false, true] {
+            let context = Context::new();
+            let capture = context.owned(|w| {
+                w.movement.select_family(bfe_family::GameFamily::Swbf2).unwrap();
+                w.wire = Some(Box::default());
+                Capture {
+                    combat: crate::wire::combat::wire_combat_create_in(w) as u32,
+                    presentation: crate::wire::presentation::wire_presentation_create_in(w) as u32,
+                    store_source: 0,
+                    explosions: Vec::new(),
+                }
+            }).unwrap();
+            let mut host = Authority::default();
+            host.units.rows.push(UnitFacts { slot: 7, gen: 1, life: 2., team: 1., first: 0, count: 0 });
+            let mut drain = Drain {
+                recon_definitions: &host.recon_definitions,
+                tick: 30.,
+                capture: Some(&capture),
+                content: &host.content,
+                journal: &mut host.journal,
+                presses: &[(7, [Some(9.), None])],
+                units: &host.units,
+                leases: &[],
+                toggles: &mut host.toggles,
+                projectiles: &mut host.projectiles,
+                dynamics: &mut host.dynamics,
+                group_infantry_fire: compact,
+                last_blast: None,
+            };
+            let mut notice = F3ShotNotice::default();
+            notice.key.slot = 7;
+            notice.key.life = 2.;
+            notice.shot.kind = CbShotKind::Round;
+            notice.position = [1., 2., 3.];
+            let emit = |drain: &mut Drain<'_>, shot: &F3ShotNotice| {
+                let mut row = [0.; F3ShotNotice::WORDS];
+                shot.put(&mut row, &mut Vec::new());
+                drain.handle(&context, gen::EVENT_F3_SHOT, &row).unwrap();
+            };
+            for pellet in 0..8 {
+                notice.direction = [f64::from(pellet), 0., 1.];
+                emit(&mut drain, &notice);
+            }
+            let directions: Vec<_> = drain.journal.records().filter_map(|r| match r.event {
+                Event::Shot { direction, .. } => Some(direction[0]),
+                _ => None,
+            }).collect();
+            assert_eq!(directions, [0., 1., 2., 3., 4., 5., 6., 7.]);
+            notice.position[0] += 1.;
+            emit(&mut drain, &notice);
+            drain.tick += 1.;
+            emit(&mut drain, &notice);
+            notice.shot.kind = CbShotKind::Repair;
+            emit(&mut drain, &notice);
+            emit(&mut drain, &notice);
+            let mut events = crate::wire::journal::Events::default();
+            context.owned(|w| {
+                let source = w.wire.as_ref().unwrap().combat.get(capture.combat as usize).unwrap();
+                assert_eq!(source.next_id(), 13.);
+                source.publish(&mut events);
+            }).unwrap();
+            let cues = events.cosmetics();
+            assert_eq!(cues.len(), if compact { 5 } else { 12 });
+            let mut decoded = Vec::new();
+            for cue in cues {
+                bfe_presentation::network::read::recorded_cosmetic(
+                    &cue.bytes,
+                    &crate::wire::PositionBounds::LEGACY,
+                    |meta, payload| {
+                        bfe_presentation::ordnance::codec::validate_event(payload).unwrap();
+                        decoded.push((meta, serde_json::from_slice::<serde_json::Value>(payload).unwrap()));
+                    },
+                ).unwrap();
+            }
+            let first = &decoded[0].1;
+            assert_eq!(first["fireId"], 9);
+            assert_eq!(first["ownerId"], 7);
+            assert_eq!(first["position"], serde_json::json!([1, 2, 3]));
+            assert_eq!(first.get("mountId").is_none(), compact);
+            assert_eq!(decoded[decoded.len() - 4].0[0], 9.);
+            assert_eq!(decoded.last().unwrap().1["repair"], true);
+        }
     }
 }
