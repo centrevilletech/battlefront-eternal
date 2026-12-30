@@ -1217,3 +1217,32 @@ fn a_slow_but_steady_link_is_always_measured() {
         }
     }
 }
+
+// A client that answers late every time, or says it did, is slow and not silent. It answers every packet
+// 280 ms after it came. The server must still measure it, with at most 40 ms of the wait taken off.
+#[test]
+fn a_client_that_always_claims_a_long_wait_is_still_measured() {
+    const WAY: f64 = 50.0;
+    const LATE: f64 = 280.0;
+    let mut p = NativePair::establish(false);
+    let start = p.now;
+    // A turn: the server's state leaves, comes in, is answered late, and the answer comes in.
+    for turn in 0..60_u32 {
+        let sent = start + f64::from(turn) * 400.0;
+        p.server.queue(Lane::State, false, b"state").unwrap();
+        p.server.poll(sent, &mut p.server_obs).unwrap();
+        for (bytes, _) in std::mem::take(&mut p.server_obs.packets) {
+            p.client.receive(&bytes, server_addr(), sent + WAY, &mut p.client_obs);
+        }
+        p.client.poll(sent + WAY + LATE, &mut p.client_obs).unwrap();
+        for (bytes, _) in std::mem::take(&mut p.client_obs.packets) {
+            p.server.receive(&bytes, client_addr(), sent + 2.0 * WAY + LATE, &mut p.server_obs);
+        }
+        if turn >= 30 {
+            let now = sent + 2.0 * WAY + LATE;
+            assert_eq!(p.server.rtt_sample_at, Some(now), "no measure at turn {turn}");
+            let least = 2.0 * WAY + LATE - 40.0;
+            assert!((least - 10.0..=least + 40.0).contains(&p.server.rtt), "{:.0} ms at turn {turn}", p.server.rtt);
+        }
+    }
+}
