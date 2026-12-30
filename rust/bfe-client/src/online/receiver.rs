@@ -471,8 +471,8 @@ pub struct Receiver {
     swbf2_buffs: Vec<(u32, u8)>,
     /// (Life, quantized invisibility 0..=255, flags) by unit slot.
     swbf2_cloak: Vec<(u32, u8, u8)>,
-    /// The tick of the battle's first snapshot.
-    first_tick: Option<f64>,
+    /// A full shared snapshot has established the battle's initial cloak state.
+    cloak_ready: bool,
     /// Latest `0x0205` hero combat display (`MeleePose`, `choked`, `tumble`) by unit slot.
     swbf2_combat_displays: std::collections::HashMap<u32, (u32, bfe_sim::wire::melee::Display)>,
     /// Tick of each combat change (including removals) published before
@@ -626,7 +626,7 @@ impl Receiver {
             swbf2_displays: std::collections::HashMap::with_capacity(64),
             swbf2_buffs: Vec::new(),
             swbf2_cloak: Vec::new(),
-            first_tick: None,
+            cloak_ready: false,
             swbf2_combat_displays: std::collections::HashMap::with_capacity(l::SLOTS),
             combat_changed: vec![0; l::SLOTS],
             combat_complete: None,
@@ -1120,7 +1120,7 @@ impl Receiver {
             self.swbf2_displays.clear();
             self.swbf2_buffs.clear();
             self.swbf2_cloak.clear();
-            self.first_tick = None;
+            self.cloak_ready = false;
             self.swbf2_combat_displays.clear();
             self.combat_changed.fill(0);
             self.combat_complete = None;
@@ -1166,11 +1166,12 @@ impl Receiver {
             self.fault = Some(error);
             return;
         }
-        // The first complete snapshot of a battle shows who already has his
-        // stealth field on. Only what changes after it is a press. A spectator
-        // may get no packets of his own, which a complete one needs: he listens
-        // after a second.
-        let listening = self.complete || tick - *self.first_tick.get_or_insert(tick) > 60.;
+        // Seed the field state from the first shared world. Spectators and
+        // recordings can receive it without ever getting an own correction.
+        let listening = self.cloak_ready;
+        if !listening && shared_snapshot {
+            self.cloak_ready = owner.recorded_snapshot().is_some();
+        }
         self.complete |= owner.header[h::COMPLETE] != 0.;
         self.ack = self.ack.max(owner.header[h::ACK_INPUT]);
         // Whether this datagram carried his correction.
@@ -3019,11 +3020,14 @@ mod tests {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.control_family = bfe_family::GameFamily::Swbf2;
         (receiver.registry, receiver.welcomed) = (true, true);
+        receiver.spectator = true;
         const ON: u8 = 2;
         const HIDDEN: u8 = 1;
         let id = ((cloak::PAGE + 7) as u32, 2);
         for (tick, epoch, state, heard, what) in [
             (3., 1., Some((2, 9, ON | HIDDEN)), false, "already on at the join"),
+            (6., 1., None, false, "off just after joining"),
+            (9., 1., Some((2, 0, ON)), true, "a spectator hears a press in the first second"),
             (63., 1., None, false, "off"),
             (72., 1., Some((2, 0, ON)), true, "the press, before anything fades"),
             (69., 1., None, false, "an older packet"),
