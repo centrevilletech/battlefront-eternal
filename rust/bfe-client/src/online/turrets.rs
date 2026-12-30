@@ -481,16 +481,19 @@ fn gunner_shown(
     a[p::YAW_VEL] = values[2];
     a[p::PITCH_VEL] = values[3];
     view.preview(a, true);
+    // The commands, then the look no command has yet, at the input clock's
+    // fraction of the tick that look will drive.
     match rule {
         Some([ask_yaw, ask_pitch]) => {
             a[p::ASK_YAW] = ask_yaw;
             a[p::ASK_PITCH] = ask_pitch;
+            history.preview_ahead(preview);
         }
-        None => a[p::SLEW] = 0.,
+        None => {
+            a[p::SLEW] = 0.;
+            history.preview(preview);
+        }
     }
-    // The commands, then the look no command has yet, at the input clock's
-    // fraction of the tick that look will drive.
-    history.preview(preview);
     preview.present();
     let shown = [preview.output[o::SHOWN_YAW], preview.output[o::SHOWN_PITCH]];
     (shown, facing + shown[0])
@@ -1565,6 +1568,48 @@ mod gunner_tests {
         assert!((preview.output[o::TURRET_YAW] - world.yaw).abs() < 1e-12, "{} {}", preview.output[o::TURRET_YAW], world.yaw);
         // Twelve ticks are not enough to reach the asked 0.05 + 4 x 100 x 3.8 / 2048 rad at 1.5 rad/s.
         assert!(world.ask_yaw > 0.1, "{}", world.ask_yaw);
+    }
+
+    // The sender skips every second command of a held stick, and a correction comes every third
+    // tick: every other one covers the tick of a command the server never names. The gun is drawn
+    // at one speed all the same, and a mouse turn sent that way loses none of its counts.
+    #[test]
+    fn a_gun_turns_evenly_when_a_correction_covers_a_command_that_was_not_sent() {
+        use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
+        use bfe_presentation::network_layout::{net_preview_command as c, net_preview_frame as p};
+        use bfe_sim::seats::turrets::{Slew, TurretDesc, TurretSide};
+        const LEAD: i32 = 8;
+        let mut view = View::new(&serde_json::json!({"turret": {}, "pitchLimits": [-0.35, 0.52], "turnRate": 3.8, "filter": 10.}));
+        view.slew = Some([1.5, 1.0, 10., 10.]);
+        for (stick, mouse) in [(0.6, 0.), (0., -40.)] {
+            let mut world = TurretSide { alive: true, desc: TurretDesc { turn_rate: 3.8, filter: 10., pitch_limits: [-0.35, 0.52],
+                slew: Some(Slew { yaw_speed: 1.5, pitch_speed: 1., yaw_ramp: 10., pitch_ramp: 10. }), ..Default::default() }, ..Default::default() };
+            let command = ClientCommand { mouse_scale: 1., has_mouse_scale: true, invert: Some(false), ..Default::default() };
+            let (flight, look) = (ClientFlightCommand { pad_axes: [stick, 0., 0., 0.], ..Default::default() }, ClientLook { x: mouse, y: 0. });
+            let (mut history, mut preview) = (History::default(), Phase::new());
+            let (mut values, mut ask, mut shown) = ([0.; 6], [0.; 2], Vec::new());
+            for tick in 1..=60 {
+                history.push(&command, &look, &flight, f64::from(tick), 1., f64::from(tick));
+                let served = tick - LEAD;
+                if served > 0 {
+                    // An even command brings the look of the one before it, which was not sent.
+                    if served % 2 == 0 { world.ask_by([-2. * mouse * 60. / 2048., 0.], 1., 1. / 60.); }
+                    world.steer(1. / 60., if served > 1 { -stick } else { 0. }, 0., 1.);
+                    if served % 3 == 0 {
+                        history.acknowledge(f64::from(served / 2 * 2));
+                        history.corrected_tick = f64::from(served);
+                        values = [world.yaw, world.pitch, world.yaw_vel, world.pitch_vel, 0., 0.];
+                        ask = [world.ask_yaw, world.ask_pitch];
+                    }
+                }
+                history.loose.alpha = 1.;
+                shown.push(gunner_shown(&mut preview, &view, 0., (14., 2.), &values, Some(ask), 1., &history).0[0]);
+                let looks: f64 = (0..preview.frame[p::COMMANDS] as usize).map(|n| preview.commands[n * c::STRIDE + c::LOOK_COUNT]).sum();
+                assert_eq!(looks, f64::from(tick - (served.max(0) / 3 * 3) / 2 * 2), "tick {tick}");
+            }
+            let steps: Vec<f64> = shown[30..].windows(2).map(|pair| pair[1] - pair[0]).collect();
+            assert!(steps.iter().all(|step| (step - steps[0]).abs() < 1e-9 && *step != 0.), "stick {stick}, mouse {mouse}: {steps:?}");
+        }
     }
 
     // A new client on a server that does not name the turret aim record: the server still turns
