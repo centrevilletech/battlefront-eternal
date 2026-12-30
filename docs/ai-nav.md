@@ -606,12 +606,15 @@ inside the hub uses the same checks when its first arc needs extra work.
 
 Before taking this detour, the soldier checks the path after rounding,
 including the join with the first leg. Floor samples at most 0.8 m apart
-include the ends of turns. Short wall checks follow the floor down the
-centre and 0.4 m to either side. A jump keeps its own rules up to the
-landing. When the tick's rays run out, the soldier holds still and resumes
-at the next unchecked sample. While walking, the soldier checks the next
-step of actual steering again. A missing floor or wall across the step
-stops the walk, including when a platform has moved away.
+include the ends of turns. Short checks for fixed walls follow the floor
+down the centre and 0.4 m to either side. Jump arcs keep their own rules
+up to the landing, where the checks start on the actual floor. The
+planner leaves 48 rays for movement and other queries. When it runs out
+of rays, the soldier waits and resumes at the next unchecked sample.
+While walking, the soldier checks the next step of actual steering again.
+A missing floor or a wall across the step stops the walk, including when
+a platform has moved away. Retrying the same post still requires these
+checks even if the new route fits the ordinary search.
 
 The point query and the routed ground order share the same attachments, corridor
 directions, class bits and enabled barriers. Both endpoints require support and

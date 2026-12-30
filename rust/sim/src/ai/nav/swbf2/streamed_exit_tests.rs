@@ -48,6 +48,15 @@ fn streamed_exit(hazard: &str) {
         let dt = 1. / 60.;
         world.time += dt;
         nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        if hazard == "large" && tick % 60 == 0 {
+            nav.swbf2_ground_goto(
+                &mut walk,
+                &mut unit,
+                &mut world,
+                Vec3::new(0., 0., 60.),
+                GotoMode::Route,
+            );
+        }
         nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
         nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, &mut world);
         let p = unit.position;
@@ -205,7 +214,7 @@ fn a_short_tick_pauses_the_search_and_steering_without_restarting() {
     let mut walk = Swbf2GroundGoto::new(nav.new_control());
     let dt = 1. / 60.;
     nav.swbf2.as_mut().unwrap().begin_tick(1);
-    world.exit_rays = Some(4);
+    world.exit_rays = Some(52);
     nav.swbf2_ground_goto(
         &mut walk,
         &mut unit,
@@ -213,7 +222,7 @@ fn a_short_tick_pauses_the_search_and_steering_without_restarting() {
         Vec3::new(0., 0., 60.),
         GotoMode::Route,
     );
-    assert_eq!(world.exit_rays, Some(0));
+    assert_eq!(world.exit_rays, Some(48));
     for tick in 2..=6 {
         world.time += dt;
         nav.swbf2.as_mut().unwrap().begin_tick(tick);
@@ -257,4 +266,41 @@ fn a_reused_control_cannot_inherit_the_head_search() {
     nav.swbf2_ground_tick(&mut second, &mut b, &mut world, 1. / 60.);
     assert_eq!(nav.controls[second.control].segments, 2);
     assert_eq!(nav.controls[first.control].segments, 1);
+}
+
+#[test]
+fn an_exit_after_a_jump_starts_on_the_real_landing_and_can_climb_a_ramp() {
+    for jump in [false, true] {
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&walled_room::streamed_route()).unwrap();
+        if jump {
+            data["plan"]["arcs"][0]["jump"] = true.into();
+            data["plan"]["hubs"][1]["position"][1] = 8.into();
+        }
+        let parsed = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap();
+        nav.prepare_owned();
+        nav.store.reserve_paths(8);
+        let mut world = TestWorld::new(7);
+        world.enhanced_post_walk = true;
+        world.deck = Some([-100., -100., 100., 100.]);
+        world.exit_ramp = !jump;
+        let mut unit = make_soldier(1, Vec3::new(0., 0., -5.), false);
+        let mut walk = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2.as_mut().unwrap().begin_tick(1);
+        nav.swbf2_ground_goto(
+            &mut walk,
+            &mut unit,
+            &mut world,
+            Vec3::new(0., 0., 60.),
+            GotoMode::Route,
+        );
+        assert!(!walk.failed, "jump {jump}");
+        let leg = nav.swbf2.as_ref().unwrap().legs[walk.control].unwrap();
+        assert_eq!(leg.movement != 0, jump, "{leg:?}");
+        if jump {
+            assert_eq!(leg.end.y, 8.);
+        }
+        assert_eq!(leg.exit, super::super::exits::Exit::Guarded, "{leg:?}");
+    }
 }

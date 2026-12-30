@@ -37,6 +37,7 @@ pub(in crate::ai::nav) struct TestWorld {
     objective: bool,
     enhanced_post_walk: bool,
     exit_rays: Option<u32>,
+    exit_ramp: bool,
     /// The drop check finds no rays left in the tick (it cannot tell unless forced); the forced checks made.
     no_drop_rays: bool,
     forced_drops: usize,
@@ -73,6 +74,7 @@ impl TestWorld {
             objective: false,
             enhanced_post_walk: false,
             exit_rays: None,
+            exit_ramp: false,
             no_drop_rays: false,
             forced_drops: 0,
             forced_left: usize::MAX,
@@ -224,6 +226,10 @@ impl Swbf2GotoWorld for TestWorld {
     }
     fn leg_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
         if let Some(left) = &mut self.exit_rays { *left -= 1; }
+        if self.exit_ramp {
+            let height = ((p.z + 5.) * 0.95).clamp(0., 1.8);
+            return (height <= p.y + 0.5).then_some(Vec3::new(p.x, height, p.z));
+        }
         self.corner_floor_below(p)
     }
     fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {

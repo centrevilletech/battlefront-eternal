@@ -11,7 +11,11 @@ use crate::ai::line::Line;
 pub(crate) enum Exit {
     Ordinary,
     Waiting,
-    Checking { node: usize, at: Vec3 },
+    Checking {
+        node: usize,
+        at: Vec3,
+        landing: bool,
+    },
     Guarded,
     Blocked,
 }

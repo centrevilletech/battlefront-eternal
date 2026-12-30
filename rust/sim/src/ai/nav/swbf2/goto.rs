@@ -167,6 +167,8 @@ fn floor_run(world: &mut dyn Swbf2GotoWorld, from: Vec3, to: Vec3, upto: f64, le
     Some(last)
 }
 
+const EXIT_LIVE_RAYS: u32 = 2 * 24;
+
 enum ExitCheck {
     Wait,
     Blocked,
@@ -185,17 +187,23 @@ fn exit_step(world: &mut dyn Swbf2GotoWorld, from: Vec3, to: Vec3, wide: bool) -
     if length == 0. {
         return ExitCheck::Clear(from);
     }
-    if !world.corner_room(if wide { 4 } else { 2 }) {
+    // Leave two live rays each for 24 more walkers. A larger reservation
+    // can starve a late planner once earlier walkers are already moving.
+    if !world.corner_room(if wide { 4 + EXIT_LIVE_RAYS } else { 2 }) {
         return ExitCheck::Wait;
     }
+    // A ground normal of 0.6 allows a rise of four thirds of the run.
+    // The live floor probe already starts 0.5 m above the supplied height.
+    const RISE: f64 = CORNER_SAMPLE * 4. / 3.;
+    let y = from.y + (RISE - 0.5);
     let next = if length <= CORNER_SAMPLE {
-        Vec3::new(to.x, from.y, to.z)
+        Vec3::new(to.x, y, to.z)
     } else {
         let t = CORNER_SAMPLE / length;
-        Vec3::new(from.x + dx * t, from.y, from.z + dz * t)
+        Vec3::new(from.x + dx * t, y, from.z + dz * t)
     };
     let Some(at) = world.leg_floor_below(next) else { return ExitCheck::Blocked };
-    if !(-0.75..=0.65).contains(&(at.y - from.y)) || (at.x == from.x && at.z == from.z)
+    if !(-LEG_DROP..=RISE).contains(&(at.y - from.y)) || (at.x == from.x && at.z == from.z)
         || world.corner_wall(from, at, f64::INFINITY)
     {
         return ExitCheck::Blocked;
@@ -577,6 +585,9 @@ pub struct Swbf2GroundGoto {
     /// with `begin_walk`), not a whole order given in the air.
     walk_waits: bool,
     rerouted: bool,
+    // A retry close to the door can now fit the ordinary search. It must
+    // still check for the wall or drop that stopped this same post walk.
+    guarded_post: bool,
 }
 
 impl Swbf2GroundGoto {
@@ -606,6 +617,7 @@ impl Swbf2GroundGoto {
             deferred: false,
             walk_waits: false,
             rerouted: false,
+            guarded_post: false,
         }
     }
 }
@@ -1597,6 +1609,9 @@ impl super::super::route::MapNavigation {
         combat: bool,
     ) {
         h.target = None;
+        if mode != GotoMode::Route || combat || d2(h.requested, point) >= 0.01 {
+            h.guarded_post = false;
+        }
         let same = h.combat == combat;
         h.combat = combat;
         let rev = self.swbf2.as_ref().unwrap().revision;
@@ -1688,6 +1703,8 @@ impl super::super::route::MapNavigation {
         world: &mut dyn Swbf2GotoWorld,
         point: Vec3,
     ) {
+        h.guarded_post = h.guarded_post && h.mode == GotoMode::Route && h.target.is_none()
+            && !h.combat && d2(h.requested, point) < 0.01 && world.enhanced_post_walk(unit, point);
         self.swbf2.as_mut().unwrap().exits.forget(h.control);
         self.control_attach(h.control, Some(unit));
         h.deferred = false;
@@ -1713,7 +1730,21 @@ impl super::super::route::MapNavigation {
                 h.deferred = true;
                 h.walk_waits = true;
             }
-            GotoMode::Route => self.start_route(h, unit, world, point),
+            GotoMode::Route => {
+                self.start_route(h, unit, world, point);
+                if h.guarded_post {
+                    let state = self.swbf2.as_mut().unwrap();
+                    if let (Some(leg), Some(exec)) = (
+                        state.legs[h.control].as_mut(),
+                        self.common.controls[h.control].executor.as_ref(),
+                    ) {
+                        if leg.exit == Exit::Ordinary && leg.movement == 0 && leg.queued_movement == 0 {
+                            leg.exit = Exit::Checking { node: exec.index, at: unit.position, landing: false };
+                            self.check_exit(h, unit, world);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2666,12 +2697,25 @@ impl super::super::route::MapNavigation {
     fn check_exit(&mut self, h: &mut Swbf2GroundGoto, unit: &NavUnit, world: &mut dyn Swbf2GotoWorld) {
         let state = self.swbf2.as_mut().unwrap();
         let leg = state.legs[h.control].as_mut().unwrap();
-        let Exit::Checking { mut node, mut at } = leg.exit else { return };
+        let Exit::Checking { mut node, mut at, landing } = leg.exit else { return };
         let exec = self.common.controls[h.control].executor.as_ref().unwrap();
         let path = &self.common.store.paths[exec.path].nodes;
         if !state.exits.turn(h.control, state.query_tick.unwrap_or(0)) {
             self.hold_exit(h.control, unit);
             return;
+        }
+        if landing {
+            // A hub can name the planning level above a lower landing.
+            // Project before checking the first step after the jump.
+            if !world.corner_room(1 + EXIT_LIVE_RAYS) {
+                self.hold_exit(h.control, unit);
+                return;
+            }
+            let Some(floor) = world.leg_floor_below(at) else {
+                self.fail_walk(h, unit);
+                return;
+            };
+            at = floor;
         }
         while let Some(p) = path.get(node) {
             match exit_step(world, at, Vec3::new(p.x, p.y, p.z), true) {
@@ -2682,7 +2726,7 @@ impl super::super::route::MapNavigation {
                     }
                 }
                 ExitCheck::Wait => {
-                    leg.exit = Exit::Checking { node, at };
+                    leg.exit = Exit::Checking { node, at, landing: false };
                     self.hold_exit(h.control, unit);
                     return;
                 }
@@ -2784,6 +2828,7 @@ impl super::super::route::MapNavigation {
             && self.post_exit(h, unit, world);
         let state = self.swbf2.as_mut().unwrap();
         let n = if continued {
+            h.guarded_post = true;
             if !state.exits.finish(
                 h.control, state.query_tick.unwrap_or(0), waiting,
                 &mut state.barrier_search, &mut self.common.barriers, &mut state.exit_work,
@@ -2867,7 +2912,7 @@ impl super::super::route::MapNavigation {
                 let landing = tail[index];
                 (index + 1, Vec3::new(landing.x, landing.y, landing.z))
             };
-            leg.exit = Exit::Checking { node, at };
+            leg.exit = Exit::Checking { node, at, landing: leg.movement != 0 };
             self.check_exit(h, unit, world);
         }
     }
@@ -3002,6 +3047,7 @@ impl super::super::route::MapNavigation {
     }
 
     pub(crate) fn swbf2_ground_abandon(&mut self, h: &mut Swbf2GroundGoto) {
+        h.guarded_post = false;
         h.deferred = false;
         h.last_tick_time = None;
         let nav = self.swbf2.as_mut().unwrap();
@@ -3012,6 +3058,7 @@ impl super::super::route::MapNavigation {
     }
 
     pub(crate) fn swbf2_ground_cancel(&mut self, h: &mut Swbf2GroundGoto) {
+        h.guarded_post = false;
         // A cancelled walk leaves the line of waiting walks: a later walk on this control (another soldier's, or
         // this one's next order) asks afresh, behind the walks already waiting.
         if let Some(nav) = self.swbf2.as_mut() {
@@ -3099,6 +3146,7 @@ impl super::super::route::MapNavigation {
         unit: &mut NavUnit,
         world: &mut dyn Swbf2GotoWorld,
     ) {
+        h.guarded_post = false;
         let state = self.swbf2.as_mut().unwrap();
         state.legs[h.control] = None;
         if let Some((path, index)) = state.orders[h.control] {
@@ -3330,6 +3378,8 @@ impl super::super::route::MapNavigation {
             return;
         }
 
+        // Once past the verified exit, subsequent arcs use their own checks.
+        h.guarded_post = false;
         // Executor finished its buffered segments: advance cursor or finish.
         let finished = h.cursor.as_ref().is_none_or(|c| c.finished);
         if finished {
@@ -3369,6 +3419,7 @@ impl super::super::route::MapNavigation {
         unit: &mut NavUnit,
         _: &mut dyn Swbf2GotoWorld,
     ) {
+        h.guarded_post = false;
         // A stopped walk leaves the line of waiting walks, as a cancelled one does.
         if let Some(nav) = self.swbf2.as_mut() {
             nav.forget_walk(h.control);
