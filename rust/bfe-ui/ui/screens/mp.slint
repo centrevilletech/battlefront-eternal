@@ -1242,7 +1242,8 @@ export component HostScreen inherits Rectangle {
         editor := Rectangle {
             visible: root.editing-scenario;
             width: frame.body-width; height: frame.body-height;
-            property <length> field-width: self.width * 0.46;
+            // Leave room for translated rule names and their inherited values on small screens.
+            property <length> field-width: self.width * (self.width < 800px ? 0.58 : 0.46);
             property <length> gap: max(4px, 1.2 * Theme.vh);
             fields := VerticalLayout {
                 x: 0px;
@@ -1270,6 +1271,7 @@ export component HostScreen inherits Rectangle {
                 }
                 if MpModel.scenario-rule != "": PageButton {
                     min-btn-width: 0px;
+                    max-btn-width: editor.field-width;
                     variant: ButtonVariant.small;
                     label: MpModel.scenario-rule;
                     highlighted: MpModel.host-focus == 16;
@@ -1278,6 +1280,7 @@ export component HostScreen inherits Rectangle {
                 }
                 for rule[i] in MpModel.scenario-gameplay-rules: PageButton {
                     min-btn-width: 0px;
+                    max-btn-width: editor.field-width;
                     variant: ButtonVariant.small;
                     label: rule;
                     highlighted: MpModel.host-focus == 19 + i;
@@ -1287,7 +1290,7 @@ export component HostScreen inherits Rectangle {
             }
             card := Rectangle {
                 x: parent.width - self.width; y: 0px;
-                width: parent.width * 0.5; height: parent.height;
+                width: parent.width * 0.96 - editor.field-width; height: parent.height;
                 clip: true;
                 background: Theme.bfe-panel-bg;
                 property <length> picture-h: max(0px, self.height - 4 * self.line-h - 2 * editor.gap);
