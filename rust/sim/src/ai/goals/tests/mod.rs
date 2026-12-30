@@ -16,6 +16,7 @@ mod fights;
 mod hunt;
 mod live;
 mod orders;
+mod posts;
 mod sight;
 mod subjects;
 

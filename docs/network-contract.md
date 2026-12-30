@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-67`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-72`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -53,6 +53,19 @@ everything protocol 4 adds for the 2005 game is in
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Enhanced command posts after Preview 505.** Revision `bfe-sim-72` changes
+which bots Enhanced sends to a command post, in both games:
+- Only living soldiers on foot whose class takes posts count toward the
+  crowd at a post, its defenders and the soldiers sent to win it back.
+- The defenders a post needs stay while it is under attack.
+- A post that turned neutral no longer pulls bots off a post they are taking
+  or defending.
+- In Battlefront (2004), a bot keeps a player's follow or hold order when a
+  post changes hands. Battlefront II missions with scripted bot goals already
+  did this.
+
+Classic battles and the wire layout are unchanged.
 
 **Battlefront II space battles after Preview 504.** In `bfe-sim-67`, remote
 guns with a full turn of yaw can track and fire through the rear heading

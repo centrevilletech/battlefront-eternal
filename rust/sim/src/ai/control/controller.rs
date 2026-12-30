@@ -215,6 +215,11 @@ impl CommandQueue {
     pub fn needs_next_goal(&self) -> bool {
         self.latch || (self.current_done && !self.queue.is_empty())
     }
+    /// Whether a follow or hold order runs, or waits for an interrupt to end. Only players give these two.
+    pub fn under_order(&self) -> bool {
+        let order = |g: &SourceGoal| g.kind == goal::FOLLOW || g.kind == goal::HOLD;
+        (order(&self.current) && !self.current_done) || self.queue.iter().any(order)
+    }
     pub fn overwrite(&mut self, goal: SourceGoal) {
         self.latch = true;
         self.queue.clear();
