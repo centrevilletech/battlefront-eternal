@@ -181,6 +181,8 @@ export global BattleModel {
     in-out property <float> map-w: 300.0;
     in-out property <float> map-h: 300.0;
     in-out property <[BattlePinModel]> pins: [];
+    // Battlefront II colors friendly selection map markers and labels blue rather than green.
+    in-out property <bool> friendly-blue: false;
 
     // Scoreboard properties
     in-out property <string> score-page: "table"; // "table" | "details" | "awards"
@@ -496,8 +498,10 @@ export component BattleSpawnScreen inherits Rectangle {
         height: 100%;
         viewbox-width: self.width / 1px;
         viewbox-height: self.height / 1px;
-        property <color> tone: pin.relation == 1 ? #6bff96 : pin.relation == 2 ? #ff7c7c : #d8e2ee;
-        stroke: self.tone.mix(#e4fff0, 1 - pin.emphasis).with-alpha((0.62 + 0.38 * pin.emphasis) * pin.label-up);
+        property <color> friendly-tone: BattleModel.friendly-blue ? #4fa3ff : #6bff96;
+        property <color> friendly-hi: BattleModel.friendly-blue ? #e4f2ff : #e4fff0;
+        property <color> tone: pin.relation == 1 ? self.friendly-tone : pin.relation == 2 ? #ff7c7c : #d8e2ee;
+        stroke: self.tone.mix(self.friendly-hi, 1 - pin.emphasis).with-alpha((0.62 + 0.38 * pin.emphasis) * pin.label-up);
         stroke-width: 1.25px;
         MoveTo { x: pin.leader-x0; y: pin.leader-y0; }
         LineTo { x: pin.leader-x1; y: pin.leader-y1; }
@@ -531,15 +535,18 @@ export component BattleSpawnScreen inherits Rectangle {
         property <length> font: pin.label-font * 1px;
         property <length> pitch: 1.2 * self.font;
         property <length> first: (self.height - (pin.label2 == "" ? 1 : 2) * self.pitch) / 2;
-        property <color> tone: pin.relation == 1 ? #80ffa8 : pin.relation == 2 ? #ff9494 : #e6eef8;
-        property <color> edge: pin.relation == 1 ? rgba(107, 255, 150, 0.45) : pin.relation == 2 ? rgba(255, 118, 118, 0.45) : rgba(216, 226, 238, 0.35);
+        property <color> tone: pin.relation == 1 ? (BattleModel.friendly-blue ? #75b8ff : #80ffa8) : pin.relation == 2 ? #ff9494 : #e6eef8;
+        property <color> edge: pin.relation == 1 ? (BattleModel.friendly-blue ? rgba(79, 163, 255, 0.45) : rgba(107, 255, 150, 0.45)) : pin.relation == 2 ? rgba(255, 118, 118, 0.45) : rgba(216, 226, 238, 0.35);
+        property <color> hi-bg: BattleModel.friendly-blue ? rgba(6, 14, 28, 0.9) : rgba(6, 20, 14, 0.9);
+        property <color> hi-border: BattleModel.friendly-blue ? #5aaaff : #7affb0;
+        property <color> hi-ink: BattleModel.friendly-blue ? #e4f2ff : #e4fff0;
 
         Rectangle {
             opacity: pin.label-up;
             border-radius: 3px;
-            background: rgba(6, 20, 14, 0.9).mix(rgba(6, 10, 18, 0.8), pin.emphasis);
+            background: parent.hi-bg.mix(rgba(6, 10, 18, 0.8), pin.emphasis);
             border-width: 1px + 0.5px * pin.emphasis;
-            border-color: #7affb0.mix(parent.edge, pin.emphasis);
+            border-color: parent.hi-border.mix(parent.edge, pin.emphasis);
         }
 
         // The picked post's text grows heavier by a second copy easing out beside it: a
@@ -556,7 +563,7 @@ export component BattleSpawnScreen inherits Rectangle {
             font-size: parent.font;
             font-weight: 500;
             letter-spacing: 0.06 * parent.font;
-            color: #e4fff0.mix(parent.tone, pin.emphasis);
+            color: parent.hi-ink.mix(parent.tone, pin.emphasis);
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -573,7 +580,7 @@ export component BattleSpawnScreen inherits Rectangle {
             font-size: parent.font;
             font-weight: 500;
             letter-spacing: 0.06 * parent.font;
-            color: #e4fff0;
+            color: parent.hi-ink;
             horizontal-alignment: center;
             vertical-alignment: center;
         }

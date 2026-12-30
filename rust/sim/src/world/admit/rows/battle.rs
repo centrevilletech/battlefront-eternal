@@ -64,12 +64,40 @@ pub fn setup(character_count: usize) -> Result<F4BattleSetup, AdmitError> {
     Ok(F4BattleSetup { capacity: checked(character_count, Stage::LiveTail)?.max(8 * MAX_TEAM_SIZE) })
 }
 
+/// Scales a finite non-negative Conquest reinforcement count by `percent` (matching
+/// Battlefront II's integer percentage scaling). Unlimited (-1) and sentinel local
+/// counts (2147483647) are left untouched.
+pub fn scale_reinforcements(base: f64, percent: Option<u32>) -> f64 {
+    let Some(pct) = super::super::normalize_reinforcement_percent(percent) else {
+        return base;
+    };
+    if !base.is_finite() || base < 0.0 || base >= 2147483647.0 {
+        return base;
+    }
+    ((base as i64).saturating_mul(i64::from(pct)) / 100) as f64
+}
+
 /// Ports new Battle's initial authored tables. Native AI roster admission
 /// can mutate this value before F4Battle's sole construction import.
 pub fn initial(battle: &ContentBattle, characters: Vec<Ref<Character>>) -> Result<Battle, AdmitError> {
-    from_mission(battle.world.get("mission"), battle.policy.team, characters)
+    initial_with_percent(battle, characters, None)
+}
+pub fn initial_with_percent(
+    battle: &ContentBattle,
+    characters: Vec<Ref<Character>>,
+    reinforcement_percent: Option<u32>,
+) -> Result<Battle, AdmitError> {
+    from_mission_with_percent(battle.world.get("mission"), battle.policy.team, characters, reinforcement_percent)
 }
 pub fn from_mission(mission: Option<&Value>, own: f64, characters: Vec<Ref<Character>>) -> Result<Battle, AdmitError> {
+    from_mission_with_percent(mission, own, characters, None)
+}
+pub fn from_mission_with_percent(
+    mission: Option<&Value>,
+    own: f64,
+    characters: Vec<Ref<Character>>,
+    reinforcement_percent: Option<u32>,
+) -> Result<Battle, AdmitError> {
     let source = mission.and_then(|m| m.get("teams")).and_then(Value::as_object);
     let foe = source.and_then(|teams| teams.entries().find(|(key, _)| to_number(Some(&Value::str(key))) != own))
         .map(|(key, _)| to_number(Some(&Value::str(key)))).unwrap_or(2.0);
@@ -83,8 +111,10 @@ pub fn from_mission(mission: Option<&Value>, own: f64, characters: Vec<Ref<Chara
             let id = bfe_content::value::array_index(key).ok_or_else(|| content_error(Stage::LiveTail, "team key must be an array index"))? as f64;
             let optional = |name| team.get(name).filter(|v| !matches!(v, Value::Null)).map(|v| to_number(Some(v)));
             let bleed = team.get("bleed").filter(|v| !matches!(v, Value::Null)).map(|v| pairs(v, Stage::LiveTail)).transpose()?;
-            out.teams.set(id, TeamDesc { units: optional("units"), reinforcements: optional("reinforcements"), bleed: bleed.clone() });
-            let reinforcements = optional("reinforcements").unwrap_or(if id >= 3.0 { 2147483647.0 } else { 0.0 });
+            let scaled = |value: f64| if id == 1.0 || id == 2.0 { scale_reinforcements(value, reinforcement_percent) } else { value };
+            let desc_reinforcements = optional("reinforcements").map(scaled);
+            out.teams.set(id, TeamDesc { units: optional("units"), reinforcements: desc_reinforcements, bleed: bleed.clone() });
+            let reinforcements = desc_reinforcements.unwrap_or(if id >= 3.0 { 2147483647.0 } else { 0.0 });
             out.reinforcements.set(id, reinforcements); out.start.set(id, reinforcements);
             out.team_ids.push(id); out.no_post.set(id, 20.0);
             let mut rules = bleed.unwrap_or_default();
@@ -373,4 +403,26 @@ pub fn session(cx: &mut super::Cx) -> Result<super::Calls, AdmitError> {
 /// The roster's returned handle supplies its identity before this query.
 pub fn character_capacity() -> super::Call {
     super::Call { args: vec![1.0], ..Default::default() }
+}
+
+#[cfg(test)]
+mod reinforcement_scale_tests {
+    use super::*;
+
+    #[test]
+    fn conquest_reinforcement_percent_scales_only_playable_finite_teams() {
+        let mission = bfe_content::json::parse(
+            r#"{"teams":{"1":{"reinforcements":200,"units":16},"2":{"reinforcements":150,"units":16},"3":{"reinforcements":2147483647}}}"#,
+        )
+        .unwrap();
+        for (pct, t1, t2) in [(Some(50), 100.0, 75.0), (Some(100), 200.0, 150.0), (None, 200.0, 150.0), (Some(200), 400.0, 300.0)] {
+            let battle = from_mission_with_percent(Some(&mission), 1.0, Vec::new(), pct).unwrap();
+            assert_eq!(battle.reinforcements.at(1.0), Some(t1), "pct={pct:?}");
+            assert_eq!(battle.start.at(1.0), Some(t1), "pct={pct:?}");
+            assert_eq!(battle.reinforcements.at(2.0), Some(t2), "pct={pct:?}");
+            assert_eq!(battle.start.at(2.0), Some(t2), "pct={pct:?}");
+            assert_eq!(battle.reinforcements.at(3.0), Some(2147483647.0), "locals untouched pct={pct:?}");
+        }
+        assert_eq!(scale_reinforcements(-1.0, Some(200)), -1.0, "unlimited unchanged");
+    }
 }
