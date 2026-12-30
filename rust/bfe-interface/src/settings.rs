@@ -1321,10 +1321,11 @@ impl Settings {
             // Other incomplete (shadowed) settings write only this session's edits.
             for key in self.changed.keys() {
                 if let Some(v) = self.values.get(key) {
-                    // Resetting the game page touches every row, even on an old profile.
+                    // Resetting a page touches every row, even on an old profile.
                     if key == "gameplayTips" && v.as_bool() == Some(true)
                         || key == "killFeed" && v.as_str() == Some("all")
                         || key == "chatDuration" && v.as_str() == Some("standard")
+                        || key == "footCamera" && v.as_str() == Some("enhanced")
                     {
                         continue;
                     }
@@ -1475,7 +1476,7 @@ impl Settings {
         // An older partial profile only saves this session's changes.
         // Keep these preferences across later edits.
         if matches!(key, "fullscreen" | "monitor" | "renderer" | "vrHudScale" | "brightness" | "contrast" | "ambientOcclusion" | "audioLanguage" | "audioLanguage2004"
-            | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio" | "gameplayTips" | "killFeed" | "chatDuration") {
+            | "serverBrowserPrivacy" | "alwaysUseRelay" | "enhanceModAudio" | "gameplayTips" | "killFeed" | "chatDuration" | "footCamera") {
             self.complete = true;
         }
 
@@ -2036,6 +2037,25 @@ mod tests {
         assert_eq!(s.get_string("dynamicResolution"), "30");
         assert!((s.get_f64("upscaleSharpness") - 0.4).abs() < 1e-9);
         assert_eq!(s.get_string("deathCamera"), "enhanced");
+    }
+
+    #[test]
+    fn the_foot_camera_survives_later_edits_to_an_old_profile() {
+        let mut s = Settings::from_json_str(r#"{"complete":false,"values":{"deathCamera":"classic"}}"#);
+        assert_eq!(s.get_string("footCamera"), "enhanced");
+        s.set("footCamera", "classic");
+        let mut saved = Settings::from_json_str(&serde_json::to_string(&s.to_desktop_snapshot()).unwrap());
+        assert_eq!(saved.get_string("deathCamera"), "classic");
+        saved.set("frameLimit", "60");
+        assert_eq!(saved.to_desktop_snapshot().values["footCamera"], "classic");
+    }
+
+    #[test]
+    fn resetting_video_on_an_old_profile_leaves_the_default_foot_camera_unwritten() {
+        let mut s = Settings::from_json_str(r#"{"complete":false,"values":{}}"#);
+        crate::options::reset_page("video", &mut s);
+        assert_eq!(s.get_string("footCamera"), "enhanced");
+        assert!(!s.to_desktop_snapshot().values.contains_key("footCamera"));
     }
 
     #[test]
