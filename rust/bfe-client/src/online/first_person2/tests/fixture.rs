@@ -208,6 +208,7 @@ pub(in crate::online::first_person2) fn admitted() -> Views {
         last_flash: None,
         predicted: false,
         predicted_throw: None,
+        stealth_serial: 0,
         last_world_tick: None,
         motion_time: [0.3; 7],
     }

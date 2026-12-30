@@ -1360,6 +1360,11 @@ impl Characters {
                     ahead.is_some(),
                 );
             }
+            // A stealth field switched on plays its weapon's fire clip.
+            if let Some(device) = soldier.and_then(|replay| replay.stealth_cue(receiver, id, row[r::CLASS_ID] as usize)) {
+                let weapon = model.weapon_index(device.weapon);
+                slot.clocks.round(&model.class, weapon, device.channel as u8, record_tick.max(snapshot_tick));
+            }
             let Some(tick) = slot.clocks.sample_tick(row, record_tick, snapshot_tick) else {
                 continue;
             };
@@ -2382,6 +2387,13 @@ pub(crate) struct BladeShown {
 }
 #[cfg(test)]
 impl Characters {
+    /// The action soldier `id` is drawn in and the name hash of the clip that plays it.
+    pub(crate) fn clip_shown(&self, id: (u32, u32), shown: f64) -> Option<(Action, u32)> {
+        let s = &self.slots[*self.leases.get(&id)?];
+        let shown = clock_of(self.ahead, shown, Some(id));
+        let clip = s.actor.clip_at(&self.models[s.model].class, shown)?;
+        Some((s.actor.state_at(shown).action, clip.crc))
+    }
     pub(crate) fn blade_shown(&mut self, id: (u32, u32), enhanced: bool) -> Option<BladeShown> {
         let i = *self.leases.get(&id)?;
         let shown = clock_of(self.ahead, self.shown, Some(id));
@@ -3083,6 +3095,12 @@ mod thrown_tests {
                     "offset": 0,
                     "frames": 2,
                     "tracks": [pelvis_crc]
+                }, {
+                    "crc": zero_hash::crc_hex("flagtest_rifle_stand_shoot_full"),
+                    "flags": 0,
+                    "offset": 0,
+                    "frames": 2,
+                    "tracks": [pelvis_crc]
                 }]}}
             })
             .to_string(),
@@ -3141,6 +3159,42 @@ mod thrown_tests {
         chars.publish(unit, 0, state);
         chars.shown = 4.0;
         (chars, unit)
+    }
+
+    #[test]
+    fn a_stealth_field_switched_on_plays_the_soldiers_fire_clip() {
+        use crate::online::replay::{invented_content, Replay, StealthDevice};
+        let dir = std::env::temp_dir().join(format!("bfe-client-stealth-body-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = Replay::new(&content).unwrap();
+        let (mut chars, _) = flag_carrier();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.own.id, receiver.own.generation, receiver.own.class, receiver.own.alive) = (5., 1., 3, true);
+        let ids = [(5, 1), (20, 2)];
+        let mut frame = |tick: f64, own, other| {
+            replay.set_test_stealth(3, StealthDevice { def: 0, weapon: 9, channel: 0 }, own);
+            receiver.own.tick = tick;
+            for (slot, (id, life)) in ids.into_iter().enumerate() {
+                let mut row = [0.; r::STRIDE];
+                row[r::KIND] = f64::from(k::SOLDIER);
+                (row[r::ID], row[r::GENERATION], row[r::CLASS_ID]) = (f64::from(id), f64::from(life), 3.);
+                (row[r::HEALTH], row[r::TICK]) = (100., tick);
+                receiver.set_test_row(slot, row);
+            }
+            receiver.set_test_cloaks(0, if other { &[(20, 2, 0, 2)] } else { &[] });
+            chars.present_records(&receiver, Some(&replay), None, false);
+            receiver.publications.clear();
+            ids.map(|id| chars.slots[*chars.leases.get(&id).unwrap()].actor.state_at(tick).action == Action::Fire)
+        };
+        assert_eq!(frame(10., false, false), [false, false]);
+        assert_eq!(frame(11., true, false), [true, false], "his own press");
+        assert_eq!(frame(12., false, true), [true, true], "another soldier's, as reported");
+        drop(content);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
