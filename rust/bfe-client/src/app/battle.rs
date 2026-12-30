@@ -89,7 +89,8 @@
 //! ## Escape Pause Menu (`PauseMenu`)
 //! - **Instant Action Mode**: Exposes `RESUME`, `RESPAWN`, `RESTART MISSION`
 //!   (`PauseRestartMode::Custom`), `OPTIONS`, `CONTROLS`, `QUIT TO MAIN MENU`,
-//!   and `EXIT TO <system>`. While open, pauses the 60 Hz world thread (`world.set_paused(true)`).
+//!   and `EXIT TO <system>`. Battlefront II also offers `FREE CAMERA` on foot.
+//!   The menu and its free camera both pause the 60 Hz world thread.
 //! - **Online Mode**: Hides `RESTART MISSION` (`PauseRestartMode::Hidden`), enables
 //!   `PLAYER LIST` (`show_player_list = true`), and keeps the network session
 //!   running while the overlay is open.
@@ -99,6 +100,7 @@ use screens::HeroRow;
 #[cfg(test)]
 mod admission_controls;
 mod change_screen;
+mod free_camera;
 mod name_tags;
 mod screenshot;
 mod shortcuts;
@@ -1799,6 +1801,7 @@ pub struct BattleController {
     pub scoreboard_ctrl: ScoreboardController,
     /// `bfe-battle-ui` in-battle Escape pause menu (`Resume`, `Respawn`, `Restart`, `Quit`, etc.).
     pub pause_menu: PauseMenu,
+    camera_keys: free_camera::Keys,
     /// True while an option page (opened from the pause menu's OPTIONS) is drawn over the paused battle.
     pub(super) options_open: bool,
     /// The VIEWPOINT the open option page last showed: only a change of that row moves the camera.
@@ -2784,6 +2787,7 @@ impl BattleController {
             scoreboard_port,
             scoreboard_ctrl,
             pause_menu,
+            camera_keys: Default::default(),
             options_open: false,
             options_viewpoint: false,
             bug: Default::default(),
@@ -2959,6 +2963,7 @@ impl BattleController {
 
     pub(super) fn can_spectate(&self) -> bool {
         (matches!(self.authority, BattleAuthority::InstantAction { .. }) || self.watch_available)
+            && !self.free_camera_active()
             && !self.scoreboard_ctrl.ended && !self.scoreboard_ctrl.model.is_open()
             && !self.pause_menu.is_open && !self.chat.is_open()
     }
@@ -4138,6 +4143,10 @@ impl BattleController {
             self.scoreboard_port.next_ready = client.rotation_ready;
         }
 
+        self.step_free_camera(focused);
+        let free_camera = self.free_camera_active();
+        let paused = self.pause_menu.is_open || free_camera;
+
         // Controllers queue interface cues independently of the scene. Drain
         // them before the next audio frame, including scoreboard DONE/idle.
         let ui_sounds_queued = !self.scoreboard_ctrl.sounds.is_empty();
@@ -4159,7 +4168,7 @@ impl BattleController {
             if self.spawn_port.mission.count.take_tick() {
                 replicas.sound.interface("SpawnDisplaySpawnPointChange");
             }
-            replicas.sound.set_paused(self.pause_menu.is_open);
+            replicas.sound.set_paused(paused);
             replicas.sound.set_board_open(self.scoreboard_ctrl.model.is_open());
         }
 
@@ -4273,7 +4282,7 @@ impl BattleController {
         // welcome-snapshot presentation warm-up completes before steady counting starts.
         // The cameras are admitted with the scene, after the settings were first read.
         if let Some(online) = &mut self.scene.online {
-            online.first_person.pause_steps = self.pause_menu.is_open || self.playback.as_ref().is_some_and(|p| p.paused);
+            online.first_person.pause_steps = paused || self.playback.as_ref().is_some_and(|p| p.paused);
             online.cameras.death_classic = self.death_classic;
             online.cameras.lens = self.lens;
             online.cameras.weapon_scales = self.weapon_scales;
@@ -4386,13 +4395,15 @@ impl BattleController {
                 // run client-side prediction replay, and interpolate the 3D camera.
                 // A stopped world's clock stops with it, or its tick estimate
                 // would run ahead of it for a second after it resumes.
-                // Stopped means what stops the world below: the pause menu or
-                // a hidden window. An unfocused window's world plays on and
+                // Stopped means the pause menu, its free camera or a
+                // hidden window. An unfocused window's world plays on and
                 // must keep getting commands (empty ones: input is shut).
                 // A decided 2005 battle goes on under its end display; it stops once the statistics show.
                 let result_shown = self.playback.is_none() && self.mission_screen.as_ref().and_then(|s| s.end_shown()).is_some_and(|end| end.stats_due());
-                let halted = self.pause_menu.is_open || hidden || result_shown;
-                let (battle_dt, playout_dt) = self.playback.as_ref().map_or((dt, dt), |p| {
+                let halted = paused || hidden || result_shown;
+                // A paused observer alone keeps the display delta for flight.
+                let local_dt = if free_camera { 0. } else { dt };
+                let (battle_dt, playout_dt) = self.playback.as_ref().map_or((local_dt, local_dt), |p| {
                     super::replays::playback_deltas(
                         dt, p.quarters, halted || p.paused || p.seek.is_some(),
                         world.latest_tick() >= f64::from(p.duration),
@@ -4401,7 +4412,7 @@ impl BattleController {
                 if !halted {
                     *now_ms += battle_dt * 1000.0;
                 }
-                world.set_paused(self.pause_menu.is_open || result_shown);
+                world.set_paused(paused || result_shown);
                 // As the client's local world thread: a battle without the window's
                 // focus plays on (a released mouse opens the pause menu, which
                 // freezes it); only a hidden window suspends it.
@@ -4447,7 +4458,7 @@ impl BattleController {
                         continue;
                     }
                     self.keys_released = halted;
-                    if self.scene.spectator.is_some() { continue; }
+                    if self.scene.spectator.is_some() && !free_camera { continue; }
                     cmd.first_person = Some(camera.effective_first_person());
                     // A 2005 driver's latched boost rides the command as the sprint hold, as it does online.
                     if receiver.control_family == GameFamily::Swbf2 && extra.boost {
@@ -4511,7 +4522,7 @@ impl BattleController {
                 loose.x += x;
                 loose.y += y;
                 sender.set_loose(&loose, mouse_scale, invert_mouse, alpha_interp);
-                present_local_view(receiver, sender, replay, dt);
+                present_local_view(receiver, sender, replay, local_dt);
                 own.zoom = replay.display_zoom(&receiver.own);
                 crate::app::trace_own_aim(receiver, sender, replay);
                 if let Some(hull) = &replay.fleet.state {
@@ -4522,7 +4533,11 @@ impl BattleController {
                     sender.yaw = replay.fleet.aim[0];
                     sender.pitch = replay.fleet.aim[1];
                 }
-                replay.follow(receiver, sender, &mut own, dt);
+                replay.follow(receiver, sender, &mut own, local_dt);
+                // The observer writes its matrices into a copy. The next player
+                // frame starts with the same chase/eye view as before the pause.
+                let mut detached = free_camera.then(|| camera.as_ref().clone());
+                let camera = detached.as_mut().unwrap_or(camera);
                 if receiver.corrections != 0 {
                     let pos =
                         three::Vector3::new(own.position[0], own.position[1], own.position[2]);
@@ -4537,9 +4552,12 @@ impl BattleController {
                         ..Default::default()
                     }
                     .sample::<V8>();
-                    camera.follow([aim.eye.x, aim.eye.y, aim.eye.z], sender.yaw, sender.pitch, dt);
+                    camera.follow([aim.eye.x, aim.eye.y, aim.eye.z], sender.yaw, sender.pitch, local_dt);
                 }
                 camera.present(alpha_interp);
+                if free_camera {
+                    self.scene.place_free_camera(camera, receiver.own.class, dt);
+                }
                 self.scene.bridge.r.core.profile.cpu("receive/predict",receive_timer);
                 self.scene.begin_headset_frame(graphics, camera.snapshot());
                 self.scene
@@ -5009,6 +5027,7 @@ impl BattleController {
     /// so string/vector cloning inside `ScoreboardPort` and `SpawnPort` never allocates
     /// during steady-state combat rendering.
     fn sync_ports_cold(&mut self, profile_name: &str) {
+        self.pause_menu.show_free_camera = self.can_free_camera();
         let previous_team = self.spawn_port.human.team;
         let fed = self.feed_launcher();
         let Some(replicas) = &self.scene.online else {
@@ -5463,6 +5482,8 @@ impl BattleController {
     /// navigation keys, scripted actions and menu input keep their meanings.
     pub(super) fn keyboard_key(&mut self, code: &str, down: bool, repeat: bool, settings: &mut AppSettingsStore) {
         use shortcuts::Utility;
+        let flying = self.free_camera_active();
+        if self.camera_keys.consume_repeat(code, down, repeat, flying) { return; }
         self.sync_input_settings(settings);
         match self.utility_context().route(&self.utilities, code, down, repeat) {
             Utility::Screenshot => self.screenshots.request(),
@@ -5502,6 +5523,9 @@ impl BattleController {
         repeat: bool,
         settings: &mut AppSettingsStore,
     ) {
+        if self.free_camera_active() && (self.pause_menu.is_open || (code == "Escape" && down && !repeat)) {
+            self.leave_free_camera();
+        }
         if let (Some(playback), BattleAuthority::InstantAction { world, .. }) = (&mut self.playback, &mut self.authority) {
             if playback.key(code, down && !repeat, world) { return; }
         }

@@ -45,6 +45,7 @@ impl View {
         [self.values[at], self.values[at + 1], self.values[at + 2]]
     }
 }
+#[derive(Clone)]
 pub struct MapCamera {
     pub position: [f64; 3],
     pub first_person: bool,

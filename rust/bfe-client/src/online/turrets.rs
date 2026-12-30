@@ -838,6 +838,12 @@ impl Turrets {
     pub fn source(&self, id: f64, generation: f64) -> Option<usize> {
         self.rows.iter().position(|t| t.id == id && t.generation == generation && t.shown)
     }
+    /// Where a fixed gun points as drawn, manned or not.
+    pub(super) fn barrel_direction(&self, mount: (u32, u32)) -> Option<[f64; 3]> {
+        let turret = &self.rows[self.source(mount.0.into(), mount.1.into())?];
+        let at = turret.start + turret.aim_node * n::STRIDE + n::WORLD;
+        Some(basis_columns(&self.owner.nodes[at..at + 16])[2])
+    }
     pub fn rider(&self, index: usize) -> Option<(&str, bool)> {
         let t = self.rows.get(index)?;
         Some((t.clip.as_deref().unwrap_or("human_minigun_9pose"), t.nine))
@@ -2423,6 +2429,7 @@ mod recoil_tests {
             input[t::YAW] = yaw;
             input[t::GUN_PITCH] = 0.3;
             turrets.owner.pose_turret(0, &input, 1.);
+            assert_eq!(turrets.barrel_direction(KEY), turrets.flash_pose(local).map(|(_, dir)| dir));
             let (at, dir) = turrets.flash_pose(local).unwrap();
             let origin = turrets.muzzle(0, Some(0)).unwrap().origin;
             for i in 0..3 {

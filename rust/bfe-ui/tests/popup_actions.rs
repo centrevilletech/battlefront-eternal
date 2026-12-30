@@ -220,7 +220,7 @@ fn popup_actions_fit_the_panel_and_click_in_order_after_resize() {
 }
 
 #[test]
-fn a_short_window_keeps_all_eight_host_rows_between_the_title_and_back() {
+fn a_short_window_keeps_all_eight_pause_rows_between_the_title_and_back() {
     use bfe_ui::{BattleModel, BattlePauseActionModel};
     use slint::{ModelRc, VecModel};
 
@@ -235,8 +235,8 @@ fn a_short_window_keeps_all_eight_host_rows_between_the_title_and_back() {
     let battle = ui.global::<BattleModel>();
     battle.set_pause_open(true);
     let labels = [
-        "SUBMIT BUG REPORT", "RESUME GAME", "OPTIONS", "RESPAWN",
-        "PLAYER LIST", "MANAGE SERVER", "LEAVE SERVER", "QUIT GAME",
+        "SUBMIT BUG REPORT", "RESUME GAME", "OPTIONS", "FREE CAMERA",
+        "RESPAWN", "RESTART MISSION", "QUIT", "EXIT TO WINDOWS",
     ];
     let rows = |selected| {
         battle.set_pause_main_rows(ModelRc::new(VecModel::from(
@@ -254,7 +254,7 @@ fn a_short_window_keeps_all_eight_host_rows_between_the_title_and_back() {
     for look in ["eternal", "bf1", "bf2"] {
         theme.set_menu_theme(look.into());
         let plain = rows(None);
-        for index in [0, 5, 7] {
+        for index in [0, 3, 7] {
             let focused = rows(Some(index));
             let mut changed = plain.chunks_exact(640).zip(focused.chunks_exact(640))
                 .enumerate().filter_map(|(y, (a, b))| (a[320] != b[320]).then_some(y));
