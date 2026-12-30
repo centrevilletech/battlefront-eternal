@@ -162,9 +162,7 @@ pub struct Definition {
     pub gpu: bool,
     /// The colour keys of a particle spawned in hue, saturation and value move
     /// those three channels, and the colour turns to red, green and blue only when
-    /// it is drawn (the 2005 game's packs: a grey smoke whose value key brightens
-    /// it stays grey). Unset, the spawn colour turns to red, green and blue at
-    /// birth and the keys move those, as the released 2004 presentation does.
+    /// it is drawn. An alpha-only move can convert at birth instead.
     #[serde(default)]
     pub hsv_keys: bool,
 }

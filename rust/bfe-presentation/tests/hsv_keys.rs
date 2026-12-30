@@ -5,7 +5,7 @@ use bfe_presentation::{
 
 // One grey particle spawned in hue, saturation and value (no saturation, value
 // 60 of 255) whose only colour key raises the value by 120 over its first second.
-// Returns the drawn colour after half a second.
+// Returns the drawn colour after three quarters of a second.
 fn drawn_colour(hsv_keys: bool) -> [f64; 4] {
     drawn(hsv_keys, serde_json::json!([[0, 0], [0, 0], [60, 60], [200, 200]]), serde_json::json!([{"lifetime": 1.0, "move": [0, 0, 120, 0]}]))
 }
@@ -70,4 +70,17 @@ fn a_value_key_brightens_a_grey_hsv_particle_and_keeps_it_grey() {
 fn a_hue_key_carries_the_hue_round_the_colour_circle() {
     let [r, g, b, _] = drawn(true, serde_json::json!([[140, 140], [255, 255], [255, 255], [255, 255]]), serde_json::json!([{"lifetime": 0.0, "move": [-200, 0, 0, 0]}]));
     assert!(b > 0.9 && r > 0.3 && r < 0.9 && g < 0.05, "violet: {r} {g} {b}");
+}
+
+#[test]
+fn spray_loses_saturation_as_it_fades_without_losing_green() {
+    let [r, g, b, a] = drawn(
+        true,
+        serde_json::json!([[150, 150], [48, 48], [255, 255], [200, 200]]),
+        serde_json::json!([{"lifetime": 1.5, "reach": [150, 0, 255, 0]}]),
+    );
+    assert!((r * 255. - 231.).abs() < 1e-9);
+    assert!(g > r && g < b);
+    assert!((b - 1.).abs() < 1e-9);
+    assert!((a * 255. - 100.).abs() < 1e-9);
 }

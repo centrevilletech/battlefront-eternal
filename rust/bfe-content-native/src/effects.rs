@@ -19,6 +19,21 @@ pub struct Effects {
     pub gpu_size: [u32; 2],
     pub gpu_indices:Vec<Option<usize>>,
 }
+// Colour keys use the same channels as the spawn colour in both games.
+// An alpha-only move can still use the analytic RGB track.
+fn hsv_keys(definition: &serde_json::Value) -> bool {
+    definition["spawner"]["color"]["hsv"].as_bool() == Some(true)
+        && definition["transformer"]["color"].as_array().is_some_and(|keys| {
+            keys.iter().any(|key| {
+                !key["reach"].is_null()
+                    || key["move"].as_array().is_some_and(|channels| {
+                        channels.iter().take(3).any(|v| v.as_f64().is_some_and(|x| x != 0.0))
+                    })
+                    || key["move"].as_f64().is_some_and(|x| x != 0.0)
+            })
+        })
+}
+
 impl Effects {
     pub fn compile(library: &Value) -> Result<Self, String> {
         let roots = library
@@ -145,14 +160,16 @@ impl Compiler {
                     0
                 };
                 let mut descriptor = crate::loader::authored_json(def);
+                let hsv = hsv_keys(&descriptor);
                 let object = descriptor
                     .as_object_mut()
                     .ok_or("emitter definition must be an object")?;
                 object.insert("child".into(), child.into());
-                object.insert(
-                    "gpu".into(),
-                    self.gpu.iter().any(|old| old.same(def)).into(),
-                );
+                if hsv {
+                    // The CPU track converts to RGB after interpolating hue, saturation and value.
+                    object.insert("hsvKeys".into(), true.into());
+                }
+                object.insert("gpu".into(), (!hsv && self.gpu.iter().any(|old| old.same(def))).into());
                 self.definitions[index] = descriptor;
                 index
             };
@@ -314,4 +331,38 @@ fn native_and_presentation_tracks_agree_on_rectangular_looping_sheets() {
     let player = bfe_presentation::analytic_effects::Analytic::new(serde_json::from_str(text).unwrap());
     assert_eq!(&native[8..12], &[0.05, 4., 8., -2.]);
     assert_eq!(native[8..12], player.tracks[8..12]);
+}
+
+#[test]
+fn only_hsv_particles_whose_keys_touch_a_colour_channel_move_in_hsv() {
+    let emitter = |hsv: bool, keys: serde_json::Value| {
+        serde_json::json!({"spawner": {"color": {"channels": [[1, 2], [3, 4], [5, 6], [7, 8]], "hsv": hsv}},
+            "transformer": {"color": keys}})
+    };
+    let value_up = serde_json::json!([{"lifetime": 2, "move": [0, 0, 9, -3]}]);
+    let fade_only = serde_json::json!([{"lifetime": 2, "move": [0, 0, 0, -3]}]);
+    let reach = serde_json::json!([{"lifetime": 1, "move": [0, 0, 0, 5]}, {"lifetime": 2, "reach": [4, 0, 0, 0]}]);
+    assert!(hsv_keys(&emitter(true, value_up.clone())));
+    assert!(hsv_keys(&emitter(true, reach)));
+    assert!(!hsv_keys(&emitter(true, fade_only)), "an alpha fade is the same in both spaces");
+    assert!(!hsv_keys(&emitter(false, value_up)), "a red, green and blue spawn keeps its keys");
+    assert!(!hsv_keys(&emitter(true, serde_json::json!([]))));
+}
+
+#[test]
+fn fading_hsv_spray_reaches_white_without_tinting_rgb_dust() {
+    let library = bfe_content::json::parse(r#"{"spray":[
+        {"geometry":{"type":"particle","texture":"dust","blend":"normal"},
+         "spawner":{"color":{"hsv":true}},
+         "transformer":{"color":[{"lifetime":1.5,"reach":[150,0,255,0]}]}},
+        {"geometry":{"type":"particle","texture":"dust","blend":"normal"},
+         "spawner":{"color":{"hsv":false}},
+         "transformer":{"color":[{"lifetime":1.5,"reach":[220,220,220,0]}]}}
+    ]}"#).unwrap();
+    let effects = Effects::compile(&library).unwrap();
+    let defs = &effects.descriptor["definitions"];
+    assert_eq!(defs[0]["hsvKeys"], true);
+    assert_eq!(defs[0]["gpu"], false);
+    assert_eq!(defs[1]["gpu"], true);
+    assert!(defs[1]["hsvKeys"].is_null());
 }
