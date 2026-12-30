@@ -213,11 +213,10 @@ impl Core {
     /// How near an enemy must be for a soldier on a march to stop for him.
     fn stops_within(&self, task: Task) -> f64 {
         match (task, self.options.swbf2) {
-            (Task::Flank, false) => 15.0,
-            (Task::Flank, true) => 25.0,
+            (Task::Flank | Task::Gather, false) => 15.0,
+            (Task::Flank | Task::Gather, true) => 25.0,
             (Task::Push, false) => 10.0,
             (Task::Push, true) => 12.0,
-            (Task::Gather, _) => 0.0,
         }
     }
 
@@ -242,11 +241,11 @@ impl Core {
         self.controller_of_character(character).is_some_and(|ci| self.controllers[ci].fsm.state == 2.0)
     }
 
-    /// Whether the enemy a soldier fights is so near that he would stop for him on his way round as well.
-    fn is_pinned<W: AiWorld + ?Sized>(&self, w: &mut W, character: usize, position: Vec3) -> bool {
+    /// Whether the enemy a soldier fights is so near that he would stop for him on that march as well.
+    fn is_pinned<W: AiWorld + ?Sized>(&self, w: &mut W, character: usize, position: Vec3, task: Task) -> bool {
         self.controller_of_character(character).filter(|_| self.fights(character))
             .and_then(|ci| self.combat_retained(w, ci, |w| w.combat_memory_point(ci)))
-            .is_some_and(|enemy| flat(position, enemy) < self.stops_within(Task::Flank))
+            .is_some_and(|enemy| flat(position, enemy) < self.stops_within(task))
     }
 
     fn can_set_out(&self, character: usize) -> bool {
@@ -282,7 +281,8 @@ impl Core {
         if self.objective(ci).and_then(|o| o.post) != Some(post) {
             return false;
         }
-        let stops = self.stops_within(task);
+        // At the rally he returns fire like any other soldier.
+        let stops = if self.objectives.attacks.marches[march].there { 0.0 } else { self.stops_within(task) };
         let now = self.now(w);
         let start = self.agent_unit(ci).map(|u| w.unit_scalars(u).position);
         let center = patrol::cp_center(&w.post(post), self.options.bind.population);
@@ -330,6 +330,9 @@ impl Core {
             if !march.there {
                 march.there = true;
                 self.helper_stop(w, ci);
+                if let Some(o) = self.objective_mut(ci) {
+                    o.stops_within = 0.0;
+                }
             }
         }
         if self.objectives.attacks.marches[at].there {
@@ -579,7 +582,7 @@ impl Core {
             }
             let Some(lane) = w.nav_lane(position) else { continue };
             // One whose own way is clear comes in by it without being sent.
-            if lane.stopped && lane.cost <= lane.usual + worth && !self.is_pinned(w, character, position) {
+            if lane.stopped && lane.cost <= lane.usual + worth && !self.is_pinned(w, character, position, Task::Flank) {
                 // Those behind go first; one in a fight has to break it off.
                 round.push((lane.cost + if self.fights(character) { 60.0 } else { 0.0 }, character));
             }
@@ -597,13 +600,23 @@ impl Core {
             self.objectives.attacks.tally.flanks += u32::from(sent > 0);
             self.objectives.attacks.tally.flankers += sent as u32;
         } else {
-            // One way in, or too few who could go by the other: those not in the fight wait for each other out of it.
-            force.retain(|&(_, character)| !self.fights(character) && self.can_set_out(character));
-            if force.len() < 2 {
+            // One way in, or too few who could go by the other: they break off and wait for each other out of the fight,
+            // but for those with an enemy right on them.
+            round.clear();
+            for &(_, character) in force.iter() {
+                let Some((_, position)) = self.attacker(w, character, post, side).filter(|_| self.can_set_out(character)) else { continue };
+                if w.nav_rally(position, RALLY).is_some() && !self.is_pinned(w, character, position, Task::Gather) {
+                    round.push((0.0, character));
+                }
+            }
+            if round.len() < 2 {
+                // Nobody has the room to gather: those at the held place go on from where they are.
+                drop((force, round));
+                self.attack_pushes(w, at, None, now);
                 return;
             }
             let mut gathered = 0;
-            for &(_, character) in force.iter() {
+            for &(_, character) in round.iter() {
                 let Some((_, position)) = self.attacker(w, character, post, side) else { continue };
                 let Some(rally) = w.nav_rally(position, RALLY) else { continue };
                 let mut lane = Lane::default();
@@ -646,13 +659,28 @@ impl Core {
         if !late && (there < 2 || there < all.min(4)) {
             return;
         }
-        let mut pushed = 0;
+        self.attack_pushes(w, at, Some(rally), now);
+    }
+
+    /// Sends in the soldiers who gathered and those about the rally, or without one all who are outside, two at least.
+    /// One with an enemy right on him stays in his fight.
+    fn attack_pushes<W: AiWorld + ?Sized>(&mut self, w: &mut W, at: usize, rally: Option<Vec3>, now: f64) {
+        let (side, post) = (self.objectives.attacks.attacks[at].side, self.objectives.attacks.attacks[at].post);
+        let mut pushers = w.recruit_buffer();
         for character in 0..self.character_count {
-            let Some((_, position)) = self.attacker(w, character, post, side) else { continue };
+            let Some((_, position)) = self.attacker(w, character, post, side).filter(|_| self.can_set_out(character)) else { continue };
             let gathering = self.objectives.attacks.march_of(character).is_some();
-            if gathering || flat(position, rally) < RALLY * 1.6 {
-                pushed += u32::from(self.march_starts(w, character, (side, post), Task::Push, &Lane::default(), now + PUSHING, now));
+            let with_them = gathering || rally.is_none_or(|rally| flat(position, rally) < RALLY * 1.6);
+            if with_them && !goals::post_contains(&w.post(post), position) && !self.is_pinned(w, character, position, Task::Push) {
+                pushers.push((0.0, character));
             }
+        }
+        if rally.is_none() && pushers.len() < 2 {
+            return;
+        }
+        let mut pushed = 0;
+        for &(_, character) in pushers.iter() {
+            pushed += u32::from(self.march_starts(w, character, (side, post), Task::Push, &Lane::default(), now + PUSHING, now));
         }
         self.objectives.attacks.marches.retain(|m| m.side != side || m.post != post || m.task != Task::Gather);
         let attack = &mut self.objectives.attacks.attacks[at];

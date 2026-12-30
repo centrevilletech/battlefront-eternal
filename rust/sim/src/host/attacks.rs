@@ -2,7 +2,8 @@
 //! builds or two AI settings on the same seed. A test samples the world six times a second; nothing in a battle
 //! reads this.
 //!
-//! Only soldiers on foot who count for the post, by the capture rule itself, are followed. An attack is one side's try
+//! Only posts with a capture region, and soldiers on foot who count for the post by the capture rule itself, are
+//! followed. An attack is one side's try
 //! for one post: it opens when such a soldier, sent to it, comes within 90 m, and closes when the post is his side's, or when nobody of his is within 90 m for 10 s. A line
 //! per attack gives its first contact (a soldier in a fight), its first entry and from which of eight directions,
 //! when the meter first moved, the capture and how long the post was then held, the losses on the way and in the
@@ -107,7 +108,7 @@ impl AttackTrace {
                     }
                 }
                 let at = objective.and_then(|i| store.post.get(posts[i]).map(|post| (i, post)));
-                if let Some((i, post)) = at.filter(|(i, post)| post.active && side(post.team) != side(c.team) && side(c.team) != 0.0 && counts(unit, posts[*i])) {
+                if let Some((i, post)) = at.filter(|(i, post)| post.active && post.capture.is_some() && side(post.team) != side(c.team) && side(c.team) != 0.0 && counts(unit, posts[*i])) {
                     let (dx, dz) = (p.x - post.position[0], p.z - post.position[2]);
                     now.near = dx.hypot(dz) < NEAR;
                     now.inside = crate::battle::posts::contains(post, &p);

@@ -9,6 +9,7 @@ use crate::ai::control::controller::state;
 use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
 use crate::battle::{f4_core, native_lifecycle};
 use crate::gen::*;
+use crate::host::attacks::AttackTrace;
 use crate::store::Ref;
 use crate::units::f3;
 use std::cell::Cell;
@@ -327,15 +328,72 @@ fn a_loss_counts_against_the_post_he_went_for_and_boarding_is_no_loss() {
 }
 
 #[test]
+fn a_column_that_is_all_in_the_fight_breaks_off_and_pushes_together() {
+    // At the door, and in the 2005 game, whose bots open fire from farther, in the open before it as well.
+    for (swbf2, nearest) in [(false, 28.5), (true, 28.5), (true, 6.0)] {
+        for mirrored in [false, true] {
+            let setup = Setup { swbf2, mirrored, side_door: false, ..PLAIN };
+            let mut bots: Vec<_> = (0..6).map(|i| soldier(1.0, nearest - f64::from(i / 2) * 1.5, f64::from(i % 2) * 3.0 - 1.5)).collect();
+            bots.push(guard());
+            let (mut arena, post) = setup.arena(&bots);
+            for i in 0..6 { send(&mut arena, i, post); }
+            arena.activate();
+            let (mut fighting, mut began, mut together) = (0, None, 0);
+            for tick in 0..60 * 60u32 {
+                arena.step_one();
+                if began.is_none() {
+                    fighting = fighting.max((0..6).filter(|&i| arena.controller(i).fsm.state == state::COMBAT).count());
+                    if (0..6).any(|i| marching(&arena, i).is_some()) { began = Some(tick / 60); }
+                }
+                together = together.max((0..6).filter(|&i| marching(&arena, i) == Some(Task::Push)).count());
+            }
+            let done = tally(&arena);
+            println!("all engaged swbf2 {swbf2} mirrored {mirrored} from {nearest}: {fighting} fought, began {began:?} s, {together} pushed, {done:?}");
+            assert_eq!(fighting, 6, "the whole column is in the fight");
+            assert!(began.is_some_and(|s| s <= 15), "it does not stay there");
+            assert_eq!(done.flanks, 0);
+            assert!(done.pushes >= 1 && together >= 3, "it pushes together");
+        }
+    }
+}
+
+#[test]
+fn the_trace_follows_attacks_on_posts_that_can_be_taken_only() {
+    for swbf2 in [false, true] {
+        for region in [true, false] {
+            let setup = Setup { swbf2, ..PLAIN };
+            let mut bots = column(6);
+            bots.push(guard());
+            let (mut arena, post) = setup.arena(&bots);
+            if !region { close(&mut arena, post); }
+            for i in 0..6 { send(&mut arena, i, post); }
+            arena.activate();
+            let mut trace = AttackTrace::default();
+            for tick in 1..=600 {
+                arena.step_one();
+                trace.sample(&arena.w, tick);
+            }
+            let report = trace.report(&arena.w, "arena");
+            let attacks = report.lines().filter(|line| line.starts_with("attack ")).count();
+            assert_eq!(attacks, usize::from(region), "swbf2 {swbf2}, capture region {region}: {report}");
+        }
+    }
+}
+
+/// Take the first post's capture region away: a target to destroy, or a post the mission has shut.
+fn close(arena: &mut Arena, post: Ref<Post>) {
+    arena.w.sim.store.post.get_mut(post).unwrap().capture = None;
+    arena.w.ai.battle_mut().unwrap().state.posts.set_capture(0, None);
+}
+
+#[test]
 fn a_target_to_destroy_gets_no_attack_plan() {
     for swbf2 in [false, true] {
         let setup = Setup { swbf2, ..PLAIN };
         let mut bots = column(8);
         bots.push(guard());
         let (mut arena, post) = setup.arena(&bots);
-        let row = arena.w.sim.store.post.get_mut(post).unwrap();
-        row.capture = None;
-        arena.w.ai.battle_mut().unwrap().state.posts.set_capture(0, None);
+        close(&mut arena, post);
         for i in 0..8 { send(&mut arena, i, post); }
         arena.activate();
         for _ in 0..30 * 60 {

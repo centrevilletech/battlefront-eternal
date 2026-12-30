@@ -323,19 +323,25 @@ impl Lanes {
         Some(lane)
     }
 
-    /// Follow the usual way from `from` until it comes within reach of a place: the points on it, in order.
+    /// Follow the usual way from `from` until it comes within reach of a place: the points on it, in order, the last
+    /// `STEPS` of them on a longer way. None when it keeps clear of every place to its end.
     fn meets(&self, graph: Graph<'_>, from: Vec3) -> Option<Inline<Vec3, STEPS>> {
         let (mut hub, _) = self.first(graph, from, false)?;
         let mut way = Inline::<Vec3, STEPS>::default();
-        way.push(from);
+        let add = |way: &mut Inline<Vec3, STEPS>, point: Vec3| {
+            if way.len() == STEPS {
+                way.remove(0);
+            }
+            way.push(point);
+        };
+        add(&mut way, from);
         let mut at = from;
         loop {
             let next = graph.hub(hub).0;
-            if !self.passes(graph, at, next) || way.len() + 2 > STEPS {
-                way.push(next);
+            add(&mut way, next);
+            if !self.passes(graph, at, next) {
                 return Some(way);
             }
-            way.push(next);
             at = next;
             if self.usual.arc[hub] == NONE {
                 break;
@@ -346,7 +352,7 @@ impl Lanes {
         if self.passes(graph, at, self.goal) {
             return None;
         }
-        way.push(self.goal);
+        add(&mut way, self.goal);
         Some(way)
     }
 
@@ -376,7 +382,7 @@ impl Lanes {
             left -= length;
             to = point;
         }
-        Some(from)
+        Some(way[0])
     }
 
     fn push(&mut self, cost: f64, hub: u32) {
@@ -589,6 +595,36 @@ mod tests {
         for pair in lane.steps.windows(2) {
             assert!(v8math::abs(pair[0].at.y - pair[1].at.y) <= RISE);
         }
+    }
+
+    #[test]
+    fn a_long_clear_way_is_not_held_and_a_place_far_along_it_is_still_found() {
+        let each = |hubs: usize, check: &dyn Fn(Graph<'_>)| {
+            let links: Vec<(usize, usize)> = (1..hubs).map(|i| (i - 1, i)).collect();
+            let hubs: Vec<[f64; 3]> = (0..hubs).map(|i| [i as f64 * 10.0, 0.0, 0.0]).collect();
+            check(Graph::Swbf1(&released(&hubs, &links, 4.0)));
+            check(Graph::Swbf2(&sequel(&hubs, &links, 4.0, &[])));
+        };
+        let survey = |graph: Graph<'_>, goal: f64, places: &[Vec3]| {
+            let mut lanes = Lanes::new(graph);
+            assert!(lanes.survey(graph, &Survey { goal: at(goal, 0.0), places, friends: &[], mask: 1 }));
+            lanes
+        };
+        // The danger lies well off the way.
+        for hubs in [46, 47, 48] {
+            each(hubs, &|graph| {
+                let lanes = survey(graph, (hubs - 1) as f64 * 10.0, &[at(200.0, 60.0)]);
+                let lane = lanes.lane(graph, at(0.0, 0.0)).unwrap();
+                assert!(!lane.stopped, "{hubs} hubs");
+                assert_eq!((lane.cost, lane.steps.len()), (lane.usual, hubs));
+                assert_eq!(lanes.rally(graph, at(0.0, 0.0), 25.0), None);
+            });
+        }
+        // Longer than the record: clear, or held near its end.
+        each(60, &|graph| {
+            assert_eq!(survey(graph, 590.0, &[at(200.0, 60.0)]).rally(graph, at(0.0, 0.0), 25.0), None);
+            assert_eq!(survey(graph, 590.0, &[at(550.0, 0.0)]).rally(graph, at(0.0, 0.0), 25.0), Some(at(525.0, 0.0)));
+        });
     }
 
     #[test]

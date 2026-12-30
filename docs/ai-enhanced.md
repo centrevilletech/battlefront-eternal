@@ -139,10 +139,12 @@ The bots of a side attack a post from what their own soldiers met on the way
   (25 m in the 2005 game) and have the way's length at 5 m/s plus 20 s, 30 to
   100 s in all, to get in. When more than half are lost, the rest rejoin. A way that cannot be
   walked is reported as held for 45 s.
-- **One way in.** With no such second way, or fewer than two who can take it, soldiers not in a fight wait 25 m
-  short of the held place, facing the post, until four of them (or all) are there,
-  14 s at most. Then they and those at the door go in together for 22 s
-  and stop only for an enemy within 10 m (12 m in the 2005 game). After two
+- **One way in.** With no such second way, or fewer than two who can take it, soldiers wait
+  25 m short of the held place, facing the post, until four of them (or all) are
+  there, 14 s at most. Those in a fight break it off for this, unless their enemy is
+  within 15 m (25 m in the 2005 game). Then they and those at the door go in together
+  for 22 s. With fewer than two who can fall back, all go in from where they are.
+  They stop only for an enemy within 10 m (12 m in the 2005 game). After two
   pushes in a row that nobody got in with, those beyond four draw another post.
 - **A post taken past an enemy** in the last 20 s keeps its nearest soldiers
   for 25 s, 3 in the 2004 game and 4 in the 2005 game. The others go on at once. A
