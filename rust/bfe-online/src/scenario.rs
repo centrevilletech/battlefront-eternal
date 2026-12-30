@@ -140,6 +140,14 @@ impl BoundScenarios {
         }
     }
 
+    /// A temporary map uses the global rules, even if the same mission has named variants.
+    pub fn prepend_plain(&mut self, limit: usize) {
+        if !self.is_empty() {
+            self.order.insert(0, None);
+            self.order.truncate(limit);
+        }
+    }
+
     pub fn rotate_left(&mut self, index: usize) {
         if !self.is_empty() {
             self.order.rotate_left(index);

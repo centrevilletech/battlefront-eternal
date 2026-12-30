@@ -40,6 +40,24 @@ struct ServiceControl {
     online: Mutex<Option<Arc<OnlineServer>>>,
     restart_requested: AtomicBool,
     rotating: AtomicBool,
+    battles: Mutex<Battles>,
+}
+
+/// The rotation as configured and where it stands.
+#[derive(Default)]
+struct Battles {
+    config: ServerConfig,
+    rotation: rotation::Rotation,
+}
+
+/// A change asked for while another is on its way, or for a battle that is no longer the one running.
+const CHANGE_PENDING: &str = "The next battle is already on its way.";
+const BATTLE_OVER: &str = "That battle is over. Look at the server again before changing it.";
+
+impl ServiceControl {
+    fn battles(&self) -> std::sync::MutexGuard<'_, Battles> {
+        self.battles.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 impl OperatorControl for ServiceControl {
@@ -150,6 +168,91 @@ impl OperatorControl for ServiceControl {
         if let Some(l) = self.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             l.kick(id, reason);
         }
+    }
+
+    fn kick_connection(&self, id: &str, number: u32, reason: &str) -> bool {
+        self.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|l| l.kick_connection(id, number, reason))
+    }
+
+    fn battle(&self) -> Value {
+        let battles = self.battles();
+        let local = self.local.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(local) = local.as_ref() else { return Value::Null };
+        let seen = battles.rotation.outlook(&battles.config);
+        json!({
+            "match": bfe_server::lobby::match_token(&local.query),
+            "entry": seen.entry,
+            "next": seen.next,
+            "previous": seen.previous,
+            "scenario": seen.scenario,
+            "nextScenario": seen.next_scenario,
+            "previousScenario": seen.previous_scenario,
+            "resumeScenario": seen.resume_scenario,
+            "once": seen.once,
+            "resume": seen.resume,
+            "pending": seen.pending || self.rotating.load(Ordering::Acquire),
+        })
+    }
+
+    fn change_battle(&self, step: &str, entry: Option<&str>, seen: &str) -> Result<Value, String> {
+        use rotation::Step;
+        let chosen = || entry.map(str::to_string).ok_or("Choose a battle first.");
+        let (step, queue) = match step {
+            "skip" => (Step::Skip, false),
+            "restart" => (Step::Restart, false),
+            "previous" => (Step::Previous, false),
+            "play" => (Step::Play(chosen()?), false),
+            "queue" => (Step::Play(chosen()?), true),
+            _ => return Err("Unknown change".into()),
+        };
+        // The content is read before anything is announced: a battle that cannot start must not
+        // end the one running.
+        if let Step::Play(entry) = &step {
+            let config = self.battles().config.clone();
+            config.check_entry(entry).map_err(|err| format!("This server cannot play that battle: {err}"))?;
+        }
+        let mut battles = self.battles();
+        let local = self.local.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(local) = local.as_ref().filter(|_| self.status() == "running") else {
+            return Err(BATTLE_OVER.into());
+        };
+        // The world can end before the service loop schedules its successor.
+        if !local.ready.load(Ordering::Acquire) || local.worker_stopped()
+            || local.finished.load(Ordering::Acquire) || bfe_server::lobby::match_token(&local.query) != seen
+        {
+            return Err(BATTLE_OVER.into());
+        }
+        let Battles { config, rotation } = &mut *battles;
+        if queue {
+            if rotation.pending() || self.rotating.load(Ordering::Acquire) {
+                return Err(CHANGE_PENDING.into());
+            }
+            if let Step::Play(entry) = step {
+                rotation.queue(entry);
+            }
+            return Ok(json!({"ok": true}));
+        }
+        if self.rotating.swap(true, Ordering::AcqRel) {
+            return Err(CHANGE_PENDING.into());
+        }
+        let restart = step == Step::Restart;
+        let next = match rotation.plan(config, step, std::time::Instant::now()) {
+            Ok(next) => next,
+            Err(err) => {
+                self.rotating.store(false, Ordering::Release);
+                return Err(err);
+            }
+        };
+        let mut title = bfe_server::browser_info::entry_title(&config.data, &next.config.rotation[0]);
+        if let Some(scenario) = next.config.active_scenario() {
+            let name = scenario.for_display().display_name;
+            if !name.is_empty() { title = format!("{name} ({title})"); }
+        }
+        local.announce(&if restart { "The host is restarting this battle.".to_string() }
+            else { format!("The host is changing the battle. Next: {title}") });
+        next.announce(local);
+        eprintln!("battle change by the operator: query={} delayMs={}", next.query, next.delay_ms);
+        Ok(json!({"ok": true, "entry": next.config.rotation[0]}))
     }
 
     /// Broadcasts a server-wide administrative announcement (`worker.postMessage({ type: "announcement", text })`).
@@ -765,6 +868,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
         online: Mutex::new(None),
         restart_requested: AtomicBool::new(false),
         rotating: AtomicBool::new(false),
+        battles: Mutex::default(),
     });
 
     // Bind loopback `/admin` and `/healthz` before launching the world so health probes work during `"setup"` and `"loading"`.
@@ -779,6 +883,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
         rotation::randomize_order(&mut config, rotation::random_below);
         rotation::skip_missing_first(&mut config);
     }
+    control.battles().config = config.clone();
     if let Some((status, why)) = not_started {
         *control.status.write().unwrap_or_else(|e| e.into_inner()) = status.to_string();
         *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
@@ -794,8 +899,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     println!("bfeserver service started; control menu: bfeserver");
     let _ = io::stdout().flush();
 
-    let mut rotation = rotation::Rotation::default();
-    let mut active_config = config.clone();
+    let mut active_config = config;
     let mut last_recovery = None;
     while !SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
         let now = std::time::Instant::now();
@@ -806,9 +910,8 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             if let Some(online) = online { online.close(); }
             let previous = control.local.lock().unwrap_or_else(|e| e.into_inner()).take();
             drop(previous);
-            rotation = rotation::Rotation::default();
+            control.battles().rotation.abandon();
             control.rotating.store(false, Ordering::Release);
-            config = active_config.clone();
             if last_recovery.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60)) {
                 let error = "battle stopped twice within one minute; use restart after correcting the server configuration";
                 eprintln!("bfeserver: {error}");
@@ -817,7 +920,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 last_recovery = Some(now);
                 eprintln!("bfeserver: battle stopped unexpectedly; restarting with a fresh world and sessions");
                 *control.error.write().unwrap_or_else(|e| e.into_inner()) = None;
-                if let Err(err) = launch_match(directory, &config, &operator, &control, started_at,
+                if let Err(err) = launch_match(directory, &active_config, &operator, &control, started_at,
                     bfe_server::local_server::MatchStart::New(None), None) {
                     eprintln!("bfeserver: battle recovery failed: {err}");
                     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".into();
@@ -846,7 +949,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 }
                 launch_match(directory, &saved, &operator, &control, started_at,
                     bfe_server::local_server::MatchStart::New(None), None)?;
-                config = saved.clone();
+                *control.battles() = Battles { config: saved.clone(), rotation: Default::default() };
                 active_config = saved;
                 Ok(())
             });
@@ -871,14 +974,15 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|local| local.finished.load(Ordering::Acquire));
+        // Schedule under the same lock as operator changes. Release it while loading the world.
+        let mut battles = control.battles();
+        let Battles { config, rotation } = &mut *battles;
         if !rotation.pending() && (restart || finished) {
-            match rotation.schedule(&config, !restart, now) {
+            match rotation.schedule(config, !restart, now) {
                 Ok(next) => {
                     control.rotating.store(true, Ordering::Release);
                     if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                        let labels = (!next.config.scenarios.is_empty())
-                            .then(|| bfe_online::scenario::Labels::from_scenario(next.config.active_scenario()));
-                        local.announce_rotation(&next.query, next.delay_ms as f64, labels);
+                        next.announce(local);
                     }
                     eprintln!(
                         "battle rotation scheduled: query={} delayMs={}",
@@ -886,6 +990,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                     );
                 }
                 Err(err) => {
+                    control.rotating.store(false, Ordering::Release);
                     *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
                     eprintln!("battle rotation failed: {err}");
                 }
@@ -894,25 +999,23 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
         // A mod of the next battle updated and not prepared again yet holds that battle back (the
         // one ending keeps the game port and shows its end) until it is prepared, rather than
         // closing the port on a refused start.
-        let ready = match rotation.take_ready(now) {
-            Some(next) => match next.config.unprepared_update() {
-                Some(stale) => {
-                    let wait = format!(
-                        "waiting to start the next battle: mod '{}' was updated and is not prepared yet (bfeserver mods prepare {})",
-                        stale.name, stale.id
-                    );
-                    let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
-                    if error.as_deref() != Some(wait.as_str()) {
-                        eprintln!("battle rotation {wait}");
-                        *error = Some(wait);
-                    }
-                    rotation.hold(next, now + Duration::from_secs(10));
-                    None
+        let ready = match rotation.ready(now).and_then(|next| next.config.unprepared_update()) {
+            Some(stale) => {
+                let wait = format!(
+                    "waiting to start the next battle: mod '{}' was updated and is not prepared yet (bfeserver mods prepare {})",
+                    stale.name, stale.id
+                );
+                let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
+                if error.as_deref() != Some(wait.as_str()) {
+                    eprintln!("battle rotation {wait}");
+                    *error = Some(wait);
                 }
-                None => Some(next),
-            },
-            None => None,
+                rotation.postpone(now + Duration::from_secs(10));
+                None
+            }
+            None => rotation.ready(now).cloned(),
         };
+        drop(battles);
         if let Some(next) = ready {
             *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
             // No old snapshot baseline or own-player mapping crosses rounds, but the game port
@@ -935,6 +1038,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 port,
             ) {
                 Ok(()) => {
+                    control.battles().rotation.take_ready(now);
                     active_config = next.config;
                     eprintln!("battle rotation ready: query={}", next.query);
                     let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
@@ -945,6 +1049,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 Err(err) => {
                     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".to_string();
                     *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
+                    control.battles().rotation.abandon();
                     eprintln!("battle rotation admission failed: {err}");
                 }
             }
@@ -959,6 +1064,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     // A signal stops the service too: say so on `/admin` and `/healthz` while it winds down.
     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "stopping".to_string();
     println!("bfeserver stopping: unregistering service and closing sessions");
+    control.announce("This server is shutting down.");
     // Step 1: If registered with the online master directory, send `DELETE /v1/servers/:id` and close the signaling WebSocket.
     let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(online) = online {
@@ -1247,6 +1353,7 @@ mod tests {
             online: Mutex::new(None),
             restart_requested: AtomicBool::new(false),
             rotating: AtomicBool::new(false),
+            battles: Mutex::default(),
         };
         assert_eq!(control.status(), "running");
         control.stop();
