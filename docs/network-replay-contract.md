@@ -80,6 +80,14 @@ Every authoritative snapshot emitted at `simTick` contains:
         - Re-simulate all buffered local inputs with `seq > lastProcessedInputSeq` through the shared movement & weapon step function (`rust/sim`).
         - Accumulate visual smoothing offset (`visualErrorOffset`) so the camera/mesh interpolates smoothly over `50 to 100ms` without affecting simulation coordinates.
 
+3. **When the connection goes silent** (`rust/bfe-client/src/online/input.rs`, both games):
+   - The server releases a player's keys when it has received nothing from him for more than `500 ms`.
+   - The client does the same for a soldier on foot. He stands still, on screen and in the commands sent, when nothing has arrived from the server for `33` ticks, or when its states show for half a second that his commands are being lost. He moves again with the first state that arrives, or the first that reports a new command.
+   - Silence is timed from the last arrival, not from the estimated server tick. A stalled server gives up ticks, which leaves that estimate too high for a few seconds.
+   - Vehicles, turrets, ships, remotes and local battles do not use this rule.
+   - His triggers are released as well. The server refuses a press stamped more than `30` ticks ago and the whole hold with it, and stamps are held back during a silence. They stay up for three more commands after states return. A trigger still down is then a new press with a new stamp, so every round shown is one the server fires.
+   - An acknowledgement that waited more than `250 ms` at the other end is not used to measure the round trip.
+
 ---
 
 ## 4. Replay Log & Verification Harness
