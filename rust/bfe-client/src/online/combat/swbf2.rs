@@ -903,6 +903,7 @@ fn flush_launches_in(
         if launch.start > tick {
             return true;
         }
+        let launch = launch.first_drawn(tick);
         let deployed = out.flash(launch.source).deployed;
         if launch.end <= tick || (!deployed && suppress_own_flash == Some(launch.owner)) {
             return false;

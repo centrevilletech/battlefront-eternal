@@ -853,7 +853,14 @@ impl Replicas {
             if let (Some(mission), Some(position)) = (&mut self.combat.mission_effects, source.position) {
                 if source.kind == "shot" && !source.repair && !source.melee && mission.launcher(source.weapon_id) {
                     let mount = (source.mount_id, source.mount_generation);
+                    // The event has no direction. A posed gun gives it, else its shooter's aim.
                     let direction = self.hulls.barrel_direction(mount, source.seat, source.channel)
+                        .or_else(|| self.turrets.barrel_direction(mount))
+                        .or_else(|| {
+                            let row = receiver.record(k::SOLDIER, source.owner_id.into(), source.owner_generation.into())?;
+                            let (yaw, pitch) = (row[r::YAW], row[r::PITCH]);
+                            Some([yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos()])
+                        })
                         .unwrap_or([0., 0., 1.]);
                     mission.launch(LauncherShot {
                         id: field.row[r::ID] as u32, owner: (source.owner_id, source.owner_generation),

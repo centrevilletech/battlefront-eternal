@@ -22,6 +22,21 @@ pub(in crate::online) struct LauncherShot {
     pub direction: [f64; 3],
 }
 
+/// A flash can be shorter than the time between two frames. A shot first drawn
+/// less than this many ticks late flashes from that frame.
+const FIRST_DRAW: f64 = 4.;
+
+impl PendingLaunch {
+    pub(super) fn first_drawn(mut self, tick: f64) -> Self {
+        let late = tick - self.start;
+        if matches!(self.point, LaunchPoint::Launcher { .. }) && late < FIRST_DRAW {
+            self.start = tick;
+            self.end += late;
+        }
+        self
+    }
+}
+
 impl LauncherShot {
     fn pending(
         self, flash: &Flash, definition: usize, feedback: &mut MountedFeedback,
@@ -40,7 +55,7 @@ impl LauncherShot {
             self.tick
         };
         let end = start + flash.muzzle.ticks;
-        (end > shown).then_some(PendingLaunch {
+        (end.max(start + FIRST_DRAW) > shown).then_some(PendingLaunch {
             point: LaunchPoint::Launcher { definition, position: self.position, direction: self.direction },
             id: self.id, generation: 0, owner: self.owner,
             weapon: if self.mount.0 == 0 { self.weapon } else { 0 },
@@ -159,6 +174,19 @@ mod tests {
             let next = LauncherShot { id: 20, tick: 19., ..local };
             assert!(next.pending(&f, 9, &mut feedback, OWN, false, 20.).is_some());
         }
+    }
+
+    #[test]
+    fn flash_shorter_than_a_frame_is_still_drawn_once_but_an_old_one_is_not() {
+        let mut brief = flash();
+        brief.muzzle.ticks = 1.5;
+        let mut feedback = MountedFeedback::default();
+        for (received, drawn, seen) in [(10., 14., true), (14., 14., true), (15., 15., true), (10., 16., false)] {
+            let launch = shot().pending(&brief, 9, &mut feedback, OWN, false, received).unwrap().first_drawn(drawn);
+            assert_eq!(launch.end > drawn, seen, "received {received}, drawn {drawn}");
+            assert_eq!(launch.start == drawn, seen);
+        }
+        assert!(shot().pending(&brief, 9, &mut feedback, OWN, false, 16.).is_none());
     }
 
     #[test]
