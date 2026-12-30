@@ -380,6 +380,19 @@ class ModAssetToleranceTests(unittest.TestCase):
         self.assertEqual(edges[0]["width"], 0.08)
         self.assertNotIn("texture", edges[0])
 
+    def test_border_props_keep_their_transformed_soldier_collision(self):
+        from extract_swbf2 import _build_geometry_and_collision, _empty_bounds
+
+        classes = {"hedge": {"base": "prop", "props": [("GeometryName", "screen")]}}
+        meshes = {"screen": [([(0, 0, 0), (2, 0, 0), (2, 4, 0)], [[0, 1, 2]], 0x11)]}
+        border = [("hedge", [0, 0, 1, 0, 1, 0, -1, 0, 0, 12, 1, -4])]
+        bounds = _empty_bounds()
+        _, _, polys, _, _ = _build_geometry_and_collision(
+            [], classes, {}, {}, {}, meshes, {}, bounds, set(), border)
+        self.assertEqual(list(polys["pos"]), [12, 1, -4, 12, 1, -2, 12, 5, -2])
+        self.assertEqual(list(polys["masks"]), [0x11])
+        self.assertEqual(bounds, [[12, 1, -4], [12, 5, -2]])
+
     def test_pinched_collision_polygon_splits_into_valid_triangles(self):
         from zero_world import triangulate_polygon
         pts = [
