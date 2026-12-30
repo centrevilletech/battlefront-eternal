@@ -1840,6 +1840,12 @@ impl Swbf2GotoWorld for World<'_> {
         ctf.flags.iter().filter_map(|flag| flag.carrier.and_then(|c| store.character.get(c)))
             .any(|carrier| carrier.team != bot.team)
     }
+    fn carrier_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::carrier_floor(self.w, p)
+    }
+    fn character(&self, unit: &NavUnit) -> Option<Ref<crate::gen::Character>> {
+        self.actors.get(Actor(unit.id).reference())?.target.unit(&self.w.sim.store)?.character
+    }
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         crate::battle::f4_tail::enhanced(&self.w.battle)
     }

@@ -565,6 +565,9 @@ impl GoalController {
         let tick = crate::units::f3::tick_in(&world.rows.w.units);
         let characters = core.characters();
         debug_assert!(characters <= self.capacity);
+        if let Some(nav) = world.rows.state.navigation.nav.swbf2.as_deref_mut() {
+            nav.carriers = std::array::from_fn(|flag| self.flags.get(flag)?.carrier);
+        }
         self.since_resolve = self.since_resolve.saturating_add(1);
         if self.revision != Some(table.revision()) {
             self.revision = Some(table.revision());

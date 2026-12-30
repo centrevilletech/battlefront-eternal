@@ -247,6 +247,30 @@ fn flag_offense_patrols_the_empty_stand_and_returns_when_the_flag_drops() {
 }
 
 #[test]
+fn navigation_knows_who_carries_a_flag() {
+    let mut arena = flag_arena(1);
+    let battle = arena.w.ai.battle_mut().unwrap();
+    let mut swbf2 = crate::ai::nav::swbf2::Swbf2Nav::new(None, Default::default(), 0);
+    swbf2.reserve_controls(battle.state.navigation.nav.controls.len());
+    battle.state.navigation.nav.swbf2 = Some(Box::new(swbf2));
+    arena.run(2);
+    let carrier = arena.w.sim.store.battle.characters[1];
+    let carriers = |arena: &mut Arena| arena.w.ai.battle_mut().unwrap().state.navigation.nav.swbf2.as_ref().unwrap().carriers;
+    assert_eq!(carriers(&mut arena), [Some(carrier), None, None, None]);
+    // A map without terrain has the marks of a space battle, though soldiers carry its flag.
+    arena.w.event_rules_mut().unwrap().ctf_mut().unwrap().space = true;
+    arena.run(1);
+    assert_eq!(carriers(&mut arena), [Some(carrier), None, None, None]);
+    let flag = &mut arena.w.event_rules_mut().unwrap().ctf_mut().unwrap().flags[0];
+    flag.carrier = None;
+    flag.position = [0.0, 0.0, 15.0];
+    flag.dropped = true;
+    flag.dropped_left = 60.0;
+    arena.run(2);
+    assert_eq!(carriers(&mut arena), [None; 4]);
+}
+
+#[test]
 fn flag_pursuit_keeps_a_detour_until_the_next_check_but_reacts_to_a_drop() {
     use crate::ai::nav::barriers::{barrier_from_record, BarrierRecord, BarrierSet};
     let mut arena = flag_arena(3);

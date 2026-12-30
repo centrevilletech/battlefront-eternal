@@ -134,6 +134,11 @@ pub struct Swbf2Nav {
     pub(super) exits: exits::Exits,
     /// Extra barrier tests shared by soldiers leaving a hub this tick.
     exit_work: super::barriers::Work,
+    /// Who carries the flags, as the goal bots' last pass saw it. The battle's own flags are out of
+    /// reach while that pass plans its walks.
+    pub(crate) carriers: [Option<crate::store::Ref<crate::gen::Character>>; 4],
+    /// Barrier tests left this tick for soldiers who carry a flag.
+    carrier_work: super::barriers::Work,
     /// Ground routes that found no way, by why: an observation for tests and
     /// tools; nothing in the battle reads it.
     pub refusals: RouteRefusals,
@@ -210,6 +215,11 @@ impl Swbf2Nav {
                 count: 0.0,
                 cap: goto::EXIT_WORK_PER_TICK,
             },
+            carriers: [None; 4],
+            carrier_work: super::barriers::Work {
+                count: 0.0,
+                cap: goto::CARRIER_WORK_PER_TICK,
+            },
             refusals: RouteRefusals::default(),
         }
     }
@@ -229,6 +239,7 @@ impl Swbf2Nav {
         if self.query_tick != Some(tick) {
             self.query_tick = Some(tick);
             self.exits.begin_tick(tick, &mut self.exit_work);
+            self.carrier_work.count = 0.0;
             self.route_starts[1] = self.route_starts[1].max(self.route_starts[0]);
             self.route_starts[0] = 0;
             #[cfg(test)]

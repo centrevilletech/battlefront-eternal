@@ -16,6 +16,8 @@ use super::super::units::{
     has_jetpack, kind, traversal_mask, traversal_radius, Air, NavUnit, UnitRef,
 };
 use super::super::{ControlHost, Nav};
+use crate::gen::Character;
+use crate::store::Ref;
 use super::cursor::Swbf2Cursor;
 use super::graph::{RouteQuery, ARC_JET_JUMP, ARC_JUMP};
 use super::exits::Exit;
@@ -86,6 +88,12 @@ const BARRIER_LOOKAHEAD_SQ: f64 = BARRIER_LOOKAHEAD * BARRIER_LOOKAHEAD;
 fn lookahead_radius(radius: f64) -> f64 {
     v8math::min(0.15, radius * 0.5)
 }
+
+/// Extra barrier work shared by flag carriers each tick. Each search checks half this threshold, or what
+/// remains if less, between expansions. The last expansion can take the count over the threshold.
+pub(super) const CARRIER_WORK_PER_TICK: f64 = 4096.0;
+/// The most floor samples one such way is judged by.
+const CARRIER_FLOOR_RAYS: f64 = 120.0;
 
 /// Cosine threshold (~10.3 deg) below which `smooth_path` rounds a sharp corner.
 const SMOOTH_CORNER_DOT: f64 = 0.984;
@@ -420,6 +428,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn leg_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
         self.corner_floor_below(p)
     }
+    /// [`Self::leg_floor_below`] for a flag carrier's way: not counted in the tick's ray room, which the other bots
+    /// leave too little of for a way across a hall.
+    fn carrier_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        self.leg_floor_below(p)
+    }
     /// [`Self::wall_between`] toward `to` standing on its floor already (`to.y`): one ray, counted in the tick's ray
     /// room.
     fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
@@ -462,6 +475,10 @@ pub trait Swbf2GotoWorld: GotoWorld {
     /// An Enhanced bot walking to its assigned post in a ground battle.
     fn enhanced_post_walk(&self, _unit: &NavUnit, _point: Vec3) -> bool {
         false
+    }
+    /// The Character the unit is, to find it among the flag carriers ([`super::Swbf2Nav::carriers`]).
+    fn character(&self, _unit: &NavUnit) -> Option<Ref<Character>> {
+        None
     }
     /// Ground battles attach floorless goals horizontally; space battles refuse
     /// off-graph floorless goals outside capital-ship interiors.
@@ -911,6 +928,32 @@ fn build_local_leg(
         }
     }
     None
+}
+
+/// Whether a walk by `nodes` keeps to the floor from `start`: under a sample every [`LEG_SAMPLE`] or closer it goes
+/// down no more than a soldier lands from ([`LEG_DROP`]) since the last. A walk the tick's rays cannot cover does not
+/// pass. A flag `carrier`'s way casts up to [`CARRIER_FLOOR_RAYS`] outside the tick's room.
+fn way_keeps_floor(start: Vec3, mut nodes: impl Iterator<Item = Vec3>, world: &mut dyn Swbf2GotoWorld, carrier: bool) -> bool {
+    let mut at = start;
+    let mut left = CARRIER_FLOOR_RAYS;
+    nodes.all(|node| {
+        let (from, length) = (at, v8math::hypot(node.x - at.x, node.z - at.z));
+        let steps = v8math::ceil(length / LEG_SAMPLE);
+        let room = if carrier {
+            left -= steps;
+            left >= 0.0
+        } else {
+            steps <= LEG_STEPS && world.corner_room(steps as u32)
+        };
+        room && (1..=steps as u32).all(|i| {
+            let t = f64::from(i) / steps;
+            let above = Vec3::new(from.x + (node.x - from.x) * t, at.y + LEG_SAMPLE, from.z + (node.z - from.z) * t);
+            match if carrier { world.carrier_floor_below(above) } else { world.leg_floor_below(above) } {
+                Some(floor) if floor.y >= at.y - LEG_DROP => { at = floor; true }
+                _ => false,
+            }
+        })
+    })
 }
 
 /// A one-way jump can lead to a lower deck. Check both the near side of
@@ -2665,6 +2708,11 @@ impl super::super::route::MapNavigation {
                 leg
             }
         };
+        let built = if built.is_none() && arc_flags == 0 {
+            self.carrier_way(unit, world, from, &mut pts)
+        } else {
+            built
+        };
         if entering && arc_flags == 0
             && built.is_none_or(|n| blocked_exit(&mut self.common.barriers, from, &pts[..n], mask))
         {
@@ -2699,24 +2747,44 @@ impl super::super::route::MapNavigation {
         )
     }
 
-    /// Whether the leg just installed on `control` keeps to the floor from `start`: under a sample every
-    /// [`LEG_SAMPLE`] or closer it goes down no more than a soldier lands from ([`LEG_DROP`]) since the last. A leg the
-    /// tick's rays cannot cover does not pass.
+    /// The way of a flag carrier round barriers that one leg's search allowance did not find: the search goes on with
+    /// the carriers' own. Without it he walks at the barrier, turns back to the hub before it and tries again, for as
+    /// long as he has the flag. The way has to keep to the floor.
+    fn carrier_way(
+        &mut self,
+        unit: &NavUnit,
+        world: &mut dyn Swbf2GotoWorld,
+        from: Vec3,
+        pts: &mut [Vec3; 32],
+    ) -> Option<usize> {
+        let state = self.swbf2.as_mut().unwrap();
+        let search = &mut state.barrier_search;
+        let margin = traversal_radius(unit) + 0.5;
+        // The search may have begun a short step out of a barrier's margin, which the leg then begins with.
+        let step = h2(from.x, from.z, search.start.x, search.start.z);
+        let carries = world.character(unit).is_some_and(|c| state.carriers.contains(&Some(c)));
+        if search.finished || unit.kind != kind::SOLDIER || step > margin * margin || !carries {
+            return None;
+        }
+        let mut work = Work { count: 0.0, cap: v8math::min(CARRIER_WORK_PER_TICK / 2.0, state.carrier_work.cap - state.carrier_work.count) };
+        search.step(&mut self.common.barriers, &mut work);
+        state.carrier_work.count += work.count;
+        let mut n = search.collect_path(pts)?;
+        if search.start != from {
+            if n >= pts.len() { return None; }
+            pts.copy_within(..n, 1);
+            pts[0] = from;
+            n += 1;
+        }
+        let start = world.carrier_floor_below(Vec3::new(from.x, from.y + LEG_SAMPLE, from.z)).unwrap_or(from);
+        way_keeps_floor(start, pts[..n].iter().copied(), world, true).then_some(n)
+    }
+
+    /// Whether the leg just installed on `control` keeps to the floor from `start` ([`way_keeps_floor`]).
     fn leg_keeps_floor(&self, control: usize, start: Vec3, world: &mut dyn Swbf2GotoWorld) -> bool {
         let Some(executor) = self.common.controls[control].executor.as_ref() else { return false };
-        let mut at = start;
-        self.common.store.paths[executor.path].nodes.iter().all(|node| {
-            let (from, length) = (at, v8math::hypot(node.x - at.x, node.z - at.z));
-            let steps = v8math::ceil(length / LEG_SAMPLE);
-            steps <= LEG_STEPS && world.corner_room(steps as u32) && (1..=steps as u32).all(|i| {
-                let t = f64::from(i) / steps;
-                let above = Vec3::new(from.x + (node.x - from.x) * t, at.y + LEG_SAMPLE, from.z + (node.z - from.z) * t);
-                match world.leg_floor_below(above) {
-                    Some(floor) if floor.y >= at.y - LEG_DROP => { at = floor; true }
-                    _ => false,
-                }
-            })
-        })
+        let nodes = &self.common.store.paths[executor.path].nodes;
+        way_keeps_floor(start, nodes.iter().map(|n| Vec3::new(n.x, n.y, n.z)), world, false)
     }
 
     fn begin_exit_check(&mut self, h: &mut Swbf2GroundGoto, unit: &NavUnit, world: &mut dyn Swbf2GotoWorld) {
@@ -2889,6 +2957,8 @@ impl super::super::route::MapNavigation {
                 from, wp, radius, mask, arc_flags, &mut pts, &mut flags,
             )
         };
+        let leg = if leg.is_none() && !waiting { self.carrier_way(unit, world, from, &mut pts) } else { leg };
+        let state = self.swbf2.as_mut().unwrap();
         let continued = leg.is_none()
             && (waiting || (!state.barrier_search.finished && state.barrier_search.start == from))
             && arc.is_some()

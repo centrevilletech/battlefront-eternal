@@ -54,6 +54,8 @@ pub(in crate::ai::nav) struct TestWorld {
     /// end), each sample a drop off the deck or over a pit.
     walk_drops: bool,
     ledge: Option<f64>,
+    /// The soldier carries a flag.
+    flag: bool,
     carrier: bool,
     landing: Option<f64>,
     pursuit: bool,
@@ -87,6 +89,7 @@ impl TestWorld {
             deck: None,
             walk_drops: false,
             ledge: None,
+            flag: false,
             carrier: false,
             landing: None,
             pursuit: false,
@@ -243,6 +246,9 @@ impl Swbf2GotoWorld for TestWorld {
     fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
         if let Some(left) = &mut self.exit_rays { *left -= 1; }
         self.wall_between(from, to, within)
+    }
+    fn character(&self, _unit: &NavUnit) -> Option<crate::store::Ref<crate::gen::Character>> {
+        self.flag.then(|| crate::store::Ref::new(0, 0))
     }
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
         if let Some(height) = self.ledge {
@@ -1846,6 +1852,78 @@ fn a_queued_post_walk_needs_both_eligibility_and_exit_work() {
         nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
         assert_eq!(nav.swbf2.as_ref().unwrap().route_starts[2], 2);
     }
+}
+
+/// A soldier walks to the middle of a room whose only door is on the far side of it. Whether he gets
+/// there within twenty seconds, and whether he stayed on the floor.
+fn walks_into_the_room(world: &mut TestWorld) -> (bool, bool) {
+    let mut panels = Vec::new();
+    let mut panel = |x: f64, z: f64, hx: f64, hz: f64| {
+        panels.push(serde_json::json!({"sourceIndex": panels.len(), "enabled": true, "flags": 1,
+            "xfrm": [1,0,0,0,1,0,0,0,-1,x,0,-z], "size": [hx,2,hz]}));
+    };
+    // Every wall is four panels, so the search has many corners to try.
+    for side in [1., -1.] {
+        for near in [2., 6.] {
+            panel(side * near, 8., 2.1, 0.6);
+            panel(side * 8., near, 0.6, 2.1);
+            panel(side * 8., -near, 0.6, 2.1);
+        }
+        panel(side * 3.5, -8., 1.6, 0.6);
+        panel(side * 6.5, -8., 1.6, 0.6);
+    }
+    let data = serde_json::json!({"schema": 2, "plan": {
+        "hubs": [{"position":[0,0,60],"radius":3}, {"position":[0,0,36],"radius":3}, {"position":[0,0,0],"radius":16}],
+        "arcs": [{"start":0,"end":1,"filterFlags":1}, {"start":1,"end":2,"filterFlags":1}]
+    }, "barriers": panels});
+    let data = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    nav.swbf2.as_mut().unwrap().carriers[1] = Some(crate::store::Ref::new(0, 0));
+    let mut unit = make_soldier(1, Vec3::new(0., 0., 60.), false);
+    let mut walk = Swbf2GroundGoto::new(nav.new_control());
+    let dt = 1. / 60.;
+    let mut on_floor = true;
+    for tick in 1..1200 {
+        nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        world.time += dt;
+        if walk.cursor.is_none() {
+            nav.swbf2_ground_goto(&mut walk, &mut unit, world, Vec3::default(), GotoMode::Route);
+        }
+        nav.swbf2_ground_tick(&mut walk, &mut unit, world, dt);
+        nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, world);
+        let (p, target) = (unit.position, nav.controls[walk.control].request.steering_target);
+        let (dx, dz) = (target.x - p.x, target.z - p.z);
+        let scale = 0.1 / v8math::max(0.1, v8math::hypot(dx, dz));
+        let next = Vec3::new(p.x + dx * scale, 0., p.z + dz * scale);
+        // The panels stand for walls: a body does not enter one.
+        if nav.barriers.point_clear(next, 0.3, 1).0 {
+            unit.position = next;
+        }
+        on_floor &= !world.over_pit(p, unit.position);
+        if v8math::hypot(unit.position.x, unit.position.z) < 2. {
+            return (true, on_floor);
+        }
+    }
+    (false, on_floor)
+}
+
+#[test]
+fn a_flag_carrier_finds_the_door_on_the_far_side_of_a_room() {
+    let mut world = TestWorld::new(7);
+    world.deck = Some([-70., -70., 70., 70.]);
+    assert!(!walks_into_the_room(&mut world).0, "one leg's allowance finds the door: the room tests nothing");
+    world.flag = true;
+    assert_eq!(walks_into_the_room(&mut world), (true, true));
+}
+
+#[test]
+fn a_flag_carrier_does_not_take_a_way_over_a_drop() {
+    let mut world = TestWorld::new(7);
+    world.deck = Some([-70., -70., 70., 70.]);
+    world.flag = true;
+    world.pits.push([-30., -30., 30., -8.7]);
+    assert_eq!(walks_into_the_room(&mut world), (false, true));
 }
 
 #[test]

@@ -621,6 +621,15 @@ A missing floor or a wall across the step stops the walk, including when
 a platform has moved away. A renewed post order still requires these
 checks even if the new route fits the ordinary search.
 
+When the usual search ends early, a flag carrier can keep searching in the
+same tick for a way around barriers. This lets him find a door on the far
+side of a room. The extra work has a threshold of 2,048 barrier tests per
+search and 4,096 across carriers per tick. A search finishes its current
+expansion before checking the threshold. It can still run out of work, and
+the carrier does not save the search for the next tick. A floor ray at the
+start and up to 120 more along the path check the floor outside the tick's
+usual allowance.
+
 The point query and the routed ground order share the same attachments, corridor
 directions, class bits and enabled barriers. Both endpoints require support and
 headroom. A clear segment can shorten an approach within a supported floor or a
