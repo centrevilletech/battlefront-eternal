@@ -162,9 +162,19 @@ pub struct Walker {
     /// Held by something (a grip, a throw): he can take nothing.
     pub held: bool,
     pub seat: Seat,
+    /// A flag carried or dropped here must go home from a landing region.
+    pub landing: bool,
     /// How near across the ground (or, in a craft, in any direction) he must come to a
     /// lying flag to take it: [`PICKUP_REACH`], plus his craft's bound radius in one.
     pub reach: f64,
+}
+
+impl Walker {
+    /// Where the flag will be after this step, before any return or pickup.
+    pub(super) fn flag_position(&self) -> [f64; 3] {
+        let [x, y, z] = self.position;
+        if self.alive { self.position } else { [x, y + DROP_RAISE, z] }
+    }
 }
 
 /// The battle's flags and watchable regions.
@@ -317,19 +327,21 @@ impl Ctf {
 
     /// One battle tick: carriers carry, fall or run out of time, lying flags
     /// count down or are taken, then active regions report who came in.
+    /// Return a flag brought into a hangar before anyone can take it there.
     pub fn step(&mut self, dt: f64, walkers: &[Walker], events: &mut Vec<Event>) {
         self.walkers.clear();
         self.walkers.extend_from_slice(walkers);
         for index in 0..self.flags.len() {
             let flag = &mut self.flags[index];
             if let Some(carrier) = flag.carrier {
-                match walkers.iter().find(|w| w.character == carrier) {
+                let walker = walkers.iter().find(|w| w.character == carrier);
+                match walker {
                     None => {
                         self.reset(index as u32, events);
                     }
                     Some(w) if !w.alive => {
                         flag.carrier = None;
-                        flag.position = [w.position[0], w.position[1] + DROP_RAISE, w.position[2]];
+                        flag.position = w.flag_position();
                         flag.dropped = true;
                         flag.dropped_left = match flag.home_region {
                             Some(_) => flag.life_span.unwrap_or(f64::INFINITY),
@@ -347,6 +359,9 @@ impl Ctf {
                             }
                         }
                     }
+                }
+                if walker.is_some_and(|w| w.landing) && !self.flags[index].at_home() {
+                    self.reset(index as u32, events);
                 }
             } else if flag.dropped && flag.dropped_left != f64::INFINITY {
                 flag.dropped_left -= dt;
@@ -417,7 +432,7 @@ mod tests {
     use crate::gen::RegionType;
 
     fn walker(slot: u32, team: f64, at: [f64; 3]) -> Walker {
-        Walker { character: Ref::new(slot, 1), team, position: at, alive: true, held: false, seat: Seat::Foot, reach: PICKUP_REACH }
+        Walker { character: Ref::new(slot, 1), team, position: at, alive: true, held: false, seat: Seat::Foot, landing: false, reach: PICKUP_REACH }
     }
 
     fn sphere(at: [f64; 3], r: f64) -> RegionDesc {
@@ -584,6 +599,57 @@ mod tests {
         assert_eq!(ctf.flags[0].carrier, Some(other.character));
         assert!(!ctf.flags[0].dropped);
         assert_eq!(ctf.flags[0].hold_left, ONE_FLAG_HOLD);
+    }
+
+    #[test]
+    fn a_flag_brought_into_a_hangar_goes_home_whether_its_carrier_lives_or_falls_there() {
+        for (alive, seat, dt) in [(true, Seat::Craft, 0.1), (true, Seat::Foot, 0.1), (false, Seat::Foot, 0.1), (true, Seat::Craft, ONE_FLAG_HOLD)] {
+            let mut ctf = field();
+            (ctf.space, ctf.gameplay) = (true, Gameplay::OneFlag);
+            let home = ctf.flags[0].home();
+            let mut events = Vec::new();
+            let mut pilot = Walker { seat: Seat::Craft, ..walker(4, 1.0, home) };
+            ctf.step(0.1, &[pilot], &mut events);
+            pilot.position = [0.0, 1.0, 0.0];
+            ctf.step(0.1, &[pilot], &mut events);
+            assert_eq!(ctf.flags[0].carrier, Some(pilot.character));
+            events.clear();
+            // Even if the hold runs out on entry, there is only one return.
+            ctf.step(dt, &[Walker { alive, seat, landing: true, ..pilot }], &mut events);
+            assert!(ctf.flags[0].at_home() && ctf.flags[0].position == home, "alive {alive}, {seat:?}");
+            assert_eq!((ctf.flags[0].dropped_left, ctf.flags[0].hold_left), (f64::INFINITY, f64::INFINITY));
+            let reset = Event::FlagChanged { flag: 0, change: FlagChange::Reset };
+            let dropped = Event::FlagChanged { flag: 0, change: FlagChange::Dropped(pilot.character) };
+            assert_eq!(events, if alive { vec![reset] } else { vec![dropped, reset] });
+            // The next soldier takes it from its home.
+            let other = Walker { seat: Seat::Craft, ..walker(5, 1.0, home) };
+            ctf.step(0.1, &[other], &mut events);
+            assert_eq!(ctf.flags[0].carrier, Some(other.character));
+        }
+    }
+
+    #[test]
+    fn both_flags_can_return_and_be_taken_again_in_one_tick() {
+        let homes = [[-40.0, 0.0, 0.0], [40.0, 0.0, 0.0]];
+        let mut ctf = Ctf::new(Vec::new(), vec![
+            FlagHome { team: 1.0, home: homes[0], ..Default::default() },
+            FlagHome { team: 2.0, home: homes[1], ..Default::default() },
+        ]);
+        (ctf.space, ctf.gameplay) = (true, Gameplay::TwoFlag);
+        let mut events = Vec::new();
+        let a = walker(1, 2.0, homes[0]);
+        let b = walker(2, 1.0, homes[1]);
+        ctf.step(0.1, &[a, b], &mut events);
+        let next = [walker(3, 2.0, homes[0]), walker(4, 1.0, homes[1])];
+        let bay = |w| Walker { landing: true, position: [0.0; 3], ..w };
+        events.clear();
+        ctf.step(0.1, &[bay(a), bay(b), next[0], next[1]], &mut events);
+        assert_eq!(events.len(), 4);
+        for (i, who) in next.iter().enumerate() {
+            assert_eq!(events[i], Event::FlagChanged { flag: i as u32, change: FlagChange::Reset });
+            assert_eq!(events[i + 2], Event::FlagChanged { flag: i as u32, change: FlagChange::PickedUp(who.character) });
+            assert_eq!(ctf.flags[i].carrier, Some(who.character));
+        }
     }
 
     #[test]

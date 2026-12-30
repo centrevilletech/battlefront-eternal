@@ -21,6 +21,8 @@ pub trait Services: Mounts + Targets {
     fn space_crew_timer(&self, _s: &Store, _unit: Ref<Unit>) -> Option<f64> { None }
     /// See [`PhaseWorld::flying`].
     fn flying(&mut self, _s: &Store, out: &mut Vec<(Ref<Character>, [f64; 3], f64)>) { out.clear(); }
+    /// See [`PhaseWorld::in_landing_region`].
+    fn in_landing_region(&self, _s: &Store, _who: Ref<Character>, _at: [f64; 3]) -> bool { false }
     /// See [`PhaseWorld::flag_carriers`].
     fn flag_carriers(&mut self, _s: &Store, _carriers: &[Ref<Character>]) {}
     fn relation(&mut self, a: f64, b: f64) -> f64;
@@ -222,6 +224,7 @@ impl<S: Services> PhaseWorld for World<'_, S> {
         self.prepared.registry.visit(s,self.local,mounted,self.services,visit);
     }
     fn flying(&mut self, s: &Store, out: &mut Vec<(Ref<Character>, [f64; 3], f64)>) { self.services.flying(s, out); }
+    fn in_landing_region(&self, s: &Store, who: Ref<Character>, at: [f64; 3]) -> bool { self.services.in_landing_region(s, who, at) }
     fn flag_carriers(&mut self, s: &Store, carriers: &[Ref<Character>]) { self.services.flag_carriers(s, carriers); }
     fn building_attacker(&mut self, s: &Store, building: Ref<Building>) -> Option<Ref<Character>> {
         self.services.building_attacker(s,building)

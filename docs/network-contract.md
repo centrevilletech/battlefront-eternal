@@ -67,6 +67,12 @@ is no change to the handshake, match token, simulation or player input.
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
+**Space flags in a hangar after Preview 506.** In a Battlefront II space
+battle, a flag carried or dropped inside a hangar's landing region goes home
+at once, as in the original game. Before, it stayed with its pilot or lay in
+the hangar until its timer ran out. Classic and Enhanced play share the rule.
+Campaign missions do not have it. The wire layout is unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire
