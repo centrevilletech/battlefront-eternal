@@ -333,6 +333,14 @@ fn a_distant_post_walk_takes_the_back_door_on_a_streamed_leg() {
     nav.store.reserve_paths(8);
     let mut world = GridWorld::new(7);
     world.enhanced_post_walk = true;
+    // Give collision the same doorway as the planning panels.
+    world.extra.extend([
+        [-8., 8., 8., 8.],
+        [-8., -8., -8., 8.],
+        [8., -8., 8., 8.],
+        [-8., -8., -2., -8.],
+        [2., -8., 8., -8.],
+    ]);
     let mut unit = make_bot(1);
     unit.position = Vec3::new(0., 0., -5.);
     let mut walk = Swbf2GroundGoto::new(nav.new_control());

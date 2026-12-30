@@ -1,7 +1,12 @@
 use super::*;
 
 fn streamed_exit(hazard: &str) {
-    let parsed = json::parse_bytes(&walled_room::streamed_route()).unwrap();
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&walled_room::streamed_route()).unwrap();
+    if hazard == "large" {
+        data["plan"]["hubs"][1]["radius"] = 8.into();
+    }
+    let parsed = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
     let mut nav = MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap();
     nav.prepare_owned();
     nav.store.reserve_paths(8);
@@ -12,7 +17,7 @@ fn streamed_exit(hazard: &str) {
     match hazard {
         "pit" => world.pits.push(pit),
         "wall" => world.walls.push([-3., -8., 3., -8.]),
-        "spent" => world.no_corner_room = true,
+        "spent" => world.exit_rays = Some(0),
         _ => {}
     }
     let mut unit = make_soldier(1, Vec3::new(0., 0., -5.), false);
@@ -25,9 +30,13 @@ fn streamed_exit(hazard: &str) {
         Vec3::new(0., 0., 60.),
         GotoMode::Route,
     );
-    if hazard == "removed" {
+    if matches!(hazard, "removed" | "large") {
         assert_eq!(nav.controls[walk.control].segments, 2);
+        let leg = nav.swbf2.as_ref().unwrap().legs[walk.control].unwrap();
+        assert_eq!(leg.exit, super::super::exits::Exit::Guarded, "{leg:?}");
         world.pits.push(pit);
+    } else if hazard == "spent" {
+        assert!(nav.control_following(walk.control) && !nav.controls[walk.control].request.valid);
     } else {
         assert!(
             !nav.control_following(walk.control) && !nav.controls[walk.control].request.valid,
@@ -75,7 +84,12 @@ fn notices_floor_removed_after_planning() {
     streamed_exit("removed");
 }
 
-fn busy_exit(copies: usize) {
+#[test]
+fn replan_inside_hub_does_not_bypass_the_missing_floor() {
+    streamed_exit("large");
+}
+
+fn busy_exit(copies: usize, limited: bool) {
     let mut data: serde_json::Value =
         serde_json::from_slice(&walled_room::streamed_route()).unwrap();
     let panels = data["barriers"].as_array_mut().unwrap();
@@ -107,6 +121,9 @@ fn busy_exit(copies: usize) {
     for tick in 1..=360 {
         world.time += dt;
         nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        if limited {
+            world.exit_rays = Some(241);
+        }
         // Earlier slots keep requesting fresh routes even once served.
         for (walk, unit, seen) in &mut walkers {
             if !nav.control_following(walk.control) && !nav.swbf2_ground_waiting(walk) {
@@ -115,6 +132,17 @@ fn busy_exit(copies: usize) {
                 nav.swbf2_ground_tick(walk, unit, &mut world, dt);
             }
             assert!(!walk.failed, "lost route at {tick}");
+            if limited {
+                nav.swbf2_navigation_input(walk.control, unit, dt, None, true, &mut world);
+                let p = unit.position;
+                let target = nav.controls[walk.control].request.steering_target;
+                let (dx, dz) = (target.x - p.x, target.z - p.z);
+                let scale = 0.1 / v8math::max(0.1, v8math::hypot(dx, dz));
+                unit.position = Vec3::new(p.x + dx * scale, 0., p.z + dz * scale);
+                if !nav.controls[walk.control].request.valid || *seen {
+                    continue;
+                }
+            }
             let common = &mut nav.common;
             if common.controls[walk.control].executor.is_none()
                 || common.controls[walk.control].segments < 2
@@ -139,7 +167,9 @@ fn busy_exit(copies: usize) {
                 served += 1;
                 *seen = true;
             }
-            nav.swbf2_ground_cancel(walk);
+            if !limited {
+                nav.swbf2_ground_cancel(walk);
+            }
         }
         if served == walkers.len() {
             return;
@@ -150,10 +180,81 @@ fn busy_exit(copies: usize) {
 
 #[test]
 fn four_overlapping_panels() {
-    busy_exit(4);
+    busy_exit(4, false);
 }
 
 #[test]
 fn sixteen_overlapping_panels() {
-    busy_exit(16);
+    busy_exit(16, false);
+}
+
+#[test]
+fn soldiers_keep_walking_while_later_exits_wait_for_rays() {
+    busy_exit(16, true);
+}
+
+#[test]
+fn a_short_tick_pauses_the_search_and_steering_without_restarting() {
+    let parsed = json::parse_bytes(&walled_room::streamed_route()).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    nav.store.reserve_paths(8);
+    let mut world = TestWorld::new(7);
+    world.enhanced_post_walk = true;
+    let mut unit = make_soldier(1, Vec3::new(0., 0., -5.), false);
+    let mut walk = Swbf2GroundGoto::new(nav.new_control());
+    let dt = 1. / 60.;
+    nav.swbf2.as_mut().unwrap().begin_tick(1);
+    world.exit_rays = Some(4);
+    nav.swbf2_ground_goto(
+        &mut walk,
+        &mut unit,
+        &mut world,
+        Vec3::new(0., 0., 60.),
+        GotoMode::Route,
+    );
+    assert_eq!(world.exit_rays, Some(0));
+    for tick in 2..=6 {
+        world.time += dt;
+        nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        world.exit_rays = match tick {
+            2 | 4 | 5 => Some(0),
+            _ => None,
+        };
+        nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
+        nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, &mut world);
+        let request = nav.controls[walk.control].request;
+        assert_eq!(request.valid, matches!(tick, 3 | 6), "tick {tick}");
+        if !request.valid {
+            assert_eq!(request.steering_target, unit.position);
+        }
+    }
+    assert_eq!(nav.swbf2.as_ref().unwrap().route_starts[2], 1);
+}
+
+#[test]
+fn a_reused_control_cannot_inherit_the_head_search() {
+    let parsed = json::parse_bytes(&walled_room::streamed_route()).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    nav.store.reserve_paths(12);
+    let mut world = TestWorld::new(7);
+    world.enhanced_post_walk = true;
+    let mut first = Swbf2GroundGoto::new(nav.new_control());
+    let mut second = Swbf2GroundGoto::new(nav.new_control());
+    let mut a = make_soldier(1, Vec3::new(0., 0., -5.), false);
+    let mut b = make_soldier(2, a.position, false);
+    let goal = Vec3::new(0., 0., 60.);
+    let state = nav.swbf2.as_mut().unwrap();
+    state.begin_tick(1);
+    state.exit_work.count = state.exit_work.cap;
+    nav.swbf2_ground_goto(&mut first, &mut a, &mut world, goal, GotoMode::Route);
+    nav.swbf2_ground_goto(&mut second, &mut b, &mut world, goal, GotoMode::Route);
+    nav.swbf2_ground_cancel(&mut first);
+    nav.swbf2.as_mut().unwrap().begin_tick(2);
+    nav.swbf2_ground_goto(&mut first, &mut a, &mut world, goal, GotoMode::Route);
+    assert!(!nav.controls[first.control].request.valid);
+    nav.swbf2_ground_tick(&mut second, &mut b, &mut world, 1. / 60.);
+    assert_eq!(nav.controls[second.control].segments, 2);
+    assert_eq!(nav.controls[first.control].segments, 1);
 }

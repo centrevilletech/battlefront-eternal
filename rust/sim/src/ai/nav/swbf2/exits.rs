@@ -7,11 +7,13 @@ use super::super::search::BarrierSearch;
 use super::goto::EXIT_WORK_PER_TICK;
 use crate::ai::line::Line;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Exit {
     Ordinary,
     Waiting,
+    Checking { node: usize, at: Vec3 },
     Guarded,
+    Blocked,
 }
 
 #[derive(Clone, Debug)]
@@ -64,6 +66,11 @@ impl Exits {
         }
     }
 
+    pub(super) fn turn(&mut self, control: usize, tick: u32) -> bool {
+        self.line.ask(control, f64::from(tick), ());
+        self.line.first().is_some_and(|w| w.who == control)
+    }
+
     /// The initial call already has the local search in `search`. Only its owner
     /// can resume it. Other waiters start once, when they reach the front.
     #[allow(clippy::too_many_arguments)]
@@ -80,8 +87,7 @@ impl Exits {
         radius: f64,
         mask: u32,
     ) -> bool {
-        self.line.ask(control, f64::from(tick), ());
-        if self.line.first().is_none_or(|w| w.who != control) {
+        if !self.turn(control, tick) {
             return false;
         }
         if self.owner == Some(control) {
@@ -94,7 +100,8 @@ impl Exits {
             search.step(barriers, work);
         }
         if search.finished {
-            self.forget(control);
+            // A completed path keeps its place until the last floor and wall check.
+            self.owner = None;
             true
         } else {
             std::mem::swap(search, &mut self.saved);

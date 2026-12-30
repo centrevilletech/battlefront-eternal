@@ -36,7 +36,7 @@ pub(in crate::ai::nav) struct TestWorld {
     /// Every walk goes into the soldier's own objective area.
     objective: bool,
     enhanced_post_walk: bool,
-    no_corner_room: bool,
+    exit_rays: Option<u32>,
     /// The drop check finds no rays left in the tick (it cannot tell unless forced); the forced checks made.
     no_drop_rays: bool,
     forced_drops: usize,
@@ -72,7 +72,7 @@ impl TestWorld {
             min_clear_above_y: f64::NEG_INFINITY,
             objective: false,
             enhanced_post_walk: false,
-            no_corner_room: false,
+            exit_rays: None,
             no_drop_rays: false,
             forced_drops: 0,
             forced_left: usize::MAX,
@@ -219,8 +219,16 @@ impl Swbf2GotoWorld for TestWorld {
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         self.carrier
     }
-    fn corner_room(&mut self, _rays: u32) -> bool {
-        !self.no_corner_room
+    fn corner_room(&mut self, rays: u32) -> bool {
+        self.exit_rays.is_none_or(|left| left >= rays)
+    }
+    fn leg_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        if let Some(left) = &mut self.exit_rays { *left -= 1; }
+        self.corner_floor_below(p)
+    }
+    fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
+        if let Some(left) = &mut self.exit_rays { *left -= 1; }
+        self.wall_between(from, to, within)
     }
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
         if let Some(height) = self.ledge {
