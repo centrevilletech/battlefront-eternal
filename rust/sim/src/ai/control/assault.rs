@@ -601,7 +601,10 @@ impl Core {
                 attack.thrown_back = 0;
                 attack.shunned_until = now + SHUNNED;
                 w.sort_recruits(&mut force);
-                for &(_, character) in force.iter().skip(ENOUGH as usize) {
+                // Keep pressure at the door. Only send the farthest unengaged reserve elsewhere.
+                if let Some(&(_, character)) = force.iter().skip(ENOUGH as usize).rev()
+                    .find(|&&(away, character)| away > APPROACH && !self.fights(character))
+                {
                     self.objectives_request(w, d, character, true, Some(post));
                 }
             }
