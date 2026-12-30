@@ -746,3 +746,26 @@ fn many_fingers_share_one_fire_button_and_the_mouse_press_limit() {
     assert!(!holds(&commands, Held::Primary));
     assert_eq!(commands.0.primary_count, 0);
 }
+
+// Bounds of the two infantry HUDs, including the 2005 weapon hint at the bottom.
+#[test]
+fn idle_controls_leave_the_radar_health_and_weapon_displays_clear() {
+    for [w, h] in [[640, 360], [1280, 800], [1920, 1080]] {
+        for game in [Swbf1, Swbf2] {
+            let mut s = Screen::new(game, FOOT);
+            s.pad.arrange(Layout::new([w, h], 1., s.seat), true);
+            let layout = s.pad.layout();
+            let [w, h] = [w, h].map(f64::from);
+            let [[x, y], _] = s.pad.stick();
+            assert!(x - layout.stick_radius() > w * 0.22);
+            assert!(y + layout.stick_radius() < h * 0.93);
+            for b in layout.buttons() {
+                if b.key == PadKey::Start {
+                    assert!(b.at[0] - b.radius > w * 0.68 && b.at[0] + b.radius < w * 0.84);
+                } else if b.at[0] - b.radius < w * 0.7 {
+                    assert!(b.at[1] + b.radius < h * 0.93);
+                }
+            }
+        }
+    }
+}

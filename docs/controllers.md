@@ -201,7 +201,7 @@ alone keeps the controls on screen. Taking a screenshot keeps them too.
   You can drag while holding FIRE to aim and shoot with one thumb.
 - The action buttons change with your seat. On foot you can fire, jump, crouch, reload, use, zoom
   and switch weapons. The 2005 game also has buttons for sprinting, blocking and flight moves.
-- Tap PAUSE at the top right to open the pause menu. When watching a battle you only get PAUSE.
+- Tap PAUSE near the top right to open the pause menu. When watching a battle you only get PAUSE.
 - Use one finger to point and tap on the spawn screen, pause menu and its options. Lift your fingers
   and tap again after a menu opens.
 

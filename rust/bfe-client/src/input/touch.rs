@@ -22,8 +22,8 @@ const UNIT_SHARE: f64 = 0.06;
 const UNIT_POINTS: f64 = 48.;
 /// How far from its middle the stick is fully over, in button radii.
 const STICK_REACH: f64 = 2.2;
-/// Where the stick is drawn until a thumb places it, from the lower left corner.
-const STICK_REST: [f64; 2] = [3.4, 3.6];
+/// Keep the resting stick beside the radar or weapon display in the lower left.
+const STICK_REST: [f64; 2] = [0.32, 0.76];
 /// The stick's part of the window: left of the first, below the second.
 const STICK_AREA: [f64; 2] = [0.45, 0.25];
 /// Mouse counts of a drag as long as the window is high: about half a turn on foot at the
@@ -43,14 +43,14 @@ const PLACES: [Place; 11] = [
     Place(PadKey::Lt, [6.3, 3.2], 1.15),
     Place(PadKey::South, [1.4, 1.6], 1.),
     Place(PadKey::East, [3.9, 1.4], 1.),
-    Place(PadKey::West, [8.2, 1.3], 0.9),
+    Place(PadKey::West, [8.4, 2.1], 0.9),
     Place(PadKey::North, [8.6, 4.2], 0.95),
     Place(PadKey::Rs, [1.3, 6.4], 0.9),
     Place(PadKey::Rb, [3.7, 7.], 0.9),
     Place(PadKey::Lb, [6.1, 6.], 0.9),
     Place(PadKey::Ls, [8.6, 6.9], 0.9),
-    // From the upper right corner, away from the thumbs.
-    Place(PadKey::Start, [1.3, 1.3], 0.8),
+    // Pause sits between the team scores and the upper-right HUD, at this share of the width.
+    Place(PadKey::Start, [0.75, 1.3], 0.8),
 ];
 
 /// What a button says in a seat; none for a button the seat has no use for.
@@ -113,11 +113,15 @@ impl Layout {
             } else {
                 seat.and_then(|(game, seat)| caption(game, seat, key))?
             };
-            let y = if pause { y * unit } else { h - y * unit };
+            let at = if pause {
+                [x * w, y * unit]
+            } else {
+                [w - x * unit, h - y * unit]
+            };
             Some(TouchButton {
                 key,
                 label,
-                at: [w - x * unit, y],
+                at,
                 radius: radius * unit,
             })
         });
@@ -274,8 +278,8 @@ impl TouchPad {
     /// The stick's middle and its knob, for drawing.
     pub fn stick(&self) -> [[f64; 2]; 2] {
         let (middle, push) = self.push().unwrap_or_else(|| {
-            let [x, y] = STICK_REST.map(|v| v * self.layout.unit);
-            ([x, self.layout.size[1] - y], [0.; 2])
+            let [w, h] = self.layout.size;
+            ([w * STICK_REST[0], h * STICK_REST[1]], [0.; 2])
         });
         let r = self.layout.stick_radius();
         [middle, [middle[0] + push[0] * r, middle[1] + push[1] * r]]
