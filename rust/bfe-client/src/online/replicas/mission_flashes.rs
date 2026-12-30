@@ -126,19 +126,8 @@ impl Replicas {
             // A held weapon already identified by its registry id stays with the actor.
             if let Some(FlashAnchor::Actor(owner, 0)) = *actor {
                 if !flash.lit {
-                    let seated = || {
-                        if owner == own {
-                            receiver.own.mount.is_some()
-                        } else {
-                            receiver.record(k::SOLDIER, owner.0.into(), owner.1.into())
-                                .is_some_and(|row| row[r::SEAT_PRESENT] != 0.)
-                        }
-                    };
                     if let Some(gun) = self.turrets.flash_gun(receiver, owner, flash.position()) {
                         *actor = Some(FlashAnchor::Turret(gun, owner == own));
-                    } else if seated() {
-                        // Keep the barrel point if the shooter dismounts before the flash fades.
-                        *actor = Some(FlashAnchor::Vehicle(owner == own));
                     }
                 }
             }
@@ -186,6 +175,12 @@ impl Replicas {
                         }
                         continue;
                     }
+                }
+                // A mounted shot is first drawn with no gun in the shooter's hand. Keep its
+                // barrel point if they get out before it fades. The newest seat record is no
+                // guide: it runs ahead of the display clock.
+                if weapon == 0 && !flash.lit {
+                    *actor = Some(FlashAnchor::Vehicle(owner == own));
                 }
             }
             // Vehicles, turrets, seated units, and event flashes: light once at barrel, draw billboard.
