@@ -24,7 +24,23 @@ pub struct NextMatch {
     pub side: String,
     pub era: String,
     pub ready_at: f64,
+    /// The wait first announced, in milliseconds.
+    pub wait: f64,
     pub scenario: Option<ScenarioCaption>,
+    pub tally: Tally,
+}
+
+/// Who is ready for the next battle, as the server last told it (`next-battle`). A server that
+/// does not take NEXT never does, and it stays empty.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub ready: u16,
+    pub players: u16,
+    /// This player is one of those waited for.
+    pub counted: bool,
+    pub pressed: bool,
+    /// The wait is over and the server is still loading the battle.
+    pub loading: bool,
 }
 impl NextMatch {
     // NetworkSession.receive clamps the server's delay and requires a fresh
@@ -56,7 +72,9 @@ impl NextMatch {
             side: next.side,
             era: next.era,
             ready_at: now + delay,
+            wait: delay,
             scenario: None,
+            tally: Tally::default(),
         })
     }
 
@@ -115,11 +133,52 @@ impl NextMatch {
         self.scenario = Some(ScenarioCaption { title: name, label, detail });
     }
 
+    /// The announced battle's match token.
+    pub fn token(&self) -> String {
+        bfe_content::mission::Query::parse(&self.query).get("match").to_string()
+    }
+
+    /// The battle's name: the host's for it, or its map's.
+    pub fn title(&self) -> String {
+        use crate::app::text_language::caption;
+        if let Some(scenario) = &self.scenario { return scenario.title.clone(); }
+        let title = if self.family == bfe_family::GameFamily::Swbf2 { bfe_family::swbf2::map_title(&self.map) } else { bfe_family::swbf1::map_title(&self.map) };
+        title.map_or_else(|| self.map.clone(), |title| {
+            let upper = title.to_uppercase();
+            let translated = caption(&upper);
+            if translated == upper { caption(title).to_string() } else { translated.to_string() }
+        })
+    }
+
+    /// Takes the server's tally for this battle; one for another battle, or malformed, is ignored.
+    pub(super) fn read_tally(&mut self, bytes: &[u8]) {
+        #[derive(serde::Deserialize)]
+        struct Told {
+            #[serde(rename = "match")]
+            token: String,
+            ready: u16,
+            players: u16,
+            #[serde(default)]
+            counted: bool,
+            #[serde(default)]
+            pressed: bool,
+            #[serde(default)]
+            loading: bool,
+        }
+        if bytes.len() > 1024 { return; }
+        let Ok(told) = serde_json::from_slice::<Told>(bytes) else { return };
+        if told.token != self.token() || told.ready > told.players { return; }
+        self.tally = Tally { ready: told.ready, players: told.players, counted: told.counted, pressed: told.pressed, loading: told.loading };
+    }
+
     pub(super) fn announce(pending: &mut Option<Self>, query: String, delay: Option<f64>, now: f64) -> Result<(), &'static str> {
         let mut next = Self::new(query, delay, now)?;
         if let Some(previous) = pending {
             // A later notice may shorten the wait but cannot keep renewing it.
             next.ready_at = next.ready_at.min(previous.ready_at);
+            if next.query == previous.query {
+                (next.wait, next.tally) = (previous.wait, previous.tally);
+            }
         }
         *pending = Some(next);
         Ok(())
@@ -186,7 +245,8 @@ impl Probe {
         let between = Arc::new(AtomicBool::new(false));
         let waiting = between.clone();
         std::thread::spawn(move || {
-            for _ in 0..120 {
+            let since = std::time::Instant::now();
+            while since.elapsed() < Duration::from_secs(120) {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -205,7 +265,9 @@ impl Probe {
                     }
                     Err(_) => {}
                 }
-                std::thread::sleep(Duration::from_secs(1));
+                // The next battle is mostly up within seconds of its time: ask often at first.
+                let pause = if since.elapsed() < Duration::from_secs(20) { 250 } else { 1000 };
+                std::thread::sleep(Duration::from_millis(pause));
             }
         });
         Self {
@@ -324,6 +386,28 @@ mod tests {
         assert_eq!(pending.as_ref().unwrap().ready_at, 3010.);
         NextMatch::announce(&mut pending, query.into(), Some(0.), 2500.).unwrap();
         assert_eq!(pending.unwrap().ready_at, 2500.);
+    }
+    #[test]
+    fn a_tally_belongs_to_the_announced_battle_and_outlives_a_shorter_wait() {
+        let mut receiver = crate::online::receiver::Receiver::new(serde_json::Value::Null);
+        let query = "?map=yard&side=rep&match=0123456789abcdef0123456789abcdef";
+        let tally = |token: &str, ready: u32| serde_json::json!({"type": "next-battle", "match": token, "ready": ready,
+            "players": 2, "counted": true, "pressed": false, "delayMs": 9000, "loading": false}).to_string();
+        receiver.message(true, tally("0123456789abcdef0123456789abcdef", 1).as_bytes(), 0.);
+        assert!(receiver.next_match.is_none() && receiver.error().is_none(), "nothing is announced yet");
+        let mut say = |text: String, now: f64| {
+            receiver.message(true, text.as_bytes(), now);
+            assert!(receiver.error().is_none());
+            let next = receiver.next_match.as_ref().unwrap();
+            (next.tally.ready, next.ready_at, next.wait)
+        };
+        let announced = |delay: u32| serde_json::json!({"type": "match", "query": query, "delayMs": delay}).to_string();
+        assert_eq!(say(announced(10_000), 0.), (0, 10_000., 10_000.));
+        assert_eq!(say(tally("0123456789abcdef0123456789abcdef", 1), 10.).0, 1);
+        assert_eq!(say(tally("1123456789abcdef0123456789abcdef", 2), 20.).0, 1, "another battle's");
+        assert_eq!(say(tally("0123456789abcdef0123456789abcdef", 3), 20.).0, 1, "more ready than there are");
+        assert_eq!(say("{\"type\":\"next-battle\",\"ready\":\"x\"}".into(), 20.).0, 1);
+        assert_eq!(say(announced(3_000), 2_000.), (1, 5_000., 10_000.));
     }
     #[test]
     fn readiness_ignores_the_previous_match() {

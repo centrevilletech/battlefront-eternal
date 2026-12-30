@@ -1387,6 +1387,8 @@ pub struct LiveScoreboardPort {
     /// Set to `true` when the player activates `DONE` on the end-of-match scoreboard.
     pub done_triggered: bool,
     pub next_ready: bool,
+    /// What the results of an online battle say of the next one.
+    next_foot: super::next_battle::Foot,
 }
 
 impl LiveScoreboardPort {
@@ -1435,6 +1437,7 @@ impl LiveScoreboardPort {
             inner,
             done_triggered: false,
             next_ready: !network,
+            next_foot: Default::default(),
         }
     }
 
@@ -1579,7 +1582,10 @@ impl ScoreboardPort for LiveScoreboardPort {
     }
     /// Returns `true` so the end-of-match `DONE` button advances or exits the mission.
     fn can_restart(&self) -> bool {
-        self.next_ready
+        self.next_ready || self.next().is_some_and(|next| next.press)
+    }
+    fn next(&self) -> Option<&bfe_battle_ui::scoreboard::NextFoot> {
+        self.next_foot.foot.as_ref()
     }
     /// Marks `done_triggered = true` when the player activates `DONE` at match end.
     fn restart(&mut self) -> bool {
@@ -4145,6 +4151,7 @@ impl BattleController {
         if let BattleAuthority::Online { client, .. } = &mut self.authority {
             client.poll_rotation();
             self.scoreboard_port.next_ready = client.rotation_ready;
+            self.scoreboard_port.next_foot.update(client.receiver.next_match.as_ref(), client.endpoint.now());
         }
 
         self.step_free_camera(focused);
@@ -4247,7 +4254,7 @@ impl BattleController {
         // detaches the old battle mixer.
         if self.scoreboard_port.done_triggered && !ui_sounds_queued {
             self.scoreboard_port.done_triggered = false;
-            return match &self.authority {
+            return match &mut self.authority {
                 BattleAuthority::InstantAction {
                     request,
                     playlist_index,
@@ -4272,7 +4279,10 @@ impl BattleController {
                         ),
                     }))
                 },
-                BattleAuthority::Online { .. } => Ok(None),
+                BattleAuthority::Online { client, .. } => {
+                    client.ready_for_next();
+                    Ok(None)
+                }
             };
         }
 
@@ -5668,8 +5678,8 @@ impl BattleController {
         // press must not open the pause menu behind it.
         // An online 2004 battle's end table always has a way out, whatever the network does:
         // Escape leaves for the Multiplayer screen (BACK still turns its pages). The 2005 game's
-        // back on its end screens returns from Personal Stats to Team Stats, and on Team Stats
-        // leaves the statistics as DONE does: the player stays for the server's next battle.
+        // back on its end screens returns from Personal Stats to Team Stats; on Team Stats the
+        // player stays for the server's next battle, and only NEXT says they are ready for it.
         if code == "Escape"
             && down
             && !repeat
@@ -5678,9 +5688,7 @@ impl BattleController {
         {
             if self.scoreboard_ctrl.model.family != GameFamily::Swbf2 {
                 self.leave_requested = true;
-            } else if self.scoreboard_ctrl.model.page == BoardPage::Table {
-                self.scoreboard_ctrl.act(ScoreboardAction::Done, &mut self.scoreboard_port, self.height);
-            } else {
+            } else if self.scoreboard_ctrl.model.page != BoardPage::Table {
                 self.scoreboard_ctrl.back(&self.scoreboard_port, self.height);
             }
             return;
@@ -6068,6 +6076,11 @@ impl BattleController {
         let model = &self.scoreboard_ctrl.model;
         (!covered && model.state == BoardState::End && model.family == GameFamily::Swbf1)
             .then(|| self.scoreboard_ctrl.model.page == BoardPage::Table)
+    }
+
+    /// Whether NEXT can be pressed on an online battle's results; none where they have none.
+    pub(super) fn end_board_next(&self) -> Option<bool> {
+        self.scoreboard_port.next().map(|next| next.press)
     }
 
     /// A controller's face button over that table ([`ScoreboardController::pad`]); false when it

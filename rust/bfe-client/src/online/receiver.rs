@@ -1832,6 +1832,9 @@ impl Receiver {
                 // A refused announcement also ends the one it replaces: nothing pending stays.
                 self.announce_match(bytes, m.query.unwrap_or_default(), m.delay_ms, now);
             }
+            "next-battle" => {
+                if let Some(next) = &mut self.next_match { next.read_tally(bytes); }
+            }
             "ping" => {
                 // A paused receiver retains a bounded heartbeat batch. A full
                 // bank replaces the oldest, just like replaceable receipts.
@@ -1998,6 +2001,9 @@ impl Receiver {
             }
             "match" => {
                 self.announce_match(bytes, m.query.unwrap_or_default(), m.delay_ms, now);
+            }
+            "next-battle" => {
+                if let Some(next) = &mut self.next_match { next.read_tally(bytes); }
             }
             "ping" => {
                 if self.pong_count == self.pongs.len() {

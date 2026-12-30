@@ -410,6 +410,12 @@ On the 2004 page the released controls work as follows.
 the end of the battle's; on DETAILS and AWARDS it still goes back to the
 table. DONE and the 30 s idle still go on to the next battle.
 
+**Online the results have NEXT** in DONE's place (a click, Return, or a
+controller's DONE button). It tells the server you are ready; the next battle
+starts 3 s after everyone is. Beside it the page counts who is ready and the
+seconds left, then names the map that is loading. Esc does not press it and
+neither does the idle timer. A server without NEXT shows the seconds alone.
+
 ## Not the original's
 
 - **What the pages hold** is this port's: its rendering, audio, AI and
