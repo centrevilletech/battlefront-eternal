@@ -1843,7 +1843,9 @@ impl Swbf2GotoWorld for World<'_> {
         self.w.space.is_none()
             && crate::battle::f4_tail::enhanced(&self.w.battle)
             && self.w.event_rules().and_then(|rules| rules.ctf()).is_none()
-            && self.objective_area(unit, point)
+            // The order keeps the objective's height, even across floors.
+            // Posts without a capture region draw offsets around the post itself.
+            && self.objective_approach_radius(unit, point).is_some()
     }
     fn objective_area(&self, unit: &NavUnit, point: Vec3) -> bool {
         let store = &self.w.sim.store;
@@ -2074,11 +2076,11 @@ fn enhanced_post_walk_requires_the_assigned_ground_post_and_excludes_flag_battle
     let mut arena = Arena::build_ai(&[soldier], ArenaRules::Goals(Vec::new()), true, 2.);
     let w = &mut arena.w;
     let store = &mut w.sim.store;
-    let centre = [80., 0., 0.];
+    let centre = [80., 12., 0.];
     let post = store.post.insert(Post {
         active: true,
         team: 2.,
-        position: centre,
+        position: [80., -6., 0.],
         capture: Some(Built {
             r#type: RegionType::Cylinder,
             center: centre,
@@ -2097,19 +2099,34 @@ fn enhanced_post_walk_requires_the_assigned_ground_post_and_excludes_flag_battle
     let mut nav = Navigation::new(Nav::empty(Default::default()), 1);
     let class = nav.class(ClassDef::default());
     let actor = nav.register(store, handle, class).unwrap();
-    let unit = NavUnit::new(actor.0, kind::SOLDIER, Vec3::default());
-    let point = Vec3::new(81., 0., 1.);
+    let mut env = super::tests::phase::NavigationEnvironment { now: 0. };
+    let unit = project(w, &nav.classes, &nav.actors, actor, &mut env).unwrap();
+    assert_eq!(unit.kind, kind::SOLDIER);
+    let point = Vec3::new(81., 12., 1.);
     let world = World {
         w, classes: &nav.classes, actors: &nav.actors,
         random: &mut RandomState::new(1),
-        env: &mut super::tests::phase::NavigationEnvironment { now: 0. },
+        env: &mut env,
         jet: true,
     };
     f4_tail::set_enhanced(&mut world.w.battle, false);
     assert!(!world.enhanced_post_walk(&unit, point));
     f4_tail::set_enhanced(&mut world.w.battle, true);
+    let speed = unit.soldier.unwrap().max_speed.unwrap();
+    assert_eq!(world.objective_approach_radius(&unit, point), Some(0.5 * speed));
     assert!(world.enhanced_post_walk(&unit, point));
-    assert!(!world.enhanced_post_walk(&unit, Vec3::new(90., 0., 0.)));
-    world.w.event_rules_mut().unwrap().admit_ctf(Some(Box::new(Ctf::new(vec![], vec![]))));
+    assert!(!world.enhanced_post_walk(&unit, Vec3::new(90., 12., 0.)));
+    let panel = Vec3::new(77., -6., 3.);
+    assert!(!world.enhanced_post_walk(&unit, panel));
+
+    // Without a capture region both axes may be up to 3 m from the post.
+    // The order must match the lower post while the soldier stays at y=0.
+    world.w.sim.store.post.get_mut(post).unwrap().capture = None;
+    assert_eq!(world.objective_approach_radius(&unit, panel), Some(10.));
+    assert!(world.enhanced_post_walk(&unit, panel));
     assert!(!world.enhanced_post_walk(&unit, point));
+    assert!(!world.enhanced_post_walk(&unit, Vec3::new(76.9, -6., 3.)));
+    assert!(!world.enhanced_post_walk(&unit, Vec3::new(77., -6., 3.1)));
+    world.w.event_rules_mut().unwrap().admit_ctf(Some(Box::new(Ctf::new(vec![], vec![]))));
+    assert!(!world.enhanced_post_walk(&unit, panel));
 }

@@ -35,6 +35,7 @@ pub(in crate::ai::nav) struct TestWorld {
     min_clear_above_y: f64,
     /// Every walk goes into the soldier's own objective area.
     objective: bool,
+    enhanced_post_walk: bool,
     /// The drop check finds no rays left in the tick (it cannot tell unless forced); the forced checks made.
     no_drop_rays: bool,
     forced_drops: usize,
@@ -69,6 +70,7 @@ impl TestWorld {
             no_work: Vec::new(),
             min_clear_above_y: f64::NEG_INFINITY,
             objective: false,
+            enhanced_post_walk: false,
             no_drop_rays: false,
             forced_drops: 0,
             forced_left: usize::MAX,
@@ -164,6 +166,9 @@ impl GotoWorld for TestWorld {
 }
 
 impl Swbf2GotoWorld for TestWorld {
+    fn enhanced_post_walk(&self, _unit: &NavUnit, _point: Vec3) -> bool {
+        self.enhanced_post_walk
+    }
     fn objective_area(&self, _unit: &NavUnit, _point: Vec3) -> bool {
         self.objective
     }
@@ -1742,6 +1747,54 @@ fn soldiers_share_the_exit_allowance_until_the_next_tick() {
     assert_eq!(state.exit_work.count, 0.);
     state.barrier_search.step(barriers, &mut state.exit_work);
     assert!(state.barrier_search.finished && state.barrier_search.success);
+}
+
+#[path = "../../../../tests/support/walled_room.rs"]
+mod walled_room;
+
+#[test]
+fn a_queued_post_walk_needs_both_eligibility_and_exit_work() {
+    let parsed = json::parse_bytes(&walled_room::streamed_route()).unwrap();
+    for (eligible, spent) in [(false, false), (true, true), (true, false)] {
+        let mut nav = MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap();
+        nav.prepare_owned();
+        nav.store.reserve_paths(8);
+        let mut world = TestWorld::new(7);
+        world.enhanced_post_walk = eligible;
+        let mut unit = make_soldier(1, Vec3::new(0., 0., -5.), false);
+        let mut walk = Swbf2GroundGoto::new(nav.new_control());
+        let state = nav.swbf2.as_mut().unwrap();
+        state.begin_tick(1);
+        if spent {
+            state.exit_work.count = state.exit_work.cap;
+        }
+        let before = state.exit_work.count;
+        let goal = Vec3::new(0., 0., 60.);
+        nav.swbf2_ground_goto(&mut walk, &mut unit, &mut world, goal, GotoMode::Route);
+        let state = nav.swbf2.as_ref().unwrap();
+        assert_eq!(state.legs[walk.control].unwrap().queued_arc, Some(1));
+        if eligible && !spent {
+            assert!(state.exit_work.count > before);
+            assert!(state.barrier_search.finished && state.barrier_search.success);
+            continue;
+        }
+        assert_eq!(state.exit_work.count, before);
+        assert!(!state.barrier_search.finished);
+        // The original line stays queued. Live lookahead must stop it and
+        // request another route as the soldier approaches the front wall.
+        let dt = 1. / 60.;
+        for step in 0..=90 {
+            unit.position.z = -5. + f64::from(step) * 0.1;
+            nav.swbf2_control_update(walk.control, dt, &mut unit, &mut world);
+            if nav.swbf2.as_ref().unwrap().legs[walk.control].unwrap().barrier_blocked {
+                break;
+            }
+        }
+        assert!(nav.swbf2.as_ref().unwrap().legs[walk.control].unwrap().barrier_blocked);
+        nav.swbf2.as_mut().unwrap().begin_tick(2);
+        nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
+        assert_eq!(nav.swbf2.as_ref().unwrap().route_starts[2], 2);
+    }
 }
 
 #[test]
