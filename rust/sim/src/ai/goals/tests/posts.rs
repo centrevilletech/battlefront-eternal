@@ -226,19 +226,25 @@ fn soldiers_of_two_friendly_teams_share_one_defense() {
     println!("a defense of two teams: 8 defenders, left {left} times, fewest {fewest}");
     assert!(left > 0, "four of the eight are the defense, the others are free to leave");
     assert!(fewest >= 4, "never fewer than four, had {fewest}");
-    // The same eight on their way elsewhere, the locals nearer.
-    let mut bots: Vec<_> = (0..4).map(|i| soldier(3.0, 34.0, f64::from(i) * 3.0 - 4.5)).collect();
-    bots.extend((0..4).map(|i| soldier(1.0, 42.0, f64::from(i) * 3.0 - 4.5)));
-    let mut arena = battle(false, true, &bots);
-    let home = add_post(&mut arena, 1.0, 0.0, 0.0, 12.0);
-    let enemy = add_post(&mut arena, 2.0, 130.0, 0.0, 12.0);
-    for i in 0..8 { send(&mut arena, i, enemy); }
-    befriend_locals(&mut arena, 1.0);
-    arena.activate();
-    for _ in 0..70 { step_under_attack(&mut arena, home); }
-    let (locals, own) = (count(&arena, 0..4, home), count(&arena, 4..8, home));
-    println!("called from two teams: {locals} locals and {own} of the owner's");
-    assert_eq!((locals, own), (4, 0), "one call for both teams takes the nearest four");
+    // The same eight on their way elsewhere, first the locals nearer and then the owner's.
+    for (locals_x, own_x, nearest) in [(34.0, 42.0, (4, 0)), (42.0, 34.0, (0, 4))] {
+        let mut bots: Vec<_> = (0..4).map(|i| soldier(3.0, locals_x, f64::from(i) * 3.0 - 4.5)).collect();
+        bots.extend((0..4).map(|i| soldier(1.0, own_x, f64::from(i) * 3.0 - 4.5)));
+        let mut arena = battle(false, true, &bots);
+        let home = add_post(&mut arena, 1.0, 0.0, 0.0, 12.0);
+        let enemy = add_post(&mut arena, 2.0, 130.0, 0.0, 12.0);
+        for i in 0..8 { send(&mut arena, i, enemy); }
+        befriend_locals(&mut arena, 1.0);
+        arena.activate();
+        // A call reaches only bots who have thought, and the post makes no other for ten seconds.
+        arena.run(5);
+        let ready = (in_state(&arena, 0..8, state::OBJECTIVE), count(&arena, 0..8, enemy));
+        assert_eq!(ready, (8, 8), "both teams are free to come before the attack");
+        for _ in 0..70 { step_under_attack(&mut arena, home); }
+        let (locals, own) = (count(&arena, 0..4, home), count(&arena, 4..8, home));
+        println!("called from two teams: {locals} locals and {own} of the owner's");
+        assert_eq!((locals, own), nearest, "one call for both teams takes the nearest four");
+    }
 }
 
 /// Of five free soldiers on the way to an enemy post, those called back to one under attack. Four bots of `guard`
