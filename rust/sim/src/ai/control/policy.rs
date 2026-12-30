@@ -258,7 +258,7 @@ pub fn accepts_target(
                     // 25 m and otherwise keeps capturing.
                     let gap = super::agents::horizontal_distance_sq(w.position(target), w.position(unit));
                     let far = if input.stops_within > 0. {
-                        !(gap < input.stops_within * input.stops_within)
+                        gap.is_nan() || gap >= input.stops_within * input.stops_within
                     } else {
                         !input.swbf2 && !(gap < 20. * 20.)
                     };

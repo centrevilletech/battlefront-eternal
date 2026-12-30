@@ -459,10 +459,10 @@ fn a_column_that_is_all_in_the_fight_breaks_off_and_pushes_together() {
             let mut advanced: Vec<(u32, usize)> = Vec::new();
             for tick in 0..60 * 60u32 {
                 arena.step_one();
-                for bot in 0..6 {
-                    if marching(&arena, bot) != Some(Task::Push) { push[bot] = None; continue; }
+                for (bot, current) in push.iter_mut().enumerate() {
+                    if marching(&arena, bot) != Some(Task::Push) { *current = None; continue; }
                     let away = from_post(&arena, bot);
-                    let (wave, start) = *push[bot].get_or_insert((tally(&arena).pushes, away));
+                    let (wave, start) = *current.get_or_insert((tally(&arena).pushes, away));
                     if start - away >= 3.0 && !advanced.contains(&(wave, bot)) { advanced.push((wave, bot)); }
                 }
                 if began.is_none() && (0..6).any(|i| marching(&arena, i).is_some()) { began = Some(tick / 60); }

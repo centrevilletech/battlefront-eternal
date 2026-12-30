@@ -82,7 +82,7 @@ impl AttackTrace {
 
     /// Reads the world after a tick; only every tenth counts.
     pub fn sample(&mut self, w: &World, tick: u32) {
-        if tick % 10 != 0 {
+        if !tick.is_multiple_of(10) {
             return;
         }
         let store = &w.sim.store;
@@ -110,14 +110,14 @@ impl AttackTrace {
                 let p = body.position();
                 for (i, r) in posts.iter().enumerate() {
                     let Some(post) = store.post.get(*r) else { continue };
-                    if post.team != 0.0 && side(post.team) == side(c.team) && (post.position[0] - p.x).hypot(post.position[2] - p.z) < 30.0 && counts(unit, *r) {
+                    if post.team != 0.0 && side(post.team) == side(c.team) && v8math::hypot(post.position[0] - p.x, post.position[2] - p.z) < 30.0 && counts(unit, *r) {
                         home[i] += 1;
                     }
                 }
                 let at = objective.and_then(|i| store.post.get(posts[i]).map(|post| (i, post)));
                 if let Some((i, post)) = at.filter(|(i, post)| post.active && post.capture.is_some() && side(post.team) != side(c.team) && side(c.team) != 0.0 && counts(unit, posts[*i])) {
                     let (dx, dz) = (p.x - post.position[0], p.z - post.position[2]);
-                    now.near = dx.hypot(dz) < NEAR;
+                    now.near = v8math::hypot(dx, dz) < NEAR;
                     now.inside = crate::battle::posts::contains(post, &p);
                     now.reached |= now.inside;
                     let task = core.and_then(|core| core.objectives.attacks.marches.iter().find(|m| m.character == index && m.post == i).map(|m| m.task));
@@ -135,7 +135,7 @@ impl AttackTrace {
                         if post.neutralize > 0.0 || post.progress > 0.0 && post.toward == own { attack.meter.get_or_insert(tick); }
                         if now.inside && !(was.inside && was.objective == objective) {
                             attack.entry.get_or_insert(tick);
-                            let eighth = ((dz.atan2(dx) / std::f64::consts::FRAC_PI_4).round() as i32).rem_euclid(8);
+                            let eighth = (v8math::round(v8math::atan2(dz, dx) / std::f64::consts::FRAC_PI_4) as i32).rem_euclid(8);
                             attack.doors[eighth as usize] += 1;
                             // The march ends with the entry, up to a second later; or just before this look.
                             if now.round || was.round && was.objective == objective {
@@ -156,7 +156,7 @@ impl AttackTrace {
             self.switched += u32::from(given_up && was.objective.is_some_and(|i| !changed[i] && store.post.get(posts[i]).is_some_and(|p| side(p.team) != side(c.team))));
             self.soldiers[index] = now;
         }
-        if tick % 60 == 0 {
+        if tick.is_multiple_of(60) {
             for (i, r) in posts.iter().enumerate() {
                 if store.post.get(*r).is_some_and(|p| p.active && p.team != 0.0 && p.neutralize > 0.0) {
                     self.threatened += 1;
@@ -166,7 +166,11 @@ impl AttackTrace {
         }
         for attack in &mut self.open {
             let owner = store.post.get(posts[attack.post]).map_or(0.0, |p| side(p.team));
-            if attack.taken.is_none() {
+            if let Some(taken) = attack.taken {
+                if owner != attack.side && attack.held.is_none() {
+                    attack.held = Some(tick - taken);
+                }
+            } else {
                 if owner == attack.side { attack.taken = Some(tick); }
                 let near = self.soldiers.iter().filter(|s| s.alive && s.near && s.objective == Some(attack.post) && side(s.team) == attack.side).count();
                 attack.most = attack.most.max(near);
@@ -177,8 +181,6 @@ impl AttackTrace {
                         attack.marches[i] = attack.marches[i].max(on);
                     }
                 }
-            } else if owner != attack.side && attack.held.is_none() {
-                attack.held = Some(tick - attack.taken.unwrap());
             }
         }
         let mut at = 0;

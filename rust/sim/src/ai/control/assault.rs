@@ -637,7 +637,7 @@ impl Core {
                 let Some((_, position)) = self.attacker(w, character, post, side) else { continue };
                 let Some(lane) = w.nav_lane(position) else { continue };
                 let until = now + v8math::max(30.0, v8math::min(100.0, lane.cost / 5.0 + 20.0));
-                sent += usize::from(self.march_starts(w, character, (side, post), Task::Flank, &lane, until, now));
+                sent += usize::from(self.march_starts(w, character, (side, post), Task::Flank, &lane, now..until));
             }
             self.objectives.attacks.attacks[at].sent = sent;
             self.objectives.attacks.tally.flanks += u32::from(sent > 0);
@@ -664,14 +664,14 @@ impl Core {
                 let Some(rally) = w.nav_rally(position, RALLY) else { continue };
                 let mut lane = Lane::default();
                 lane.steps.push(Step { at: rally, reach: 5.0 });
-                gathered += u32::from(self.march_starts(w, character, (side, post), Task::Gather, &lane, now + GATHERING, now));
+                gathered += u32::from(self.march_starts(w, character, (side, post), Task::Gather, &lane, now..now + GATHERING));
             }
             self.objectives.attacks.tally.gathers += u32::from(gathered > 0);
         }
     }
 
     fn march_starts<W: AiWorld + ?Sized>(
-        &mut self, w: &mut W, character: usize, (side, post): (f64, usize), task: Task, lane: &Lane, until: f64, now: f64,
+        &mut self, w: &mut W, character: usize, (side, post): (f64, usize), task: Task, lane: &Lane, interval: std::ops::Range<f64>,
     ) -> bool {
         if self.controller_of_character(character).is_none() || !self.can_set_out(character) {
             return false;
@@ -682,7 +682,8 @@ impl Core {
             return false;
         }
         marches.push(March {
-            character, post, side, task, steps: lane.steps, next: 0, until, there: false, nearest: f64::INFINITY, nearer_at: now, tries: 0,
+            character, post, side, task, steps: lane.steps, next: 0, until: interval.end,
+            there: false, nearest: f64::INFINITY, nearer_at: interval.start, tries: 0,
         });
         self.sets_out(w, character, post);
         true
@@ -733,7 +734,7 @@ impl Core {
         }
         let mut pushed = 0;
         for &(_, character) in pushers.iter() {
-            pushed += u32::from(self.march_starts(w, character, (side, post), Task::Push, &Lane::default(), now + PUSHING, now));
+            pushed += u32::from(self.march_starts(w, character, (side, post), Task::Push, &Lane::default(), now..now + PUSHING));
         }
         while let Some(left) = self.objectives.attacks.marches.iter().position(|m| m.side == side && m.post == post && m.task == Task::Gather) {
             self.march_ends(w, left);
