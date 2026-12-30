@@ -93,7 +93,7 @@ pub struct TouchButton {
 pub struct Layout {
     size: [f64; 2],
     unit: f64,
-    steers: bool,
+    seat: Seat,
     buttons: [Option<TouchButton>; PLACES.len()],
 }
 
@@ -124,7 +124,7 @@ impl Layout {
         Self {
             size: [w, h],
             unit,
-            steers: seat.is_some(),
+            seat,
             buttons,
         }
     }
@@ -135,7 +135,7 @@ impl Layout {
 
     /// Whether there is a stick (and a view to turn).
     pub fn steers(&self) -> bool {
-        self.steers
+        self.seat.is_some()
     }
 
     pub fn stick_radius(&self) -> f64 {
@@ -229,7 +229,7 @@ impl TouchPad {
     /// The screen as it is now. When play stops, the fingers that were playing are forgotten: held
     /// through a menu, they neither press it nor act again when it closes.
     pub fn arrange(&mut self, layout: Layout, playing: bool) {
-        if !playing || !layout.steers {
+        if !playing || !layout.steers() || layout.seat != self.layout.seat {
             self.contacts.retain(|c| c.role == Role::Pointer);
         }
         self.layout = layout;
@@ -335,13 +335,19 @@ impl TouchPad {
             return Act::Press(PadKey::Start);
         } else if let Some(key) = button {
             Role::Button(key)
-        } else if !self.layout.steers {
+        } else if !self.layout.steers() {
             return Act::None;
         } else if self.layout.on_stick(at) {
             Role::Stick(self.layout.stick_middle(at))
         } else {
             Role::Look
         };
+        // Duplicate down reports for a held button must not create more fire edges.
+        if matches!(role, Role::Button(_))
+            && self.contacts.iter().any(|c| c.id == id && c.role == role)
+        {
+            return Act::None;
+        }
         // The newest finger has the role. One whose end the system never reported cannot keep it.
         self.contacts.retain(|c| c.id != id && !c.role.same(role));
         self.contacts.push(Contact {

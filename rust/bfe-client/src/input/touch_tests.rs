@@ -549,9 +549,9 @@ fn the_finger_that_ends_a_mouse_grab_fires_at_most_once() {
 }
 
 // Death opens a menu only after a moment, and a new life in the same seat may come without one.
-// Fingers are held through both as a mouse button or a trigger is.
+// A dead player has no touch seat, even before the spawn screen appears.
 #[test]
-fn fingers_through_a_death_hold_on_and_press_nothing_again() {
+fn fingers_from_a_previous_life_cannot_move_or_fire_after_respawn() {
     for game in [Swbf1, Swbf2] {
         for menu in [false, true] {
             let mut s = Screen::new(game, FOOT);
@@ -560,18 +560,19 @@ fn fingers_through_a_death_hold_on_and_press_nothing_again() {
             s.to(1, [STICK[0], 300.]);
             s.down(2, fire);
             assert_eq!(s.sample().0 .0.primary_count, 1);
-            // The dying moment: no overlay, so commands are still taken.
+            s.seat = None;
             s.play(true);
             assert_eq!(s.sample().0 .0.primary_count, 0);
             if menu {
                 s.play(false);
             }
+            s.seat = Some((game, FOOT));
             s.play(true);
             let (commands, _) = s.sample();
             let what = format!("{game:?} menu {menu}");
             assert_eq!(commands.0.primary_count, 0, "{what}");
-            assert_eq!(holds(&commands, Held::Primary), !menu, "{what}");
-            assert_eq!(holds(&commands, Held::Forward), !menu, "{what}");
+            assert!(!holds(&commands, Held::Primary), "{what}");
+            assert!(!holds(&commands, Held::Forward), "{what}");
             s.up(1);
             s.up(2);
             assert_eq!(s.sample().0 .0.held, 0, "{what}");
@@ -700,4 +701,48 @@ fn every_control_fits_and_none_overlap_in_any_window() {
     // A phone-sized window's buttons are a share of it; a large monitor's stop growing.
     let radius = |size, scale| Layout::new(size, scale, Some((Swbf1, FOOT))).unit;
     assert!(radius([640, 360], 1.) < 22. && radius([3840, 2160], 1.) == UNIT_POINTS);
+}
+
+#[test]
+fn a_repeated_begin_for_the_same_contact_is_not_another_shot() {
+    let mut s = Screen::new(Swbf2, FOOT);
+    let fire = s.button(PadKey::Rt);
+    s.down(1, fire);
+    s.down(1, fire);
+    assert_eq!(s.sample().0 .0.primary_count, 1);
+    s.up(1);
+    assert!(!holds(&s.sample().0, Held::Primary));
+}
+
+#[test]
+fn changing_seats_does_not_turn_a_run_into_full_throttle() {
+    let mut s = Screen::new(Swbf2, FOOT);
+    s.down(1, STICK);
+    s.to(1, [STICK[0], 100.]);
+    assert!(holds(&s.sample().0, Held::Forward));
+    s.seat = Some((Swbf2, ControlContext::Starfighter));
+    s.play(true);
+    assert_eq!(s.sample().0 .2.pad_axes, [0.; 4]);
+    s.to(1, STICK);
+    assert_eq!(s.sample().0 .2.pad_axes, [0.; 4]);
+}
+
+#[test]
+fn many_fingers_share_one_fire_button_and_the_mouse_press_limit() {
+    let mut s = Screen::new(Swbf1, FOOT);
+    let fire = s.button(PadKey::Rt);
+    for id in 1..=100 {
+        s.down(id, fire);
+    }
+    assert_eq!(s.pad.contacts.len(), 1);
+    for id in 1..100 {
+        s.up(id);
+    }
+    let (commands, _) = s.sample();
+    assert_eq!(commands.0.primary_count, crate::input::MAX_FIRE);
+    assert!(holds(&commands, Held::Primary));
+    s.up(100);
+    let (commands, _) = s.sample();
+    assert!(!holds(&commands, Held::Primary));
+    assert_eq!(commands.0.primary_count, 0);
 }

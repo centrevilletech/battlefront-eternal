@@ -16,10 +16,19 @@ use winit::{
     event_loop::ActiveEventLoop,
 };
 
+// Two seats can use the same controls. A new life can also start without a spawn menu.
+#[derive(PartialEq)]
+struct PlayerSeat {
+    life: [f64; 3],
+    vehicle: [f64; 2],
+    mount: Option<(u32, u32, usize)>,
+}
+
 #[derive(Default)]
 pub(super) struct TouchScreen {
     pub(super) enabled: bool,
     pad: TouchPad,
+    owner: Option<PlayerSeat>,
     /// A finger holds the left mouse button over a menu.
     pressing: bool,
     /// The event being handled is one this file made for that finger.
@@ -125,15 +134,30 @@ impl StandaloneWindowApp {
     /// A window event before anything else reads it; true when it was a finger's and is done with.
     pub(super) fn touch_event(&mut self, event: &WindowEvent, el: &ActiveEventLoop) -> bool {
         let WindowEvent::Touch(touch) = event else {
-            if matches!(event, WindowEvent::Focused(false)) {
+            if !self.touch.active() {
+                return false;
+            }
+            if matches!(
+                event,
+                WindowEvent::Focused(false)
+                    | WindowEvent::Occluded(true)
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::ScaleFactorChanged { .. }
+            ) {
                 self.cancel_touches();
-            } else if self.touch.active() && !self.touch.synthetic {
+            } else if !self.touch.synthetic {
                 return self.other_device(event, el);
             }
             return false;
         };
         if !matches!(self.state, AppState::Battle(_)) || self.score_replay.is_some() {
             return false;
+        }
+        if !self.focused
+            || self.hidden
+            || matches!(&self.state, AppState::Battle(b) if b.chat.is_open())
+        {
+            return true;
         }
         match self.touch.pad.meet(touch.phase) {
             Meet::Stale => return true,
@@ -218,12 +242,27 @@ impl StandaloneWindowApp {
     }
 
     fn arrange_touch(&mut self) -> Seat {
-        let seat = match &self.state {
-            AppState::Battle(b) if b.scene.spectator.is_none() && b.playback.is_none() => {
-                Some((b.authority.family(), b.controller_context()))
+        let (seat, owner) = match &self.state {
+            AppState::Battle(b)
+                if b.scene.spectator.is_none()
+                    && b.playback.is_none()
+                    && b.authority.receiver().own.alive =>
+            {
+                let receiver = b.authority.receiver();
+                let own = &receiver.own;
+                let owner = PlayerSeat {
+                    life: [receiver.epoch, own.id, own.generation],
+                    vehicle: [own.vehicle, own.vehicle_generation],
+                    mount: own.mount,
+                };
+                (Some((b.authority.family(), b.controller_context())), Some(owner))
             }
-            _ => None,
+            _ => (None, None),
         };
+        if self.touch.owner.is_some() && self.touch.owner != owner {
+            self.cancel_touches();
+        }
+        self.touch.owner = owner;
         let scale = self.window.as_ref().map_or(1., |w| w.scale_factor());
         let playing = self.touch_plays();
         self.touch
@@ -243,6 +282,7 @@ impl StandaloneWindowApp {
 
     /// Lets go of everything without acting on it (focus lost, or the system took the touches).
     fn cancel_touches(&mut self) {
+        self.touch.owner = None;
         self.touch.pad.clear();
         if let AppState::Battle(battle) = &mut self.state {
             battle.input.release_touch();
