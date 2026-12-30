@@ -5110,6 +5110,10 @@ impl Core {
             weights.push(weight);
         }
         if list.is_empty() {
+            // With no other post to go for, one beyond the defense stays with it.
+            if let Some(post) = previous.filter(|&post| leaves && self.enhanced_threatened(w, post, team)) {
+                return Some(post);
+            }
             return self.classic_select(w, d, character, exclude_previous, previous);
         }
         // distances

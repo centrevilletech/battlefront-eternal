@@ -89,9 +89,9 @@ sees on the HUD; no hidden enemy count is read.
 
 The patrol asks every 5 s whether its post is now a spawn point, and draws
 another when it is. At a post under attack the same number of defenders stay
-instead, those nearest to it (`Core::enhanced_holds`). The others may go to
-another post if there is one to take, and so does everyone once the attack is
-over.
+instead, those nearest to it (`Core::enhanced_holds`). The others go to
+another post, or stay too if there is none to take. Everyone moves on once the
+attack is over.
 
 Classic only answers once the post has gone neutral: up to 5 of the first 10
 bots found within 60 m, for each team friendly to the last owner. Enhanced

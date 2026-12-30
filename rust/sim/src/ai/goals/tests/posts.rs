@@ -220,6 +220,20 @@ fn enhanced_soldiers_beyond_the_defense_a_post_needs_are_free_to_leave_it() {
 }
 
 #[test]
+fn soldiers_beyond_the_defense_stay_when_there_is_no_other_post_to_go_for() {
+    for swbf2 in [false, true] {
+        let bots: Vec<_> = (0..9).map(|i| soldier(1.0, f64::from(i % 3) * 3.0 - 3.0, f64::from(i / 3) * 3.0 - 3.0)).collect();
+        let mut arena = battle(swbf2, true, &bots);
+        let home = add_post(&mut arena, 1.0, 0.0, 0.0, 12.0);
+        add_post(&mut arena, 1.0, 45.0, 0.0, 12.0);
+        for i in 0..9 { send(&mut arena, i, home); }
+        arena.activate();
+        for _ in 0..900 { step_under_attack(&mut arena, home); }
+        assert_eq!(count(&arena, 0..9, home), 9, "swbf2 {swbf2}: nobody is left without a post");
+    }
+}
+
+#[test]
 fn a_soldier_in_a_post_under_attack_does_not_leave_it_to_those_still_on_their_way() {
     for (swbf2, called, x) in [(false, 4, 75.0), (true, 6, 110.0)] {
         let mut bots = vec![soldier(1.0, 0.0, 0.0)];
