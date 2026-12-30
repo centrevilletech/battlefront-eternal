@@ -51,19 +51,17 @@ mod automatically:
     **F6** gives up your soldier to spectate. Free Camera works without the patch.
   - The patch's **Fake Console** and its commands are unavailable. Eternal
     reads the patch's mission lists and draws its own in-match menus.
-  - **Battle HUD.** The r130 ZIP keeps the look of the game's own HUD and only
-    adds places for more mod weapon icons, so nothing looks different with it
-    on. Older v1.3 releases offered a "New Hud" with blue panels behind the
-    weapons and the reinforcement counts. Conversion Pack 2.0 carries a copy
-    that it leaves off. To use it:
-    1. Install the Conversion Pack, then find `mods/swbf2-conversion-pack/source/backups/`
-       in your Battlefront Eternal data folder.
-    2. Copy `ingame.lvl` from there into a new, empty folder with a name you
-       will recognize, such as `Old v1.3 HUD`.
-    3. Choose that folder in **ADD A MOD** and keep it after the v1.3 Patch and
-       the Conversion Pack in the load order.
+  - **Battle HUD.** The r130 ZIP keeps the game's usual HUD and adds support
+    for more mod weapon icons. Older releases offered blue panels behind the
+    weapons and reinforcement counts. Conversion Pack 2.0 includes them but
+    leaves them off.
+    1. Install Conversion Pack 2.0 and open its `source/backups/` folder under
+       [`mods/swbf2-conversion-pack/`](#where-mods-live-on-disk-and-how-to-remove-one).
+    2. Copy just `ingame.lvl` into a new empty folder, such as `Old v1.3 HUD`.
+    3. Choose that folder in **ADD A MOD**. Enable it after the v1.3 Patch
+       and the Conversion Pack in the load order.
 
-    Turn that mod off to get the normal HUD back.
+    Turn that mod off to restore the usual HUD.
 - **Mods made for BF2 Game Extension (2005).** Some newer mods use functions
   that BF2 Game Extension adds to the original game. Battlefront Eternal never
   installs or runs that extension. During preparation it checks for calls to

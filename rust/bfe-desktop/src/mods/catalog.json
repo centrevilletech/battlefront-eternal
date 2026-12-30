@@ -178,7 +178,7 @@
         "Get it from its page: ModDB mirror page with a short lived token",
         "Add ConvoPackInstaller.exe directly for 2.0. The separate 2.2 update and gameplay have not been verified.",
         "Enable the Unofficial v1.3 Patch ZIP before this mod. The old patch utility in the 2.0 installer is skipped.",
-        "The blue HUD panels of the older v1.3 patch come with the 2.0 installer but stay off. To use them, copy ingame.lvl from this mod's source/backups folder into an empty folder, add that folder with ADD A MOD and keep it last in the load order.",
+        "For the older blue HUD, copy ingame.lvl from this mod's source/backups folder into an empty folder. Use ADD A MOD to add that folder and enable it after the patch and the pack.",
         "Large together with other map packs: the 2005 game's 500 mission limit is a stock limit, not ours, but mission lists get long"
       ]
     },
@@ -475,7 +475,7 @@
       "test_status": "works-with-gaps",
       "gaps": [
         "Battlefront Eternal reads the patch's mission list and draws its own menus, so replacement menu screens and controls have no effect",
-        "The battle display looks the same with this patch on. Revision 130 keeps the game's own HUD and only adds places for more mod weapon icons. The blue HUD panels of older v1.3 releases are not in it. The Mods guide explains how to add them from the Conversion Pack.",
+        "Revision 130 keeps the stock battle HUD and adds support for more weapon icons. For the older blue panels, see the Conversion Pack 2.0 entry.",
         "Enable the patch before dependent add-ons in load order. Some custom modes and campaign missions still need scripting functions that the engine does not implement.",
         "Use the zip, never the installer program offered in the same release"
       ]

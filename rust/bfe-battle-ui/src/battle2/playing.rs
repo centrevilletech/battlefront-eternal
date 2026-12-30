@@ -1321,16 +1321,24 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
         ],
     ];
     for (index, (slot, [name, ammo, mesh, infinite, backdrop, model])) in slots.iter().zip(SIGNALS).enumerate() {
-        let Some(slot) = slot else { continue };
-        let first = p.surface.batch_mut().count;
         let layout = &p.catalog.layout;
+        let panel = layout.named(backdrop);
+        // A panel enabled at spawn belongs to the player even with no weapon in this slot.
+        // A HUD can put it on the opposite edge from the group that holds it.
+        let on_spawn = panel.is_some_and(|w| w.enable.eq_ignore_ascii_case("player1.spawn"));
+        let first = p.surface.batch_mut().count;
+        let role = if index == 0 { Instrument::Primary } else { Instrument::Secondary };
         // Larger `ZOrder` lies further back: backdrop, weapon, count, infinity.
-        if let Some(w) = layout.named(backdrop) {
-            // A mod's HUD can set one as a panel at the far edge of the screen from its group.
+        if let Some(w) = panel.filter(|_| slot.is_some() || on_spawn) {
             let own = bfe_render::hud_model2::pin(w.at);
-            p.place(if own[1] + w.pin[1] == 1. && own[1] != w.pin[1] { own } else { w.pin });
+            let opposite = (own[1] - w.pin[1]).abs() == 1.;
+            p.place(if on_spawn && opposite { own } else { w.pin });
             p.model(&w.mesh, w.at, w.scale, w.color);
         }
+        let Some(slot) = slot else {
+            p.mark_instrument(first, role);
+            continue;
+        };
         let age = slot.changed_at.filter(|&start| start <= tick).map(|start| age_ticks(start, tick, f));
         let art = layout.mesh(mesh, slot.icon);
         if let Some(w) = layout.mesh_info(model, art) {
@@ -1348,7 +1356,6 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
             p.place(w.pin);
             p.model(&w.mesh, w.at, w.scale, w.color);
         }
-        let role = if index == 0 { Instrument::Primary } else { Instrument::Secondary };
         p.mark_instrument(first, role);
         if let Some(label) = layout.binding("text", name) {
             let opacity = if label.enable.is_empty() {

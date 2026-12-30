@@ -601,13 +601,14 @@ fn an_equipment_mesh_uses_its_projected_art_ahead_of_its_diffuse_bitmap() {
 fn a_backdrop_across_the_screen_from_its_weapon_row_keeps_to_its_own_edge() {
     // The old v1.3 patch's HUD: the weapon row's group at the bottom left holds a panel for the
     // corner and one for the middle of the top edge.
-    let layout = Layout::read(br#"{"file":"1playerhud","entries":[
+    let panel = r#"{"file":"1playerhud","entries":[
         {"name":"group","values":["rack"],"children":[{"name":"position","values":[0,1,0,"Viewport"]},
             {"name":"Model3D","values":["player1weapon1backdrop"],"children":[{"name":"Mesh","values":["tray"]},{"name":"position","values":[0.1,-0.1,0,"Viewport"]}]},
-            {"name":"Model3D","values":["player1weapon2backdrop"],"children":[{"name":"Mesh","values":["lid"]},{"name":"position","values":[0.5,-1,0,"Viewport"]}]}]}]}"#.as_slice(),
+            {"name":"Model3D","values":["player1weapon2backdrop"],"children":[{"name":"Mesh","values":["lid"]},{"name":"EventEnable","values":["player1.spawn"]},{"name":"position","values":[0.5,-1,0,"Viewport"]}]}]}]}"#;
+    let layout = |view: &str| Layout::read(view.as_bytes(),
         br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
     let mut cat = Catalog::default();
-    cat.layout = layout;
+    cat.layout = layout(panel);
     for name in ["tray", "lid"] {
         cat.bounds.insert(name.into(), [-0.2, -0.2, 0.2, 0.2]);
     }
@@ -642,16 +643,36 @@ fn a_backdrop_across_the_screen_from_its_weapon_row_keeps_to_its_own_edge() {
         slots: [Some(slot), Some(slot)],
         reticle: "",
     });
-    s.draw(&mut surface, &v, [1920., 768.], 0.);
-    let centre = |texture: u32| {
-        let first = surface.batch.draws.iter().find(|d| d.texture == texture).unwrap().first / 6 * 12;
-        let quad = &surface.batch.position[first..first + 12];
-        // The surface is 1024 units wide whatever the window.
-        [((quad[0] + quad[6]) * 0.5 + 512.) * 1.875, 384. - (quad[1] + quad[4]) * 0.5]
-    };
-    let near = |a: [f32; 2], b: [f32; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1);
-    assert!(near(centre(720), [102.4, 691.2]), "{:?}", centre(720));
-    assert!(near(centre(721), [960., 0.]), "{:?}", centre(721));
+    for width in [1024., 768. * 16. / 9., 768. * 21. / 9., 768. * 32. / 9.] {
+        for secondary in [Some(slot), None] {
+            surface.batch.begin();
+            v.body.as_mut().unwrap().slots[1] = secondary;
+            s.draw(&mut surface, &v, [width, 768.], 0.);
+            let centre = |texture: u32| {
+                let first = surface.batch.draws.iter().find(|d| d.texture == texture).unwrap().first / 6 * 12;
+                let quad = &surface.batch.position[first..first + 12];
+                // The surface is 1024 units wide whatever the window.
+                [((quad[0] + quad[6]) * 0.5 + 512.) * width as f32 / 1024., 384. - (quad[1] + quad[4]) * 0.5]
+            };
+            let near = |a: [f32; 2], b: [f32; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1);
+            assert!(near(centre(720), [102.4, 691.2]), "{:?}", centre(720));
+            assert!(near(centre(721), [width as f32 / 2., 0.]), "{:?}", centre(721));
+        }
+    }
+    // A weapon-bound backdrop in another layout still follows its group and its slot.
+    s.catalog.layout = layout(&panel.replace("player1.spawn", "player1.weapon2.mesh"));
+    for secondary in [Some(slot), None] {
+        surface.batch.begin();
+        v.body.as_mut().unwrap().slots[1] = secondary;
+        s.draw(&mut surface, &v, [2048., 768.], 0.);
+        let lid = surface.batch.draws.iter().find(|d| d.texture == 721);
+        assert_eq!(lid.is_some(), secondary.is_some());
+        if let Some(d) = lid {
+            let first = d.first / 6 * 12;
+            let x = &surface.batch.position[first..first + 12];
+            assert!(((x[0] + x[6]) * 0.5 + 256.).abs() < 0.1);
+        }
+    }
 }
 
 #[test]
