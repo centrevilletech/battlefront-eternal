@@ -959,6 +959,17 @@ impl MissionLauncher {
     }
 }
 
+/// The name and emblem of the faction with this side code.
+pub(super) fn faction(side: &str) -> (&'static str, &'static str) {
+    match side {
+        "rep" => ("REPUBLIC", "com_icon_republic"),
+        "cis" => ("CIS", "com_icon_cis"),
+        "all" => ("REBEL ALLIANCE", "com_icon_alliance"),
+        "imp" => ("GALACTIC EMPIRE", "com_icon_imperial"),
+        _ => ("", ""),
+    }
+}
+
 impl LiveSpawnPort {
     /// The authority lists the player's eligible posts. A team preview
     /// uses ownership until that team's own list arrives.
@@ -1015,13 +1026,6 @@ impl LiveSpawnPort {
             .find(|c| c.team == 2)
             .map(|c| c.side.as_str())
             .unwrap_or(if is_gcw { "imp" } else { "cis" });
-        let faction = |side: &str| match side {
-            "rep" => ("REPUBLIC", "com_icon_republic"),
-            "cis" => ("CIS", "com_icon_cis"),
-            "all" => ("REBEL ALLIANCE", "com_icon_alliance"),
-            "imp" => ("GALACTIC EMPIRE", "com_icon_imperial"),
-            _ => ("", ""),
-        };
         let (name1, logo1) = faction(side1);
         let (name2, logo2) = faction(side2);
 
@@ -1627,6 +1631,8 @@ pub enum BattleAuthority {
         launch: MultiplayerLaunch,
         /// Public display name from admission. The launch ID can be a private address.
         server_name: Option<String>,
+        /// The identity the server proved when it was joined.
+        server_id: String,
         /// The game the battle belongs to, as the server's reply named it.
         family: GameFamily,
         /// Mission map identifier reported by `/info`.
@@ -1797,6 +1803,7 @@ pub struct BattleController {
     pub(super) options_viewpoint: bool,
     /// The pause menu's bug report sheet: the player's message and its send.
     pub(super) bug: super::bug_report::BugSheet,
+    pub(super) manage: super::host_manage::ManageView,
     /// The bug report sheet was up on the last frame.
     bug_sheet_up: bool,
     pub(super) pause_page: super::page_pause::PagePause,
@@ -1842,7 +1849,7 @@ pub struct BattleController {
     /// When the last `prediction:` line was written (battle seconds).
     prediction_logged: f64,
     /// Escape on an online battle's end table: leave for the Multiplayer screen.
-    leave_requested: bool,
+    pub(super) leave_requested: bool,
     watch_available: bool,
     switch_role: bool,
     seek_receiver: Option<Box<Receiver>>,
@@ -2527,6 +2534,14 @@ impl BattleController {
             _ => None,
         }
     }
+    /// The server's identity and this player's own on it.
+    pub(super) fn online_identities(&self) -> Option<(String, String)> {
+        match &self.authority {
+            BattleAuthority::Online { server_id, client, .. } =>
+                Some((server_id.clone(), client.endpoint.identity.iter().map(|b| format!("{b:02x}")).collect())),
+            _ => None,
+        }
+    }
     pub fn hand_over_sit_out(&mut self) -> Option<(crate::online::sitout::SitOut, MultiplayerLaunch)> {
         match &mut self.authority {
             BattleAuthority::Online { client, launch, .. } => client.hand_over().map(|session| (session, launch.clone())),
@@ -2595,6 +2610,7 @@ impl BattleController {
             BattleAuthority::Online {
                 launch,
                 server_name: bfe_desktop::presence::server_name(&server_info.name),
+                server_id: server_info.id.clone(),
                 family: chosen.family,
                 map_id,
                 era: era.clone(),
@@ -2769,6 +2785,7 @@ impl BattleController {
             options_open: false,
             options_viewpoint: false,
             bug: Default::default(),
+            manage: Default::default(),
             bug_sheet_up: false,
             pause_page,
             page_battle,

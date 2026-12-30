@@ -4152,6 +4152,219 @@ fn healthz_advances_and_reports_waiting_for_min_players_bot_hold_and_empty_serve
     }
 }
 
+/// A service of the 2005 yard and the 2004 fixture map, and its game port.
+fn managed_service(dir: PathBuf) -> (StartupService, SocketAddr) {
+    let root = minimal_content_dir(&dir);
+    let later = bfe_family::GameFamily::Swbf2.content_dir(&root);
+    common::invented_battle(&later);
+    // A second map to change to: the same ground under another name.
+    let (yard, field) = (later.join("maps/yard"), later.join("maps/field"));
+    fs::create_dir_all(&field).unwrap();
+    for file in fs::read_dir(&yard).unwrap().map(|file| file.unwrap()).filter(|file| file.path().is_file()) {
+        fs::copy(file.path(), field.join(file.file_name())).unwrap();
+    }
+    let map = fs::read_to_string(yard.join("map.json")).unwrap();
+    fs::write(field.join("map.json"), map.replace("\"name\":\"yard\"", "\"name\":\"field\"").replace("maps/yard", "maps/field")).unwrap();
+    let game = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = game.local_addr().unwrap();
+    drop(game);
+    ServerConfig {
+        data: root.to_string_lossy().into_owned(),
+        rotation: vec!["swbf2/yard:cw:duel".into(), "swbf2/field:cw:duel".into()],
+        game_port: Some(address.port()),
+        discovery: false,
+        master: String::new(),
+        ..Default::default()
+    }
+    .save_to_dir(&dir)
+    .unwrap();
+    let service = StartupService::spawn(dir);
+    wait_playing(&service, "swbf2/yard:cw:duel", "");
+    (service, address)
+}
+
+/// Waits until `entry` plays under another match than `before`; its match.
+fn wait_playing(service: &StartupService, entry: &str, before: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        if let Ok(status) = service.status() {
+            let battle = &status["battle"];
+            if status["multiplayerReady"] == true && battle["pending"] == false && battle["entry"] == entry && battle["match"] != before {
+                return battle["match"].as_str().unwrap().to_string();
+            }
+        }
+        assert!(Instant::now() < deadline, "{}", fs::read_to_string(service.directory.join("service.log")).unwrap());
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn game_port_http(address: SocketAddr, request: &str) -> String {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    response
+}
+
+fn join_duel(service: &StartupService, address: SocketAddr, seed: u8) -> Endpoint {
+    use bfe_sim::wire::revisions::{Request, Supports, SUPPORTS};
+    let response = game_port_http(address, "GET /info HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
+    let info: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let query = bfe_content::mission::Query::parse(info["query"].as_str().unwrap());
+    let request = Request { mode: "duel".into(), map: query.get("map").to_string(), token: query.get("match").to_string(), supports: Supports::of(SUPPORTS) };
+    let hello = json!({
+        "name":"Same Name", "protocol":layout_contract::PROTOCOL, "profile":layout_contract::PROFILE,
+        "simulation":layout_contract::SIMULATION, "content":info["fingerprint"], "battle":request.json()
+    });
+    let identity = ServerIdentity::load(&service.directory).unwrap();
+    let mut client = Endpoint::connect(&address.to_string(), Identity::from_seed([seed; 32]),
+        identity.inner.id, &serde_json::to_vec(&hello).unwrap()).unwrap();
+    client.establish(Duration::from_secs(4), &mut |_, _, _, _| {}).unwrap();
+    client
+}
+
+fn connection_numbers(service: &StartupService) -> Vec<(String, u32)> {
+    let status = operator_request(&service.directory, &json!({"action":"status"}), service.port).unwrap();
+    status["players"].as_array().unwrap().iter()
+        .map(|p| (p["id"].as_str().unwrap().to_string(), p["connectionNumber"].as_u64().unwrap().try_into().unwrap())).collect()
+}
+
+#[test]
+fn a_joined_player_cannot_forge_the_operators_requests() {
+    let (service, address) = managed_service(temp_dir("manage-forged"));
+    let token = fs::read_to_string(service.directory.join("operator-token")).unwrap();
+    let playing = wait_playing(&service, "swbf2/yard:cw:duel", "");
+    let mut victim = join_duel(&service, address, 41);
+    let number = connection_numbers(&service)[0].1;
+    let victim_id = connection_numbers(&service)[0].0.clone();
+    let forged = [
+        json!({"type":"change-battle", "action":"change-battle", "step":"skip", "match":playing}),
+        json!({"type":"match", "query":"?map=nab2&side=rep", "delayMs":0}),
+        json!({"type":"admin", "action":"stop"}),
+        json!({"type":"kick", "action":"kick", "id":victim_id, "connection":number}),
+        json!({"type":"chat", "text":format!("/admin kick {number}")}),
+        json!({"type":"player-command", "text":format!("/admin kick {number}")}),
+    ];
+    for (seed, message) in (50u8..).zip(&forged) {
+        // A fresh player each: a message the game does not know may cost him his own connection.
+        let mut player = join_duel(&service, address, seed);
+        for lane in [Lane::Events, Lane::Bulk] {
+            let _ = player.send(lane, true, message.to_string().as_bytes());
+        }
+        let until = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < until {
+            let _ = player.pump(&mut |_, _, bytes, _| {
+                assert!(!String::from_utf8_lossy(bytes).contains(token.trim()));
+            });
+            let _ = victim.pump(&mut |_, _, _, _| {});
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        player.close(0, b"leaving");
+        let _ = player.flush();
+    }
+    // Neither the game port nor a wrong or missing token opens the operator endpoint.
+    let body = json!({"action":"change-battle", "step":"skip", "match":playing}).to_string();
+    let post = |auth: &str| format!("POST /admin HTTP/1.1\r\nHost: test\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    let good = format!("Authorization: Bearer {}\r\n", token.trim());
+    assert!(!game_port_http(address, &post(&good)).contains("200 OK"));
+    let operator = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), service.port);
+    for auth in ["", "Authorization: Bearer \r\n", &format!("Authorization: Bearer {}\r\n", "0".repeat(64))] {
+        assert!(game_port_http(operator, &post(auth)).starts_with("HTTP/1.1 401"));
+    }
+    assert!(!game_port_http(address, "GET /info HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n").contains(token.trim()));
+    let status = service.status().unwrap();
+    assert_eq!((&status["battle"]["match"], &status["battle"]["pending"]), (&json!(playing), &json!(false)));
+    assert!(connection_numbers(&service).contains(&(victim_id, number)), "the player named in the forged kick stays");
+}
+
+#[test]
+fn a_kick_hits_the_selected_connection_and_never_its_replacement() {
+    let (service, address) = managed_service(temp_dir("manage-kick"));
+    let mut first = join_duel(&service, address, 42);
+    let (id, old) = connection_numbers(&service)[0].clone();
+    first.close(0, b"leaving");
+    let _ = first.flush();
+    let until = Instant::now() + Duration::from_secs(6);
+    while !connection_numbers(&service).is_empty() {
+        assert!(Instant::now() < until, "the player never left");
+        let _ = first.pump(&mut |_, _, _, _| {});
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut again = join_duel(&service, address, 42);
+    let (same, new) = connection_numbers(&service)[0].clone();
+    assert!(same == id && new != old);
+    let kick = |connection: u32| operator_request(&service.directory,
+        &json!({"action":"kick", "id":id, "connection":connection, "reason":"Removed by the host."}), service.port);
+    assert_eq!(kick(old).unwrap_err(), bfe_server::operator::PLAYER_LEFT);
+    assert_eq!(connection_numbers(&service), [(id.clone(), new)]);
+    kick(new).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !connection_numbers(&service).is_empty() {
+        assert!(Instant::now() < until, "the kick did nothing");
+        let _ = again.pump(&mut |_, _, _, _| {});
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(kick(new).is_err());
+}
+
+#[test]
+fn the_operator_changes_battles_once_per_request_and_hosts_again_on_the_same_port() {
+    let (yard, field) = ("swbf2/yard:cw:duel", "swbf2/field:cw:duel");
+    let (mut service, address) = managed_service(temp_dir("manage-battles"));
+    let change = |service: &StartupService, step: &str, entry: Option<&str>, seen: &str| {
+        let mut command = json!({"action":"change-battle", "step":step, "match":seen});
+        if let Some(entry) = entry { command["entry"] = json!(entry); }
+        operator_request(&service.directory, &command, service.port)
+    };
+    let first = wait_playing(&service, yard, "");
+    // What cannot be played is refused while the battle goes on.
+    for entry in ["swbf2/nowhere:cw:duel", "swbf1/nab2:rep", "../x"] {
+        assert!(change(&service, "play", Some(entry), &first).is_err(), "{entry}");
+    }
+    assert!(change(&service, "previous", None, &first).is_err());
+    assert_eq!(service.status().unwrap()["battle"]["pending"], false);
+    // Clicked twice, and once more when the next battle plays: one change.
+    assert_eq!(change(&service, "skip", None, &first).unwrap()["entry"], field);
+    assert!(change(&service, "skip", None, &first).is_err());
+    let second = wait_playing(&service, field, &first);
+    assert!(change(&service, "skip", None, &first).is_err());
+    assert_eq!(service.status().unwrap()["battle"]["match"], second.as_str());
+    // A battle played once in between: the rotation goes on after it.
+    change(&service, "queue", Some(field), &second).unwrap();
+    let battle = service.status().unwrap()["battle"].clone();
+    assert_eq!((&battle["once"], &battle["next"], &battle["resume"], &battle["previous"]), (&json!(true), &json!(field), &json!(yard), &json!(yard)));
+    change(&service, "previous", None, &second).unwrap();
+    let third = wait_playing(&service, yard, &second);
+    change(&service, "restart", None, &third).unwrap();
+    let fourth = wait_playing(&service, yard, &third);
+    change(&service, "skip", None, &fourth).unwrap();
+    wait_playing(&service, field, &fourth);
+    assert_eq!(service.status().unwrap()["battle"]["once"], false);
+    // Shut down: the player there is told, and at once another server takes the same port.
+    let mut player = join_duel(&service, address, 43);
+    operator_request(&service.directory, &json!({"action":"stop"}), service.port).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    let (mut told, mut closed) = (false, None);
+    while closed.is_none() || service.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < until, "the server did not stop, or said nothing: {closed:?}");
+        let _ = player.pump(&mut |_, _, bytes, _| told |= String::from_utf8_lossy(bytes).contains("This server is shutting down."));
+        closed = player.connection.as_ref().and_then(|c| c.closed)
+            .map(|c| (usize::try_from(c.code).unwrap(), String::from_utf8_lossy(c.reason()).into_owned()));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(told);
+    assert_eq!(closed, Some((bfe_transport::layout::close_code::SHUTDOWN, "server stopping".into())));
+    assert!(service.child.wait().unwrap().success());
+    let next = temp_dir("manage-battles-again");
+    let mut config = ServerConfig::load_checked(&service.directory).unwrap();
+    config.rotation = vec![field.into()];
+    config.save_to_dir(&next).unwrap();
+    let again = StartupService::spawn(next);
+    wait_playing(&again, field, "");
+    assert!(game_port_http(address, "GET /info HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n").contains("200 OK"));
+}
+
 // The build plays both games: what refuses a 2005 rotation is game data that
 // is not prepared, never the game itself.
 #[test]

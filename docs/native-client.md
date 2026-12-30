@@ -155,7 +155,15 @@ SET GAME OPTIONS -> LAUNCH`):
   are appended to `<state>/hosting.log` (mode `0600`, truncated automatically
   when exceeding 8 MiB). The bearer token in `<state>/operator-token` (mode
   `0600`) authenticates `POST http://127.0.0.1:18460/admin` requests (`status`,
-  `stop`, `restart`, `kick`, `ban`, `unban`).
+  `stop`, `restart`, `change-battle`, `kick`, `ban`, `unban`).
+- **MANAGE SERVER** in the battle's pause menu shows only when the server the
+  player is on proved the identity of the one this computer hosts. It shows the
+  server, its battle, players and next map, and offers SKIP TO NEXT MAP,
+  RESTART BATTLE, PREVIOUS MAP, CHANGE MAP (PLAY NOW or PLAY NEXT), PLAYERS
+  (KICK) and SHUT DOWN SERVER. Each asks first, names the battle, player or
+  server, and has CANCEL lit. Every request goes to the loopback `/admin`
+  endpoint with the server's token; a joined player has neither. LEAVE SERVER
+  leaves the server running, and closing the game asks as before.
 - **Keep-running and attach behavior**: When the user closes the client while a
   hosted server is active, `HostController::close_prompt` supplies the 3-button
   confirmation dialog (`"Hosted server is running"`, `"Other players can keep

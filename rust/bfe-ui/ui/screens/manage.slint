@@ -1,0 +1,231 @@
+// MANAGE SERVER in the battle's pause menu: the server and what its host can do, the maps he can
+// change to, and the players he can remove. The client fills the model and takes every press.
+import { Theme } from "../theme.slint";
+import { Motion, MotionClock } from "../motion.slint";
+import { PageButton, ButtonVariant } from "../components/button.slint";
+import { PageList, ListEntry } from "../components/list.slint";
+import { PageTitle, PageText, TextRole } from "../components/typography.slint";
+import { Surface } from "../components/surface.slint";
+import { BattlePauseActionModel } from "../components/battle-widgets.slint";
+
+export struct ManageFact { label: string, value: string }
+
+export global ManageModel {
+    // The page open, or under the open question: "" | "overview" | "maps" | "players".
+    in-out property <string> page: "";
+    in-out property <[ManageFact]> facts;
+    in-out property <[BattlePauseActionModel]> rows;
+    // The maps and the battles of the chosen one, or the players (first alone).
+    in-out property <[ListEntry]> first;
+    in-out property <[ListEntry]> second;
+    in-out property <int> first-selected: -1;
+    in-out property <int> second-selected: -1;
+    // The part of the page the keys are on: maps, battles, PLAY NOW, PLAY NEXT; players, KICK.
+    in-out property <int> focus: 0;
+    in-out property <bool> can-act;
+    in-out property <string> note;
+    in-out property <bool> failed;
+    // The question's buttons.
+    in-out property <string> accept;
+    in-out property <string> cancel;
+    callback focused(int);
+    callback chosen(int, int);
+    callback pressed(int);
+}
+
+component ListHeading inherits Text {
+    in property <float> weight: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: root.weight;
+    font-family: Theme.font-family;
+    font-size: 0.82 * Theme.list-font-size;
+    font-weight: 700;
+    letter-spacing: 0.1 * self.font-size;
+    color: Theme.bfe-text-dim;
+    overflow: elide;
+}
+
+component ManageAction inherits PageButton {
+    in property <int> part;
+    in property <bool> leaving;
+    height: max(34px, min(46px, 4.6 * Theme.vh));
+    variant: ButtonVariant.small;
+    disabled: !ManageModel.can-act;
+    highlighted: ManageModel.focus == root.part;
+    selected => { if (!root.leaving) { ManageModel.focused(root.part); } }
+    activated => { if (!root.leaving) { ManageModel.pressed(root.part); } }
+}
+
+component ManageOverview inherits Rectangle {
+    in property <bool> leaving;
+    in property <bool> interactive;
+    property <length> gap: Theme.bfe-gap;
+    property <length> row-height: min(Theme.button-height, (root.height - 6.5 * root.gap) / 6);
+    property <length> side: 0.5 * (root.width - 3 * Theme.vw);
+
+    Surface {
+        x: 0px; y: 0px;
+        width: root.side;
+        height: min(root.height, 6 * root.row-height + 6.5 * root.gap);
+        facts := VerticalLayout {
+            x: Theme.label-inset; y: min(Theme.label-inset, 2 * Theme.vh);
+            width: parent.width - 2 * self.x;
+            height: parent.height - 2 * self.y;
+            alignment: space-between;
+            for fact in ManageModel.facts : HorizontalLayout {
+                spacing: Theme.list-font-size;
+                ListHeading { text: fact.label; wrap: word-wrap; }
+                Text {
+                    text: fact.value;
+                    min-width: 0px;
+                    preferred-width: 0px;
+                    horizontal-stretch: 2.4;
+                    font-family: Theme.font-family;
+                    font-size: Theme.list-font-size;
+                    font-weight: 700;
+                    letter-spacing: 0.04 * self.font-size;
+                    color: Theme.bfe-text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+    for row[i] in ManageModel.rows : PageButton {
+        x: root.width - root.side;
+        y: i * (root.row-height + root.gap) + (i == 5 ? 1.5 * root.gap : 0px);
+        width: root.side;
+        height: root.row-height;
+        label: row.label;
+        disabled: !row.enabled;
+        highlighted: row.highlighted;
+        interactive: root.interactive;
+        motion-leaving: root.leaving;
+        selected => { if (!root.leaving) { ManageModel.focused(i); } }
+        activated => { if (!root.leaving) { ManageModel.pressed(i); } }
+    }
+}
+
+component ManageMaps inherits Rectangle {
+    in property <bool> leaving;
+    in property <bool> interactive;
+    property <length> side: 0.5 * (root.width - 2 * Theme.vw);
+    property <length> list-y: 1.6 * Theme.list-font-size;
+    ListHeading { x: Theme.label-inset; y: 0px; width: root.side - self.x; text: Theme.localized("MAP"); }
+    ListHeading { x: root.width - root.side + Theme.label-inset; y: 0px; width: root.side - Theme.label-inset; text: Theme.localized("MODE AND ERA"); }
+    PageList {
+        x: 0px; y: root.list-y;
+        width: root.side;
+        height: max(0px, now.y - self.y - 1.5 * Theme.vh);
+        disabled: !root.interactive;
+        // The map's name and its game's year.
+        columns: [5, 1];
+        entries: ManageModel.first;
+        model-focus: true;
+        list-focused: ManageModel.focus == 0;
+        selected-index <=> ManageModel.first-selected;
+        chosen(i) => { ManageModel.chosen(0, i); }
+    }
+    PageList {
+        x: root.width - root.side; y: root.list-y;
+        width: root.side;
+        height: max(0px, now.y - self.y - 1.5 * Theme.vh);
+        disabled: !root.interactive;
+        columns: [1];
+        entries: ManageModel.second;
+        model-focus: true;
+        list-focused: ManageModel.focus == 1;
+        selected-index <=> ManageModel.second-selected;
+        chosen(i) => { ManageModel.chosen(1, i); }
+    }
+    now := ManageAction {
+        x: root.width / 2 - self.width - Theme.vw;
+        y: root.height - self.height;
+        min-btn-width: min(root.side, 260px);
+        part: 2;
+        label: Theme.localized("PLAY NOW");
+        interactive: root.interactive;
+        leaving: root.leaving;
+    }
+    ManageAction {
+        x: root.width / 2 + Theme.vw;
+        y: now.y;
+        min-btn-width: min(root.side, 260px);
+        part: 3;
+        label: Theme.localized("PLAY NEXT");
+        interactive: root.interactive;
+        leaving: root.leaving;
+    }
+}
+
+component ManagePlayers inherits Rectangle {
+    in property <bool> leaving;
+    in property <bool> interactive;
+    property <[float]> weights: [3, 2.2, 1, 1, 2.2];
+    HorizontalLayout {
+        x: 0px; y: 0px; width: parent.width;
+        padding-left: Theme.label-inset; padding-right: Theme.label-inset;
+        spacing: Theme.list-font-size;
+        for text[i] in ["PLAYER", "TEAM", "SCORE", "PING", "CONNECTION"] : ListHeading { text: Theme.localized(text); weight: root.weights[i]; }
+    }
+    PageList {
+        x: 0px; y: 1.6 * Theme.list-font-size;
+        width: root.width;
+        height: max(0px, kick.y - self.y - 1.5 * Theme.vh);
+        disabled: !root.interactive;
+        columns: root.weights;
+        entries: ManageModel.first;
+        model-focus: true;
+        list-focused: ManageModel.focus == 0;
+        selected-index <=> ManageModel.first-selected;
+        chosen(i) => { ManageModel.chosen(0, i); }
+    }
+    kick := ManageAction {
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height;
+        min-btn-width: min(root.width, 280px);
+        part: 1;
+        label: Theme.localized("KICK");
+        interactive: root.interactive;
+        leaving: root.leaving;
+    }
+}
+
+export component PauseManageBody inherits Rectangle {
+    in property <string> page;
+    in property <bool> leaving: false;
+    in property <bool> interactive: true;
+    property <bool> live: root.interactive && !root.leaving;
+    property <length> frame: min(Theme.bfe-page-frame, 1160px);
+    clock := MotionClock {}
+    property <bool> goes: root.leaving || clock.leaving;
+    property <bool> moves: root.goes || clock.entering;
+
+    heading := PageTitle {
+        x: (root.width - self.width) / 2;
+        y: 7 * Theme.vh;
+        title: Theme.localized(root.page == "maps" ? "CHANGE MAP" : root.page == "players" ? "PLAYERS" : "MANAGE SERVER");
+        motion-leaving: root.leaving;
+    }
+    note := PageText {
+        x: (root.width - self.width) / 2;
+        y: root.height - Theme.frame-bottom - self.height;
+        width: root.frame;
+        height: 2.4 * Theme.note-font-size;
+        role: TextRole.note;
+        wrap: word-wrap;
+        vertical-alignment: center;
+        text: root.leaving ? "" : ManageModel.note;
+        color: ManageModel.failed ? Theme.offer-error : Theme.bfe-note;
+    }
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: heading.y + heading.height + Theme.head-gap;
+        width: root.frame;
+        height: max(0px, note.y - self.y - Theme.vh);
+        opacity: !root.moves ? 1 : root.goes ? 1 - Motion.body-out : Motion.body-in;
+        if root.page == "overview" : ManageOverview { width: 100%; height: 100%; leaving: root.leaving; interactive: root.live; }
+        if root.page == "maps" : ManageMaps { width: 100%; height: 100%; leaving: root.leaving; interactive: root.live; }
+        if root.page == "players" : ManagePlayers { width: 100%; height: 100%; leaving: root.leaving; interactive: root.live; }
+    }
+}

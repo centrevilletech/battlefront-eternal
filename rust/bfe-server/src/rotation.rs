@@ -6,6 +6,38 @@ use bfe_server::{
 };
 use std::time::{Duration, Instant};
 
+/// Which battle comes after the one running. The saved rotation never changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The battle ended: the operator's queued battle if there is one, else the next of the rotation.
+    End,
+    /// The same, before the battle ended.
+    Skip,
+    /// The battle running, again.
+    Restart,
+    /// The last battle played before this one, whatever the order of the rotation.
+    Previous,
+    /// A battle of the operator's choice, once: the rotation goes on after it.
+    Play(String),
+}
+
+/// What plays: an entry of the rotation, or one battle put in between, after which the
+/// rotation goes on from `index`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Place {
+    index: usize,
+    once: Option<String>,
+}
+
+impl Place {
+    fn entry<'a>(&'a self, config: &'a ServerConfig) -> &'a str {
+        self.once.as_deref().or_else(|| config.rotation.get(self.index).map(String::as_str)).unwrap_or_default()
+    }
+}
+
+/// The battles kept to go back to.
+const PLAYED: usize = 64;
+
 pub struct PendingMatch {
     pub config: ServerConfig,
     pub family: bfe_family::GameFamily,
@@ -13,6 +45,8 @@ pub struct PendingMatch {
     pub token: String,
     pub delay_ms: u64,
     at: Instant,
+    step: Step,
+    place: Place,
 }
 
 /// The default wait after a 2005 battle: its result shown and faded (7.6 s and 1 s), then its
@@ -21,8 +55,23 @@ pub const SWBF2_END_MS: u32 = 7_600 + 1_000 + 30_000;
 
 #[derive(Default)]
 pub struct Rotation {
-    index: usize,
+    now: Place,
     next: Option<PendingMatch>,
+    queued: Option<String>,
+    played: Vec<Place>,
+}
+
+/// The rotation as the operator sees it: entries as the rotation writes them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Outlook {
+    pub entry: String,
+    /// The battle SKIP goes to, or the one announced already.
+    pub next: String,
+    pub previous: Option<String>,
+    /// `next` is a one-off choice; `resume` is where the rotation goes on after it.
+    pub once: bool,
+    pub resume: String,
+    pub pending: bool,
 }
 
 /// The entry from `first` on, in rotation order, that this server has prepared
@@ -91,6 +140,46 @@ impl Rotation {
         self.next.is_some()
     }
 
+    /// Plays `entry` once after the battle running, in place of an earlier such choice.
+    pub fn queue(&mut self, entry: String) {
+        self.queued = Some(entry);
+    }
+
+    /// Drops an announced battle that will not start: the battle running stays the current one.
+    pub fn abandon(&mut self) {
+        self.next = None;
+    }
+
+    pub fn outlook(&self, config: &ServerConfig) -> Outlook {
+        let after = |place: &Place| {
+            let at = present_from(config, (place.index + 1) % config.rotation.len().max(1));
+            config.rotation.get(at).cloned().unwrap_or_default()
+        };
+        let next = self.next.as_ref().map(|next| next.place.clone());
+        let once = next.as_ref().map_or(self.queued.is_some(), |place| place.once.is_some());
+        Outlook {
+            entry: played_entry(&config.data, self.now.entry(config)),
+            next: next.as_ref().map(|place| place.entry(config).to_string())
+                .or_else(|| self.queued.clone()).unwrap_or_else(|| after(&self.now)),
+            previous: self.played.last().map(|place| place.entry(config).to_string()),
+            once,
+            resume: after(next.as_ref().unwrap_or(&self.now)),
+            pending: self.next.is_some(),
+        }
+    }
+
+    fn place(&self, config: &ServerConfig, step: &Step) -> Result<Place, String> {
+        Ok(match step {
+            Step::Restart => self.now.clone(),
+            Step::Previous => self.played.last().cloned().ok_or("No battle was played before this one")?,
+            Step::Play(entry) => Place { index: self.now.index, once: Some(entry.clone()) },
+            Step::End | Step::Skip => match &self.queued {
+                Some(entry) => Place { index: self.now.index, once: Some(entry.clone()) },
+                None => Place { index: present_from(config, (self.now.index + 1) % config.rotation.len()), once: None },
+            },
+        })
+    }
+
     /// A completed round advances; operator restart reloads the current entry.
     /// Match main.js ROTATION_DELAY_MS bounds and RESTART_DELAY_MS exactly.
     pub fn schedule(
@@ -99,15 +188,29 @@ impl Rotation {
         advance: bool,
         now: Instant,
     ) -> Result<&PendingMatch, String> {
+        self.plan(config, if advance { Step::End } else { Step::Restart }, now)
+    }
+
+    pub fn plan(&mut self, config: &ServerConfig, step: Step, now: Instant) -> Result<&PendingMatch, String> {
         if self.next.is_some() {
             return Err("Battle rotation already scheduled".into());
         }
         if config.rotation.is_empty() {
             return Err("No battle in the rotation".into());
         }
-        let index = present_from(config, (self.index + usize::from(advance)) % config.rotation.len());
+        let mut place = self.place(config, &step)?;
+        if place.once.is_none() {
+            place.index = present_from(config, place.index);
+        }
         let mut active = config.clone();
-        active.rotation.rotate_left(index);
+        if let Some(entry) = &place.once {
+            // The rotation shown with it goes on from the battle after this one.
+            active.rotation.rotate_left((place.index + 1) % config.rotation.len());
+            active.rotation.insert(0, entry.clone());
+            active.rotation.truncate(config.rotation.len().max(PLAYED));
+        } else {
+            active.rotation.rotate_left(place.index);
+        }
         // The battle and its announcement name the era a 2005 entry that left it empty plays.
         active.rotation[0] = played_entry(&active.data, &active.rotation[0]);
         let family = rotation_family(&active.rotation[0]);
@@ -117,12 +220,11 @@ impl Rotation {
             &with_ai_settings(&with_friendly_fire(&query_for_rotation_family(family, &active.rotation[0], &active.ai)?, active.friendly_fire), &active),
             &token,
         );
-        let delay_ms = if advance {
+        let delay_ms = if step == Step::End {
             // A 2005 battle's end shows its result and fades (8.6 s), then its statistics, which
             // the 2005 game leaves after 30 s without input: by default the next battle waits
             // for both. A 2004 battle keeps its 10 s.
-            let finished = config.rotation.get(self.index).map(|entry| rotation_family(entry));
-            let default = if finished == Some(bfe_family::GameFamily::Swbf2) {
+            let default = if rotation_family(self.now.entry(config)) == bfe_family::GameFamily::Swbf2 {
                 SWBF2_END_MS
             } else {
                 10_000
@@ -135,7 +237,6 @@ impl Rotation {
         } else {
             3_000
         };
-        self.index = index;
         Ok(self.next.insert(PendingMatch {
             config: active,
             family,
@@ -143,22 +244,43 @@ impl Rotation {
             token,
             delay_ms,
             at: now + Duration::from_millis(delay_ms),
+            step,
+            place,
         }))
+    }
+
+    /// The announced battle once its time has come.
+    pub fn ready(&self, now: Instant) -> Option<&PendingMatch> {
+        self.next.as_ref().filter(|next| now >= next.at)
     }
 
     /// Take a plan once. Listener teardown and admission run on the service
     /// thread, leaving the operator HTTP listener available during loading.
     pub fn take_ready(&mut self, now: Instant) -> Option<PendingMatch> {
-        if self.next.as_ref().is_some_and(|next| now >= next.at) {
-            self.next.take()
-        } else {
-            None
+        self.ready(now)?;
+        let next = self.next.take()?;
+        let left = std::mem::replace(&mut self.now, next.place.clone());
+        match next.step {
+            Step::Restart => {}
+            Step::Previous => { self.played.pop(); }
+            Step::End | Step::Skip | Step::Play(_) => {
+                if self.played.len() == PLAYED {
+                    self.played.remove(0);
+                }
+                self.played.push(left);
+            }
         }
+        if matches!(next.step, Step::End | Step::Skip) {
+            self.queued = None;
+        }
+        Some(next)
     }
 
-    /// Puts a plan taken back, ready again `at` (a battle held back until it can start).
-    pub fn hold(&mut self, next: PendingMatch, at: Instant) {
-        self.next = Some(PendingMatch { at, ..next });
+    /// Holds the announced battle back until `at` (it cannot start yet).
+    pub fn postpone(&mut self, at: Instant) {
+        if let Some(next) = &mut self.next {
+            next.at = at;
+        }
     }
 }
 
@@ -288,13 +410,13 @@ mod tests {
         let mut none = config(&["swbf1/cor1:rep:conquest", "swbf2/kam9:gcw:hunt"]);
         skip_missing_first(&mut none);
         assert_eq!(none.rotation[0], "swbf1/cor1:rep:conquest");
-        let mut rotation = Rotation { index: 1, next: None };
+        let mut rotation = Rotation { now: Place { index: 1, once: None }, ..Rotation::default() };
         assert!(ends(&mut rotation, &none).starts_with("?map=cor1&side=rep"));
 
         let mut released = config(&["swbf1/kam9:rep:conquest", "swbf1/nab2:rep:conquest"]);
         skip_missing_first(&mut released);
         assert_eq!(released.rotation[0], "swbf1/kam9:rep:conquest");
-        let mut rotation = Rotation { index: 1, next: None };
+        let mut rotation = Rotation { now: Place { index: 1, once: None }, ..Rotation::default() };
         assert!(ends(&mut rotation, &released).starts_with("?map=kam9&side=rep"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -334,5 +456,74 @@ mod tests {
         set.rotation_delay_ms = Some(12_000);
         let mut rotation = Rotation::default();
         assert_eq!(rotation.schedule(&set, true, now).unwrap().delay_ms, 12_000);
+    }
+
+    fn play(rotation: &mut Rotation, config: &ServerConfig, step: Step) -> String {
+        let now = Instant::now();
+        rotation.plan(config, step, now).unwrap();
+        rotation.take_ready(now + Duration::from_secs(60)).unwrap().config.rotation[0].clone()
+    }
+
+    #[test]
+    fn previous_returns_to_the_battle_last_played_in_a_shuffled_rotation() {
+        let mut config = ServerConfig {
+            rotation: ["a", "b", "c", "d"].iter().map(|map| format!("swbf1/{map}:rep:conquest")).collect(),
+            randomize: true,
+            ..ServerConfig::default()
+        };
+        // Dealt b, c, d, a.
+        randomize_order(&mut config, |_| 0);
+        let entry = |map: &str| format!("swbf1/{map}:rep:conquest");
+        let mut rotation = Rotation::default();
+        assert_eq!(rotation.outlook(&config).previous, None);
+        assert!(rotation.plan(&config, Step::Previous, Instant::now()).is_err());
+        assert_eq!(play(&mut rotation, &config, Step::Skip), entry("c"));
+        assert_eq!(play(&mut rotation, &config, Step::Restart), entry("c"));
+        assert_eq!(rotation.outlook(&config).previous, Some(entry("b")), "a restart is no other battle");
+        assert_eq!(play(&mut rotation, &config, Step::End), entry("d"));
+        assert_eq!(play(&mut rotation, &config, Step::Previous), entry("c"));
+        assert_eq!(play(&mut rotation, &config, Step::Previous), entry("b"));
+        assert!(rotation.plan(&config, Step::Previous, Instant::now()).is_err());
+        assert_eq!(play(&mut rotation, &config, Step::Skip), entry("c"), "the order goes on from there");
+    }
+
+    #[test]
+    fn a_one_off_battle_leaves_the_rotation_where_it_was() {
+        let config = ServerConfig {
+            rotation: ["a", "b", "c"].iter().map(|map| format!("swbf1/{map}:rep:conquest")).collect(),
+            ..ServerConfig::default()
+        };
+        let entry = |map: &str| format!("swbf1/{map}:rep:conquest");
+        let mut rotation = Rotation::default();
+        rotation.queue(entry("x"));
+        let seen = rotation.outlook(&config);
+        assert_eq!((seen.next, seen.once, seen.resume), (entry("x"), true, entry("b")));
+        // Played now: the queued one still follows, then the rotation.
+        assert_eq!(play(&mut rotation, &config, Step::Play(entry("y"))), entry("y"));
+        assert_eq!(rotation.outlook(&config).entry, entry("y"));
+        assert_eq!(play(&mut rotation, &config, Step::Restart), entry("y"));
+        assert_eq!(play(&mut rotation, &config, Step::End), entry("x"));
+        assert!(!rotation.outlook(&config).once);
+        assert_eq!(play(&mut rotation, &config, Step::End), entry("b"));
+        assert_eq!(play(&mut rotation, &config, Step::Previous), entry("x"));
+        assert_eq!(play(&mut rotation, &config, Step::End), entry("b"));
+        assert_eq!(config.rotation.len(), 3);
+    }
+
+    #[test]
+    fn an_abandoned_or_postponed_battle_does_not_move_the_rotation() {
+        let config = ServerConfig {
+            rotation: ["a", "b", "c"].iter().map(|map| format!("swbf1/{map}:rep:conquest")).collect(),
+            ..ServerConfig::default()
+        };
+        let now = Instant::now();
+        let mut rotation = Rotation::default();
+        rotation.plan(&config, Step::Skip, now).unwrap();
+        assert!(rotation.plan(&config, Step::Skip, now).is_err(), "one change at a time");
+        rotation.postpone(now + Duration::from_secs(100));
+        assert!(rotation.take_ready(now + Duration::from_secs(60)).is_none());
+        assert_eq!(rotation.outlook(&config).entry, config.rotation[0]);
+        rotation.abandon();
+        assert_eq!(play(&mut rotation, &config, Step::End), config.rotation[1]);
     }
 }

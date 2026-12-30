@@ -16,6 +16,7 @@ import { InputField, MessageField } from "../components/field.slint";
 import { PageToggle } from "../components/option-row.slint";
 import { Surface } from "../components/surface.slint";
 import { CountMotionModel, SpawnWaveCount } from "../components/spawn-count.slint";
+import { ManageModel, PauseManageBody } from "manage.slint";
 import { ThemePicker } from "main.slint";
 import { OptionsModel, OptionsScreenHost, OptionsModalOverlay } from "options.slint";
 import {
@@ -218,7 +219,7 @@ export global BattleModel {
     in-out property <bool> score-show-right-foot: false;
 
     // Pause menu properties
-    in-out property <string> pause-subscreen: "main"; // "main" | "options" | "playerlist" | "confirm"
+    in-out property <string> pause-subscreen: "main"; // "main" | "options" | "playerlist" | "manage" | "confirm"
     in-out property <[BattlePauseActionModel]> pause-main-rows: [];
     in-out property <int> pause-option-focused: 0;
     in-out property <[ListEntry]> pause-players: [];
@@ -1160,7 +1161,9 @@ component PauseBugReportBody inherits Rectangle {
 
 export component BattlePauseScreen inherits Rectangle {
     property <bool> pause-main-active: !OptionsModel.battle-open
-        && (BattleModel.pause-subscreen == "main" || BattleModel.pause-subscreen == "confirm");
+        && (BattleModel.pause-subscreen == "main" || (BattleModel.pause-subscreen == "confirm" && ManageModel.page == ""));
+    property <bool> pause-manage-active: !OptionsModel.battle-open
+        && (BattleModel.pause-subscreen == "manage" || (BattleModel.pause-subscreen == "confirm" && ManageModel.page != ""));
     property <bool> pause-bug-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "bugreport";
     property <bool> pause-options-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "options";
     property <bool> pause-players-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "playerlist";
@@ -1201,7 +1204,7 @@ export component BattlePauseScreen inherits Rectangle {
             y: 0px;
             width: parent.width;
             height: parent.height;
-            dimmed: BattleModel.pause-subscreen == "playerlist" || BattleModel.pause-subscreen == "bugreport" || OptionsModel.battle-open;
+            dimmed: BattleModel.pause-subscreen == "playerlist" || BattleModel.pause-subscreen == "bugreport" || root.pause-manage-active || OptionsModel.battle-open;
         }
         PageBrand { x: Theme.bfe-edge; y: 2.6 * Theme.vh + 9px; }
 
@@ -1227,6 +1230,19 @@ export component BattlePauseScreen inherits Rectangle {
             z: root.pause-bug-active ? 0 : -1;
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             leaving: !root.pause-bug-active;
+        }
+
+        for name in ["overview", "maps", "players"] : slot := Rectangle {
+            property <bool> active: root.pause-manage-active && ManageModel.page == name;
+            property <string> panel: name == "overview" ? "pause:manage" : "pause:manage-" + name;
+            z: self.active ? 0 : -1;
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            if slot.active || Motion.leaving-panel == slot.panel : PauseManageBody {
+                x: 0px; y: 0px; width: parent.width; height: parent.height;
+                page: name;
+                leaving: !slot.active;
+                interactive: BattleModel.pause-subscreen == "manage" && !BattleModel.theme-picker-open;
+            }
         }
 
         if OptionsModel.battle-open || root.pause-optpage-leaving : OptionsScreenHost {
@@ -1310,8 +1326,8 @@ export component BattleModalScreen inherits Rectangle {
             x: (parent.width - self.width) * 0.5;
             y: (parent.height - self.height) * 0.5;
             message: BattleModel.pause-confirm-message;
-            accept-label: Theme.localized("YES");
-            cancel-label: Theme.localized("NO");
+            accept-label: ManageModel.page != "" ? ManageModel.accept : Theme.localized("YES");
+            cancel-label: ManageModel.page != "" ? ManageModel.cancel : Theme.localized("NO");
             selected-button: BattleModel.pause-confirm-focused-button;
             button-hovered(i) => { if (parent.asking) { BattleModel.pause-confirm-hovered(i); } }
             accepted => { if (parent.asking) { BattleModel.pause-confirm-accepted(); } }

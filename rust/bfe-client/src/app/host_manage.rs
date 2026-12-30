@@ -1,0 +1,379 @@
+//! MANAGE SERVER in the battle's pause menu, for the player whose own computer runs the server:
+//! what the server says of itself, and what the player asks of it, over the operator endpoint
+//! that only this computer reaches with the server's own token. The server decides everything;
+//! this side words the questions and shows the answers. One request at a time, off the frame.
+use super::{battle::BattleController, text_language::caption};
+use bfe_battle_ui::pause::manage::{ManageMap, ManagePage, ManagePerson, ManageRequest, ManageState};
+use bfe_desktop::host::{HostController, HostStatus, HostedPlayer, CANNOT_MANAGE};
+use bfe_family::GameFamily;
+use bfe_shell::{data::ShellData, screens::{host, picker}};
+use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const ON_PAGE: Duration = Duration::from_secs(1);
+const IN_BATTLE: Duration = Duration::from_secs(10);
+/// Told to the player who is kicked.
+const KICK_REASON: &str = "The host removed you from this server.";
+
+/// What the pages show besides [`ManageState`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ManageView {
+    /// Label and value, in reading order.
+    pub(super) facts: Vec<(String, String)>,
+    pub(super) note: String,
+    pub(super) failed: bool,
+    /// The question's buttons.
+    pub(super) accept: String,
+    pub(super) cancel: String,
+}
+
+#[derive(Default)]
+pub(super) struct HostManage {
+    asked: Option<Instant>,
+    busy: Arc<AtomicBool>,
+    latest: Arc<Mutex<Option<HostStatus>>>,
+    job: Option<(ManageRequest, mpsc::Receiver<Result<(), String>>)>,
+    /// The playable maps, read once a visit.
+    maps: Vec<picker::PickMap>,
+    /// The server was told to shut down by this player.
+    stopping: bool,
+}
+
+/// `entry`'s map, era and mode in the menus' words.
+fn words(entry: &str, maps: &[picker::PickMap]) -> (String, String, String) {
+    let (family, rest) = entry.split_once('/').unwrap_or(("swbf1", entry));
+    let family = GameFamily::parse(family).unwrap_or(GameFamily::Swbf1);
+    let mut parts = rest.split(':');
+    let (map, side, mode) = (parts.next().unwrap_or(rest), parts.next().unwrap_or_default(), parts.next().unwrap_or(bfe_family::DEFAULT_MODE));
+    let era = match side {
+        "rep" | "cis" => "cw",
+        "all" | "imp" => "gcw",
+        era => era,
+    };
+    let known = maps.iter().find(|m| m.family == family && m.id == map);
+    let title = known.map(|m| m.name.clone()).or_else(|| match family {
+        GameFamily::Swbf1 => bfe_family::swbf1::map_title(map),
+        GameFamily::Swbf2 => bfe_family::swbf2::map_title(map),
+    }.map(str::to_uppercase)).unwrap_or_else(|| map.to_uppercase());
+    let label = known.and_then(|m| m.modes.iter().find(|m| m.code == mode)).map(|m| m.label.clone())
+        .or_else(|| bfe_family::swbf2::mode_name(mode).map(str::to_uppercase)).unwrap_or_else(|| mode.to_uppercase());
+    (caption(&title).to_string(), caption(&host::era_name(era)).to_string(), caption(&label).to_string())
+}
+
+fn battle_words(entry: &str, maps: &[picker::PickMap]) -> String {
+    let (map, era, mode) = words(entry, maps);
+    format!("{map}, {era}, {mode}")
+}
+
+/// The server's playable list, as the Host page offers it.
+fn playable(maps: &[picker::PickMap]) -> Vec<ManageMap> {
+    let both = [GameFamily::Swbf1, GameFamily::Swbf2].iter().all(|family| maps.iter().any(|map| map.family == *family));
+    maps.iter().filter_map(|map| {
+        let battles: Vec<(String, String)> = host::playable_battles(std::slice::from_ref(map)).iter().map(|battle| {
+            let entry = host::rotation_entry(battle);
+            let (_, era, mode) = words(&entry, maps);
+            (format!("{mode}, {era}"), entry)
+        }).collect();
+        let game = match map.family { _ if !both => "", GameFamily::Swbf1 => "2004", GameFamily::Swbf2 => "2005" };
+        (!battles.is_empty()).then(|| ManageMap { name: caption(&map.name).to_string(), game: game.into(), battles })
+    }).collect()
+}
+
+/// A 2005 battle calls its teams by their side codes.
+fn team_name(team: &str) -> String {
+    match super::battle::faction(&team.to_ascii_lowercase()).0 {
+        "" => caption(&team.to_uppercase()).to_string(),
+        name => caption(name).to_string(),
+    }
+}
+
+fn person(player: &HostedPlayer, own: &str) -> Option<ManagePerson> {
+    let connection = player.connection()?;
+    Some(ManagePerson {
+        id: player.id.clone(),
+        connection,
+        name: player.name.clone(),
+        tag: format!("#{connection} {}", player.key_prefix().chars().take(8).collect::<String>()),
+        team: team_name(player.team()),
+        score: player.score().map_or(String::new(), |(_, _, points)| points.to_string()),
+        ping: player.rtt.map_or(String::new(), |ms| format!("{ms:.0} MS")),
+        own: player.id == own,
+    })
+}
+
+/// The question for `request`, naming what it does and to whom, and its two buttons.
+fn question(request: &ManageRequest, status: &HostStatus, maps: &[picker::PickMap], own: &str) -> Option<(String, &'static str)> {
+    let battle = status.battle.as_ref();
+    let named = |text: &str, entry: &str| caption(text).replace("{battle}", &battle_words(entry, maps));
+    Some(match request {
+        ManageRequest::Change { step, entry, .. } => match (*step, entry) {
+            ("skip", _) => (named("END THIS BATTLE AND PLAY {battle} NOW?", &battle?.next), "PLAY NOW"),
+            ("restart", _) => (named("RESTART {battle} FROM THE BEGINNING?", &battle?.entry), "RESTART"),
+            ("previous", _) => (named("END THIS BATTLE AND GO BACK TO {battle}?", battle?.previous.as_deref()?), "PLAY NOW"),
+            ("play", Some(entry)) => (named("END THIS BATTLE AND PLAY {battle} NOW? THE PLAYLIST GOES ON AFTER IT.", entry), "PLAY NOW"),
+            ("queue", Some(entry)) => (named("PLAY {battle} AFTER THIS BATTLE? THE PLAYLIST GOES ON AFTER IT.", entry), "PLAY NEXT"),
+            _ => return None,
+        },
+        ManageRequest::Kick { connection, .. } => {
+            let player = status.players.iter().find(|player| player.connection() == Some(*connection))?;
+            let tag = person(player, own)?.tag;
+            (caption("KICK {name} ({tag}) FROM THE SERVER?").replace("{tag}", &tag).replace("{name}", &player.name), "KICK")
+        }
+        ManageRequest::ShutDown => {
+            let others = status.players.iter().filter(|player| player.id != own).count();
+            let text = match others {
+                0 => "SHUT DOWN {server}? NO OTHER PLAYER IS CONNECTED.",
+                1 => "SHUT DOWN {server}? 1 OTHER PLAYER WILL BE DISCONNECTED.",
+                _ => "SHUT DOWN {server}? {count} OTHER PLAYERS WILL BE DISCONNECTED.",
+            };
+            let server = status.name.as_deref().unwrap_or_default();
+            (caption(text).replace("{count}", &others.to_string()).replace("{server}", server), "SHUT DOWN")
+        }
+    })
+}
+
+/// The server's refusal in the menu's language, where it has the words.
+fn refusal(error: &str) -> String {
+    match error.strip_prefix("This server cannot play that battle: ") {
+        Some(why) => format!("{} {why}", caption("This server cannot play that battle:")),
+        None => caption(error).to_string(),
+    }
+}
+
+fn send(controller: &HostController, request: &ManageRequest) -> Result<(), String> {
+    match request {
+        ManageRequest::Change { step, entry, seen } => controller.change_battle(step, entry.as_deref(), seen).map(drop),
+        ManageRequest::Kick { id, connection } => controller.kick_connection(id, *connection, KICK_REASON).map(drop),
+        ManageRequest::ShutDown => controller.shut_down(),
+    }
+}
+
+/// Brings the pages up to date with the server.
+fn show(battle: &mut BattleController, status: &HostStatus, maps: &[picker::PickMap], own: &str) {
+    let ManageState { seen, previous, pending, people, .. } = &mut battle.pause_menu.manage;
+    let mut facts = vec![("SERVER", status.name.clone().unwrap_or_default())];
+    if let Some(now) = &status.battle {
+        *seen = now.seen.clone();
+        *previous = now.previous.is_some();
+        *pending = now.pending;
+        let (map, era, mode) = words(&now.entry, maps);
+        facts.extend([("MAP", map), ("ERA", era), ("MODE", mode)]);
+    } else {
+        seen.clear();
+    }
+    facts.push(("PLAYERS", format!("{} / {}", status.players.len(), status.max_players.unwrap_or_default())));
+    if let Some(now) = &status.battle {
+        facts.push(("NEXT MAP", battle_words(&now.next, maps)));
+    }
+    *people = status.players.iter().filter_map(|player| person(player, own)).collect();
+    battle.manage.facts = facts.into_iter().map(|(label, value)| (caption(label).to_string(), value)).collect();
+    battle.pause_menu.settle_manage();
+}
+
+impl HostManage {
+    /// Once a frame of a battle.
+    pub(super) fn step(&mut self, battle: &mut BattleController, data: Option<&ShellData>, controller: &Arc<Mutex<HostController>>) {
+        let Some((server, own)) = battle.online_identities() else {
+            battle.pause_menu.show_manage = false;
+            return;
+        };
+        let page = battle.pause_menu.manage_page().cloned();
+        self.poll(controller, if page.is_some() { ON_PAGE } else { IN_BATTLE });
+        let status = self.latest.try_lock().ok().and_then(|slot| slot.clone())
+            .filter(|status| status.active && status.id.as_deref() == Some(server.as_str()));
+        // The row neither comes nor goes under the player's hand.
+        if !battle.pause_menu.is_open {
+            battle.pause_menu.show_manage = status.is_some();
+        }
+        self.finish(battle);
+        if page.is_none() {
+            self.maps.clear();
+            if self.job.is_none() {
+                (battle.manage.note, battle.manage.failed) = (String::new(), false);
+            }
+            return;
+        }
+        let Some(data) = data else { return };
+        if self.maps.is_empty() {
+            self.maps = [GameFamily::Swbf1, GameFamily::Swbf2].into_iter().filter(|family| host::hostable(*family))
+                .flat_map(|family| picker::host_maps_of(data, family)).collect();
+            battle.pause_menu.manage.maps = playable(&self.maps);
+        }
+        if let Some(status) = &status {
+            show(battle, status, &self.maps, &own);
+        }
+        if let Some(request) = battle.pause_menu.manage.asking.take() {
+            if let Some((message, accept)) = status.as_ref().and_then(|status| question(&request, status, &self.maps, &own)) {
+                battle.manage.accept = caption(accept).to_string();
+                battle.manage.cancel = caption("CANCEL").to_string();
+                battle.pause_menu.confirm_manage(request, message);
+            }
+        }
+        // Who is connected may change while the question stands.
+        if let (Some(status), Some(asked)) = (&status, battle.pause_menu.manage.asked.clone()) {
+            if let Some((message, _)) = question(&asked, status, &self.maps, &own) {
+                battle.pause_menu.reword_manage(message);
+            }
+        }
+        for request in std::mem::take(&mut battle.pause_menu.manage.requests) {
+            self.start(battle, controller, request);
+        }
+    }
+
+    /// Whether the battle ended because this player shut his server down; said once.
+    pub(super) fn take_shut_down(&mut self) -> bool {
+        std::mem::take(&mut self.stopping)
+    }
+
+    fn poll(&mut self, controller: &Arc<Mutex<HostController>>, every: Duration) {
+        if self.asked.is_some_and(|at| at.elapsed() < every) || self.busy.load(Ordering::Acquire) {
+            return;
+        }
+        self.asked = Some(Instant::now());
+        // Most players host nothing: no token, no thread.
+        let Some(controller) = controller.try_lock().ok().filter(|host| host.token_path().is_file()).map(|host| host.clone()) else { return };
+        self.busy.store(true, Ordering::Release);
+        let (busy, latest) = (self.busy.clone(), self.latest.clone());
+        let spawned = std::thread::Builder::new().name("bfe-host-manage".into()).spawn(move || {
+            let status = controller.status();
+            if let Ok(mut slot) = latest.lock() {
+                *slot = Some(status);
+            }
+            busy.store(false, Ordering::Release);
+        });
+        if spawned.is_err() {
+            self.busy.store(false, Ordering::Release);
+        }
+    }
+
+    fn start(&mut self, battle: &mut BattleController, controller: &Arc<Mutex<HostController>>, request: ManageRequest) {
+        if self.job.is_some() {
+            return;
+        }
+        // A copy: the wait for the server must not hold what closing the window needs.
+        let Some(controller) = controller.lock().ok().map(|host| host.clone()) else { return };
+        let (tx, rx) = mpsc::channel();
+        let sent = request.clone();
+        let spawned = std::thread::Builder::new().name("bfe-host-request".into()).spawn(move || {
+            let _ = tx.send(send(&controller, &sent));
+        });
+        if spawned.is_err() {
+            return;
+        }
+        let stopping = request == ManageRequest::ShutDown;
+        self.stopping |= stopping;
+        battle.manage.note = caption(if stopping { "SHUTTING DOWN..." } else { "ASKING THE SERVER..." }).to_string();
+        battle.manage.failed = false;
+        battle.pause_menu.manage.busy = true;
+        self.job = Some((request, rx));
+    }
+
+    fn finish(&mut self, battle: &mut BattleController) {
+        let Some((request, answer)) = &self.job else {
+            battle.pause_menu.manage.busy = false;
+            return;
+        };
+        let result = match answer.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err(CANNOT_MANAGE.to_string()),
+            Ok(result) => result,
+        };
+        let done = match request {
+            ManageRequest::Change { step: "queue", .. } => "IT PLAYS AFTER THIS BATTLE.",
+            ManageRequest::Change { .. } => "THE NEXT BATTLE IS ON ITS WAY.",
+            ManageRequest::Kick { .. } => "THE PLAYER WAS REMOVED.",
+            ManageRequest::ShutDown => {
+                if result.is_ok() {
+                    battle.leave_requested = true;
+                } else {
+                    self.stopping = false;
+                }
+                ""
+            }
+        };
+        battle.manage.failed = result.is_err();
+        battle.manage.note = result.map_or_else(|error| refusal(&error), |()| caption(done).to_string());
+        battle.pause_menu.manage.busy = false;
+        self.job = None;
+        // The server as it is now, before anything else is chosen.
+        self.asked = None;
+    }
+}
+
+/// Why a row of the first page cannot be pressed, for the line under it.
+pub(super) fn hint(battle: &BattleController) -> &'static str {
+    let menu = &battle.pause_menu;
+    let Some(ManagePage::Overview { row }) = menu.manage_page() else { return "" };
+    let Some(row) = bfe_battle_ui::pause::manage::MANAGE_ROWS.get(*row) else { return "" };
+    if menu.manage.busy || menu.manage.enabled(*row) {
+        ""
+    } else if menu.manage.pending {
+        "The next battle is already on its way."
+    } else if menu.manage.seen.is_empty() {
+        "WAITING FOR THE SERVER..."
+    } else {
+        "NO BATTLE WAS PLAYED BEFORE THIS ONE."
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status() -> HostStatus {
+        let players = serde_json::from_value(serde_json::json!([
+            {"id": "a", "name": "Same", "connectionNumber": 3, "keyPrefix": "aaaabbbbcccc", "teamName": "Republic", "kills": 1, "deaths": 0, "points": 9, "rtt": 20.4},
+            {"id": "b", "name": "Same", "connectionNumber": 5, "keyPrefix": "ddddeeeeffff"}
+        ])).unwrap();
+        HostStatus {
+            name: Some("My {count} Server".into()), players,
+            battle: Some(bfe_desktop::host::HostBattle { seen: "m".into(), entry: "swbf1/nab2:rep:conquest".into(), next: "swbf2/hot1:gcw:con".into(), ..Default::default() }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn every_question_names_what_it_does_and_to_whom() {
+        let status = status();
+        let ask = |request| question(&request, &status, &[], "a").map(|(text, _)| text);
+        let change = |step, entry: Option<&str>| ManageRequest::Change { step, entry: entry.map(str::to_string), seen: "m".into() };
+        assert_eq!(ask(change("skip", None)).unwrap(), "END THIS BATTLE AND PLAY HOTH, GALACTIC CIVIL WAR, CONQUEST NOW?");
+        assert!(ask(change("restart", None)).unwrap().contains("NABOO: THEED, CLONE WARS, CONQUEST"));
+        assert_eq!(ask(change("previous", None)), None, "nothing was played before");
+        assert!(ask(change("queue", Some("swbf1/end1:imp:conquest"))).unwrap().contains("ENDOR: BUNKER, GALACTIC CIVIL WAR"));
+        assert_eq!(ask(ManageRequest::ShutDown).unwrap(), "SHUT DOWN My {count} Server? 1 OTHER PLAYER WILL BE DISCONNECTED.");
+        // Two of the same name: the one chosen is told by his connection and key.
+        assert_eq!(ask(ManageRequest::Kick { id: "b".into(), connection: 5 }).unwrap(), "KICK Same (#5 ddddeeee) FROM THE SERVER?");
+        assert_eq!(ask(ManageRequest::Kick { id: "b".into(), connection: 4 }), None, "he has left");
+        let own = person(&status.players[0], "a").unwrap();
+        assert_eq!((own.own, own.team.as_str(), own.score.as_str(), own.ping.as_str()), (true, "REPUBLIC", "9", "20 MS"));
+        assert_eq!((team_name("IMP"), team_name("Republic"), team_name("")), ("GALACTIC EMPIRE".into(), "REPUBLIC".into(), String::new()));
+    }
+
+    #[test]
+    fn every_caption_is_in_both_catalogues() {
+        for raw in [include_str!("catalogue-de.json"), include_str!("catalogue-fr.json")] {
+            let table: std::collections::HashMap<String, String> = serde_json::from_str(raw).unwrap();
+            for text in [
+                "MANAGE SERVER", "LEAVE SERVER", bfe_battle_ui::pause::menu::LEAVE_HOSTED, "SKIP TO NEXT MAP", "RESTART BATTLE", "PREVIOUS MAP",
+                "CHANGE MAP", "PLAYERS", "SHUT DOWN SERVER", "SERVER", "MAP", "ERA", "MODE", "NEXT MAP", "PLAY NOW", "PLAY NEXT", "KICK",
+                "RESTART", "SHUT DOWN", "CANCEL", "PLAYER", "TEAM", "SCORE", "PING", "YOU", "CONNECTION", "MODE AND ERA",
+                "END THIS BATTLE AND PLAY {battle} NOW?", "RESTART {battle} FROM THE BEGINNING?", "END THIS BATTLE AND GO BACK TO {battle}?",
+                "END THIS BATTLE AND PLAY {battle} NOW? THE PLAYLIST GOES ON AFTER IT.",
+                "PLAY {battle} AFTER THIS BATTLE? THE PLAYLIST GOES ON AFTER IT.", "KICK {name} ({tag}) FROM THE SERVER?",
+                "SHUT DOWN {server}? NO OTHER PLAYER IS CONNECTED.", "SHUT DOWN {server}? 1 OTHER PLAYER WILL BE DISCONNECTED.",
+                "SHUT DOWN {server}? {count} OTHER PLAYERS WILL BE DISCONNECTED.", "SHUTTING DOWN...", "ASKING THE SERVER...",
+                "WAITING FOR THE SERVER...", "IT PLAYS AFTER THIS BATTLE.", "THE NEXT BATTLE IS ON ITS WAY.", "THE PLAYER WAS REMOVED.",
+                "NO BATTLE WAS PLAYED BEFORE THIS ONE.", "YOUR SERVER IS SHUT DOWN. YOU CAN HOST AGAIN AT ANY TIME.",
+                "The next battle is already on its way.", "That battle is over. Look at the server again before changing it.",
+                "That player has already left.", "This server cannot play that battle:", CANNOT_MANAGE,
+                "The previous server is still stopping. Try again in a moment.",
+            ] {
+                assert!(table.get(text).is_some_and(|words| !words.is_empty()), "{text}");
+                for part in ["{battle}", "{name}", "{tag}", "{server}", "{count}"] {
+                    assert_eq!(text.contains(part), table[text].contains(part), "{text}");
+                }
+            }
+        }
+    }
+}
