@@ -131,6 +131,9 @@ impl Replicas {
                     }
                 }
             }
+            if matches!(actor, Some(FlashAnchor::Vehicle(true))) && (arms_visible || self.cameras.scoped_eye) {
+                continue;
+            }
             if let Some(FlashAnchor::Turret(gun, local)) = *actor {
                 if local && (arms_visible || self.cameras.scoped_eye) {
                     continue;
@@ -172,6 +175,12 @@ impl Replicas {
                         }
                         continue;
                     }
+                }
+                // A mounted shot is first drawn with no gun in the shooter's hand. Keep its
+                // barrel point if they get out before it fades. The newest seat record is no
+                // guide: it runs ahead of the display clock.
+                if weapon == 0 && !flash.lit {
+                    *actor = Some(FlashAnchor::Vehicle(owner == own));
                 }
             }
             // Vehicles, turrets, seated units, and event flashes: light once at barrel, draw billboard.

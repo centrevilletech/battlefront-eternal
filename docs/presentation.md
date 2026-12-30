@@ -102,7 +102,9 @@ of 32 prepared steps by its display age; the wire is unchanged. An explosion
 class's `LightColor`, `LightRadius` and `LightDuration` flash a light where
 and when the explosion goes off, once per published explosion.
 
-Battlefront II launchers use the firing weapon and barrel from the shot event.
+Battlefront II launchers and guns firing `bullet` rounds use the firing weapon
+and barrel from the shot event. Pellets from the same barrel on the same tick
+share one flash, even when they arrive in different frames.
 The first network sample can arrive after the missile has left the barrel.
 A local prediction starts the flash immediately, and its confirmation leaves
 the timer alone. A remote flash starts at its shot's time on the display clock,
