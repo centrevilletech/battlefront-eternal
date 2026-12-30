@@ -149,6 +149,34 @@ mod tests {
     }
 
     #[test]
+    fn an_unusable_mesh_skeleton_keeps_the_hulls_joints() {
+        use serde_json::json;
+        let bone = |name: &str, parent: i32| json!({
+            "name": name, "parent": parent, "local": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]
+        });
+        let build = |bind: serde_json::Value| {
+            let input = json!({
+                "rig": {"bones": [bone("root", -1), bone("turret", 0)]}, "bindBones": bind, "separate": [],
+                "parts": [{"data": [1,0,0, 0,1,0, 0,0], "index": [], "joints": [1]}]
+            });
+            super::batches(&serde_json::to_vec(&input).unwrap()).unwrap()
+        };
+        let plain = build(json!(null));
+        assert_eq!(build(json!([bone("a", 1), bone("b", 0)])), plain);
+        assert_eq!(build(json!([bone("a", 7)])), plain);
+        // Of joints with one name the hull poses the last, and joints without a name follow their parent.
+        let input = json!({
+            "rig": {"bones": [bone("root", -1), bone("gun", 0), bone("Gun", 0)]},
+            "bindBones": [bone("root", -1), bone("GUN", 0), bone("", 1), bone("", -1)], "separate": [],
+            "parts": [{"data": [0,0,0, 0,1,0, 0,0, 0,0,0, 0,1,0, 0,0, 0,0,0, 0,1,0, 0,0, 0,0,0, 0,1,0, 0,0],
+                       "index": [], "joints": [1,2,3,60000]}]
+        });
+        let bytes = super::batches(&serde_json::to_vec(&input).unwrap()).unwrap();
+        let batches: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(batches[0]["joints"], json!([2,0,0,0, 2,0,0,0, 3,0,0,0, 3,0,0,0]));
+    }
+
+    #[test]
     fn a_walkers_driver_looks_inside_his_yaw_limits_or_straight_ahead() {
         let arc = |json: &str| super::steer_arc(&bfe_content::json::parse(json).unwrap());
         let limited = arc(r#"{"base":"walker","seats":[{"settings":{"YawLimits":"-90 90"}}]}"#).unwrap();
@@ -342,8 +370,9 @@ fn build_batches(bytes: &[u8], materials: Option<&[usize]>) -> Result<Vec<u8>, S
     let pose = bfe_content::derived::rig_bones(&model);
     let bind = if let Some(records) = input.bind_bones {
         let source = json::parse(&record!({"bones": records}).to_string()).map_err(|e| e.to_string())?;
-        bfe_content::derived::validate_rig(&source)?;
-        Some(bfe_content::derived::rig_bones(&source))
+        // A skeleton with a parent cycle cannot place the mesh. Keep the hull's
+        // own joints then, so one bad model does not stop the battle.
+        bfe_content::derived::validate_rig(&source).is_ok().then(|| bfe_content::derived::rig_bones(&source))
     } else {
         None
     };
