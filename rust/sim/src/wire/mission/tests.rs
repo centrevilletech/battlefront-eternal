@@ -316,6 +316,24 @@ fn a_marked_scoring_zone_reads_back_as_written_and_refuses_what_cannot_be() {
     }
 }
 
+// The end countdown reads back as written, running or standing still; anything else is refused.
+#[test]
+fn an_end_timer_reads_back_as_written_and_refuses_what_cannot_be() {
+    use crate::battle::script::EndTimer;
+    for timer in [EndTimer { victory: true, team: 2, due: Some(4_000), left: 0 }, EndTimer { victory: false, team: 1, due: None, left: 90 },
+        EndTimer::default()] {
+        let mut body = Vec::new();
+        write_end_timer(&timer, &mut body);
+        assert_eq!((read_end_timer(&body), body.len() + 2), (Ok(timer), END_TIMER_BYTES));
+        for cut in 0..body.len() { assert_eq!(read_end_timer(&body[..cut]), Err(INVALID)); }
+        body.push(0);
+        assert_eq!(read_end_timer(&body), Err(INVALID), "a byte left over");
+        body.pop();
+        body[0] |= 4;
+        assert_eq!(read_end_timer(&body), Err(INVALID), "an unknown bit");
+    }
+}
+
 // A team's scoring zone is sent only when it is the only region that team is shown, judged on every
 // mark the script has set: neither the number of fields nor a mark that cannot be sent makes
 // another one certain.

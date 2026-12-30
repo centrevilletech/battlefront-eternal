@@ -137,6 +137,7 @@ fn main() {
         contacts: &contacts,
         objectives: &objectives,
         timers: &timers,
+        end_timer: None,
         events: &events,
         scores: &scores,
         leaving: false,

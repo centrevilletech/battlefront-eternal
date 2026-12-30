@@ -33,6 +33,8 @@ pub struct Stage<'a> {
     systems: Vec<System<'a>>,
     objectives: Vec<Objective<'a>>,
     timers: Vec<Timer<'a>>,
+    #[serde(default)]
+    end_timer: Option<EndTimer>,
     events: Vec<Event<'a>>,
     scores: Vec<ScoreRow<'a>>,
     #[serde(default)]
@@ -62,6 +64,7 @@ impl Stage<'_> {
             systems: &self.systems,
             objectives: &self.objectives,
             timers: &self.timers,
+            end_timer: self.end_timer,
             events: &self.events,
             scores: &self.scores,
             leaving: self.leaving,

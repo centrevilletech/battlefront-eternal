@@ -162,7 +162,7 @@ pub(super) fn draw(
     } else {
         p.instrument(Instrument::Radar, |p| { radar(p, v, f, false); });
     }
-    p.instrument(Instrument::Clock, |p| timer(p, v));
+    p.instrument(Instrument::Clock, |p| { timer(p, v); end_timer(p, v); });
     p.instrument(Instrument::Capture, |p| capture(p, v, f));
     // The change of unit at a post holds the strip while he may (a control hint waits).
     let changing = matches!(v.enter_prompt, Some(Caption::Key(super::CHANGE_UNIT)));
@@ -2786,6 +2786,20 @@ fn timer(p: &mut Painter<'_>, v: &BattleView<'_>) {
     let left = timer.due.saturating_sub(v.tick).div_ceil(60);
     p.place(w.pin);
     p.game_text(w, w.at, w.color, format_args!("{}", Clock(left)));
+}
+
+/// The game's Victory in and Defeat in groups: the words and, in the group's own colour, the whole
+/// seconds left before the side that holds every post wins. A counter that has run out stays at 0:00
+/// until the match is over.
+fn end_timer(p: &mut Painter<'_>, v: &BattleView<'_>) {
+    let Some(timer) = v.end_timer else { return };
+    let layout = &p.catalog.layout;
+    let Some(clock) = layout.binding("text", if timer.victory { "victorytimer" } else { "defeattimer" }) else { return };
+    p.place(clock.pin);
+    for words in layout.siblings(clock).filter(|w| !w.text.is_empty()) {
+        p.game_label(words, words.at, words.color, Caption::Key(&words.text));
+    }
+    p.game_text(clock, clock.at, clock.color, format_args!("{}", Clock(timer.due.saturating_sub(v.tick) / 60)));
 }
 
 /// Seconds as the game's definition of the mission clocks formats them (`NumberToTime`

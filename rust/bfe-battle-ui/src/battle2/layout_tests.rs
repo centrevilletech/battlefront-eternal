@@ -2131,6 +2131,40 @@ fn the_hero_offer_shows_the_games_two_lines_and_its_seconds() {
     }
 }
 
+// The game's end timer groups: the words beside the clock, the group of the player's own side only,
+// whole seconds rounded down.
+#[test]
+fn the_end_timer_shows_the_words_and_clock_of_the_players_side() {
+    let glyphs = |s: &OwnedUiSurface| s.batch.draws.iter().filter(|d| d.texture == 1).map(|d| d.count / 6).sum::<usize>();
+    let group = |name: &str, words: &str, color: &str| format!(r#"{{"name":"group","values":["{name}Group"],"children":[
+        {{"name":"position","values":[580,90]}},
+        {{"name":"text","values":["{name}words"],"children":[{{"name":"text","values":["{words}"]}},{{"name":"EventEnable","values":["{name}"]}}]}},
+        {{"name":"text","values":["{name}"],"children":[{{"name":"EventNumber","values":["{name}"]}},{{"name":"EventEnable","values":["{name}"]}},
+            {{"name":"position","values":[0,20]}},{{"name":"color","values":[{color}]}}]}}]}}"#);
+    let hud = format!(r#"{{"file":"1playerhud","entries":[{},{}]}}"#, group("victorytimer", "loom.winning", "0,0,255"), group("defeattimer", "loom.losing", "255,0,0"));
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(hud.as_bytes(), br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+    catalog.push_language([("loom.winning", "Woven in"), ("loom.losing", "Unravels in")]);
+    let (mut screens, mut surface) = (Screens::new(catalog), OwnedUiSurface::default());
+    let base = super::screens_tests::view();
+    let mut draw = |end_timer| {
+        surface.batch.begin();
+        screens.draw(&mut surface, &BattleView { end_timer, ..base }, [1024., 768.], 0.);
+        let last = surface.batch.count.saturating_sub(1) * 16;
+        (glyphs(&surface), [surface.batch.tint[last], surface.batch.tint[last + 2]])
+    };
+    let (without, _) = draw(None);
+    let letters = |words: &str| words.chars().filter(|c| *c != ' ').count();
+    for (victory, words, color) in [(true, "Woven in", [0., 1.]), (false, "Unravels in", [1., 0.])] {
+        for (left, clock) in [(1_199, "0:19"), (30, "0:00"), (0, "0:00")] {
+            let (drawn, tint) = draw(Some(EndTimer { victory, due: base.tick + left }));
+            let more = drawn - without;
+            assert!(more == words.len() + clock.len() || more == letters(words) + clock.len(), "{words} {clock}: {more} glyphs");
+            assert_eq!(tint, color, "{words}: the clock in its group's colour");
+        }
+    }
+}
+
 // Show Player Names: a player's name over the player's soldier, with the game's
 // fade (whole to 20 m, then 335 - 4 x the whole metres in 255ths, gone from 84 m) and a drop shadow;
 // a name faded out draws nothing.
