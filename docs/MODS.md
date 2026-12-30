@@ -40,6 +40,17 @@ mod automatically:
   Action lists missions whose scripts are present and whose preparation
   succeeds. Some missions still need [additional scripting functions](scripts.md#what-is-planned-not-yet-implemented)
   to play correctly. After updating, choose **PREPARE** for older mods if prompted.
+  - **Free Camera** is built into Battlefront Eternal. In offline Battlefront II
+    Instant Action, deploy on foot and choose **Esc > FREE CAMERA**. The option
+    is unavailable to droidekas and mounted players. The battle stays paused.
+    Flight requires a keyboard and mouse. Use **WASD** to move, the mouse to
+    look, **Space** to rise, **C** to descend and **Left Shift** to move faster.
+    Release and press any keys you were holding when you entered. The camera
+    can pass through walls. Press **Esc** or **Start** on a controller, then
+    choose **RESUME GAME** to return to the same soldier with your zoom intact.
+    **F6** gives up your soldier to spectate. Free Camera works without the patch.
+  - The patch's **Fake Console** and its commands are unavailable. Eternal
+    reads the patch's mission lists and draws its own in-match menus.
 - **Large Battlefront II maps.** A crowded Conquest map can leave less room
   for soldiers. The engine limits the larger armies only when needed to fit
   the map and its units in a battle. Flight supports six occupied positions

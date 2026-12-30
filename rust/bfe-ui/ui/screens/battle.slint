@@ -57,6 +57,7 @@ export struct BattleChatLine { prefix: string, text: string, color: color }
 export global BattleModel {
     in-out property <bool> spectate-available;
     in-out property <string> spectator-mode;
+    in-out property <bool> free-camera-active;
     in-out property <string> replay-status;
     callback spectate();
     in-out property <[BattleChatLine]> chat-lines: [];
@@ -880,8 +881,12 @@ export component BattleScoreboardScreen inherits Rectangle {
 component PauseMainBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    property <length> rows-height: BattleModel.pause-main-rows.length * Theme.button-height
-        + max(0, BattleModel.pause-main-rows.length - 1) * Theme.bfe-gap + 8px;
+    // With eight rows, keep the first and last in reach in a short window.
+    property <bool> tight: BattleModel.pause-main-rows.length >= 8 && root.height < 560px;
+    property <length> row-height: root.tight ? 6.5 * Theme.vh : Theme.button-height;
+    property <length> gap: root.tight ? Theme.vh : Theme.bfe-gap;
+    property <length> rows-height: BattleModel.pause-main-rows.length * root.row-height
+        + max(0, BattleModel.pause-main-rows.length - 1) * root.gap + 8px;
     property <length> pad-top: 7 * Theme.vh;
     property <length> pad-bottom: Theme.frame-bottom;
     property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
@@ -900,10 +905,12 @@ component PauseMainBody inherits Rectangle {
         x: (root.width - self.width) * 0.5;
         y: heading.y + heading.height + root.head-body-gap + 4px;
         width: min(max(root.button-width, m-pause.preferred-width), 86 * Theme.vw - 16px);
-        spacing: Theme.bfe-gap;
+        spacing: root.gap;
 
         for item[idx] in BattleModel.pause-main-rows : PageButton {
             width: parent.width;
+            height: root.row-height;
+            compact: root.tight;
             label: item.label;
             disabled: !item.enabled;
             motion-leaving: root.leaving;
@@ -1584,7 +1591,10 @@ export component BattleScreen inherits Rectangle {
             color: white;
             font-family: Theme.font-family;
             font-size: 14px;
-            text: (BattleModel.replay-status == "" ? "" : BattleModel.replay-status + "\n")
+            text: BattleModel.free-camera-active
+                ? Theme.localized(BattleModel.spectator-mode) + "    |    " + Theme.localized("Esc for pause menu") + "\n"
+                + Theme.localized("WASD to move    Mouse to look    Space / C up or down    Left Shift to speed up")
+                : (BattleModel.replay-status == "" ? "" : BattleModel.replay-status + "\n")
                 + BattleModel.spectator-mode + "    |    Left / Right: follow    F: free    M: map"
                 + (BattleModel.replay-status == "" ? "    F6: deploy" : "\nP: pause    [ / ]: speed    Page Up / Down: seek    F6: leave")
                 + (BattleModel.spectator-mode == "Free camera" ? "\nWASD: move    Mouse: look    Space / C: rise / descend    Shift: fast" : "");
