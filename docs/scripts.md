@@ -917,6 +917,17 @@ Field definitions:
 - `skipped_scripts` (`object[]`): archive members the host-function scan could
   not load, in archive order, each `{"script": <name>, "error": <message>}`.
   The host functions only they call are not bound.
+- `extension_features` (`string[]`, only when not empty): what the mission uses of
+  BF2 Game Extension, a script extension for the original game that this engine
+  does not have (`src/recorder/extension.rs` lists its documented functions the
+  mission host does not serve). A function counts when setup calls it, or when a
+  loaded script calls it and tests neither the `GameExt` table nor the function
+  anywhere. So does reading `GameExt` without a test. A function that a script of
+  the archive assigns does not count. The test is looked for in the whole script,
+  so a script that only checks `GameExt` to show a message is taken to have a
+  fallback. In battle such a call does nothing and returns nothing. An error that follows
+  from it in `ScriptPostLoad` (reading `GameExt.version`, for example) ends the
+  battle in a draw at its start; in a later callback it ends that callback only.
 - `calls` (`object[]`): ordered list of recorded host calls across all executed
   phases. Each entry has `phase`, `name`, and `args` encoded losslessly with
   reserved tag key `"$bfe"`:

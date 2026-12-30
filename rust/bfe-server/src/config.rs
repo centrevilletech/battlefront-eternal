@@ -2682,7 +2682,7 @@ mod tests {
         let mission = ModMission {
             id: entry.into(), map: "nab2".into(), map_name: "Naboo".into(), era: "cw".into(), era_name: String::new(),
             map_color: None,
-            map_name_key: None, mode_description: None,
+            map_name_key: None, mode_description: None, missing: Vec::new(),
             mode: "conquest".into(), mode_name: String::new(), script: "nab2c".into(), singleplayer: true, online: true,
         };
         let record = ModRecord {

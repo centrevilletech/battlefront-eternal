@@ -841,29 +841,49 @@ struct ModMaps {
     failed: bool,
     dropped: Option<PathBuf>,
     /// The maps the enabled mods remade, compared off the window thread once for each list.
-    remade: Option<(u32, mpsc::Receiver<RemadeMaps>)>,
+    remade: Option<(u32, mpsc::Receiver<(RemadeMaps, ModGaps)>)>,
     remade_done: bool,
 }
 
 type RemadeMaps = std::collections::BTreeMap<String, Vec<String>>;
+type ModGaps = std::collections::BTreeMap<String, Vec<[String; 3]>>;
 
-/// The game's maps each enabled mod remade for its own missions, by map id with the mods' names.
-fn remade_maps(content: &Path, mods_dir: &Path, profile: Option<&str>) -> RemadeMaps {
-    let mut remade = RemadeMaps::new();
+/// The game's maps each enabled mod remade for its own missions, by map id with the mods' names,
+/// and the mods' missions that use what this engine does not have.
+fn remade_maps(content: &Path, mods_dir: &Path, profile: Option<&str>) -> (RemadeMaps, ModGaps) {
+    let (mut remade, mut gaps) = (RemadeMaps::new(), ModGaps::new());
     let options = bfe_content::mods::chosen_options(mods_dir, profile);
     for (record, prepared) in bfe_content::mods::enabled_prepared_dirs(mods_dir, GameFamily::Swbf2, profile) {
         for map in bfe_content::mods::own_worlds(content, &record, &prepared, options.get(&record.id)) {
             remade.entry(map).or_default().push(record.name.clone());
         }
+        for mission in record.missions.iter().filter(|mission| !mission.missing.is_empty()) {
+            let or_code = |name: &str, code: &str| if name.is_empty() { code.to_uppercase() } else { name.to_owned() };
+            let title = format!("{} ({})", or_code(&mission.mode_name, &mission.mode), or_code(&mission.era_name, &mission.era));
+            let (told, missing) = (gaps.entry(mission.map.clone()).or_default(), mission.missing.join(", "));
+            match told.iter_mut().find(|[name, _, features]| *name == record.name && *features == missing) {
+                Some([_, titles, _]) => *titles = format!("{titles}, {title}"),
+                None => told.push([record.name.clone(), title, missing]),
+            }
+        }
     }
-    remade
+    (remade, gaps)
 }
 
-/// What the map box says of a map a mod remade: which missions play on which version.
-pub(super) fn remade_note(app: &ShellApp, map: Option<&bfe_shell::screens::picker::PickMap>) -> Option<String> {
-    let mods = app.remade_maps.get(&map.filter(|m| m.family == GameFamily::Swbf2)?.id)?;
-    let words = super::text_language::caption("Missions from {mod} use a separate version of this map. The original missions use the original map.");
-    Some(words.replace("{mod}", &mods.join(", ")))
+/// What the map box says of a map mods add to: which of their missions miss something here, and
+/// which missions play on which version of a map a mod remade.
+pub(super) fn map_note(app: &ShellApp, map: Option<&bfe_shell::screens::picker::PickMap>) -> Option<String> {
+    let id = &map.filter(|m| m.family == GameFamily::Swbf2)?.id;
+    let mut notes = Vec::new();
+    for [name, missions, features] in app.mod_gaps.get(id).into_iter().flatten() {
+        let words = super::text_language::caption("{missions} from {mod} may not play correctly. Not supported yet: {features}.");
+        notes.push(words.replace("{missions}", missions).replace("{mod}", name).replace("{features}", features));
+    }
+    if let Some(mods) = app.remade_maps.get(id) {
+        let words = super::text_language::caption("Missions from {mod} use a separate version of this map. The original missions use the original map.");
+        notes.push(words.replace("{mod}", &mods.join(", ")));
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
 }
 
 fn local_host(mp: &MultiplayerLaunch) -> bool {
@@ -902,7 +922,7 @@ impl ModMaps {
 
     /// Collects the comparison [`Self::start_remade`] started, once it is done. MODS waits for it,
     /// since it reads the mods' files. A battle need not.
-    fn take_remade(&mut self) -> Option<RemadeMaps> {
+    fn take_remade(&mut self) -> Option<(RemadeMaps, ModGaps)> {
         let (generation, rx) = self.remade.as_ref()?;
         let result = rx.try_recv();
         if matches!(result, Err(mpsc::TryRecvError::Empty)) {
@@ -1710,6 +1730,7 @@ impl ShellHost {
         // A late reload of the same menus keeps the comparison that already finished.
         if self.mod_maps.remade_done {
             app.remade_maps = std::mem::take(&mut self.app.remade_maps);
+            app.mod_gaps = std::mem::take(&mut self.app.mod_gaps);
         }
         settings.apply_to_shell_app(&mut app);
         // A game never chosen is not mentioned on the version line.
@@ -3130,8 +3151,9 @@ impl ShellHost {
             }
             self.apply_mod_status(status);
         }
-        if let Some(remade) = self.mod_maps.take_remade() {
+        if let Some((remade, gaps)) = self.mod_maps.take_remade() {
             self.app.remade_maps = remade;
+            self.app.mod_gaps = gaps;
         }
         if self.mod_maps.busy() || pending_join(&self.app) {
             return;
@@ -4331,8 +4353,8 @@ mod multiplayer_form_tests {
         assert!(maps.blocks_launch(&solo));
     }
 
-    // The map box says which missions play on which version of a map a mod remade, and nothing of a
-    // map no mod remade.
+    // The map box says which missions play on which version of a map a mod remade, which of a mod's
+    // missions use what this engine does not have, and nothing of any other map.
     #[test]
     fn a_remade_map_says_which_missions_use_it() {
         let root = tempfile::tempdir().unwrap();
@@ -4342,11 +4364,18 @@ mod multiplayer_form_tests {
             std::fs::write(path, text).unwrap();
         };
         let mut missions = Vec::new();
-        for (map, world) in [("qq1", "remade"), ("qq2", "stock")] {
+        for (map, world) in [("qq1", "remade"), ("qq2", "stock"), ("qq3", "stock")] {
             let file = |world: &str, script: &str| format!(r#"{{"family":"swbf2","world":"{world}","missions":{{"{script}":{{}}}}}}"#);
             write(library.join(format!("swbf2/.content/maps/{map}/map.json")), file("stock", &format!("{map}c_con")));
             write(mods.join(format!("invented/prepared/1/swbf2/.content/maps/{map}/map.json")), file(world, &format!("{map}k_con")));
             missions.push(serde_json::json!({"id": format!("swbf2/{map}:k:con"), "map": map, "mapName": map, "era": "k", "mode": "con", "script": format!("{map}k_con")}));
+            if map == "qq3" {
+                let mission = missions.last_mut().unwrap();
+                mission["missing"] = serde_json::json!(["changing the fog (SetFogEnable)", "web requests (HttpGet)"]);
+                let mut second = mission.clone();
+                (second["id"], second["mode"], second["modeName"]) = ("swbf2/qq3:k:ctf".into(), "ctf".into(), "Flags".into());
+                missions.push(second);
+            }
         }
         let record = serde_json::json!({"id": "invented", "name": "Invented Pack", "game": "swbf2", "preparedHash": "a".repeat(64), "preparedGeneration": 1, "missions": missions});
         write(mods.join("invented").join(bfe_content::mods::MOD_RECORD_FILE), record.to_string());
@@ -4365,11 +4394,12 @@ mod multiplayer_form_tests {
         assert_eq!(compared(&mut maps), None);
         assert!(maps.remade.is_none());
         maps.start_remade(Some(&library), mods.clone(), None);
-        let remade = compared(&mut maps).expect("the maps were compared");
+        let (remade, gaps) = compared(&mut maps).expect("the maps were compared");
         let mut app = ShellApp::new(ShellData::default(), None);
         app.remade_maps = remade;
+        app.mod_gaps = gaps;
         let note = |family: GameFamily, id: &str| {
-            remade_note(&app, Some(&bfe_shell::screens::picker::PickMap {
+            map_note(&app, Some(&bfe_shell::screens::picker::PickMap {
                 family, id: id.into(), name: String::new(), label_color: None, title: String::new(), line: String::new(),
                 eras: Vec::new(), modes: Vec::new(), picture: None,
             }))
@@ -4379,6 +4409,10 @@ mod multiplayer_form_tests {
         );
         assert_eq!(note(GameFamily::Swbf2, "qq1"), Some(expected.replace("{mod}", "Invented Pack")));
         assert_eq!(note(GameFamily::Swbf2, "qq2"), None);
+        let gap = note(GameFamily::Swbf2, "qq3").unwrap();
+        for part in ["Invented Pack", "CON (K), Flags (K)", "changing the fog (SetFogEnable), web requests (HttpGet)"] {
+            assert_eq!(gap.matches(part).count(), 1, "{gap}");
+        }
         assert_eq!(note(GameFamily::Swbf1, "qq1"), None);
     }
 

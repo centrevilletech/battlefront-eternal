@@ -26,6 +26,7 @@ use crate::opcode::{OpCode, MAXSTACK};
 use crate::value::{TableId, Value};
 use crate::vm::{CallCtx, OutputSink, Vm, VmLimits};
 
+pub mod extension;
 pub mod user_scripts;
 
 /// JSON schema version emitted by [`Manifest::to_json_pretty`]. Version 3 added
@@ -149,6 +150,9 @@ pub struct ArchiveScan {
     pub skipped: Vec<(String, String)>,
     /// Guarded globals per canonical archive member, computed once during preparation.
     pub tested_by_script: BTreeMap<String, BTreeSet<String>>,
+    /// What each member uses of a script extension without asking for it anywhere
+    /// (see [`Manifest::extension_features`]). Members that use nothing are left out.
+    pub extension_by_script: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A recorded Lua value serialized losslessly into manifest JSON.
@@ -240,6 +244,11 @@ pub struct Manifest {
     pub skipped_scripts: Vec<(String, String)>,
     /// Ordered host calls recorded across all executed phases.
     pub calls: Vec<RecordedCall>,
+    /// What the mission uses of a script extension this engine does not have
+    /// ([`extension::FUNCTIONS`]): called during setup, or used by a loaded script that
+    /// tests neither the extension's table nor the function. Serialized as
+    /// `extension_features` only when it holds something.
+    pub extension_features: Vec<String>,
 }
 
 impl Manifest {
@@ -319,6 +328,15 @@ impl Manifest {
             push_bounded(&mut out, ", \"error\": ", max_bytes)?;
             push_json_str_bounded(error, &mut out, max_bytes)?;
             push_bounded(&mut out, "}", max_bytes)?;
+        }
+        if !self.extension_features.is_empty() {
+            push_bounded(&mut out, "],\n  \"extension_features\": [", max_bytes)?;
+            for (i, feature) in self.extension_features.iter().enumerate() {
+                if i > 0 {
+                    push_bounded(&mut out, ", ", max_bytes)?;
+                }
+                push_json_str_bounded(feature, &mut out, max_bytes)?;
+            }
         }
         push_bounded(&mut out, "],\n  \"calls\": [", max_bytes)?;
         if !self.calls.is_empty() {
@@ -498,6 +516,16 @@ pub fn record_manifest_with_config(
         }
     }
 
+    let asked: BTreeSet<&str> = host
+        .loaded_scripts
+        .iter()
+        .filter_map(|name| scan.extension_by_script.get(name))
+        .flatten()
+        .map(String::as_str)
+        .chain(host.calls.iter().map(|call| call.name.as_str()).filter(|name| extension::is_extension(name)))
+        .collect();
+    let extension_features = extension::features(&asked);
+
     Ok(Manifest {
         schema: MANIFEST_SCHEMA_VERSION,
         profile: host.profile.as_str().to_string(),
@@ -508,6 +536,7 @@ pub fn record_manifest_with_config(
         probed_globals,
         skipped_scripts: scan.skipped.clone(),
         calls: host.calls,
+        extension_features,
     })
 }
 
@@ -715,6 +744,7 @@ pub fn record_addon(
         probed_globals,
         skipped_scripts: scan.skipped,
         calls: host.calls,
+        extension_features: Vec::new(),
     };
     Ok(AddonRecord { manifest, before, after, error })
 }
@@ -900,6 +930,7 @@ pub fn scan_archive(archive: &ScriptArchive<'_>, limits: ChunkLimits) -> Archive
     let mut written = BTreeSet::new();
     let mut skipped = Vec::new();
     let mut tested_by_script = BTreeMap::new();
+    let mut extension_by_script = BTreeMap::new();
     for script in archive.scripts() {
         let proto = match load_chunk_with_limits(script.body, limits) {
             Ok(proto) => proto,
@@ -915,10 +946,26 @@ pub fn scan_archive(archive: &ScriptArchive<'_>, limits: ChunkLimits) -> Archive
                 called.insert(name.clone());
             }
         }
+        if !summary.tested.contains(extension::TABLE) {
+            let used: BTreeSet<String> = summary
+                .called_or_listed
+                .iter()
+                .chain(&summary.indexed)
+                .filter(|name| extension::is_extension(name) && !summary.tested.contains(*name))
+                .cloned()
+                .collect();
+            if !used.is_empty() {
+                extension_by_script.entry(script.name.clone()).or_insert(used);
+            }
+        }
         written.append(&mut summary.written);
         tested_by_script
             .entry(script.name.clone())
             .or_insert(summary.tested);
+    }
+    // A script that brings its own version of a function needs no extension for it.
+    for used in extension_by_script.values_mut() {
+        used.retain(|name: &String| !written.contains(name));
     }
     let host_functions = called
         .difference(&written)
@@ -929,6 +976,7 @@ pub fn scan_archive(archive: &ScriptArchive<'_>, limits: ChunkLimits) -> Archive
         host_functions,
         skipped,
         tested_by_script,
+        extension_by_script,
     }
 }
 
@@ -941,6 +989,8 @@ struct GlobalUseSummary {
     tested: BTreeSet<String>,
     /// Globals called, or stored in a table to be called through it.
     called_or_listed: BTreeSet<String>,
+    /// Globals read or written as a table.
+    indexed: BTreeSet<String>,
 }
 
 fn proto_const_string(proto: &Proto, idx: usize) -> Option<String> {
@@ -1012,6 +1062,9 @@ fn scan_proto_globals(proto: &Proto, summary: &mut GlobalUseSummary) {
                 };
             }
             OpCode::GetTable => {
+                if let Some(table) = reg_global.get(&ins.b()) {
+                    summary.indexed.insert(table.clone());
+                }
                 // `_G.Name` and `_G["Name"]` read the global `Name`.
                 let name = if holds(&reg_global, ins.b(), "_G") {
                     rk_string(proto, ins.c(), &reg_const)
@@ -1025,6 +1078,9 @@ fn scan_proto_globals(proto: &Proto, summary: &mut GlobalUseSummary) {
                 };
             }
             OpCode::SetTable => {
+                if let Some(table) = reg_global.get(&a) {
+                    summary.indexed.insert(table.clone());
+                }
                 // `_G.Name = v` assigns the global; storing a global's value in a
                 // field (`{fn = Name}`) lets the script call it through the table.
                 if holds(&reg_global, a, "_G") {

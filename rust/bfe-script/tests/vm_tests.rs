@@ -2572,3 +2572,45 @@ fn recorder_preload_scripts_and_answered_queries_work_for_globals_and_manifests(
     assert!(globals_res.is_ok(), "{globals_res:?}");
     assert!(addon_res.is_ok(), "{addon_res:?}");
 }
+
+/// What a mission uses of a script extension without asking for it is told: a call setup makes,
+/// calls in functions setup never runs, and the extension's table. A mission that asks first
+/// needs nothing, and its manifest says nothing.
+#[test]
+fn recorder_names_what_a_mission_needs_of_a_script_extension() {
+    let record = |name: &str, others: &[(&str, &[u8])]| {
+        let entry = fixture_bytes(&format!("{name}.luac"));
+        let mut scripts = vec![(name, entry.as_slice())];
+        scripts.extend_from_slice(others);
+        let lvl = build_synthetic_lvl(&scripts);
+        record_manifest_with_config(&ScriptArchive::parse(&lvl).unwrap(), name, RecorderOptions::default())
+    };
+    let required = record("32_extension_required", &[]).unwrap();
+    assert_eq!(required.extension_features, [
+        "reading a weapon's ammunition (GetWeaponAmmo)",
+        "setting a weapon's ammunition (SetWeaponAmmo)",
+        "changing the map's outer limits (SetWorldKillBounds)",
+        "its own loading screen (SetLoadDisplayLevel)",
+    ]);
+    let printed: serde_json::Value = serde_json::from_str(&required.to_json_pretty()).unwrap();
+    assert_eq!(printed["extension_features"], serde_json::json!(required.extension_features));
+    assert_eq!(record("32_extension_table", &[]).unwrap().extension_features,
+        ["reading the extension's settings (GameExt)"]);
+
+    let optional = record("32_extension_optional", &[]).unwrap();
+    assert!(optional.extension_features.is_empty(), "{:?}", optional.extension_features);
+    assert_eq!(optional.calls[0].args, [RecordedValue::String("SIDE\\harbor.lvl".into())], "the fallback is read");
+    assert!(!optional.to_json_pretty().contains("extension_features"), "other manifests stay as they were");
+
+    // SetWeaponAmmo = "SetWeaponAmmo" in another script of the archive: the mod brings its own.
+    let own = synthetic_chunk(b"@own", &[b"SetWeaponAmmo"], &[1, 7, 27 | (1 << 15)]);
+    let brought = record("32_extension_required", &[("own", &own)]).unwrap();
+    assert!(!brought.extension_features.iter().any(|f| f.contains("SetWeaponAmmo")), "{:?}", brought.extension_features);
+
+    let every = record("32_extension_every", &[]).unwrap().extension_features.join(" ");
+    for (function, _) in bfe_script::recorder::extension::FUNCTIONS {
+        assert!(every.contains(function), "{function}");
+    }
+    let error = record("32_extension_setup", &[]).unwrap_err().to_string();
+    assert!(error.contains("`GameExt'"), "tools/zero_mod2.py reads this: {error}");
+}
