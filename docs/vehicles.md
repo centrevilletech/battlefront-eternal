@@ -742,11 +742,20 @@ AT-ST's `cube5`, the spider walker's `turret_y_*`).
   A Battlefront II aimer that gives a recoil without naming a barrel (the
   AT-AT's chin guns, the combat speeder's guns) draws no kick, as in the
   original.
+- A Battlefront II stationary turret whose class names no `FirePointName`, or
+  one its model lacks, fires from the end of its barrels: each
+  `BarrelNodeName` in turn, `BarrelLength` along the node's own z, whatever
+  marker the model carries (Hoth's dish and laser turrets). Where a wall
+  stands across that length, or the point under the aim is nearer than its
+  end, the round starts at the barrel node instead, in the world and in the
+  gunner's own client, so that it meets what is there. A named fire point is
+  used as it is, and without a length the model's `hp_fire` serves as before.
 - Battlefront II's stationary turrets kick by the same rule, as drawn only: a
   shot moves the barrel the fired weapon ties to that fire point, else, of its
   barrels that name no fire point, the one that carries it in the model. A
-  weapon that names no barrel, or gives it no `BarrelRecoil`, draws none,
-  whatever the class's other weapons do. The fire point is the nearest to the
+  barrel with a `BarrelLength` and no `BarrelRecoil` kicks a quarter of that
+  length. A weapon that names no barrel, gives it neither key, or says
+  `BarrelRecoil` 0 draws none, whatever the class's other weapons do. The fire point is the nearest to the
   shot's start with the gun posed at the aim it had on the shot's tick. The guns of a space battle's capital ships draw
   none yet, since an online launch does not say which gun it left.
 - A walker's turret, aimer and barrel nodes start from the model's rest pose

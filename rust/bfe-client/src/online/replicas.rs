@@ -1159,7 +1159,14 @@ impl Replicas {
                 let Some(ray) = mounted_ray(
                     gun,
                     || self.hulls.gun_pose(gun),
-                    || self.turrets.gun_pose(gun),
+                    || {
+                        let mount = prediction.mount_body(receiver, gun.kind, gun.identity).and_then(|b| i32::try_from(b).ok()).unwrap_or(-1);
+                        self.turrets.gun_pose(gun, |from, along, reach| {
+                            let ray = bfe_sim::collision::Ray { ox: from.x, oy: from.y, oz: from.z, dx: along.x, dy: along.y, dz: along.z };
+                            let mask = bfe_content::collision::mask::ORDNANCE;
+                            self.collision.borrow_mut().ray_hit_masked(self.world, ray, reach, mount, mask).is_some()
+                        })
+                    },
                     |kind, identity| prediction.mount_body(receiver, kind, identity),
                 ) else {
                     shot.suppressed.set(true);
@@ -2422,6 +2429,7 @@ impl Replicas {
         self.trails.enhanced = looks.shields;
         self.soft = looks.soft_particles;
         self.combat.enhanced_bolts = looks.bolts;
+        self.turrets.enhanced_flashes = looks.bolts;
         self.combat.enhanced_sniper = looks.sniper;
         self.combat.enhanced_rockets = looks.rockets;
         self.jets.enhanced = looks.jetpack;

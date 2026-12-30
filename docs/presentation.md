@@ -115,8 +115,11 @@ display tick. Simultaneous multi-barrel salvos draw a flash at each separated
 barrel, and predicted mounted shots flash immediately without duplicating when
 the authoritative round arrives. On a manned fixed turret the flash follows
 the displayed barrel as it turns and recoils. If the weapon names the barrel
-itself as its muzzle, the flash sits `BarrelLength` along that node's local Z
-axis. A separate fire marker already gives the position.
+itself as its muzzle, the class's muzzle is `BarrelLength` along that node's local
+Z axis, where the bolts start too. A separate fire marker already gives the
+position. With Classic bolts the flash sits at that muzzle, as in the original,
+where it can hang ahead of the barrel (the Hoth dish by 1.05 m). With Enhanced
+bolts it sits at the drawn barrel's end.
 
 Battlefront II can display up to 4,096 particles. Combat uses the pool first
 each frame. Exhaust, contrails and damage effects can use the smaller of the

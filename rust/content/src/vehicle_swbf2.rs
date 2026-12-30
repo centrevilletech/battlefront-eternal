@@ -550,11 +550,12 @@ pub struct KickingBarrel {
     pub node: String,
     /// The fire point its rounds leave from, where the class ties one to it.
     pub fire_point: Option<String>,
-    /// `BarrelRecoil`, in metres.
+    /// `BarrelRecoil` in metres, else a quarter of the barrel's `BarrelLength`.
     pub recoil: f64,
 }
 
-/// The barrels a class both names and gives a `BarrelRecoil` under its weapon `weapon`, in order. As
+/// The barrels a class both names and gives a `BarrelRecoil` or a `BarrelLength` under its weapon
+/// `weapon`, in order. A length alone kicks a quarter of itself; a stated recoil, 0 too, stands. As
 /// for the hulls, a recoil without a barrel of its own (our record then names the aimer's node) kicks
 /// nothing, and neither does an aimer that only carries others. An aimer the class puts under no named
 /// weapon is `weapon`'s only when the class names no other.
@@ -562,11 +563,12 @@ pub fn kicking_barrels(properties: &[(String, String)], weapon: &str) -> Vec<Kic
     placed_barrels(properties, weapon).kicks
 }
 
-/// A fixed weapon's independent recoil settings and flash offsets.
+/// A fixed weapon's independent recoil settings and barrel lengths.
 /// A barrel with no recoil may still have a length.
 #[derive(Default)]
 pub struct PlacedBarrels {
     pub kicks: Vec<KickingBarrel>,
+    /// Every barrel in firing order with its `BarrelLength`, 0 where it gives none.
     pub lengths: Vec<(String, f64)>,
 }
 
@@ -603,12 +605,8 @@ pub fn placed_barrels(properties: &[(String, String)], weapon: &str) -> PlacedBa
                 let Some(node) = value(barrel, "BarrelNodeName") else {
                     continue;
                 };
-                if let Some(length) = value(barrel, "BarrelLength")
-                    .and_then(|v| leading_number(&v))
-                    .filter(|v| *v != 0.)
-                {
-                    out.lengths.push((node.clone(), length));
-                }
+                let length = value(barrel, "BarrelLength").and_then(|v| leading_number(&v)).unwrap_or(0.);
+                out.lengths.push((node.clone(), length));
                 if aimer
                     .node
                     .as_deref()
@@ -616,12 +614,10 @@ pub fn placed_barrels(properties: &[(String, String)], weapon: &str) -> PlacedBa
                 {
                     continue;
                 }
-                let Some(recoil) = value(barrel, "BarrelRecoil")
-                    .and_then(|v| leading_number(&v))
-                    .filter(|r| *r != 0.0)
-                else {
+                let recoil = value(barrel, "BarrelRecoil").and_then(|v| leading_number(&v)).unwrap_or(length * 0.25);
+                if recoil == 0.0 {
                     continue;
-                };
+                }
                 // A fire point named before the aimer's only barrel is that barrel's.
                 let shared = aimer
                     .fire_point
@@ -1843,17 +1839,29 @@ mod tests {
             ]),
             [barrel("barrel", Some("hp"), 0.3)]
         );
-        // No barrel named, no recoil given, or a recoil of 0: nothing moves.
+        // A length alone kicks a quarter of it, with a fire point or without.
+        assert_eq!(
+            kicking(&[("AimerNodeName", "aimer"), ("BarrelNodeName", "barrel"), ("BarrelLength", "2.0")]),
+            [barrel("barrel", None, 0.5)]
+        );
+        assert_eq!(
+            kicking(&[
+                ("AimerNodeName", "aimer"), ("BarrelNodeName", "barrel"), ("BarrelLength", "1.0"), ("FirePointName", "hp"),
+                ("NextBarrel", "-"), ("BarrelNodeName", "barrel_b"), ("BarrelLength", "2.0"), ("BarrelRecoil", "0.18"),
+            ]),
+            [barrel("barrel", Some("hp"), 0.25), barrel("barrel_b", None, 0.18)]
+        );
+        // No barrel named, neither recoil nor length given, or a recoil of 0: nothing moves.
         for still in [
             &[("AimerNodeName", "aimer"), ("BarrelRecoil", "0.3")][..],
             &[
                 ("AimerNodeName", "aimer"),
                 ("BarrelNodeName", "barrel"),
-                ("BarrelLength", "2.0"),
             ],
             &[
                 ("AimerNodeName", "aimer"),
                 ("BarrelNodeName", "barrel"),
+                ("BarrelLength", "2.0"),
                 ("BarrelRecoil", "0.0"),
             ],
         ] {
