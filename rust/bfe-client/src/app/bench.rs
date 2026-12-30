@@ -1001,7 +1001,7 @@ impl Bench {
                 .map(|post| serde_json::json!([post.name, post.owner, post.eligible])).collect());
             write!(out, r#","rules":{}"#, serde_json::json!({
                 "teams": [hud.teams[1], hud.teams[2]], "over": hud.over, "gameOver": hud.game_over,
-                "finished": hud.finished, "losing": hud.losing, "loser": hud.loser,
+                "finished": hud.finished, "losing": hud.losing(own.team), "loser": hud.loser,
                 "countdown": hud.countdown.is_finite().then_some(hud.countdown),
                 "soundPosts": scene.sound.event_counts[audio_control::layout::event_kind::POST],
                 "posts": hud.bench_posts(), "spawnPosts": offered,

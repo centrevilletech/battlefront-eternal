@@ -450,6 +450,14 @@ pub struct Timer<'a> {
     pub due: u32,
 }
 
+/// The countdown to the end of a match one side is about to win, as the player's side sees it.
+#[derive(serde::Deserialize, Clone, Copy, Debug)]
+pub struct EndTimer {
+    /// Whether the player's side is the one about to win.
+    pub victory: bool,
+    pub due: u32,
+}
+
 #[derive(serde::Deserialize, Clone, Copy, Debug)]
 #[serde(bound(deserialize = "'de: 'a"))]
 pub enum Message<'a> {
@@ -686,6 +694,7 @@ pub struct BattleView<'a> {
     pub systems: &'a [System<'a>],
     pub objectives: &'a [Objective<'a>],
     pub timers: &'a [Timer<'a>],
+    pub end_timer: Option<EndTimer>,
     pub events: &'a [Event<'a>],
     pub scores: &'a [ScoreRow<'a>],
     /// What the player controls is outside the battlefield: his leaving countdown runs.

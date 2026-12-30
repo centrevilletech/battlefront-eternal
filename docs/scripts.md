@@ -420,8 +420,10 @@ unknown-global path) rather than set as globals, so a mission that never calls t
 - When both the general and team Conquest death callbacks charge a ticket for the same soldier,
   the team callback still runs and the second one-ticket charge is skipped. Other penalties,
   timer changes and the next soldier's death are counted independently.
-- `SetVictoryTimer(timer, team)` and `SetDefeatTimer(timer, team)` keep the timer the HUD shows;
-  `MapAddEntityMarker` and `MapRemoveEntityMarker` are map screen markers; `SetHeroClass(team, class)` names the
+- `SetVictoryTimer(timer, team)` and `SetDefeatTimer(timer, team)` set the timer the HUD shows as **Victory in** to
+  one side and **Defeat in** to the other (no team: the same to everyone). There is one such timer: the last call
+  counts, and either call without a timer hides it. It goes at the result.
+- `MapAddEntityMarker` and `MapRemoveEntityMarker` are map screen markers; `SetHeroClass(team, class)` names the
   team's hero.
 
 With the battle's heroes on, the hero award (`battle::rules::hero_award`) gives each team's hero as the game's hero

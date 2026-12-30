@@ -101,6 +101,33 @@ impl MissionView<'_> {
         let due = if self.battle.over { None } else { self.timer_due(id, observed_tick) };
         Some(ShownTimer::of(timer, due))
     }
+
+    /// The victory or defeat countdown the script shows (`SetVictoryTimer`, `SetDefeatTimer`), as the
+    /// authority and a local world both read it. None once the match is over.
+    pub fn end_timer(&self, observed_tick: u32) -> Option<EndTimer> {
+        let (id, team, victory) = self.host.post_rules.end_timer()?;
+        if self.battle.over { return None; }
+        let shown = ShownTimer::of(self.host.timer(id)?, self.timer_due(id, observed_tick));
+        Some(EndTimer { victory, team: u8::try_from(team.max(0)).ok()?, due: shown.due, left: if shown.due.is_some() { 0 } else { shown.left } })
+    }
+}
+
+/// The countdown to the end of a match one side is about to win.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EndTimer {
+    /// Whether it counts to `team`'s victory or to its defeat.
+    pub victory: bool,
+    /// The team it speaks of, 0 for everyone.
+    pub team: u8,
+    /// The tick it is due at while it runs.
+    pub due: Option<u32>,
+    /// The ticks it has left while it stands still.
+    pub left: u32,
+}
+
+impl EndTimer {
+    /// Whether a player of `team` is about to win, for his label.
+    pub fn wins(&self, team: u8) -> bool { self.victory == (self.team == 0 || self.team == team) }
 }
 
 /// A timer the script shows on the HUD.

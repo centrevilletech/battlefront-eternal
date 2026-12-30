@@ -17,12 +17,14 @@
 //!   the hero's name and the tick the offer ends (the HUD's "Play as %s?").
 //! - `MAP_MARKER` (kind 42) world fields: where each team of a one-flag battle
 //!   scores with the flag, while the script's marks leave no doubt of it.
+//! - `END_TIMER` (kind 43) one world field: the countdown to a side's victory or
+//!   defeat, while the script shows one.
 //!
 //! Every reader takes exactly one record, whole: an unknown flag, a value out
 //! of range, a text that is too long or a byte left over refuses it, before
 //! anything is stored.
-use super::revisions::{field_schema, FLAG, HERO_OFFER, MAP_MARKER, MATCH_STATE, SYSTEM};
-use crate::battle::script::state::{CompactOutcome, ScriptNotification};
+use super::revisions::{field_schema, END_TIMER, FLAG, HERO_OFFER, MAP_MARKER, MATCH_STATE, SYSTEM};
+use crate::battle::script::{state::{CompactOutcome, ScriptNotification}, EndTimer};
 use crate::world::owner::World;
 use serde_json::{json, Map, Value};
 
@@ -48,6 +50,9 @@ const FLAG_LOOK: u8 = 1;
 /// The marked scoring zones' schema, and the most a one-flag battle publishes (one a team).
 pub const MARKER_SCHEMA: u16 = field_schema(MAP_MARKER);
 pub const MARKER_FIELDS: usize = 2;
+/// The end timer field's schema and its payload: revision, bits, team and a tick or the ticks left.
+pub const END_TIMER_SCHEMA: u16 = field_schema(END_TIMER);
+pub const END_TIMER_BYTES: usize = 2 + 1 + 1 + 4;
 /// The hero offer fields' schema.
 pub const HERO_OFFER_SCHEMA: u16 = field_schema(HERO_OFFER);
 /// A hero offer field at its largest: revision, slot, the tick it ends, the hero's name.
@@ -658,6 +663,22 @@ pub fn read_marker(body: &[u8]) -> Result<Marker<'_>, &'static str> {
     Ok(marker)
 }
 
+/// Writes the end timer field's body, after its revision.
+pub fn write_end_timer(timer: &EndTimer, out: &mut Vec<u8>) {
+    out.extend([u8::from(timer.victory) | u8::from(timer.due.is_some()) << 1, timer.team]);
+    out.extend(timer.due.unwrap_or(timer.left).to_le_bytes());
+}
+
+/// Reads the end timer field's body, after its revision.
+pub fn read_end_timer(body: &[u8]) -> Result<EndTimer, &'static str> {
+    let mut r = Reader(body);
+    let (bits, team, ticks) = (r.u8()?, r.u8()?, r.u32()?);
+    if bits >> 2 != 0 { return Err(INVALID); }
+    r.end()?;
+    let running = bits & 2 != 0;
+    Ok(EndTimer { victory: bits & 1 != 0, team, due: running.then_some(ticks), left: if running { 0 } else { ticks } })
+}
+
 /// Reads a flag field's body, after its revision. A carried flag lies nowhere
 /// and has no time to go home; only a dropped one has.
 pub fn read_flag(body: &[u8]) -> Result<Flag<'_>, &'static str> {
@@ -1092,6 +1113,9 @@ impl Bank {
             Some(Timer { shown: true, due, left, name })
         });
         self.state(State::Timer(timer.unwrap_or_default()));
+        if let Some(timer) = view.end_timer(tick) {
+            self.add(END_TIMER_SCHEMA, 0, 60., |out| write_end_timer(&timer, out));
+        }
 
         // Personal points by roster slot. A slot is found once per row, as the
         // roster is small and the rows fewer.

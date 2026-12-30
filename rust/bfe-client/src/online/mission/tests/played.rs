@@ -856,6 +856,105 @@ mod latency {
         tap(&mut battle, None, 1);
     }
 
+    /// What each player's HUD counts: the whole seconds and whether his side is about to lose.
+    fn counted(battle: &mut SteppedBattle, huds: &mut [crate::online::hud::Hud; 2]) -> [Option<(u32, bool)>; 2] {
+        step(battle, Default::default(), Default::default());
+        std::array::from_fn(|i| {
+            let (client, hud) = (&mut battle.clients[i], &mut huds[i]);
+            client.receiver.observe_mission(&Plain::default(), &client.replay);
+            for field in client.receiver.publications.iter().filter(|f| f.row[r::KIND] == f64::from(k::SUMMARY) && f.row[r::SCHEMA] == 1.) {
+                // The battle summary: a row of four numbers a team, five flags, the time since its end
+                // and two clocks that may be absent.
+                let bytes = &field.bytes[..field.length];
+                let number = |at: usize| f64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+                let flags = 1 + usize::from(bytes[0]) * 33;
+                for row in (1..flags).step_by(33) {
+                    hud.teams[usize::from(bytes[row])] = std::array::from_fn(|n| number(row + 1 + n * 8));
+                }
+                (hud.over, hud.losing) = (bytes[flags] != 0, bytes[flags + 3] != 0);
+                let shown = flags + 14 + if bytes[flags + 13] != 0 { 8 } else { 0 };
+                hud.countdown = if bytes[shown] != 0 { number(shown + 1) } else { f64::NAN };
+            }
+            hud.end_countdown(&client.receiver)
+        })
+    }
+
+    /// One side takes every post while an enemy lives, loses one, takes it back and holds to the end.
+    fn last_post(family: GameFamily, holder: usize) {
+        let mut battle = start(family, false);
+        let mut huds = std::array::from_fn(|_| {
+            let mut hud = crate::online::hud::heading_tests::empty_hud();
+            hud.countdown = f64::NAN;
+            hud
+        });
+        let team = |battle: &SteppedBattle, i: usize| f64::from(battle.clients[i].receiver.own.team);
+        let (own, foe) = (team(&battle, holder), team(&battle, 1 - holder));
+        assert_eq!(own + foe, 3.);
+        // Clear of every post: a player may deploy inside one. He is put back before he can land.
+        let away: [[f64; 3]; 2] = std::array::from_fn(|i| {
+            let [x, y, z] = battle.clients[i].receiver.own.position;
+            [x, y + 40., z]
+        });
+        let posts = |battle: &SteppedBattle| battle.host.context.owned(|w| {
+            let mut posts = Vec::new();
+            w.post_census(|name, team, at, active| if active && team <= 2. { posts.push((String::from_utf16_lossy(name), team, at)); });
+            posts
+        }).unwrap();
+        let take = |battle: &mut SteppedBattle, huds: &mut _, who: usize, name: &str, side: f64| {
+            for tick in 0..3600 {
+                let (_, held, [x, y, z]) = posts(battle).into_iter().find(|p| p.0 == name).unwrap();
+                if held == side { return; }
+                if tick % 15 == 0 {
+                    stand(battle, who, [x, y, z + 1.5], 0.);
+                    stand(battle, 1 - who, away[1 - who], 0.);
+                }
+                counted(battle, huds);
+            }
+            panic!("{name} was not taken by team {side}");
+        };
+        for (name, ..) in posts(&battle).into_iter().filter(|p| p.1 != own) {
+            assert_eq!(counted(&mut battle, &mut huds), [None; 2], "{name} is still to take");
+            take(&mut battle, &mut huds, holder, &name, own);
+        }
+        let last = posts(&battle)[0].0.clone();
+        // Both see the same second, each from his own side.
+        let hold = |battle: &mut SteppedBattle, huds: &mut _, ticks: usize| {
+            let mut seconds = Vec::new();
+            for tick in 0..ticks {
+                if tick % 15 == 0 { stand(battle, 1 - holder, away[1 - holder], 0.); }
+                let seen = counted(battle, huds);
+                let Some((left, _)) = seen[holder] else { if seconds.is_empty() { continue } else { break } };
+                let mut wanted = [Some((left, true)); 2];
+                wanted[holder] = Some((left, false));
+                assert_eq!(seen, wanted);
+                if seconds.last() != Some(&left) { seconds.push(left); }
+            }
+            seconds
+        };
+        let first = hold(&mut battle, &mut huds, 300);
+        println!("{family:?}, team {own} holds every post: {first:?}");
+        assert!(first.len() >= 4 && first.windows(2).all(|pair| pair[0] == pair[1] + 1), "{first:?}");
+        take(&mut battle, &mut huds, 1 - holder, &last, foe);
+        for _ in 0..30 { counted(&mut battle, &mut huds); }
+        assert_eq!(counted(&mut battle, &mut huds), [None; 2], "a post taken back ends the countdown");
+        take(&mut battle, &mut huds, holder, &last, own);
+        let again = hold(&mut battle, &mut huds, 2400);
+        println!("{family:?}, team {own} again: {again:?}");
+        assert_eq!(again.first(), first.first(), "taken again, it starts over");
+        assert_eq!(again.last(), Some(&0));
+        for _ in 0..30 { assert_eq!(counted(&mut battle, &mut huds), [None; 2], "the result takes the countdown off"); }
+        for (client, hud) in battle.clients.iter().zip(&huds) {
+            assert!(hud.over || client.receiver.mission_view.as_deref().is_some_and(|view| view.score.over), "the match ends with the countdown");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires BFE_CONTENT_DIR"]
+    fn swbf1_last_post_countdown_reaches_both_sides() { for holder in [0, 1] { last_post(GameFamily::Swbf1, holder); } }
+    #[test]
+    #[ignore = "requires BFE_SWBF2_PREPARED"]
+    fn swbf2_last_post_countdown_reaches_both_sides() { for holder in [0, 1] { last_post(GameFamily::Swbf2, holder); } }
+
     #[test]
     #[ignore = "requires BFE_CONTENT_DIR"]
     fn swbf1_mounted_fire_at_85ms() { mounted(GameFamily::Swbf1); }

@@ -102,6 +102,10 @@ The small map stays centred on the player and turns with their heading. Terrain,
 
 During play the reticle, target, gauges, radar, system grid and scores have first claim on the overlay batch. Up to four objectives share twelve text rows. Each visible objective gets a line before any continuation uses the draw budget. Up to three timers follow, with the countdown reserved before the label. The named system readout and the four most recent visible notices share the remaining space. Labels shrink to a nine-pixel minimum before shortening. Narrow strokes align with device pixels in small windows. The draw reports the number of omitted glyph layers and quads when it reaches a presentation budget.
 
+### The end countdown
+
+While one side holds every command post in Conquest, its players see **Victory in** and the other side **Defeat in**, with the seconds left. Taking a post back removes the countdown, and the next complete hold starts it over. In Battlefront it is the clock of the side without a post, drawn under the reinforcements. The server's flag for the losing side is the same for every player, so the client finds the player's side by its clock. In Battlefront II it is the timer the mission sets, drawn by the game's own victory and defeat groups at the right edge. The spawn page shows the same countdown in both games.
+
 ### Hero Assault observations
 
 After a completed simulation tick, call `BattleView::for_hero_assault` with the tick, phase, local player and team, map caption and texture, both team records and the admitted spawn choices. Attach the borrowed contacts, active objectives, selected timer, unexpired notices and scoreboard rows. Publish these together so every display frame sees one complete observation.

@@ -252,11 +252,7 @@ pub(super) fn spawn_battle_status(battle: &BattleController) -> SpawnBattleStatu
     battle.scene.online.as_ref().map_or_else(
         SpawnBattleStatus::default,
         |r| SpawnBattleStatus {
-            countdown: r
-                .hud
-                .countdown
-                .is_finite()
-                .then_some((r.hud.countdown.floor().max(0.) as u32, r.hud.losing)),
+            countdown: r.hud.end_countdown(battle.authority.receiver()),
             start: [r.hud.teams[1][1], r.hud.teams[2][1]],
             bleeding: [r.hud.teams[1][3] > 0., r.hud.teams[2][3] > 0.],
         },

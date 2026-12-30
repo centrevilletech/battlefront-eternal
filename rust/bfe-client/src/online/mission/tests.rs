@@ -294,6 +294,29 @@ fn paused_timer_preserves_remaining_time_across_ticks() {
     assert_eq!(mission.observed_timer(false), None);
 }
 
+// The end countdown comes in its own field, at one id only, and speaks for both sides.
+#[test]
+fn an_end_timer_is_victory_for_one_side_and_defeat_for_the_other_until_its_field_goes() {
+    use bfe_sim::battle::script::EndTimer;
+    assert!(Mission::carries(wire::END_TIMER_SCHEMA));
+    for victory in [true, false] {
+        let mut mission = mission();
+        let timer = EndTimer { victory, team: 2, due: Some(1_500), left: 0 };
+        let mut payload = wire::REVISION.to_le_bytes().to_vec();
+        wire::write_end_timer(&timer, &mut payload);
+        assert!(mission.install(wire::END_TIMER_SCHEMA, 1, &payload).is_err());
+        mission.install(wire::END_TIMER_SCHEMA, 0, &payload).unwrap();
+        assert_eq!(mission.end_timer, Some(timer));
+        assert_eq!([1, 2].map(|team| timer.wins(team)), [!victory, victory]);
+        assert_eq!([1, 2].map(|team| EndTimer { team: 0, ..timer }.wins(team)), [victory; 2], "a timer for everyone");
+        mission.remove(wire::END_TIMER_SCHEMA, 0).unwrap();
+        assert_eq!(mission.end_timer, None);
+        mission.install(wire::END_TIMER_SCHEMA, 0, &payload).unwrap();
+        mission.reset();
+        assert_eq!(mission.end_timer, None, "a new epoch starts without one");
+    }
+}
+
 #[test]
 fn class_room_feeds_observation_for_both_teams_and_defaults_open_when_absent() {
     let mut mission = mission();

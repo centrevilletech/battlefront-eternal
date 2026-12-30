@@ -76,6 +76,20 @@ pub struct PostRules {
 }
 
 impl PostRules {
+    /// The end timer the HUD shows: its id, the team it speaks of (none: everyone) and whether it
+    /// counts to that team's victory or its defeat.
+    pub(super) fn end_timer(&self) -> Option<(u32, i32, bool)> {
+        self.victory_timer.map(|(id, team)| (id, team, true)).or_else(|| self.defeat_timer.map(|(id, team)| (id, team, false)))
+    }
+
+    fn set_end_timer(&mut self, victory: bool, shown: Option<(u32, i32)>) {
+        let (set, other) = if victory { (&mut self.victory_timer, &mut self.defeat_timer) }
+            else { (&mut self.defeat_timer, &mut self.victory_timer) };
+        *set = shown;
+        // One timer named for both sides says the same thing twice.
+        if other.map(|(id, _)| id) != shown.map(|(id, _)| id) { *other = None; }
+    }
+
     pub(super) fn is_quiet(&self) -> bool {
         self.paused == [None; 2] && self.rates.iter().all(|r| *r == 0.0) && self.victory_timer.is_none()
             && self.defeat_timer.is_none() && self.heroes.is_empty() && self.markers == 0
@@ -249,7 +263,8 @@ fn get_num_team_members_alive(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<
 }
 
 /// `SetVictoryTimer(timer, team)` / `SetDefeatTimer(timer, team)`: the timer the HUD shows as the team's
-/// victory or defeat countdown; no timer hides it.
+/// victory or defeat countdown; no timer hides it. The game shows one end timer, the last one set:
+/// either call without a timer hides both, and a call with another timer replaces the first.
 fn end_timer(ctx: &mut ScriptCallCtx<'_, HostState>, victory: bool) -> Result<(), ScriptError> {
     charge(ctx)?;
     let timer = match ctx.arg(0) {
@@ -258,8 +273,7 @@ fn end_timer(ctx: &mut ScriptCallCtx<'_, HostState>, victory: bool) -> Result<()
     };
     let team = if ctx.arg(1).is_nil() { 0 } else { check_int(ctx, 1)? };
     let shown = timer.filter(|id| ctx.host().timer(*id).is_some()).map(|id| (id, team));
-    let rules = &mut ctx.host_mut().post_rules;
-    if victory { rules.victory_timer = shown } else { rules.defeat_timer = shown }
+    ctx.host_mut().post_rules.set_end_timer(victory, shown);
     Ok(())
 }
 
@@ -391,6 +405,16 @@ mod tests {
             resume_bleed(&mut host, &mut units);
             assert_eq!(units.starts, [(StrId(id), 4.)]);
         }
+    }
+
+    #[test]
+    fn the_last_end_timer_call_counts_for_both_sides() {
+        let mut rules = PostRules::default();
+        let mut shows = |victory, shown| { rules.set_end_timer(victory, shown); rules.end_timer() };
+        assert_eq!(shows(false, Some((7, 2))), Some((7, 2, false)));
+        assert_eq!(shows(true, Some((7, 1))), Some((7, 1, true)), "the same clock, said of the other side");
+        assert_eq!(shows(false, Some((9, 1))), Some((9, 1, false)), "another clock replaces it");
+        assert_eq!(shows(true, None), None, "either call without a timer hides it");
     }
 
     #[test]
