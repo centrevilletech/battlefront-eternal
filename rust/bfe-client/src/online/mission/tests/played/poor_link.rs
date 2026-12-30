@@ -1,0 +1,602 @@
+//! Our own server over a bad network: one scripted soldier joined to the real server world through a made-up link
+//! that delays, drops and reorders by a fixed plan, and his own prediction set against the server's world tick by
+//! tick. Each run prints what it counted and holds it to what a player may be asked to put up with.
+use super::*;
+use std::collections::BTreeMap;
+
+const TICK_MS: f64 = 1000. / 60.;
+/// One way, in ticks: 75 ms.
+const WAY: f64 = 4.5;
+/// How far a jittered packet comes early or late, in ticks: 15 ms.
+const JITTER: f64 = 0.9;
+/// A lossy link loses one packet in this many, each way.
+const LOST_IN: u32 = 40;
+/// How much longer a shuffled state packet may be held, in ticks: up to three publications.
+const HELD: [f64; 4] = [0., 3., 6., 9.];
+/// Two seconds in which nothing passes, once a minute.
+const SILENCE: u32 = 120;
+const SILENCES: [u32; 3] = [2400, 6000, 9600];
+const RUN: u32 = 10_800;
+/// He falls this long before the third silence: long enough for his screen to let him choose again. He asks for his
+/// next life in the silence.
+const FALLS: u32 = SILENCES[2] - 300;
+const ASKS: u32 = SILENCES[2] + 30;
+/// He turns aside this long into the second silence.
+const TURNS: u32 = SILENCES[1] + 10;
+/// A round shown and a round fired this many ticks apart are the same round: less than half of what lies between two.
+const SAME_ROUND: u32 = 5;
+/// After the run he lets go of everything, and what is still under way arrives.
+const DRAIN: u32 = 60;
+/// The server lets go of the keys of a player it has not heard for this long, and a client can tell when to so many ticks:
+/// a state leaves every third.
+const LETS_GO: u32 = 30;
+const TOLD: u32 = 3;
+const ROUND_TRIP: u32 = 9;
+/// Half a second: how soon after a silence all is well again.
+const RECOVERED: u32 = 30;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Plan {
+    Clean,
+    Lossy,
+    Silent,
+    /// Silences in which only his own packets are lost, and only the server's.
+    Unheard,
+    Unseen,
+    Shuffled,
+}
+
+impl Plan {
+    fn silent(self) -> bool { matches!(self, Self::Silent | Self::Unheard | Self::Unseen) }
+}
+
+/// The link of one client. Everything it does is drawn from one seed, in the order the packets are sent.
+pub(super) struct Link {
+    plan: Plan,
+    dice: u32,
+    /// Virtual ms, set when he first stands.
+    silences: Vec<(f64, f64)>,
+    /// When the last reliable message of each direction (to him, from him) arrives: the next one waits for it.
+    reliable: [f64; 2],
+    lost: [u32; 2],
+    /// The newest arrival among his state packets, and how many came before one sent earlier.
+    newest: f64,
+    overtaken: u32,
+}
+
+impl Link {
+    fn new(plan: Plan) -> Self {
+        Self { plan, dice: 0x5eed_0503, silences: Vec::new(), reliable: [0.; 2], lost: [0; 2], newest: 0., overtaken: 0 }
+    }
+    fn roll(&mut self, sides: u32) -> u32 {
+        self.dice ^= self.dice << 13;
+        self.dice ^= self.dice >> 17;
+        self.dice ^= self.dice << 5;
+        self.dice % sides
+    }
+    fn end_of_silence(&self, at: f64, up: bool) -> Option<f64> {
+        if self.plan == if up { Plan::Unseen } else { Plan::Unheard } { return None; }
+        self.silences.iter().find(|(from, to)| (*from..*to).contains(&at)).map(|(_, to)| *to)
+    }
+    /// The way of one packet, in ms.
+    fn way(&mut self) -> f64 {
+        let jitter = if self.plan == Plan::Lossy { JITTER * (f64::from(self.roll(201)) / 100. - 1.) } else { 0. };
+        (WAY + jitter) * TICK_MS
+    }
+    /// When a packet sent `now` arrives, or never. `up` is the player's own.
+    pub(super) fn packet(&mut self, now: f64, up: bool) -> Option<f64> {
+        let mut at = now + self.way();
+        if self.plan == Plan::Shuffled && !up { at += HELD[self.roll(4) as usize] * TICK_MS; }
+        let hit = self.plan == Plan::Lossy && self.roll(LOST_IN) == 0;
+        if hit || self.end_of_silence(now, up).is_some() || self.end_of_silence(at, up).is_some() {
+            self.lost[usize::from(up)] += 1;
+            return None;
+        }
+        if !up {
+            if at < self.newest { self.overtaken += 1; }
+            self.newest = self.newest.max(at);
+        }
+        Some(at)
+    }
+    /// When a message on a reliable lane arrives: sent again a round trip later when it is lost, once the link is
+    /// back when that is silent, and never before the one sent ahead of it.
+    pub(super) fn message(&mut self, now: f64, up: bool) -> f64 {
+        let mut at = now + self.way();
+        if self.plan == Plan::Lossy && self.roll(LOST_IN) == 0 { at += 2. * WAY * TICK_MS; }
+        if let Some(back) = self.end_of_silence(now, up).or(self.end_of_silence(at, up)) { at = back + 3. * WAY * TICK_MS; }
+        let last = &mut self.reliable[usize::from(up)];
+        *last = last.max(at);
+        *last
+    }
+}
+
+/// The soldier as the server's own world has him after its newest tick.
+struct Truth { life: u32, position: [f64; 3], rounds: Vec<i32> }
+
+fn truth(host: &bfe_server::world_worker::NativeWorldHost, id: u32) -> Option<Truth> {
+    use bfe_sim::gen::BlockHeader as B;
+    let block = host.context.export(u32::from(bfe_sim::gen::KIND_UNIT), 1).ok()?;
+    let (stride, rows, heap_at) = (block[B::STRIDE] as usize, block[B::ROWS] as usize, block[B::HEAP] as usize);
+    let heap = &block[heap_at..heap_at + block[B::HEAP_WORDS] as usize];
+    (0..rows).find_map(|i| {
+        let row = &block[B::WORDS + i * stride..B::WORDS + (i + 1) * stride];
+        if row[0] as u32 != id { return None; }
+        let mut unit = bfe_sim::gen::Unit::default();
+        unit.take_full(row, heap);
+        let bfe_sim::gen::UnitBody::Soldier(soldier) = &unit.soldier else { return None };
+        // The rounds left in each magazine.
+        let rounds = unit.combat.weapons.iter()
+            .map(|w| if w.per_shot > 0. { (w.clip / w.per_shot).round() as i32 } else { 0 }).collect();
+        unit.alive.then_some(Truth { life: unit.generation as u32, position: soldier.position, rounds })
+    })
+}
+
+/// The shared 2004 fixture made a battle he can walk and fight in: a square of ground 2 km wide with one small block
+/// far off, a post of each side with a place to spawn, a body of one bone and a roll. Its map's name.
+fn field_2004(content: &std::path::Path) -> String {
+    use serde_json::json;
+    let floats = |values: &[f32]| values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let words = |values: &[u32]| values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let name = std::fs::read_dir(content.join("maps")).unwrap().next().unwrap().unwrap().file_name().into_string().unwrap();
+    let put = |path: &str, bytes: Vec<u8>| std::fs::write(content.join(path.replace("{map}", &format!("maps/{name}"))), bytes).unwrap();
+    let at = |x: f64, z: f64| json!([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, z, 1]);
+    let map = std::fs::read(content.join(format!("maps/{name}/map.json"))).unwrap();
+    let mut map: serde_json::Value = serde_json::from_slice(&map).unwrap();
+    map["meshes"] = json!([]);
+    map["spawns"] = json!({"near": [[0, 1, 0, 0]], "far": [[0, 1, 60, 0]]});
+    map["commandPosts"] = json!([{"name": "cp1", "team": 1, "spawnPath": "near", "matrix": at(0., -20.)},
+        {"name": "cp2", "team": 2, "spawnPath": "far", "matrix": at(0., 80.)}]);
+    // The server's step needs a list of craft, and there are none.
+    for mission in map["missions"].as_object_mut().unwrap().values_mut() { mission["vehicles"] = "vehicles/vehicles.json".into(); }
+    std::fs::create_dir_all(content.join(format!("maps/{name}/vehicles"))).unwrap();
+    put("{map}/vehicles/vehicles.json", serde_json::to_vec(&json!({"models": {}, "extras": {}, "collision": {}, "classes": {}, "spawns": []})).unwrap());
+    for file in ["models", "models_index", "extras", "extras_index"] { put(&format!("{{map}}/vehicles/{file}.bin"), Vec::new()); }
+    put("{map}/map.json", serde_json::to_vec(&map).unwrap());
+    put("{map}/geom.bin", Vec::new());
+    put("{map}/index.bin", Vec::new());
+    put("{map}/collision.bin", floats(&[500., 0., 500., 502., 0., 500., 501., 2., 502.]));
+    put("{map}/collision_index.bin", words(&[0, 1, 2]));
+    put("{map}/collision_poly.bin", words(&[0]));
+    put("{map}/terrain_collision.bin", floats(&[-1000., 0., -1000., 1000., 0., -1000., 1000., 0., 1000., -1000., 0., 1000.]));
+    put("{map}/terrain_collision_index.bin", words(&[0, 2, 1, 0, 3, 2]));
+    const ROLL: usize = 37;
+    put("common/anims.json", serde_json::to_vec(&json!({"fps": 30, "bones": ["DummyRoot"], "clips": {
+        "human_rifle_diveforward": {"frames": ROLL, "offset": 0, "tracks": [0], "flags": 0, "travel": [0, 0, 0]}}})).unwrap());
+    put("common/anims.bin", floats(&[0., 0., 0., 0., 0., 0., 1.].repeat(ROLL)));
+    for side in ["rep", "cis"] {
+        let path = format!("sides/{side}/units.json");
+        let mut units: serde_json::Value = serde_json::from_slice(&std::fs::read(content.join(&path)).unwrap()).unwrap();
+        for (name, unit) in units["units"].as_object_mut().unwrap() {
+            unit["class"] = name.as_str().into();
+            for (key, value) in [("MaxHealth", "300.0"), ("MaxSpeed", "6.5"), ("MaxStrafeSpeed", "4.5"), ("MaxTurnSpeed", "4.0")] { unit[key] = value.into(); }
+        }
+        put(&path, serde_json::to_vec(&units).unwrap());
+        let body = format!("sides/{side}/actors/trooper");
+        let mut rig: serde_json::Value = serde_json::from_slice(&std::fs::read(content.join(format!("{body}.json"))).unwrap()).unwrap();
+        rig["parts"] = json!([{"vertexOffset": 0, "vertexCount": 3, "indexOffset": 0, "indexCount": 3}]);
+        put(&format!("{body}.json"), serde_json::to_vec(&rig).unwrap());
+        put(&format!("{body}.bin"), [-1f32, 0., 1.].iter().flat_map(|x| floats(&[*x, 0., 0., 0., 0., 0., 0., 0., 0.])).collect());
+        put(&format!("{body}_index.bin"), words(&[0, 1, 2]));
+    }
+    name
+}
+
+/// Why the server's 2004 world was not taken in: the host only says that it is not ready.
+fn refusal(root: &std::path::Path, map: &str) -> String {
+    let options = bfe_sim::world::admit::Options { map: map.into(), side: "rep".into(), ..Default::default() };
+    let files = bfe_content::files::DirFiles::from_resolved_root(root, GameFamily::Swbf1);
+    bfe_sim::abi::context::Context::new().world_network_admit(&files, &options).err().map_or("taken in alone".into(), |e| e.to_string())
+}
+
+/// A rifle in one hand and a thrown charge in the other, for every class of the invented battle. The rounds
+/// meet nobody.
+fn arm(content: &std::path::Path) {
+    let gun = serde_json::json!({"slot": 1, "weapon": "yard_rifle", "class": "yard_rifle", "base": "cannon", "ammo": 900, "channel": 0,
+        "properties": [], "RoundsPerClip": "20", "ReloadTime": "1.5", "ShotDelay": "0.2",
+        "ordnance": {"class": "yard_bolt", "base": "bolt", "properties": [], "Velocity": "150.0", "LifeSpan": "0.8", "MaxDamage": "1"}});
+    let charge = serde_json::json!({"slot": 4, "weapon": "yard_charge", "class": "yard_charge", "base": "grenade", "ammo": 900, "channel": 1,
+        "properties": [], "RoundsPerClip": "1", "ReloadTime": "0.5", "ShotDelay": "1.0", "OffhandWeapon": "1",
+        "ordnance": {"class": "yard_charge_thrown", "base": "grenade", "properties": [], "Velocity": "20.0", "LifeSpan": "2.0", "MaxDamage": "1"}});
+    for side in ["rep", "cis"] {
+        let path = content.join(format!("sides/{side}/units.json"));
+        let mut units: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for unit in units["units"].as_object_mut().unwrap().values_mut() { unit["weapons"] = serde_json::json!([gun, charge]); }
+        std::fs::write(path, serde_json::to_vec(&units).unwrap()).unwrap();
+    }
+}
+
+/// What he does `t` ticks after he first stood: twenty seconds of play, over and over, each time begun a prime number
+/// of ticks later so that every act meets every part of the link's plan. Through one silence he runs straight on;
+/// in the next he turns aside and fires.
+fn script(t: u32) -> (ClientCommand, ClientLook) {
+    let press = |action: ClientAction| 1u32 << action as u8;
+    let hold = |held: ClientHeld| 1u32 << held as u8;
+    let mut c = ClientCommand::default();
+    let around = |silence: u32| (silence - 60..silence + SILENCE + 60).contains(&t);
+    if around(SILENCES[0]) || around(SILENCES[1]) {
+        let aside = around(SILENCES[1]) && t >= TURNS;
+        c.held = hold(if aside { ClientHeld::Left } else { ClientHeld::Forward });
+        // A burst while nothing comes back.
+        let burst = SILENCES[1] + SILENCE / 2;
+        if (burst..burst + 30).contains(&t) { c.held |= hold(ClientHeld::Primary); }
+        if t == burst {
+            c.actions |= press(ClientAction::FirePrimary);
+            c.primary_count = 1;
+        }
+        return (c, ClientLook::default());
+    }
+    let s = (t + t / 1200 * 97) % 1200;
+    let within = |spans: &[(u32, u32)]| spans.iter().any(|(from, to)| (*from..*to).contains(&s));
+    for (held, spans) in [
+        (ClientHeld::Forward, &[(0, 262), (290, 430), (860, 1060)][..]),
+        (ClientHeld::Backward, &[(690, 760)]),
+        (ClientHeld::Right, &[(180, 240)]),
+        (ClientHeld::Left, &[(1000, 1060)]),
+        (ClientHeld::Sprint, &[(330, 430), (900, 960)]),
+    ] {
+        if within(spans) { c.held |= hold(held); }
+    }
+    if [240, 820, 930].contains(&s) { c.actions |= press(ClientAction::Jump); }
+    if [300, 700].contains(&s) { c.actions |= press(ClientAction::Roll); }
+    if [450, 510].contains(&s) { c.actions |= press(ClientAction::Crouch); }
+    // A burst on the spot, one from before a jump until after it, and single rounds on the run.
+    let single = (860..890).contains(&s) || (970..1060).contains(&s);
+    if [540, 800].contains(&s) || single && s.is_multiple_of(15) {
+        c.actions |= press(ClientAction::FirePrimary);
+        c.primary_count = 1;
+    }
+    if within(&[(540, 660), (800, 850)]) || single && s % 15 < 3 { c.held |= hold(ClientHeld::Primary); }
+    if s == 768 {
+        c.actions |= press(ClientAction::FireSecondary);
+        c.secondary_count = 1;
+    }
+    if within(&[(768, 776)]) { c.held |= hold(ClientHeld::Secondary); }
+    let turn = if within(&[(60, 200)]) { 6. } else if within(&[(560, 640)]) { -4. } else if within(&[(900, 1000)]) && s.is_multiple_of(3) { 9. } else { 0. };
+    (c, ClientLook { x: turn, y: 0. })
+}
+
+/// What one run counted.
+#[derive(Default)]
+struct Counted {
+    /// Metres between where he was first shown for a tick the server reported and where the server had him: outside
+    /// the silences (and the half second after each), smallest first.
+    apart: Vec<f64>,
+    /// Each pull of more than 5 cm: the tick of play, that of the state that showed it, and its metres. The replay finds one when it comes again to the tick
+    /// it showed last. When the server's word is newer than that tick, it is the step he makes on the screen beyond the
+    /// furthest he walks in a tick.
+    pulls: Vec<(u32, u32, f64)>,
+    snaps: u64,
+    /// Ticks from the end of each silence until he is where the server has him, and stays so for half a second.
+    agreed: [Option<u32>; 3],
+    /// Rounds he was shown and the server never fired, and rounds it fired and he was never shown: tick of play and hand.
+    /// Those he pressed in a silence never reached the server: they are counted in `unheard`.
+    never_fired: Vec<(u32, u32)>,
+    never_shown: Vec<(u32, u32)>,
+    unheard: usize,
+    matched: usize,
+    /// The largest number of ticks between a round as shown and as fired.
+    round_off: u32,
+    /// The longest run of ticks he stood on the server and not on his screen, while the link worked.
+    bodiless: u32,
+    /// The ticks of play on which he asked for his next life, and had it on the server and on his screen.
+    asked: Option<u32>,
+    stands: [Option<u32>; 2],
+    /// The most ticks his screen went on by in one step, once a silence is over and a state is there again.
+    skip: f64,
+    /// The furthest he went in one tick on the server, in metres.
+    stride: f64,
+    /// The two silences he lives through: tick of play, metres from where he was as it began on the server and on his screen.
+    walked: [Vec<(u32, f64, f64)>; 2],
+    /// Centimetres between the two places of each tick from the end of a silence on.
+    after: [Vec<u32>; 2],
+    /// The rounds around the earliest one shown and never fired: shown (each with the tick of play it was shown on, and of
+    /// the server's state it was foretold from), and fired.
+    around: (Vec<[u32; 3]>, Vec<u32>),
+    late: u64,
+    /// The packets he sent.
+    sent: u64,
+    dropped: f64,
+    lost: [u32; 2],
+    overtaken: u32,
+}
+
+fn metres(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt()
+}
+
+/// Whether tick `t` of play is in a silence, or within `after` ticks of its end.
+fn in_silence(plan: Plan, t: u32, after: u32) -> bool {
+    plan.silent() && SILENCES.iter().any(|from| (*from..from + SILENCE + after).contains(&t))
+}
+
+fn play(family: GameFamily, plan: Plan) -> Counted {
+    let dir = std::env::temp_dir().join(format!("bfe-client-poor-link-{}-{plan:?}-{}", family.as_str(), std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = common::minimal_content_dir(&dir);
+    let content = family.content_dir(&root);
+    let entry = match family {
+        GameFamily::Swbf1 => {
+            let map = field_2004(&content);
+            format!("swbf1/{map}:rep:conquest")
+        }
+        GameFamily::Swbf2 => {
+            common::invented_mission(&content, &["cw"]);
+            common::replace_mission_script(&content, "cw", include_bytes!("../../../../../../../tests/fixtures/mission-scripts/vigil.luac"));
+            "swbf2/yard:cw:eli".to_owned()
+        }
+    };
+    arm(&content);
+    let mut battle = SteppedBattle::start(&root, &entry, "off");
+    if !battle.host.world_admitted {
+        println!("\ntest poor-link {} refused: {}", family.as_str(), refusal(&content, entry.trim_start_matches("swbf1/").split(':').next().unwrap()));
+        panic!("the server did not take the battle in");
+    }
+    battle.join(&root, &entry, "off", "one", true, true, WAY * TICK_MS, false);
+    battle.clients[0].up_ms = WAY * TICK_MS;
+    battle.clients[0].link = Some(Link::new(plan));
+
+    let mut out = Counted::default();
+    let mut panel = Plain::default();
+    // The server's tick on which he first stood on his own screen: tick 0 of play.
+    let mut first = None::<u32>;
+    let (mut corrected, mut bodiless) = (0f64, 0u32);
+    // The life, tick and place he was last shown at.
+    let mut last = None::<(u32, f64, [f64; 3])>;
+    // By life and server tick: where he was first shown, and where he was.
+    let mut shown = BTreeMap::<(u32, u32), [f64; 3]>::new();
+    let mut stood = BTreeMap::<u32, (u32, [f64; 3])>::new();
+    let mut reported = std::collections::BTreeSet::<(u32, u32)>::new();
+    let (mut shots, mut fired) = (Vec::<(u32, u32, [u32; 2])>::new(), Vec::<(u32, u32)>::new());
+    let mut before = None::<Truth>;
+    // The rounds of each full magazine, as far as seen.
+    let mut full = Vec::<i32>::new();
+    for _ in 0..RUN + 3000 {
+        let t = first.map_or(0, |first| battle.host.tick + 1 - first);
+        if t > RUN + DRAIN { break; }
+        let player = &mut battle.clients[0];
+        let alive = player.receiver.own.alive;
+        if t == FALLS { player.sender.request_suicide(&player.receiver); }
+        let (command, look) = if first.is_some() && alive && t < RUN { script(t) } else { Default::default() };
+        battle.step_with_rtt(Some(2. * WAY * TICK_MS), |_, _| (command.clone(), ClientLook { x: look.x, y: look.y }));
+
+        let tick = battle.host.tick;
+        let id = battle.clients[0].receiver.own.id as u32;
+        let now = truth(&battle.host, id);
+        let player = &mut battle.clients[0];
+        panel.read(&player.receiver);
+        player.receiver.observe_mission(&panel, &player.replay);
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.receiver.publications.clear();
+        let alive = player.receiver.own.alive;
+        if first.is_none() && alive {
+            first = Some(tick);
+            let link = player.link.as_mut().unwrap();
+            if plan.silent() {
+                link.silences = SILENCES.iter().map(|from| {
+                    let from = battle.now + f64::from(*from) * TICK_MS;
+                    (from, from + f64::from(SILENCE) * TICK_MS)
+                }).collect();
+            }
+        }
+        let SteppedClient { receiver, sender, replay, .. } = player;
+        let Some(first) = first else { before = now; continue };
+        let t = tick - first;
+
+        // The pull of this frame.
+        let mut pull = replay.correction_metres - corrected;
+        corrected = replay.correction_metres;
+        let here = replay.body.as_ref().filter(|_| alive).map(|body| (receiver.own.generation as u32, replay.predicted_tick(), body.position));
+        if let (Some((life, tick, was)), Some((same, now, is))) = (last, here) {
+            if life == same && !in_silence(plan, t, ROUND_TRIP) { out.skip = out.skip.max(now - tick); }
+            if life == same && receiver.own.tick > tick { pull = pull.max(metres(was, is) - out.stride); }
+        }
+        last = here;
+        if pull > 0.05 { out.pulls.push((t, (receiver.own.tick as u32).saturating_sub(first), pull)); }
+        if alive {
+            let life = receiver.own.generation as u32;
+            reported.insert((life, receiver.own.tick as u32));
+            if let Some(body) = &replay.body { shown.entry((life, replay.predicted_tick() as u32)).or_insert(body.position); }
+            shots.extend(replay.shots.iter().map(|shot| (shot.tick as u32, shot.button, [t, receiver.own.tick as u32])));
+        }
+        // The server's side: where he stands, and the rounds this tick took from a magazine.
+        if let Some(now) = &now {
+            stood.insert(tick, (now.life, now.position));
+            if let Some(was) = before.as_ref().filter(|was| was.life == now.life) {
+                out.stride = out.stride.max(metres([was.position[0], 0., was.position[2]], [now.position[0], 0., now.position[2]]));
+                full.resize(now.rounds.len(), 0);
+                for (hand, (was, now)) in was.rounds.iter().zip(&now.rounds).enumerate() {
+                    full[hand] = full[hand].max(*was).max(*now);
+                    // A magazine filled on the tick of its first round is one short.
+                    if now < was || now > was && *now < full[hand] { fired.push((tick, hand as u32)); }
+                }
+            }
+        }
+        for (walked, silence) in out.walked.iter_mut().zip(SILENCES) {
+            if let (Some((_, from)), Some(now), Some((_, _, shown))) = (stood.get(&(first + silence)), &now, here) {
+                if t <= silence + SILENCE + 60 { walked.push((t, metres(*from, now.position), metres(*from, shown))); }
+            }
+        }
+        bodiless = if now.is_some() && !alive && !in_silence(plan, t, 0) { bodiless + 1 } else { 0 };
+        out.bodiless = out.bodiless.max(bodiless);
+        // His next life. In 2005 his screen must let him choose.
+        let lets = family == GameFamily::Swbf1 || receiver.mission_view.as_deref().is_some_and(|view| view.deploy_ready);
+        if t >= ASKS && out.asked.is_none() && !alive && lets {
+            sender.request_spawn(receiver, receiver.own.team, receiver.own.class, 0);
+            out.asked = Some(t);
+        }
+        if out.asked.is_some_and(|asked| t > asked) && now.is_some() {
+            out.stands[0].get_or_insert(t);
+            if alive { out.stands[1].get_or_insert(t); }
+        }
+        before = now;
+    }
+    let first = first.expect("he stands in the battle");
+    let player = &battle.clients[0];
+    let link = player.link.as_ref().unwrap();
+    (out.snaps, out.late, out.dropped) = (player.replay.snaps, player.sender.late, player.receiver.server_dropped);
+    out.sent = player.sender.sent;
+    (out.lost, out.overtaken) = (link.lost, link.overtaken);
+
+    // Where he was shown for a tick: the place first shown for it or, where his screen never came to it, the last before.
+    let apart = |tick: u32| -> Option<f64> {
+        let (life, at) = stood.get(&tick)?;
+        let (_, seen) = shown.range((*life, 0)..=(*life, tick)).next_back()?;
+        Some(metres(*seen, *at))
+    };
+    out.apart = reported.iter().filter(|(_, tick)| *tick >= first && !in_silence(plan, tick - first, RECOVERED)).filter_map(|(_, tick)| apart(*tick)).collect();
+    out.apart.sort_by(f64::total_cmp);
+    for (i, from) in SILENCES.iter().enumerate() {
+        let back = first + from + SILENCE;
+        out.agreed[i] = (back..=(first + RUN).saturating_sub(RECOVERED))
+            .find(|start| (*start..start + RECOVERED).all(|tick| apart(tick).is_some_and(|metres| metres < 0.05)))
+            .map(|start| start - back);
+        if let Some(after) = out.after.get_mut(i) {
+            *after = (back..back + 48).map(|tick| apart(tick).map_or(u32::MAX, |metres| (metres * 100.).round() as u32)).collect();
+        }
+    }
+    // Each round shown against the nearest one the server fired from the same hand.
+    let mut open = fired.clone();
+    for &(tick, hand, [pressed, _]) in &shots {
+        let near = open.iter().enumerate().filter(|(_, (at, by))| *by == hand && at.abs_diff(tick) <= SAME_ROUND).min_by_key(|(_, (at, _))| at.abs_diff(tick)).map(|(i, _)| i);
+        if let Some(i) = near {
+            out.round_off = out.round_off.max(open.remove(i).0.abs_diff(tick));
+            out.matched += 1;
+        } else if in_silence(plan, pressed, 0) {
+            out.unheard += 1;
+        } else {
+            out.never_fired.push((tick - first, hand));
+        }
+    }
+    out.never_shown = open.into_iter().map(|(tick, hand)| (tick - first, hand)).collect();
+    if let Some((lost, _)) = out.never_fired.first() {
+        let near = |tick: u32| (tick - first).abs_diff(*lost) < 150;
+        out.around.0 = shots.iter().filter(|shot| near(shot.0)).map(|(tick, _, [t, own])| [tick - first, *t, own.saturating_sub(first)]).collect();
+        out.around.1 = fired.iter().filter(|round| near(round.0)).map(|round| round.0 - first).collect();
+    }
+    drop(battle);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// The run's counts, one `test` line each so that a filtered log keeps them.
+fn tell(family: GameFamily, plan: Plan, c: &Counted) {
+    let game = family.as_str();
+    let at = |part: f64| c.apart.get(((c.apart.len().max(1) - 1) as f64 * part) as usize).copied().unwrap_or(f64::NAN);
+    let over = |metres: f64| c.pulls.iter().filter(|pull| pull.2 > metres).count();
+    println!("\ntest poor-link {game} {plan:?} A apart on {} reports: middle {:.4} 99th {:.4} worst {:.4} m", c.apart.len(), at(0.5), at(0.99), at(1.));
+    println!("test poor-link {game} {plan:?} B pulls over .05 m {} over .25 m {} jumps {}: {:.2?}", over(0.05), over(0.25), c.snaps, &c.pulls[..c.pulls.len().min(14)]);
+    println!("test poor-link {game} {plan:?} C ticks to agreement {:?}", c.agreed);
+    println!("test poor-link {game} {plan:?} D rounds matched {} (up to {} ticks off) shown and never fired {:?} fired and never shown {:?} unheard in a silence {}",
+        c.matched, c.round_off, c.never_fired, c.never_shown, c.unheard);
+    if !c.never_fired.is_empty() { println!("test poor-link {game} {plan:?} D rounds shown there {:?} fired there {:?}", c.around.0, c.around.1); }
+    for ((walked, after), silence) in c.walked.iter().zip(&c.after).zip(SILENCES).filter(|_| plan.silent()) {
+        println!("test poor-link {game} {plan:?} C silence at {silence}: cm apart tick by tick from its end {after:?}");
+        let told = |t: u32| t < silence + 60 && t.is_multiple_of(6) || t.is_multiple_of(20) || (SILENCE - 4..SILENCE + 40).contains(&(t - silence));
+        let rows: Vec<String> = walked.iter().filter(|row| told(row.0)).map(|(t, there, here)| format!("{t}:{there:.2}/{here:.2}")).collect();
+        for rows in rows.chunks(12) { println!("test poor-link {game} {plan:?} silence at {silence}: metres on the server and on his screen {}", rows.join(" ")); }
+    }
+    println!("test poor-link {game} {plan:?} E most ticks in one step {} longest without a body {} asked at {:?} stood on the server and on his screen at {:?}", c.skip, c.bodiless, c.asked, c.stands);
+    println!("test poor-link {game} {plan:?} link lost down/up {:?} overtaken {} packets sent {} commands late {} dropped {} furthest in a tick {:.3} m",
+        c.lost, c.overtaken, c.sent, c.late, c.dropped, c.stride);
+}
+
+/// The counts against what is a pass.
+fn hold(family: GameFamily, plan: Plan, c: &Counted, clean: Option<&Counted>) {
+    let mut wrong = Vec::new();
+    let mut must = |ok: bool, what: String| if !ok { wrong.push(what) };
+    let near = if matches!(plan, Plan::Clean | Plan::Shuffled) { 0.01 } else { 0.05 };
+    let far = c.apart[(c.apart.len() - 1) * 99 / 100];
+    must(far <= near, format!("A: {far:.3} m apart in one report of a hundred"));
+    let small = c.pulls.iter().filter(|pull| !in_silence(plan, pull.0, RECOVERED)).count();
+    let large = c.pulls.iter().filter(|pull| pull.2 > 0.25 && !in_silence(plan, pull.0, RECOVERED)).count();
+    must(large == 0, format!("B: {large} pulls over .25 m"));
+    must(small <= if plan == Plan::Lossy { 9 } else { 0 }, format!("B: {small} pulls over .05 m"));
+    if plan.silent() {
+        for (i, from) in SILENCES.iter().enumerate() {
+            let pulls: Vec<f64> = c.pulls.iter().filter(|pull| (*from..from + SILENCE + RECOVERED).contains(&pull.0)).map(|pull| pull.2).collect();
+            // The server walks him on by the keys it has until it lets go of them. That it must have he knows a state after
+            // half a second without a word, and by then he is ahead of it by the round trip. In the second silence he turns
+            // aside meanwhile, which it cannot know. Where only his own packets are lost each state says so.
+            // Where only the server's are lost it hears him to the end, and he cannot tell. So what he is shown must be
+            // what he sends: then the two are apart by what is under way, whichever way the silence is.
+            let (most, ticks) = match (plan, i) {
+                (Plan::Silent, 1) => (2, LETS_GO),
+                (Plan::Unheard, 1) => (LETS_GO / TOLD + 1, ROUND_TRIP + TOLD),
+                (..) => (1, ROUND_TRIP + TOLD),
+            };
+            // What he walks in a tick, as he goes into silence 1.
+            let pace = c.walked[0].iter().find(|row| row.0 == SILENCES[0] + 12).map_or(0., |row| row.1 / 12.);
+            let reach = pace * f64::from(ticks);
+            must(pulls.len() <= most as usize && pulls.iter().all(|size| *size <= reach), format!("B: silence {}: {pulls:.2?} m, {most} of {reach:.2} at most", i + 1));
+            // He is down in the third.
+            must(i == 2 || c.agreed[i].is_some_and(|ticks| ticks <= RECOVERED), format!("C: silence {}: {:?} ticks", i + 1, c.agreed[i]));
+        }
+    } else {
+        must(c.snaps == 0, format!("B: {} jumps", c.snaps));
+    }
+    // A tick or two as the clocks drift, never more than lie between two states.
+    must(c.skip <= f64::from(TOLD), format!("C: his screen went on by {} ticks in one step", c.skip));
+    must(c.never_fired.is_empty(), format!("D: shown and never fired {:?}", c.never_fired));
+    must(c.never_shown.is_empty(), format!("D: fired and never shown {:?}", c.never_shown));
+    must(c.matched > 100, format!("D: only {} rounds", c.matched));
+    must(c.asked.is_some_and(|t| (SILENCES[2]..SILENCES[2] + SILENCE).contains(&t)), format!("E: he asked for his next life at {:?}", c.asked));
+    must(c.stands[1].is_some(), "E: he never stood again".into());
+    if let (Some(clean), Some(stands)) = (clean, c.stands[1]) {
+        // The server hears of his wish when the link is back.
+        let (soonest, grace) = if plan.silent() { (SILENCES[2] + SILENCE, RECOVERED) } else { (0, 12) };
+        let due = clean.stands[1].expect("a next life on a clean link").max(soonest);
+        must(c.bodiless <= clean.bodiless + grace, format!("E: {} ticks without a body, {} on a clean link", c.bodiless, clean.bodiless));
+        must(stands <= due + grace, format!("E: he stood again at {stands}, due at {due}"));
+    }
+    for what in &wrong { println!("test poor-link {} {plan:?} NOT HELD {what}", family.as_str()); }
+    assert!(wrong.is_empty(), "{plan:?}: {}", wrong.join("; "));
+}
+
+/// The clean link's run, played once for all the tests of a game: how long he is without a body on it, and when he
+/// stands again, is the measure for the others.
+fn clean(family: GameFamily) -> &'static Counted {
+    static CLEAN: [std::sync::OnceLock<Counted>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    CLEAN[usize::from(family == GameFamily::Swbf2)].get_or_init(|| play(family, Plan::Clean))
+}
+
+/// `plan` told and held to its pass.
+fn poor(family: GameFamily, plan: Plan) {
+    if plan == Plan::Clean {
+        tell(family, plan, clean(family));
+        return hold(family, plan, clean(family), None);
+    }
+    let counted = play(family, plan);
+    tell(family, plan, &counted);
+    hold(family, plan, &counted, Some(clean(family)));
+}
+
+#[test]
+fn a_2004_soldier_on_a_clean_link_is_where_the_server_has_him() { poor(GameFamily::Swbf1, Plan::Clean); }
+#[test]
+fn a_2005_soldier_on_a_clean_link_is_where_the_server_has_him() { poor(GameFamily::Swbf2, Plan::Clean); }
+
+#[test]
+fn a_2004_soldier_on_a_link_that_loses_one_packet_in_forty_is_never_pulled() { poor(GameFamily::Swbf1, Plan::Lossy); }
+#[test]
+fn a_2005_soldier_on_a_link_that_loses_one_packet_in_forty_is_never_pulled() { poor(GameFamily::Swbf2, Plan::Lossy); }
+
+#[test]
+fn a_2004_soldier_comes_through_two_seconds_of_silence() { poor(GameFamily::Swbf1, Plan::Silent); }
+#[test]
+fn a_2005_soldier_comes_through_two_seconds_of_silence() { poor(GameFamily::Swbf2, Plan::Silent); }
+
+#[test]
+fn a_2004_soldier_comes_through_two_seconds_in_which_the_server_does_not_hear_him() { poor(GameFamily::Swbf1, Plan::Unheard); }
+#[test]
+fn a_2005_soldier_comes_through_two_seconds_in_which_the_server_does_not_hear_him() { poor(GameFamily::Swbf2, Plan::Unheard); }
+
+#[test]
+fn a_2004_soldier_comes_through_two_seconds_in_which_he_does_not_hear_the_server() { poor(GameFamily::Swbf1, Plan::Unseen); }
+#[test]
+fn a_2005_soldier_comes_through_two_seconds_in_which_he_does_not_hear_the_server() { poor(GameFamily::Swbf2, Plan::Unseen); }
+
+#[test]
+fn a_2004_soldier_is_not_moved_by_states_that_come_out_of_order() { poor(GameFamily::Swbf1, Plan::Shuffled); }
+#[test]
+fn a_2005_soldier_is_not_moved_by_states_that_come_out_of_order() { poor(GameFamily::Swbf2, Plan::Shuffled); }

@@ -237,6 +237,8 @@ struct SteppedClient {
     up_batch_ms: f64,
     burst: Option<(f64, f64)>,
     states_lost_until: f64,
+    /// A planned link of his own in place of all the above (`poor_link`).
+    link: Option<poor_link::Link>,
     /// When kept: every message his receiver was given, in order.
     tape: Option<Tape>,
 }
@@ -291,7 +293,7 @@ impl SteppedBattle {
         let query = bfe_server::config::with_friendly_fire(&query, friendly_fire);
         let host = bfe_server::world_worker::NativeWorldHost::load_battle(
             root, bfe_server::config::rotation_family(entry), &query, 1, bfe_test_gate::OPEN,
-        ).unwrap();
+        ).unwrap_or_else(|why| panic!("test battle refused: {why}"));
         Self { host, now: 1000., clients: Vec::new(), taping: Default::default() }
     }
 
@@ -380,6 +382,7 @@ impl SteppedBattle {
             up_batch_ms: 0.,
             burst: None,
             states_lost_until: 0.,
+            link: None,
             tape,
         });
         self.clients.len() - 1
@@ -406,11 +409,21 @@ impl SteppedBattle {
         self.clients.push(SteppedClient {
             id: id.to_owned(), receiver, sender, replay: Replay::new(&kit.content).unwrap(), delay_ms, rough: false, states: 0,
             to_client: VecDeque::new(), to_server: VecDeque::new(), up_ms: 0., up_batch_ms: 0., burst: None, states_lost_until: 0.,
-            tape: None,
+            link: None, tape: None,
         });
     }
 
+    /// A message on a reliable lane to him.
+    fn enqueue_text(client: &mut SteppedClient, now: f64, bytes: Vec<u8>) {
+        let at = client.link.as_mut().map_or(now + client.delay_ms, |link| link.message(now, false));
+        client.to_client.push_back((at, true, bytes));
+    }
+
     fn enqueue_state(client: &mut SteppedClient, now: f64, bytes: &[u8]) {
+        if let Some(link) = &mut client.link {
+            if let Some(at) = link.packet(now, false) { client.to_client.push_back((at, false, bytes.to_vec())); }
+            return;
+        }
         if client.burst.is_some_and(|(from, to)| (from..to).contains(&now)) || now < client.states_lost_until { return; }
         let mut late = client.delay_ms;
         if client.rough {
@@ -435,6 +448,7 @@ impl SteppedBattle {
         let now = self.now;
         // 1. Server drains client inputs and edge ACKs due by `now`.
         for client in &mut self.clients {
+            if client.link.is_some() { client.to_server.make_contiguous().sort_by(|a, b| a.0.total_cmp(&b.0)); }
             while client.to_server.front().is_some_and(|(at, ..)| *at <= now) {
                 let (_, text, bytes) = client.to_server.pop_front().unwrap();
                 if !text {
@@ -461,13 +475,14 @@ impl SteppedBattle {
                 });
             }
         }
-        let publication = self.host.step(now, (1_700_000_000_000. + now) as _).unwrap();
+        let publication = self.host.step(now, (1_700_000_000_000. + now) as _)
+            .unwrap_or_else(|error| { println!("\ntest server refused tick {}: {error}", self.host.tick); panic!("{error}") });
         if let Some(pub_out) = publication {
             assert!(pub_out.faults.is_empty(), "{:?}", pub_out.faults);
             for ev in pub_out.events {
                 if let Some(client) = self.clients.iter_mut().find(|c| c.id == ev.peer_id) {
                     let bytes = serde_json::to_vec(&ev.message).unwrap();
-                    client.to_client.push_back((now + client.delay_ms, true, bytes));
+                    Self::enqueue_text(client, now, bytes);
                 }
             }
             for group in pub_out.shared {
@@ -488,7 +503,7 @@ impl SteppedBattle {
         let clients = &mut self.clients;
         self.host.send_notices(|peer, bytes| {
             if let Some(client) = clients.iter_mut().find(|c| c.id == peer) {
-                client.to_client.push_back((now + client.delay_ms, true, bytes.to_vec()));
+                Self::enqueue_text(client, now, bytes.to_vec());
             }
             true
         });
@@ -515,14 +530,17 @@ impl SteppedBattle {
             let measured = rtt.unwrap_or(30. + client.delay_ms + client.up_ms);
             client.sender.tick(&cmd, &look, &ClientFlightCommand::default(), &client.receiver, measured, now);
             client.sender.spawn(&client.receiver);
-            let to_server = &mut client.to_server;
+            let (to_server, link) = (&mut client.to_server, &mut client.link);
             let lost = client.burst.is_some_and(|(from, to)| (from..to).contains(&now));
             let mut at = now + client.up_ms;
             if client.up_batch_ms > 0. {
                 at = (at / client.up_batch_ms).ceil() * client.up_batch_ms;
             }
             let send = |_lane, text: bool, bytes: &[u8]| {
-                if !(lost && !text) {
+                if let Some(link) = link.as_mut() {
+                    let at = if text { Some(link.message(now, true)) } else { link.packet(now, true) };
+                    if let Some(at) = at { to_server.push_back((at, text, bytes.to_vec())); }
+                } else if !(lost && !text) {
                     to_server.push_back((at, text, bytes.to_vec()));
                 }
                 Ok(true)
@@ -4215,6 +4233,7 @@ fn a_battle_with_scripted_players_for_the_bot_table() {
 mod flight;
 mod herospawn;
 mod modded;
+mod poor_link;
 mod repair;
 mod saber_trail;
 mod spacesnap;
