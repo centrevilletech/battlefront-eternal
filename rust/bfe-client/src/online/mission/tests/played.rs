@@ -875,7 +875,7 @@ mod latency {
                 let shown = flags + 14 + if bytes[flags + 13] != 0 { 8 } else { 0 };
                 hud.countdown = if bytes[shown] != 0 { number(shown + 1) } else { f64::NAN };
             }
-            hud.end_countdown(&client.receiver)
+            hud.end_countdown(&client.receiver, client.receiver.own.team)
         })
     }
 

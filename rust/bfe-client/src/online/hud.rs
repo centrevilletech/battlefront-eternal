@@ -1741,8 +1741,9 @@ impl Hud {
 
     /// The whole seconds before the side that holds every post wins, and whether the player's side is
     /// the one about to lose: Battlefront's own clock, or the timer a Battlefront II mission shows.
-    pub(crate) fn end_countdown(&self, receiver: &Receiver) -> Option<(u32, bool)> {
-        let team = receiver.own.team;
+    /// On the spawn page the selected side can change before the next player record arrives.
+    pub(crate) fn end_countdown(&self, receiver: &Receiver, team: u8) -> Option<(u32, bool)> {
+        if !matches!(team, 1 | 2) { return None; }
         if let Some((timer, tick)) = receiver.mission_view.as_deref().and_then(|o| Some((o.end_timer?, o.tick))) {
             return Some((timer.due.map_or(timer.left, |due| due.saturating_sub(tick)) / 60, !timer.wins(team)));
         }
@@ -4235,13 +4236,17 @@ pub(super) mod heading_tests {
     #[test]
     fn the_post_countdown_reads_victory_or_defeat_from_the_players_own_side() {
         let mut hud = empty_hud();
+        let mut receiver = super::Receiver::new(serde_json::Value::Null);
+        receiver.own.team = 1;
         for stranded in [1usize, 2] {
             for servers in [1usize, 2] {
                 hud.teams[1][2] = 20.;
                 hud.teams[2][2] = 20.;
                 hud.teams[stranded][2] = 12.25;
                 (hud.countdown, hud.losing) = (12.25, stranded == servers);
+                assert_eq!(hud.end_countdown(&receiver, 0), None, "no team selected");
                 for team in [1u8, 2] {
+                    assert_eq!(hud.end_countdown(&receiver, team), Some((12, usize::from(team) == stranded)));
                     assert_eq!(hud.losing(team), usize::from(team) == stranded, "team {team}, {stranded} without a post, server's side {servers}");
                 }
             }
