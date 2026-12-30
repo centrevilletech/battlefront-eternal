@@ -68,7 +68,7 @@ pub fn turret_geometry(instance: &Value, model: &Value, index: usize, swbf2: boo
     // A 2005 gun that names no fire point its model has fires from its barrels, each `BarrelLength`
     // along itself, and not from the model's own markers.
     let mut fire_lengths = Vec::new();
-    if swbf2 && (fire_points.is_empty() || !key("FirePointName").is_some_and(Value::truthy)) {
+    if swbf2 && gun.is_some() && (fire_points.is_empty() || !key("FirePointName").is_some_and(Value::truthy)) {
         let tips: Vec<(usize, f64)> = key("barrelTips").and_then(Value::as_array).into_iter().flat_map(|tips| tips.iter())
             .filter_map(|tip| Some((named(tip.at(0)?.as_str()?)?, tip.at(1)?.as_f64()?))).collect();
         if tips.iter().any(|(_, length)| *length != 0.) { (fire_points, fire_lengths) = tips.into_iter().unzip(); }

@@ -190,6 +190,10 @@ pub struct Shot {
 /// own calls: the turret's weapon (the combat package's) and its rounds.
 /// `turret` names a turret by its place among the battle's turrets.
 pub trait CrewWorld: SeatWorld {
+    /// A soldier or shield can cross the barrel without crossing the gunner's sight.
+    fn barrel_blocked(&mut self, _turret: usize, from: &Vector3, along: &Vector3, reach: f64, owner: Option<u32>, _body: Option<Ref<Body>>) -> bool {
+        self.raycast_units(from, along, reach, owner).is_some()
+    }
     /// updateWeaponLock for the turret's weapon (its view from `origin`
     /// along `dir`, the turret's own target and body left out), its bot's
     /// target given (seatLockTarget(lease)).
@@ -522,8 +526,8 @@ impl TurretSide {
     }
 
     /// turretOrigin (740): a turret's gun pivot (the gun node, else
-    /// its fire point, else the drum's bounding centre), what its gunner
-    /// sees and fires from.
+    /// its fire point, else the drum's bounding centre). Bots judge the
+    /// line of sight here. A shot starts at the muzzle.
     pub fn origin(&mut self) -> Vector3 {
         match self.rig.gun.or(self.rig.fire_points.first().copied()) {
             Some(node) => {
@@ -899,7 +903,8 @@ impl Crews {
             muzzle = t.muzzle(true, Some(&mut gun_dir));
             if let Some(base) = base {
                 muzzle = clear_muzzle(base, muzzle, &target, |from, along, reach| {
-                    collide && foreign!(self, st, w, w.cast_sight(from, along, reach, body)).is_some()
+                    foreign!(self, st, w, (collide && w.cast_sight(from, along, reach, body).is_some())
+                        || w.barrel_blocked(index, from, along, reach, unit, body))
                 });
             }
             let t = &mut self.turrets[turret];

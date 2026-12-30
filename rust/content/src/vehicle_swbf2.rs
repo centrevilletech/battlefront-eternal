@@ -1803,7 +1803,7 @@ mod tests {
     }
 
     #[test]
-    fn a_placed_gun_kicks_only_the_barrels_its_class_names_with_a_recoil() {
+    fn a_placed_gun_uses_the_stated_kick_or_a_quarter_of_the_barrel_length() {
         let kicking = |props: &[(&str, &str)]| kicking_barrels(&pairs(props), "zed_gun");
         let barrel = |node: &str, fire_point: Option<&str>, recoil: f64| KickingBarrel {
             node: node.into(),

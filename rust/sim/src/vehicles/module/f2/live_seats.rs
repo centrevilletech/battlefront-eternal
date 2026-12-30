@@ -1439,6 +1439,20 @@ pub(crate) fn turret_tick_in(world_ctx: &mut crate::world::owner::World, dt: f64
 }
 
 impl CrewWorld for World<'_, '_> {
+    fn barrel_blocked(&mut self, turret: usize, from: &Vector3, along: &Vector3, reach: f64, owner: Option<u32>, body: Option<Ref<Body>>) -> bool {
+        if self.services.is_none() {
+            return self.raycast_units(from, along, reach, owner).is_some();
+        }
+        // Use the round's owner, view tick and mount exclusion, including raised shields.
+        let world = &mut *self.world_ctx;
+        let shooter = owner.map_or(OrdnanceOwner::Null, |id| OrdnanceOwner::Unit(unit_ref(&world.units, id)));
+        let channel = seats_state(&mut world.fleet.seats).weapons[turret].as_ref().unwrap().channel;
+        let history = match crate::units::f3_sensors::shot_tick_in(world, shooter, channel) {
+            crate::store::Nullable::Value(tick) => Some(tick),
+            _ => None,
+        };
+        crate::units::f3_sensors::ordnance_raycast_in(world, v3(from), v3(along), reach, shooter, history, body, None, true).is_some()
+    }
     // updateWeaponLock must see body placement from this crew and all prior
     // crews. Flush state-sensitive foreign readers before choosing a target;
     // the shared native picker preserves the original lazy query order.

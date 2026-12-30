@@ -252,8 +252,8 @@ fn recoil_weapon<'a>(building: &'a bfe_content::Value, muzzle_weapon: &'a str) -
         .unwrap_or(muzzle_weapon)
 }
 
-/// How far from a mark along the aim, in the model's bind frame, the metal
-/// round that line ends: the drawn mouth of a gun. None with no metal near it.
+/// Find the furthest barrel vertex near the bore in the model's rest pose.
+/// Return its distance along the aim, or None if the bore misses the model.
 fn mouth(mark: Vector3, aim: Vector3, metal: impl Iterator<Item = Vector3>) -> Option<f64> {
     const BORE: f64 = 0.3;
     metal
@@ -687,7 +687,9 @@ impl Turrets {
                 m.invert();
                 Some(m)
             };
-            let mouths = muzzles.iter().take(lengths.len()).map(|&muzzle| {
+            let mouths = muzzles.iter().zip(&lengths).map(|(&muzzle, &length)| {
+                // A named marker is already the author's choice of flash position.
+                if length == 0. { return None; }
                 let mut mark = Vector3::default();
                 mark.set_from_matrix_position(&bind(muzzle)?);
                 let aim = v3(basis_columns(&bind(aim_node)?.elements)[2]);
@@ -914,6 +916,10 @@ impl Turrets {
                 muzzle.origin = arr(&clear_muzzle(v3(base), v3(muzzle.origin), &target, blocked));
             }
             turret.solver.as_mut()?.fire_direction(&v3(muzzle.origin), &target, &mut direction);
+        } else if muzzle.base.is_some() {
+            // Without the gunner's sight we cannot tell whether a near target needs
+            // the base. Wait for the server's shot.
+            return None;
         }
         (direction.length_sq() > 1e-8).then_some((muzzle.origin, arr(&direction)))
     }
@@ -2441,6 +2447,40 @@ mod recoil_tests {
         check(&mut turrets, [0., 0.5], "last shot");
         step(&mut turrets, &mut receiver, 2, 151.);
         assert_eq!(place(&turrets, 1), rest[1]);
+    }
+
+    #[test]
+    fn predicted_rounds_use_the_clear_tip_or_the_base_and_converge_on_the_sight() {
+        let mut guns = turrets();
+        let matrix = Matrix4::default().elements;
+        let read = |v: serde_json::Value| bfe_content::json::parse(&v.to_string()).unwrap();
+        let instance = read(serde_json::json!({"matrix":matrix, "settings":{"AimerNodeName":"gun"}}));
+        let mut matrix = matrix;
+        matrix[13] = 1.5;
+        let model = read(serde_json::json!({"bones":[{"name":"gun", "parent":-1, "local":matrix}]}));
+        let turret = &mut guns.rows[0];
+        turret.solver = mounted_solver(&instance, &model, true, &[2], &mut vec![], &mut vec![]);
+        turret.id = KEY.0.into();
+        turret.generation = KEY.1.into();
+        turret.muzzles[0] = 3;
+        turret.lengths[0] = 2.;
+        guns.owner.pose_turret(0, &[0.; t::STRIDE], 1.);
+        let gun = MountedGun { kind: k::TURRET, identity: KEY, seat: 0, slot: 0, barrel: 0 };
+        let muzzle = guns.muzzle(0, Some(0)).unwrap();
+        let base = muzzle.base.unwrap();
+        for (range, blocked, start) in [(512., false, muzzle.origin), (12., true, base), (1.5, false, base)] {
+            let target = Vector3::new(0., base[1], range);
+            guns.gunner_target = Some((0, target));
+            let (origin, direction) = guns.gun_pose(gun, |from, _, reach| {
+                assert_eq!(arr(from), base);
+                assert!((reach - 2.).abs() < 1e-9);
+                blocked
+            }).unwrap();
+            assert_eq!(origin, start);
+            let mut hit = v3(origin);
+            hit.add_scaled_vector(&v3(direction), (range - origin[2]) / direction[2]);
+            assert!(hit.distance_to(&target) < 1e-8);
+        }
     }
 
     #[test]

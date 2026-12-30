@@ -29,6 +29,7 @@ struct World {
     expected_empty: Option<Ref<Vehicle>>,
     // A wall across +z at this distance, the shots a held trigger gives, and those fired.
     wall: Option<f64>,
+    crossing: bool,
     trigger: usize,
     fired: Vec<([f64; 3], [f64; 3])>,
 }
@@ -63,7 +64,10 @@ impl SeatWorld for World {
         self.wall(p, d, far)
     }
     fn overlaps_sphere(&mut self, _: &Vector3, _: f64, _: Option<Ref<Body>>) -> bool { self.overlaps += 1; false }
-    fn raycast_units(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<u32>) -> Option<f64> { None }
+    fn raycast_units(&mut self, from: &Vector3, _: &Vector3, reach: f64, exclude: Option<u32>) -> Option<f64> {
+        // A soldier in front of just the left barrel, outside the gunner's sight line.
+        (self.crossing && from.x < -0.4 && reach >= 1. && exclude == Some(1)).then_some(1.)
+    }
     fn relation(&mut self, a: f64, b: f64) -> f64 { if a == b { 1.0 } else { -1.0 } }
     fn stand_up(&mut self, u: &mut Unit, x: f64, y: f64, z: f64, yaw: f64) {
         let s = soldier_mut(u).unwrap();
@@ -415,9 +419,10 @@ fn a_gun_fires_from_the_end_of_its_barrels_and_never_from_past_a_wall() {
     let bone = |parent: Option<usize>, (p, q, s)| (parent, p, q, s);
     let bones = [bone(None, place(0., 2., 0.)), bone(Some(0), place(-0.5, 0., 1.)), bone(Some(0), place(0.5, 0., 1.))];
     for person in [false, true] {
-        for (wall, z) in [(None, [3., 1.5]), (Some(40.), [3., 1.5]), (Some(2.), [1., 1.5])] {
+        for (wall, crossing, z) in [(None, false, [3., 1.5]), (Some(40.), false, [3., 1.5]),
+            (Some(2.), false, [1., 1.5]), (None, true, [1., 1.5])] {
             let (mut st, mut p) = (Store::default(), Phase::default());
-            let mut w = World { wall, trigger: 2, ..World::default() };
+            let mut w = World { wall, crossing, trigger: 2, ..World::default() };
             let turret = Ref::new(4, 1);
             let mut rig = TurretRig::new(&Matrix4::default().elements, &bones, None);
             rig.gun = Some(rig.bones[0]);
@@ -438,7 +443,11 @@ fn a_gun_fires_from_the_end_of_its_barrels_and_never_from_past_a_wall() {
             for (at, along) in &w.fired {
                 let reach = (far - at[2]) / along[2];
                 let off = [at[0] + along[0] * reach, at[1] + along[1] * reach - 2.];
-                assert!(off[0].abs() < 0.51 && off[1].abs() < 0.01, "{off:?}");
+                if person {
+                    assert!(off[0].abs() < 1e-8 && off[1].abs() < 1e-8, "{off:?}");
+                } else {
+                    assert!(off[0].abs() < 0.51 && off[1].abs() < 0.01, "{off:?}");
+                }
             }
         }
     }
