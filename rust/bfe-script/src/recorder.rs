@@ -150,9 +150,15 @@ pub struct ArchiveScan {
     pub skipped: Vec<(String, String)>,
     /// Guarded globals per canonical archive member, computed once during preparation.
     pub tested_by_script: BTreeMap<String, BTreeSet<String>>,
-    /// What each member uses of a script extension without asking for it anywhere
-    /// (see [`Manifest::extension_features`]). Members that use nothing are left out.
-    pub extension_by_script: BTreeMap<String, BTreeSet<String>>,
+    /// Extension checks follow the scripts the mission actually loads.
+    extension_by_script: BTreeMap<String, ExtensionUse>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+struct ExtensionUse {
+    required: BTreeSet<String>,
+    provided: BTreeSet<String>,
+    guarded: BTreeSet<String>,
 }
 
 /// A recorded Lua value serialized losslessly into manifest JSON.
@@ -516,14 +522,22 @@ pub fn record_manifest_with_config(
         }
     }
 
-    let asked: BTreeSet<&str> = host
-        .loaded_scripts
-        .iter()
-        .filter_map(|name| scan.extension_by_script.get(name))
-        .flatten()
-        .map(String::as_str)
-        .chain(host.calls.iter().map(|call| call.name.as_str()).filter(|name| extension::is_extension(name)))
-        .collect();
+    // An unrelated mission can make the recorder bind a function. A call behind
+    // a check for that function is then recorded even though play takes the fallback.
+    let mut asked = BTreeSet::new();
+    let mut guarded = BTreeSet::new();
+    let mut provided = BTreeSet::new();
+    for usage in host.loaded_scripts.iter().filter_map(|name| scan.extension_by_script.get(name)) {
+        asked.extend(usage.required.iter().map(String::as_str));
+        guarded.extend(usage.guarded.iter().map(String::as_str));
+        provided.extend(usage.provided.iter().map(String::as_str));
+    }
+    asked.retain(|name| !provided.contains(name));
+    for call in &host.calls {
+        if extension::is_extension(&call.name) && !guarded.contains(call.name.as_str()) {
+            asked.insert(call.name.as_str());
+        }
+    }
     let extension_features = extension::features(&asked);
 
     Ok(Manifest {
@@ -946,26 +960,23 @@ pub fn scan_archive(archive: &ScriptArchive<'_>, limits: ChunkLimits) -> Archive
                 called.insert(name.clone());
             }
         }
-        if !summary.tested.contains(extension::TABLE) {
-            let used: BTreeSet<String> = summary
-                .called_or_listed
-                .iter()
-                .chain(&summary.indexed)
-                .filter(|name| extension::is_extension(name) && !summary.tested.contains(*name))
-                .cloned()
-                .collect();
-            if !used.is_empty() {
-                extension_by_script.entry(script.name.clone()).or_insert(used);
+        // ScriptArchive::get takes the first matching entry, even if it used no extension.
+        if !tested_by_script.contains_key(&script.name) {
+            let mut usage = ExtensionUse::default();
+            usage.guarded.extend(summary.tested.iter().chain(&summary.type_checked).filter(|n| extension::is_extension(n)).cloned());
+            usage.provided.extend(summary.written.iter().filter(|n| extension::is_extension(n)).cloned());
+            if !usage.guarded.contains(extension::TABLE) {
+                usage.required.extend(summary.called_or_listed.iter().chain(&summary.indexed)
+                    .filter(|n| extension::is_extension(n) && !usage.guarded.contains(*n)).cloned());
+            }
+            if !usage.required.is_empty() || !usage.provided.is_empty() || !usage.guarded.is_empty() {
+                extension_by_script.insert(script.name.clone(), usage);
             }
         }
         written.append(&mut summary.written);
         tested_by_script
             .entry(script.name.clone())
             .or_insert(summary.tested);
-    }
-    // A script that brings its own version of a function needs no extension for it.
-    for used in extension_by_script.values_mut() {
-        used.retain(|name: &String| !written.contains(name));
     }
     let host_functions = called
         .difference(&written)
@@ -989,7 +1000,9 @@ struct GlobalUseSummary {
     tested: BTreeSet<String>,
     /// Globals called, or stored in a table to be called through it.
     called_or_listed: BTreeSet<String>,
-    /// Globals read or written as a table.
+    /// Keep type checks separate so they never change host bindings or the probe trace.
+    type_checked: BTreeSet<String>,
+    /// Extension globals read or written as a table.
     indexed: BTreeSet<String>,
 }
 
@@ -1062,7 +1075,7 @@ fn scan_proto_globals(proto: &Proto, summary: &mut GlobalUseSummary) {
                 };
             }
             OpCode::GetTable => {
-                if let Some(table) = reg_global.get(&ins.b()) {
+                if let Some(table) = reg_global.get(&ins.b()).filter(|n| extension::is_extension(n)) {
                     summary.indexed.insert(table.clone());
                 }
                 // `_G.Name` and `_G["Name"]` read the global `Name`.
@@ -1078,7 +1091,7 @@ fn scan_proto_globals(proto: &Proto, summary: &mut GlobalUseSummary) {
                 };
             }
             OpCode::SetTable => {
-                if let Some(table) = reg_global.get(&a) {
+                if let Some(table) = reg_global.get(&a).filter(|n| extension::is_extension(n)) {
                     summary.indexed.insert(table.clone());
                 }
                 // `_G.Name = v` assigns the global; storing a global's value in a
@@ -1098,6 +1111,11 @@ fn scan_proto_globals(proto: &Proto, summary: &mut GlobalUseSummary) {
             OpCode::Call | OpCode::TailCall => {
                 let mut result = None;
                 if let Some(name) = reg_global.get(&a) {
+                    if name == "type" && ins.b() == 2 && ins.c() != 1 {
+                        if let Some(arg) = reg_global.get(&(a + 1)).filter(|n| extension::is_extension(n)) {
+                            summary.type_checked.insert(arg.clone());
+                        }
+                    }
                     // `rawget(_G, "Name")` (two arguments) and `rawset(_G, "Name", v)`.
                     let target = reg_const.get(&(a + 2)).cloned();
                     if holds(&reg_global, a + 1, "_G") {

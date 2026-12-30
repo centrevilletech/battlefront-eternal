@@ -920,14 +920,17 @@ Field definitions:
 - `extension_features` (`string[]`, only when not empty): what the mission uses of
   BF2 Game Extension, a script extension for the original game that this engine
   does not have (`src/recorder/extension.rs` lists its documented functions the
-  mission host does not serve). A function counts when setup calls it, or when a
-  loaded script calls it and tests neither the `GameExt` table nor the function
-  anywhere. So does reading `GameExt` without a test. A function that a script of
-  the archive assigns does not count. The test is looked for in the whole script,
-  so a script that only checks `GameExt` to show a message is taken to have a
-  fallback. In battle such a call does nothing and returns nothing. An error that follows
-  from it in `ScriptPostLoad` (reading `GameExt.version`, for example) ends the
-  battle in a draw at its start; in a later callback it ends that callback only.
+  mission host does not serve). The recorder looks for unguarded calls, functions
+  stored in tables and access to fields of `GameExt` in the scripts the mission
+  loads. It ignores names those scripts supply. A test of a function, including
+  a check with `type`, can indicate a fallback even when another mission makes
+  the recorder bind the function. A test of `GameExt` anywhere in the script
+  suppresses static findings, but a setup call to an unchecked function still
+  counts. This can miss a dependency if the test only displays a message, or
+  flag a call in code that never runs. In battle an unsupported call returns
+  nothing. A script error in `ScriptPostLoad`, such as reading `GameExt.version`,
+  ends the battle in a draw at its start. In a later callback it ends that
+  callback only.
 - `calls` (`object[]`): ordered list of recorded host calls across all executed
   phases. Each entry has `phase`, `name`, and `args` encoded losslessly with
   reserved tag key `"$bfe"`:
