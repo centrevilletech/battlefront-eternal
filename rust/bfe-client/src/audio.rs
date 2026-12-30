@@ -244,6 +244,9 @@ impl MasterOutput {
 /// application lifecycle (startup -> shell -> battle -> shell).
 #[derive(Default)]
 pub struct SharedAudioRouter {
+    // The muted pump owns the mix until the old stream has closed and the
+    // new one is ready. A callback can arrive during either operation.
+    headless: AtomicBool,
     pub shell: Mutex<Option<bfe_shell::audio::ShellAudioMixer>>,
     pub live: Mutex<Option<crate::online::sound::LiveOutput>>,
     /// The speaker test of the battle's AUDIO DETAILS: while one plays it is all the device hears.
@@ -446,6 +449,10 @@ impl DynamicOutput {
 
     pub fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], status: &Status) {
         let channels = self.channels;
+        if self.router.headless.load(Ordering::Acquire) {
+            data.fill(T::from_sample(0.0));
+            return;
+        }
         if let Ok(mut test_guard) = self.router.test.try_lock() {
             if let Some(test) = test_guard.as_mut() {
                 let mut done = false;
@@ -588,11 +595,9 @@ fn current_output() -> Option<Option<OutputId>> {
     if cfg!(target_os = "linux") {
         return None;
     }
-    let host = cpal::default_host();
-    let found = match forced_device() {
-        Some(want) => named(&host, &|name| name.eq_ignore_ascii_case(&want)).into_iter().next(),
-        None => host.default_output_device().and_then(|device| Some((device.name().ok()?, device))),
-    };
+    // Use the opening rule here too. A missing display name or two devices
+    // with the forced name must not make each poll disagree with the open.
+    let found = candidates(&cpal::default_host(), 2, false).ok().and_then(|devices| devices.into_iter().next());
     Some(found.map(|(name, device)| OutputId::new(&name, &device)))
 }
 /// The listed output devices whose names are `wanted`.

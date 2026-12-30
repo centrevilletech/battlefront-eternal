@@ -68,7 +68,10 @@ impl<O: Outputs> Follow<O> {
         let wanted = self.outputs.wanted();
         let looking = now >= self.look_at;
         let current = if looking { self.outputs.current() } else { None };
+        let there = !matches!(current, Some(None));
+        let appeared = there && !self.there;
         if looking {
+            self.there = there;
             self.look_at = now + LOOK;
         }
         let Some(open) = &self.open else {
@@ -76,8 +79,6 @@ impl<O: Outputs> Follow<O> {
                 return;
             }
             // A device that comes back is opened at once, one that does not open is tried again later.
-            let there = !matches!(current, Some(None));
-            let appeared = there && !std::mem::replace(&mut self.there, there);
             if appeared || (there && now >= self.retry_at) || self.asked == 0 {
                 self.reopen(wanted, true, now);
             }
@@ -171,7 +172,9 @@ impl Outputs for System {
     fn unheard(&mut self, on: bool) {
         if !on {
             self.unheard = None;
+            self.router.headless.store(false, Ordering::Release);
         } else if self.unheard.is_none() {
+            self.router.headless.store(true, Ordering::Release);
             self.unheard = Some(HeadlessAudio::start(self.router.clone()));
         }
     }
@@ -189,8 +192,9 @@ impl AudioFollower {
         // The stream lives and dies on this thread: cpal's may not change threads.
         let thread = std::thread::Builder::new().name("audio-output".into()).spawn(move || {
             let mut follow = Follow::new(System { router, unheard: None, server: false, lost: None });
+            // Even the first lookup can wait for a device that never answers.
+            follow.outputs.unheard(true);
             if !audible {
-                follow.outputs.unheard(true);
                 let _ = stopped.recv();
                 return;
             }
@@ -340,6 +344,35 @@ mod tests {
     }
 
     #[test]
+    fn a_new_device_does_not_inherit_the_missing_devices_retry_delay() {
+        let mut bench = Bench::new(Some("busy"));
+        bench.world.borrow_mut().refuses = true;
+        bench.run(20.);
+        bench.world.borrow_mut().default = None;
+        bench.run(1.);
+        bench.world.borrow_mut().refuses = false;
+        bench.world.borrow_mut().default = Some("speakers");
+        bench.run(0.6);
+        assert_eq!(bench.opened(), [("speakers", 2)]);
+    }
+
+    #[test]
+    fn the_device_does_not_advance_the_mix_during_the_headless_handoff() {
+        let router = SharedAudioRouter::new();
+        let mut system = System { router: router.clone(), unheard: None, server: false, lost: None };
+        let mut output = super::super::DynamicOutput::new(router.clone(), 2);
+        let status = Status::default();
+        let mut samples = [0f32; 256];
+        system.unheard(true);
+        router.speaker_test(Some("left"));
+        output.fill(&mut samples, &status);
+        assert_eq!(samples, [0.; 256]);
+        system.unheard(false);
+        output.fill(&mut samples, &status);
+        assert_ne!(samples, [0.; 256]);
+    }
+
+    #[test]
     fn the_stream_moves_to_a_new_default_and_back() {
         let mut bench = Bench::new(Some("speakers"));
         bench.run(60.);
@@ -366,7 +399,7 @@ mod tests {
         assert_eq!(bench.opened(), [("headphones", 2)]);
         // The same when the game starts without any output.
         let mut bench = Bench::new(None);
-        bench.run(5.);
+        bench.run(0.3);
         assert_eq!(bench.world.borrow().failures, 1, "tried once, so the menus say why there is no sound");
         bench.world.borrow_mut().default = Some("speakers");
         bench.run(0.6);

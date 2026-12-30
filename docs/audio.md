@@ -593,9 +593,10 @@ BS.1770 meter (K-weighting, 400 ms blocks, absolute and relative gates).
 
 ## Runtime ownership
 
-One `cpal` output stream lives as long as the window (`rust/bfe-client`
-`audio.rs`); the front end's mixer and the battle's renderer take turns on
-it. The engine renders in 128-frame blocks; a device buffer that is not a
+The window keeps one audio router across output changes (`rust/bfe-client`
+`audio.rs`). The front end's mixer and the battle's renderer take turns on
+it. During a change the muted pump advances the mix and device callbacks
+return silence until the pump stops. The engine renders in 128-frame blocks; a device buffer that is not a
 multiple of that keeps the unused samples, so a short callback never
 advances or loses DSP time. The callback owns its renderer and its PCM: the
 window never reaches into DSP state while the device thread renders, and
