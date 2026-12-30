@@ -93,7 +93,7 @@ impl NextMatch {
             let translated = caption(&upper);
             if translated == upper { caption(text).to_string() } else { translated.to_string() }
         };
-        let mut name = display_text(&scenario.display_name, TITLE_LENGTH);
+        let mut name = bfe_online::scenario::display_title(&scenario.display_name);
         if name.is_empty() {
             let default = if second { bfe_family::swbf2::map_title(&self.map) } else { bfe_family::swbf1::map_title(&self.map) };
             name = display_text(&default.map_or_else(|| self.map.clone(), localized), TITLE_LENGTH);

@@ -256,6 +256,35 @@ fn removing_the_failed_mission_keeps_the_other_battles_in_saved_order() {
     assert!(matches!(app.take_action(), Some(ShellAction::LaunchMultiplayer(_))));
 }
 #[test]
+fn a_mod_refresh_keeps_scenarios_until_their_mission_leaves() {
+    for in_host in [true, false] {
+        let mut app = app();
+        let offers = app.host_offers().0;
+        let mission = offers[0].clone();
+        let other = offers.iter().find(|entry| entry.map != mission.map).unwrap().clone();
+        app.host_config.playlist = vec![mission.clone(), other.clone()];
+        app.host_control(HostControl::Entry(0));
+        for (label, copy) in [("First", false), ("Second", true)] {
+            app.host_control(HostControl::EditScenario);
+            app.host_control(HostControl::ScenarioLabel(label.into()));
+            app.host_control(HostControl::SaveScenario { copy });
+        }
+        let saved = app.host_config.playlist.clone();
+        assert_eq!(saved.len(), 3);
+        assert_ne!(saved[0].scenario.as_ref().unwrap().id, saved[1].scenario.as_ref().unwrap().id);
+        if !in_host {
+            app.stack.retain(|screen| *screen != ScreenId::HostDialog);
+        }
+        assert_eq!(app.stack.contains(&ScreenId::HostDialog), in_host);
+        app.settle_mod_maps();
+        assert_eq!(app.host_config.playlist, saved);
+        app.data.maps.retain(|map| map.id != mission.map);
+        app.settle_mod_maps();
+        assert_eq!(app.host_config.playlist, vec![other]);
+    }
+}
+
+#[test]
 fn saved_mod_battles_wait_for_the_mods_to_be_read() {
     let mut app = app();
     let hill = PlaylistEntry::with_family_and_mode(GameFamily::Swbf2, "hill", Some("k"), "con");

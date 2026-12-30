@@ -20,11 +20,22 @@ pub struct Scenario {
     pub ctf_score: Option<u32>,
 }
 
+/// Treat a blank title as a request for the default map name. Leave joiners inside
+/// a word or an emoji intact.
+pub fn display_title(text: &str) -> String {
+    let trimmed = text.trim_matches(|c: char| {
+        c.is_whitespace()
+            || crate::text::is_hidden_control(c)
+            || matches!(c, '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}')
+    });
+    crate::text::display_text(trimmed, TITLE_LENGTH)
+}
+
 impl Scenario {
     /// Controls and direction overrides cannot push the game, era or rules out of view.
     pub fn for_display(&self) -> Self {
         Self {
-            display_name: crate::text::display_text(&self.display_name, TITLE_LENGTH),
+            display_name: display_title(&self.display_name),
             label: crate::text::display_text(&self.label, LABEL_LENGTH),
             ..*self
         }
@@ -219,6 +230,9 @@ mod tests {
         first.label = "Late\n\u{202e}shift".into();
         assert!(!valid("swbf2/yard:cw:con", first.clone()));
         assert_eq!(first.for_display().label, "Late shift");
+        first.display_name = " \u{200b} \u{200d}\u{feff} ".into();
+        assert_eq!(first.for_display().display_name, "");
+        assert_eq!(display_title("A\u{200d}B"), "A\u{200d}B");
         first.display_name = "🐝".repeat(50);
         assert_eq!(first.for_display().display_name.chars().count(), TITLE_LENGTH);
     }
