@@ -121,6 +121,8 @@ mod bounds_census;
 mod swbf2_guns_census;
 #[cfg(test)]
 mod swbf2_ordnance_census;
+#[cfg(test)]
+mod target_bar_tests;
 
 /// One Enhanced look left to an enabled mod's own (bfe_content::mods_changes), said once as the
 /// battle is made so a player's log shows what the mod drew in its place.
