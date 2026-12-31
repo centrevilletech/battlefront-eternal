@@ -159,6 +159,14 @@ fn claim_bolt(cosmetics: &mut [Cosmetic], definition: usize, channel: u32, fired
     Some(cosmetic.key)
 }
 
+/// The ray of a round known only by where it ended, from the muzzle of the shot
+/// it was drawn with: an end names no direction of flight.
+fn ended_ray(cosmetics: &[Cosmetic], definition: usize, fired: f64, end: [f64; 3]) -> [f64; 3] {
+    let shot = cosmetics.iter().filter(|c| !c.claimed && c.definition == definition)
+        .min_by(|a, b| (a.tick - fired).abs().total_cmp(&(b.tick - fired).abs()));
+    shot.map_or([0.; 3], |shot| std::array::from_fn(|i| end[i] - shot.origin[i]))
+}
+
 /// The key of a droid's round whose drawing had ended before its answer came.
 const FLOWN: u32 = 0;
 /// The world's answer to the droid round `serial`, of which `shown` was the
@@ -2114,7 +2122,10 @@ impl Combat {
                     if let Some(serial) = answered {
                         claim_recon(shots, serial, self.recon_shown)
                     } else if owner == own {
-                        claim_bolt(shots, source.definition as usize, source.channel as u32, source.execution_tick, source.view.direction.unwrap_or_default())
+                        let (definition, fired) = (source.definition as usize, source.execution_tick);
+                        let ray = if schema == 2 { ended_ray(shots, definition, fired, source.view.position.unwrap_or_default()) }
+                            else { source.view.direction.unwrap_or_default() };
+                        claim_bolt(shots, definition, source.channel as u32, fired, ray)
                     } else {
                         None
                     }
@@ -3390,7 +3401,7 @@ mod record_tests {
 
     #[test]
     fn a_pellet_answers_to_its_own_launch_whatever_order_the_burst_arrives_in() {
-        use super::{claim_bolt, Cosmetic};
+        use super::{claim_bolt, ended_ray, Cosmetic};
         let ray = |yaw: f64| [yaw.sin(), 0., yaw.cos()];
         let shot = |key, tick, yaw| Cosmetic { key, tick, definition: 4, direction: ray(yaw), ..Default::default() };
         let mut burst = [shot(1, 100., 0.), shot(2, 100., 0.02), shot(3, 100., -0.03), shot(4, 160., 0.01)];
@@ -3400,6 +3411,13 @@ mod record_tests {
         assert_eq!(claim_bolt(&mut burst, 4, 0, 101., ray(0.01)), Some(1));
         assert_eq!(claim_bolt(&mut burst, 4, 0, 160., ray(-0.03)), Some(4));
         assert_eq!(claim_bolt(&mut burst, 4, 0, 100., ray(0.)), None);
+        // An end that overtakes its launch answers by the point it struck.
+        let muzzle = [10., 2., 5.];
+        let mut burst = [shot(1, 100., 0.), shot(2, 100., 0.02), shot(3, 100., -0.03), shot(4, 160., 0.01)];
+        for c in &mut burst { c.origin = if c.tick == 100. { muzzle } else { [0.; 3] }; }
+        let struck = ray(-0.03).map(|v| v * 8.);
+        let ended = ended_ray(&burst, 4, 100., std::array::from_fn(|i| muzzle[i] + struck[i]));
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 100., ended), Some(3));
     }
 
     #[test]
