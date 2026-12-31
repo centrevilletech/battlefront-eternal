@@ -119,16 +119,42 @@ struct Step {
 struct Feet {
     step: Option<Step>,
     crouched_since: Option<u32>,
+    /// An action playing on the legs too brings them round to the aim.
+    gathering: bool,
 }
 
 impl Feet {
-    /// At rest aim turns over planted feet. Once the limit is passed the foot
-    /// shuffle turns them a little past that aim, even if aim changes again.
-    fn plant(&mut self, c: &Class, s: &State, sample: &mut Sample, offset: f64, dt: f64) -> Option<f64> {
-        let mut yaw = offset.sin().atan2(offset.cos());
+    /// How far the feet lie off the aim, the step that brings them back and
+    /// whether it is due.
+    fn turned(offset: f64) -> (f64, Direction, bool) {
+        let yaw = offset.sin().atan2(offset.cos());
         let side = if yaw > 0. { Direction::Right } else { Direction::Left };
         let turning = yaw > 0.25 * std::f64::consts::FRAC_PI_2
             || yaw < -0.45 * std::f64::consts::FRAC_PI_2;
+        (yaw, side, turning)
+    }
+
+    /// A shot or reload fired from a stand plays on the legs as well, so no step
+    /// can. They stay where they are until the aim passes the limit, then come
+    /// round under the action.
+    fn hold(&mut self, c: &Class, s: &State, offset: f64, dt: f64) -> Option<f64> {
+        self.step = None;
+        self.crouched_since = None;
+        let (yaw, side, turning) = Self::turned(offset);
+        c.tables.step(&c.animation, s, side)?;
+        if !self.gathering && !turning {
+            return Some(yaw);
+        }
+        let yaw = yaw * (1. - (7.5 * dt).min(1.));
+        self.gathering = yaw.abs() > 0.01;
+        Some(yaw)
+    }
+
+    /// At rest aim turns over planted feet. Once the limit is passed the foot
+    /// shuffle turns them a little past that aim, even if aim changes again.
+    fn plant(&mut self, c: &Class, s: &State, sample: &mut Sample, offset: f64, dt: f64) -> Option<f64> {
+        self.gathering = false;
+        let (mut yaw, side, turning) = Self::turned(offset);
         let step = c.tables.step(&c.animation, s, self.step.as_ref().map_or(side, |t| t.side));
         if let Some((row, duration)) = step {
             if let Some(t) = &mut self.step {
@@ -368,13 +394,15 @@ impl Player {
             && s.action != Action::Death
             && !sample.combo_action;
         let torso_gate = c.tables.aims(s.weapon) || sample.action.is_some_and(|a| a.aims);
-        let planted = if aims_gate && s.air == Air::Ground && s.roll.is_none()
-            && !self.striding && !s.sprint && (sample.action.is_none() || upper_action)
-        {
+        let planted = if aims_gate && s.air == Air::Ground && s.roll.is_none() && !self.striding && !s.sprint {
             let offset = previous.map_or(0., |_| {
                 self.steering[self.newest] - (s.yaw - self.states[self.newest].yaw)
             });
-            self.feet.plant(c, &s, &mut sample, offset, advance)
+            if sample.action.is_none() || upper_action {
+                self.feet.plant(c, &s, &mut sample, offset, advance)
+            } else {
+                self.feet.hold(c, &s, offset, advance)
+            }
         } else {
             self.feet = Feet::default();
             None
@@ -1924,6 +1952,32 @@ mod jump_tests {
                 show(36, angle + 5., "idle", span);
             }
         }
+    }
+
+    #[test]
+    fn a_shot_over_planted_feet_leaves_them_until_the_aim_passes_the_limit() {
+        let class = jump_fixture(false);
+        let mut arena = Arena::new(1, 1).unwrap();
+        let mut pose = arena.slot(0, 1);
+        let mut player = Player::default();
+        let mut feet = |tick, degrees: f64, action| {
+            let s = State { tick, yaw: degrees.to_radians(), crouch: true, action, ..State::default() };
+            player.publish(&class, s, &mut pose);
+            player.place_at(&class, tick.into(), false, &mut pose);
+            let m = pose.world[0].elements;
+            m[8].atan2(m[10]).to_degrees()
+        };
+        assert!(feet(0, 0., Action::None).abs() < 1e-6);
+        assert!(feet(3, 30., Action::None).abs() < 1e-6);
+        for tick in [6, 9, 12] {
+            assert!(feet(tick, 30., Action::Fire).abs() < 1e-6, "{tick}");
+        }
+        assert!(feet(15, 35., Action::None).abs() < 1e-6);
+        // Past the limit they come round under the shots, and stay with the aim they reached.
+        assert!((feet(18, 45., Action::Fire) - 16.875).abs() < 1e-6);
+        assert!((feet(21, 45., Action::Fire) - 27.421_875).abs() < 1e-6);
+        assert!((feet(81, 45., Action::Fire) - 45.).abs() < 1e-6);
+        assert!((feet(84, 50., Action::Fire) - 45.).abs() < 1e-6);
     }
 
     #[test]
