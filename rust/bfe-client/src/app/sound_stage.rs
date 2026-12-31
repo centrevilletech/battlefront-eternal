@@ -99,8 +99,12 @@ impl Mark {
             .is_ok_and(|body| std::fs::write(path, body).is_ok())
     }
 
-    /// Writes the record once a sound step has started (the stage is running).
+    /// Writes the record once a sound step has started (the stage is running). A battle made at this
+    /// width shows that it works: a pause then leaves no record of an earlier stage's end.
     pub fn started(&mut self, steps: &[bfe_desktop::prepare::PrepareStep]) {
+        if self.written && steps.iter().any(|s| s.id.starts_with("audio:") && s.status == "done" && !s.cached) {
+            self.previous = None;
+        }
         if self.written || !steps.iter().any(is_running_sound) {
             return;
         }
@@ -217,6 +221,17 @@ mod tests {
             assert_eq!(peek(dir.path()), Next::Width(0.25));
         }
         assert_eq!(peek(dir.path()), Next::Width(0.5));
+        // A battle from an earlier run says nothing about this width; one made now does.
+        let mut kept = step("audio:geo1cw", "done");
+        kept.cached = true;
+        for (made, after) in [(kept.clone(), 0.5), (step("audio:geo1cw", "done"), 1.)] {
+            let mut mark = Mark::new(dir.path(), 0.5);
+            mark.started(&running);
+            mark.started(&[made, running[0].clone()]);
+            drop(mark);
+            assert_eq!(peek(dir.path()), Next::Width(after));
+        }
+        std::fs::write(dir.path().join(FILE), br#"{"width":1.0}"#).unwrap();
         let mut resumed = Mark::new(dir.path(), 0.5);
         resumed.started(&running);
         resumed.finish();
