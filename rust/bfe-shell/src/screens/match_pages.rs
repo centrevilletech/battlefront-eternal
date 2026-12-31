@@ -99,6 +99,7 @@ pub const CONTROLS: &[Control] = &[
     // Our own addition: hold both teams' bots (and the battle itself) until players are in.
     Control { id: "botHold", page: Page::Host, label: "Hold Bots at Start", kind: Kind::Choice(&["Off", "First Player", "Countdown"]), start: 0, wired: true, help: "No bot spawns and no clock runs until the first player spawns, or for the countdown below once a player is in." },
     Control { id: "botHoldSeconds", page: Page::Host, label: "Start Countdown", kind: Kind::Slider { min: 5, max: 60, step: 5, zero: None }, start: 10, wired: true, help: "Seconds to choose a class once the first player is in, with Hold Bots at Start on Countdown." },
+    Control { id: "mapVote", page: Page::Host, label: "Next Map Vote", kind: Kind::Choice(&["Off", "Maps", "Maps + Play Again", "Maps + Random", "Maps + Both"]), start: 0, wired: true, help: "Vote on playlist battles at the end of a round. Add Play Again, Random or both." },
     gameplay_rule(Rule::ControllerAimAssist),
     Control { id: "awards", page: Page::Host, label: "Player Awards", kind: Kind::Choice(ON_OFF), start: 0, wired: false, help: "Award weapons for good play." },
     Control { id: "heroes", page: Page::Hero, label: "Heroes", kind: Kind::Choice(ON_OFF), start: 0, wired: true, help: "Whether heroes join the battle." },
@@ -233,7 +234,7 @@ mod tests {
     #[test]
     fn every_page_has_its_controls_in_the_games_order_and_instant_action_has_no_host_page() {
         assert_eq!(controls(Page::Global).map(|c| c.label).collect::<Vec<_>>(), ["AI Units Per Team", "AI Difficulty Level", "Map Playlist", "AI"]);
-        assert_eq!(controls(Page::Host).count(), 13);
+        assert_eq!(controls(Page::Host).count(), 14);
         assert_eq!(controls(Page::Hero).map(|c| c.label).collect::<Vec<_>>(),
             ["Heroes", "Unlock Hero", "Points", "Timer", "Assign To", "Human players only", "Hero Respawn"]);
         assert!(!Page::of(false).contains(&Page::Host) && Page::of(true).contains(&Page::Host));

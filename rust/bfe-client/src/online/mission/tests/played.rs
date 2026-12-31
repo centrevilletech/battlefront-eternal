@@ -45,6 +45,26 @@ struct Seen {
     last: Option<Box<Observation>>,
 }
 
+/// `work` on a thread of its own, `turn` again and again until it is done.
+fn meanwhile<T: Send>(work: impl FnOnce() -> T + Send, mut turn: impl FnMut()) -> T {
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(work);
+        while !worker.is_finished() {
+            turn();
+            std::thread::yield_now();
+        }
+        worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// A turn of each player who is in already, with nothing pressed.
+fn idle_turns(players: &mut [Player]) {
+    for player in players { player.turn(|_| (ClientCommand::default(), ClientLook::default())); }
+}
+
+/// A battle's content, by the query it was loaded for: players of one battle need it read only once.
+type Loaded = Option<(String, bfe_content_native::BattleContent)>;
+
 /// A client in `server`'s battle with the content of `root`, driven as the
 /// client's loop drives it, from the server's signed answer on.
 struct Player {
@@ -106,17 +126,33 @@ impl Player {
 
     /// A join as the client makes it, every refusal as its text.
     fn try_join_at(address: &str, root: &std::path::Path, key: &std::path::Path, delay: Duration) -> Result<Self, String> {
-        let join = info::prepare(address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).map_err(|e| e.to_string())?;
-        Self::from_join_2005(join, root, delay)
+        Self::try_join_beside(address, root, key, delay, &mut [], &mut None)
     }
 
-    fn from_join_2005((reply, mut selection, mut endpoint): PreparedJoin, root: &std::path::Path, delay: Duration) -> Result<Self, String> {
+    /// `try_join_at` while the players in `beside` play on, idle: the server lets go of a player it hears nothing
+    /// from, and another one's join can take that long on a busy machine. The first one's content is `loaded` for the next.
+    fn try_join_beside(address: &str, root: &std::path::Path, key: &std::path::Path, delay: Duration, beside: &mut [Player], loaded: &mut Loaded) -> Result<Self, String> {
+        let prepare = || info::prepare(address, root, key, "Pilot", None, None, bfe_test_gate::OPEN).map_err(|e| e.to_string());
+        let join = meanwhile(prepare, || idle_turns(beside))?;
+        Self::from_join_beside(join, root, delay, beside, loaded)
+    }
+
+    fn from_join_2005(join: PreparedJoin, root: &std::path::Path, delay: Duration) -> Result<Self, String> {
+        Self::from_join_beside(join, root, delay, &mut [], &mut None)
+    }
+
+    fn from_join_beside((reply, mut selection, mut endpoint): PreparedJoin, root: &std::path::Path, delay: Duration, beside: &mut [Player], loaded: &mut Loaded) -> Result<Self, String> {
         if selection.sits_out() { return Err("a client with the map sits the battle out".into()); }
         let query = bfe_family::swbf2::content_query(&reply.query, &selection.map).ok_or("no content query")?;
-        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
-        let folder = GameFamily::Swbf2.content_dir(root);
-        let content = crate::scene::Scene::online_content_swbf2(&folder, &selection.map, &query, textures, selection.pinned.take())?;
-        let mut replay = Replay::new(&content)?;
+        if loaded.as_ref().is_none_or(|(battle, _)| *battle != query) {
+            let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+            let folder = GameFamily::Swbf2.content_dir(root);
+            let content = crate::scene::Scene::online_content_swbf2(&folder, &selection.map, &query, textures, selection.pinned.take())?;
+            *loaded = Some((query, content));
+        }
+        let Some((_, content)) = &*loaded else { return Err("no content".into()) };
+        let mut replay = Replay::new(content)?;
+        idle_turns(beside);
         let defs = content.defs()?;
         let descriptor = crate::online::replicas::registry_descriptor(&defs.registry, GameFamily::Swbf2);
         let bounds = bfe_sim::wire::bounds::for_battle(GameFamily::Swbf2, &content.content.battle.map_data).map_err(|e| e.to_string())?;
@@ -139,6 +175,7 @@ impl Player {
         let mut held = match2005::Held::default();
         let start = Instant::now();
         while !endpoint.ready() {
+            idle_turns(beside);
             let mut kept = true;
             endpoint.pump(&mut |lane, text, bytes, now| if text || lane == Lane::State { kept &= held.hold(text, bytes, now); }).map_err(|e| e.to_string())?;
             if !kept { return Err("more than the client holds before the signed answer".into()); }
@@ -4161,9 +4198,16 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
     let address = format!("127.0.0.1:{}", server.port);
     let mut out: Vec<Joined> = Vec::new();
     let mut players: Vec<Option<Player>> = Vec::new();
+    let mut content: Loaded = None;
     for i in 0..2 {
         let key = dir.join(format!("p{i}.key"));
-        let joined = if swbf2 { Player::try_join_at(&address, &root, &key, Duration::ZERO) } else { Player::try_join_2004(&address, &root, &key) };
+        // The first player plays on while the second joins, or on a slow machine the server stops hearing from them and lets them go.
+        let joined = if swbf2 {
+            let beside = players.first_mut().map(Option::as_mut_slice).unwrap_or_default();
+            Player::try_join_beside(&address, &root, &key, Duration::ZERO, beside, &mut content)
+        } else {
+            Player::try_join_2004(&address, &root, &key)
+        };
         match joined {
             Ok(mut player) => {
                 player.lenient = true;
@@ -4176,6 +4220,7 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
             }
         }
     }
+    drop(content);
     let loaded = start.elapsed().as_secs_f64();
     let press = |action: ClientAction| 1u32 << action as u8;
     let hold = |held: ClientHeld| 1u32 << held as u8;
@@ -4256,6 +4301,7 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
             i + 1, o.team, o.fault.as_deref().unwrap_or("none"), o.turns, o.alive, o.moved, o.fired, o.snaps, o.corrected, o.late, o.late_snaps),
     }).collect();
     println!("JOINALL {entry} | loaded {loaded:.1} s, played {wall:.1} s | {}", line.join(" | "));
+    let there = server.stats().len();
     drop(players);
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
@@ -4265,6 +4311,8 @@ fn join_matrix_case(entry: &str, root: &std::path::Path, ticks: u32) {
         assert!(o.turns >= ticks, "{entry} p{}: {} of {ticks} turns", i + 1, o.turns);
         assert_eq!(o.snaps, 0, "{entry} p{}: prediction snapped", i + 1);
     }
+    // A player the server let go can still play on against the last state it sent, and show no fault.
+    assert_eq!(there, out.len(), "{entry}: players the server still has at the end");
 }
 
 /// The bot table with players: one 2005 battle on the in-process stepped server with `BFE_TABLE_PLAYERS` (16)
@@ -4336,12 +4384,15 @@ fn a_battle_with_scripted_players_for_the_bot_table() {
     println!("BOTSTATES {{\"mission\":{mission:?},\"seed\":{seed},\"ticks\":{ticks},\"account\":{}}}", states.json());
 }
 
+mod creatures;
 mod flight;
 mod herospawn;
 mod modded;
 mod poor_link;
+mod poses;
 mod repair;
 mod saber_trail;
+mod ship_pieces;
 mod shipguns;
 mod spacesnap;
 mod stealth;

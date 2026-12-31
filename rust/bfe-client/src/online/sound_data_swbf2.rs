@@ -611,6 +611,7 @@ const KNOWN_CLASS_PROPS: &[&str] = &[
     "TickSoundPitch",
     "TurnOffTime",
     "FootstepStride",
+    "MinFootHeight",
     "TurretYawSoundPitch",
     "TurretPitchSoundPitch",
     "SoldierMusic",
@@ -1627,7 +1628,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
                 .and_then(Value::as_array)
                 .and_then(|list| {
                     list.iter()
-                        .find(|b| b.get("mode").and_then(Value::as_str) == Some("melee"))
+                        .find(|b| bfe_pose::character::melee_binding(b))
                         .map(|b| (weapon, b))
                 })
         }) else {
@@ -2579,6 +2580,7 @@ impl SoundInputs {
                 hero_killer: sound_index_prop(&names, lookup_prop_indexed(&prop_keys, m_cls, o_cls, "SndHeroKiller")),
                 vo_unit_type: num_or("VOUnitType", 0.0).max(0.0) as u32,
                 vo_rules: parse_vo_rules(&names, lookup_prop_multi(&prop_keys, m_cls, o_cls, "VOSound")),
+                min_foot_height: num_or("MinFootHeight", 0.17),
                 ordnance_class: NONE,
                 explosion_class: NONE,
                 expire_explosion_class: NONE,

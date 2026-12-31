@@ -57,6 +57,7 @@ export global IaModel {
     callback setup-entry-selected(int);
     callback setup-remove();
     callback setup-remove-all();
+    callback setup-shuffle();
     callback setup-move(int);
     callback setup-ready-selected(int);
     callback setup-page-chosen(int);
@@ -185,6 +186,7 @@ export component InstantActionScreen inherits Rectangle {
             playlist: IaModel.setup-playlist;
             playlist-index <=> IaModel.setup-playlist-index;
             playlist-note: IaModel.setup-playlist-note;
+            show-shuffle: true;
             ready-options: IaModel.setup-ready-options;
             ready-index <=> IaModel.setup-ready-index;
             pages: IaModel.setup-pages;
@@ -203,6 +205,7 @@ export component InstantActionScreen inherits Rectangle {
             entry-selected(index) => { IaModel.setup-entry-selected(index); }
             remove => { IaModel.setup-remove(); }
             remove-all => { IaModel.setup-remove-all(); }
+            shuffle => { IaModel.setup-shuffle(); }
             move(delta) => { IaModel.setup-move(delta); }
             ready-selected(index) => { IaModel.setup-ready-selected(index); }
             page-chosen(index) => { IaModel.setup-page-chosen(index); }

@@ -299,7 +299,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(after["common"], ("side:",))
         self.assertEqual(after["shell"], ("common",))
         # After the armies too: one only add-on maps field that fails leaves them out.
-        self.assertEqual(after["catalog-update"], ("map:", "side:"))
+        self.assertEqual(after["catalog-update"], ("map:", "side:", "shell"))
         self.assertEqual(after["environment"], ("map:", "side:"))
         self.assertEqual(after["hud"], ("shell",))
         self.assertEqual(after["audio:bes1cw"], ("catalog-update",))
@@ -364,6 +364,26 @@ class RunOrderTests(unittest.TestCase):
 
 
 class ImportMigrationTests(unittest.TestCase):
+    def test_map_charge_update_rebuilds_maps_and_their_dependents_once(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / '.prepare.json'
+            keep = ['catalog', 'side:north', 'common', 'shell', 'hud', 'movies', 'audio:voice']
+            redo = ['map:plain', 'map:ridge', 'catalog-update', 'environment', 'textures']
+            path.write_text(json.dumps({'version': prepare.STATE_VERSION, 'game': str(prepare.GAME),
+                'mapImportVersion': 20, 'muzzleVersion': prepare.SIDE_EXPORT_VERSION,
+                'commonVersion': prepare.COMMON_VERSION, 'done': keep + redo, 'complete': True}))
+            state = prepare.State(path, installed=[], skipped=[])
+            self.assertEqual(state.data['done'], keep)
+            state.mark(redo[0])
+            resumed = prepare.State(path, installed=[], skipped=[])
+            self.assertEqual(resumed.data['done'], keep + redo[:1])
+            for key in redo[1:]:
+                resumed.mark(key)
+            self.assertEqual(prepare.State(path, installed=[], skipped=[]).data['done'], keep + redo)
+
+    @unittest.mock.patch.object(prepare, 'MAP_IMPORT_VERSION', 20)
     def test_generation_19_gets_just_fish_and_can_resume(self):
         import extract
         import json

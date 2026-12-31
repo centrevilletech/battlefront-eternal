@@ -274,7 +274,6 @@ struct Model {
     choke_default: Option<usize>,
     bone_l_hand: Option<usize>,
     bone_ribcage: Option<usize>,
-    pelvis: Option<usize>,
     head: Option<usize>,
     aim_bones: [Option<usize>; 5],
     /// Ends with one skinned rest-shape row per cloth piece.
@@ -320,8 +319,6 @@ pub(crate) struct AimBones {
 #[derive(Clone, Copy)]
 struct SeatPlacement {
     frame: Matrix4,
-    animal: bool,
-    quaternion: Quaternion,
 }
 struct Slot {
     actor: Player,
@@ -431,9 +428,6 @@ impl Slot {
     }
     fn place(&mut self, model: &Model, shown: f64, pose: &mut bfe_content_native::animation2::player::Pose<'_>) -> Matrix4 {
         match self.seat {
-            Some(seat) if seat.animal => {
-                self.actor.place_on_animal(&model.class, shown, seat.frame, seat.quaternion, model.pelvis, pose)
-            }
             Some(seat) => self.actor.place_on(&model.class, shown, seat.frame, pose),
             None => self.actor.place_at(&model.class, shown, false, pose),
         }
@@ -731,12 +725,6 @@ impl Characters {
                 .position(|c| c.crc == default_choke_crc);
             let bone_l_hand = m.class.animation.rig.joint("bone_l_hand");
             let bone_ribcage = m.class.animation.rig.joint("bone_ribcage");
-            let pelvis = m
-                .class
-                .animation
-                .rig
-                .joint("bone_pelvis")
-                .or_else(|| m.class.animation.rig.joint("bone_root"));
             let head = m.class.animation.rig.joint("bone_head");
             let aim_bones = [
                 "bone_a_spine",
@@ -754,7 +742,6 @@ impl Characters {
                 choke_default,
                 bone_l_hand,
                 bone_ribcage,
-                pelvis,
                 head,
                 aim_bones,
                 body,
@@ -779,7 +766,6 @@ impl Characters {
         for m in data.models {
             let rig = &m.class.animation.rig;
             let (bone_l_hand, bone_ribcage, head) = (rig.joint("bone_l_hand"), rig.joint("bone_ribcage"), rig.joint("bone_head"));
-            let pelvis = rig.joint("bone_pelvis").or_else(|| rig.joint("bone_root"));
             let aim_bones = ["bone_a_spine", "bone_b_spine", "bone_ribcage", "bone_neck", "bone_head"].map(|n| rig.joint(n));
             let default_choke_crc = bfe_content::zero_hash::crc("human_choking");
             let choke_default = m.class.animation.clips.iter().position(|c| c.crc == default_choke_crc);
@@ -808,7 +794,6 @@ impl Characters {
                 choke_default,
                 bone_l_hand,
                 bone_ribcage,
-                pelvis,
                 head,
                 aim_bones,
                 body: Vec::new(),
@@ -1191,6 +1176,7 @@ impl Characters {
         let own_charging = replay.zip(resources).is_some_and(|(replay, resources)| {
             matches!(resources.predicted_primary_charge(replay), Some(Some(_)))
         });
+        let own_zoomed = soldier.is_some_and(|replay| replay.zoomed_on_foot(&receiver.own));
         // Where the camera follows him: the prediction and its smoothing offset.
         let (ahead_body, ahead_offset) = (predicted.map(|(body, ..)| body), predicted.map_or([0.; 3], |(.., offset)| offset));
         for s in &mut self.slots {
@@ -1411,10 +1397,14 @@ impl Characters {
             if let Some(contacts) = receiver.contacts.as_deref() {
                 slot.clocks.local_contacts(contacts.since(0), row, world_tick);
             }
+            // Looking through a zoomed weapon keeps it raised, and for 2.5 s after.
+            if own && own_zoomed && !network::dead(row) {
+                slot.clocks.refresh_alert(tick);
+            }
             let mut state = slot.clocks.state_at(row, tick, world_tick, weapon, &model.class);
             // Stances without alert rows stay relaxed at all times. Ordinary weapons hold the
             // player's own soldier alert only in the eye view; in the chase view everyone
-            // relaxes 2.5 s plus the weapon's shot delay after their last round.
+            // relaxes 2.5 s plus the weapon's shot delay after their last round (2.5 s after a zoom).
             if !model.class.tables.has_alert(weapon) {
                 state.alert = false;
             } else if own && (eyes || own_charging) {
@@ -1648,16 +1638,12 @@ impl Characters {
                 .and_then(|id| rider::seat(resources?, id))
                 .map(|s| SeatPlacement {
                     frame: s.source.frame,
-                    animal: s.source.animal,
-                    quaternion: s.source.quaternion,
                 })
                 .or_else(|| {
                     displayed.seat.is_none().then_some(())?;
                     displayed.seat_clip?;
                     chairs.iter().find(|r| Some(r.0) == slot.id).map(|r| SeatPlacement {
                         frame: r.1,
-                        animal: false,
-                        quaternion: Quaternion::default(),
                     })
                 });
         }
@@ -1791,6 +1777,21 @@ impl Characters {
         }
         let state = s.actor.state_at(clock_of(self.ahead, self.shown, s.id));
         Some(s.feet(&state))
+    }
+    /// Heights above the displayed body origin. The player's own body in first person has none,
+    /// as in the 2005 game: he steps by distance then, and so does a rig without both feet.
+    pub(crate) fn foot_heights(&mut self, id: (u32, u32)) -> Option<[f64; 2]> {
+        let &i = self.leases.get(&id)?;
+        let slot = &mut self.slots[i];
+        if self.hidden_own == Some(id) || slot.id != Some(id) || slot.seat.is_some() || slot.leaving.is_some() {
+            return None;
+        }
+        let model = &self.models[slot.model];
+        let rig = &model.class.animation.rig;
+        let feet = [rig.joint("bone_l_foot")?, rig.joint("bone_r_foot")?];
+        let mut pose = self.poses.slot(i, rig.joints.len());
+        let root = slot.place(model, clock_of(self.ahead, self.shown, slot.id), &mut pose);
+        Some(feet.map(|j| pose.world[j].elements[13] - root.elements[13]))
     }
     /// How far below where the simulation has him the soldier is drawn now (metres, never positive): non-zero only
     /// while his jump's take-off holds him on the ground he left. The player's drawn view follows it.
@@ -2403,6 +2404,13 @@ impl Characters {
         let shown = clock_of(self.ahead, shown, Some(id));
         let clip = s.actor.clip_at(&self.models[s.model].class, shown)?;
         Some((s.actor.state_at(shown).action, clip.crc))
+    }
+    /// A soldier as drawn now: his state, and how far a roll has turned his body.
+    #[cfg(test)]
+    pub(crate) fn pose_shown(&self, id: (u32, u32)) -> Option<(bfe_content_native::animation2::state::State, f64)> {
+        let s = &self.slots[*self.leases.get(&id)?];
+        let shown = clock_of(self.ahead, self.shown, Some(id));
+        Some((s.actor.state_at(shown), s.actor.body_turn_at(shown)))
     }
     pub(crate) fn blade_shown(&mut self, id: (u32, u32), enhanced: bool) -> Option<BladeShown> {
         let i = *self.leases.get(&id)?;
@@ -3068,7 +3076,7 @@ mod thrown_tests {
         let i = *chars.leases.get(&unit).unwrap();
         let mut frame = Matrix4::default();
         frame.make_translation(25., 4., -7.);
-        chars.slots[i].seat = Some(SeatPlacement { frame, animal: false, quaternion: Quaternion::default() });
+        chars.slots[i].seat = Some(SeatPlacement { frame });
         assert_eq!(chars.feet_world(unit), Some([25., 4., -7.]));
         assert!(chars.weapon_fire_point_world(unit, 11, None).is_none());
         chars.slots[i].seat = None;
@@ -3089,7 +3097,9 @@ mod thrown_tests {
         let mesh = json::parse(
             r#"{"bones":[
                 {"name":"bone_pelvis","parent":-1,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,1.0,0,1]},
-                {"name":"bone_ribcage","parent":0,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0.48,-0.02,1]}
+                {"name":"bone_ribcage","parent":0,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0.48,-0.02,1]},
+                {"name":"bone_l_foot","parent":0,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,-0.9,0,1]},
+                {"name":"bone_r_foot","parent":0,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,-0.7,0,1]}
             ],"parts":[]}"#,
         )
         .unwrap();
@@ -3143,7 +3153,7 @@ mod thrown_tests {
             models: vec![assets::Model {
                 class,
                 registry: 3,
-                bone_names: vec!["bone_pelvis".into(), "bone_ribcage".into()],
+                bone_names: vec!["bone_pelvis".into(), "bone_ribcage".into(), "bone_l_foot".into(), "bone_r_foot".into()],
                 attach_joint: None,
                 geometry: Geometry {
                     buffers: Vec::new(),
@@ -3169,6 +3179,18 @@ mod thrown_tests {
         chars.publish(unit, 0, state);
         chars.shown = 4.0;
         (chars, unit)
+    }
+
+    #[test]
+    fn foot_heights_follow_the_shown_body_and_first_person_has_none() {
+        let (mut chars, id) = flag_carrier();
+        chars.publish(id, 0, State { position: [5., 12., -2.], tick: 5, ..State::default() });
+        chars.shown = 5.;
+        let [left, right] = chars.foot_heights(id).unwrap();
+        assert!((left - 0.1).abs() < 1e-5 && (right - 0.3).abs() < 1e-5, "{left} {right}");
+        assert!(chars.foot_heights((id.0, id.1 + 1)).is_none());
+        chars.hidden_own = Some(id);
+        assert!(chars.foot_heights(id).is_none());
     }
 
     #[test]
@@ -3203,6 +3225,46 @@ mod thrown_tests {
         assert_eq!(frame(10., false, false), [false, false]);
         assert_eq!(frame(11., true, false), [true, false], "his own press");
         assert_eq!(frame(12., false, true), [true, true], "another soldier's, as reported");
+        drop(content);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_zoomed_sight_keeps_the_players_own_weapon_raised_in_the_chase_view() {
+        use crate::online::replay::{invented_content, Replay};
+        let dir = std::env::temp_dir().join(format!("bfe-client-zoom-stance-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let replay = Replay::new(&content).unwrap();
+        let (mut chars, _) = flag_carrier();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.own.id, receiver.own.generation, receiver.own.class, receiver.own.alive) = (5., 1., 3, true);
+        let ids = [(5, 1), (20, 2)];
+        let mut frame = |tick: u32, zoom: f64| {
+            (receiver.own.tick, receiver.own.zoom) = (f64::from(tick), zoom);
+            for (slot, (id, life)) in ids.into_iter().enumerate() {
+                let mut row = [0.; r::STRIDE];
+                row[r::KIND] = f64::from(k::SOLDIER);
+                (row[r::ID], row[r::GENERATION], row[r::CLASS_ID]) = (f64::from(id), f64::from(life), 3.);
+                (row[r::HEALTH], row[r::TICK]) = (100., f64::from(tick));
+                receiver.set_test_row(slot, row);
+            }
+            chars.present_records(&receiver, Some(&replay), None, false);
+            receiver.publications.clear();
+            ids.map(|id| chars.slots[*chars.leases.get(&id).unwrap()].actor.state_at(f64::from(tick)).alert)
+        };
+        assert_eq!(frame(10, 1.), [false, false], "at rest");
+        for tick in 11..400 {
+            assert_eq!(frame(tick, 2.5), [true, false], "zoomed at {tick}");
+        }
+        // It comes down 2.5 s after the zoom ends.
+        for tick in 400..549 {
+            assert_eq!(frame(tick, 1.), [true, false], "{tick}");
+        }
+        assert_eq!(frame(549, 1.), [false, false]);
         drop(content);
         let _ = std::fs::remove_dir_all(dir);
     }

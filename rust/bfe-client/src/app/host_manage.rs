@@ -32,6 +32,10 @@ pub(super) struct ManageView {
 pub(super) struct HostManage {
     asked: Option<Instant>,
     busy: Arc<AtomicBool>,
+    /// A request of this page is running on its own thread: while the server
+    /// answers it (reading a chosen map can take seconds), a status check
+    /// that fails says nothing about whether the server is there.
+    requesting: Arc<AtomicBool>,
     latest: Arc<Mutex<Option<HostStatus>>>,
     job: Option<(ManageRequest, mpsc::Receiver<Result<(), String>>)>,
     /// The playable maps, read once a visit.
@@ -161,6 +165,18 @@ fn refusal(error: &str) -> String {
     }
 }
 
+/// What a finished status check leaves behind: its answer, except that a
+/// failure (no server answering) while a request of this page is running is
+/// ignored and the last status stays. The request's own answer then says how
+/// it went, and the first check after it tells of a server really gone.
+fn keep_status(previous: Option<HostStatus>, checked: HostStatus, requesting: bool) -> Option<HostStatus> {
+    if requesting && !checked.active {
+        previous
+    } else {
+        Some(checked)
+    }
+}
+
 fn send(controller: &HostController, request: &ManageRequest, seen: &str) -> Result<(), String> {
     match request {
         ManageRequest::Change { step, entry, seen } => controller.change_battle(step, entry.as_deref(), seen).map(drop),
@@ -222,6 +238,11 @@ impl HostManage {
             return;
         };
         let Some(status) = &status else {
+            // Our own request is with the server: it may be reading the map we
+            // asked for, so keep what the page shows until it answers.
+            if self.job.is_some() {
+                return;
+            }
             // Do not leave a live question over a stale player list after the server exits.
             let menu = &mut battle.pause_menu;
             menu.manage.seen.clear();
@@ -272,18 +293,20 @@ impl HostManage {
     }
 
     fn poll(&mut self, controller: &Arc<Mutex<HostController>>, every: Duration) {
-        if self.asked.is_some_and(|at| at.elapsed() < every) || self.busy.load(Ordering::Acquire) {
+        // No status check competes with this page's own running request: the
+        // server reads the chosen map before it answers either of them.
+        if self.job.is_some() || self.asked.is_some_and(|at| at.elapsed() < every) || self.busy.load(Ordering::Acquire) {
             return;
         }
         self.asked = Some(Instant::now());
         // Most players host nothing: no token, no thread.
         let Some(controller) = controller.try_lock().ok().filter(|host| host.token_path().is_file()).map(|host| host.clone()) else { return };
         self.busy.store(true, Ordering::Release);
-        let (busy, latest) = (self.busy.clone(), self.latest.clone());
+        let (busy, latest, requesting) = (self.busy.clone(), self.latest.clone(), self.requesting.clone());
         let spawned = std::thread::Builder::new().name("bfe-host-manage".into()).spawn(move || {
             let status = controller.status();
             if let Ok(mut slot) = latest.lock() {
-                *slot = Some(status);
+                *slot = keep_status(slot.take(), status, requesting.load(Ordering::Acquire));
             }
             busy.store(false, Ordering::Release);
         });
@@ -301,10 +324,12 @@ impl HostManage {
         let (tx, rx) = mpsc::channel();
         let sent = request.clone();
         let seen = battle.pause_menu.manage.seen.clone();
+        self.requesting.store(true, Ordering::Release);
         let spawned = std::thread::Builder::new().name("bfe-host-request".into()).spawn(move || {
             let _ = tx.send(send(&controller, &sent, &seen));
         });
         if spawned.is_err() {
+            self.requesting.store(false, Ordering::Release);
             return;
         }
         let stopping = request == ManageRequest::ShutDown;
@@ -341,6 +366,7 @@ impl HostManage {
         battle.manage.failed = result.is_err();
         battle.manage.note = result.map_or_else(|error| refusal(&error), |()| caption(done).to_string());
         battle.pause_menu.manage.busy = false;
+        self.requesting.store(false, Ordering::Release);
         self.job = None;
         // The server as it is now, before anything else is chosen.
         self.asked = None;
@@ -422,6 +448,22 @@ mod tests {
         assert!(once.starts_with("END THIS BATTLE AND PLAY HOTH,"));
         assert!(once.contains("PLAYLIST: Evening · Heroes off"));
         assert_eq!(variant("Yard".into(), Some(&Scenario { id: 4, ctf_score: Some(5), ..Default::default() })), "First to 5 · Yard");
+    }
+
+    // Play Next makes the server read the map: a status check failing then is
+    // ignored while the request runs, a fresh answer still lands, and a server
+    // really gone is recorded (and so shows its error) once nothing runs.
+    #[test]
+    fn a_failed_status_check_is_ignored_only_while_a_request_runs() {
+        let live = |id: &str| HostStatus { active: true, id: Some(id.into()), ..Default::default() };
+        let gone = HostStatus::default();
+        let kept = keep_status(Some(live("s")), gone.clone(), true).expect("the last status stays");
+        assert_eq!((kept.active, kept.id.as_deref()), (true, Some("s")));
+        assert!(keep_status(None, gone.clone(), true).is_none(), "nothing shown yet, nothing invented");
+        let fresh = keep_status(Some(live("s")), live("t"), true).expect("an answer lands");
+        assert_eq!(fresh.id.as_deref(), Some("t"), "a server that answers replaces the last status even then");
+        let recorded = keep_status(Some(live("s")), gone, false).expect("the failure is recorded");
+        assert!(!recorded.active, "with nothing running a silent server is really gone");
     }
 
     #[test]

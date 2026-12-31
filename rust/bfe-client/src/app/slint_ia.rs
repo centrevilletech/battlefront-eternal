@@ -6,7 +6,7 @@ use super::{
     settings::AppSettingsStore,
     shell::{ShellHost, ShellTransition},
     slint_models::sync_rows,
-    slint_mp::{browser_label, moved_value, playlist_cells, setting_row, stepped_value, sync_cells},
+    slint_mp::{browser_label, moved_value, playlist_rows, setting_row, stepped_value, sync_cells_badged},
     slint_pictures::{AsyncPictureCache, PictureLookup},
     slint_ui::{GameUi, IaModel, ListEntry, MenuRowItem, PickTick, SettingRow, Theme},
 };
@@ -43,7 +43,7 @@ struct IaModels {
     modes: Rc<VecModel<PickTick>>,
     eras: Rc<VecModel<PickTick>>,
     playlist: Rc<VecModel<ListEntry>>,
-    playlist_shown: RefCell<Vec<Vec<String>>>,
+    playlist_shown: RefCell<Vec<(Vec<String>, String)>>,
     ready: Rc<VecModel<SharedString>>,
     pages: Rc<VecModel<SharedString>>,
     settings: Rc<VecModel<SettingRow>>,
@@ -141,6 +141,7 @@ pub(super) fn register_ia(root: &GameUi) -> IaActionQueue {
     ia.on_setup_add(plain(IaControl::AddMaps));
     ia.on_setup_remove(plain(IaControl::Remove));
     ia.on_setup_remove_all(plain(IaControl::RemoveAll));
+    ia.on_setup_shuffle(plain(IaControl::Shuffle));
     ia.on_setup_back(plain(IaControl::Back));
     ia.on_setup_launch(plain(IaControl::Launch));
     {
@@ -352,7 +353,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     ia.set_setup_game_index(games.iter().position(|(family, _)| *family == picker.family).unwrap_or(0) as i32);
 
     let maps = app.ia_maps();
-    sync_map_rows(&models.maps, &maps, |m| mod_badge(app, m.family, &m.id));
+    sync_map_rows(&models.maps, &maps, mod_badge);
     ia.set_setup_map_index(picker.map.min(maps.len().saturating_sub(1)) as i32);
     ia.set_setup_all_maps(picker.all);
     let modes: Vec<PickTick> = picker
@@ -426,7 +427,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     }
     drop(shown);
 
-    sync_cells(&models.playlist, &models.playlist_shown, playlist_cells(&app.data, &app.ia_entries));
+    sync_cells_badged(&models.playlist, &models.playlist_shown, playlist_rows(&app.data, &app.ia_entries));
     ia.set_setup_playlist_index(picker.entry as i32);
     let note = setup.error.clone().unwrap_or_else(|| host::playlist_summary(&app.ia_entries));
     ia.set_setup_playlist_note(browser_label(&note));
@@ -451,11 +452,13 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     }
 }
 
-/// The badge of a mod's map in the list (its mod and authors are in the description below): "MOD";
-/// nothing for the game's own maps.
-fn mod_badge(app: &ShellApp, family: bfe_family::GameFamily, id: &str) -> String {
-    let is_mod = app.data.maps.iter().any(|m| m.family == family && m.id == id && m.mod_id.is_some());
-    if is_mod { "MOD".to_string() } else { String::new() }
+/// The badge of a mod's map, in the map list and in the playlist: its mod's own name from its
+/// installed record on one line (its authors are in the description below), so its maps can be told
+/// from the game's and from another mod's; nothing for the game's own maps.
+pub(super) fn mod_badge(map: &picker::PickMap) -> String {
+    let Some(name) = &map.mod_name else { return String::new() };
+    let name = bfe_online::text::display_text(name, 80);
+    if name.is_empty() { "MOD".to_string() } else { name }
 }
 
 /// Both pickers show the same map labels. Preserve unchanged delegates across frames,
@@ -495,13 +498,29 @@ pub(super) fn sync_map_rows(
     }
 }
 
+// A mod's map is badged with its mod's own name, an unnamed record still
+// reads MOD, and the game's own maps carry nothing (no stale label either).
+#[test]
+fn a_mod_maps_badge_is_its_mods_own_name() {
+    let map = |mod_name: Option<&str>| picker::PickMap {
+        family: bfe_family::GameFamily::Swbf2, id: "zz1".into(), name: "VALLEY".into(),
+        label_color: None, title: String::new(), line: String::new(), eras: Vec::new(), modes: Vec::new(),
+        mod_name: mod_name.map(str::to_string), picture: None,
+    };
+    assert_eq!(mod_badge(&map(Some("Star Wars Battlefront Conversion Pack"))), "Star Wars Battlefront Conversion Pack");
+    assert_eq!(mod_badge(&map(Some("  "))), "MOD");
+    assert_eq!(mod_badge(&map(Some("Two\r\nLines\u{202e} Pack"))), "Two Lines Pack");
+    assert_eq!(mod_badge(&map(Some(&"Long ".repeat(60)))).chars().count(), 80);
+    assert_eq!(mod_badge(&map(None)), "");
+}
+
 #[test]
 fn battle_options_recolour_the_map_model_without_changing_the_badge_or_status() {
     use slint::Model;
     let model = VecModel::default();
     let mut maps = [picker::PickMap {
         family: bfe_family::GameFamily::Swbf2, id: "zz1".into(), name: "VALLEY".into(),
-        label_color: None, title: String::new(), line: String::new(), eras: Vec::new(), modes: Vec::new(), picture: None,
+        label_color: None, title: String::new(), line: String::new(), eras: Vec::new(), modes: Vec::new(), mod_name: None, picture: None,
     }];
     for rgb in [[255, 128, 0], [255, 0, 0]] {
         maps[0].label_color = Some(rgb);

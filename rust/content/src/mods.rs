@@ -39,6 +39,11 @@ pub fn swbf2_prepared_generation() -> u32 {
 /// Generation 24 changed only the pictures of the weapons on the HUD.
 pub const SWBF2_LAYOUT_GENERATION: u32 = 23;
 
+/// The first map generations with charged turret bolts (2004) and path collision (2005).
+/// The latter also corrects mod soldiers' loadouts, borrowed moves and first-person arms.
+const SWBF1_TURRET_GENERATION: u32 = 21;
+const SWBF2_PATHS_AND_SOLDIERS_GENERATION: u32 = 26;
+
 /// Whether 2005 files prepared at `generation` can share buffers with the current one's.
 pub fn swbf2_layout_matches(generation: u32) -> bool {
     (SWBF2_LAYOUT_GENERATION..=swbf2_prepared_generation()).contains(&generation)
@@ -580,6 +585,20 @@ impl ModRecord {
             && self.prepared_generation.is_some_and(|generation| !swbf2_layout_matches(generation))
     }
 
+    /// A compatible preparation can keep playing while the mod waits for its map or soldier fixes.
+    pub fn gameplay_outdated(&self, mods_dir: &Path) -> bool {
+        let Some(generation) = self.prepared_generation else { return false };
+        if self.installed_at.is_none() || self.needs_swbf2_refresh() {
+            return false;
+        }
+        let maps = !self.addon_dirs.is_empty() || self.replaces.iter().any(|r| r.kind == ModKind::Map);
+        match self.game {
+            GameFamily::Swbf1 => maps && generation < SWBF1_TURRET_GENERATION,
+            GameFamily::Swbf2 => generation < SWBF2_PATHS_AND_SOLDIERS_GENERATION
+                && (maps || crate::layout::family_dir(&self.prepared_dir(mods_dir, generation), self.game).join("sides").is_dir()),
+        }
+    }
+
     /// Directory holding this mod's currently recorded prepared generation, if any.
     pub fn active_prepared_dir(&self, mods_dir: &Path) -> Option<PathBuf> {
         let gen = self.prepared_generation?;
@@ -976,6 +995,15 @@ pub fn enabled_prepared(mods_dir: &Path, family: GameFamily, profile: Option<&st
 /// Keep the checked directory with its record for the duration of one lookup.
 /// Each new lookup, including a cache hit, checks the complete receipt again.
 pub fn enabled_prepared_dirs(mods_dir: &Path, family: GameFamily, profile: Option<&str>) -> Vec<(ModRecord, PathBuf)> {
+    enabled_prepared_matching(mods_dir, family, profile, |_| true)
+}
+
+fn enabled_prepared_matching(
+    mods_dir: &Path,
+    family: GameFamily,
+    profile: Option<&str>,
+    include: impl Fn(&ModRecord) -> bool,
+) -> Vec<(ModRecord, PathBuf)> {
     let records = enabled_records(mods_dir, family, profile);
     if records.iter().any(ModRecord::needs_swbf2_refresh) {
         return Vec::new();
@@ -983,6 +1011,7 @@ pub fn enabled_prepared_dirs(mods_dir: &Path, family: GameFamily, profile: Optio
     records
         .into_iter()
         .map(ModRecord::as_prepared)
+        .filter(include)
         .filter_map(|record| record.active_prepared_dir(mods_dir).map(|dir| (record, dir)))
         .collect()
 }
@@ -1217,9 +1246,12 @@ fn session_root_of(
         server.iter().any(|wanted| wanted.id == record.id) || held_server.iter().any(|(held, ..)| held.id == record.id)
     };
     let client_cosmetics: Vec<(ModRecord, PathBuf, bool)> = if allow_client_mods {
-        enabled_prepared_dirs(mods_dir, family, profile)
+        // The server layers were checked above. Keep the whole-stack
+        // compatibility check, but only walk receipts for other candidates.
+        enabled_prepared_matching(mods_dir, family, profile, |record| {
+            (!record.replaces.is_empty() || record.look_only()) && !is_servers(record)
+        })
             .into_iter()
-            .filter(|(record, _)| (!record.replaces.is_empty() || record.look_only()) && !is_servers(record))
             .filter_map(|(record, dir)| {
                 let whole = look_mission.is_some_and(|m| ModRecord::read_play_from(&dir).is_some_and(|play| play.plays_same(m)));
                 if !whole && record.impact() != ModImpact::CosmeticOnly {
@@ -1477,7 +1509,7 @@ pub fn measure_battle_root(
     active: &[ModRecord],
     options: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<(PathBuf, BTreeSet<String>), String> {
-    let (stock_map, mut layers) = battle_layers(content_root, family, map, active, options, |record| record.active_prepared_dir(mods_dir));
+    let (stock_map, mut layers) = battle_layers(content_root, family, map, active, options, |record| measure.prepared_dir(mods_dir, record));
     let apart = settle_worlds(&library_family(content_root, family), family, map, mission, &mut layers);
     let root = match uncomposed_root(content_root, stock_map, &layers) {
         Some(root) => root,
@@ -5129,6 +5161,87 @@ mod tests {
         for expected in [2, 3] {
             assert_ne!(battle_content_root(&mods, &library, game, "qq1", None), library);
             assert_eq!(CHECKS.get(), expected);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn measuring_a_rotation_checks_each_mod_once_and_rechecks_next_time() {
+        use crate::mods_overlay::CHECKS;
+        let root = temp_dir("measure-check");
+        let (library, mods) = one_replacement(&root);
+        let game = GameFamily::Swbf2;
+        let active = enabled_records(&mods, game, None);
+        CHECKS.set(0);
+        for expected in [1, 2] {
+            let measure = MeasureOverlays::new(&mods);
+            for mission in ["swbf2/qq1:cw:con", "swbf2/qq1:gcw:con"] {
+                let (played, _) = measure_battle_root(
+                    &measure, &mods, &library, game, "qq1", Some(mission), &active, &BTreeMap::new(),
+                ).unwrap();
+                assert!(plays_the_replacement(&played));
+                assert_eq!(CHECKS.get(), expected);
+                measure.clear();
+            }
+        }
+        let prepared = active[0].active_prepared_dir(&mods).unwrap();
+        fs::write(family(prepared).join(".prepare-mod.json"), "{} broken").unwrap();
+        let measure = MeasureOverlays::new(&mods);
+        let (played, _) = measure_battle_root(
+            &measure, &mods, &library, game, "qq1", None, &active, &BTreeMap::new(),
+        ).unwrap();
+        assert_eq!(played, library);
+        drop(measure);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn measuring_rechecks_a_repaired_receipt_and_a_changed_record() {
+        use crate::mods_overlay::CHECKS;
+        let root = temp_dir("measure-recheck");
+        let (library, mods) = one_replacement(&root);
+        let game = GameFamily::Swbf2;
+        let active = enabled_records(&mods, game, None);
+        let prepared = active[0].prepared_dir(&mods, active[0].prepared_generation.unwrap());
+        let receipt = family(prepared).join(".prepare-mod.json");
+        assert!(!receipt.exists(), "the loose fixture carries no receipt yet");
+        let measure = MeasureOverlays::new(&mods);
+        let once = |records: &[ModRecord]| {
+            measure_battle_root(&measure, &mods, &library, game, "qq1", None, records, &BTreeMap::new()).unwrap().0
+        };
+        CHECKS.set(0);
+        fs::write(&receipt, "{} broken").unwrap();
+        assert_eq!(once(&active), library, "a damaged receipt drops the layer");
+        assert_eq!(CHECKS.get(), 1);
+        fs::remove_file(&receipt).unwrap();
+        assert!(plays_the_replacement(&once(&active)), "the failed check was not kept");
+        assert_eq!(CHECKS.get(), 2);
+        assert!(plays_the_replacement(&once(&active)));
+        assert_eq!(CHECKS.get(), 2, "the successful check is shared in this operation");
+        let mut changed = active[0].clone();
+        changed.name.push_str(" again");
+        assert!(plays_the_replacement(&once(std::slice::from_ref(&changed))));
+        assert_eq!(CHECKS.get(), 3, "a changed record is checked again");
+        drop(measure);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn joining_with_the_servers_mod_enabled_checks_its_receipt_once_per_lookup() {
+        use crate::mods_overlay::CHECKS;
+        let root = temp_dir("join-check");
+        let (library, mods) = one_replacement(&root);
+        let game = GameFamily::Swbf2;
+        let record = enabled_records(&mods, game, None).pop().unwrap();
+        let hash = record.declared_hash().unwrap();
+        for name in [record.id.as_str(), "server-name"] {
+            let server = [ServerMod::new(name, hash)];
+            CHECKS.set(0);
+            for expected in [1, 2] {
+                let played = session_battle_root(&mods, &library, game, "qq1", &server, true, None);
+                assert!(plays_the_replacement(&played));
+                assert_eq!(CHECKS.get(), expected);
+            }
         }
         let _ = fs::remove_dir_all(root);
     }

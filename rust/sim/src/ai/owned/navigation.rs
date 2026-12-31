@@ -1866,7 +1866,7 @@ impl Swbf2GotoWorld for World<'_> {
         // flag goals' objectives: their walks end there.
         let near = |c: [f64; 3]| (point.x - c[0]).hypot(point.z - c[2]) <= 1.0;
         in_post || crate::battle::f4_tail::event_rules_in(&self.w.battle).and_then(|rules| rules.ctf()).is_some_and(|ctf| {
-            !ctf.space && (ctf.flags.iter().any(|f| near(f.position)) || ctf.regions.iter().any(|r| near(r.centre)))
+            !ctf.space && (ctf.flags.iter().any(|f| !f.removed && near(f.position)) || ctf.regions.iter().any(|r| near(r.centre)))
         })
     }
     fn objective_approach_radius(&self, unit: &NavUnit, point: Vec3) -> Option<f64> {

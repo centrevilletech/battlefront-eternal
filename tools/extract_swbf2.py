@@ -21,6 +21,7 @@ from portable_math import atan2, cos, sin
 from ucfb import child, chunks, cstr_at, iter_all_archives, named_subarchives, root_section
 from xform import IDENTITY, mat4, mul, transform_point
 import zero_addon
+import zero_anim
 import zero_reflections
 from zero_ai import world_navigation_records
 from zero_class_art2 import loose_textures, write_map_art
@@ -221,6 +222,113 @@ def _placed_attachments(records, classes_by_lower, skeletons_by_lower, folded_mo
     return found
 
 
+def _creature_animation(cls):
+    """The animation record (extract.animated_prop_animation) of an animated prop that seizes soldiers,
+    or None for any other class and for one whose settings do not read as numbers."""
+    from extract import animated_prop_animation
+    if ((cls or {}).get("base") or "").lower() != "animatedprop" or not _prop_list(cls, "AttachTrigger"):
+        return None
+    props = [(zero_swbf2.ODF_SPELLINGS.get(k.lower(), k), v) for k, v in cls["props"]]
+    try:
+        record = animated_prop_animation({"base": "animatedprop", "props": props})
+    except ValueError:
+        return None
+    for grab in (record or {}).get("attach", ()):
+        # The 2005 setting leaves out the soldiers' animation set, which has the clip once, with the rifle's.
+        if not grab["clip"].startswith("human_"):
+            grab["clip"] = "human_rifle_" + grab["clip"]
+    return record if record and record.get("attach") else None
+
+
+def _creature_clips(archives, cls, model, animation, skeleton, floats):
+    """A creature's own clips, bound to its model's bones, from the first bank of its name in anything the
+    map's missions load: often another archive than the creature's model. None without its first clip."""
+    names = {crc(clip): clip for clip in animation["clips"]}
+    bone_index = {crc(bone): i for i, bone in enumerate(skeleton["names"])}
+    root = bone_index.get(crc("DummyRoot"))
+    wanted = str(_prop(cls, "AnimationName") or model).strip().lower()
+    for data in archives:
+        for start, stop in iter_all_archives(data):
+            for tag, b, e in chunks(data, start, stop):
+                name = child(data, b, e, b"NAME") if tag == b"zaa_" else None
+                if not name or cstr_at(data, *name).lower() != wanted:
+                    continue
+                body = child(data, b, e, b"BIN_")
+                if body is None:
+                    continue
+                clips = {}
+                try:
+                    parsed, curves = zero_anim.parse_bank(data[body[0]:body[1]])
+                    for name_crc, flags, frames, bones in parsed:
+                        clip = names.get(name_crc)
+                        if clip is None or clip in clips:
+                            continue
+                        # A bank can record a bone twice; the last record is the one that moves.
+                        tracks = dict(zero_anim.decode_clip(bones, frames, curves, bone_index))
+                        travel = [0.0, 0.0, 0.0]
+                        if flags & zero_anim.ROOT_MOTION and root in tracks:
+                            last = (frames - 1) * 7
+                            travel = [tracks[root][last + 4 + k] - tracks[root][4 + k] for k in range(3)]
+                        clips[clip] = {"frames": frames, "flags": flags, "offset": len(floats),
+                                       "tracks": list(tracks), "travel": travel}
+                        for samples in tracks.values():
+                            floats.extend(samples)
+                except (struct.error, KeyError, IndexError, ValueError):
+                    # A bank that does not read leaves the creature the drawing it was.
+                    return None
+                if animation["clips"][0] not in clips:
+                    return None
+                return {"fps": zero_anim.FPS, "bones": skeleton["names"], "clips": clips}
+    return None
+
+
+class _Creatures:
+    """The animated props of a map that seize soldiers, with their clips. The game hangs most on another
+    prop's hardpoint (AttachOdf), so the world never places them itself."""
+
+    def __init__(self, classes, skeletons, models, archives):
+        self.classes, self.skeletons, self.models, self.archives = classes, skeletons, models, archives
+        self.animations, self.floats = {}, array.array("f")
+
+    def _record(self, kind):
+        cls = self.classes.get(kind.lower())
+        record = _creature_animation(cls)
+        if not record:
+            return None, None
+        model = str(_prop(cls, "GeometryName", kind)).lower()
+        model = model if model in self.models else kind.lower()
+        if model not in self.animations:
+            skeleton = self.skeletons.get(model)
+            self.animations[model] = skeleton and _creature_clips(
+                self.archives, cls, model, record, skeleton, self.floats)
+        return (model, record) if self.animations[model] else (None, None)
+
+    def add(self, records, placed):
+        """Give the placed creatures their animation, and add the hung ones after the map's own objects."""
+        for entry in placed:
+            model, record = self._record(entry["class"])
+            if record:
+                entry.update(model=model, animation=record)
+        for rec in _placed_attachments(records, self.classes, self.skeletons, self.models):
+            model, record = self._record(rec["class"])
+            if record:
+                matrix = mat4(rec["xfrm"])
+                placed.append({"name": "", "class": rec["class"], "base": "animatedprop", "matrix": matrix,
+                               "position": [round(v, 4) for v in matrix[12:15]], "properties": [],
+                               "model": model, "animation": record})
+
+    def write(self, out):
+        animations = {model: meta for model, meta in self.animations.items() if meta}
+        path = out / "props_anims.bin"
+        if animations:
+            if sys.byteorder != "little":
+                self.floats.byteswap()
+            path.write_bytes(self.floats.tobytes())
+        else:
+            path.unlink(missing_ok=True)
+        return {"animations": animations} if animations else {}
+
+
 def _update_bounds(bounds, point):
     for axis, coord in enumerate(point):
         if not math.isfinite(coord):
@@ -402,6 +510,19 @@ def _update_manifest_flight_bounds(bounds, manifest):
             except (TypeError, ValueError):
                 continue
             _update_bounds(bounds, (cx, y, cz))
+
+
+def _manifest_fish(manifests):
+    """The fish of each recorded mission that has any, by script name."""
+    from zero_lua import fish_types
+    found = {}
+    for manifest in manifests or ():
+        if isinstance(manifest, dict) and manifest.get("script"):
+            fish = fish_types((call.get("function") or call.get("name") or "", call.get("args") or ())
+                              for call in manifest.get("calls") or ())
+            if fish:
+                found[manifest["script"]] = fish
+    return found
 
 
 def _manifest_asteroid_requests(manifests):
@@ -997,6 +1118,7 @@ def _build_geometry_and_collision(
     p_shapes,
     bounds,
     animated_names,
+    border_props=(),
 ):
     """Bucket static geometry and build world-space collision for a list of
     instance records. Returns (buckets, far_buckets, polys, stats, missing)."""
@@ -1008,6 +1130,14 @@ def _build_geometry_and_collision(
     missing = {}
     placed_visual = 0
     placed_coll = 0
+
+    def add_collision(key, geom, matrix, cls):
+        model = geom if geom in c_meshes or geom in p_shapes else key
+        if model not in c_meshes and model not in p_shapes:
+            return 0
+        before = len(polys["idx"])
+        _place_collision(model, matrix, c_meshes, p_shapes, skeletons_by_lower.get(model), polys, cls)
+        return int(len(polys["idx"]) > before)
 
     for rec in records:
         cls = classes_by_lower.get(rec["class"].lower())
@@ -1045,13 +1175,13 @@ def _build_geometry_and_collision(
         # Collision: static geometry goes into world collision; live objects keep their
         # own collision ranges / models so destructible systems and shields can toggle.
         if not is_live:
-            coll_key = geom.lower() if (geom.lower() in c_meshes or geom.lower() in p_shapes) else rec["class"].lower()
-            if coll_key in c_meshes or coll_key in p_shapes:
-                skel = skeletons_by_lower.get(coll_key)
-                before = len(polys["idx"])
-                _place_collision(coll_key, matrix, c_meshes, p_shapes, skel, polys, cls)
-                if len(polys["idx"]) > before:
-                    placed_coll += 1
+            placed_coll += add_collision(rec["class"].lower(), geom.lower(), matrix, cls)
+
+    # TreeLine placements are fixed by their path. Use the very same transforms
+    # as the baked scenery, without including randomly painted foliage.
+    for key, raw in border_props:
+        cls = classes_by_lower.get(key)
+        placed_coll += add_collision(key, _prop(cls, "GeometryName", key).lower(), mat4(raw), cls)
 
     for point in struct.iter_unpack("<3f", polys["pos"]):
         _update_bounds(bounds, point)
@@ -1417,6 +1547,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         terrain_buckets,
         side_archive,
         tree_lines,
+        write_fish,
         write_textures,
     )
 
@@ -1567,6 +1698,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
                 _update_bounds(bounds, (pos[0] + hw, pos[1] + hh, pos[2] + hw))
 
     base_planning = _write_planning(out, data, base_sec, bounds)
+    border_props = tree_lines(data, classes_by_lower, base_sec["paths"])
     buckets, far_buckets, base_polys, base_stats, missing = _build_geometry_and_collision(
         base_records,
         classes_by_lower,
@@ -1577,10 +1709,11 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         p_shapes,
         bounds,
         animated_names,
+        border_props,
     )
 
     painted, scenery, paint_layers = _painted_scenery(data, terrain, classes_by_lower, folded_models)
-    scenery.extend(tree_lines(data, classes_by_lower, base_sec["paths"]))
+    scenery.extend(border_props)
     _bake_scenery(scenery, classes_by_lower, folded_models, folded_far_models, buckets, far_buckets)
     extra = list(far_buckets.values())
     if terrain:
@@ -1631,6 +1764,10 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
 
     locl = zero_addon.localization(GAME, first=True)
     base_posts, base_placed = _summarize_placed_objects(base_records, classes_by_lower, locl, base_regions, animated_names)
+    creatures = _Creatures(classes_by_lower, skeletons_by_lower, folded_models, [
+        *(d for d, _ in sources),
+        *(read_archive(path) for path in map(side_archive, dict.fromkeys([*sides, *assets["sides"]])) if path.exists())])
+    creatures.add(base_records, base_placed)
 
     # Export all packages, including unreferenced packages whose spelling did not survive.
     all_class_names = {r["class"].lower() for r in base_records}
@@ -1698,6 +1835,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
             l_coll_file = f"layers/{folder}/collision.bin"
 
         l_posts, l_placed = _summarize_placed_objects(l_records, classes_by_lower, locl, base_regions + l_regions, animated_names)
+        creatures.add(l_records, l_placed)
         # Resolve spawn paths referenced by layer command posts (against base + layer paths)
         combined_paths = {**world_paths, **lsec["paths"]}
         path_lookup = {k.lower(): v for k, v in combined_paths.items()}
@@ -1876,6 +2014,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         **prop_attributes,
         "collision": prop_coll,
         "instances": base_placed,
+        **creatures.write(out),
     }))
 
     sky_texture = next((m["texture"] for m in meshes if m.get("sky") and m.get("texture")), None)
@@ -1883,6 +2022,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     wanted_tex.add(minimap_texture)
     texture_paths = _write_textures_once(write_textures, textures, wanted_tex, out / "textures")
     texture_paths.update(reflection_paths)
+    write_fish(name, textures, _manifest_fish(manifests))
     if with_scenery:
         _write_water(name, separate_water if water is None else None, textures)
         _write_haze(name, data, scenery_records, classes_by_lower, textures)
@@ -2075,6 +2215,29 @@ def _combo_actions(machine):
             yield state["name"], record["key"], record
 
 
+# The game's own weapon stances. Any other name is one a melee weapon registered earlier.
+BUILT_IN_STANCES = frozenset({"rifle", "bazooka", "tool", "pistol", "melee"})
+
+
+def combo_banks(value):
+    """The banks a ComboAnimationBank plays from: the one it names, then its parent stance's. A mod's
+    weapon can build its stance on another weapon's ("human_doublesabre sabre ..." on human_sabre)."""
+    prefix, mode = value.split()[:2]
+    if mode.lower() in BUILT_IN_STANCES or "_" not in prefix:
+        return [prefix]
+    return list(dict.fromkeys((prefix, f"{prefix.rsplit('_', 1)[0]}_{mode}")))
+
+
+def shared_combo_banks(weapon, banks):
+    """The banks of an army a mod's melee weapon names, wherever they came from: the game looks a bank up
+    among all a battle loaded, not only in the soldier's own package."""
+    if not zero_addon.is_mod_run():
+        return {}
+    wanted = {name.lower() for value in _prop_list({"props": weapon["properties"]}, "ComboAnimationBank")
+              if len(value.split()) == 3 for name in combo_banks(value)}
+    return {name: bank for name, bank in banks.items() if name.lower() in wanted}
+
+
 def _combo_bindings(weapon, combos, available_banks, fps, animation_name=None):
     bindings = []
     clips = {bank: {clip["crc"]: clip for clip in record["clips"]} for bank, record in available_banks.items()}
@@ -2092,10 +2255,15 @@ def _combo_bindings(weapon, combos, available_banks, fps, animation_name=None):
         if combo not in combos:
             binding["missingMachine"] = True
             continue
-        suffix = prefix.rsplit("_", 1)[-1]
+        named = combo_banks(value)
+        namespaces = []
+        for suffix in (name.rsplit("_", 1)[-1] for name in named):
+            namespaces += [(bank, bank if bank.endswith("_" + suffix) else f"{bank}_{suffix}") for bank in clips]
         # Stable within each tier: the hero package's authored bank order,
         # with its selected AnimationName first and the common prefix last.
-        priority = sorted(clips, key=lambda b: (b.lower() != (animation_name or "").lower(), b.lower() == prefix.lower()))
+        shared = [name.lower() for name in named]
+        priority = sorted(clips, key=lambda b: (b.lower() != (animation_name or "").lower(),
+                                                shared.index(b.lower()) + 1 if b.lower() in shared else 0))
         rank = {bank: i for i, bank in enumerate(priority)}
         for state, role, record in _combo_actions(combos[combo]):
             values = record.get("values", ())
@@ -2105,21 +2273,19 @@ def _combo_bindings(weapon, combos, available_banks, fps, animation_name=None):
             if action not in binding["clips"]:
                 stem = action.removesuffix("_upper").removesuffix("_lower")
                 matches = []
-                for bank, ids in clips.items():
-                    namespace = bank if bank.endswith("_" + suffix) else f"{bank}_{suffix}"
+                for bank, namespace in namespaces:
                     for variant in dict.fromkeys((action, action + "_full", stem + "_full")):
                         clip = f"{crc(namespace + '_' + variant):08x}"
-                        if clip in ids:
+                        if clip in clips[bank]:
                             matches.append({"bank": bank, "crc": clip})
                 usable = [m for m in matches if clips[m["bank"]][m["crc"]]["frames"] > 0]
                 part = None
                 if not usable and stem == action:
                     # A bank can hold an action only as its upper-body clip (a mod's munge of a
                     # stock clip): the action plays that clip over the legs' own motion.
-                    for bank, ids in clips.items():
-                        namespace = bank if bank.endswith("_" + suffix) else f"{bank}_{suffix}"
+                    for bank, namespace in namespaces:
                         clip = f"{crc(namespace + '_' + action + '_upper'):08x}"
-                        if clip in ids:
+                        if clip in clips[bank]:
                             matches.append({"bank": bank, "crc": clip})
                     usable = [m for m in matches if clips[m["bank"]][m["crc"]]["frames"] > 0]
                     part = "upper" if usable else None
@@ -2151,15 +2317,26 @@ def _loadout_swbf2(props, soldier=False):
     Soldier classes default an omitted WeaponChannel to 0 (primary trigger) and
     clamp channels greater than 1 back to 0. Vehicles, turrets, and walker
     droids default each WeaponSection to its section index.
+
+    A soldier's WeaponSection numbers one of his slots, the same ones WeaponName1..N
+    fill: a class that names a slot again takes its parent's weapon out of it.
     """
     slots = []
     # Numbered WeaponName / WeaponName1..N (soldiers & heroes)
     numbered = {}
     sections = []
     cur_sec = None
+    soldier_slot = 0
     for k, v in props:
         k = k.lower()
-        if k == "weaponsection":
+        if soldier and k == "weaponsection":
+            soldier_slot = int(v) if v.strip().isdigit() else 0
+        elif soldier and soldier_slot and k in ("weaponname", "weaponammo", "weaponchannel"):
+            row = numbered.setdefault(soldier_slot, {})
+            row[k.removeprefix("weapon").replace("name", "weapon")] = v
+            if k == "weaponname":
+                row["section"] = v and str(soldier_slot)
+        elif k == "weaponsection":
             cur_sec = {"section": v, "weapons": []}
             sections.append(cur_sec)
         elif k.startswith("weaponname"):
@@ -2169,6 +2346,7 @@ def _loadout_swbf2(props, soldier=False):
             else:
                 idx = int(suffix) if suffix.isdigit() else 0
                 numbered.setdefault(idx, {})["weapon"] = v
+                numbered[idx].pop("section", None)
         elif k.startswith("weaponammo"):
             suffix = k[len("WeaponAmmo"):]
             if cur_sec is not None and not suffix and cur_sec["weapons"]:
@@ -2192,14 +2370,15 @@ def _loadout_swbf2(props, soldier=False):
 
     for idx in sorted(numbered):
         if numbered[idx].get("weapon"):
+            section = numbered[idx].get("section")
             slots.append({
                 "slot": idx,
+                **({"weaponSection": section} if section else {}),
                 "weapon": numbered[idx]["weapon"],
                 "ammo": int(float(numbered[idx].get("ammo", 0))) if numbered[idx].get("ammo") else 0,
                 "channel": _channel(numbered[idx].get("channel"), 0),
             })
     for sidx, sec in enumerate(sections):
-        default_ch = 0 if soldier else sidx
         for w in sec["weapons"]:
             if w.get("weapon"):
                 slots.append({
@@ -2207,7 +2386,7 @@ def _loadout_swbf2(props, soldier=False):
                     "weaponSection": sec["section"],
                     "weapon": w["weapon"],
                     "ammo": int(float(w.get("ammo", 0))) if w.get("ammo") else 0,
-                    "channel": _channel(w.get("channel"), default_ch),
+                    "channel": _channel(w.get("channel"), sidx),
                 })
     return slots
 
@@ -2239,7 +2418,8 @@ def classes_from_manifest(manifest, side=None):
 def borrowed_banks(data, sections, selected, all_classes):
     """A mod's soldiers can name an animation bank that only the game's armies their missions read
     carry (the game keeps one table of loaded banks): those banks, from BFE_MOD_PARENTS, as
-    (archive, [chunk range]) sources for write_animation_banks."""
+    (archive, [chunk range]) sources for write_animation_banks. A hero's weapon names one as well: many
+    packs count on the common saber moves of a stock hero loaded for the same battle."""
     def bank_ranges(source, spans):
         found = {}
         for start, stop in spans:
@@ -2251,9 +2431,15 @@ def borrowed_banks(data, sections, selected, all_classes):
     own = bank_ranges(data, sections)
     wanted = set()
     for name in selected:
-        for key, value in (zero_swbf2.resolve_class("entc", name, all_classes) or {}).get("props", []):
-            if key in ("AnimationName", "CustomAnimationBank") and value and value.lower() not in own:
-                wanted.add(value.lower())
+        cls = zero_swbf2.resolve_class("entc", name, all_classes) or {}
+        names = [value for key, value in cls.get("props", [])
+                 if key in ("AnimationName", "CustomAnimationBank") and value]
+        if (cls.get("engineBase") or "").lower() == "soldier":
+            for slot in _loadout_swbf2(cls["props"], soldier=True):
+                weapon = zero_swbf2.resolve_class("wpnc", slot["weapon"], all_classes)
+                for value in _prop_list(weapon, "ComboAnimationBank"):
+                    names += combo_banks(value) if len(value.split()) == 3 else []
+        wanted.update(name.lower() for name in names if name.lower() not in own)
     extra = []
     for path in [p for p in os.environ.get("BFE_MOD_PARENTS", "").split(os.pathsep) if p.strip()]:
         if not wanted:
@@ -2592,7 +2778,8 @@ def extract_side_swbf2(side, units, shared, manifest=None, *, whole=False):
                                         folded_skeletons, folded_textures)
                 if edges:
                     w["bladelessEdges"] = edges
-                bindings = _combo_bindings(w, combos, character_banks, animations["fps"], props.get("AnimationName"))
+                bindings = _combo_bindings(w, combos, {**character_banks, **shared_combo_banks(w, anim_banks)},
+                                           animations["fps"], props.get("AnimationName"))
                 if bindings:
                     w["comboBindings"] = bindings
                 weapons.append(w)

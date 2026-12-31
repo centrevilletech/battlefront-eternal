@@ -276,6 +276,14 @@ impl Scene {
             } else {
                 crate::app::bench::apply_camera(camera)
             };
+            // The observer selects this frame's target in present. A guided rocket and
+            // its death camera can also take the view while the player still has a seat.
+            if let Some(effects) = &mut resources.combat.mission_effects {
+                let aboard = !fixed && resources.space_fleet.as_ref().is_some_and(|fleet| {
+                    fleet.cockpit.is_some() || fleet.sight_origin(None).is_some()
+                });
+                effects.dust_camera(receiver, self.spectator.as_ref().map(|s| s.craft()), aboard);
+            }
             if fixed || piloting {
                 resources.hulls.hidden = None;
             }
@@ -495,7 +503,7 @@ impl Scene {
                 resources.sound.swbf2_mission_voices(view);
             }
             resources.sound.bleed = [resources.hud.teams[1][3], resources.hud.teams[2][3]];
-            resources.sound.own_feet = resources.own_feet(receiver);
+            resources.sound.swbf2_feet(receiver, camera.position, self.characters.as_mut());
             std::mem::swap(&mut resources.sound.turret_seats, &mut resources.hulls.sound_turrets);
             resources.sound.frame(
                 receiver,

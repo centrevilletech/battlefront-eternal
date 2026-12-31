@@ -903,6 +903,42 @@ def _fpm_resources(data):
     return models, skeletons, textures, cubes
 
 
+def _named_chunks(data, kinds):
+    """An archive of only the chunks these {kind: names} pick, the first of each name."""
+    picked = {}
+    for begin, end in _all_sections(data):
+        for kind, start, stop in chunks(data, begin, end):
+            names = kinds.get(kind)
+            at = names and child(data, start, stop, b"INFO" if kind == b"skel" else b"NAME")
+            if at and (name := cstr_at(data, *at).lower()) in names:
+                picked.setdefault((kind, name), bytes(data[start - 8:stop]).ljust((stop - start + 11) // 4 * 4, b"\0"))
+    body = b"".join(picked.values())
+    return b"ucfb" + struct.pack("<I", len(body)) + body, picked
+
+
+def _side_arms(game_dir, side, model):
+    """First-person arms a mod's side file carries itself, as `_fpm_resources` gives them. The game looks
+    the model a class names up among all it has loaded, so a mod can leave its FPM archive out. Only the
+    arms are read: such a side file can pass two hundred megabytes."""
+    import zero_addon
+    if not zero_addon.is_mod_run():
+        return None
+    parents = [Path(p) for p in os.environ.get("BFE_MOD_PARENTS", "").split(os.pathsep) if p.strip()]
+    for path in dict.fromkeys((zero_addon.side_archive(component(side), game_dir), *parents)):
+        if not path or not path.is_file():
+            continue
+        data = read_resource(path)
+        arms, picked = _named_chunks(data, {b"modl": {model}, b"skel": {model}})
+        if len(picked) < 2:
+            continue
+        models, skeletons, _, _ = _fpm_resources(arms)
+        wanted = {name.lower().removesuffix(".tga") for parts in models.values() for part in parts
+                  for name in material_textures(part)}
+        _, _, textures, cubes = _fpm_resources(_named_chunks(data, {b"tex_": wanted})[0])
+        return models, skeletons, textures, cubes
+    return None
+
+
 def _cockpit_source(game_dir, side, source):
     """Try the named resource first. A side can also embed the exact model
     alongside the class, even when the named FPM is an empty archive."""
@@ -1055,6 +1091,7 @@ def write_first_person_files(game_dir, public_dir, sides_units=None):
     third_person_only = {}
     written_textures = {}
     fpm_cache = {}
+    side_arms = {}
     bone_names = {}
 
     requests = []
@@ -1085,20 +1122,29 @@ def write_first_person_files(game_dir, public_dir, sides_units=None):
                 continue
         else:
             archive_path, model_name = resolve_fpm_archive(game_dir, spec["source"])
-        if archive_path is None or not archive_path.is_file():
-            _missing_arms(third_person_only, class_key, spec["source"], "archive")
-            continue
-
-        cache_key = str(archive_path)
-        if cache_key not in fpm_cache:
-            data = read_resource(archive_path, 64 << 20)
-            if len(fpm_cache) >= 2:
-                fpm_cache.pop(next(iter(fpm_cache)))
-            fpm_cache[cache_key] = _fpm_resources(data)
-        models, skeletons, fpm_textures, fpm_cubes = fpm_cache[cache_key]
+        found = archive_path is not None and archive_path.is_file()
+        models = {}
+        if found:
+            cache_key = str(archive_path)
+            if cache_key not in fpm_cache:
+                data = read_resource(archive_path, 64 << 20)
+                if len(fpm_cache) >= 2:
+                    fpm_cache.pop(next(iter(fpm_cache)))
+                fpm_cache[cache_key] = _fpm_resources(data)
+            models, skeletons, fpm_textures, fpm_cubes = fpm_cache[cache_key]
 
         # Match model name without regard to case.
         matched_model = next((k for k in models if k.lower() == model_name), None)
+        if matched_model is None and not cockpit and model_name:
+            arms_key = (rec["side"], model_name)
+            if arms_key not in side_arms:
+                side_arms[arms_key] = _side_arms(game_dir, *arms_key)
+            if side_arms[arms_key]:
+                models, skeletons, fpm_textures, fpm_cubes = side_arms[arms_key]
+                matched_model = next((k for k in models if k.lower() == model_name), None)
+        if matched_model is None and not found:
+            _missing_arms(third_person_only, class_key, spec["source"], "archive")
+            continue
         if matched_model is None:
             if cockpit:
                 print(f"{class_key}: missing cockpit model {model_name}", flush=True)

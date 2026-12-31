@@ -115,7 +115,7 @@ pub struct Player {
     count: usize,
     states: [State; HISTORY],
     clips: [ClipSample; HISTORY],
-    placed: Option<(f64, Matrix4, Option<[f64; 4]>, Matrix4)>,
+    placed: Option<(f64, Matrix4, Matrix4)>,
     key: Option<(usize, Row, Option<Row>)>,
     changed: u32,
     blend: f64,
@@ -508,7 +508,7 @@ impl Player {
         // A directional dive turns the whole body. Its turn and the gait's
         // travel angle are alternative targets for the same lower-body yaw.
         let dive = if sample.action.is_none() {
-            sample.motion.turn
+            sample.dive_turn
         } else {
             0.
         };
@@ -523,7 +523,16 @@ impl Player {
         let share = 1. - 0.75_f64.powf(30. * advance);
         let toward = |old: f64, target: f64| {
             if previous.is_some() {
-                old + ((target - old) * share).clamp(-8. * advance, 8. * advance)
+                // A roll takes the short way round: straight back lies on either side of a half turn. A
+                // stride never does, so its legs always swing past the front.
+                let short = |angle: f64| {
+                    if s.roll.is_some() && angle.abs() > std::f64::consts::PI {
+                        angle - angle.signum() * std::f64::consts::TAU
+                    } else {
+                        angle
+                    }
+                };
+                short(old + (short(target - old) * share).clamp(-8. * advance, 8. * advance))
             } else {
                 target
             }
@@ -789,55 +798,29 @@ impl Player {
 
     /// A seat supplies its complete displayed frame, including vehicle roll and pitch.
     pub fn place_on(&mut self, c: &Class, tick: f64, root: Matrix4, pose: &mut Pose) -> Matrix4 {
-        if let Some((t, frame, None, resolved)) = self.placed {
+        if let Some((t, frame, resolved)) = self.placed {
             if t == tick && frame == root {
                 return resolved;
             }
         }
         self.build_model_space(c, tick, pose);
         Self::write_world_and_palette(c, &root, pose);
-        self.placed = Some((tick, root, None, root));
+        self.placed = Some((tick, root, root));
         root
     }
 
-    /// An animal seat (`HealthType = animal`, such as a tauntaun) aligns the posed
-    /// `pelvis` joint directly onto the saddle node (`seat`) while taking the
-    /// mount's hull orientation (`hull_rotation`), cancelling any baked ride-clip
-    /// root height.
-    pub fn place_on_animal(
-        &mut self,
-        c: &Class,
-        tick: f64,
-        seat: Matrix4,
-        hull_rotation: Quaternion,
-        pelvis: Option<usize>,
-        pose: &mut Pose,
-    ) -> Matrix4 {
-        let q_key = [hull_rotation.x, hull_rotation.y, hull_rotation.z, hull_rotation.w];
-        if let Some((t, frame, Some(q), resolved)) = self.placed {
-            if t == tick && frame == seat && q == q_key {
-                return resolved;
-            }
+    /// How far a roll has turned the whole body off the facing at `tick`, radians to the left.
+    pub fn body_turn_at(&self, tick: f64) -> f64 {
+        let (left, right, a) = self.bracket(tick);
+        let from = self.body_turn[left];
+        // The short way round, as the drawn pose takes it: either side of a half turn.
+        let mut by = self.body_turn[right] - from;
+        if by > std::f64::consts::PI {
+            by -= std::f64::consts::TAU;
+        } else if by < -std::f64::consts::PI {
+            by += std::f64::consts::TAU;
         }
-        self.build_model_space(c, tick, pose);
-        let root = if let Some(p) = pelvis.filter(|&p| p < c.animation.rig.joints.len()) {
-            let e = &pose.model_space[p].elements;
-            let mut offset = Vector3::new(e[12], e[13], e[14]);
-            offset.apply_quaternion(&hull_rotation);
-            let position = Vector3::new(
-                seat.elements[12] - offset.x,
-                seat.elements[13] - offset.y,
-                seat.elements[14] - offset.z,
-            );
-            let mut m = Matrix4::default();
-            m.compose(&position, &hull_rotation, &Vector3::new(1., 1., 1.));
-            m
-        } else {
-            seat
-        };
-        Self::write_world_and_palette(c, &root, pose);
-        self.placed = Some((tick, seat, Some(q_key), root));
-        root
+        from + a * by
     }
 
     fn build_model_space(&self, c: &Class, tick: f64, pose: &mut Pose) {
@@ -1080,7 +1063,7 @@ mod offhand_tests {
     }
 
     #[test]
-    fn animal_seat_places_pelvis_on_saddle_and_cancels_baked_ride_root_offset() {
+    fn a_saddle_carries_the_riders_root_and_the_riding_clip_lifts_his_hips() {
         let mesh = json::parse(
             r#"{"attach":"hp_weapons","bones":[
                 {"name":"DummyRoot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
@@ -1131,20 +1114,10 @@ mod offhand_tests {
         let mut seat = Matrix4::default();
         seat.compose(&seat_pos, &hull_q, &Vector3::new(1., 1., 1.));
 
-        // Animal seat cancels DummyRoot + bone_root so bone_pelvis lands squarely on the saddle.
-        let root1 = player.place_on_animal(&class, 1., seat, hull_q, Some(pelvis), &mut pose);
-        let pe = &pose.world[pelvis].elements;
-        assert!((pe[12] - seat_pos.x).abs() < 1e-5, "pelvis x={}", pe[12]);
-        assert!((pe[13] - seat_pos.y).abs() < 1e-5, "pelvis y={}", pe[13]);
-        assert!((pe[14] - seat_pos.z).abs() < 1e-5, "pelvis z={}", pe[14]);
-        // Cached hit returns the same adjusted root.
-        let root2 = player.place_on_animal(&class, 1., seat, hull_q, Some(pelvis), &mut pose);
-        assert_eq!(root1, root2);
-
-        // An ordinary seat keeps the model root on the seat frame: only bone_root's offset lifts the pelvis.
+        // The clip's own root travel is dropped; bone_root's place above it is not.
         player.place_on(&class, 1., seat, &mut pose);
-        let pe_plain = &pose.world[pelvis].elements;
-        assert!((pe_plain[13] - (seat_pos.y + 0.465)).abs() < 1e-4);
+        let hips = &pose.world[pelvis].elements;
+        assert!((hips[13] - (seat_pos.y + 0.465)).abs() < 1e-4);
     }
 
     #[test]

@@ -24,19 +24,22 @@ use crate::combat::weapons::{Admission, LockTarget, Shot as WeaponShot, ShotKind
 // a Vec for each crew tick; only construction resolves weapon definitions.
 struct TurretWeapon {
     state: Weapon, class: Option<WeaponClass>, ordnance: Option<DefId>,
-    charge_damage: Box<[[f64; 2]]>,
+    charge_levels: Box<[[f64; 3]]>,
     channel: f64, random_binding:u32, shots: Vec<WeaponShot>, locks: Vec<F2TurretLockLevel>,
 }
 
-fn turret_bolt_damage(curve: &[[f64; 2]], charge: f64) -> Option<f64> {
-    let (&[mut at, mut damage], steps) = curve.split_first()?;
-    for &[next, value] in steps {
+fn turret_bolt(curve: &[[f64; 3]], charge: f64) -> Option<(f64, Option<DefId>)> {
+    let (&[mut at, mut damage, mut id], steps) = curve.split_first()?;
+    for &[next, value, round] in steps {
+        // Damage blends continuously. The impact explosion changes only
+        // once the hold passes the next threshold.
         if charge <= next {
-            return Some(damage + (value - damage) * ((charge - at) / (next - at)));
+            damage += (value - damage) * ((charge - at) / (next - at));
+            break;
         }
-        (at, damage) = (next, value);
+        (at, damage, id) = (next, value, round);
     }
-    Some(damage)
+    Some((damage, (id >= 0.).then_some(DefId(id as u32))))
 }
 
 // Weapon.update draws only when a shot needs spread. Owned worlds share the
@@ -782,7 +785,7 @@ impl SeatWorld for World<'_, '_> {
             }
     }
     // Vehicles.vacate uses the completed riderDropPoint at kill entry. Reuse
-    // the native sample, including the animal pelvis adjustment, rather than
+    // the native sample rather than
     // reading a scene node whose presentation frame may already differ.
     fn rider_drop(&mut self, _h: Holder, _index: usize, unit: u32) -> Option<Vector3> { let world_ctx = &mut *self.world_ctx;
             super::riders::drop_in(world_ctx, unit_ref(&world_ctx.units,unit))
@@ -1341,8 +1344,8 @@ pub(crate) fn f2_turret_adopt_with_charges_in(world_ctx: &mut crate::world::owne
     seats_state(&mut world_ctx.fleet.seats).owner.add_turret(t);
     let w = a.weapon.map(|weapon| {
         let class = crate::combat::module::defs_in(&mut world_ctx.combat).weapons.class(weapon.def).clone();
-        let charge_damage = charges.as_chunks::<2>().0.into();
-        TurretWeapon { state: weapon, class: Some(class), ordnance: a.ordnance, charge_damage, channel: a.channel,
+        let charge_levels = charges.as_chunks::<3>().0.into();
+        TurretWeapon { state: weapon, class: Some(class), ordnance: a.ordnance, charge_levels, channel: a.channel,
             shots: Vec::with_capacity(32), locks: a.locks, random_binding:u32::MAX }
     });
     seats_state(&mut world_ctx.fleet.seats).turret_lives.push(a.life); seats_state(&mut world_ctx.fleet.seats).posed.push(false); seats_state(&mut world_ctx.fleet.seats).timed.push(a.timed); seats_state(&mut world_ctx.fleet.seats).weapons.push(w); seats_state(&mut world_ctx.fleet.seats).turret_rows.push(out);
@@ -1493,8 +1496,9 @@ impl CrewWorld for World<'_, '_> {
             let (def, damage, channel, target_id, target_generation) = {
                 let w = seats_state(&mut world_ctx.fleet.seats).weapons[turret].as_ref().unwrap();
                 let ShotKind::Round { charge, target_id, target_generation, .. } = w.shots[shot].kind else { unreachable!("turret round") };
-                let damage = turret_bolt_damage(&w.charge_damage, charge);
-                (w.ordnance, damage, w.channel, target_id, target_generation)
+                let level = turret_bolt(&w.charge_levels, charge);
+                let def = level.and_then(|(_, id)| id).or(w.ordnance);
+                (def, level.map(|(damage, _)| damage), w.channel, target_id, target_generation)
             };
             let body = seats_state(&mut world_ctx.fleet.seats).owner.crews.turrets[turret].desc.body;
             let round = if let Some(def) = def {
@@ -1832,15 +1836,17 @@ mod native_banks {
     #[test]
     fn turret_charge_selection_allocates_nothing_and_preserves_plain_rounds() {
         use crate::ai::owned::tests::phase::{ALLOCATIONS, COUNTING};
-        let curve = [[0., 0.], [0.5, 60.], [0.75, 45.]];
-        assert_eq!(turret_bolt_damage(&curve, 0.0), Some(0.));
+        let curve = [[0., 0., 5.], [0.5, 60., 6.], [0.75, 45., 7.]];
+        assert_eq!(turret_bolt(&curve, 0.0), Some((0., Some(DefId(5)))));
         ALLOCATIONS.with(|n| n.set(0));
         COUNTING.with(|on| on.set(true));
         for i in 0..=60 {
             let charge = f64::from(i) / 60.0;
             let expected = match i { 0..=30 => i * 2, 31..=45 => 90 - i, _ => 45 };
-            assert!((turret_bolt_damage(&curve, charge).unwrap() - f64::from(expected)).abs() < 1e-9);
-            assert_eq!(turret_bolt_damage(&[], charge), None);
+            let (damage, round) = turret_bolt(&curve, charge).unwrap();
+            assert!((damage - f64::from(expected)).abs() < 1e-9);
+            assert_eq!(round, Some(DefId(match i { 0..=30 => 5, 31..=45 => 6, _ => 7 })));
+            assert_eq!(turret_bolt(&[], charge), None);
         }
         COUNTING.with(|on| on.set(false));
         assert_eq!(ALLOCATIONS.with(std::cell::Cell::get), 0);

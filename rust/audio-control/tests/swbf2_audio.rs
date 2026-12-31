@@ -531,6 +531,7 @@ fn starfighter_boost_proximity_tricks_cockpit_chaingun_buildings_doors_and_scali
         pitch: 1.0,
         curve: None,
         protected: false,
+        yields: false,
     });
     let idx = (vid % audio_control::engine::CAPACITY as u64) as usize;
     rt.phase.engine.voices[idx].radial = 200.0;
@@ -2225,4 +2226,106 @@ fn swbf2_speaker_follows_live_body_and_keeps_cooldown_across_reentry() {
     rt.phase.emitters[1][emitter::ALIVE] = 0.;
     step_n(&mut rt, 1, t);
     assert!(!rt.phase.streams.has_active_sound(29));
+}
+
+fn marching_pair() -> Runtime {
+    let mut rt = make_synth_swbf2();
+    let p = &mut rt.phase;
+    let mut fx = [-1.; foley::STRIDE];
+    fx[foley::CLASS] = 0.;
+    fx[foley::MATERIAL] = 0.;
+    fx[foley::LEFT] = 3.;
+    fx[foley::RIGHT] = 4.;
+    p.foley.push(fx);
+    p.classes[0][class::FOOTSTEP_STRIDE] = 1.;
+    p.emitters[2] = p.emitters[1];
+    p.emitters[2][emitter::ID] = 2.;
+    p.emitters[2][emitter::X] = 3.;
+    for row in &mut p.emitters[1..=2] {
+        row[emitter::GROUNDED] = 1.;
+        row[emitter::VX] = 4.;
+        row[emitter::FOOT0] = f64::NAN;
+        row[emitter::FOOT1] = f64::NAN;
+    }
+    rt
+}
+
+#[test]
+fn nearby_soldiers_step_at_their_own_position_and_stop_when_mounted() {
+    for enhanced in [false, true] {
+        for distance in [3., 35., 140.] {
+            let mut rt = marching_pair();
+            init_frame(&mut rt, enhanced);
+            rt.phase.emitters[2][emitter::X] = distance;
+            let t = step_n(&mut rt, 17, 0.);
+            let heard = |id| rt.phase.engine.voices.iter().any(|v| {
+                !v.done && v.emitter == id && v.sound == 4 && v.audible > 0.
+            });
+            assert!(heard(1));
+            assert_eq!(heard(2), distance < 120., "distance {distance}");
+            rt.phase.emitters[2][emitter::MOUNTED] = 1.;
+            step_n(&mut rt, 17, t);
+            assert!(!rt.phase.engine.voices.iter().any(|v| !v.done && v.emitter == 2 && v.sound == 3));
+        }
+    }
+}
+
+#[test]
+fn a_running_soldiers_planted_foot_sets_the_beat_even_after_a_speed_change() {
+    let mut rt = marching_pair();
+    for id in [1, 2] {
+        rt.phase.emitters[id][emitter::FOOT1] = 0.28;
+    }
+    let mut t = 0.;
+    for (i, height) in [0.31, 0.22, 0.12, 0.08, 0.13].into_iter().enumerate() {
+        for id in [1, 2] {
+            rt.phase.emitters[id][emitter::VX] = if i < 2 { 3. } else { 6. };
+            rt.phase.emitters[id][emitter::FOOT0] = height;
+        }
+        t = step_n(&mut rt, 1, t);
+        for id in [1, 2] {
+            let n = rt.phase.engine.voices.iter().filter(|v| !v.done && v.emitter == id && v.sound == 3).count();
+            assert_eq!(n, usize::from(i == 4), "soldier {id}, frame {i}");
+        }
+    }
+    for row in &mut rt.phase.emitters[1..=2] {
+        row[emitter::VX] = 0.;
+    }
+    assert_eq!(measure_allocs(|| { step_n(&mut rt, 20, t); }), 0);
+    assert!(!rt.phase.engine.voices.iter().any(|v| !v.done && v.sound == 4));
+}
+
+#[test]
+fn a_new_life_does_not_finish_the_previous_soldiers_step() {
+    let mut rt = marching_pair();
+    let t = step_n(&mut rt, 12, 0.);
+    for id in [1, 2] {
+        let mut row = rt.phase.emitters[id];
+        row[emitter::GENERATION] += 1.;
+        rt.phase.observe_emitter(&row);
+    }
+    let t = step_n(&mut rt, 6, t);
+    let stepped = |rt: &Runtime, id| rt.phase.engine.voices.iter().any(|v| !v.done && v.emitter == id && v.sound == 4);
+    assert!(!stepped(&rt, 1) && !stepped(&rt, 2));
+    step_n(&mut rt, 11, t);
+    assert!(stepped(&rt, 1) && stepped(&rt, 2));
+}
+
+#[test]
+fn a_class_steps_from_below_its_own_foot_height() {
+    for (limit, steps) in [(0.17, 0), (0.3, 1)] {
+        let mut rt = marching_pair();
+        rt.phase.swbf2_mut().unwrap().classes[0].min_foot_height = limit;
+        let mut t = 0.;
+        for height in [0.4, 0.3, 0.2, 0.25] {
+            for row in &mut rt.phase.emitters[1..=2] {
+                (row[emitter::FOOT0], row[emitter::FOOT1]) = (height, 0.5);
+            }
+            t = step_n(&mut rt, 1, t);
+        }
+        for id in [1, 2] {
+            let n = rt.phase.engine.voices.iter().filter(|v| !v.done && v.emitter == id && v.sound == 3).count();
+            assert_eq!(n, steps, "soldier {id}, limit {limit}");
+        }
+    }
 }

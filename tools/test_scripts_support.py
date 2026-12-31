@@ -253,7 +253,10 @@ class AddonPathAndManifestTests(unittest.TestCase):
                     r"dc:QQ1\qq1.lvl",
                 ],
             )
-            self.assertEqual(len(problems), 2)
+            # One for the army file read from the game, one for each missing archive.
+            self.assertEqual(len(problems), 3)
+            self.assertIn("SIDE/cis.lvl", problems[0])
+            self.assertTrue(all("missing" in p for p in problems[1:]))
 
 
 class InterfaceAddonTests(unittest.TestCase):

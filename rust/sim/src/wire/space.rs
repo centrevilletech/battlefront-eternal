@@ -19,7 +19,7 @@ use super::mission::Offer;
 use super::revisions::{body_schema, field_schema, FIGHTER, FRIGATES, ORDNANCE, SPACE_PROPS};
 use super::PositionBounds;
 use crate::space::flight::{
-    SpaceLockTargetKind, SpaceFighter, SpaceFlightProfile, SpaceFlightState, SpaceLandingPermission, SpaceLockState,
+    SpaceLockTargetKind, SpaceFighter, SpaceFlightProfile, SpaceFlightState, SpaceLockState,
     SpaceOrdnanceKind, SpacePilotInput, SpaceTrick,
 };
 use crate::space::local::{CarriedTaps, DoubleTapDetector, PilotControls};
@@ -2212,11 +2212,7 @@ pub(crate) fn write_own_space_body(
                 && f.occupant(seat.seat).is_some_and(|p| p.owner == seat.owner)
         }) {
             let profile = &space.profiles[f.profile_index];
-            let can_land = seat.seat == 0
-                && matches!(
-                    f.landing_at(&space.bounds),
-                    SpaceLandingPermission::Allowed { .. }
-                );
+            let can_land = seat.seat == 0 && f.landing_at(&space.bounds).can_land();
             out.clear();
             write_own_pilot(
                 f,

@@ -10,7 +10,7 @@ SETTINGS = [
     ('Server Name', 'SERVER_NAME', 'Battlefront Eternal server', 'Initial server name. Edit bfe-state/config.json after setup.', 'required|string|max:80'),
     ('Max Players', 'MAX_PLAYERS', '64', 'Initial human player limit.', 'required|integer|between:1,64'),
     ('Automatic Updates', 'BFE_AUTO_UPDATE', '1', 'Check every five minutes while empty. Set to 0 to hold the installed release. Stale game data is still repaired.', 'required|in:0,1'),
-    ('Retail Directory', 'BFE_RETAIL_DIR', '', 'Folder holding GameData or both installations. Leave blank to detect retail/ or game/.', 'nullable|string|max:200'),
+    ('Retail Directory', 'BFE_RETAIL_DIR', '', 'Leave blank to detect retail/ or game/. For retail/<game name>/GameData enter retail. A dot selects the server root first.', 'nullable|string|max:200'),
     ('Existing Prepared Data', 'BFE_DATA_DIR', '', 'Optional existing library. Leave blank to detect prepared/ or bfe-data/. New libraries go under bfe-managed/.', 'nullable|string|max:200'),
     ('Server State', 'BFE_STATE_DIR', 'bfe-state', 'Folder containing config.json, server identity and player records. Keep this folder between updates.', 'required|string|max:200'),
     ('Steam Games', 'BFE_STEAM_GAMES', '2004', 'SteamCMD only. Choose 2004, 2005 or both. Uploaded copies are detected automatically.', 'required|in:2004,2005,both'),

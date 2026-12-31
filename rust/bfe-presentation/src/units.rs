@@ -70,7 +70,6 @@ struct Actor {
     animator: Animator,
     walker: Option<bfe_pose::rig::droideka::DroidekaAnimator>,
     guns: Option<WalkerGuns>,
-    pelvis: Option<usize>,
     chest: Option<usize>,
     generation: f64,
     pose_clock: f64,
@@ -236,7 +235,6 @@ impl Units {
             "unit node capacity"
         );
         assert_eq!(inverses.len(), rig.bones.len(), "bone inverse count");
-        let pelvis = data.skeleton.by_name("bone_pelvis");
         let chest = data.skeleton.by_name("bone_ribcage");
         let guns = data.walker.as_ref().filter(|w| !w.blasters.is_empty()).and_then(|w| {
             let bind: Vec<_> = data.skeleton.bind.iter().map(|b| b.quaternion).collect();
@@ -283,7 +281,6 @@ impl Units {
             animator,
             walker,
             guns,
-            pelvis,
             chest,
             generation: -1.0,
             pose_clock: 0.0,
@@ -1494,31 +1491,24 @@ fn rider_sample(a: &mut Actor, input: &[f64], state: &mut SoldierState, out: &mu
 }
 
 /// seatRider. The current hull's rider matrix is an
-/// input; body and pelvis matrices are resolved here after animation.
+/// input; the body is placed here after animation.
 fn place_rider(a: &mut Actor, input: &[f64], dt: f64) {
     let seat = matrix(input, i::RIDER_MATRIX);
     if input[i::RIDER_RESET] != 0.0 {
         a.rider_lean = input[i::RIDER_LEAN];
     }
+    // The root stands on the seat's node, on a saddle too: the riding clip
+    // itself lifts the hips onto the animal's back.
+    let mut p = Vector3::default();
+    let mut q = Quaternion::default();
+    let mut s = Vector3::default();
+    seat.decompose(&mut p, &mut q, &mut s);
+    let root = a.rig.tree.node_mut(a.rig.root);
+    root.position = p;
+    root.copy_quaternion(&q);
     if input[i::RIDER_ANIMAL] == 0.0 {
-        let mut p = Vector3::default();
-        let mut q = Quaternion::default();
-        let mut s = Vector3::default();
-        seat.decompose(&mut p, &mut q, &mut s);
-        let root = a.rig.tree.node_mut(a.rig.root);
-        root.position = p;
-        root.copy_quaternion(&q);
         return;
     }
-    // Bone handles are resolved at registration, including optional saddle
-    // chest/pelvis controls; no name lookup belongs on this frame path.
-    let Some(pelvis) = a.pelvis.map(|i| a.rig.bones[i]) else {
-        return;
-    };
-    a.rig
-        .tree
-        .node_mut(a.rig.root)
-        .copy_quaternion(&quaternion(input, i::RIDER_QUATERNION));
     let amount = min(
         1.0,
         vector(input, i::RIDER_VELOCITY).length() / max(1.0, input[i::RIDER_SPEED]),
@@ -1541,13 +1531,6 @@ fn place_rider(a: &mut Actor, input: &[f64], dt: f64) {
             b.multiply(&q);
         });
     }
-    a.rig.tree.update_matrix_world(a.rig.root, true);
-    let mut offset = Vector3::default();
-    a.rig.tree.get_world_position(pelvis, &mut offset);
-    offset.sub(&a.rig.tree.node(a.rig.root).position);
-    let mut position = Vector3::default();
-    position.set_from_matrix_position(&seat).sub(&offset);
-    a.rig.tree.node_mut(a.rig.root).position = position;
 }
 
 /// Publish canonical local/Euler and world records for the host's views,

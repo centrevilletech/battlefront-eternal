@@ -2966,10 +2966,12 @@ impl Replicas {
         let ray=bfe_sim::collision::Ray{ox:from[0],oy:from[1],oz:from[2],dx:d[0]/length,dy:d[1]/length,dz:d[2]/length};self.collision.borrow_mut().ray_hit(self.world,ray,(length-0.35).max(0.),-1).is_none()
     }
     /// The live ship parts (guns and buildings, which a Space mission's capital
-    /// ship sections and frigates are) after `records`, for the far scene.
-    pub fn append_ship_parts(&self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
+    /// ship sections and frigates are) and the pieces of destroyed ones after
+    /// `records`, for the far scene.
+    pub fn append_ship_parts(&mut self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
         let (records, bones) = self.turrets.append(bridge, records, bones);
         let (records, bones) = self.buildings.append(bridge, records, bones);
+        let (records, bones) = self.combat.debris.append_drifting(bridge, records, bones);
         self.buildings.append_asteroids(bridge, records, bones, (0, 0))
     }
     /// Publish the field after all other visible actors. Only enclosed
@@ -3144,6 +3146,7 @@ impl Replicas {
         let first = records;
         let (records, bones) = self.turrets.append(bridge, records, bones);
         let (records, bones) = self.buildings.append(bridge, records, bones);
+        let (records, bones) = self.combat.debris.append_drifting(bridge, records, bones);
         // The distant space pass uses the very same poses. Animated ground
         // props, dropped items and effects belong only to the near bank.
         if bridge.actors.ship_projection.is_some() {

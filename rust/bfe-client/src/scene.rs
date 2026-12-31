@@ -21,6 +21,7 @@ use std::path::Path;
 use three::{CoordinateSystem, Matrix4, Vector3};
 
 mod chart;
+mod far_ground;
 mod infantry;
 mod targets;
 mod terrain;
@@ -648,13 +649,13 @@ pub use crate::particle_worker::install as set_particle_loading_context;
 pub(crate) struct FlightChart {
     half_turn: bool,
     pub symbols: std::collections::BTreeMap<u32, String>,
-    pub path: String,
+    pub path: Option<String>,
     pub center: [f64; 2],
     pub half: [f64; 2],
 }
 
 impl FlightChart {
-    fn frame(world: &bfe_content::Value) -> Option<([f64; 2], [f64; 2])> {
+    fn frame(world: &bfe_content::Value, has_picture: bool) -> Option<([f64; 2], [f64; 2])> {
         if let Some(frame) = Self::bounds(world) {
             return Some(frame);
         }
@@ -672,7 +673,11 @@ impl FlightChart {
             }
         }
         let center = [0, 1].map(|i| (low[i] + high[i]) * 0.5);
-        let half = (high[0] - low[0]).max(high[1] - low[1]) * 0.5 + 100.;
+        let [width, depth] = [0, 1].map(|i| high[i] - low[i]);
+        // Keep the authored picture's scale. On a blank hologram, fit
+        // even the corner posts inside the round mask.
+        let span = if has_picture { width.max(depth) } else { width.hypot(depth) };
+        let half = span * 0.5 + 100.;
         (half.is_finite() && center.iter().all(|v| v.is_finite())).then_some((center, [half; 2]))
     }
 
@@ -691,29 +696,33 @@ impl FlightChart {
         Some((center, half))
     }
 
+    fn projection(map: &serde_json::Value, mission: &bfe_content::Value) -> Option<Self> {
+        let world = map["world"].as_str()?;
+        let path = map["textures"].get(format!("{world}_map")).and_then(serde_json::Value::as_str).map(str::to_owned);
+        let (center, half) = Self::frame(mission, path.is_some())?;
+        Some(Self { path, center, half, symbols: Default::default(), half_turn: false })
+    }
+
     fn read(content: &bfe_content_native::BattleContent) -> Option<Self> {
-        let world = content.map["world"].as_str()?;
-        let path = content.map["textures"].get(format!("{world}_map"))?.as_str()?;
-        let (center, half) = Self::frame(&content.content.battle.world)?;
-        let mut symbols = std::collections::BTreeMap::new();
+        let mut chart = Self::projection(&content.map, &content.content.battle.world)?;
         for side in &content.content.battle.sides {
             let Some(units) = side.units.as_object() else { continue };
             for (name, unit) in units.entries() {
                 if matches!(unit.get("base").and_then(bfe_content::Value::as_str), Some("flyer" | "commandflyer")) {
                     if let Some(symbol) = unit.get("MapTexture").and_then(bfe_content::Value::as_str) {
-                        symbols.insert(audio_control::swbf2::zero_hash(name), symbol.to_ascii_lowercase());
+                        chart.symbols.insert(audio_control::swbf2::zero_hash(name), symbol.to_ascii_lowercase());
                     }
                 }
             }
         }
-        let half_turn = chart::turned(content).unwrap_or(false);
-        Some(Self { path: path.to_owned(), center, half, symbols, half_turn })
+        chart.half_turn = chart::turned(content).unwrap_or(false);
+        Some(chart)
     }
 }
 
 #[test]
 fn chart_without_bounds_uses_the_placed_posts_in_the_selected_layers() {
-    let frame = |json: &str| FlightChart::frame(&bfe_content::json::parse(json).unwrap());
+    let frame = |json: &str| FlightChart::frame(&bfe_content::json::parse(json).unwrap(), true);
     let posts = r#""commandPosts":[
         {"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,-480,0,90,1]},
         {"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,-410,50,290,1]},
@@ -721,6 +730,15 @@ fn chart_without_bounds_uses_the_placed_posts_in_the_selected_layers() {
     ]"#;
     let world = |regions| frame(&format!("{{{posts}, \"regions\":{regions}}}"));
     assert_eq!(world("[]"), Some(([-435., 190.], [200.; 2])));
+    let mission = bfe_content::json::parse(&format!("{{{posts}}}")).unwrap();
+    for textures in [serde_json::json!({}), serde_json::json!({"test_map":"paper.png"})] {
+        let map = serde_json::json!({"world":"test", "textures":textures});
+        let chart = FlightChart::projection(&map, &mission).expect("a frame even without a picture");
+        assert_eq!(chart.path.as_deref(), map["textures"]["test_map"].as_str());
+        assert_eq!(chart.center, [-435., 190.]);
+        let half = if chart.path.is_some() { 200. } else { 45_f64.hypot(100.) + 100. };
+        assert_eq!(chart.half, [half; 2]);
+    }
     let bounds = r#"[{"name":"MapBounds","type":"box","position":[1,0,2],"size":[220,1,110]}]"#;
     assert_eq!(world(bounds), Some(([1., 2.], [220., 110.])));
     assert_eq!(frame(r#"{"regions":[],"commandPosts":[]}"#), None);
@@ -1329,6 +1347,7 @@ impl Scene {
         let setup = Self::online_mission_setup(root, map, query, pinned.as_deref())?;
         let mut shots = None;
         let mut bird_flock = None;
+        let mut team_sides = None;
         if let Some(setup) = setup {
             loader.skin_requests = Some(setup.skin_requests);
             loader.side_reads = Some(setup.side_reads);
@@ -1336,6 +1355,7 @@ impl Scene {
             loader.vehicle_teams = Some(bfe_content::vehicle_swbf2::TeamSetup { factions: setup.factions });
             shots = Some(setup.camera_shots);
             bird_flock = setup.bird_flock;
+            team_sides = Some(setup.team_sides);
         } else {
             // A joined battle without a verified setup cannot claim any scripted looks.
             loader.skin_requests = Some(Vec::new());
@@ -1344,6 +1364,7 @@ impl Scene {
         let mut content = loader.load_for_family(bfe_family::GameFamily::Swbf2, map, query)?;
         content.mission_camera_shots = shots;
         content.mission_bird_flock = bird_flock;
+        content.mission_team_sides = team_sides;
         Ok(content)
     }
     /// Joined play reads the mission's factions and deployment shots from the files used for admission.
@@ -1566,6 +1587,9 @@ impl Scene {
             let detail = terrain::detail_path(&layers, mesh.material.record["detail"].as_str(),
                 is_swbf2 && mesh.material.kind == MaterialKind::Terrain)?;
             details.push(detail.map(|path| content.textures.load(path)).transpose()?);
+        }
+        if is_swbf2 {
+            far_ground::paint(&mut content.textures, &mut content.world, &layer_ids);
         }
         let mut sun = Vector3::new(0., -1., 0.);
         if let Ok(v) =
@@ -4255,7 +4279,7 @@ impl Scene {
             // The far band holds every ship part reaching past where the near
             // scene starts to fade, so nothing thins out to an empty sky.
             let live = self.online.as_ref().filter(|_| component == Component::All)
-                .map_or(0, |online| online.ship_record_budget(&self.bridge, bfe_render::instances::MAX_RECORDS));
+                .map_or(0, |online| online.ship_record_budget(&self.bridge, bfe_render::instances::MAX_RECORDS) + online.combat.debris.drifting_budget());
             let mut far_records = self.static_content.select_range(
                 &mut self.bridge,
                 bfe_render::instances::MAX_RECORDS.saturating_sub(live),
@@ -4274,7 +4298,7 @@ impl Scene {
             // live buildings: they get their far copy too, so a hull the near scene
             // fades out stays solid behind it.
             if component == Component::All {
-                if let Some(online) = &self.online {
+                if let Some(online) = &mut self.online {
                     (far_records, far_bones) = online.append_ship_parts(&mut self.bridge, far_records, far_bones);
                 }
             }
@@ -4882,7 +4906,7 @@ fn far_scene_reach(map: &serde_json::Value, is_swbf2: bool) -> f64 {
 
 /// Space uses a long near scene and no low-resolution terrain. A ground
 /// battle on platforms can also have no terrain collision.
-fn space_scene(map: &serde_json::Value) -> bool {
+pub(crate) fn space_scene(map: &serde_json::Value) -> bool {
     let distance = &map["distance"];
     distance["lowRes"].is_null()
         && distance["nearScene"][3].as_f64().is_some_and(|v| v.is_finite() && v >= 1000.)

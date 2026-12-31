@@ -60,7 +60,7 @@
         },
         {
             "name": "Retail Directory",
-            "description": "Folder holding GameData or both installations. Leave blank to detect retail/ or game/.",
+            "description": "Leave blank to detect retail/ or game/. For retail/<game name>/GameData enter retail. A dot selects the server root first.",
             "env_variable": "BFE_RETAIL_DIR",
             "default_value": "",
             "user_viewable": true,

@@ -503,12 +503,13 @@ def map_fish(name):
     return found
 
 
-def write_fish(name, textures=None):
+def write_fish(name, textures=None, missions=None):
     """Write just the drawing, leaving the map and its fingerprints alone.
     An upgrade only opens archives for a map whose scripts actually ask for fish."""
     out = PUBLIC / "maps" / name / "fish"
     record = out / "fish.json"
-    missions = map_fish(name)
+    if missions is None:
+        missions = map_fish(name)
     if not missions:
         record.unlink(missing_ok=True)
         return
@@ -1319,7 +1320,7 @@ def write_props(records, classes, live, models, skeletons, archives, out, locl=N
                                             "image": image if add_rig(image) else None}
         weapon = settings.get("WeaponName")
         if isinstance(weapon, str):
-            chain = weapon_chain(archives, weapon)
+            chain = weapon_chain(archives, weapon, turret=base == "armedbuilding")
             if chain:
                 entry["weapon"] = {"slot": 1, "weapon": weapon, "ammo": int(float(settings.get("WeaponAmmo", 0))),
                                    "channel": 0, **chain,

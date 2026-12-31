@@ -149,6 +149,13 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
     HostOptions {
         playlist,
         rotation_scenarios,
+        map_vote: match value(s, "mapVote") {
+            1 => bfe_online::vote::MapVote::Maps,
+            2 => bfe_online::vote::MapVote::PlayAgain,
+            3 => bfe_online::vote::MapVote::Random,
+            4 => bfe_online::vote::MapVote::Both,
+            _ => bfe_online::vote::MapVote::Off,
+        },
         bots: Some(bots.to_string()),
         // At the game's own 16 nothing is written, so a host left at the game's settings sends the
         // battle query it always sent.
@@ -710,6 +717,8 @@ struct ModStatus {
     classic_only: bool,
     outdated: Vec<String>,
     left_out: Vec<String>,
+    /// Playable mods with map or soldier fixes waiting.
+    to_update: Vec<String>,
 }
 
 impl ModStatus {
@@ -721,14 +730,20 @@ impl ModStatus {
         let classic_only = !records.is_empty() && active.classic_only;
         let prepared = |family| data.maps.iter().any(|m| m.family == family);
         let prepared = [prepared(bfe_family::GameFamily::Swbf1), prepared(bfe_family::GameFamily::Swbf2)];
-        let named = |wanted: &dyn Fn(&bfe_desktop::mods::ModRecord) -> bool| -> Vec<String> {
-            records.iter()
-                .filter(|r| !active.classic_only && active.enabled.contains(&r.id) && wanted(r))
-                .map(|r| if r.name.trim().is_empty() { r.id.clone() } else { r.name.clone() })
-                .collect()
-        };
-        let outdated = named(&|r| prepared[1] && r.needs_swbf2_refresh());
-        let left_out = named(&|r| files && prepared[usize::from(r.game == bfe_family::GameFamily::Swbf2)] && bfe_desktop::mods::is_left_out(r, mods_dir));
+        let (mut outdated, mut left_out, mut to_update) = (Vec::new(), Vec::new(), Vec::new());
+        for r in records.iter().filter(|r| !active.classic_only && active.enabled.contains(&r.id)) {
+            if !prepared[usize::from(r.game == bfe_family::GameFamily::Swbf2)] {
+                continue;
+            }
+            let name = || if r.name.trim().is_empty() { r.id.clone() } else { r.name.clone() };
+            if r.needs_swbf2_refresh() {
+                outdated.push(name());
+            } else if files && bfe_desktop::mods::is_left_out(r, mods_dir) {
+                left_out.push(name());
+            } else if r.gameplay_outdated(mods_dir) {
+                to_update.push(name());
+            }
+        }
         let credits = records
             .iter()
             .map(|r| {
@@ -736,7 +751,7 @@ impl ModStatus {
                 if by.is_empty() { r.name.clone() } else { format!("{}, {by}", r.name) }
             })
             .collect();
-        Self { credits, classic_only, outdated, left_out }
+        Self { credits, classic_only, outdated, left_out, to_update }
     }
 }
 
@@ -744,15 +759,16 @@ impl ModStatus {
 /// from Mods without changing anything should not prompt the player again.
 #[derive(Default)]
 struct ModRefreshNotice {
-    /// The outdated mods, then the ones battles leave out.
-    affected: [Vec<String>; 2],
+    /// The outdated mods, the ones battles leave out, then the ones that only gain from it.
+    affected: [Vec<String>; 3],
     pending: Option<String>,
 }
 
 impl ModRefreshNotice {
     /// `outdated`: 2005 mods of another generation. `left_out`: mods of either game that are not ready.
-    fn update(&mut self, outdated: Vec<String>, left_out: Vec<String>) {
-        let affected = [outdated, left_out];
+    /// `to_update`: playable mods with map or soldier fixes waiting.
+    fn update(&mut self, outdated: Vec<String>, left_out: Vec<String>, to_update: Vec<String>) {
+        let affected = [outdated, left_out, to_update];
         if affected == self.affected {
             return;
         }
@@ -780,7 +796,9 @@ impl ModRefreshNotice {
         });
         let left_out = told(&self.affected[1])
             .map(|(what, be, them)| format!("{what} {be} not ready and left out of battles. Open MODS to prepare {them}."));
-        let lines: Vec<String> = outdated.into_iter().chain(left_out).collect();
+        let to_update = told(&self.affected[2])
+            .map(|(what, _, them)| format!("This version updates maps or soldiers in {what}. Open MODS to prepare {them} again."));
+        let lines: Vec<String> = outdated.into_iter().chain(left_out).chain(to_update).collect();
         self.pending = (!lines.is_empty()).then(|| lines.join(" "));
     }
 }
@@ -3186,7 +3204,7 @@ impl ShellHost {
 
     fn apply_mod_status(&mut self, status: ModStatus) {
         self.mod_status = (status.credits.len(), status.classic_only);
-        self.mod_refresh.update(status.outdated, status.left_out);
+        self.mod_refresh.update(status.outdated, status.left_out, status.to_update);
         self.app.mod_credits = status.credits;
     }
 
@@ -4367,7 +4385,7 @@ mod multiplayer_form_tests {
         let note = |family: GameFamily, id: &str| {
             map_note(&app, Some(&bfe_shell::screens::picker::PickMap {
                 family, id: id.into(), name: String::new(), label_color: None, title: String::new(), line: String::new(),
-                eras: Vec::new(), modes: Vec::new(), picture: None,
+                eras: Vec::new(), modes: Vec::new(), mod_name: None, picture: None,
             }))
         };
         let expected = super::super::text_language::caption(
@@ -4389,7 +4407,7 @@ mod multiplayer_form_tests {
         }
         let mut map = PickMap {
             family: GameFamily::Swbf2, id: "qq3".into(), name: String::new(), label_color: None,
-            title: String::new(), line: String::new(), picture: None,
+            title: String::new(), line: String::new(), mod_name: None, picture: None,
             eras: vec![("k".into(), "K".into())], modes: Vec::new(),
         };
         for (code, label) in [("con", "CON"), ("ctf", "Flags {mod}")] {
@@ -4485,7 +4503,7 @@ mod multiplayer_form_tests {
             if obsolete {
                 maps.invalidate();
             }
-            let status = ModStatus { credits: vec![], classic_only: false, outdated: vec![], left_out: vec![] };
+            let status = ModStatus { credits: vec![], classic_only: false, outdated: vec![], left_out: vec![], to_update: vec![] };
             tx.send(ModMenus { data: ShellData::default(), status, roots: None, holds: Vec::new() }).unwrap();
             assert_eq!(maps.take_update().is_none(), obsolete);
             assert_eq!(maps.status().is_some(), obsolete);
@@ -4496,7 +4514,7 @@ mod multiplayer_form_tests {
     fn the_menus_open_while_a_large_mod_is_still_read() {
         let update = || ModMenus {
             data: ShellData::default(),
-            status: ModStatus { credits: vec!["Pack".into()], classic_only: false, outdated: vec![], left_out: vec![] },
+            status: ModStatus { credits: vec!["Pack".into()], classic_only: false, outdated: vec![], left_out: vec![], to_update: vec![] },
             roots: None,
             holds: Vec::new(),
         };
@@ -4699,6 +4717,16 @@ mod multiplayer_form_tests {
         cfg.playlist = vec![PlaylistEntry::new("hill", Some("cw"))];
         let plain = host_options_from_shell(&cfg).to_server_config_json(Path::new("."), Path::new("."), 18451, "");
         assert!(plain.get("rotationScenarios").is_none());
+        assert!(plain.get("mapVote").is_none());
+        for (i, name) in [(1, "maps"), (2, "playAgain"), (3, "random"), (4, "both")] {
+            set(&mut cfg.settings, "mapVote", i);
+            let host = host_options_from_shell(&cfg);
+            let saved = host.to_server_config_json(Path::new("."), Path::new("."), 18451, "");
+            assert_eq!(saved["mapVote"], name);
+            let server = bfe_server::config::ServerConfig::from_json_value(&saved).unwrap();
+            assert_eq!(server.map_vote, host.map_vote);
+            assert_eq!(server.to_json_value()["mapVote"], name);
+        }
     }
 
     #[test]
@@ -4874,19 +4902,21 @@ mod loading_overlay_tests {
     fn mod_refresh_notice_names_the_mod_once_and_clears_when_the_player_fixes_it() {
         let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         let mut notice = ModRefreshNotice::default();
-        notice.update(names(&["Example\nPatch", "Example Map"]), vec![]);
+        notice.update(names(&["Example\nPatch", "Example Map"]), vec![], vec![]);
         assert_eq!(notice.pending.take().unwrap(), "Battlefront II plays in Classic mode until Example Patch and Example Map are prepared again. \
             Open MODS to prepare them or turn them off.");
-        notice.update(names(&["Example\nPatch", "Example Map"]), vec![]);
+        notice.update(names(&["Example\nPatch", "Example Map"]), vec![], vec![]);
         assert!(notice.pending.is_none(), "told once");
-        notice.update(vec![], names(&["Better Sides"]));
+        notice.update(vec![], names(&["Better Sides"]), vec![]);
         assert_eq!(notice.pending.take().unwrap(), "Better Sides is not ready and left out of battles. Open MODS to prepare it.");
-        notice.update(names(&["A"]), names(&["B", "C", "D", "E"]));
+        notice.update(names(&["A"]), names(&["B", "C", "D", "E"]), vec![]);
         let both = notice.pending.take().unwrap();
         assert!(both.contains("until A is prepared") && both.contains("B, C and 2 other mods are not ready"), "{both}");
-        notice.update(vec!["雪".repeat(500)], vec![]);
+        notice.update(vec!["雪".repeat(500)], vec![], vec![]);
         assert!(notice.pending.as_ref().unwrap().chars().count() < 250);
-        notice.update(vec![], vec![]);
+        notice.update(vec![], vec![], names(&["Hero Pack"]));
+        assert_eq!(notice.pending.take().unwrap(), "This version updates maps or soldiers in Hero Pack. Open MODS to prepare it again.");
+        notice.update(vec![], vec![], vec![]);
         assert!(notice.pending.is_none());
     }
 

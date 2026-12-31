@@ -295,6 +295,28 @@ fn canonical_core_runs_navigation_and_objectives_on_maps_with_and_without_a_grap
  }}}
 }
 
+/// A deployed droideka with nobody to fight rolls up as soon as a Battlefront II bot has it, so it does not walk the
+/// whole way to the front. A 2004 bot leaves it as it stands.
+#[test]
+fn a_2005_droideka_bot_sets_out_rolled_up() {
+ for swbf2 in [true,false] {
+  let mut world=Native::new(false,1.);
+  let owned::entities::Entity::Unit(body)=world.entities.get(world.keys[0]).unwrap() else{unreachable!()};
+  {let unit=world.store.unit.get_mut(body).unwrap();unit.kind=3.;unit.soldier=UnitBody::Droideka(Droideka {max_turn:2.,..Default::default()});}
+  let options=ctl::Options {swbf2,bind:Bind {combat:false,combat_agent:false,vehicles:false,classes:false,vehicle_adapter:false,mine_ground:false,..Default::default()},..Default::default()};
+  let mut core=ctl::Core::new(options,TeamTable::default(),ctl::difficulty::Difficulty::classic(Default::default()),2);core.prepare(2,8,16);
+  let mut runtime=owned::runtime::Runtime::new(core,world.random.share());
+  runtime.attach(&mut world,0).unwrap();
+  let mut folds=false;
+  for tick in 1..=30 {world.env.now=tick as f64/60.;runtime.phase(&mut world,1./60.);folds|=world.unit(world.keys[0]).intent.r#use;}
+  assert_eq!(folds,swbf2);
+  // Once it is rolled up, nothing unfolds it.
+  world.store.unit.get_mut(body).unwrap().intent.r#use=false;
+  let UnitBody::Droideka(droideka)=&mut world.store.unit.get_mut(body).unwrap().soldier else{unreachable!()};droideka.mode=12.;
+  for tick in 31..=60 {world.env.now=tick as f64/60.;runtime.phase(&mut world,1./60.);assert!(!world.unit(world.keys[0]).intent.r#use);}
+ }
+}
+
 #[test]
 fn canonical_lifecycle_hooks_republish_refresh_curves_and_reject_retired_handles_in_place() {
  for enhanced in [false,true] {

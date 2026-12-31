@@ -491,6 +491,7 @@ fn the_own_soldier_s_repair_lock_and_building_health_are_kept() {
     assert_eq!(feed.lost_posts(&receiver).1, 0);
     assert_eq!(feed.repair(&receiver), Some(RepairLock::Building(3)));
     assert_eq!((feed.building_health(3), feed.building_health(4), feed.building_health(5)), (Some(450.), Some(f64::INFINITY), None));
+    assert_eq!((feed.building_team(3), feed.building_team(4), feed.building_team(5)), (Some(2), Some(0), None));
     // A vehicle lock names the vehicle entity id directly ("v40").
     receiver.publications.clear();
     let mut vstate = vec![7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 0, 3];

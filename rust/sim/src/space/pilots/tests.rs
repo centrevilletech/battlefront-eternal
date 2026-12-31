@@ -479,6 +479,91 @@ fn a_hold_ends_a_walk_names_one_life_and_refuses_a_stale_reference() {
 }
 
 #[test]
+fn enhanced_patrol_moves_a_hovering_flyer_off_an_open_pad() {
+    let mut profile = fighter_profile();
+    profile.min_speed = super::super::flight::PROVISIONAL_MIN_FLYER_SPEED;
+    profile.mid_speed = profile.min_speed;
+    let (mut world, keys) = scene(vec![profile], &[(0, 1, [0.; 3])], &[(1, [4., 0., 0.])], &[], |_, _| vec![]);
+    aloft(&mut world, &keys[0], 0, PilotPhase::Fight);
+    world.space_mut().unwrap().fighters[0].position[0] = 400.;
+    let slot = keys[0].reference().slot as usize;
+    let mut pilots = std::mem::take(&mut world.space_mut().unwrap().pilots);
+    let mut bot = pilots.bots[slot];
+    let throttle = |w: &World| w.space().unwrap().fighters[0].pending_input.throttle;
+    pilots.pilot(&mut world, slot, &mut bot, SPACE_FIXED_DT);
+    assert_eq!(throttle(&world), 0.);
+    // Enhanced counts pressure even on a tick with no opponents.
+    pilots.pressure.push(0.);
+    pilots.pilot(&mut world, slot, &mut bot, SPACE_FIXED_DT);
+    assert!(throttle(&world) > 0.);
+    let turn = world.space().unwrap().fighters[0].pending_input;
+    assert!(turn.stick_x.abs() > 0.5);
+    assert_eq!(turn.stick_y, 0.);
+    world.space_mut().unwrap().profiles[0].mid_speed = 40.;
+    pilots.pilot(&mut world, slot, &mut bot, SPACE_FIXED_DT);
+    assert_eq!(throttle(&world), 0.);
+}
+
+#[test]
+fn an_altitude_warning_alone_does_not_turn_an_enhanced_patrol_away_from_its_course() {
+    let (mut world, keys) = deck(&[[0.; 3]], &[[4., 0., 0.]], &[]);
+    aloft(&mut world, &keys[0], 0, PilotPhase::Fight);
+    let slot = keys[0].reference().slot as usize;
+    let space = world.space_mut().unwrap();
+    let mut pilots = std::mem::take(&mut space.pilots);
+    let mut bot = pilots.bots[slot];
+    pilots.pressure.push(0.);
+    // The warning bands overlap throughout this low airspace.
+    space.bounds.min[1] = 0.;
+    space.bounds.max[1] = 200.;
+    let f = &mut space.fighters[0];
+    f.position = [40., 100., 0.];
+    f.oob_warning = space.bounds.check_boundary(f.position).warning;
+    assert!(f.oob_warning);
+    pilots.pilot(&mut world, slot, &mut bot, SPACE_FIXED_DT);
+    assert_eq!(world.space().unwrap().fighters[0].pending_input.stick_x, 0.);
+
+    // A real edge across the flight path still demands a turn.
+    world.space_mut().unwrap().bounds.max[2] = 20.;
+    pilots.pilot(&mut world, slot, &mut bot, SPACE_FIXED_DT);
+    assert!(world.space().unwrap().fighters[0].pending_input.stick_x.abs() > 0.5);
+}
+
+#[test]
+fn an_enhanced_patrol_pulls_up_before_diving_into_a_pilot_damage_region() {
+    let (mut world, keys) = deck(&[[0.; 3]], &[[4., 0., 0.]], &[]);
+    aloft(&mut world, &keys[0], 0, PilotPhase::Fight);
+    let slot = keys[0].reference().slot as usize;
+    let rules = parse(r#"{"damageRegions":[{"name":"damageregion damagerate=100 personscale=1 droidscale=1",
+        "type":"box","size":[300,70,300],"center":[0,0,0]}]}"#).unwrap();
+    world.fleet.map = Some(crate::vehicles::native::MapRules::from_json(&rules, -100.));
+    let space = world.space_mut().unwrap();
+    let mut pilots = std::mem::take(&mut space.pilots);
+    let mut bot = pilots.bots[slot];
+    pilots.pressure.push(0.);
+    let f = &mut space.fighters[0];
+    f.position = [0., 100., 0.];
+    f.velocity = [0., -35., 31.];
+    pilots.pilot(&mut world, slot, &mut bot, SPACE_FIXED_DT);
+    assert!(world.space().unwrap().fighters[0].pending_input.stick_y > 0.);
+    // Breaking off to repair must not send the pilot back into the hazard.
+    bot.mending = true;
+    world.space_mut().unwrap().fighters[0].health *= 0.4;
+    pilots.pilot(&mut world, slot, &mut bot, SPACE_FIXED_DT);
+    assert!(world.space().unwrap().fighters[0].pending_input.stick_y > 0.);
+    assert!(world.space().unwrap().fighters[0].pending_input.throttle < 0.);
+    // Once clear, a repairing pilot without a hangar stays near the fight.
+    let f = &mut world.space_mut().unwrap().fighters[0];
+    f.velocity[1] = 35.;
+    f.position[0] = 400.;
+    pilots.pilot(&mut world, slot, &mut bot, SPACE_FIXED_DT);
+    let input = world.space().unwrap().fighters[0].pending_input;
+    assert_eq!(input.stick_y, 0.);
+    assert!(input.stick_x.abs() > 0.5);
+    assert_eq!(input.throttle, 0.);
+}
+
+#[test]
 fn a_pilot_with_nothing_to_fight_searches_on_its_own_think_ticks_only() {
     // Eight craft aloft over an empty field.
     let craft: Vec<[f64; 3]> = (0..8).map(|i| [f64::from(i) * 40.0, 0.0, 0.0]).collect();

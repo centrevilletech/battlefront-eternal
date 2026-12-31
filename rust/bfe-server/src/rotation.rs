@@ -4,8 +4,11 @@ use bfe_online::scenario::{Labels, Scenario};
 use bfe_server::{
     config::{check_families, entry_has_content_with, names_swbf2, played_entry, query_for_rotation_family, rotation_family, with_ai_settings, with_friendly_fire, ServerConfig},
     local_server::{random_match_hex, with_match_param},
+    next_battle::READY_DELAY_MS,
 };
 use std::time::{Duration, Instant};
+
+pub mod vote;
 
 /// Which battle comes after the one running. The saved rotation never changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,13 +69,15 @@ pub struct PendingMatch {
     at: Instant,
     step: Step,
     place: Place,
+    /// It follows a vote: those three seconds are all that is left of the wait, with no NEXT.
+    pub voted: bool,
 }
 
 impl PendingMatch {
     pub fn announce(&self, local: &bfe_server::local_server::LocalDedicatedServer) {
-        let labels = (!self.config.scenarios.is_empty()).then(|| Labels::from_scenario(self.config.active_scenario()));
+        let labels = (self.voted || !self.config.scenarios.is_empty()).then(|| Labels::from_scenario(self.config.active_scenario()));
         local.announce_rotation(&self.query, self.delay_ms as f64, labels);
-        if self.after_a_battle() {
+        if self.after_a_battle() && !self.voted {
             local.await_next_battle(&self.token);
         }
     }
@@ -253,6 +258,31 @@ impl Rotation {
                 place.index = present_from(config, (place.index + 1) % config.rotation.len());
             }
         }
+        self.schedule_at(config, place, step, now)
+    }
+
+    /// The battle the players voted for: slot `index`, or the one-off battle running once more
+    /// (`index` past the last slot). They had their time on the results while they voted.
+    pub fn selected(&mut self, config: &ServerConfig, index: usize, now: Instant) -> Result<&PendingMatch, String> {
+        if self.next.is_some() {
+            return Err("Battle rotation already scheduled".into());
+        }
+        let place = if index < config.rotation.len() {
+            Place { index, once: None }
+        } else if index == config.rotation.len() && self.now.once.is_some() {
+            self.now.clone()
+        } else {
+            return Err("The chosen battle is not in the rotation".into());
+        };
+        self.schedule_at(config, place, Step::End, now)?;
+        let next = self.next.as_mut().ok_or("No battle was scheduled")?;
+        next.voted = true;
+        next.delay_ms = READY_DELAY_MS.into();
+        next.at = now + Duration::from_millis(next.delay_ms);
+        Ok(next)
+    }
+
+    fn schedule_at(&mut self, config: &ServerConfig, place: Place, step: Step, now: Instant) -> Result<&PendingMatch, String> {
         let mut active = config.clone();
         if let Some(entry) = &place.once {
             // The saved slots stay intact. Only the copy sent to the running battle changes.
@@ -290,7 +320,12 @@ impl Rotation {
             at: now + Duration::from_millis(delay_ms),
             step,
             place,
+            voted: false,
         }))
+    }
+
+    pub fn announced(&self) -> Option<&PendingMatch> {
+        self.next.as_ref()
     }
 
     /// The announced battle once its time has come.
@@ -339,7 +374,8 @@ impl Rotation {
             return None;
         }
         let next = self.next.as_mut()?;
-        next.at = failed.at.max(now + Duration::from_millis(bfe_server::next_battle::READY_DELAY_MS.into()));
+        next.at = failed.at.max(now + Duration::from_millis(READY_DELAY_MS.into()));
+        next.voted = failed.voted;
         next.delay_ms = next.at.duration_since(now).as_millis().try_into().unwrap_or(next.delay_ms);
         Some(next)
     }

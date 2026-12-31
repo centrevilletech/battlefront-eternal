@@ -298,7 +298,7 @@ impl Root {
         out.clear();
         let Some(ctf) = self.event_rules().and_then(|rules| rules.ctf()) else { return };
         let s = &self.sim.store;
-        out.extend(ctf.flags.iter().map(|f| super::ctf::FlagSight {
+        out.extend(ctf.flags.iter().filter(|f| !f.removed).map(|f| super::ctf::FlagSight {
             team: f.team as u8,
             position: f.position,
             carrier: f.carrier.and_then(|r| {

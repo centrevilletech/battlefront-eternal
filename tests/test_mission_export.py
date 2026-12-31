@@ -328,6 +328,23 @@ class ShellAndScreenTests(unittest.TestCase):
                 mock.patch.object(extract, 'map_scripts', lambda name: {m: m for m in [*calls, 'broken']}):
             self.assertEqual(extract.map_fish('pon1'), {'pon1a': [{'texture': 'fish', 'size': 0.8}, {'texture': 'minnow', 'size': 0.5}]})
 
+    def test_a_2005_map_writes_the_fish_of_its_recorded_missions(self):
+        import extract_swbf2
+        call = lambda name, *args: {'name': name, 'args': list(args)}
+        manifests = [{'script': 'pon1c_con', 'calls': [call('SetNumFishTypes', 1), call('SetFishType', 0, 0.8, 'Fish')]},
+                     {'script': 'pon1g_con', 'calls': [call('SetTeamName', 1, 'all')]}, None]
+        missions = extract_swbf2._manifest_fish(manifests)
+        self.assertEqual(missions, {'pon1c_con': [{'texture': 'Fish', 'size': 0.8}]})
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(extract, 'PUBLIC', Path(d)), \
+                mock.patch.object(extract, 'png_bytes', lambda *image: b'picture'), \
+                mock.patch.object(extract, 'map_fish', side_effect=AssertionError('no 2004 script to read')):
+            extract.write_fish('pon1', {'fish': (1, 1, b'')}, missions)
+            out = Path(d) / 'maps/pon1/fish'
+            self.assertEqual(json.loads((out / 'fish.json').read_text()), {'missions': missions, 'textures': {'Fish': '0.png'}})
+            self.assertEqual((out / '0.png').read_bytes(), b'picture')
+            extract.write_fish('pon1', {}, {})
+            self.assertFalse((out / 'fish.json').exists())
+
 
 STOCK = ['bes1', 'bes2', 'end1', 'geo1', 'hot1', 'kam1', 'kas1', 'kas2', 'nab1', 'nab2', 'rhn1', 'rhn2', 'tat1', 'tat2', 'yav1', 'yav2']
 

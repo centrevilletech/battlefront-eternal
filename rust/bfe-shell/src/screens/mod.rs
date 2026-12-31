@@ -1538,6 +1538,70 @@ mod tests {
         assert!(app.cannot_play_message(GameFamily::Swbf2, "dea1").starts_with("DEATH STAR cannot"));
     }
 
+    // SHUFFLE mixes the playlist's order and keeps every entry, a repeat
+    // included, with its map, era and mode; under two entries it does nothing.
+    #[test]
+    fn shuffle_keeps_every_playlist_entry_in_a_new_order() {
+        use ia_setup::IaControl;
+        let seeded = |seed: u32| {
+            let mut s = seed;
+            move || {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                f64::from(s) / 4_294_967_296.0
+            }
+        };
+        let mut app = ShellApp::new(test_shell_data(), None);
+        let battle = |map: &str, era: &str, mode: &str| PlaylistEntry::with_family_and_mode(GameFamily::Swbf2, map, Some(era), mode);
+        app.ia_entries = vec![
+            battle("zq1a", "cw", "con"),
+            battle("zq1a", "gcw", "ctf"),
+            battle("zq1a", "cw", "con"),
+            battle("zq1b", "cw", "eli"),
+            battle("zq1c", "gcw", "con"),
+        ];
+        let before = app.ia_entries.clone();
+        app.shuffle_ia(seeded(7));
+        assert_eq!(app.ia_entries, crate::launch::shuffle(&before, seeded(7)), "the battle queue's own shuffle");
+        assert_ne!(app.ia_entries, before, "seed 7 changes this order");
+        let sorted = |entries: &[PlaylistEntry]| {
+            let mut text: Vec<String> = entries.iter().map(PlaylistEntry::format_prefixed).collect();
+            text.sort();
+            text
+        };
+        assert_eq!(sorted(&app.ia_entries), sorted(&before), "every entry stays, the repeat too");
+        // The button and S reach the same shuffle; under two entries neither does anything.
+        // (Both draw from the clock, so a press may land on the same order: some press changes it.)
+        let press = |app: &mut ShellApp, key: bool| {
+            let shown = app.ia_entries.clone();
+            (0..64).any(|_| {
+                if key { app.ia_setup_key("s") } else { app.ia_control(IaControl::Shuffle) };
+                app.ia_entries != shown
+            })
+        };
+        assert!(press(&mut app, true), "S shuffles");
+        assert!(press(&mut app, false), "the button shuffles");
+        assert_eq!(sorted(&app.ia_entries), sorted(&before), "both keep the same entries");
+        app.ia_entries.truncate(1);
+        let one = app.ia_entries.clone();
+        app.ia_control(IaControl::Shuffle);
+        app.ia_setup_key("S");
+        assert_eq!(app.ia_entries, one);
+        app.ia_entries.clear();
+        app.ia_control(IaControl::Shuffle);
+        assert!(app.ia_entries.is_empty());
+        // LAUNCH plays the shown order (no random order chosen on its page).
+        app.ia_entries = before.clone();
+        app.shuffle_ia(seeded(7));
+        let shown = app.ia_entries.clone();
+        app.ia_control(IaControl::Launch);
+        match app.take_action() {
+            Some(ShellAction::LaunchBattle(req)) => {
+                assert_eq!(req.playlist.map(|p| p.entries), Some(shown), "the shuffled order is the order played");
+            }
+            other => panic!("expected a launch, got {other:?}"),
+        }
+    }
+
     #[test]
     fn opening_host_while_mod_maps_are_pending_preserves_the_saved_rotation() {
         let mut app = ShellApp::new(test_shell_data(), None);

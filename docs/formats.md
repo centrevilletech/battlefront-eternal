@@ -300,7 +300,7 @@ These are trees of named values. A `DATA` chunk is the FNV hash of the name (u32
 
 - **SkyInfo:** `NearSceneRange` (fade start and end at the shortest and longest view distance), `FarSceneRange`, `AmbientColor`, `TopDirectionalAmbientColor`, `BottomDirectionalAmbientColor`, and `CharacterAmbientColor`. `FogColor` and `FogRange` are there but the PC game doesn't read them: it takes only those six, `VehicleAmbientColor`, `Enable`, and one colour whose name isn't known (hash 0x91e9c28b), the water reflection's fog (see "Fog" under Rendering).
 - **SunInfo:** `Angle` (a0, a1 in degrees) and `Color`. The light travels along (−sin a0 cos a1, cos a0, −sin a0 sin a1).
-- **DomeInfo:** each `DomeModel` names a sky model (`Geometry`). The engine draws them in order around the eye, without depth, before the far scene: the dome itself, then whatever stands on its horizon (Geonosis's arena, spire and rim; Hoth's mountains and ion cannon; Endor's satellite, tree line and Death Star; Kamino's city; Kashyyyk's mountains; Naboo Plains' waterfall and mountains; Rhen Var Citadel's two cloud layers; Tatooine's rocks; Yavin's gas giant; Bespin Platforms' Cloud City). A model with `Offset` or `MovementScale` s stands at height s × eye + (1 − s) × Offset instead of at the eye, so it sinks slightly as the eye climbs. The initial model is opaque; the others keep their textures' alpha. A 2005 model can give each vertex a colour and alpha that multiply its texture: they fade a space map's clouds, land and haze out over its planet, and the cloud layers of Felucia, Kashyyyk and Yavin 4 out at their rims ("Sky colors" below). `LowResTerrain` has the far scene's terrain texture and its scale, and its fog: `FogColor` (r, g, b, a), `FogNear`, `FogFar`. The fog's far end stretches by 255 / a, except at an a of 0 or 255, and the fog is only on when 0 ≤ `FogNear` < `FogFar` (see "Fog" under Rendering).
+- **DomeInfo:** each `DomeModel` names a sky model (`Geometry`). The engine draws them in order around the eye, without depth, before the far scene: the dome itself, then whatever stands on its horizon (Geonosis's arena, spire and rim; Hoth's mountains and ion cannon; Endor's satellite, tree line and Death Star; Kamino's city; Kashyyyk's mountains; Naboo Plains' waterfall and mountains; Rhen Var Citadel's two cloud layers; Tatooine's rocks; Yavin's gas giant; Bespin Platforms' Cloud City). A model with `Offset` or `MovementScale` s stands at height s × eye + (1 − s) × Offset instead of at the eye, so it sinks slightly as the eye climbs. The initial model is opaque; the others keep their textures' alpha. A 2005 model can give each vertex a colour and alpha that multiply its texture: they fade a space map's clouds, land and haze out over its planet, and the cloud layers of Felucia, Kashyyyk and Yavin 4 out at their rims ("Sky colors" below). `LowResTerrain` has the far scene's terrain texture and its scale (Battlefront II reads them, but on any card with shaders it draws the far ground with the near ground's own layers, so the texture is never seen; the port paints its far ground's picture from those layers), and its fog: `FogColor` (r, g, b, a), `FogNear`, `FogFar`. The fog's far end stretches by 255 / a, except at an a of 0 or 255, and the fog is only on when 0 ≤ `FogNear` < `FogFar` (see "Fog" under Rendering).
 - **fx__** for the world holds `Blur` (soft focus: `ConstantBlend`, `DownSizeFactor`) and `SunFlare`, among others. The weather and haze sections:
   - `Effect("FogCloud")` (Enable 0 by default): `Texture` (fluffy), `Range` near and far (40, 90), `Color` (192, 192, 192, 160; three values leave the alpha at 255), `Velocity` x and z (0, 0), `Rotation` (0.1), `Height` (16), `ParticleSize` (28), `ParticleDensity` (30). The engine lays `ParticleDensity` points over every 256 m world cell (one draw of its random numbers from seed 1, so every cell holds the same pattern), scrolls the pattern by Velocity × time, and stands each point `Height` over the terrain height there. It keeps the points inside the bounding box of the view's slab between `Range` near and far (grown by ParticleSize × 0.707), drawing each as a camera-facing square `ParticleSize` across, turning at ±Rotation × π radians a second. Its alpha is the colour's × (1 − t²), t running −1..1 as the squared distance runs from near² to far². Geonosis (brownmist, 90 to 120 m), Endor, Rhen Var Citadel and both Yavins have it on; Bespin, Theed and Hoth carry it disabled.
   - `Effect("Precipitation")`: `Type` `Streaks` (rain) or `Quads` (Hoth's snow), `Texture`, `Range`, `Color`, `Velocity`, `VelocityRange`, `ParticleDensity`, `ParticleDensityRange`, `ParticleSize`, `StreakLength`, `AlphaMinMax`, `Rotation`, `RotationRange` (turns a second, default 2), `CameraCrossVelocityScale`, `CameraAxialVelocityScale`, and `GroundEffect`, `GroundEffectsPerSec`, `GroundEffectSpread`. ParticleDensity + ParticleDensityRange particles fill a 5 m box, and the box is repeated over the world's 5 m grid through the view out to Range, its alpha fading over the last third. Every half second each particle's wander (±VelocityRange per axis), alpha (one end of AlphaMinMax) and spin (Rotation ± RotationRange / 2) ease a fifth of the way to new random values. A quad is a camera-facing square reaching ParticleSize from its centre to each side. A streak runs back from its drop along its motion relative to the eye, StreakLength / 30 seconds of it. Regions named `rainshadow*` (Hoth, Kamino, Yavin Arena) keep it out of shelters.
@@ -1020,7 +1020,7 @@ Clips are looked up by name: `human_<weapon>_<posture>_<action>`, with `_alert` 
 - **Moving upright:** the forward cycle plays for travel within ±72° of the facing (±108° once already moving forward), and the backward cycle otherwise. The legs ease toward the travel angle, or its reverse for backward, clamped to ±72°, a quarter of the way per 1/30 s. Alert narrows that to the forward cycle within -103.5°..+67.5° and legs within -45°..+31.5°. Prone crawls sideways when sideways speed dominates.
 - **Walk or run:** forward switches from walk to run above 5.5 m/s and back below 5.0. Backward uses `runbackward` whenever the set has one. A cycle plays at 0.95 x ground speed / authored speed + 0.05.
 - **Upper body:** relaxed, the torso and weapon follow the legs and only the neck and head turn toward the aim (2/8 and 5/8 of the offset, cumulative). Alert, the spine takes it instead: `bone_a_spine`, `bone_b_spine`, and `bone_ribcage` end up turned 1/8, 4/8, and 8/8 of the way. Aim pitch is clamped to ±63° and eased 15% per 1/30 s. Prone always aims with the spine and never below level.
-- **Alert timer:** firing sets it to 2.5 s, or 2.0 s if already alert. It eases in over the initial 0.5 s and back out over the 0.5 s after it runs out.
+- **Alert timer:** firing sets it to 2.5 s, or 2.0 s if already alert. A charge or a zoomed sight holds it up every frame instead: 2.5 s from rest, otherwise at least 2.0 s, whatever the view, so the weapon stays up for the whole zoom (not for the tool, sabre and gam banks). It eases in over the initial 0.5 s and back out over the 0.5 s after it runs out.
 - **Air and landing:** a jump shows the jump pose for 0.3 s, then the fall pose. A landing after more than 2 s in the air plays `landhard`, otherwise `landsoft`, which is cut short after 0.15 s if the soldier is already moving. Off the ground and while landing the whole body turns with the aim at once, and a turn the legs still had from a strafe runs out, a quarter of it per 1/30 s in the air. Head and chest aim blend out over 0.15 s on takeoff, stay out through the landing and return over 0.3 s afterwards. Jet hover keeps its head aim. Going prone and getting up play `stand_getdown_prone`, `crouch_getdown_prone`, `prone_getup_stand`, and `prone_getup_crouch`.
 - **Dive:** a side dive plays `diveforward` with the legs turned a quarter turn toward the dive (right is -90°, left +90°).
 - **Reload cut short:** in the air, landing and going prone or getting up, though not in the jet hover, the arms play the move's own clip too. A reload's pose gives way to it and starts over from its first frame each time he moves on the ground again, then plays through even if the weapon is ready sooner. Only the pose does: the reload itself runs on, so the ammo and the next shot come at the usual time.
@@ -1121,7 +1121,7 @@ What the game does with these sound objects:
 - **Interface sounds** come from the mission's `SetSoundEffect` calls: the scope's zoom (`ScopeDisplayZoomIn`, `ScopeDisplayZoomOut`, `ScopeDisplayAmbient`), the spawn screen (`SpawnDisplay…`), `WeaponUnableSelect`, and the ambient birds (`Bird…`). They are 2D.
 - **Foley.** A soldier's sounds come from the FoleyFXSoldier entry of the material under it: terrain contact uses `terrain_foley`, wading `water_foley`, and an object its `FoleyFXGroup` (none leaves the last one). The entry is the earliest entry in the group whose `Class` is the soldier's `FoleyFXClass`; CIS droid infantry has none, so it makes no foley.
   - Footsteps come from two detectors sharing a flag per foot, both silent until the soldier has first touched the ground after spawning (a flag set by a contact whose normal is within 53 degrees of up, which only spawning clears).
-    - The feet (checked after every pose update): a foot bone (`bone_l_foot`, `bone_r_foot`) falling faster than 0.3 m/s, by its height in the model, is flagged and plays `ClothingRustleSound`. A flagged foot rising as fast is unflagged, and steps if it rose from under 0.17 m.
+    - The feet (checked after every pose update): a foot bone (`bone_l_foot`, `bone_r_foot`) falling faster than 0.3 m/s, by its height in the model, is flagged and plays `ClothingRustleSound`. A flagged foot rising as fast is unflagged, and steps if it rose from under the class's `MinFootHeight` (91415fa0, 0.17 m unless set; the CIS officer has 0.3).
     - The stride (checked every tick, so in every state but the dive roll): the length of the soldier's whole velocity (vertical included) times dt adds up; with no foot flagged, half a `FootstepStride` (d641f0d6, 1.75 m unless set) rustles and flags the next foot, right first; with one flagged, a full stride, or stopping, steps it. Nothing stops it in the air: a jump or a jetpack flight steps every 1.75 m.
     - The two run side by side, so a foot the stride steps before it lands is flagged again on its way down and steps again at its plant, wherever the animation gives the stride time to get there first. The footstep sounds have no `PlayInterval` to hide it.
   - A step plays `FootstepLeftRun` or `FootstepRightRun`, plus the weapon's step slot. The walk variants need the speed to be under `RunSpeed` (44c8744d), which no class sets, so every step runs.
@@ -1461,11 +1461,13 @@ as a hint and uses the requested count within the limits above. Objects
 drift freely. Destroyed objects cannot be repaired or respawned. A
 `ChildAsteroid` reference alone does not spawn fragments.
 
-### Fish in 2004 battles
+### Fish
 
 A mission script puts fish in its map's water with `SetNumFishTypes(n)` (up
 to three) and `SetFishType(index, length, texture)`. Kashyyyk: Docks and
-Yavin 4: Temple do, each with one type 0.8 m long. The optional
+Yavin 4: Temple do in the 2004 game, each with one type 0.8 m long. The 2005
+game reads the same two calls the same way, and its fish swim and
+float up after a blast alike. The optional
 `maps/<map>/fish/fish.json` lists the types by mission in `missions`.
 Each type has a `texture` name and a `size` in metres. The `textures`
 table maps each name to a picture beside this file. The whole folder is
@@ -1887,8 +1889,15 @@ upper-body rows of these four kinds usually carry `AimType Head`; their alert
 variants carry `AimType Torso`. Shoot and reload rows have no alert variant.
 Only some stances (the rifle, pistol and bazooka banks of the shipped data)
 carry alert clips; a stance without them keeps its plain rows. A soldier plays
-the alert rows for 2.5 s after it fires or takes up a weapon, and the player's
-own soldier always does.
+the alert rows for 2.5 s after it fires, charges, takes up a weapon or looks
+through a zoomed sight, and in first person the player's own soldier always
+does. A server doesn't tell other players of a zoom, so they don't see that one.
+
+A 2005 roll has one clip, `diveforward`, whichever way it goes. While it plays,
+the whole body turns from the facing toward the way the soldier really moves
+(`atan2(left, forward)` of his velocity), so a diagonal roll lies along the
+diagonal. A trooper runs forward faster than sideways, so his is about 37
+degrees off for forward and left, and about 117 for back and left.
 
 `cloth.json`, when present, maps lowercase model names to cloth records.
 Each stores model, name, parent, transform, texture, positions, UVs,
@@ -1925,7 +1934,9 @@ The `clips` table includes every named state animation and directional
 `DeflectAnimation` as well as the root actions. Its candidate records keep
 their original order and shape. Look up **this unit's weapon binding** and
 its `clipTiming[action]` for the chosen `{bank,crc,frames,fps}`. Each clip
-must resolve inside that character's own animation package. Different
+must resolve inside that character's own animation package, or in a bank the
+weapon names itself (`ComboAnimationBank`, then its parent stance's bank): the
+game keeps one table of the banks a battle loaded. Different
 characters can use the same action name with different frame counts.
 The archive stores the frame count. Playback runs at 30 Hz and spans
 `(frames - 1) / 30` seconds from the first to the last sample. One frame
@@ -1999,7 +2010,10 @@ relative to their own file.
 The class selects its bank. An explicit first-person animation bank takes
 precedence. Classes without one use the walker, super battle droid or
 humanoid family associated with their rig. Lightsaber classes and classes
-whose `ForceMode` is 1 are listed as third-person only. A requested class
+whose `ForceMode` is 1 are listed as third-person only. A mod's side file
+can carry the arms itself: when `fpm/` lacks the archive or the model, the
+model of that name in the side file (then in the armies its missions read)
+is used. A requested class
 whose archive, model, bank or skeleton is missing is a preparation error.
 The camera angle is a horizontal angle at 4:3. An absent or invalid angle
 uses 70 degrees. Absent, negative or nonfinite aim tension uses zero.
@@ -2048,7 +2062,8 @@ with these definitions. Preparation checks the manifest version and referenced
 resources when resuming an interrupted installation.
 Soldier classes inherit shared effects for offense, defense, health regeneration
 and poison. A class can override or clear each effect. The caster's
-`PlayEffectOnOwner` ring is separate from each recipient's lasting effect.
+`PlayEffectOnOwner` ring is separate from each recipient's lasting effect. Every
+emitter that names one plays it once per cast, a push as well as an aura.
 The pack records its layout `version` (13). The client still loads a pack of
 another version and names it in its log, since bindings that layout lacks show nothing.
 
@@ -2068,7 +2083,14 @@ up to 4,096 particles in a Battlefront II mission.
 The world’s named effect configuration can enable a camera-relative dust field.
 The mission pack keeps its texture, spawning distance and interval, lateral
 offsets, particle scale, reference speed, drift and speed-to-length ranges
-in `spaceDust`. The map can omit this block.
+in `spaceDust`. The map can omit this block. The player sees the dust only
+from his seat in a craft: it starts when a pilot's craft reaches its
+`MinSpeed`, or when a gunner's craft moves forward at more than 20 m/s, and
+stays until he leaves that seat. A spectator sees it for a craft he follows, by
+the pilot's rule and the same snapshot as the chase camera. New streaks
+come from the craft's own velocity, so a landed craft makes none. There is
+no flight dust on foot, at a ship's gun, at the spawn screen, in a free
+camera or while watching a guided rocket and its impact.
 
 The same configuration can declare the world's bloom, `Effect("HDR")`, with
 `DownSizeFactor`, `NumBloomPasses`, `MaxTotalWeight`, `GlowThreshold` and

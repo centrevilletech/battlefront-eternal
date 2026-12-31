@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 
 /// The announced wait once everyone is ready: time to read what comes next.
 pub const READY_DELAY_MS: u32 = 3_000;
+/// The result a Battlefront II battle shows first when the next one comes soon, with its fade.
+pub const SWBF2_RESULT_MS: u32 = 3_500;
 /// The least time between two tellings of the tally, so a crowd pressing at once stays cheap.
 const TELL_EVERY_MS: f64 = 200.;
 

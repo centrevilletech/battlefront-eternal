@@ -1238,7 +1238,7 @@ fn startup_content_without_an_install_can_still_play_maps_without_missile_target
         assert_eq!(res.mode, mode);
         assert_eq!(res.content.is_some(), mode == StartupMode::Menu);
     };
-    for maps in [17, 18, 19] {
+    for maps in [17, 18, 19, 20] {
         record["mapImportVersion"] = json!(maps);
         check(&record, StartupMode::Menu);
     }

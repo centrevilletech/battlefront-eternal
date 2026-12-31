@@ -430,6 +430,7 @@ pub struct Receiver {
     pub chat: bfe_battle_ui::ChatLog,
     flight: bfe_sim::prediction::corrections::FlightState,
     pub next_match: Option<super::rotation::NextMatch>,
+    pub voting: super::vote::Voting,
     /// The checked plan of the 2005 match this client plays; none in a 2004 battle.
     pub swbf2_plan: Option<bfe_sim::wire::revisions::Plan>,
     /// A 2005 match's flight ceiling in metres, from its welcome: what
@@ -613,6 +614,7 @@ impl Receiver {
                 ..Default::default()
             },
             next_match: None,
+            voting: Default::default(),
             swbf2_plan: None,
             flight_ceiling: None,
             landing_regions: Vec::new(),
@@ -1889,7 +1891,9 @@ impl Receiver {
                     }
                 }
             }
+            "map-ballot" => self.voting.receive(bytes, now),
             "match" => {
+                self.voting.announced(bytes);
                 // A refused announcement also ends the one it replaces: nothing pending stays.
                 self.announce_match(bytes, m.query.unwrap_or_default(), m.delay_ms, now);
             }
@@ -2060,7 +2064,9 @@ impl Receiver {
                     Err(error) => self.fault = Some(error),
                 }
             }
+            "map-ballot" => self.voting.receive(bytes, now),
             "match" => {
+                self.voting.announced(bytes);
                 self.announce_match(bytes, m.query.unwrap_or_default(), m.delay_ms, now);
             }
             "next-battle" => {
