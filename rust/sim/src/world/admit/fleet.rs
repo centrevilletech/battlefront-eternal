@@ -1028,23 +1028,25 @@ fn turret_charge_damage(def: &Value) -> Vec<f64> {
 
 /// The 2004 bolt can name a different blast on each step. Register each
 /// complete round so the usual damage, hit effects and network ids agree.
+/// A mod's unusable step list leaves the gun its plain bolt.
 fn turret_charge_levels(cx: &mut Cx, def: &Value) -> Result<(Vec<f64>, super::rows::Calls), AdmitError> {
     let Some(levels) = def.get("ordnance").and_then(|o| o.get("chargeLevels")).and_then(Value::as_array) else {
         return Ok((turret_charge_damage(def), Vec::new()));
     };
+    let mut previous = f64::NAN;
+    for level in levels {
+        let at = to_number(level.get("at"));
+        let follows = if previous.is_nan() { at == 0. } else { at.is_finite() && at > previous };
+        if !follows || !to_number(level.get("Damage")).is_finite() || level.get("base").and_then(Value::as_str) != Some("bolt") {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        previous = at;
+    }
     super::rows::combat::with_bindings(cx, Stage::Fleet, |bindings, strings| {
         let mut curve = Vec::new();
-        let mut previous = -1.;
         for level in levels {
-            let at = to_number(level.get("at"));
-            let damage = to_number(level.get("Damage"));
-            if !at.is_finite() || !damage.is_finite() || at <= previous || (curve.is_empty() && at != 0.)
-                || level.get("base").and_then(Value::as_str) != Some("bolt") {
-                return Err(error("invalid turret bolt charge level"));
-            }
             let id = bindings.ordnance.definition(level, strings)?;
-            curve.extend([at, damage, f64::from(id.0)]);
-            previous = at;
+            curve.extend([to_number(level.get("at")), to_number(level.get("Damage")), f64::from(id.0)]);
         }
         Ok((curve, std::mem::take(&mut bindings.ordnance.calls)))
     })
