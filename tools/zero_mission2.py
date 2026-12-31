@@ -1425,6 +1425,9 @@ def prepare_opening(args, *, initializing=False):
             state.save(complete=keep)
         textures.put_aside(PUBLIC, loose_copies)
         if core:
+            from zero_stream_cache import supports_links
+            # A volume without links would hold the streams twice for the rest of the run.
+            cache = Path(directory) / STREAM_CACHE if supports_links(directory) else None
             # Each step writes in a working folder of its own and is installed as it ends, so a stopped
             # preparation keeps every step that finished and loses only those still running.
             here = threading.local()
@@ -1434,7 +1437,7 @@ def prepare_opening(args, *, initializing=False):
                 # KTX2 copies wait for the textures step.
                 return run_tool(tool, *arguments, env=dict(os.environ, BFE_CONTENT_DIR=str(here.work),
                                                            BFE_TEXTURES_LATER="1",
-                                                           BFE_STREAM_CACHE=str(Path(directory) / STREAM_CACHE)))
+                                                           BFE_STREAM_CACHE=str(cache) if cache else ""))
 
             def in_workspace(item):
                 def run():

@@ -3,7 +3,8 @@
 The 2005 maps are prepared side by side, each in an empty working folder of its own, and an era's maps all
 open the same streams of the same archive (its music alone is 300 MB). tools/zero_mission2.py names a folder of
 its run in $BFE_STREAM_CACHE, on the prepared folder's own disk: the first map that needs a stream writes it
-there, and every map's working folder gets a hard link to that file (a copy where the disk has no links).
+there, and every map's working folder gets a hard link to that file. On disks without links the preparation
+skips the cache. A link that fails after the initial check falls back to a copy.
 
 An entry belongs to one archive as it is on disk (its path, identity, size and time) and one stream name, so
 an add-on's stream of the same name is another entry. Nothing writes to an entry after its record: a record
@@ -16,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import tempfile
 
 from zero_paths import file_lock, replace_durably, write_text_lf
 from zero_retry import replace, rmtree, unlink
@@ -33,6 +35,18 @@ def folder():
     """The run's folder of streams, or None outside a preparation that keeps one."""
     name = os.environ.get("BFE_STREAM_CACHE", "").strip()
     return Path(name) if name else None
+
+
+def supports_links(directory):
+    """Probe the preparation's own volume before setting aside space for shared files."""
+    try:
+        with tempfile.TemporaryDirectory(dir=directory) as scratch:
+            source = Path(scratch) / "source"
+            source.touch()
+            os.link(source, source.with_name("link"))
+            return source.stat().st_nlink > 1
+    except (OSError, NotImplementedError):
+        return False
 
 
 def identity(source):
