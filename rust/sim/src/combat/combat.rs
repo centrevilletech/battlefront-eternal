@@ -1736,7 +1736,7 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     // The push is rolled before the damage: a droid the blast would push
     // may be marked to blow apart at its death instead, unpushed. Only a combat
     // with its bound stream rolls: an unbound draw would fail the world.
-    if push > 0.0 && truthy(c.chunks) && c.random && !was_dead && c.mounted != Some(true) && b.air != Some(Air::Thrown) && world.impact_draw(c.random) <= c.chunks {
+    if push != 0.0 && truthy(c.chunks) && c.random && !was_dead && c.mounted != Some(true) && b.air != Some(Air::Thrown) && world.impact_draw(c.random) <= c.chunks {
         c.blow_apart = true;
         push = 0.0;
     }
@@ -1778,21 +1778,16 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     if push != 0.0 && !rider && !(c.dead && c.blow_apart) && !walkerdroid && !flying {
         if let UnitBody::Soldier(s) = &mut u.soldier {
             let mut velocity = v(s.velocity);
-            // A negative Push draws bodies inward, as a hero power's pull does:
-            // the direction turns around, the lift and the reaction keep the size.
-            let (dir, strength) = if push < 0.0 {
-                (Vector3 { x: -away.x, y: -away.y, z: -away.z }, -push)
-            } else {
-                (away, push)
-            };
+            // A negative Push is the same push the other way, its lift with it: toward the
+            // blast and down. It never throws by its size, only by the speed it leaves him.
             if swbf2 {
-                // Half of the speed he had against the push is taken before the push is added.
-                let lifted = Vector3 { x: dir.x, y: dir.y + PUSH_LIFT, z: dir.z };
+                // Half of the speed he had toward the blast is taken before the push is added.
+                let lifted = Vector3 { x: away.x, y: away.y + PUSH_LIFT, z: away.z };
                 let along = velocity.dot(&lifted);
                 if along < 0.0 {
                     velocity.add_scaled_vector(&lifted, -0.5 * along);
                 }
-                velocity.add_scaled_vector(&lifted, strength);
+                velocity.add_scaled_vector(&lifted, push);
                 s.velocity = a(&velocity);
                 let footing = match s.air {
                     Some(Air::Thrown) => Footing::Thrown,
@@ -1800,7 +1795,7 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
                     Some(Air::Jump | Air::Fall) => Footing::Air,
                     None => Footing::Ground,
                 };
-                reaction = geometry::reaction(footing, s.velocity, strength, s.normal)
+                reaction = geometry::reaction(footing, s.velocity, push, s.normal)
                     .filter(|r| matches!(r, Reaction::Thrown | Reaction::Tumble));
                 if let Some(r) = reaction {
                     let thrown = r == Reaction::Thrown;
@@ -1812,8 +1807,8 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
                     s.grounded = !thrown;
                 }
             } else {
-            velocity.add_scaled_vector(&dir, strength);
-            velocity.y += 0.6 * strength;
+            velocity.add_scaled_vector(&away, push);
+            velocity.y += 0.6 * push;
             s.velocity = a(&velocity);
             // The 2004 game starts the tumble at once for a push along the ground; here he is
             // thrown low instead, and tumbles or slides when he touches down again.
@@ -2698,9 +2693,9 @@ mod tests {
         assert_eq!(pushed(GameFamily::Swbf1, 10_000.0, true), (false, Some(Air::Thrown), None));
     }
 
-    /// A negative Push draws bodies toward the blast, as a hero power's pull
-    /// already does: a survivor a push may move and a body it killed both
-    /// gain speed toward the centre, lifted, not away from it.
+    /// A negative Push is a push the other way: a survivor it may move and a
+    /// body it killed both gain speed toward the blast, and the lift every
+    /// push adds draws them down.
     #[test]
     fn a_negative_blast_push_pulls_a_soldier_toward_the_blast() {
         use super::super::impacts::{BlastPacket, HealthScale, HitPacket, ImpactWorld};
@@ -2732,7 +2727,9 @@ mod tests {
             (c.dead, s.velocity)
         };
         let (dead, v) = pulled(10_000.0, false);
-        assert!(!dead && v[0] > 1.0 && v[1] > 0.0, "a living soldier is pulled in and lifted: {v:?}");
+        assert!(!dead && v[0] > 1.0, "a living soldier is pulled in: {v:?}");
+        // 10 x (up from the blast to his middle + 0.6), downward.
+        assert!(v[1] < -6.0, "and down: {v:?}");
         let (dead, v) = pulled(10.0, true);
         assert!(dead && v[0] > 1.0, "a killed soldier is pulled in, past his outward send-off: {v:?}");
         // The dead-only rule still holds a pull off the living.
