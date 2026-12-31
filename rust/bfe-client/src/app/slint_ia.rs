@@ -141,6 +141,7 @@ pub(super) fn register_ia(root: &GameUi) -> IaActionQueue {
     ia.on_setup_add(plain(IaControl::AddMaps));
     ia.on_setup_remove(plain(IaControl::Remove));
     ia.on_setup_remove_all(plain(IaControl::RemoveAll));
+    ia.on_setup_shuffle(plain(IaControl::Shuffle));
     ia.on_setup_back(plain(IaControl::Back));
     ia.on_setup_launch(plain(IaControl::Launch));
     {

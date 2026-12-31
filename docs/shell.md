@@ -85,6 +85,8 @@ choose from) and on a selected one removes it; ADD and REMOVE do the same
 with the pointer, and Delete removes the selected entry. Maps that are not
 extracted stay in the list, dimmed, and cannot be added. The playlist holds
 64 entries at most. PLAY IN ORDER / RANDOM ORDER sets the order, and
+SHUFFLE (or S) mixes the entries already picked into a new order the player
+sees before starting; it keeps every entry and is unavailable under two.
 LAUNCH, unavailable while the playlist is empty, opens the playlist's first
 battle.
 

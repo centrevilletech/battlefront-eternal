@@ -7,12 +7,12 @@
 #![cfg(feature = "game")]
 
 use bfe_ui::{
-    BattleModel, BattlePauseActionModel, BoardPlan, GameUi, HostLine, ListEntry, ManageModel,
-    MpModel, PickTick, Stats2Column, Stats2Model, Stats2Rect, Stats2Team, Theme,
+    BattleModel, BattlePauseActionModel, BoardPlan, GameUi, HostLine, IaModel, ListEntry,
+    ManageModel, MpModel, PickTick, Stats2Column, Stats2Model, Stats2Rect, Stats2Team, Theme,
 };
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{self, WindowAdapter, WindowEvent};
-use slint::{Color, ComponentHandle, ModelRc, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
+use slint::platform::{self, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{Color, ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -79,6 +79,7 @@ fn translate(lang: u8, key: &str) -> &'static str {
         (1, "ADD MAPS") => "KARTEN HINZUFÜGEN",
         (1, "REMOVE") => "ENTFERNEN",
         (1, "REMOVE ALL") => "ALLE ENTFERNEN",
+        (1, "SHUFFLE") => "MISCHEN",
         (1, "SETTINGS:") => "EINSTELLUNGEN:",
         (1, "TAKE A READY-MADE LIST") => "VORGEFERTIGTE LISTE WÄHLEN",
         (1, "None: anyone may join") => "Optional",
@@ -116,6 +117,7 @@ fn translate(lang: u8, key: &str) -> &'static str {
         (2, "ADD MAPS") => "AJOUTER",
         (2, "REMOVE") => "RETIRER",
         (2, "REMOVE ALL") => "TOUT RETIRER",
+        (2, "SHUFFLE") => "MÉLANGER",
         (2, "SETTINGS:") => "PARAMÈTRES",
         (2, "TAKE A READY-MADE LIST") => "CHOISIR UNE LISTE PRÉDÉFINIE",
         (2, "None: anyone may join") => "Facultatif",
@@ -906,4 +908,108 @@ fn host_mode_tick_row_elides_long_french_label() {
         }
     }
     assert!(failures.is_empty(), "Mode tick row failures:\n{}", failures.join("\n"));
+}
+
+// Instant Action's SHUFFLE sits beside REMOVE and REMOVE ALL under the playlist: every
+// word of the three is drawn whole in each look and language at the smallest and a full
+// size, the button answers a click while the list can be mixed and not under two entries.
+#[test]
+fn instant_action_shuffle_button_fits_and_answers() {
+    let stage = Stage::new();
+    stage.ui.set_shell_visible(true);
+    stage.ui.set_gameplay(false);
+    stage.ui.set_active_screen("ia".into());
+    let ia = stage.ui.global::<IaModel>();
+    ia.set_setup_page_index(-1);
+    ia.set_setup_games(ModelRc::new(VecModel::from(vec![SharedString::from("Battlefront II")])));
+    ia.set_setup_maps(ModelRc::new(VecModel::from(vec![cells(&["Mos Eisley"])])));
+    ia.set_setup_modes(ModelRc::new(VecModel::from(vec![PickTick { label: "Conquest".into(), ticked: true, playable: true }])));
+    ia.set_setup_eras(ModelRc::new(VecModel::from(vec![PickTick { label: "Clone Wars".into(), ticked: true, playable: true }])));
+    ia.set_setup_pages(ModelRc::new(VecModel::from(vec![SharedString::from("GLOBAL")])));
+    let entries = |n: usize| {
+        ModelRc::new(VecModel::from(
+            ["Mos Eisley", "Death Star", "Kamino"][..n].iter().map(|name| cells(&["BFII", name, "Conquest", "GCW"])).collect::<Vec<_>>(),
+        ))
+    };
+    ia.set_setup_playlist(entries(3));
+    let shuffled = Rc::new(Cell::new(0u32));
+    {
+        let shuffled = shuffled.clone();
+        ia.on_setup_shuffle(move || shuffled.set(shuffled.get() + 1));
+    }
+    // (key, its word here) for SHUFFLE, REMOVE and REMOVE ALL.
+    let words = |lang: u8| match lang {
+        1 => [("SHUFFLE", "MISCHEN"), ("REMOVE", "ENTFERNEN"), ("REMOVE ALL", "ALLE ENTFERNEN")],
+        2 => [("SHUFFLE", "MÉLANGER"), ("REMOVE", "RETIRER"), ("REMOVE ALL", "TOUT RETIRER")],
+        _ => [("SHUFFLE", "SHUFFLE"), ("REMOVE", "REMOVE"), ("REMOVE ALL", "REMOVE ALL")],
+    };
+    let last_letter_shows = |stage: &Stage, frame: &[Rgb8Pixel], w: u32, h: u32, key: &'static str, word: &str| {
+        let mut mutated = word.to_string();
+        mutated.pop();
+        mutated.push('Q');
+        *stage.override_key.borrow_mut() = Some((key, mutated));
+        stage.refresh_localized();
+        let shown = diff_bounds(frame, &stage.render(w, h), w).is_some();
+        *stage.override_key.borrow_mut() = None;
+        stage.refresh_localized();
+        shown
+    };
+    let mut failures = Vec::new();
+    let mut shuffle_rect = None;
+    for &(w, h) in &[(640u32, 360u32), (1920, 1080)] {
+        for look in ["eternal", "bf1", "bf2"] {
+            for lang in [0u8, 1, 2] {
+                stage.set_env(w, h, look, lang);
+                stage.settle();
+                let frame = stage.render(w, h);
+                save_ppm(&format!("ia_shuffle_{look}_{}_{w}x{h}", lang_tag(lang)), w, h, &frame);
+                let case = format!("shuffle {look} {} {w}x{h}", lang_tag(lang));
+                let [(skey, _), ..] = words(lang);
+                *stage.override_key.borrow_mut() = Some((skey, " ".into()));
+                stage.refresh_localized();
+                let blank = stage.render(w, h);
+                *stage.override_key.borrow_mut() = None;
+                stage.refresh_localized();
+                match diff_bounds(&frame, &blank, w) {
+                    Some(rect) => {
+                        if w == 1920 && look == "eternal" && lang == 0 {
+                            shuffle_rect = Some(rect);
+                        }
+                    }
+                    None => failures.push(format!("{case}: SHUFFLE is not drawn")),
+                }
+                for (key, word) in words(lang) {
+                    if !last_letter_shows(&stage, &frame, w, h, key, word) {
+                        failures.push(format!("{case}: the last letter of {word} is cut off"));
+                    }
+                }
+            }
+        }
+    }
+    // A click at human timing on the word shuffles; with one entry it does not.
+    let rect = shuffle_rect.expect("SHUFFLE drawn at 1920x1080");
+    stage.set_env(1920, 1080, "eternal", 0);
+    stage.settle();
+    let _ = stage.render(1920, 1080);
+    let click = |stage: &Stage| {
+        let at = LogicalPosition::new(((rect.min_x + rect.max_x) / 2) as f32, ((rect.min_y + rect.max_y) / 2) as f32);
+        stage.window.dispatch_event(WindowEvent::PointerMoved { position: at });
+        stage.settle();
+        stage.window.dispatch_event(WindowEvent::PointerPressed { position: at, button: PointerEventButton::Left });
+        stage.settle();
+        stage.window.dispatch_event(WindowEvent::PointerReleased { position: at, button: PointerEventButton::Left });
+        stage.settle();
+    };
+    click(&stage);
+    if shuffled.get() != 1 {
+        failures.push(format!("a click on SHUFFLE shuffled {} times, not once", shuffled.get()));
+    }
+    ia.set_setup_playlist(entries(1));
+    stage.settle();
+    let _ = stage.render(1920, 1080);
+    click(&stage);
+    if shuffled.get() != 1 {
+        failures.push("SHUFFLE answered with only one entry in the playlist".into());
+    }
+    assert!(failures.is_empty(), "Instant Action shuffle failures:\n{}", failures.join("\n"));
 }
