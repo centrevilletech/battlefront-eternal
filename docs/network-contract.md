@@ -210,6 +210,24 @@ body, as in the original game: it reaches 0.46 m under the feet of a standing
 soldier. Before, the sphere was about his feet and reached 1.3 m under them,
 through the floor above a region. The wire layout is unchanged.
 
+**Ground vehicle settings after Preview 506.** In `bfe-sim-69`, a Battlefront II
+hover or walker keeps the settings its class names after a debris section, its
+weapons and legs among them. The wire layout is unchanged.
+
+**Hovers in water after Preview 506.** In `bfe-sim-69`, each spring of a hover in
+either game lifts it before the next meets the water, so fewer of them slow it.
+`FloatsOnWater 0` takes a class out of the water's reach. The wire layout is
+unchanged.
+
+**Hover spring defaults after Preview 506.** In `bfe-sim-69`, a hover whose class
+leaves out one of the six spring settings gets the original game's value instead
+of 0. In the stock games that is the AAC-1's roll damping. The wire layout is
+unchanged.
+
+**Riders of animals after Preview 506.** In `bfe-sim-69`, in both games, a rider's
+root stands on the saddle and his riding clip lifts his hips, so his hit shapes
+sit higher and he falls from there. The wire layout is unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire

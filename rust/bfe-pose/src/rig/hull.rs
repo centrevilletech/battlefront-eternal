@@ -747,12 +747,12 @@ impl HullRig {
             }
         }
         if let Some(anim) = &seat.pilot_animation {
-            let name = match &seat.pilot_position {
+            let name = match seat.pilot_position.as_ref().or(seat.rider_node_hash.as_ref()) {
                 Some(p) => p.clone(),
                 None if creature && self.by_name.get("hp_active").is_some() => {
                     "hp_active".to_string()
                 }
-                None => seat.rider_node_hash.clone().unwrap_or_default(),
+                None => String::new(),
             };
             let clip = lower(anim);
             self.seats[index].rider = Some(RiderRig {

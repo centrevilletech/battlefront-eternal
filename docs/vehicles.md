@@ -1301,6 +1301,16 @@ with its supports.
 Grip depends on support and the hull's up vector. A fighter tank stalls and
 slides on steep ground instead of driving up at its level-ground speed.
 Without springs, the class uses its altitude lift spring and damping.
+A class that leaves one of the six spring keys out gets `VelocitySpring` 15,
+`VelocityDamp` 5, `OmegaXSpring` 3, `OmegaXDamp` 1, `OmegaZSpring` 3 and
+`OmegaZDamp` 1. The AAC-1 names no `OmegaZDamp`, so without its default the
+tank kept rolling from side to side.
+
+Water presses a spring as ground does. A spring sunk past its travel in a hull
+that is still sinking also halves the fall and takes a tenth of its speed and
+turns. The springs take their turns: each lifts before the next meets the
+water, so one that stops the sinking spares the rest the drag. A class with
+`FloatsOnWater 0` takes no notice of water.
 
 A hover that hits something is hurt the same way in both games.
 `CollisionThreshold` (default 7.5 2.5 0) and `CollisionScale` (default 1 0 0)
@@ -1346,6 +1356,8 @@ constructs its hulls as a 2004 battle does, after the 2005 props' bodies.
   replaced by later ones). A hover's springs come from its `AddSpringBody` keys. A walker's leg pairs, the
   bottom of each foot, its dying (the death clip's length and the effects played over it) and its final blast
   come from its keys and its model's primitives; its clips come from its side's animation bank.
+- A `CHUNKSECTION` only says which piece of debris the `Chunk*` keys after it describe. A hover's or walker's
+  other keys count wherever they stand: a class may name its speed, camera, legs and weapons after its debris.
 - A map with no terrain (the mesh worlds such as Mygeeto and Utapau) still fields its hulls here. The flyers and
   gunships of such a map belong to the space battlefield below, as do those of every space map.
 - A vehicle's drawn parts are not part of the record (the simulation reads none): the preparation writes each

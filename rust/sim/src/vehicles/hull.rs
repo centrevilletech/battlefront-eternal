@@ -135,6 +135,8 @@ pub struct HoverClass {
     /// CollisionThreshold and CollisionScale (`crate::movement::soldier::contact_damage`).
     pub collision_threshold: [f64; 3],
     pub collision_scale: [f64; 3],
+    /// Water carries it (`FloatsOnWater`, on unless the class turns it off).
+    pub floats: bool,
     pub springs: Vec<Spring>,
 }
 
@@ -390,7 +392,7 @@ impl Hull {
             // The wall a probe and a spring both met hurts once.
             impact = v8math::max(impact, bottomed);
             w.enable_body(self.body, self.alive);
-            hover::hover_springs(self, dt, &compression);
+            hover::hover_springs(self, w, dt, &compression);
         } else {
             walker::walk_ground(self, w, dt, input, driving, old_yaw);
             // A wall can veto the walker's rotation. Do not bank the blocked

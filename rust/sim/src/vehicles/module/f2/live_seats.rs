@@ -785,7 +785,7 @@ impl SeatWorld for World<'_, '_> {
             }
     }
     // Vehicles.vacate uses the completed riderDropPoint at kill entry. Reuse
-    // the native sample, including the animal pelvis adjustment, rather than
+    // the native sample rather than
     // reading a scene node whose presentation frame may already differ.
     fn rider_drop(&mut self, _h: Holder, _index: usize, unit: u32) -> Option<Vector3> { let world_ctx = &mut *self.world_ctx;
             super::riders::drop_in(world_ctx, unit_ref(&world_ctx.units,unit))
