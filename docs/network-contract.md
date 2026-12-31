@@ -127,6 +127,10 @@ leaves out one of the six spring settings gets the original game's value instead
 of 0. In the stock games that is the AAC-1's roll damping. The wire layout is
 unchanged.
 
+**Riders of animals after Preview 506.** In `bfe-sim-69`, in both games, a rider's
+root stands on the saddle and his riding clip lifts his hips, so his hit shapes
+sit higher and he falls from there. The wire layout is unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire
