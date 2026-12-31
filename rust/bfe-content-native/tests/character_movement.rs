@@ -998,6 +998,40 @@ fn a_roll_straight_back_does_not_spin_and_keeps_its_clip() {
 }
 
 #[test]
+fn a_roll_straight_back_lies_backwards_and_the_body_comes_round_after() {
+    let (c, _) = stride_fixture(1.);
+    // Straight back with no motion to follow keeps the back key's half turn.
+    let still = State { velocity: [0.; 3], ..rolling(Direction::Backward, 0., 1) };
+    assert_eq!(c.tables.sample(&c.animation, &still, 0.).dive_turn, std::f64::consts::PI);
+    let mut arena = Arena::new(1, 5).unwrap();
+    let mut pose = arena.slot(0, 5);
+    let mut player = Player::default();
+    player.publish(&c, State { yaw: 0.7, ..State::default() }, &mut pose);
+    for tick in 1..=50 {
+        player.publish(&c, rolling(Direction::Backward, std::f64::consts::PI, tick), &mut pose);
+    }
+    let back = player.body_turn_at(50.);
+    assert!(back.abs() > 3.1, "{back}");
+    // The roll ends and he runs on forwards: the body comes back the short way,
+    // never turning further in a tick than the ease allows.
+    let mut before = back;
+    for tick in 51..=140u32 {
+        let run = State {
+            tick,
+            yaw: 0.7,
+            velocity: [0.7_f64.sin() * 6., 0., 0.7_f64.cos() * 6.],
+            ..State::default()
+        };
+        player.publish(&c, run, &mut pose);
+        let now = player.body_turn_at(f64::from(tick));
+        let step = (now - before).sin().atan2((now - before).cos()).abs();
+        assert!(step <= 8. / 60. + 1e-9, "tick {tick}: {step}");
+        before = now;
+    }
+    assert!(before.abs() < 0.01, "{before}");
+}
+
+#[test]
 fn a_completed_dive_blends_out_from_its_endpoint_between_ticks() {
     let (mut class, def) = stride_fixture(1.);
     let settings = json::parse(r#"{"movement":[{"values":["diveforward"],"children":[{"key":"BlendOutTime","values":[0.2]}]}]}"#).unwrap();
