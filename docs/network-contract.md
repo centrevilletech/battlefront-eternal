@@ -211,6 +211,12 @@ seizes and swallows soldiers on the host. Its state uses the existing
 animated prop fields. Reprepare the maps so both ends have its clips. The
 wire layout is unchanged.
 
+**Battlefront II auras and cover after Preview 508.** The host gives an
+aura's poison or buff only to soldiers its caster has a clear line to. Ground,
+scenery, craft and other soldiers on foot stop the line. Bots count only those
+soldiers when they decide to use one. The wire layout and the prepared files
+are unchanged.
+
 **Enhanced attacks after Preview 506.** Revision `bfe-sim-69` also changes how
 Enhanced bots attack a command post, in both games:
 - When enemies stop soldiers on the usual way to a post, a small group goes

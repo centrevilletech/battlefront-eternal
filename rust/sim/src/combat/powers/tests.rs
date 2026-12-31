@@ -2265,4 +2265,101 @@ mod live {
         }
         assert_eq!(host.blocked, vec![(a.others[0], Some(7))]);
     }
+
+    /// What an aura's test line meets: a wall shots pass does not stop it, one only shots meet
+    /// does, and so does a soldier on foot in the way.
+    #[test]
+    fn an_aura_is_stopped_by_what_stops_a_shot_and_by_the_soldier_in_front() {
+        use bfe_content::collision::mask;
+        let class = hero(&[RALLY]);
+        let t = tuning(100.0);
+        let reached = |wall: Option<u8>, between: bool| {
+            // A body whose hit shapes are made when asked for, as a spawned soldier's are.
+            let body = |z: f64| Unit { root_scale: 1.0, shapes: vec![Default::default(); 2], spheres_tick: -1.0, ..soldier(1.0, [0.0, 0.0, z], 0.0) };
+            let mut others = vec![body(6.5)];
+            if between {
+                others.push(body(4.5));
+            }
+            let mut a = arena(&class, soldier(1.0, [0.0; 3], 0.0), others);
+            if let Some(category) = wall {
+                let tree = crate::space::flight::install_bounds_box_tree(&mut a.w.collision, [-1.0, 0.0, 3.0], [1.0, 3.0, 3.4]);
+                a.w.collision.set_tree_masks(tree, &[category; 12]);
+                a.w.collision.world_new(tree, -1, -1);
+            }
+            cast(&mut a, 0, 20, &mut State::new(&t), &t);
+            let effects = world::effects_in(&a.w);
+            a.others.iter().map(|&k| effects.get(k).is_some()).collect::<Vec<_>>()
+        };
+        assert_eq!(reached(None, false), [true]);
+        assert_eq!(reached(Some(mask::SOLDIER), false), [true], "shots pass this wall");
+        assert_eq!(reached(Some(mask::ORDNANCE), false), [false], "shots stop at this one");
+        assert_eq!(reached(None, true), [false, true], "the nearer soldier stands in front of the farther");
+    }
+
+    #[test]
+    fn aura_poison_and_buffs_require_line_of_sight_through_solid_floors_and_walls() {
+        const VENOM: &str = r#"{"class":"inv_power_venom","base":"cannon","slot":4,"channel":1,
+         "ammo":4,"RoundsPerClip":"1","InitialSalvoDelay":"0.1","ShotDelay":"0.5",
+         "ordnance":{"base":"emitterordnance","Radius":"10","ConeLength":"0","ConeAngle":"120",
+         "ApplyOnOwnerIfOnOthers":"0","AffectFriends":"0","AffectEnemies":"1",
+         "DebuffDamageTimer":"2","DebuffDamageRate":"30","PlayEffectOnOwner":"inv_venom_fx"}}"#;
+        let class = hero(&[VENOM, RALLY]);
+        let mut a = arena(
+            &class,
+            soldier(1.0, [0.0, 0.0, 0.0], 0.0),
+            vec![
+                soldier(2.0, [4.0, 0.0, 0.0], 0.0),  // 0: same walkway, unobstructed (4 m)
+                soldier(2.0, [0.0, 4.0, 0.0], 0.0),  // 1: directly above, separated by solid floor (4 m)
+                soldier(2.0, [0.0, -4.0, 0.0], 0.0), // 2: directly below in open air (4 m)
+                soldier(2.0, [7.0, 4.0, 0.0], 0.0),  // 3: above and clear of the floor slab (8.06 m)
+                soldier(1.0, [0.0, 4.0, 0.0], 0.0),  // 4: ally directly above, separated by solid floor
+                soldier(1.0, [-4.0, 0.0, 0.0], 0.0), // 5: ally on same walkway, unobstructed
+            ],
+        );
+        // Solid bridge deck at y = 2.8..3.2 above the caster, covering x in [-1.5, 1.5], z in [-5, 5].
+        let tree = crate::space::flight::install_bounds_box_tree(&mut a.w.collision, [-1.5, 2.8, -5.], [1.5, 3.2, 5.]);
+        a.w.collision.world_new(tree, -1, -1);
+
+        let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+        let t = tuning(100.0);
+        let mut energy = State::new(&t);
+        let caster = a.caster;
+        press_as(&mut a, caster, kit, 0, 10, &mut energy, &t);
+
+        assert!(world::effects_in(&a.w).poisoned(a.others[0]).is_some(), "unobstructed enemy on same walkway is poisoned");
+        assert!(world::effects_in(&a.w).poisoned(a.others[1]).is_none(), "enemy above a solid floor must not be poisoned");
+        assert!(world::effects_in(&a.w).poisoned(a.others[2]).is_some(), "unobstructed enemy directly below is poisoned");
+        assert!(world::effects_in(&a.w).poisoned(a.others[3]).is_some(), "unobstructed enemy above clear of the floor is poisoned");
+
+        // Friendly buff aura also obeys static obstruction.
+        for _ in 0..35 {
+            world::forward_in(&mut a.w, &mut NoHost, caster.reference(), kit, Forward::default(), &mut energy, &t);
+            world::finish_tick_in(&mut a.w, 1.0 / 60.0);
+        }
+        press_as(&mut a, caster, kit, 1, 10, &mut energy, &t);
+        assert!(world::effects_in(&a.w).get(a.others[4]).is_none(), "ally behind a solid floor must not receive buff");
+        assert!(world::effects_in(&a.w).get(a.others[5]).is_some(), "unobstructed ally receives buff");
+
+        // A bot does not trigger poison when the only enemy in radius is behind a solid floor.
+        let mut bot_arena = arena(
+            &class,
+            soldier(1.0, [0.0, 0.0, 0.0], 0.0),
+            vec![soldier(2.0, [0.0, 4.0, 0.0], 0.0)],
+        );
+        let bot_tree = crate::space::flight::install_bounds_box_tree(&mut bot_arena.w.collision, [-5., 2.8, -5.], [5., 3.2, 5.]);
+        bot_arena.w.collision.world_new(bot_tree, -1, -1);
+        let bot_kit = world::powers_in(&bot_arena.w).unwrap().kit_of("inv_hero").unwrap();
+        let mut bot_energy = State::new(&t);
+        let bot_caster = bot_arena.caster;
+        let mut host = Host { guard: None, rolling: None, thrown: vec![] };
+        for _ in 0..30 {
+            let input = Forward { bot: true, ..Forward::default() };
+            world::forward_in(&mut bot_arena.w, &mut host, bot_caster.reference(), bot_kit, input, &mut bot_energy, &t);
+            world::finish_tick_in(&mut bot_arena.w, 1.0 / 60.0);
+        }
+        assert!(
+            world::powers_in(&bot_arena.w).unwrap().log().since(0).next().is_none(),
+            "bot must not waste poison on an enemy blocked by a solid floor"
+        );
+    }
 }

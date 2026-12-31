@@ -97,6 +97,10 @@ impl Streams {
     pub(crate) fn is_unavailable(&self, e: &Engine, segment: usize) -> bool { self.unavailable(e, segment) }
     pub(crate) fn first_playable(&self, e: &Engine, sound_id: usize) -> Option<usize> { self.first_playable_segment(e, sound_id) }
     pub fn has_active_sound(&self, sound: usize) -> bool { self.voices.iter().any(|v| v.active && v.sound == sound) }
+    /// Spatial state `(spatial, position, target_gain)` of the first active stream voice playing `sound`.
+    pub fn active_sound_spatial(&self, sound: usize) -> Option<(bool, Option<Point>, Option<f64>)> {
+        self.voices.iter().find(|v| v.active && v.sound == sound).map(|v| (v.spatial, v.position, v.target))
+    }
     pub(crate) fn stop_sound(&mut self, e: &mut Engine, sound: usize, fade: f64) {
         for id in 0..STREAM_VOICES {
             if self.voices[id].active && self.voices[id].sound == sound {
@@ -259,7 +263,8 @@ impl Streams {
         let sound = &e.sounds[options.ask.sound]; let definition = self.definitions[stream]; self.serial += 1;
         let gain = (sound.gain + sound.gain_dev * e.random.spread()).clamp(0.0, 1.0) * options.ask.gain;
         let pitch = (sound.pitch + sound.pitch_dev * e.random.spread()).max(0.01);
-        let spatial = options.spatial && options.ask.position.is_some() && sound.mode3d && definition.channels == 1;
+        let mode3d = sound.mode3d; let reverb = sound.reverb;
+        let spatial = options.spatial && options.ask.position.is_some() && mode3d && definition.channels == 1;
         let mut placement = Voice { mode3d: spatial, category: options.ask.category, position: options.ask.position, curve: options.ask.curve.unwrap_or(sound.curve), ..Voice::default() };
         for target in &mut placement.position_target { target.hold(0.0); } placement.send_target.hold(0.0); placement.pan_target.hold(0.0);
         self.voices[id] = Playing { generation: self.serial, active: true, sound: options.ask.sound, stream, category: options.ask.category, spatial,
@@ -267,6 +272,15 @@ impl Streams {
         let kind = match options.ask.category { VOICE => 1.0, MUSIC => 2.0, _ => 0.0 };
         e.commands.extend_from_slice(&[render::STREAM_BIND as f64, id as f64, definition.channels as f64, kind, spatial as u8 as f64]);
         e.commands.extend_from_slice(&[render::STREAM_GAIN as f64, id as f64, 0.0, 0.0, e.now, 1.0]);
+        if mode3d && e.swbf2_voice_scoring {
+            if let Some(position) = options.ask.position {
+                let (distance, span, local) = e.listener.place(position);
+                self.voices[id].target = Some(self.level(e, id) * self.voices[id].placement.curve.gain(distance));
+                if spatial {
+                    Self::place(e, id, &mut self.voices[id].placement, local, span, crate::engine::Shape::default(), reverb);
+                }
+            }
+        }
         self.fade_id(e, id, 1.0, options.fade); self.request(e, id, first);
         self.serial * STREAM_VOICES as u64 + id as u64
     }
