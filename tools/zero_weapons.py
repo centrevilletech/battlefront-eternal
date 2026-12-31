@@ -264,7 +264,7 @@ def loadout(props):
     return out
 
 
-def weapon_chain(archives, name):
+def weapon_chain(archives, name, *, turret=False):
     """A weapon class, its ordnance, and that ordnance's explosions, read from
     the first archive that defines each."""
     def find(tag, cname):
@@ -278,19 +278,38 @@ def weapon_chain(archives, name):
         ordnance = find(b"ordc", name or "")
         if not ordnance:
             return None
-        if ordnance["base"] == "emitterordnance":
+        base = ordnance["base"]
+        if base == "emitterordnance":
             # Damage at no charge and MaxDamage at full, kept apart.
-            return {"class": name, "base": ordnance["base"], **effective(ordnance, EMITTER, EMITTER_DEFAULTS, aliases={})}
-        props = effective(ordnance, ORDNANCE, {**ORDNANCE_DEFAULTS, **BASE_DEFAULTS.get(ordnance["base"], {})})
+            return {"class": name, "base": base, **effective(ordnance, EMITTER, EMITTER_DEFAULTS, aliases={})}
+        props = {**ORDNANCE_DEFAULTS, **BASE_DEFAULTS.get(base, {})}
+        # A bolt inherits the preceding step's properties. Resolve its
+        # explosion separately so the blast and target scales stay together.
+        levels = []
+        start = at = 0
+        pairs = ordnance["props"]
+        if turret and base == "bolt":
+            for i, (key, raw) in enumerate(pairs):
+                if key == "NextCharge":
+                    props = effective({"props": pairs[start:i]}, ORDNANCE, props)
+                    levels.append({"at": at, **round_at(name, base, props)})
+                    start, at = i + 1, _value(raw)
+        out = round_at(name, base, effective({"props": pairs[start:]}, ORDNANCE, props))
+        if levels:
+            levels.append({"at": at, **out})
+            out["chargeLevels"] = levels
+        return out
+
+    def round_at(name, base, props):
         # Only shells fall; bolts and bullets fly straight whatever Gravity says.
-        if ordnance["base"] not in SHELLS:
+        if base not in SHELLS:
             props.pop("Gravity", None)
         # OrdnanceBeamClass alone reads ImpactEffect and plays it
         # where the beam touches, each update; bolts, rounds and grenades
         # that name one ignore it.
-        if ordnance["base"] != "beam":
+        if base != "beam":
             props.pop("ImpactEffect", None)
-        out = {"class": name, "base": ordnance["base"], **props}
+        out = {"class": name, "base": base, **props}
         for key in ("ExplosionExpire", "ExplosionImpact"):
             explosion = find(b"expc", props.get(key) or "")
             if explosion:

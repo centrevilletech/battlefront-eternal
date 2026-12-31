@@ -277,6 +277,8 @@ pub struct HostOptions {
     /// Custom playlist entries, grouped by their original battle string.
     #[serde(default)]
     pub rotation_scenarios: bfe_online::scenario::Scenarios,
+    #[serde(default)]
+    pub map_vote: bfe_online::vote::MapVote,
     /// Optional session password from the host page: the server then admits only players who
     /// give it. It reaches `bfeserver` in its environment ([`PASSWORD_ENV`]) only: never written
     /// to `config.json` or any other file, never serialized, never printed.
@@ -464,7 +466,8 @@ impl Serialize for HostOptions {
             self.bot_hold.as_deref() == Some("countdown") && self.bot_hold_seconds.is_some_and(|n| (1..=60).contains(&n) && n != 10),
             !self.gameplay_rules.is_empty(),
         ];
-        let mut out = serializer.serialize_struct("HostOptions", 6 + optional.iter().filter(|written| **written).count())?;
+        let voting = self.map_vote != bfe_online::vote::MapVote::Off;
+        let mut out = serializer.serialize_struct("HostOptions", 6 + usize::from(voting) + optional.iter().filter(|written| **written).count())?;
         out.serialize_field("name", &self.name)?;
         out.serialize_field("mode", &self.mode)?;
         out.serialize_field("map", &self.map)?;
@@ -482,6 +485,7 @@ impl Serialize for HostOptions {
         }
         optional!(optional[0], "playlist", &self.playlist);
         optional!(optional[1], "rotationScenarios", &self.rotation_scenarios);
+        optional!(voting, "mapVote", &self.map_vote);
         out.skip_field("password")?;
         optional!(optional[2], "aiUnitsPerTeam", &self.ai_units_per_team);
         optional!(optional[3], "aiDifficulty", &self.ai_difficulty);
@@ -521,6 +525,7 @@ impl Default for HostOptions {
             relay: RelayPolicy::Auto,
             playlist: Vec::new(),
             rotation_scenarios: Default::default(),
+            map_vote: Default::default(),
             password: None,
             ai_units_per_team: None,
             ai_difficulty: None,
@@ -648,6 +653,9 @@ impl HostOptions {
                     .collect(),
             ),
         );
+        if self.map_vote != bfe_online::vote::MapVote::Off {
+            obj.insert("mapVote".into(), json!(self.map_vote));
+        }
         if !self.rotation_scenarios.is_empty() {
             obj.insert("rotationScenarios".into(), json!(self.rotation_scenarios));
         }

@@ -47,4 +47,5 @@ mod sockets;
 pub mod sponsor_logo;
 pub mod udp_peer;
 pub mod udp_server;
+pub mod vote;
 pub mod world_worker;

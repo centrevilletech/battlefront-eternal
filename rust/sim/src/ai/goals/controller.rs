@@ -322,6 +322,7 @@ impl Bot {
 /// A flag as the bots see it this tick (Capture the Flag).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlagView {
+    removed: bool,
     pub name: String,
     pub position: Vec3,
     pub carrier: Option<Ref<Character>>,
@@ -416,13 +417,14 @@ impl GoalController {
             let at_home = flag.carrier.is_none() && !flag.dropped;
             match self.flags.get_mut(index) {
                 Some(view) => {
+                    view.removed = flag.removed;
                     view.position = at(flag.position);
                     view.carrier = flag.carrier;
                     view.home_region = home_region;
                     view.home = at(flag.home());
                     view.at_home = at_home;
                 }
-                None => self.flags.push(FlagView { name: flag.name.clone(), position: at(flag.position), carrier: flag.carrier, home_region,
+                None => self.flags.push(FlagView { removed: flag.removed, name: flag.name.clone(), position: at(flag.position), carrier: flag.carrier, home_region,
                     home: at(flag.home()), at_home }),
             }
         }
@@ -609,7 +611,7 @@ impl GoalController {
             // A flag goal names its flag: a defense first, an offense second.
             let flag = match (row.kind, row.target, row.extra) {
                 (GoalKind::CtfDefense, GoalArg::Name(name), _) | (GoalKind::CtfOffense, _, GoalArg::Name(name)) => {
-                    self.flags.iter().position(|f| f.name.as_bytes().eq_ignore_ascii_case(name))
+                    self.flags.iter().position(|f| !f.removed && f.name.as_bytes().eq_ignore_ascii_case(name))
                 }
                 _ => None,
             };

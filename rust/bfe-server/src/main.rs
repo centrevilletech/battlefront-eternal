@@ -42,6 +42,9 @@ struct ServiceControl {
     restart_requested: AtomicBool,
     rotating: AtomicBool,
     battles: Mutex<Battles>,
+    /// The players are voting for the next battle, and the operator's SKIP has ended that.
+    voting: AtomicBool,
+    vote_closed: AtomicBool,
 }
 
 /// The rotation as configured and where it stands.
@@ -223,6 +226,11 @@ impl OperatorControl for ServiceControl {
                 local.hasten_match(READY_DELAY_MS);
                 return Ok(json!({"ok": true, "entry": rotation.outlook(config).next}));
             }
+        }
+        // While the players vote, it closes the vote: the choice so far comes next.
+        if step == Step::Skip && bfe_server::lobby::match_token(&local.query) == seen && self.voting.load(Ordering::Acquire) {
+            self.vote_closed.store(true, Ordering::Release);
+            return Ok(json!({"ok": true}));
         }
         // The world can end before the service loop schedules its successor.
         if !local.ready.load(Ordering::Acquire) || local.worker_stopped()
@@ -879,6 +887,8 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
         restart_requested: AtomicBool::new(false),
         rotating: AtomicBool::new(false),
         battles: Mutex::default(),
+        voting: AtomicBool::new(false),
+        vote_closed: AtomicBool::new(false),
     });
 
     // Bind loopback `/admin` and `/healthz` before launching the world so health probes work during `"setup"` and `"loading"`.
@@ -914,6 +924,8 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     // The announced battle, loading while the results of the one before are up.
     let mut preparing: Option<Preparing> = None;
     let mut prepared: Option<(String, PreparedBattle)> = None;
+    // The vote for it, before it is announced.
+    let mut voting: Option<rotation::vote::Voting> = None;
     while !SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
         let now = std::time::Instant::now();
         let restart = control.restart_requested.swap(false, Ordering::AcqRel);
@@ -924,6 +936,8 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             let previous = control.local.lock().unwrap_or_else(|e| e.into_inner()).take();
             drop(previous);
             (preparing, prepared) = (None, None);
+            voting = None;
+            control.voting.store(false, Ordering::Release);
             control.battles().rotation.abandon();
             control.rotating.store(false, Ordering::Release);
             if last_recovery.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60)) {
@@ -988,11 +1002,38 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|local| local.finished.load(Ordering::Acquire));
+        // The players choose first, where the host lets them. The operator's restart ends their vote.
+        let mut decision = rotation::vote::Decision::Scheduled;
+        if finished && !restart {
+            if voting.is_none() {
+                let battles = control.battles();
+                voting = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                    .and_then(|local| rotation::vote::Voting::new(local, &battles.config, &battles.rotation, now));
+                control.vote_closed.store(false, Ordering::Release);
+                control.voting.store(voting.is_some(), Ordering::Release);
+            }
+            if let Some(vote) = &mut voting {
+                let Some(choice) = vote.advance(now, control.vote_closed.load(Ordering::Acquire)) else {
+                    thread::sleep(Duration::from_millis(50));
+                    continue;
+                };
+                decision = choice;
+            }
+        }
+        voting = None;
+        // Reading the maps for a vote takes its time.
+        let now = std::time::Instant::now();
         // Schedule under the same lock as operator changes. Release it while loading the world.
         let mut battles = control.battles();
         let Battles { config, rotation } = &mut *battles;
         if !rotation.pending() && (restart || finished) {
-            match rotation.schedule(config, !restart, now) {
+            // The players' choice, or where they had none or it cannot be announced the rotation's own.
+            let voted = match decision {
+                rotation::vote::Decision::Selected(slot) if !restart => rotation.selected(config, slot, now).is_ok(),
+                _ => false,
+            };
+            let next = if voted { rotation.announced().ok_or_else(|| "No battle was scheduled".to_string()) } else { rotation.schedule(config, !restart, now) };
+            match next {
                 Ok(next) => {
                     control.rotating.store(true, Ordering::Release);
                     if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -1022,6 +1063,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 }
             }
         }
+        control.voting.store(false, Ordering::Release);
         if rotation.pending() {
             if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 if local.everyone_ready() && rotation.hasten(now + Duration::from_millis(READY_DELAY_MS.into())) {
@@ -1077,8 +1119,8 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             None => rotation.ready(now).cloned(),
         };
         drop(battles);
-        if let Some(next) = ready {
-            let prepared = prepared.take().filter(|(token, _)| *token == next.token).map(|(_, battle)| battle);
+        if let Some(mut next) = ready {
+            let mut prepared = prepared.take().filter(|(token, _)| *token == next.token).map(|(_, battle)| battle);
             *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
             // No old snapshot baseline or own-player mapping crosses rounds, but the game port
             // outlives the battle (the next battle takes it over), and so do the online
@@ -1087,37 +1129,57 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             if let Some(online) = online {
                 online.hold_relays();
             }
-            let port = control.local.lock().unwrap_or_else(|e| e.into_inner()).take().map(LocalDedicatedServer::hand_over);
-            match launch_match(
-                directory,
-                &next.config,
-                &operator,
-                &control,
-                started_at,
-                bfe_server::local_server::MatchStart::Announced {
-                    family: next.family, token: &next.token, query: &next.query,
-                },
-                (port, prepared),
-            ) {
-                Ok(()) => {
-                    control.battles().rotation.take_ready(now);
-                    active_config = next.config;
-                    eprintln!("battle rotation ready: query={}", next.query);
-                    let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
-                    if error.as_deref().is_some_and(|text| text.starts_with("waiting to start the next battle")) {
-                        *error = None;
+            let mut port = control.local.lock().unwrap_or_else(|e| e.into_inner()).take().map(LocalDedicatedServer::hand_over);
+            loop {
+                if next.voted && prepared.is_none() {
+                    // A later battle that went missing is no reason to refuse the chosen one.
+                    let _ = rotation::vote::keep_available(&mut next.config);
+                }
+                let started = launch_match(
+                    directory,
+                    &next.config,
+                    &operator,
+                    &control,
+                    started_at,
+                    bfe_server::local_server::MatchStart::Announced {
+                        family: next.family, token: &next.token, query: &next.query,
+                    },
+                    (port.take(), prepared.take()),
+                );
+                let err = match started {
+                    Ok(()) => {
+                        control.battles().rotation.take_ready(now);
+                        active_config = next.config;
+                        eprintln!("battle rotation ready: query={}", next.query);
+                        let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
+                        if error.as_deref().is_some_and(|text| text.starts_with("waiting to start the next battle")) {
+                            *error = None;
+                        }
+                        break;
+                    }
+                    Err(err) => err,
+                };
+                // The handover closed the old battle. Its registration still owns the
+                // game socket, which a restart from fault must be able to bind again.
+                let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).take();
+                if let Some(online) = online { online.close(); }
+                eprintln!("battle rotation admission failed: {err}");
+                // A battle the players voted for was not on the operator's schedule: one that could
+                // not be loaded beside the results, for want of memory, gives way to the schedule.
+                if next.voted {
+                    let mut battles = control.battles();
+                    let Battles { config, rotation } = &mut *battles;
+                    if let Some(other) = rotation.pass_over(config, now) {
+                        next = other.clone();
+                        rotation.postpone(now);
+                        eprintln!("battle rotation: {} comes instead", next.query);
+                        continue;
                     }
                 }
-                Err(err) => {
-                    // The handover closed the old battle. Its registration still owns the
-                    // game socket, which a restart from fault must be able to bind again.
-                    let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    if let Some(online) = online { online.close(); }
-                    *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".to_string();
-                    *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
-                    control.battles().rotation.abandon();
-                    eprintln!("battle rotation admission failed: {err}");
-                }
+                *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".to_string();
+                *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err);
+                control.battles().rotation.abandon();
+                break;
             }
             control.rotating.store(false, Ordering::Release);
         }
@@ -1420,6 +1482,8 @@ mod tests {
             restart_requested: AtomicBool::new(false),
             rotating: AtomicBool::new(false),
             battles: Mutex::default(),
+            voting: AtomicBool::new(false),
+            vote_closed: AtomicBool::new(false),
         };
         assert_eq!(control.status(), "running");
         control.stop();

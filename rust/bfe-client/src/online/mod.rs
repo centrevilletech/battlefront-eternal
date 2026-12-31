@@ -93,6 +93,7 @@ mod seat_view;
 pub mod roster;
 
 pub mod rotation;
+pub mod vote;
 
 mod sound_events;
 

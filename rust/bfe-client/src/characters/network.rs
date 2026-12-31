@@ -403,7 +403,8 @@ impl Clocks {
             self.melee_contact = Some(melee);
         }
     }
-    fn refresh_alert(&mut self, tick: u32) {
+    /// A shot, a new weapon, a charge or a zoomed sight raises the weapon again from `tick`.
+    pub(super) fn refresh_alert(&mut self, tick: u32) {
         if self.alert_from.is_none_or(|from| from < tick) {
             self.alert_from = Some(tick);
         }

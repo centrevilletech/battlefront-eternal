@@ -1131,7 +1131,7 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn object_state(&mut self, object: &ObjectHandle) -> RuleResult<ObjectState> {
         if let ObjectHandle::Flag(i) = object {
             let flag = self.ctf.as_deref().and_then(|c| c.flags.get(*i as usize)).ok_or(RuleError::StaleHandle)?;
-            return Ok(ObjectState { alive: true, team: Some(flag.team), health: None });
+            return Ok(ObjectState { alive: !flag.removed, team: Some(flag.team), health: None });
         }
         self.world.rule_objects().ok_or(RuleError::NotAvailable)?.state(self.s, object)
     }
@@ -1236,6 +1236,16 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     }
     fn kill_object(&mut self, object: &ObjectHandle) -> RuleResult<()> {
         match object {
+            // A killed flag goes back to its home region. One without such a
+            // region leaves play for good, whatever the mode.
+            ObjectHandle::Flag(i) if self.ctf().and_then(|c| c.flags.get(*i as usize)).is_some_and(|f| f.home_region.is_none()) => {
+                self.command()?;
+                let flag = self.ctf_mut().and_then(|c| c.flags.get_mut(*i as usize)).ok_or(RuleError::StaleHandle)?;
+                flag.removed = true;
+                flag.carrier = None;
+                flag.dropped = false;
+                Ok(())
+            }
             ObjectHandle::Flag(i) => self.reset_flag(*i),
             ObjectHandle::Post(SpawnPost::Post(post)) => {
                 self.command()?;

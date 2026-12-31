@@ -4,7 +4,7 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Online battles move on ten seconds after they end, or sooner once every player presses NEXT on the results.
+New: The countdown to the next online battle is now ten seconds, and shorter once every player presses NEXT on the results.
 New: Host a game and open MANAGE SERVER in the pause menu to skip, restart or change maps, kick a player or shut down (thanks Levia).
 New: Pause Battlefront II Instant Action on foot and open FAKE CONSOLE to restore health, ammo and energy, cool weapons or hide the HUD (thanks nalyDzzz).
 New: Enhanced bots in Battlefront II Conquest gather and push together when the way into a command post is held (thanks nalyDzzz).

@@ -16,6 +16,13 @@ pub struct ScenarioCaption {
     pub detail: String,
 }
 
+pub(crate) struct CardText {
+    pub title: String,
+    pub label: String,
+    pub battle: String,
+    pub rule: String,
+}
+
 #[derive(Debug)]
 pub struct NextMatch {
     pub query: String,
@@ -84,8 +91,7 @@ impl NextMatch {
     /// Descriptive text is optional. An invalid extension cannot refuse a valid battle or
     /// substitute the server's actual game, era, mode or rule.
     pub(super) fn read_scenario(&mut self, bytes: &[u8]) {
-        use crate::app::text_language::{caption, gameplay_rules, scenario_rule};
-        use bfe_online::{scenario::{Labels, LABEL_LENGTH, TITLE_LENGTH}, text::display_text};
+        use bfe_online::scenario::Labels;
         #[derive(serde::Deserialize)]
         struct Announcement {
             scenario: Labels,
@@ -96,11 +102,30 @@ impl NextMatch {
             return;
         }
         let Ok(Announcement { scenario }) = serde_json::from_slice(bytes) else { return };
-        let fields = bfe_content::mission::Query::parse(&self.query);
-        let second = self.family == bfe_family::GameFamily::Swbf2;
+        let CardText { title, label, battle: mut detail, rule } =
+            Self::caption(&self.query, self.family, &self.map, &self.side, &self.era, &scenario);
+        if !rule.is_empty() {
+            detail.push_str(" · ");
+            detail.push_str(&rule);
+        }
+        self.scenario = Some(ScenarioCaption { title, label, detail });
+    }
+
+    pub(crate) fn caption(
+        query: &str,
+        family: bfe_family::GameFamily,
+        map: &str,
+        side: &str,
+        era: &str,
+        scenario: &bfe_online::scenario::Labels,
+    ) -> CardText {
+        use crate::app::text_language::{caption, gameplay_rules, scenario_rule};
+        use bfe_online::{scenario::{LABEL_LENGTH, TITLE_LENGTH}, text::display_text};
+        let fields = bfe_content::mission::Query::parse(query);
+        let second = family == bfe_family::GameFamily::Swbf2;
         let game = if second { "BFII" } else { "BF" };
-        let era = match self.era.as_str() {
-            "" if matches!(self.side.as_str(), "rep" | "cis") => "CW",
+        let era = match era {
+            "" if matches!(side, "rep" | "cis") => "CW",
             "" => "GCW",
             era => era,
         };
@@ -113,7 +138,9 @@ impl NextMatch {
             .then(|| matches!(fields.get("heroes"), "1" | "true"));
         let captures = fields.get("limit").parse().ok()
             .filter(|n| matches!(mode, "ctf" | "1flag") && (1..=100_000).contains(n));
-        let rule = scenario_rule(heroes, captures);
+        let on = bfe_online::gameplay_rules::in_query(query);
+        let rule = [scenario_rule(heroes, captures), gameplay_rules(on.into_iter().map(|rule| (rule, true)))]
+            .into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
         let localized = |text: &str| {
             let upper = text.to_uppercase();
             let translated = caption(&upper);
@@ -121,19 +148,12 @@ impl NextMatch {
         };
         let mut name = bfe_online::scenario::display_title(&scenario.display_name);
         if name.is_empty() {
-            let default = if second { bfe_family::swbf2::map_title(&self.map) } else { bfe_family::swbf1::map_title(&self.map) };
-            name = display_text(&default.map_or_else(|| self.map.clone(), localized), TITLE_LENGTH);
+            let default = if second { bfe_family::swbf2::map_title(map) } else { bfe_family::swbf1::map_title(map) };
+            name = display_text(&default.map_or_else(|| map.to_string(), localized), TITLE_LENGTH);
         }
         let label = display_text(&scenario.label, LABEL_LENGTH);
-        let mut detail = format!("{game} · {} · {}", display_text(era, 12).to_uppercase(), display_text(&localized(mode_name), 36));
-        let on = bfe_online::gameplay_rules::in_query(&self.query);
-        for rule in [rule, gameplay_rules(on.into_iter().map(|rule| (rule, true)))] {
-            if !rule.is_empty() {
-                detail.push_str(" · ");
-                detail.push_str(&rule);
-            }
-        }
-        self.scenario = Some(ScenarioCaption { title: name, label, detail });
+        let battle = format!("{game} · {} · {}", display_text(era, 12).to_uppercase(), display_text(&localized(mode_name), 36));
+        CardText { title: name, label, battle, rule }
     }
 
     /// The announced battle's match token.

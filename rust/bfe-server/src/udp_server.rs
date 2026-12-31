@@ -735,6 +735,8 @@ pub struct UdpGameServer {
     pub announced_running: bool,
     /// Who the ended battle's results wait for (`next_battle`); None while a battle runs.
     pub next_battle: Option<crate::next_battle::Tally>,
+    /// The players of the ended battle are voting for the next one (`crate::vote`).
+    pub voting: bool,
     /// When the operator last asked who plays: the score table is read for him only then.
     stats_asked: Option<f64>,
     /// Sessions the transport closed during a flush or an explicit close (see `SendOnlySink`).
@@ -817,6 +819,7 @@ impl UdpGameServer {
             pending_match: None,
             announced_running: false,
             next_battle: None,
+            voting: false,
             stats_asked: None,
             closed_outside_poll: Vec::new(),
             start_instant: Instant::now(),
@@ -1724,6 +1727,15 @@ impl UdpGameServer {
         self.pending_match_event()
     }
 
+    /// Who the results of an ended battle wait for, by key and session: each player who was in it.
+    /// Not spectators, players sitting it out or those still joining.
+    pub fn played(&self) -> Vec<(String, u32)> {
+        self.peers.iter()
+            .filter(|(_, p)| p.session.started && !p.watching && p.sitting_out.is_none())
+            .map(|(id, p)| (id.clone(), p.peer.session_id))
+            .collect()
+    }
+
     /// Opens the wait for NEXT on the results of the ended battle: for each player who was in it.
     /// Spectators and players sitting it out are told the tally but not waited for.
     pub fn await_next_battle(&mut self, token: &str) {
@@ -1731,10 +1743,8 @@ impl UdpGameServer {
             tally.instead(token);
             return;
         }
-        let played = self.peers.iter()
-            .filter(|(_, p)| p.session.started && !p.watching && p.sitting_out.is_none())
-            .map(|(id, p)| (id.clone(), p.peer.session_id));
-        self.next_battle = Some(crate::next_battle::Tally::new(token, played));
+        let played = self.played();
+        self.next_battle = Some(crate::next_battle::Tally::new(token, played.into_iter()));
     }
 
     /// Brings the announced battle forward to `delay_ms` from now, and tells everyone.

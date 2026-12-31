@@ -508,7 +508,7 @@ impl Player {
         // A directional dive turns the whole body. Its turn and the gait's
         // travel angle are alternative targets for the same lower-body yaw.
         let dive = if sample.action.is_none() {
-            sample.motion.turn
+            sample.dive_turn
         } else {
             0.
         };
@@ -523,7 +523,16 @@ impl Player {
         let share = 1. - 0.75_f64.powf(30. * advance);
         let toward = |old: f64, target: f64| {
             if previous.is_some() {
-                old + ((target - old) * share).clamp(-8. * advance, 8. * advance)
+                // A roll takes the short way round: straight back lies on either side of a half turn. A
+                // stride never does, so its legs always swing past the front.
+                let short = |angle: f64| {
+                    if s.roll.is_some() && angle.abs() > std::f64::consts::PI {
+                        angle - angle.signum() * std::f64::consts::TAU
+                    } else {
+                        angle
+                    }
+                };
+                short(old + (short(target - old) * share).clamp(-8. * advance, 8. * advance))
             } else {
                 target
             }
@@ -838,6 +847,20 @@ impl Player {
         Self::write_world_and_palette(c, &root, pose);
         self.placed = Some((tick, seat, Some(q_key), root));
         root
+    }
+
+    /// How far a roll has turned the whole body off the facing at `tick`, radians to the left.
+    pub fn body_turn_at(&self, tick: f64) -> f64 {
+        let (left, right, a) = self.bracket(tick);
+        let from = self.body_turn[left];
+        // The short way round, as the drawn pose takes it: either side of a half turn.
+        let mut by = self.body_turn[right] - from;
+        if by > std::f64::consts::PI {
+            by -= std::f64::consts::TAU;
+        } else if by < -std::f64::consts::PI {
+            by += std::f64::consts::TAU;
+        }
+        from + a * by
     }
 
     fn build_model_space(&self, c: &Class, tick: f64, pose: &mut Pose) {

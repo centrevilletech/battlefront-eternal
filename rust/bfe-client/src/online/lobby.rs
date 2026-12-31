@@ -96,6 +96,7 @@ pub struct Lobby {
     pub board: Option<Board>,
     pub chat: bfe_battle_ui::ChatLog,
     pub next: Option<super::rotation::NextMatch>,
+    pub voting: super::vote::Voting,
     // The server's pings not answered yet, oldest first. A peer the server
     // has not started is closed as silent after three minutes, so a client
     // sitting a long match out stays only by answering them.
@@ -108,7 +109,7 @@ pub const NOT_IN_BATTLE: &str = "the server sent a battle to a client sitting it
 impl Lobby {
     /// The lobby of the match `token` of `mode`, as discovery described it.
     pub fn new(token: &str, mode: &str) -> Self {
-        Self { token: token.into(), mode: mode.into(), plan: None, notice: None, board: None, chat: bfe_battle_ui::ChatLog::new(), next: None, pongs: std::collections::VecDeque::new() }
+        Self { token: token.into(), mode: mode.into(), voting: super::vote::Voting::new(token), plan: None, notice: None, board: None, chat: bfe_battle_ui::ChatLog::new(), next: None, pongs: std::collections::VecDeque::new() }
     }
     /// The checked plan of the match: from now on its records are read.
     pub fn admit(&mut self, plan: bfe_sim::wire::revisions::Plan) { self.plan = Some(plan); }
@@ -153,9 +154,12 @@ impl Lobby {
                 self.pongs.push_back(time);
             }
             Some("chat") => super::chat::receive(bytes, &mut self.chat, now)?,
+            Some("map-ballot") => self.voting.receive(bytes, now),
             Some("match") => {
+                self.voting.announced(bytes);
                 let query = message.get("query").and_then(Value::as_str).ok_or(INVALID)?.to_string();
                 super::rotation::NextMatch::announce(&mut self.next, query, message.get("delayMs").and_then(Value::as_f64), now)?;
+                if let Some(next) = &mut self.next { next.read_scenario(bytes); }
             }
             Some("entity-registry" | "welcome" | "gameplay-events" | "entity-edge-results" | "input-ack") => return Err(NOT_IN_BATTLE.into()),
             _ => {}

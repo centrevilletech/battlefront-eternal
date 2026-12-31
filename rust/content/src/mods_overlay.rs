@@ -579,6 +579,7 @@ pub const MEASURE_DIR: &str = ".overlay-measure";
 /// dropped or cleared.
 pub struct MeasureOverlays {
     dir: PathBuf,
+    checked: std::cell::RefCell<BTreeMap<PathBuf, ModRecord>>,
 }
 
 impl MeasureOverlays {
@@ -599,7 +600,20 @@ impl MeasureOverlays {
                 }
             }
         }
-        Self { dir }
+        Self { dir, checked: Default::default() }
+    }
+
+    /// One rotation or play check can compose many maps with the same
+    /// layers. Keep successful checks for that operation only, even as its
+    /// temporary roots are cleared between maps. A new battle checks afresh.
+    pub(crate) fn prepared_dir(&self, mods: &Path, record: &ModRecord) -> Option<PathBuf> {
+        let dir = record.prepared_dir(mods, record.prepared_generation?);
+        if self.checked.borrow().get(&dir) == Some(record) {
+            return Some(dir);
+        }
+        let checked = record.active_prepared_dir(mods)?;
+        self.checked.borrow_mut().insert(checked.clone(), record.clone());
+        Some(checked)
     }
 
     /// [`compose_root_held`] into this folder; an error is the caller's (a measure must not read the

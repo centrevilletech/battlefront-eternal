@@ -86,6 +86,8 @@ pub const STAND_HANG: f64 = 1.0;
 
 /// One flag of the battle.
 pub struct Flag {
+    /// A mission can remove a placed flag without renumbering the other script handles.
+    pub(crate) removed: bool,
     pub name: String,
     pub team: f64,
     home: [f64; 3],
@@ -211,6 +213,7 @@ impl Ctf {
         let flags = flags
             .into_iter()
             .map(|f| Flag {
+                removed: false,
                 name: f.name,
                 team: f.team,
                 home: f.home,
@@ -263,6 +266,7 @@ impl Ctf {
     pub(crate) fn digest_into(&self, h: &mut crate::battle::script::state::MissionDigest) {
         h.field(&(self.gameplay, self.space));
         for f in &self.flags {
+            if f.removed { h.field(&f.name); continue; }
             h.field(&(f.team, f.position, f.carrier, f.dropped, f.dropped_left, f.hold_left, f.allow_team_pickup, f.home_region));
             h.field(&(&f.geometry, &f.carried_geometry));
         }
@@ -278,7 +282,7 @@ impl Ctf {
 
     /// A flag by its name, ignoring ASCII case.
     pub fn flag(&self, name: &[u8]) -> Option<u32> {
-        self.flags.iter().position(|f| f.name.as_bytes().eq_ignore_ascii_case(name)).map(|i| i as u32)
+        self.flags.iter().position(|f| !f.removed && f.name.as_bytes().eq_ignore_ascii_case(name)).map(|i| i as u32)
     }
 
     /// Watch a region (or stop): a region activated again reports everyone in it anew.
@@ -301,6 +305,7 @@ impl Ctf {
     /// area's centre only when a single active region outside home contains it.
     pub(super) fn marked_gate(&self, position: [f64; 3]) -> Option<[f64; 3]> {
         let [flag] = self.flags.as_slice() else { return None };
+        if flag.removed { return None; }
         let mut gates = self.regions.iter().enumerate().filter(|(i, region)| {
             region.active && Some(*i as u32) != flag.home_region && self.contains(*i as u32, position)
         });
@@ -371,7 +376,7 @@ impl Ctf {
             }
         }
         for index in 0..self.flags.len() {
-            if self.flags[index].carrier.is_some() {
+            if self.flags[index].removed || self.flags[index].carrier.is_some() {
                 continue;
             }
             let flag = &self.flags[index];
