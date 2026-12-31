@@ -934,15 +934,15 @@ fn aimed_nodes(properties: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
-/// The bank's clips of a walker bound to its rig, written as the hull pipeline's animation record
+/// The bank's clips of a walker or a flyer (`actions`) bound to its rig, written as the hull pipeline's animation record
 /// (each clip's floats appended to `floats`). The clips leave out the nodes the guns turn and slide
 /// (`aimed`): those start from the model's own rest pose, and only the aim and the recoil move them,
 /// as the 2005 game draws them. A walker's clips do not always fit its model there: the AT-TE's
 /// keep its main cannon's barrel node metres from the turret it sits on, and the AT-AT's key its
 /// head and chin guns half a turn round.
-fn walker_animation(bank_name: &str, bank: &Bank, bones: &[String], aimed: &[String], floats: &mut Vec<f32>) -> Option<(Clips, Value)> {
+fn hull_animation(actions: &[&str], bank_name: &str, bank: &Bank, bones: &[String], aimed: &[String], floats: &mut Vec<f32>) -> Option<(Clips, Value)> {
     let names: HashMap<String, Vec<String>> =
-        WALKER_ACTIONS.iter().map(|name| (zero_hash::crc_hex(name), vec![(*name).to_string()])).collect();
+        actions.iter().map(|name| (zero_hash::crc_hex(name), vec![(*name).to_string()])).collect();
     let (mut clips, stats) = load_clips_by_crc(&bank.meta, &bank.floats, &[bank_name.to_string()], bones, &names).ok()?;
     if stats.banks.is_empty() {
         return None;
@@ -954,7 +954,7 @@ fn walker_animation(bank_name: &str, bank: &Bank, bones: &[String], aimed: &[Str
     }
     let mut written: Vec<(Rc<str>, Value)> = Vec::new();
     let mut fps = 30.0;
-    for clip in clips.list.iter().filter(|c| WALKER_ACTIONS.contains(&c.name.as_str())) {
+    for clip in clips.list.iter().filter(|c| actions.contains(&c.name.as_str())) {
         fps = clip.fps;
         let offset = floats.len();
         floats.extend_from_slice(clip.data());
@@ -1113,7 +1113,7 @@ fn target_parts(pairs: &[(String, String)], model: &Swbf2VehicleModel) -> Vec<Va
         .collect()
 }
 
-/// One class's record, the name of its model and, for a walker, its animation record.
+/// One class's record, the name of its model and, for a walker or flyer, its animation record.
 struct Built {
     record: Value,
     model: String,
@@ -1175,11 +1175,18 @@ fn class_record(
         .map_or(Value::Null, crate::battle::coerce_swbf2_explosion);
     let walking = matches!(base, "walker" | "commandwalker");
     let (mut fx, mut animation, mut final_explosion) = (obj(vec![]), None, None);
+    let bank_name = body.settings.get("AnimationName").and_then(Value::as_str).unwrap_or(&model).to_ascii_lowercase();
+    let mut clips = |actions: &[&str], pack_model: &Swbf2VehicleModel, aimed: &[String]| {
+        let bones: Vec<String> = pack_model.skeleton.iter().map(|j| j.name.to_ascii_lowercase()).collect();
+        bank.and_then(|b| hull_animation(actions, &bank_name, b, &bones, aimed, floats))
+    };
+    if base == "flyer" {
+        // Its landing gear, gear doors and S-foils.
+        animation = pack.collision_model_for(name).and_then(|m| clips(&["takeoff"], m, &[]));
+    }
     if walking {
         let pack_model = pack.collision_model_for(name)?;
-        let bones: Vec<String> = pack_model.skeleton.iter().map(|j| j.name.to_ascii_lowercase()).collect();
-        let bank_name = body.settings.get("AnimationName").and_then(Value::as_str).unwrap_or(&model).to_ascii_lowercase();
-        let clips = bank.and_then(|b| walker_animation(&bank_name, b, &bones, &aimed_nodes(&pairs), floats));
+        let clips = clips(&WALKER_ACTIONS, pack_model, &aimed_nodes(&pairs));
         let speed = body.settings.get("AnimationSpeed").and_then(Value::as_str).and_then(leading_number).unwrap_or(1.0);
         fx = walker_fx(&pairs, clips.as_ref().map(|(c, _)| c), speed, pack_model);
         animation = clips;
@@ -2175,6 +2182,22 @@ mod tests {
     }
 
     #[test]
+    fn a_flyer_brings_the_takeoff_clip_that_moves_its_gear() {
+        let unit = crate::json::parse(r#"{"base":"flyer","properties":[["FlyerSection","BODY"],["AnimationName","Glider"],["MaxSpeed","50"]]}"#).unwrap();
+        let pack = Swbf2VehiclePack::from_value(&crate::json::parse(r#"{"version":1,"classes":{"kite":{"model":"rig"}},"models":{"rig":{
+            "skeleton":[{"name":"dummyroot"},{"name":"foil","parent":0}],"primitives":[]}}}"#).unwrap(), "test").unwrap();
+        let bank = Bank { meta: crate::json::parse(&format!(
+            r#"{{"fps":30,"banks":{{"glider":{{"clips":[{{"crc":"{}","frames":2,"offset":0,"flags":0,"tracks":["{}"]}}]}}}}}}"#,
+            zero_hash::crc_hex("takeoff"), zero_hash::crc_hex("foil"))).unwrap(), floats: Rc::from(vec![0.5f32; 14]) };
+        let mut floats = Vec::new();
+        let built = class_record("kite", &unit, pack.class("kite").unwrap(), &pack, Some(&bank), None, &mut floats, true).unwrap();
+        let (clips, _) = built.animation.expect("its gear clip");
+        assert_eq!(clips.get("takeoff").unwrap().tracks, [1.0]);
+        assert_eq!(floats.len(), 14);
+        assert!(class_record("kite", &unit, pack.class("kite").unwrap(), &pack, None, None, &mut Vec::new(), true).unwrap().animation.is_none());
+    }
+
+    #[test]
     fn a_walkers_clips_leave_the_nodes_its_guns_turn_and_slide_to_the_aim() {
         let props = pairs(&[
             ("WALKERSECTION", "BODY"),
@@ -2199,7 +2222,7 @@ mod tests {
         .unwrap();
         let bank = Bank { meta, floats: Rc::from(vec![0.5f32; bones.len() * 7]) };
         let mut floats = Vec::new();
-        let (clips, record) = walker_animation("zed_walker", &bank, &bones, &aimed, &mut floats).expect("the walker's bank");
+        let (clips, record) = hull_animation(&WALKER_ACTIONS, "zed_walker", &bank, &bones, &aimed, &mut floats).expect("the walker's bank");
         // The root, the leg and a chunk's bone keep their keys; the turret, its aimer, its barrel and
         // the nose gun are left to the aim.
         let kept = [0.0, -1.0, -1.0, -1.0, -1.0, 5.0, 6.0];

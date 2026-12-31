@@ -1379,7 +1379,8 @@ constructs its hulls as a 2004 battle does, after the 2005 props' bodies.
   the same rules the 2004 import follows (the earliest value of a setting wins, a seat's camera and aim keys are
   replaced by later ones). A hover's springs come from its `AddSpringBody` keys. A walker's leg pairs, the
   bottom of each foot, its dying (the death clip's length and the effects played over it) and its final blast
-  come from its keys and its model's primitives; its clips come from its side's animation bank.
+  come from its keys and its model's primitives; its clips come from its side's animation bank. A terrain
+  flyer's landing gear and S-foils use the same bank's `takeoff` clip.
 - A `CHUNKSECTION` only says which piece of debris the `Chunk*` keys after it describe. A hover's or walker's
   other keys count wherever they stand: a class may name its speed, camera, legs and weapons after its debris.
 - A map with no terrain (the mesh worlds such as Mygeeto and Utapau) still fields its hulls here. The flyers and
