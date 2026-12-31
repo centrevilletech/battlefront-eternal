@@ -67,6 +67,8 @@ impl Loose {
 pub struct History {
     /// The look the newest command has not taken (see [`Loose`]).
     pub loose: Loose,
+    /// The tick of the newest correction; before the first, none is covered.
+    pub corrected_tick: f64,
     rows: [ClientCommand; COMMANDS],
     looks: [ClientLook; COMMANDS],
     flights: [ClientFlightCommand; COMMANDS],
@@ -97,6 +99,7 @@ impl Default for History {
     fn default() -> Self {
         Self {
             loose: Loose::default(),
+            corrected_tick: f64::NEG_INFINITY,
             rows: std::array::from_fn(|_| ClientCommand::default()),
             looks: std::array::from_fn(|_| ClientLook::default()),
             flights: std::array::from_fn(|_| ClientFlightCommand::default()),
@@ -121,6 +124,7 @@ impl Default for History {
 impl History {
     pub fn clear(&mut self) {
         self.loose = Loose::default();
+        self.corrected_tick = f64::NEG_INFINITY;
         self.at = 0;
         self.count = 0;
         self.held = 0;
@@ -376,6 +380,20 @@ impl History {
             phase.looks[n * l::STRIDE + l::X] = self.looks[index].x;
             phase.looks[n * l::STRIDE + l::Y] = self.looks[index].y;
         }
+    }
+    /// [`History::preview`] for a gun that turns by its speed in time. While a stick or key is held
+    /// only every second command is sent, so the newest correction can cover the tick of a command
+    /// that no receipt names yet. The gun has turned that tick already: the command gives only its
+    /// mouse counts, to the first command after the correction.
+    pub fn preview_ahead(&self, phase: &mut bfe_presentation::network::preview::Phase) {
+        use bfe_presentation::network_layout::{net_preview_command as c, net_preview_frame as f};
+        self.preview(phase);
+        let count = phase.frame[f::COMMANDS] as usize;
+        let covered = (0..count.saturating_sub(1)).take_while(|n| self.rows[(self.at + n) % COMMANDS].tick <= self.corrected_tick).count();
+        phase.commands.copy_within(covered * c::STRIDE..count * c::STRIDE, 0);
+        phase.commands[c::LOOK_AT] = 0.;
+        phase.commands[c::LOOK_COUNT] = covered as f64 + 1.;
+        phase.frame[f::COMMANDS] = (count - covered) as f64;
     }
     // Frame-relative offsets describe the look spans too. No per-command
     // callback, string key or intermediate object reaches the replay owner.
@@ -1139,6 +1157,10 @@ impl Replay {
         } else {
             own.zoom.max(1.)
         }
+    }
+    /// Whether the own soldier, on foot, looks through a zoomed weapon.
+    pub(crate) fn zoomed_on_foot(&self, own: &super::receiver::Own) -> bool {
+        own.alive && own.mount.is_none() && !own.walker && own.remote.is_none() && self.display_zoom(own) > 1.
     }
     /// The local world still publishes the parked soldier while his droid is
     /// out. Keep that pose for drawing him, but let the pilot keep his aim.
@@ -2069,6 +2091,30 @@ mod loose_tests {
 
     // Raising a 4x scope: the prediction is zoomed at once, the server's answer is still 1x.
     // The frames before the next tick must turn at the scope's speed, as that tick will.
+    #[test]
+    fn only_a_living_soldier_on_his_feet_is_zoomed_on_foot() {
+        let dir = std::env::temp_dir().join(format!("bfe-client-zoom-on-foot-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = Replay::new(&content).unwrap();
+        let own = super::super::receiver::Own { alive: true, zoom: 2., ..Default::default() };
+        assert!(replay.zoomed_on_foot(&own));
+        for other in [
+            super::super::receiver::Own { zoom: 1., ..own },
+            super::super::receiver::Own { alive: false, ..own },
+            super::super::receiver::Own { walker: true, ..own },
+            super::super::receiver::Own { mount: Some((1, 1, 0)), ..own },
+        ] {
+            assert!(!replay.zoomed_on_foot(&other));
+        }
+        // His own press shows before the server answers it.
+        replay.predicted_zoom = Some(1.);
+        assert!(!replay.zoomed_on_foot(&own));
+        drop(content);
+        let _ = std::fs::remove_dir_all(dir);
+    }
     #[test]
     fn the_loose_look_is_divided_by_the_predictions_zoom() {
         assert_eq!(look_zoom(Some(4.), 1.), 4.);

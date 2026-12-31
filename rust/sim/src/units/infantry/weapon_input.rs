@@ -355,8 +355,21 @@ mod tests {
             combat.selected = selected;
             assert_eq!(stealth_field_put_away(&combat.weapons, combat.selected, &defs), away, "{selected:?}");
         }
+        // A mod's class can carry a second field beside the one it inherits: either one takes the
+        // press, and with either in hand the field is not put away.
+        let second = combat.weapons[1].clone();
+        combat.weapons.push(second);
+        for (selected, away) in [([1., 0.], false), ([2., 0.], false), ([0., 0.], true)] {
+            combat.selected = selected;
+            assert_eq!(stealth_field_put_away(&combat.weapons, combat.selected, &defs), away, "{selected:?}");
+            unit.intent.next_primary = false;
+            unit.intent.buttons = [1., 0.];
+            unit.controls.pressed = vec![true, false];
+            let (_, _, cloak) = mask_special_actions(&mut combat, &mut unit, &defs, false, &[]);
+            assert_eq!(cloak, !away, "{selected:?}");
+        }
         // A soldier who carries no field has none to put away.
-        combat.weapons.remove(1);
+        combat.weapons.retain(|weapon| !stealth_field(defs.class(weapon.def)));
         combat.selected = [0., 0.];
         assert!(!stealth_field_put_away(&combat.weapons, combat.selected, &defs));
     }

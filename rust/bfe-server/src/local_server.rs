@@ -11,6 +11,7 @@ use bfe_transport::crypto::random;
 use bfe_transport::layout::{close_code, network_contract};
 use serde_json::{json, Map, Value};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, RwLock};
@@ -481,6 +482,8 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             for ev in events {
                 match ev {
                     WorldPeerEvent::Joined { id, name, plan, spectator, seed, .. } => {
+                        // While the finished battle's players vote, a newcomer waits to hear the winner with them.
+                        if u.voting { continue; }
                         // The battle is over and the next one is announced: the finished
                         // world has no spawn for a newcomer, so send it on to the next battle.
                         if let Some(next) = u.joiner_match_event() {
@@ -776,6 +779,8 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             for ev in events {
                 match ev {
                     WorldPeerEvent::Joined { id, name, plan, spectator, seed, .. } => {
+                        // While the finished battle's players vote, a newcomer waits to hear the winner with them.
+                        if u.voting { continue; }
                         if let Some(next) = u.joiner_match_event() {
                             u.send_events(&id, &next);
                             continue;
@@ -1042,6 +1047,137 @@ pub(crate) fn check_world(config: ServerConfig) -> Result<(), String> {
     }).map_err(|e| e.to_string())?.join().map_err(|_| "The battle check stopped unexpectedly.")?
 }
 
+/// What a loaded 2005 world gives its start: the content digest, what the signed answer tells of
+/// the content, and the record table. A 2004 world gives none of them.
+type LoadedWorld = Option<(String, Option<Value>, bfe_sim::wire::revisions::Table)>;
+
+/// A battle thread whose world is loading or loaded, and which runs it once it is given its loop.
+/// Dropped before that, the thread ends and frees the world.
+struct BattleThread {
+    ready: Arc<AtomicBool>,
+    loaded: mpsc::Receiver<Result<LoadedWorld, String>>,
+    go: Sender<WorldLoop>,
+    thread: JoinHandle<()>,
+}
+
+impl BattleThread {
+    fn spawn(root: &Path, family: bfe_family::GameFamily, query: &str, config: &ServerConfig, state_bytes_per_second: usize) -> Result<Self, String> {
+        let (init_tx, loaded) = mpsc::sync_channel::<Result<LoadedWorld, String>>(1);
+        let (go, go_rx) = mpsc::channel::<WorldLoop>();
+        let ready = Arc::new(AtomicBool::new(false));
+        let running = Arc::clone(&ready);
+        let (root, query) = (root.to_path_buf(), query.to_owned());
+        let (gate, enforce_view_limits, distance_pilot) = (config.gate, config.enforce_view_limits, config.distance_pilot);
+        // A mission's callbacks re-enter the script interpreter, which a
+        // debug build gives up to 4 MiB of stack.
+        let thread = thread::Builder::new().name("battle".into()).stack_size(4 << 20).spawn(move || {
+            let mut w = match NativeWorldHost::load_battle(&root, family, &query, 1, gate) {
+                Ok(host) => host,
+                Err(e) => {
+                    let _ = init_tx.send(Err(e));
+                    return;
+                }
+            };
+            w.enforce_view_limits = enforce_view_limits;
+            w.set_state_budget(state_bytes_per_second as f64);
+            let loaded = if family == bfe_family::GameFamily::Swbf2 {
+                let Some(records) = w.record_table() else {
+                    let _ = init_tx.send(Err("the Battlefront II battle's record table was not admitted".into()));
+                    return;
+                };
+                Some((w.fingerprint.clone(), w.content_data.clone(), records))
+            } else {
+                let session = w.publication_session;
+                let _ = w.context.owned(|world| world.measure_distance_filter(session, distance_pilot));
+                None
+            };
+            running.store(w.world_admitted, Ordering::Release);
+            let _ = init_tx.send(Ok(loaded));
+            let Ok(state) = go_rx.recv() else { return };
+            let _on_exit = BattleReadiness(&running);
+            match family {
+                bfe_family::GameFamily::Swbf1 => released_world_loop(&mut w, state),
+                bfe_family::GameFamily::Swbf2 => swbf2_world_loop(&mut w, state),
+            }
+        }).map_err(|e| format!("world thread failed to start: {e}"))?;
+        Ok(Self { ready, loaded, go, thread })
+    }
+
+    /// Waits until the world is loaded.
+    fn loaded(&self) -> Result<LoadedWorld, String> {
+        self.loaded.recv().map_err(|e| format!("world thread failed to initialize: {e}"))?
+    }
+}
+
+/// The announced battle, loaded while the results of the one before are still up. It holds no
+/// port and is told to nobody until [`LocalDedicatedServer::start_match`] runs it.
+pub struct PreparedBattle {
+    checked: crate::config::CheckedContent,
+    root_hold: Option<bfe_content::mods::OverlayHold>,
+    /// The mods in force when it was loaded: with others, it is not the battle announced any more.
+    mods: Vec<bfe_content::mods::ModRecord>,
+    query: String,
+    /// A 2004 battle's released and play digests.
+    digests: Option<(String, Option<Value>)>,
+    world: LoadedWorld,
+    battle: BattleThread,
+}
+
+impl PreparedBattle {
+    /// Checks and loads the announced battle `config` starts with, as its start would.
+    pub fn load(config: &ServerConfig, start: MatchStart<'_>) -> Result<Self, String> {
+        let state_bytes_per_second = check_state_budget(Some(config.state_bytes_per_second))?;
+        let mods = config.rotation_mods();
+        let (checked, root_hold) = config.check_first_held()?;
+        let query = start.query(checked.family, &checked.first_query, config)?;
+        // Measured into the caches the start reads.
+        crate::browser_info::declared_mods(config, &mods);
+        let digests = match checked.family {
+            bfe_family::GameFamily::Swbf1 => Some(released_digests(&checked, &query)?),
+            bfe_family::GameFamily::Swbf2 => None,
+        };
+        let battle = BattleThread::spawn(&checked.root, checked.family, &query, config, state_bytes_per_second)?;
+        let world = battle.loaded()?;
+        Ok(Self { checked, root_hold, mods, query, digests, world, battle })
+    }
+}
+
+/// A battle whose content is checked, and what is loaded of it already.
+struct AdmittedBattle {
+    checked: crate::config::CheckedContent,
+    digests: Option<(String, Option<Value>)>,
+    battle: Option<(BattleThread, LoadedWorld)>,
+}
+
+/// A next battle being loaded on a thread of its own.
+pub struct Preparing {
+    pub token: String,
+    thread: JoinHandle<Result<PreparedBattle, String>>,
+}
+
+impl Preparing {
+    pub fn start(config: &ServerConfig, family: bfe_family::GameFamily, token: &str, query: &str) -> Result<Self, String> {
+        let (config, name, query) = (config.clone(), token.to_owned(), query.to_owned());
+        let thread = thread::Builder::new().name("next-battle".into()).spawn(move || {
+            PreparedBattle::load(&config, MatchStart::Announced { family, token: &name, query: &query })
+        }).map_err(|e| format!("next battle's thread failed to start: {e}"))?;
+        Ok(Self { token: token.to_owned(), thread })
+    }
+
+    pub fn done(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    pub fn take(self) -> Result<PreparedBattle, String> {
+        self.thread.join().map_err(|_| "its loading stopped unexpectedly".to_string())?
+    }
+}
+
+/// The 64-hex content fingerprint of a 2004 battle (`fingerprint::hash`), and its play digest.
+fn released_digests(checked: &crate::config::CheckedContent, query: &str) -> Result<(String, Option<Value>), String> {
+    Ok((crate::config::battle_digest(&checked.root, checked.family, query)?, crate::config::battle_play(&checked.root, checked.family, query)))
+}
+
 impl LocalDedicatedServer {
     /// Starts the local dedicated server (`export async function startLocalServer`).
     pub fn start<B, S>(
@@ -1059,7 +1195,7 @@ impl LocalDedicatedServer {
 
     /// Starts a fresh round, or the round the service's `rotate` announced:
     /// that one must be the game and the exact query the rotation now names,
-    /// or nothing starts.
+    /// or nothing starts. A `prepared` battle is used if it still is the one announced.
     pub fn start_match<B, S>(
         config: &ServerConfig,
         identity: &ServerIdentity,
@@ -1067,21 +1203,26 @@ impl LocalDedicatedServer {
         on_score: S,
         start: MatchStart<'_>,
         port: Option<GamePort>,
+        prepared: Option<PreparedBattle>,
     ) -> Result<Self, String>
     where
         B: Fn(&str) -> bool + Send + Sync + 'static,
         S: Fn(&str, &str, &str, i64, i64, i64) + Send + Sync + 'static,
     {
-        let token = match start {
-            MatchStart::New(token) => token,
-            MatchStart::Announced { family, token, .. } => {
+        let (token, prepared) = match start {
+            MatchStart::New(token) => (token, None),
+            MatchStart::Announced { family, token, query } => {
                 config.gate.require(family).map_err(|err| err.to_string())?;
-                let checked = config.check()?;
-                start.query(checked.family, &checked.first_query, config)?;
-                Some(token)
+                let prepared = prepared.filter(|p| p.query == query && p.checked.family == family && p.mods == config.rotation_mods());
+                if prepared.is_none() {
+                    let checked = config.check()?;
+                    start.query(checked.family, &checked.first_query, config)?;
+                }
+                (Some(token), prepared)
             }
         };
-        Self::start_with_match_token(config, identity, is_banned, on_score, token, port)
+        let _ = on_score;
+        Self::start_loaded(config, identity, is_banned, token, port, prepared)
     }
 
     /// Admit the exact match previously announced by the service's `rotate`.
@@ -1098,15 +1239,35 @@ impl LocalDedicatedServer {
         B: Fn(&str) -> bool + Send + Sync + 'static,
         S: Fn(&str, &str, &str, i64, i64, i64) + Send + Sync + 'static,
     {
-        config.check_external()?;
         let _ = on_score;
+        Self::start_loaded(config, identity, is_banned, match_token, port, None)
+    }
+
+    fn start_loaded<B>(
+        config: &ServerConfig,
+        identity: &ServerIdentity,
+        is_banned: B,
+        match_token: Option<&str>,
+        port: Option<GamePort>,
+        prepared: Option<PreparedBattle>,
+    ) -> Result<Self, String>
+    where
+        B: Fn(&str) -> bool + Send + Sync + 'static,
+    {
+        config.check_external()?;
         // Validate outbound per-peer state budget (`checkStateBudget`).
         let state_bytes_per_second = check_state_budget(Some(config.state_bytes_per_second))?;
         // Verify prepared content manifest and map rotation (`checkContent`); a battle on an
         // enabled mod's map is played from the mod's prepared root.
         // The battle holds its composed root from the moment it is composed: no trim or prune
         // takes it away.
-        let (checked, root_hold) = config.check_held()?;
+        let (admitted, root_hold) = match prepared {
+            Some(p) => (AdmittedBattle { checked: p.checked, digests: p.digests, battle: Some((p.battle, p.world)) }, p.root_hold),
+            None => {
+                let (checked, root_hold) = config.check_held()?;
+                (AdmittedBattle { checked, digests: None, battle: None }, root_hold)
+            }
+        };
         // What a player lacking one of its mods plays alike is measured now (apart from the
         // battle cache), not on the first reply.
         let declared = crate::browser_info::declared_mods(config, &config.rotation_mods());
@@ -1117,12 +1278,12 @@ impl LocalDedicatedServer {
                 declared.len()
             );
         }
-        let mut server = match checked.family {
+        let mut server = match admitted.checked.family {
             bfe_family::GameFamily::Swbf1 => {
-                Self::released_start_with_match_token(config, identity, is_banned, match_token, port, state_bytes_per_second, checked)
+                Self::released_start_with_match_token(config, identity, is_banned, match_token, port, state_bytes_per_second, admitted)
             }
             bfe_family::GameFamily::Swbf2 => {
-                Self::swbf2_start_with_match_token(config, identity, is_banned, match_token, port, state_bytes_per_second, checked)
+                Self::swbf2_start_with_match_token(config, identity, is_banned, match_token, port, state_bytes_per_second, admitted)
             }
         }?;
         server.root_hold = root_hold;
@@ -1136,7 +1297,7 @@ impl LocalDedicatedServer {
         match_token: Option<&str>,
         port: Option<GamePort>,
         state_bytes_per_second: usize,
-        checked: crate::config::CheckedContent,
+        AdmittedBattle { checked, digests, battle }: AdmittedBattle,
     ) -> Result<Self, String>
     where
         B: Fn(&str) -> bool + Send + Sync + 'static,
@@ -1154,8 +1315,10 @@ impl LocalDedicatedServer {
         let browser = browser_info(config, &active_query, 0, &map_names_for(&config.data, checked.family), 0);
 
         // Compute the 64-hex content fingerprint for the active map query (`fingerprint::hash`).
-        let fp = crate::config::battle_digest(&checked.root, checked.family, &active_query)?;
-        let play = crate::config::battle_play(&checked.root, checked.family, &active_query);
+        let (fp, play) = match digests {
+            Some(digests) => digests,
+            None => released_digests(&checked, &active_query)?,
+        };
         let content_id = config.content.clone().unwrap_or_else(|| fp.clone());
         let max_players = config.max_players.unwrap_or(64);
         let max_per_addr = config.max_players_per_address.unwrap_or(8);
@@ -1198,6 +1361,7 @@ impl LocalDedicatedServer {
                 u.battle_mod = battle_mod.clone();
                 // A battle started on a handed-over port is the one its predecessor announced.
                 u.announced_running = u.pending_match.is_some();
+                u.next_battle = None;
             }
             (port.udp, InfoStart::Kept(port.info))
         } else {
@@ -1221,7 +1385,6 @@ impl LocalDedicatedServer {
         );
         let info_snapshot = Arc::new(RwLock::new(initial_info));
 
-        let ready = Arc::new(AtomicBool::new(false));
         let tick = Arc::new(AtomicU64::new(0));
         let bot_hold = BotHoldSettings::of(config);
         let health_tick = Arc::new(AtomicU32::new(0));
@@ -1230,13 +1393,6 @@ impl LocalDedicatedServer {
         let world_ticks = Arc::new(WorldTickCounters::default());
         let tick_stop = Arc::new(AtomicBool::new(false));
         let (world_tx, world_rx) = mpsc::channel::<WorldCommand>();
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<bool, String>>(1);
-
-        let root_for_tick = checked.root.clone();
-        let query_for_tick = active_query.clone();
-        let gate_for_tick = config.gate;
-        let enforce_view_limits = config.enforce_view_limits;
-        let distance_pilot = config.distance_pilot;
         let state = WorldLoop {
             udp_c: Arc::clone(&udp),
             info_c: Arc::clone(&info_snapshot),
@@ -1263,28 +1419,16 @@ impl LocalDedicatedServer {
             record_to: config.record_replays.then(||config.replay_directory.clone().unwrap_or_else(||crate::config::state_dir().join("replays"))),
             show_names: config.show_names,
         };
-        let running = Arc::clone(&ready);
-        let tick_thread = thread::Builder::new().name("battle".into()).spawn(move || {
-            let _on_exit = BattleReadiness(&running);
-            let mut w = match NativeWorldHost::load_battle(&root_for_tick, bfe_family::GameFamily::Swbf1, &query_for_tick, 1, gate_for_tick) {
-                Ok(mut host) => {
-                    let _ = host.context.owned(|w| w.measure_distance_filter(host.publication_session, distance_pilot));
-                    host.enforce_view_limits = enforce_view_limits;
-                    host.set_state_budget(state_bytes_per_second as f64);
-                    running.store(host.world_admitted, Ordering::Release);
-                    let _ = init_tx.send(Ok(host.world_admitted));
-                    host
-                }
-                Err(e) => {
-                    let _ = init_tx.send(Err(e));
-                    return;
-                }
-            };
-            released_world_loop(&mut w, state);
-        }).map_err(|e| format!("world thread failed to start: {e}"))?;
-        init_rx
-            .recv()
-            .map_err(|e| format!("world thread failed to initialize: {e}"))??;
+        let battle = match battle {
+            Some((battle, _)) => battle,
+            None => {
+                let battle = BattleThread::spawn(&checked.root, checked.family, &active_query, config, state_bytes_per_second)?;
+                battle.loaded()?;
+                battle
+            }
+        };
+        let BattleThread { ready, go, thread: tick_thread, .. } = battle;
+        go.send(state).map_err(|_| "battle stopped before its first tick".to_string())?;
         let info_route = info_start.serve(&info_snapshot);
 
         let lan = if config.discovery {
@@ -1328,7 +1472,7 @@ impl LocalDedicatedServer {
         match_token: Option<&str>,
         port: Option<GamePort>,
         state_bytes_per_second: usize,
-        checked: crate::config::CheckedContent,
+        AdmittedBattle { checked, battle, .. }: AdmittedBattle,
     ) -> Result<Self, String>
     where
         B: Fn(&str) -> bool + Send + Sync + 'static,
@@ -1346,46 +1490,16 @@ impl LocalDedicatedServer {
         // loads first and computes the battle's one content digest, and until
         // it is admitted nothing is bound, signed, listed or welcomed. Its
         // admission's refusal is this start's error.
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(String, Option<Value>, bfe_sim::wire::revisions::Table), String>>(1);
-        let (go_tx, go_rx) = mpsc::channel::<WorldLoop>();
-        let root_for_tick = checked.root.clone();
-        let query_for_tick = active_query.clone();
-        let gate_for_tick = config.gate;
-        let enforce_view_limits = config.enforce_view_limits;
-        // A mission's callbacks re-enter the script interpreter, which a
-        // debug build gives up to 4 MiB of stack.
-        let ready = Arc::new(AtomicBool::new(false));
-        let running = Arc::clone(&ready);
-        let tick_thread = thread::Builder::new()
-            .name("battle".into())
-            .stack_size(4 << 20)
-            .spawn(move || {
-                let mut w = match NativeWorldHost::load_battle(&root_for_tick, bfe_family::GameFamily::Swbf2, &query_for_tick, 1, gate_for_tick) {
-                    Ok(mut host) => {
-                        host.enforce_view_limits = enforce_view_limits;
-                        host.set_state_budget(state_bytes_per_second as f64);
-                        let Some(records) = host.record_table() else {
-                            let _ = init_tx.send(Err("the Battlefront II battle's record table was not admitted".into()));
-                            return;
-                        };
-                        let _ = init_tx.send(Ok((host.fingerprint.clone(), host.content_data.clone(), records)));
-                        host
-                    }
-                    Err(e) => {
-                        let _ = init_tx.send(Err(e));
-                        return;
-                    }
-                };
-                let Ok(state) = go_rx.recv() else {
-                    return;
-                };
-                let _on_exit = BattleReadiness(&running);
-                swbf2_world_loop(&mut w, state);
-            })
-            .map_err(|e| format!("world thread failed to start: {e}"))?;
-        let (fp, content_data, records) = init_rx
-            .recv()
-            .map_err(|e| format!("world thread failed to initialize: {e}"))??;
+        let (battle, world) = match battle {
+            Some(prepared) => prepared,
+            None => {
+                let battle = BattleThread::spawn(&checked.root, checked.family, &active_query, config, state_bytes_per_second)?;
+                let world = battle.loaded()?;
+                (battle, world)
+            }
+        };
+        let (fp, content_data, records) = world.ok_or("the Battlefront II battle's record table was not admitted")?;
+        let BattleThread { ready, go: go_tx, thread: tick_thread, .. } = battle;
         let descriptor = match_descriptor_with_table(&checked, &match_token, records)
             .ok_or("the Battlefront II battle's descriptor was not admitted")?;
 
@@ -1432,6 +1546,7 @@ impl LocalDedicatedServer {
                 u.battle_mod = battle_mod.clone();
                 // A battle started on a handed-over port is the one its predecessor announced.
                 u.announced_running = u.pending_match.is_some();
+                u.next_battle = None;
             }
             (port.udp, InfoStart::Kept(port.info))
         } else {
@@ -1584,12 +1699,39 @@ impl LocalDedicatedServer {
     pub fn announce_rotation(&self, query: &str, delay_ms: f64, labels: Option<bfe_online::scenario::Labels>) {
         let Ok(mut u) = self.udp.lock() else { return };
         let now = u.now_ms();
+        // What comes next is decided, by the vote or by the operator: no ballot stays open.
+        for id in crate::vote::participants(&u) {
+            if let Some(peer) = u.peers.get_mut(&id) { peer.session.vote = Default::default(); }
+        }
         u.pending_match = Some((query.to_string(), now + delay_ms, labels));
+        u.voting = false;
         u.announced_running = false;
         if let Some(event) = u.match_event_at(now) {
             u.broadcast_events(&event);
         }
         u.flush();
+    }
+
+    /// Lets the players in the ended battle bring the announced one (`token`) forward with NEXT.
+    pub fn await_next_battle(&self, token: &str) {
+        if let Ok(mut u) = self.udp.lock() { u.await_next_battle(token); }
+    }
+
+    /// Whether everyone the results wait for has pressed NEXT.
+    pub fn everyone_ready(&self) -> bool {
+        self.udp.lock().is_ok_and(|u| u.next_battle.as_ref().is_some_and(crate::next_battle::Tally::everyone))
+    }
+
+    /// The announced battle comes `delay_ms` from now, if that is sooner than announced.
+    pub fn hasten_match(&self, delay_ms: u32) {
+        if let Ok(mut u) = self.udp.lock() { u.hasten_match(f64::from(delay_ms)); }
+    }
+
+    /// Tells the players on the results that the announced battle is still loading.
+    pub fn next_battle_loading(&self) {
+        if let Ok(mut u) = self.udp.lock() {
+            if let Some(tally) = &mut u.next_battle { tally.set_loading(); }
+        }
     }
 
     /// Returns per-player status and network diagnostics (`stats`).

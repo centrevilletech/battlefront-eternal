@@ -181,6 +181,8 @@ export global BattleModel {
     in-out property <float> map-w: 300.0;
     in-out property <float> map-h: 300.0;
     in-out property <[BattlePinModel]> pins: [];
+    // Battlefront II colors friendly selection map markers and labels blue rather than green.
+    in-out property <bool> friendly-blue: false;
 
     // Scoreboard properties
     in-out property <string> score-page: "table"; // "table" | "details" | "awards"
@@ -218,6 +220,8 @@ export global BattleModel {
     in-out property <[BattleStatLineModel]> score-award-lines: [];
 
     in-out property <bool> score-show-left-foot: true;
+    // Who is ready for an online server's next battle, and when it comes.
+    in property <string> score-next-status;
     in-out property <string> score-left-foot-label: Theme.localized("BACK");
     in-out property <bool> score-show-mid-foot: true;
     in-out property <bool> score-show-right-foot: false;
@@ -226,6 +230,13 @@ export global BattleModel {
     in-out property <string> pause-subscreen: "main"; // "main" | "options" | "playerlist" | "manage" | "confirm"
     in-out property <[BattlePauseActionModel]> pause-main-rows: [];
     in-out property <int> pause-option-focused: 0;
+    in-out property <int> console-focus;
+    in-out property <bool> console-health;
+    in-out property <bool> console-ammo;
+    in-out property <bool> console-energy;
+    in-out property <bool> console-cool;
+    in-out property <bool> console-toggle;
+    in-out property <bool> console-hud-hidden;
     in-out property <[ListEntry]> pause-players: [];
     in-out property <int> pause-selected-player: 0;
     in-out property <int> pause-friend-slot: -1;
@@ -280,6 +291,7 @@ export global BattleModel {
     callback pause-row-activated(int);
     callback pause-option-hovered(int);
     callback pause-option-activated(int);
+    callback console-row(int, bool);
     callback pause-player-selected(int);
     callback pause-friend-toggled(int, string);
     callback pause-back-hovered();
@@ -496,8 +508,10 @@ export component BattleSpawnScreen inherits Rectangle {
         height: 100%;
         viewbox-width: self.width / 1px;
         viewbox-height: self.height / 1px;
-        property <color> tone: pin.relation == 1 ? #6bff96 : pin.relation == 2 ? #ff7c7c : #d8e2ee;
-        stroke: self.tone.mix(#e4fff0, 1 - pin.emphasis).with-alpha((0.62 + 0.38 * pin.emphasis) * pin.label-up);
+        property <color> friendly-tone: BattleModel.friendly-blue ? #4fa3ff : #6bff96;
+        property <color> friendly-hi: BattleModel.friendly-blue ? #e4f2ff : #e4fff0;
+        property <color> tone: pin.relation == 1 ? self.friendly-tone : pin.relation == 2 ? #ff7c7c : #d8e2ee;
+        stroke: self.tone.mix(self.friendly-hi, 1 - pin.emphasis).with-alpha((0.62 + 0.38 * pin.emphasis) * pin.label-up);
         stroke-width: 1.25px;
         MoveTo { x: pin.leader-x0; y: pin.leader-y0; }
         LineTo { x: pin.leader-x1; y: pin.leader-y1; }
@@ -531,15 +545,18 @@ export component BattleSpawnScreen inherits Rectangle {
         property <length> font: pin.label-font * 1px;
         property <length> pitch: 1.2 * self.font;
         property <length> first: (self.height - (pin.label2 == "" ? 1 : 2) * self.pitch) / 2;
-        property <color> tone: pin.relation == 1 ? #80ffa8 : pin.relation == 2 ? #ff9494 : #e6eef8;
-        property <color> edge: pin.relation == 1 ? rgba(107, 255, 150, 0.45) : pin.relation == 2 ? rgba(255, 118, 118, 0.45) : rgba(216, 226, 238, 0.35);
+        property <color> tone: pin.relation == 1 ? (BattleModel.friendly-blue ? #75b8ff : #80ffa8) : pin.relation == 2 ? #ff9494 : #e6eef8;
+        property <color> edge: pin.relation == 1 ? (BattleModel.friendly-blue ? rgba(79, 163, 255, 0.45) : rgba(107, 255, 150, 0.45)) : pin.relation == 2 ? rgba(255, 118, 118, 0.45) : rgba(216, 226, 238, 0.35);
+        property <color> hi-bg: BattleModel.friendly-blue ? rgba(6, 14, 28, 0.9) : rgba(6, 20, 14, 0.9);
+        property <color> hi-border: BattleModel.friendly-blue ? #5aaaff : #7affb0;
+        property <color> hi-ink: BattleModel.friendly-blue ? #e4f2ff : #e4fff0;
 
         Rectangle {
             opacity: pin.label-up;
             border-radius: 3px;
-            background: rgba(6, 20, 14, 0.9).mix(rgba(6, 10, 18, 0.8), pin.emphasis);
+            background: parent.hi-bg.mix(rgba(6, 10, 18, 0.8), pin.emphasis);
             border-width: 1px + 0.5px * pin.emphasis;
-            border-color: #7affb0.mix(parent.edge, pin.emphasis);
+            border-color: parent.hi-border.mix(parent.edge, pin.emphasis);
         }
 
         // The picked post's text grows heavier by a second copy easing out beside it: a
@@ -556,7 +573,7 @@ export component BattleSpawnScreen inherits Rectangle {
             font-size: parent.font;
             font-weight: 500;
             letter-spacing: 0.06 * parent.font;
-            color: #e4fff0.mix(parent.tone, pin.emphasis);
+            color: parent.hi-ink.mix(parent.tone, pin.emphasis);
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -573,7 +590,7 @@ export component BattleSpawnScreen inherits Rectangle {
             font-size: parent.font;
             font-weight: 500;
             letter-spacing: 0.06 * parent.font;
-            color: #e4fff0;
+            color: parent.hi-ink;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -718,6 +735,19 @@ component ResultsChat inherits Rectangle {
     }
 }
 
+// At most two short lines beside the foot's button.
+component NextStatus inherits PageText {
+    role: TextRole.note;
+    text: BattleModel.score-next-status;
+    font-size: min(20px, max(Theme.note-font-size, 2 * Theme.vh));
+    min-width: 0px;
+    letter-spacing: 0.04 * self.font-size;
+    horizontal-alignment: left;
+    wrap: word-wrap;
+    overflow: elide;
+    color: Theme.bfe-text;
+}
+
 export component BattleScoreboardScreen inherits Rectangle {
     width: 100%;
     height: 100%;
@@ -741,7 +771,7 @@ export component BattleScoreboardScreen inherits Rectangle {
 
     heading := PageTitle {
         x: (parent.width - self.width) * 0.5;
-        y: 5.0 * Theme.vh;
+        y: BattleModel.next-scenario != "" && !BattleModel.chat-open ? 5.6 * Theme.vh : 5.0 * Theme.vh;
         title: Theme.localized("STATS");
     }
 
@@ -854,12 +884,24 @@ export component BattleScoreboardScreen inherits Rectangle {
         lines: BattleModel.score-award-lines;
     }
 
-    if BattleModel.score-show-left-foot : PageButton {
+    foot-left := HorizontalLayout {
         x: root.edge;
         y: root.height - Theme.footer-bottom - self.height;
-        variant: ButtonVariant.small;
-        label: BattleModel.score-left-foot-label;
-        activated => { BattleModel.score-left-foot-clicked(); }
+        width: root.width * 0.5 - root.edge - max(62px, 8 * Theme.vw);
+        height: Theme.button-small-height;
+        spacing: Theme.bfe-gap;
+        if BattleModel.score-show-left-foot : PageButton {
+            horizontal-stretch: 0;
+            variant: ButtonVariant.small;
+            label: BattleModel.score-left-foot-label;
+            activated => { BattleModel.score-left-foot-clicked(); }
+        }
+        if BattleModel.score-next-status != "" : Rectangle {
+            horizontal-stretch: 1;
+            // Two lines are a little taller than a small window's button.
+            NextStatus { y: (parent.height - self.height) / 2; width: 100%; height: max(parent.height, 44px); }
+        }
+        if BattleModel.score-next-status == "" : Rectangle { horizontal-stretch: 1; }
     }
 
     if BattleModel.score-show-mid-foot : PageButton {
@@ -882,22 +924,29 @@ export component BattleScoreboardScreen inherits Rectangle {
 component PauseMainBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    // With eight rows, keep the first and last in reach in a short window.
-    property <bool> tight: BattleModel.pause-main-rows.length >= 8 && root.height < 560px;
-    property <length> row-height: root.tight ? 6.5 * Theme.vh : Theme.button-height;
-    property <length> gap: root.tight ? Theme.vh : Theme.bfe-gap;
-    property <length> rows-height: BattleModel.pause-main-rows.length * root.row-height
-        + max(0, BattleModel.pause-main-rows.length - 1) * root.gap + 8px;
-    property <length> pad-top: 7 * Theme.vh;
+    property <int> row-count: max(1, BattleModel.pause-main-rows.length);
+    // Keep GAME PAUSED below the top-right ThemePicker (which ends at 36px in a 640x360
+    // window; the Eternal title's letters sit 0.2em above their box, hence 44px)
+    // and fit every pause row, including MANAGE SERVER when hosting, above BACK.
+    property <length> pad-top: max(44px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
-    property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
-    property <length> head-body-gap: 5 * Theme.vh;
+    property <length> avail-height: max(0px, root.height - root.pad-top - root.pad-bottom);
+    property <length> natural-rows-height: root.row-count * Theme.button-height
+        + max(0, root.row-count - 1) * Theme.bfe-gap + 8px;
+    property <bool> tight: heading.height + 5 * Theme.vh + root.natural-rows-height > root.avail-height;
+    property <length> head-body-gap: root.tight ? max(6px, 2.2 * Theme.vh) : 5 * Theme.vh;
+    property <length> gap: root.tight ? max(3px, 0.85 * Theme.vh) : Theme.bfe-gap;
+    property <length> fit-row-height: max(16px,
+        (root.avail-height - heading.height - root.head-body-gap - 8px - max(0, root.row-count - 1) * root.gap) / root.row-count);
+    property <length> row-height: root.tight ? min(Theme.button-height, root.fit-row-height) : Theme.button-height;
+    property <length> rows-height: root.row-count * root.row-height
+        + max(0, root.row-count - 1) * root.gap + 8px;
 
     m-pause := VerticalLayout { visible: false; x: 0px; y: 0px; for item in BattleModel.pause-main-rows: PageButton { label: item.label; } }
 
     heading := PageTitle {
         x: (root.width - self.width) / 2;
-        y: root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2;
+        y: max(root.pad-top, root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2);
         title: Theme.localized("GAME PAUSED");
         motion-leaving: root.leaving;
     }
@@ -927,17 +976,27 @@ component PauseMainBody inherits Rectangle {
 component PauseOptionsBody inherits Rectangle {
     in property <bool> leaving: false;
     property <length> button-width: min(400px, 30 * Theme.vw) - 16px;
-    property <length> rows-height: 5 * Theme.button-height + 4 * Theme.bfe-gap + 8px;
-    property <length> pad-top: 7 * Theme.vh;
+    property <int> row-count: 5;
+    // Same clearance below the ThemePicker and tight fit as PauseMainBody.
+    property <length> pad-top: max(44px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
-    property <length> avail-height: root.height - root.pad-top - root.pad-bottom;
-    property <length> head-body-gap: 5 * Theme.vh;
+    property <length> avail-height: max(0px, root.height - root.pad-top - root.pad-bottom);
+    property <length> natural-rows-height: root.row-count * Theme.button-height
+        + (root.row-count - 1) * Theme.bfe-gap + 8px;
+    property <bool> tight: heading.height + 5 * Theme.vh + root.natural-rows-height > root.avail-height;
+    property <length> head-body-gap: root.tight ? max(6px, 2.2 * Theme.vh) : 5 * Theme.vh;
+    property <length> gap: root.tight ? max(3px, 0.85 * Theme.vh) : Theme.bfe-gap;
+    property <length> fit-row-height: max(16px,
+        (root.avail-height - heading.height - root.head-body-gap - 8px - (root.row-count - 1) * root.gap) / root.row-count);
+    property <length> row-height: root.tight ? min(Theme.button-height, root.fit-row-height) : Theme.button-height;
+    property <length> rows-height: root.row-count * root.row-height
+        + (root.row-count - 1) * root.gap + 8px;
 
     m-popt := VerticalLayout { visible: false; x: 0px; y: 0px; for label in ["GAME OPTIONS", "VIDEO OPTIONS", "AUDIO OPTIONS", "CONTROL OPTIONS", "CONTROLLER OPTIONS"]: PageButton { label: label; } }
 
     heading := PageTitle {
         x: (root.width - self.width) / 2;
-        y: root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2;
+        y: max(root.pad-top, root.pad-top + (root.avail-height - (self.height + root.head-body-gap + root.rows-height)) / 2);
         title: "OPTIONS";
         motion-leaving: root.leaving;
     }
@@ -946,7 +1005,7 @@ component PauseOptionsBody inherits Rectangle {
         x: (root.width - self.width) * 0.5;
         y: heading.y + heading.height + root.head-body-gap + 4px;
         width: min(max(root.button-width, m-popt.preferred-width), 86 * Theme.vw - 16px);
-        spacing: Theme.bfe-gap;
+        spacing: root.gap;
 
         for label[idx] in [
             "GAME OPTIONS",
@@ -956,6 +1015,8 @@ component PauseOptionsBody inherits Rectangle {
             "CONTROLLER OPTIONS",
         ] : PageButton {
             width: parent.width;
+            height: root.row-height;
+            compact: root.tight;
             label: label;
             motion-leaving: root.leaving;
             interactive: !root.leaving;
@@ -966,9 +1027,62 @@ component PauseOptionsBody inherits Rectangle {
     }
 }
 
+component PauseConsoleBody inherits Rectangle {
+    in property <bool> leaving;
+    property <bool> supplies: BattleModel.console-health || BattleModel.console-ammo
+        || BattleModel.console-energy || BattleModel.console-cool;
+    property <length> row-height: min(Theme.button-height, 7 * Theme.vh);
+    property <length> gap: min(Theme.bfe-gap, 1.2 * Theme.vh);
+    heading := PageTitle {
+        x: (parent.width - self.width) / 2;
+        // The theme picker ends at 36px.
+        y: max(44px, 10 * Theme.vh);
+        title: Theme.localized("FAKE CONSOLE");
+        motion-leaving: root.leaving;
+    }
+    rows := VerticalLayout {
+        x: (parent.width - self.width) / 2;
+        y: heading.y + heading.height + 4 * Theme.vh;
+        width: min(600px, 83 * Theme.vw);
+        // A layout fills its parent unless told otherwise, which put the note below the window.
+        height: self.preferred-height;
+        spacing: root.gap;
+        for item[idx] in [
+            { label: "RESTORE HEALTH", chosen: BattleModel.console-health },
+            { label: "REFILL AMMO RESERVES", chosen: BattleModel.console-ammo },
+            { label: "RESTORE ENERGY", chosen: BattleModel.console-energy },
+            { label: "COOL WEAPONS", chosen: BattleModel.console-cool },
+            { label: BattleModel.console-hud-hidden ? "SHOW HUD" : "HIDE HUD", chosen: BattleModel.console-toggle },
+            { label: "APPLY AND RESUME", chosen: false },
+        ] : PageButton {
+            width: parent.width;
+            height: root.row-height;
+            compact: root.height < 560px;
+            label: (idx == 5 ? "" : item.chosen ? "[X]  " : "[ ]  ") + Theme.localized(item.label);
+            motion-leaving: root.leaving;
+            disabled: idx == 5 && !root.supplies && !BattleModel.console-toggle;
+            interactive: !root.leaving;
+            highlighted: !BattleModel.pause-back-focused && BattleModel.console-focus == idx;
+            selected => { if (!root.leaving) { BattleModel.console-row(idx, false); } }
+            activated => { if (!root.leaving) { BattleModel.console-row(idx, true); } }
+        }
+    }
+    if !root.leaving : PageText {
+        role: TextRole.note;
+        x: 7 * Theme.vw;
+        y: rows.y + rows.height + 2 * Theme.vh;
+        width: 86 * Theme.vw;
+        wrap: word-wrap;
+        text: root.supplies
+            ? Theme.localized("Applying supplies disables career medals for this battle.")
+            : Theme.localized("Choose commands for this life. Back cancels your choices.");
+    }
+}
+
 component PausePlayerListBody inherits Rectangle {
     in property <bool> leaving: false;
-    property <length> pad-top: 7 * Theme.vh;
+    // Keep the heading below the top-right ThemePicker, as in PauseMainBody.
+    property <length> pad-top: max(44px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
     clock := MotionClock {}
     property <bool> body-moves: root.leaving || clock.entering || clock.leaving;
@@ -1025,7 +1139,8 @@ component PausePlayerListBody inherits Rectangle {
 // The message is enough to submit. Public credit is a choice for this report only.
 component PauseBugReportBody inherits Rectangle {
     in property <bool> leaving: false;
-    property <length> pad-top: 7 * Theme.vh;
+    // Keep the heading below the top-right ThemePicker, as in PauseMainBody.
+    property <length> pad-top: max(44px, 7 * Theme.vh);
     property <length> pad-bottom: Theme.frame-bottom;
     property <length> sheet-width: min(760px, 86 * Theme.vw - 16px);
     property <length> box-height: max(78px, min(320px, 34 * Theme.vh - Theme.field-height - root.gap));
@@ -1176,6 +1291,7 @@ export component BattlePauseScreen inherits Rectangle {
         && (BattleModel.pause-subscreen == "manage" || (BattleModel.pause-subscreen == "confirm" && ManageModel.page != ""));
     property <bool> pause-bug-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "bugreport";
     property <bool> pause-options-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "options";
+    property <bool> pause-console-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "console";
     property <bool> pause-players-active: !OptionsModel.battle-open && BattleModel.pause-subscreen == "playerlist";
     property <bool> pause-optpage-leaving: !OptionsModel.battle-open
         && (Motion.leaving-panel == "pause:game"
@@ -1228,6 +1344,12 @@ export component BattlePauseScreen inherits Rectangle {
             z: root.pause-options-active ? 0 : -1;
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             leaving: !root.pause-options-active;
+        }
+
+        if root.pause-console-active || Motion.leaving-panel == "pause:console" : PauseConsoleBody {
+            z: root.pause-console-active ? 0 : -1;
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            leaving: !root.pause-console-active;
         }
 
         if root.pause-players-active || Motion.leaving-panel == "pause:playerlist" : PausePlayerListBody {
@@ -1550,9 +1672,11 @@ export component BattleScreen inherits Rectangle {
         page: BattleModel.score-page;
         is-end: BattleModel.score-is-end;
         network: BattleModel.score-show-ping;
+        next-banner: BattleModel.next-scenario != "" && !BattleModel.chat-open;
         detail-lines: BattleModel.score-detail-lines;
         left-foot-label: BattleModel.score-left-foot-label;
         show-left-foot: BattleModel.score-show-left-foot;
+        next-status: BattleModel.score-next-status;
         select-page(p) => { BattleModel.score-select-page(p); }
         sort(k) => { BattleModel.score-sort-clicked(k); }
         row-clicked(i, s) => { BattleModel.score-row-clicked(i, s); }
@@ -1620,30 +1744,57 @@ export component BattleScreen inherits Rectangle {
     }
 
     // No input surface: every scoreboard page and control stays usable.
-    if BattleModel.next-scenario != "" && !BattleModel.pause-open && !BattleModel.chat-open : Rectangle {
-        // Both page headings start at 5 vh. Keep the chat column free when in use.
+    if BattleModel.next-scenario != "" && !BattleModel.pause-open && !BattleModel.chat-open : next-bar := Rectangle {
+        // Leave clear air above the STATS heading, and keep the chat column free when in use.
         x: BattleModel.chat-lines.length > 0 || BattleModel.chat-ink-width > 0px ? 40 * Theme.vw : 0px;
-        y: 0px; width: parent.width - self.x; height: 5 * Theme.vh;
+        y: 0px; width: parent.width - self.x; height: clamp(3.9 * Theme.vh, 15px, 46px);
         background: #07111bee;
         property <length> edge: 1.2 * Theme.vw;
-        property <length> label-w: BattleModel.next-scenario-label == "" ? 0px : self.width * 0.39;
-        for line[i] in [
-            Theme.localized("NEXT BATTLE") + " · " + BattleModel.next-scenario,
-            BattleModel.next-scenario-label, BattleModel.next-scenario-detail
-        ]: PageText {
-            x: i == 1 ? parent.width - parent.label-w : parent.edge;
-            width: i == 1 ? max(0px, parent.label-w - parent.edge)
-                : parent.width - 2 * parent.edge - (i == 0 ? parent.label-w : 0px);
-            y: i == 2 ? self.height : 0px;
-            height: parent.height / 2;
+        property <length> line-h: self.height / 2;
+        property <length> font: min(Theme.note-font-size, self.line-h * 0.85);
+        HorizontalLayout {
+            x: next-bar.edge;
+            y: 0px;
+            width: next-bar.width - 2 * next-bar.edge;
+            height: next-bar.line-h;
+            alignment: center;
+            spacing: 0px;
+            PageText {
+                min-width: 0px;
+                height: parent.height;
+                role: TextRole.note;
+                font-size: next-bar.font;
+                letter-spacing: 0.02 * self.font-size;
+                vertical-alignment: center;
+                overflow: elide;
+                color: Theme.bfe-text;
+                text: Theme.localized("NEXT BATTLE") + " · " + BattleModel.next-scenario;
+            }
+            if BattleModel.next-scenario-label != "": PageText {
+                min-width: 0px;
+                height: parent.height;
+                role: TextRole.note;
+                font-size: next-bar.font;
+                letter-spacing: 0.02 * self.font-size;
+                vertical-alignment: center;
+                overflow: elide;
+                color: Theme.bfe-note;
+                text: " · " + BattleModel.next-scenario-label;
+            }
+        }
+        PageText {
+            x: next-bar.edge;
+            y: next-bar.line-h;
+            width: next-bar.width - 2 * next-bar.edge;
+            height: next-bar.line-h;
             role: TextRole.note;
-            font-size: min(Theme.note-font-size, self.height * 0.88);
+            font-size: next-bar.font;
             letter-spacing: 0.02 * self.font-size;
-            horizontal-alignment: i == 2 || parent.label-w == 0px ? center : i == 0 ? right : left;
+            horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
-            color: i == 0 ? Theme.bfe-text : Theme.bfe-note;
-            text: line;
+            color: Theme.bfe-note;
+            text: BattleModel.next-scenario-detail;
         }
     }
 

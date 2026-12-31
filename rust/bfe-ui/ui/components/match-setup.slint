@@ -64,7 +64,9 @@ component TickRow inherits Interaction {
         letter-spacing: (root.compact ? 0.02 : 0.08) * self.font-size;
         color: root.playable ? Theme.bfe-text : Theme.bfe-text-faint;
         vertical-alignment: root.playable ? center : bottom;
-        wrap: root.playable ? word-wrap : no-wrap;
+        // One line, elided: wrapping in a one-line row hides the first line
+        // (a long mode name showed only its last words in a narrow panel).
+        wrap: no-wrap;
         overflow: elide;
     }
     if !root.playable: Text {
@@ -87,15 +89,16 @@ export component PanelHead inherits Rectangle {
     in property <string> label;
     in property <string> note;
     height: Theme.field-height;
+    property <length> inset: min(Theme.label-inset, max(6px, self.width * 0.14));
     Surface {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         fill: Theme.bfe-panel-bg;
         bottom-cut: false;
     }
     head-label := PageText {
-        x: Theme.label-inset;
-        width: root.note == "" ? parent.width - 2 * Theme.label-inset
-            : min(self.preferred-width, max(0px, parent.width * 0.45 - Theme.label-inset));
+        x: root.inset;
+        width: root.note == "" ? parent.width - 2 * root.inset
+            : min(self.preferred-width, max(0px, parent.width * 0.45 - root.inset));
         overflow: elide;
         y: 0px;
         height: parent.height;
@@ -104,9 +107,9 @@ export component PanelHead inherits Rectangle {
         text: root.label;
     }
     if root.note != "": PageText {
-        x: max(parent.width * 0.35, Theme.label-inset + head-label.width + 8px);
+        x: max(parent.width * 0.35, root.inset + head-label.width + 8px);
         y: 0px;
-        width: max(0px, parent.width - self.x - Theme.label-inset);
+        width: max(0px, parent.width - self.x - root.inset);
         height: parent.height;
         vertical-alignment: center;
         horizontal-alignment: right;
@@ -271,8 +274,8 @@ export component MatchSetup inherits Rectangle {
     property <length> desc-h: min(max(92px, 15 * Theme.vh), root.height * 0.24);
     property <length> btn-h: Theme.button-small-height;
     property <length> panels-h: max(0px, root.height - root.desc-h - root.btn-h - 2 * root.v-gap);
-    property <length> map-w: (root.area-w - 2 * root.gap) * 0.27;
-    property <length> mode-w: (root.area-w - 2 * root.gap) * 0.255;
+    property <length> map-w: (root.area-w - 2 * root.gap) * 0.245;
+    property <length> mode-w: (root.area-w - 2 * root.gap) * 0.215;
     property <length> list-w: root.area-w - 2 * root.gap - root.map-w - root.mode-w;
     property <length> field-gap: 0.8 * Theme.vh;
     property <length> pages-top: settings-head.y + settings-head.preferred-height + 0.8 * Theme.vh;
@@ -470,8 +473,8 @@ export component MatchSetup inherits Rectangle {
             width: parent.width;
             height: max(0px, root.panels-h - self.y - Theme.field-height - root.field-gap);
             entries: root.playlist;
-            columns: parent.width < 30 * Theme.list-font-size
-                ? [0.68, 2.15, 1.5, 0.67] : [0.72, 2.4, 1.23, 0.65];
+            columns: [0.44, 2.86, 1.28, 0.42];
+            stack-narrow: true;
             panel-surface: true;
             model-focus: true;
             disabled: root.disabled || picker-box.leaving;

@@ -353,7 +353,7 @@ impl NavGraph {
     }
 
     /// The hubs a point's walk starts from or ends at: the hub it stands in, else both ends of its link.
-    fn walk_ends(&self, p: Vec3, mask: u32) -> (Option<usize>, [Option<usize>; 2]) {
+    pub(super) fn walk_ends(&self, p: Vec3, mask: u32) -> (Option<usize>, [Option<usize>; 2]) {
         let at = self.attach(p, mask);
         if at.kind == 1 {
             return (None, [at.hub, None]);

@@ -93,6 +93,8 @@ impl AsyncPictureCache {
         self.discard = self.busy;
     }
 
+    pub(super) fn busy(&self) -> bool { self.busy }
+
     pub(super) fn poll(&mut self) {
         if let Ok(done) = self.done_rx.try_recv() {
             self.busy = false;

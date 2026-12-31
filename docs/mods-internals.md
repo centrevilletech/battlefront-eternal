@@ -751,6 +751,10 @@ root its own menu catalog listing the mod's maps.
   conflicts and initial repair choices use the same check. After a change
   the menus stay open while a worker refreshes the map list. Each new
   battle lookup checks the preparation receipt again, even on a cache hit.
+  When a player joins, a mod already checked for the server's list skips
+  the second check for local cosmetics. During a rotation or play check,
+  missions share one successful receipt check per unchanged mod record.
+  The next check starts fresh.
   File lengths come from individual metadata checks. A Windows directory
   listing can have an old length after a write through a hard link.
   Instant Action and Host wait for the updated list before offering maps.

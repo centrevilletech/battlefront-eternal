@@ -14,6 +14,7 @@ pub mod goto;
 pub mod graph;
 pub mod hints;
 pub mod jet_hints;
+pub mod lanes;
 pub mod math;
 pub mod planner;
 pub mod search;

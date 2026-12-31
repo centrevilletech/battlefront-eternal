@@ -26,7 +26,7 @@ use super::layout::{
 };
 use super::model::{BoardPage, BoardState, ScoreboardModel, SortMode};
 use super::pages::{hash_delay, Flight, FlightPoint, StatsPage, StatsPageRow};
-use super::stats::{AwardRow, ScoreboardPort};
+use super::stats::{AwardRow, NextFoot, ScoreboardPort};
 use crate::shapes::{
     BattleUiSurface, GameFamily, GameFamilyError, TitleIntro, FONT_NAME_MEDIUM, FONT_NAME_SMALL,
     LOGO_UNITS,
@@ -628,6 +628,7 @@ impl ClassicScoreboardView {
         layout: &TeamStatsLayout,
         model: &ScoreboardModel,
         surface: &dyn BattleUiSurface,
+        next: Option<&NextFoot>,
     ) -> ScoreButtonBox {
         // - `"details"`: centered horizontally at `layout.details[0]` using `FONT_NAME_SMALL`
         //   with `DISPLAY_PAD` (`8.0` units) added to the centered box width.
@@ -663,7 +664,9 @@ impl ClassicScoreboardView {
         }
         let is_done =
             kind == "done" && model.state == BoardState::End && model.page == BoardPage::Table;
-        let text = if is_done {
+        let text = if let Some(next) = next.filter(|_| is_done) {
+            next.label.clone()
+        } else if is_done {
             surface.string("ifs.stats.done", "DONE").to_string()
         } else {
             surface.string("common.back", "BACK").to_string()
@@ -701,7 +704,7 @@ impl ClassicScoreboardView {
         let layout = team_stats_layout(surface.height());
         let inside = |x0: f64, y0: f64, x1: f64, y1: f64| x >= x0 && x <= x1 && y >= y0 && y <= y1;
         let check_button = |kind: &str| -> Option<ScoreboardHitTarget> {
-            let box_rect = self.button_box(kind, &layout, model, surface);
+            let box_rect = self.button_box(kind, &layout, model, surface, port.next());
             let pad = if kind == "details" { 0.0 } else { 5.0 };
             if inside(
                 box_rect.x0,

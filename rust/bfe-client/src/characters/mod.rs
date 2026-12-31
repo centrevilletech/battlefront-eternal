@@ -1191,6 +1191,7 @@ impl Characters {
         let own_charging = replay.zip(resources).is_some_and(|(replay, resources)| {
             matches!(resources.predicted_primary_charge(replay), Some(Some(_)))
         });
+        let own_zoomed = soldier.is_some_and(|replay| replay.zoomed_on_foot(&receiver.own));
         // Where the camera follows him: the prediction and its smoothing offset.
         let (ahead_body, ahead_offset) = (predicted.map(|(body, ..)| body), predicted.map_or([0.; 3], |(.., offset)| offset));
         for s in &mut self.slots {
@@ -1411,10 +1412,14 @@ impl Characters {
             if let Some(contacts) = receiver.contacts.as_deref() {
                 slot.clocks.local_contacts(contacts.since(0), row, world_tick);
             }
+            // Looking through a zoomed weapon keeps it raised, and for 2.5 s after.
+            if own && own_zoomed && !network::dead(row) {
+                slot.clocks.refresh_alert(tick);
+            }
             let mut state = slot.clocks.state_at(row, tick, world_tick, weapon, &model.class);
             // Stances without alert rows stay relaxed at all times. Ordinary weapons hold the
             // player's own soldier alert only in the eye view; in the chase view everyone
-            // relaxes 2.5 s plus the weapon's shot delay after their last round.
+            // relaxes 2.5 s plus the weapon's shot delay after their last round (2.5 s after a zoom).
             if !model.class.tables.has_alert(weapon) {
                 state.alert = false;
             } else if own && (eyes || own_charging) {
@@ -2404,6 +2409,13 @@ impl Characters {
         let clip = s.actor.clip_at(&self.models[s.model].class, shown)?;
         Some((s.actor.state_at(shown).action, clip.crc))
     }
+    /// A soldier as drawn now: his state, and how far a roll has turned his body.
+    #[cfg(test)]
+    pub(crate) fn pose_shown(&self, id: (u32, u32)) -> Option<(bfe_content_native::animation2::state::State, f64)> {
+        let s = &self.slots[*self.leases.get(&id)?];
+        let shown = clock_of(self.ahead, self.shown, Some(id));
+        Some((s.actor.state_at(shown), s.actor.body_turn_at(shown)))
+    }
     pub(crate) fn blade_shown(&mut self, id: (u32, u32), enhanced: bool) -> Option<BladeShown> {
         let i = *self.leases.get(&id)?;
         let shown = clock_of(self.ahead, self.shown, Some(id));
@@ -3203,6 +3215,46 @@ mod thrown_tests {
         assert_eq!(frame(10., false, false), [false, false]);
         assert_eq!(frame(11., true, false), [true, false], "his own press");
         assert_eq!(frame(12., false, true), [true, true], "another soldier's, as reported");
+        drop(content);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_zoomed_sight_keeps_the_players_own_weapon_raised_in_the_chase_view() {
+        use crate::online::replay::{invented_content, Replay};
+        let dir = std::env::temp_dir().join(format!("bfe-client-zoom-stance-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let replay = Replay::new(&content).unwrap();
+        let (mut chars, _) = flag_carrier();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.own.id, receiver.own.generation, receiver.own.class, receiver.own.alive) = (5., 1., 3, true);
+        let ids = [(5, 1), (20, 2)];
+        let mut frame = |tick: u32, zoom: f64| {
+            (receiver.own.tick, receiver.own.zoom) = (f64::from(tick), zoom);
+            for (slot, (id, life)) in ids.into_iter().enumerate() {
+                let mut row = [0.; r::STRIDE];
+                row[r::KIND] = f64::from(k::SOLDIER);
+                (row[r::ID], row[r::GENERATION], row[r::CLASS_ID]) = (f64::from(id), f64::from(life), 3.);
+                (row[r::HEALTH], row[r::TICK]) = (100., f64::from(tick));
+                receiver.set_test_row(slot, row);
+            }
+            chars.present_records(&receiver, Some(&replay), None, false);
+            receiver.publications.clear();
+            ids.map(|id| chars.slots[*chars.leases.get(&id).unwrap()].actor.state_at(f64::from(tick)).alert)
+        };
+        assert_eq!(frame(10, 1.), [false, false], "at rest");
+        for tick in 11..400 {
+            assert_eq!(frame(tick, 2.5), [true, false], "zoomed at {tick}");
+        }
+        // It comes down 2.5 s after the zoom ends.
+        for tick in 400..549 {
+            assert_eq!(frame(tick, 1.), [true, false], "{tick}");
+        }
+        assert_eq!(frame(549, 1.), [false, false]);
         drop(content);
         let _ = std::fs::remove_dir_all(dir);
     }

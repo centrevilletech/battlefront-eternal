@@ -50,8 +50,10 @@ else: sys.exit(3)
 
 const prepare = `
 from pathlib import Path
-import json, sys
+import json, os, sys
 args = sys.argv
+if args[1] == "families" and "TEST_DISCOVERY" in os.environ:
+    os.execv(sys.executable, [sys.executable, os.environ["TEST_DISCOVERY"], *args[1:]])
 data = Path(args[args.index("--data")+1])
 if args[1] == "check":
     sys.exit(int(not (data/"ready").exists()))
@@ -289,6 +291,93 @@ async function until(predicate) {
   }
   assert.fail("Timed out waiting for the egg");
 }
+
+function installGame(folder, archive) {
+  const dir = path.join(folder, "GameData/Data/_lvl_pc");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, archive), "");
+}
+
+const discovery = path.resolve("tools/prepare_server.py");
+
+for (const setting of [".", "./", "", "retail"]) {
+  test(`retail setting '${setting}' finds nested uploads on boot and on an empty server repair`, async (t) => {
+    const ctx = fixture(t, "swbf1,swbf2");
+    installGame(path.join(ctx.retail, "First Game"), "mission.lvl");
+    installGame(path.join(ctx.retail, "Second Game"), "ingame.lvl");
+    const legacy = path.join(ctx.home, "prepared");
+    fs.mkdirSync(legacy);
+    fs.writeFileSync(path.join(legacy, ".prepare.json"), "{}");
+    fs.writeFileSync(path.join(legacy, "ready"), "");
+    const egg = ctx.boot({ BFE_RETAIL_DIR: setting, BFE_DATA_DIR: "prepared", TEST_DISCOVERY: discovery });
+    await egg.maintain();
+    assert.equal(egg.pairs.current.families, "swbf1,swbf2");
+    assert.equal(egg.pairs.current.library, "legacy");
+    ctx.feed = release(2, 2);
+    assert.equal(await egg.maintain(), "updated");
+    assert.notEqual(egg.pairs.current.library, "legacy");
+    assert.equal(await egg.maintain(), "current");
+  });
+}
+
+test("the server root by its full path finds nested uploads like a dot", async (t) => {
+  const ctx = fixture(t, "swbf1,swbf2");
+  installGame(path.join(ctx.retail, "First Game"), "mission.lvl");
+  installGame(path.join(ctx.retail, "Second Game"), "ingame.lvl");
+  const legacy = path.join(ctx.home, "prepared");
+  fs.mkdirSync(legacy);
+  fs.writeFileSync(path.join(legacy, ".prepare.json"), "{}");
+  fs.writeFileSync(path.join(legacy, "ready"), "");
+  const egg = ctx.boot({ BFE_RETAIL_DIR: ctx.home, BFE_DATA_DIR: "prepared", TEST_DISCOVERY: discovery });
+  await egg.maintain();
+  assert.equal(egg.pairs.current.families, "swbf1,swbf2");
+  assert.equal(egg.pairs.current.library, "legacy");
+  ctx.feed = release(2, 2);
+  assert.equal(await egg.maintain(), "updated");
+  assert.notEqual(egg.pairs.current.library, "legacy");
+  assert.equal(await egg.maintain(), "current");
+});
+
+test("a dot respects an existing installation above retail", async (t) => {
+  const ctx = fixture(t, "swbf2");
+  installGame(path.join(ctx.retail, "Second Game"), "ingame.lvl");
+  installGame(path.join(ctx.home, "First Game"), "mission.lvl");
+  fs.writeFileSync(path.join(ctx.home, "families"), "swbf1");
+  const egg = ctx.boot({ BFE_RETAIL_DIR: ".", TEST_DISCOVERY: discovery });
+  await egg.maintain();
+  assert.equal(egg.pairs.current.families, "swbf1");
+});
+
+test("a dot does not bypass duplicate installations or follow a linked fallback", async (t) => {
+  const ctx = fixture(t, "swbf2");
+  installGame(path.join(ctx.retail, "Second Game"), "ingame.lvl");
+  const egg = ctx.boot({ BFE_RETAIL_DIR: ".", TEST_DISCOVERY: discovery });
+  fs.renameSync(ctx.retail, ctx.retail + "-linked");
+  fs.symlinkSync(ctx.retail + "-linked", ctx.retail);
+  await assert.rejects(egg.maintain(), /No installation/);
+  fs.unlinkSync(ctx.retail);
+  fs.renameSync(ctx.retail + "-linked", ctx.retail);
+  installGame(path.join(ctx.home, "First Game"), "mission.lvl");
+  installGame(path.join(ctx.home, "Duplicate"), "mission.lvl");
+  await assert.rejects(egg.maintain(), /Multiple/);
+});
+
+test("a custom folder is never redirected to retail", async (t) => {
+  const ctx = fixture(t);
+  const custom = ctx.boot({ BFE_RETAIL_DIR: "custom", TEST_DISCOVERY: discovery });
+  await assert.rejects(custom.maintain(), (error) => {
+    assert(error.message.includes(path.join(ctx.home, "custom")));
+    assert.match(error.message, /BFE_RETAIL_DIR=retail/);
+    return true;
+  });
+  const folder = path.join(ctx.home, "custom");
+  installGame(path.join(folder, "retail", "Too Deep"), "mission.lvl");
+  await assert.rejects(custom.maintain(), /No installation/);
+  installGame(folder, "ingame.lvl");
+  fs.writeFileSync(path.join(folder, "families"), "swbf2");
+  await custom.maintain();
+  assert.equal(custom.pairs.current.families, "swbf2");
+});
 
 test("a pinned, offline seed adopts the existing prepared folder and refuses a repair without retail files", async (t) => {
   const ctx = fixture(t, "swbf2");

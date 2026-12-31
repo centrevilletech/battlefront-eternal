@@ -77,28 +77,53 @@ pub(crate) fn load_trampoline(ctx: &mut ScriptCallCtx<'_, HostState>) -> Result<
     };
 
     ctx.host_mut().setup.loaded_scripts.push(canonical);
-    let mut out = Vec::new();
 
     // 1. Top-level entry chunk (including any nested ScriptCB_DoFile calls).
     ctx.host_mut().phase = ScriptPhase::Chunk;
     let (vm, host) = ctx.split();
     let entry_cl = host.load_chunk(vm, chunk_idx)?;
-    ctx.call_into(ScriptValue::Closure(entry_cl), &[], &mut out)?;
+    call_setup(ctx, ScriptValue::Closure(entry_cl))?;
 
     // 2. Optional ScriptPreInit
     ctx.host_mut().phase = ScriptPhase::PreInit;
     let pre_init = ctx.vm_mut().get_global("ScriptPreInit")?;
     if pre_init.is_function() {
-        ctx.call_into(pre_init, &[], &mut out)?;
+        call_setup(ctx, pre_init)?;
     }
 
     // 3. Optional ScriptInit
     ctx.host_mut().phase = ScriptPhase::Init;
     let init = ctx.vm_mut().get_global("ScriptInit")?;
     if init.is_function() {
-        ctx.call_into(init, &[], &mut out)?;
+        call_setup(ctx, init)?;
     }
     Ok(())
+}
+
+/// Run one setup function. A script error ends that call only: what it set up
+/// before stays, and the mission goes on without the rest. A spent allowance or
+/// an unusable VM still ends the setup itself, as any error does in the strict
+/// configuration of tests.
+fn call_setup(ctx: &mut ScriptCallCtx<'_, HostState>, func: ScriptValue) -> Result<(), ScriptError> {
+    if ctx.host().config.strict_unbound {
+        return ctx.call_into(func, &[], &mut Vec::new());
+    }
+    let message = match ctx.pcall_into(func, &[], &mut Vec::new()) {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(value)) => raised_message(ctx, value)?,
+        Err(error @ ScriptError::Runtime(_)) => error.to_string(),
+        Err(error) => return Err(error),
+    };
+    let site = ctx.host().resolve_site(ctx.vm().failure_site());
+    ctx.host_mut().setup_stopped(site, &message);
+    Ok(())
+}
+
+/// The text of a value a script raised, cut to what a diagnostic keeps.
+fn raised_message(ctx: &ScriptCallCtx<'_, HostState>, value: ScriptValue) -> Result<String, ScriptError> {
+    let ScriptValue::String(id) = value else { return Ok(format!("Lua raised a {} value", value.type_name())) };
+    let bytes = ctx.vm().string_bytes(id).ok_or(ScriptError::InvalidHandle("error string"))?;
+    Ok(String::from_utf8_lossy(&bytes[..bytes.len().min(super::state::MAX_DIAGNOSTIC_BYTES)]).into_owned())
 }
 
 /// Outer native trampoline for `ScriptPostLoad` (shares `load_instruction_budget`).
@@ -108,8 +133,7 @@ pub(crate) fn post_load_trampoline(
     ctx.host_mut().phase = ScriptPhase::PostLoad;
     let func = ctx.vm_mut().get_global("ScriptPostLoad")?;
     if func.is_function() {
-        let mut out = Vec::new();
-        ctx.call_into(func, &[], &mut out)?;
+        call_setup(ctx, func)?;
     }
     Ok(())
 }
@@ -326,10 +350,21 @@ fn dispatch_single_event(
         }
         PendingEvent::Post { object, family } | PendingEvent::NamedPost { object, family } => {
             if query.next(ctx.host(), current.next_listener_id).is_none() { return Ok(true); }
-            let post = ensure_object_userdata(ctx, object)?;
+            let holding = matches!(family, ListenerFamily::FinishCapture | ListenerFamily::FinishNeutralize);
+            // The game hands a captured or neutralized post over by its name, so a script can compare it
+            // with one it chose. A post without a name of its own stays an object.
+            let name = with_actions(|a| {
+                let name = a.object_name(&object).ok()?.to_owned();
+                let named = a.find_object(&name).ok()?;
+                let same = a.command_post(&named).is_some() && a.command_post(&named) == a.command_post(&object);
+                same.then_some(name)
+            }).flatten().filter(|_| holding);
+            let post = match name {
+                Some(name) => ScriptValue::String(ctx.vm_mut().intern_bytes(name.as_bytes())?),
+                None => ensure_object_userdata(ctx, object)?,
+            };
             // Capture and neutralize name who holds the post (a table of characters: none known here);
             // a destroyed post its killer (not known either); a post back, the post alone.
-            let holding = matches!(family, ListenerFamily::FinishCapture | ListenerFamily::FinishNeutralize);
             let (context, kept) = if holding {
                 let table = ScriptValue::Table(ctx.vm_mut().create_table()?);
                 (table, Some(ctx.vm_mut().create_ref(table)?))
@@ -495,6 +530,26 @@ struct CallbackFailure {
 }
 
 impl HostState {
+    /// A setup function ended at a script error. The mission goes on.
+    fn setup_stopped(&mut self, site: Option<super::state::ScriptSite>, message: &str) {
+        self.setup_stopped = true;
+        self.report_setup_error(self.phase, site, DiagnosticKind::RuntimeError, message);
+    }
+
+    /// Say where and why a setup function ended early: to the host's log, the
+    /// mission's diagnostics and the reason a client keeps with its battle log.
+    pub(super) fn report_setup_error(&mut self, phase: ScriptPhase, site: Option<super::state::ScriptSite>,
+        kind: DiagnosticKind, message: &str) {
+        let entry = self.setup.loaded_scripts.first().map_or("mission", |name| name.as_str());
+        let location = site.and_then(|s| self.chunks.get(s.chunk as usize)
+            .map(|chunk| format!("{} function {} instruction {}", chunk.name, s.function, s.instruction)))
+            .unwrap_or_else(|| format!("{entry} {phase:?} entry"));
+        let detail = format!("mission {entry:?} failed in {phase:?} at {location}: {message:?}");
+        eprintln!("{detail}");
+        if let Ok(mut fault) = super::SETUP_FAULT.lock() { *fault = Some(detail.clone()); }
+        self.diagnostics.record_error(self.tick, phase, None, kind, detail);
+    }
+
     fn next_delivery(&mut self) -> Option<InFlightEvent> {
         self.in_flight.take().or_else(|| {
             let event = self.pop_delivery()?;
@@ -540,6 +595,31 @@ impl HostState {
             let message = format!("listener {id} {reason} at tick {}. Standings decide at tick {deadline} if the mission is still open", self.tick);
             eprintln!("Mission decision deadline: {message}");
             self.diagnostics.record_error(self.tick, ScriptPhase::Tick, Some(id), DiagnosticKind::DecisionDeadline, message);
+        }
+    }
+
+    /// Give a mission its own ways to finish, even after a setup error. A campaign
+    /// may wait for the player, a battle for a timer, score target or last ticket.
+    pub(super) fn stalled(&mut self) -> bool {
+        if !self.setup_stopped { return false; }
+        if self.config.is_campaign || self.score_target(self.cached_score_limit).is_some()
+            || [self.config.own_team, self.config.foe_team].into_iter()
+                .any(|team| self.cached_reinforcements.get(team as usize).is_some_and(|&n| n > 0))
+            || self.timers.iter().any(|t| t.alive && t.running && t.rate > 0.) {
+            self.stalled_since = None;
+            return false;
+        }
+        let standing = (self.cached_scores, self.cached_reinforcements);
+        match self.stalled_since {
+            Some((since, then)) if then == standing => {
+                let quiet = self.tick.saturating_sub(since);
+                if quiet != 36_000 { return quiet > 36_000; }
+                let message = format!("the setup stopped early and nothing has counted since tick {since}. Standings decide the mission");
+                eprintln!("Mission decision deadline: {message}");
+                self.diagnostics.record_error(self.tick, ScriptPhase::Tick, None, DiagnosticKind::DecisionDeadline, message);
+                true
+            }
+            _ => { self.stalled_since = Some((self.tick, standing)); false }
         }
     }
 
@@ -654,13 +734,7 @@ fn dispatch_family(
                 }
             }
             Ok(Err(value)) => {
-                let message = match value {
-                    ScriptValue::String(id) => {
-                        let bytes = ctx.vm().string_bytes(id).ok_or(ScriptError::InvalidHandle("error string"))?;
-                        String::from_utf8_lossy(&bytes[..bytes.len().min(super::state::MAX_DIAGNOSTIC_BYTES)]).into_owned()
-                    }
-                    _ => format!("Lua raised a {} value", value.type_name()),
-                };
+                let message = raised_message(ctx, value)?;
                 let site = ctx.host().resolve_site(ctx.vm().failure_site());
                 let failure = CallbackFailure { kind: DiagnosticKind::RuntimeError, site, message, strike: false };
                 ctx.host_mut().failed_invocation(query, listener_id, streak, failure);
@@ -795,7 +869,7 @@ impl ScriptRules {
             self.host.target_deadline = Some(tick.saturating_add(1_800));
         }
         let target_due = self.host.target_deadline.is_some_and(|due| tick >= due);
-        let degraded_due = self.host.degraded_deadline.is_some_and(|due| tick >= due);
+        let degraded_due = self.host.degraded_deadline.is_some_and(|due| tick >= due) || self.host.stalled();
         if !target_due && !degraded_due { return; }
         if target_due && !target.is_some_and(|target| a.1.max(b.1) >= target) {
             self.host.target_deadline = None;

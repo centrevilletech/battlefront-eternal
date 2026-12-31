@@ -88,10 +88,29 @@ pub struct Bots {
     /// default, is none, and is left out of a written record so one stays as it was.
     #[serde(default, skip_serializing_if = "no_spawn_protection")]
     pub spawn_protection: u8,
+    /// A Conquest battle's starting reinforcements as a percentage of the map's
+    /// own count (1..=1000). `None` (and 100%) keeps the map's authored count
+    /// and is omitted when serialized so default records stay identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reinforcement_percent: Option<u32>,
 }
 fn no_spawn_protection(seconds: &u8) -> bool { *seconds == 0 }
+/// Normalizes a Conquest reinforcement percentage: values outside 1..=1000 or
+/// equal to the default 100% map to `None`.
+pub fn normalize_reinforcement_percent(percent: Option<u32>) -> Option<u32> {
+    percent.filter(|pct| (1..=1000).contains(pct) && *pct != 100)
+}
 impl Default for Bots {
-    fn default() -> Self { Self { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0 } }
+    fn default() -> Self {
+        Self {
+            fielded: true,
+            tier: 2,
+            scale_percent: 100,
+            friendly_fire: true,
+            spawn_protection: 0,
+            reinforcement_percent: None,
+        }
+    }
 }
 impl Bots {
     /// SetUnitCount's multiplier: none at all when no bots are fielded.
@@ -106,7 +125,14 @@ impl Bots {
     pub fn read(mode: &str, difficulty: &str, size: &str) -> Self {
         let tier = match difficulty.to_ascii_lowercase().as_str() { "easy" => 1, "hard" => 3, _ => 2 };
         let scale_percent = match size { "large" => 75, "small" => 50, _ => 100 };
-        Self { fielded: mode != "off", tier, scale_percent, friendly_fire: true, spawn_protection: 0 }
+        Self {
+            fielded: mode != "off",
+            tier,
+            scale_percent,
+            friendly_fire: true,
+            spawn_protection: 0,
+            reinforcement_percent: None,
+        }
     }
 }
 /// Whether a battle's query names one whose parked craft stop rounds where they are drawn: its bots
@@ -1442,6 +1468,72 @@ mod bot_settings {
         let full = wire(*bolts.last().unwrap());
         assert!(full > 0.0);
         assert!(bolts.into_iter().all(|id| wire(id) == full));
+    }
+
+    #[test]
+    fn turret_charge_steps_fire_their_own_round_and_unusable_steps_leave_the_plain_bolt() {
+        use crate::abi::context::Context;
+        use crate::gen::{F2SeatCommand, F2SeatOp, SeatReason};
+        use crate::units::f3;
+        use crate::vehicles::module::f2::live_seats;
+        use serde_json::json;
+
+        let step = |at: f64, damage: Option<&str>, radius: &str| {
+            let mut step = json!({"at":at,"class":"test_bolt","base":"bolt","Velocity":"120","LifeSpan":"3",
+                "ExplosionImpact":{"class":"blast","base":"explosion","Damage":"10","DamageRadius":radius}});
+            if let Some(damage) = damage { step["Damage"] = json!(damage); }
+            step
+        };
+        let good = vec![step(0., Some("100"), "1"), step(0.5, Some("200"), "2"), step(0.75, Some("300"), "3")];
+        let disordered = vec![step(0., Some("100"), "1"), step(0.75, Some("200"), "2"), step(0.5, Some("300"), "3")];
+        let no_damage = vec![step(0., None, "1"), step(0.5, Some("300"), "3")];
+        for (steps, distinct) in [(good, 3), (disordered, 1), (no_damage, 1)] {
+            let mut files = bay_turret_files();
+            let mut map: serde_json::Value = serde_json::from_slice(&files.read("maps/bay1/map.json").unwrap()).unwrap();
+            map["missions"]["bay1c_ass"]["sides"]["rep"] = json!(["bay_demo", "heavy_gun"]);
+            files.insert("maps/bay1/map.json", serde_json::to_vec(&map).unwrap());
+            let mut units: serde_json::Value = serde_json::from_slice(&files.read("sides/rep/units.json").unwrap()).unwrap();
+            let mut bolt = steps.last().unwrap().clone();
+            bolt.as_object_mut().unwrap().remove("at");
+            bolt["chargeLevels"] = json!(steps);
+            units["units"]["heavy_gun"] = json!({"class":"heavy_gun","base":"armedbuilding","weapons":[{
+                "class":"test_cannon","base":"cannon","MaxPressedTime":"2","ShotDelay":"0.25","ordnance":bolt}]});
+            files.insert("sides/rep/units.json", serde_json::to_vec(&units).unwrap());
+            let ctx = Context::new();
+            ctx.world_admit_for_family(&files, bfe_content::GameFamily::Swbf2, &bay_options(), Some("bay1c_ass"), false).unwrap();
+            let shots = ctx.owned(|w| {
+                let gunner = w.sim.store.unit.iter().find(|(_, u)| u.human).unwrap().0;
+                let u = w.sim.store.unit.get_mut(gunner).unwrap();
+                u.network_human = Some(true);
+                (u.alive, u.dead, u.removed, u.combat.dead) = (true, false, false, false);
+                u.combat.health = u.combat.max_health;
+                let unit_life = u.generation;
+                let index = w.fleet.turret_classes.iter().position(|c| c == "heavy_gun").unwrap();
+                let hull_life = live_seats::turret_generation_in(w, index);
+                assert!(live_seats::command_in(w, F2SeatCommand {
+                    op: F2SeatOp::Man, unit: Some(gunner), unit_life, index: index as f64, hull_life,
+                    hull: None, lease: None, placement: true, reason: SeatReason::Exit, safe: false,
+                    force: false, promote: None, post: None, direction: 0.0,
+                }).accepted);
+                // Holds of 30, 75 and 120 ticks end inside the first, second and last steps.
+                for held in [30, 75, 120] {
+                    for tick in 1..=held + 30 {
+                        w.sim.store.unit.get_mut(gunner).unwrap().intent.buttons[0] = f64::from(u8::from(tick <= held));
+                        f3::with_services_in(w, |w, services| live_seats::turret_tick_in(w, 1.0 / 60.0, services));
+                    }
+                }
+                w.sim.store.ordnance.bolts.iter().map(|&r| {
+                    let bolt = w.sim.store.bolt.get(r).unwrap();
+                    (bolt.def, bolt.charge_damage)
+                }).collect::<Vec<_>>()
+            }).unwrap();
+            assert_eq!(shots.len(), 3, "{shots:?}");
+            let mut rounds: Vec<u32> = shots.iter().map(|(def, _)| def.0).collect();
+            rounds.sort_unstable();
+            rounds.dedup();
+            assert_eq!(rounds.len(), distinct, "{shots:?}");
+            assert!(shots.iter().all(|(_, damage)| damage.is_some() == (distinct == 3)), "{shots:?}");
+        }
     }
 
     #[test]

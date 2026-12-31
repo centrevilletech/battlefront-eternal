@@ -1,5 +1,4 @@
--- A belfry that cannot start: its crews are declared, and then the winch asks
--- for a part that was never made.
+-- The crews are ready, but the winch never stops.
 function ScriptInit()
     for side, class in ipairs({ "rep_winder", "cis_winder" }) do
         SetUnitCount(side, 2)
@@ -8,6 +7,5 @@ function ScriptInit()
 end
 
 function ScriptPostLoad()
-    local winch = nil
-    winch.turn()
+    while true do end
 end

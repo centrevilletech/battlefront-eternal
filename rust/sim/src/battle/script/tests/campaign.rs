@@ -585,6 +585,48 @@ fn a_rebuilt_command_post_delivers_named_callbacks_by_name_and_by_handle() {
 }
 
 #[test]
+fn a_captured_post_comes_by_the_name_the_script_chose() {
+    let ret = abc(27, 0, 1, 0);
+    // function(post) if post == "cp" then AddTeamPoints(GetCommandPostTeam(post), 10) end end
+    let captured = chunk(&[
+        abc(21, 0, 0, 128 + 2), abx(20, 0, 131_071 + 6),
+        abx(5, 1, 0), abx(5, 2, 1), abc(0, 3, 0, 0), abc(25, 2, 2, 2), abx(1, 3, 3), abc(25, 1, 3, 1), ret,
+    ], &["AddTeamPoints", "GetCommandPostTeam", "cp"], &[10.], 1, &[]);
+    // function(post) if post == "cp" then AddTeamPoints(2, 1) end end
+    let neutralized = chunk(&[
+        abc(21, 0, 0, 128 + 1), abx(20, 0, 131_071 + 4),
+        abx(5, 1, 0), abx(1, 2, 2), abx(1, 3, 3), abc(25, 1, 3, 1), ret,
+    ], &["AddTeamPoints", "cp"], &[2., 1.], 1, &[]);
+    let setup = chunk(&[
+        abx(5, 0, 0), abx(34, 1, 0), abc(25, 0, 2, 1),
+        abx(5, 0, 1), abx(34, 1, 1), abc(25, 0, 2, 1), ret,
+    ], &["OnFinishCapture", "OnFinishNeutralize"], &[], 0, &[captured, neutralized]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup]);
+    // A post alone, and one whose building has its name.
+    for built in [false, true] {
+        let mut w = synthetic_world();
+        spawn_soldier(&mut w, 1., true);
+        let building = built.then(|| add_test_building(&mut w, 0, "cp", 2., f64::INFINITY));
+        let post = w.sim.store.post.insert(Post {
+            active: true, team: 2., building: building.as_ref().map(|b| b.0), neutralize_time: 1., capture_time: 1.,
+            capture: Some(Built { r#type: RegionType::Sphere, radius: 5., ..Default::default() }),
+            ..Default::default()
+        });
+        w.sim.store.command_posts.posts.push(post);
+        let objects = [Some(ObjectHandle::Post(SpawnPost::Post(post))), building.map(|b| ObjectHandle::Prop(b.1))]
+            .into_iter().flatten().map(|object| NamedObject { object, name: Some("cp".into()), class: None }).collect();
+        admit_test_script(&mut w, probe_chain("herald", &script), Default::default(), "c", None, objects);
+        for (team, points) in [(0., [0, 1]), (1., [10, 1]), (1., [10, 1])] {
+            tick_world(&mut w, 1.);
+            assert_eq!(w.sim.store.post.get(post).unwrap().team, team, "built {built}");
+            assert_eq!(&w.event_rules().unwrap().team_points()[1..=2], &points, "built {built}");
+        }
+        let diagnostics = &w.mission_view().unwrap().host.diagnostics;
+        assert!(diagnostics.errors.is_empty(), "{diagnostics:?}");
+    }
+}
+
+#[test]
 fn repair_names_the_repairer_and_a_rebuilt_object_initializes_once() {
     use crate::ordnance::defs::{ExplosionDef, Field};
     let mut w = synthetic_world();
@@ -818,7 +860,7 @@ fn prepared_campaign(map: &str, era: &str, side: &str, seed: u32) -> (Box<Root>,
     let options = Options {
         family: GameFamily::Swbf2, mode: "c".into(), map: map.into(), side: side.into(),
         practice_target: None, enhanced: false, seed, heroes: false, unit: None, name: None,
-        bots: Bots { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0 },
+        bots: Bots { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0, reinforcement_percent: None },
     };
     let selection = MissionSelection {
         family: options.family, map: options.map.clone(), era: era.into(), mode: options.mode.clone(), seed: options.seed,
@@ -1079,4 +1121,115 @@ fn prepared_kamino_campaign() {
     }
     let host = w.mission_view().unwrap().host;
     panic!("spawn {spawned:?}, objectives {:?}, diagnostics {:?}", host.objectives, host.diagnostics);
+}
+
+/// A script kills a placed flag at the start, with a soldier standing on it.
+fn kill_placed_flag(gameplay: crate::battle::ctf::Gameplay, home_region: Option<u32>) -> (Box<Root>, Ref<Character>) {
+    use crate::battle::ctf::{Ctf, FlagHome};
+    let ret = abc(27, 0, 1, 0);
+    let setup = chunk(&[abx(5, 0, 0), abx(1, 1, 1), abc(25, 0, 2, 1), ret],
+        &["KillObject", "banner"], &[], 0, &[]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup]);
+    let mut w = synthetic_world();
+    let (unit, soldier) = spawn_soldier(&mut w, 1., true);
+    if let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(unit).unwrap().soldier {
+        body.position = [0.; 3];
+    }
+    let mut ctf = Ctf::new(vec![], vec![FlagHome { name: "banner".into(), team: 2., ..Default::default() }]);
+    ctf.gameplay = gameplay;
+    ctf.flags[0].home_region = home_region;
+    let objects = vec![NamedObject { object: ObjectHandle::Flag(0), name: Some("banner".into()), class: None }];
+    let params = ModeParameters { command_limit: DEFAULT_SCRIPT_COMMAND_LIMIT, timer_limit: DEFAULT_SCRIPT_TIMER_LIMIT,
+        score_limit: None, time_limit: None };
+    let mut rules = ScriptRules::with_goal_handles(probe_chain("remove", &script),
+        ScriptRulesConfig::strict(1), w.goal_handles()).unwrap();
+    apply_load_setup_to_world(&rules.run_load().unwrap().clone(), &mut w);
+    w.prepare_script_rules("con", params, rules).unwrap();
+    prepare_mission_tail(&mut w);
+    f4_tail::select_rules_with_ctf(&mut w, GameFamily::Swbf2, "con", params, objects, Some(Box::new(ctf))).unwrap();
+    tick_world(&mut w, 0.);
+    tick_world(&mut w, 0.5);
+    (w, soldier)
+}
+
+#[test]
+fn killing_a_flag_without_a_home_region_removes_it_in_every_mode() {
+    use crate::battle::ctf::Gameplay::{Campaign, None as NoFlags, OneFlag, TwoFlag};
+    for gameplay in [NoFlags, Campaign, OneFlag, TwoFlag] {
+        let (w, soldier) = kill_placed_flag(gameplay, None);
+        let mut sights = Vec::new();
+        w.flag_sights(&mut sights);
+        assert!(sights.is_empty(), "{gameplay:?}: {sights:?}");
+        assert_flags_on_the_wire(&w, &[]);
+        assert_eq!(w.event_rules().unwrap().ctf().unwrap().carried_by(soldier), None);
+    }
+}
+
+#[test]
+fn killing_a_flag_with_a_home_region_only_returns_it() {
+    use crate::battle::ctf::Gameplay::{None as NoFlags, OneFlag};
+    for gameplay in [NoFlags, OneFlag] {
+        let (w, soldier) = kill_placed_flag(gameplay, Some(0));
+        assert_eq!(w.event_rules().unwrap().ctf().unwrap().carried_by(soldier), Some(0), "{gameplay:?}");
+    }
+}
+
+/// The first team has no post to come out of. Its script leads its members in.
+#[test]
+fn a_script_leads_in_the_player_who_chose_his_class() {
+    use crate::world::admit::mission::*;
+    let (files, options, selection) = flat_files(FlatMission { entry: "29_led_outside", ..FlatMission::invented() }, 11, false);
+    let mut w = Root::new();
+    let preferences = MissionPreferences { bots_per_team: Some(3), ..Default::default() };
+    let (admitted, _, _) = admit_developer_mission(&mut w, &files, &options, &selection, preferences).unwrap();
+    w.step_init(&admitted.setup);
+    let player = admitted.handles.player;
+    w.bind_mission_deployment(player).unwrap();
+    let mut clock = WorldClockState { hz: 60., max_steps: 4., max_debt: 8., budget: f64::INFINITY, ..Default::default() };
+    let body = |w: &Root| w.local_mission_connection().unwrap().unit.filter(|&u| w.sim.store.unit.get(u).is_some_and(|u| u.alive));
+    for tick in 1..=300 { flat_step(&mut w, admitted.units, &mut clock, tick); }
+    // Bots come in at once. The player is still on his spawn screen.
+    let bots = |w: &Root| w.sim.store.character.iter().filter(|(_, c)| !c.human && c.team == 1. && c.unit.is_some()).count();
+    assert_eq!(bots(&w), 2);
+    assert_eq!(body(&w), None);
+    deploy(&mut w, player);
+    let mut came = None;
+    for tick in 301..=480 {
+        flat_step(&mut w, admitted.units, &mut clock, tick);
+        if came.is_none() { came = body(&w).map(|_| tick); }
+    }
+    assert!(came.is_some_and(|tick| tick <= 430), "{came:?} {:?}", w.mission_view().unwrap().host.diagnostics.errors);
+    let unit = w.sim.store.unit.get(body(&w).unwrap()).unwrap();
+    assert_eq!(unit.team, 1.);
+    assert!((unit.position().z - 10.).abs() < 3., "{:?}", unit.position());
+    let who = crate::battle::f4_connections::local_mission(&w.battle).unwrap();
+    let c = w.sim.store.character.get(who).unwrap();
+    assert_eq!((c.unit, c.spawn.as_ref().unwrap().ready), (body(&w), false));
+    assert_eq!(w.sim.store.spawning.teams[1].living, 3.);
+    let host = w.mission_view().unwrap().host;
+    assert_eq!(host.scores()[1], 1, "one spawn, one event");
+    assert_eq!(bots(&w), 2);
+}
+
+#[test]
+fn a_script_rechecks_a_waiting_players_choice_tickets_and_class() {
+    use crate::battle::{f4_connections, f4_tail, spawning::mission::Waves};
+    let (files, options, selection) = flat_files(FlatMission { entry: "29_led_outside", ..FlatMission::invented() }, 11, false);
+    for case in 0..3 {
+        let (mut w, units, mut clock, player) = admit_campaign(&files, &options, &selection, Some(3));
+        for tick in 1..=300 { flat_step(&mut w, units, &mut clock, tick); }
+        deploy(&mut w, player);
+        let who = f4_connections::local_mission(&w.battle).unwrap();
+        match case {
+            0 => assert!(f4_connections::mission::cancel(&mut w, who)),
+            1 => w.sim.store.battle.reinforcements.set(1., 0.),
+            _ => {
+                let mut teams = w.mission_state().unwrap().0.host.setup.teams.clone();
+                for class in &mut teams.get_mut(&1).unwrap().classes { class.points_to_unlock = 12; }
+                f4_tail::event_rules_mut(&mut w).unwrap().waves = Some(Waves::new(10., 0.5, false, &teams));
+            }
+        }
+        for tick in 301..=480 { flat_step(&mut w, units, &mut clock, tick); }
+        assert!(w.sim.store.character.get(who).unwrap().unit.is_none(), "case {case}");
+    }
 }

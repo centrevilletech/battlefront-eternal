@@ -20,6 +20,8 @@ const JUMP_TIE: f64 = 0.02;
 /// The 2005 soldier class defaults for MaxSpeed and MaxStrafeSpeed.
 const DEFAULT_MAX_SPEED: f64 = 9.0;
 const DEFAULT_MAX_STRAFE: f64 = 7.0;
+/// A roll slower than this (m/s) has no way to turn along and keeps its key's quarter turn.
+const DIVE_TURN_SPEED: f64 = 0.1;
 const DIRECTIONS: [Direction; 4] = [
     Direction::Forward,
     Direction::Backward,
@@ -578,6 +580,9 @@ pub struct Sample {
     pub(super) gait_clock: bool,
     pub(super) combo_action: bool,
     pub(super) tumble_turn: Option<f64>,
+    /// How far a roll's dive turns the whole body off the facing, radians to the left. It
+    /// follows the motion, so it stays out of `Row`, whose change starts another clip.
+    pub dive_turn: f64,
     /// The hit row, its time and its weight over the current pose.
     pub overlay: Option<(Row, f64, f64)>,
 }
@@ -1346,6 +1351,7 @@ impl Tables {
                 gait_clock: false,
                 combo_action: false,
                 tumble_turn: None,
+                dive_turn: 0.,
                 overlay: None,
             };
         }
@@ -1368,6 +1374,7 @@ impl Tables {
                     gait_clock: false,
                     combo_action: false,
                     tumble_turn: None,
+                    dive_turn: 0.,
                     overlay: None,
                 };
             }
@@ -1466,6 +1473,7 @@ impl Tables {
                     gait_clock,
                     combo_action: false,
                     tumble_turn: Some(heading),
+                    dive_turn: 0.,
                     overlay: None,
                 };
             }
@@ -1496,6 +1504,7 @@ impl Tables {
                     gait_clock: false,
                     combo_action: false,
                     tumble_turn: Some(0.),
+                    dive_turn: 0.,
                     overlay: None,
                 };
             }
@@ -1607,6 +1616,10 @@ impl Tables {
         if !motion.exists() {
             motion = get(Motion::Idle);
         }
+        // The forward dive serves every side: the game turns the whole body along the way he
+        // really moves, so a diagonal roll goes diagonally. A side's own dive (turn 0) stays.
+        let along = m == Motion::Roll && (dir == Direction::Forward || motion.turn != 0.) && speed > DIVE_TURN_SPEED;
+        let dive_turn = if along { angle } else { motion.turn };
         let mut motion_time = if gait_clock {
             gait_phase
         } else if let Some(t) = jump_rollover_time {
@@ -1762,6 +1775,7 @@ impl Tables {
             gait_clock,
             combo_action,
             tumble_turn: None,
+            dive_turn,
             action_time: if combo_action {
                 s.anim_time
             } else if s.action == Action::Reload && w.reload_time > 0. {

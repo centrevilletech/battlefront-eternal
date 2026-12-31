@@ -733,6 +733,10 @@ pub struct UdpGameServer {
     /// the new battle). `/info` may still name it as the next one; a player who joins is
     /// welcomed to it.
     pub announced_running: bool,
+    /// Who the ended battle's results wait for (`next_battle`); None while a battle runs.
+    pub next_battle: Option<crate::next_battle::Tally>,
+    /// The players of the ended battle are voting for the next one (`crate::vote`).
+    pub voting: bool,
     /// When the operator last asked who plays: the score table is read for him only then.
     stats_asked: Option<f64>,
     /// Sessions the transport closed during a flush or an explicit close (see `SendOnlySink`).
@@ -814,6 +818,8 @@ impl UdpGameServer {
             descriptor: None,
             pending_match: None,
             announced_running: false,
+            next_battle: None,
+            voting: false,
             stats_asked: None,
             closed_outside_poll: Vec::new(),
             start_instant: Instant::now(),
@@ -1462,6 +1468,11 @@ impl UdpGameServer {
                                 });
                             }
                             SessionAction::ForwardInput(_) | SessionAction::ClientRecord { .. } if connected.watching => {}
+                            SessionAction::NextBattle(token) => {
+                                if let Some(tally) = &mut self.next_battle {
+                                    tally.press(&peer_id, sid, &token);
+                                }
+                            }
                             SessionAction::EdgeAck(_)
                             | SessionAction::ResyncState
                             | SessionAction::ForwardInput(_)
@@ -1580,6 +1591,7 @@ impl UdpGameServer {
         }
 
         crate::local_moderation::expire(self, now_ms);
+        self.tell_next_battle(now_ms);
         self.flush();
         self.polls = self.polls.saturating_add(1);
         events
@@ -1713,6 +1725,50 @@ impl UdpGameServer {
             return None;
         }
         self.pending_match_event()
+    }
+
+    /// Who the results of an ended battle wait for, by key and session: each player who was in it.
+    /// Not spectators, players sitting it out or those still joining.
+    pub fn played(&self) -> Vec<(String, u32)> {
+        self.peers.iter()
+            .filter(|(_, p)| p.session.started && !p.watching && p.sitting_out.is_none())
+            .map(|(id, p)| (id.clone(), p.peer.session_id))
+            .collect()
+    }
+
+    /// Opens the wait for NEXT on the results of the ended battle: for each player who was in it.
+    /// Spectators and players sitting it out are told the tally but not waited for.
+    pub fn await_next_battle(&mut self, token: &str) {
+        if let Some(tally) = &mut self.next_battle {
+            tally.instead(token);
+            return;
+        }
+        let played = self.played();
+        self.next_battle = Some(crate::next_battle::Tally::new(token, played.into_iter()));
+    }
+
+    /// Brings the announced battle forward to `delay_ms` from now, and tells everyone.
+    pub fn hasten_match(&mut self, delay_ms: f64) {
+        let now = self.now_ms();
+        let Some((_, deadline, _)) = &mut self.pending_match else { return };
+        *deadline = deadline.min(now + delay_ms);
+        if let Some(event) = self.match_event_at(now) {
+            self.broadcast_events(&event);
+        }
+        self.flush();
+    }
+
+    /// Drops players who left from the wait and tells everyone a tally that changed.
+    fn tell_next_battle(&mut self, now_ms: f64) {
+        let Some(mut tally) = self.next_battle.take() else { return };
+        tally.keep(|id, session| self.peers.get(id).is_some_and(|p| p.peer.session_id == session));
+        if let Some((_, deadline, _)) = self.pending_match.as_ref().filter(|_| tally.tell(now_ms)) {
+            let left = deadline - now_ms;
+            for id in self.peers.keys().cloned().collect::<Vec<_>>() {
+                self.send_events(&id, &tally.message(&id, left));
+            }
+        }
+        self.next_battle = Some(tally);
     }
 
     pub fn broadcast_events(&mut self, payload: &Value) {

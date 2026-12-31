@@ -111,6 +111,23 @@ impl Key {
         })
     }
 
+    // Start and South both mean Enter in a menu. Only the confirm button is a
+    // vote. West, which neither game's results use, turns between the ballot and
+    // the results. Every other button belongs to the results when they show.
+    fn vote_key(self) -> &'static str {
+        match self {
+            Self::South => "PadConfirm",
+            Self::Start => "PadStart",
+            Self::West => "KeyV",
+            Self::East | Self::Back => "Escape",
+            Self::Up => "ArrowUp",
+            Self::Down => "ArrowDown",
+            Self::Left => "ArrowLeft",
+            Self::Right => "ArrowRight",
+            _ => "PadOther",
+        }
+    }
+
     fn list_step(self) -> Option<i32> {
         match self {
             Self::Up | Self::Left | Self::Lb => Some(-1),
@@ -1121,6 +1138,19 @@ impl StandaloneWindowApp {
             }
             return;
         }
+        if menu_key == Key::Start
+            && matches!(&self.state, AppState::SitOut { session, .. } if session.client.lobby.voting.ballot.is_some())
+        {
+            // The join screen otherwise treats Start as a request to leave
+            // the lobby to get content, even on the sit-out scoreboard.
+            return;
+        }
+        if !(down && self.pad.pointer && menu_key == Key::South)
+            && self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, menu_key.vote_key(), down, false))
+        {
+            self.pad.pointer = false;
+            return;
+        }
         if down && key == Key::Start && self.pad_can_edit() && !self.pad_theme_open() {
             self.open_controller_options();
             return;
@@ -1264,12 +1294,12 @@ impl StandaloneWindowApp {
                 let note = session.is_content_mismatch().then(|| session.mismatch_notice());
                 self.leave_sit_out(note);
             }
-            AppState::SitOut { session, launch } if down && code == "Enter" && session.lacks_mods() => {
+            AppState::SitOut { session, launch } if down && code == "Enter" && session.client.lobby.voting.sit_out_shortcuts() && session.lacks_mods() => {
                 let launch = launch.clone();
                 self.leave_sit_out_to_mods(launch);
             }
             AppState::SitOut { session, .. }
-                if down && code == "Enter" && session.offers_content() =>
+                if down && code == "Enter" && session.client.lobby.voting.sit_out_shortcuts() && session.offers_content() =>
             {
                 let note = session.mismatch_notice();
                 self.leave_sit_out_to_content(note);
@@ -1703,7 +1733,17 @@ impl StandaloneWindowApp {
             AppState::Battle(b) => b.end_board(),
             _ => None,
         } {
-            if table { 17 } else { 18 }
+            // Online DONE is NEXT, while it can be pressed.
+            let next = match &self.state {
+                AppState::Battle(b) => b.end_board_next(),
+                _ => None,
+            };
+            match (table, next) {
+                (true, None) => 17,
+                (true, Some(true)) => 20,
+                (true, Some(false)) => 21,
+                _ => 18,
+            }
         } else {
             3
         };
@@ -1716,6 +1756,8 @@ impl StandaloneWindowApp {
         );
         if self.pad.last_hint != Some(stamp) {
             ui.controller_confirm(a);
+            slint::ComponentHandle::global::<super::slint_ui::VoteModel>(&ui.root)
+                .set_pad_toggle(settings::glyph(Key::West, self.pad.face()).into());
             ui.controller_back(b);
             let start = settings::glyph(Key::Start, self.pad.face());
             let shoulder = settings::glyph(Key::Rb, self.pad.face());
@@ -1743,6 +1785,10 @@ impl StandaloneWindowApp {
                 format!("{lb} {shoulder} Tabs    D-pad Move    {a} Select    {b} Back")
             } else if mode == 17 {
                 format!("{a} Awards    {b} Done    {y_button} Details    {start} Pause    R stick Pointer")
+            } else if mode == 20 {
+                format!("{a} Awards    {b} Next    {y_button} Details    {start} Pause    R stick Pointer")
+            } else if mode == 21 {
+                format!("{a} Awards    {y_button} Details    {start} Pause    R stick Pointer")
             } else if mode == 18 {
                 format!("{b} Back    {start} Pause    R stick Pointer")
             } else if mode == 19 {
@@ -1822,6 +1868,39 @@ fn mods_pad_hint_mode(active_screen: &str, join_open: bool, sheet_open: bool, de
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vote_uses_the_confirm_button_but_never_start_or_shoulder_shortcuts() {
+        assert_eq!(Key::Start.menu(), Some("Enter"));
+        assert_eq!(Key::Start.vote_key(), "PadStart");
+        assert_eq!(Key::South.vote_key(), "PadConfirm");
+        for (key, code) in [(Key::Up, "ArrowUp"), (Key::Down, "ArrowDown"), (Key::Left, "ArrowLeft"), (Key::Right, "ArrowRight")] {
+            assert_eq!(key.vote_key(), code);
+        }
+        for key in [Key::North, Key::Lb, Key::Rb, Key::Lt, Key::Rt, Key::Ls, Key::Rs] {
+            assert_eq!(key.vote_key(), "PadOther", "{key:?}");
+        }
+    }
+
+    // The results keep the top face button (Details in the 2004 game) and West, which
+    // they leave unused, returns to the ballot, with either MENU CONFIRM choice.
+    #[test]
+    fn vote_returns_on_its_own_button_and_leaves_details_to_the_results() {
+        for swap in [false, true] {
+            assert_eq!(menu_key_for(Key::North, swap).vote_key(), "PadOther");
+            assert_eq!(menu_key_for(Key::West, swap).vote_key(), "KeyV");
+            let toggles = [Key::South, Key::East, Key::West, Key::North]
+                .into_iter().filter(|&key| menu_key_for(key, swap).vote_key() == "KeyV").count();
+            assert_eq!(toggles, 1);
+        }
+        for (face, back, details) in [
+            (Face::Xbox, "X", "Y"), (Face::PlayStation, "□", "△"),
+            (Face::Nintendo, "Y", "X"), (Face::Generic, "West", "North"),
+        ] {
+            assert_eq!(settings::glyph(Key::West, face), back);
+            assert_eq!(settings::glyph(Key::North, face), details);
+        }
+    }
 
     #[test]
     fn dropdown_steps_follow_the_visible_choice_and_stop_at_each_end() {

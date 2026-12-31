@@ -1101,6 +1101,9 @@ pub(crate) struct BirdSetup {
     pub calls: u32,
 }
 
+/// Every team's points and tickets.
+pub(crate) type Standing = ([u32; TEAM_COUNT], [i32; TEAM_COUNT]);
+
 /// Complete `'static` host state passed by `&mut HostState` into every VM call.
 pub struct HostState {
     /// The native deaths delivered to the script on this rules tick, in callback
@@ -1229,6 +1232,10 @@ pub struct HostState {
     pub(crate) callback_results: Vec<ScriptValue>,
     pub(crate) callback_error_recorded: bool,
     pub(crate) setup_failure: Option<String>,
+    /// A script error ended one of the setup functions before its end.
+    pub(crate) setup_stopped: bool,
+    /// After such a setup: the tick of the last change of any team's points or tickets, and both as they are since.
+    pub(crate) stalled_since: Option<(u32, Standing)>,
     pub(crate) setup_result: Option<(crate::battle::rules::events::Outcome, BattleOutcome)>,
     pub(crate) target_deadline: Option<u32>,
     pub(crate) degraded_deadline: Option<u32>,
@@ -1351,6 +1358,8 @@ impl HostState {
             callback_results: Vec::with_capacity(16),
             callback_error_recorded: false,
             setup_failure: None,
+            setup_stopped: false,
+            stalled_since: None,
             setup_result: None,
             target_deadline: None,
             degraded_deadline: None,
@@ -1855,6 +1864,7 @@ impl HostState {
         if self.target_deadline.is_some() || self.degraded_deadline.is_some() {
             h.field(&(self.target_deadline, self.degraded_deadline));
         }
+        if let Some((since, _)) = &self.stalled_since { h.field(since); }
         // A battle's own Conquest values only when it has any, so one without them keeps its digest.
         if self.mode_limits != ModeLimits::default() {
             h.field(&self.mode_limits);

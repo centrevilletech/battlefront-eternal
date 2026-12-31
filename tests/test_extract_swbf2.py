@@ -859,6 +859,18 @@ class ExtractSwbf2Tests(unittest.TestCase):
         )
         self.assertGreater(min_apothem, 89.95, f"chord apothem {min_apothem:.3f}m leaves a gap at a 90 m seam")
 
+    def test_border_props_keep_their_transformed_soldier_collision(self):
+        from extract_swbf2 import _build_geometry_and_collision, _empty_bounds
+        classes = {"hedge": {"base": "prop", "props": [("GeometryName", "screen")]}}
+        meshes = {"screen": [([(0, 0, 0), (2, 0, 0), (2, 4, 0)], [[0, 1, 2]], 0x11)]}
+        border = [("hedge", [0, 0, 1, 0, 1, 0, -1, 0, 0, 12, 1, -4])]
+        bounds = _empty_bounds()
+        _, _, polys, _, _ = _build_geometry_and_collision(
+            [], classes, {}, {}, {}, meshes, {}, bounds, set(), border)
+        self.assertEqual(list(polys["pos"]), [12, 1, -4, 12, 1, -2, 12, 5, -2])
+        self.assertEqual(list(polys["masks"]), [0x11])
+        self.assertEqual(bounds, [[12, 1, -4], [12, 5, -2]])
+
 
 if __name__ == "__main__":
     unittest.main()
