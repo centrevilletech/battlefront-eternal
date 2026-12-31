@@ -1,6 +1,11 @@
 //! Character-bound stance and movement action slots. All lookups run at admission.
-use super::Character;
-use bfe_content::{clips::Clips, content::Content, zero_hash};
+use super::{array, field, Character};
+use bfe_content::{
+    clips::{bank_stem, Clips},
+    content::Content,
+    zero_hash, Value,
+};
+use std::collections::HashSet;
 
 /// Class clips take precedence over the body's animation binding.
 pub fn movement_clips<'a>(
@@ -165,8 +170,38 @@ pub fn legs_inherited(c: &Character, layers: [Option<usize>; 3]) -> bool {
     }
 }
 
-/// Every whole-body clip of the form, in the lookup's order: per stance of the chain, per bank, the
-/// stance-qualified name and (first stance only) the bank's own.
+/// A combo bank already includes the weapon stance in its name. A weapon
+/// can also inherit a second such bank through its parent stance.
+pub(super) fn combo_banks(def: &Value) -> HashSet<String> {
+    let mut banks = HashSet::new();
+    for weapon in array(def, "weapons").iter().chain(array(def, "awardWeapons")) {
+        for binding in array(weapon, "comboBindings") {
+            let bank = bank_stem(field(binding, "bank"));
+            if let Some((body, _)) = bank.rsplit_once('_') {
+                let parent = field(binding, "mode");
+                if !parent.is_empty() {
+                    banks.insert(format!("{body}_{}", parent.to_ascii_lowercase()));
+                }
+                banks.insert(bank);
+            }
+        }
+    }
+    banks
+}
+
+/// A body bank can supply an unqualified clip for the equipped stance.
+/// A combo bank's own clips belong only to its step of the stance chain.
+fn roots(c: &Character, bank: &str, stance: &str, depth: usize) -> impl Iterator<Item = String> {
+    let prefix = bank_stem(bank);
+    let own = if c.combo_banks.contains(&prefix) {
+        prefix.rsplit_once('_').is_some_and(|(_, suffix)| suffix == stance)
+    } else {
+        depth == 0
+    };
+    std::iter::once(format!("{prefix}_{stance}")).chain(own.then_some(prefix))
+}
+
+/// Every whole-body clip of the form in stance and bank order.
 fn bases<'a>(
     c: &'a Character,
     chain: &'a [String],
@@ -175,12 +210,7 @@ fn bases<'a>(
 ) -> impl Iterator<Item = usize> + 'a {
     chain.iter().enumerate().flat_map(move |(depth, stance)| {
         c.banks.iter().flat_map(move |name| {
-            let prefix = name
-                .rsplit_once('_')
-                .filter(|(_, n)| n.parse::<u16>().is_ok())
-                .map_or(name.as_str(), |(p, _)| p);
-            std::iter::once(format!("{prefix}_{stance}"))
-                .chain((depth == 0).then(|| prefix.to_owned()))
+            roots(c, name, stance, depth)
                 .filter_map(move |root| {
                     let lookup = |suffix: &str| {
                         c.clip(name, zero_hash::crc(&format!("{root}_{form}{suffix}")))
@@ -204,12 +234,7 @@ fn stance_layers(
     let mut in_place = None;
     for (depth, stance) in chain.iter().enumerate() {
         for name in c.banks.iter().skip(first_bank) {
-            let prefix = name
-                .rsplit_once('_')
-                .filter(|(_, n)| n.parse::<u16>().is_ok())
-                .map_or(name.as_str(), |(p, _)| p);
-            let qualified = format!("{prefix}_{stance}");
-            for root in std::iter::once(qualified.as_str()).chain((depth == 0).then_some(prefix)) {
+            for root in roots(c, name, stance, depth) {
                 let lookup = |suffix: &str| {
                     c.clip(name, zero_hash::crc(&format!("{root}_{form}{suffix}")))
                         .filter(|&id| !reaction || c.clips[id].frames > 1)
@@ -265,7 +290,7 @@ fn stance_layers(
 mod tests {
     use super::*;
     use crate::character::Archive;
-    use bfe_content::{actor::build_actor, json, Value};
+    use bfe_content::{actor::build_actor, json};
     use serde_json::json;
 
     #[test]
@@ -316,6 +341,38 @@ mod tests {
         assert_eq!(live.frames, 6);
         assert_eq!(live.in_rig(&c), c.named_clip(fixed));
         assert!(RollSlot::movement(None).resolve("forward").is_none());
+    }
+
+    #[test]
+    fn a_body_overlay_borrows_legs_only_from_the_equipped_stance_or_its_parents() {
+        let identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+        let mesh = json::parse(&json!({"bones": [
+            {"name": "DummyRoot", "parent": -1, "local": identity},
+            {"name": "bone_l_thigh", "parent": 0, "local": identity}
+        ], "parts": []}).to_string()).unwrap();
+        let actor = build_actor(&mesh, &[]).unwrap();
+        let bank = |prefix: &str, bone: &str| json!({"clips": [{
+            "crc": zero_hash::crc_hex(&format!("{prefix}_stand_idle")),
+            "frames": 1, "flags": 0, "offset": 0, "tracks": [zero_hash::crc_hex(bone)]
+        }]});
+        let meta = json::parse(&json!({"fps": 10, "banks": {
+            "chalk": bank("chalk_rifle", "bone_l_thigh"),
+            "chalk_blade": bank("chalk_blade", "bone_l_thigh"),
+            "coat": bank("coat", "DummyRoot")
+        }}).to_string()).unwrap();
+        let bytes: Vec<_> = [0f32, 0., 0., 1., 0., 0., 0.].into_iter().flat_map(f32::to_le_bytes).collect();
+        let archive = Archive::new(&meta, &bytes).unwrap();
+        let def = json::parse(r#"{"awardWeapons":[{"comboBindings":[{"bank":"chalk_staff","mode":"blade"}]}]}"#).unwrap();
+        let banks = ["chalk".into(), "chalk_blade".into(), "coat".into()];
+        let c = Character::bind("guard", &def, &banks, &actor, &archive, &archive).unwrap();
+        let upper = c.named_clip("coat_stand_idle").unwrap();
+        for (chain, legs) in [
+            (stance_chain("rifle", None), "chalk_rifle_stand_idle"),
+            (stance_chain("staff", Some("blade")), "chalk_blade_stand_idle"),
+        ] {
+            let lower = c.named_clip(legs).unwrap();
+            assert_eq!(layers(&c, &chain, "stand_idle", false, false), [None, Some(lower), Some(upper)]);
+        }
     }
 
     #[test]

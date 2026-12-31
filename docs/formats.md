@@ -1882,6 +1882,11 @@ skeleton names. `sets[fnv]` preserves ordered config trees with key,
 values and children. `common/common.json` lists fonts, textures, selected
 language and strings by localization hash, bank clip counts and skeleton names.
 
+After Preview 508, a weapon bank named by `ComboAnimationBank` supplies
+movement clips for its own stance and for stances that inherit it. A soldier
+carrying both a gun and a lightsaber keeps the gun's jump, landing and run
+while the gun is equipped.
+
 A set's idle, turn, walk and run rows exist twice: the plain rows (`stand_`,
 `crouch_` prefix) and an alert variant whose stance prefix is `standalert_`
 or `crouchalert_` (for example `standalert_walkforward_upper`). Plain
