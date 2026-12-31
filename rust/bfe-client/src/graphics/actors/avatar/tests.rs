@@ -1,4 +1,5 @@
 use super::*;
+use bfe_presentation::cameras::lens::Arms;
 use crate::graphics::actors::{
     draw, pose,
     source::Influences,
@@ -134,7 +135,7 @@ fn local_costume_is_stereo_only_and_does_not_use_the_world_or_hand_palette() {
         assert!(actors.shoulders.is_none());
         publish(actors);
         assert!(actors.shoulders.is_some());
-        actors.append_view(&bank, palette(0.5).as_flattened(), 1, 1.);
+        actors.append_view(&bank, palette(0.5).as_flattened(), 1, Arms::OWN);
         assert_eq!(actors.draws.len(), 3);
         assert_eq!(actors.vertices.len(), 9);
         assert_eq!(actors.indices, [0, 1, 2, 3, 4, 5, 6, 7, 8]);

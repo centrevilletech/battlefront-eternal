@@ -56,6 +56,32 @@ pub enum Group {
     Flight,
 }
 
+/// How first-person arms and their weapon are projected, against the drawn camera.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arms {
+    /// The factor on the projection: the one that undoes the on-foot scale
+    /// while the arms keep their class's own angle.
+    pub scale: f64,
+    /// Draw all of the model in view. Both games cut it 0.3 m before the eye,
+    /// which their own picture mostly hides.
+    pub whole: bool,
+}
+
+impl Default for Arms {
+    fn default() -> Self {
+        Self::OWN
+    }
+}
+
+impl Arms {
+    /// The games' own picture.
+    pub const OWN: Self = Self { scale: 1.0, whole: false };
+
+    pub fn near(&self) -> f64 {
+        if self.whole { 0.03 } else { 0.3 }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lens {
     /// Keep the 4:3 picture's height on a wider window (false: the released rule).
@@ -97,6 +123,18 @@ impl Lens {
             s
         } else {
             1.0
+        }
+    }
+
+    /// The arms' projection for the player's on-foot setting. `follow`: he lets
+    /// the weapon follow it. `closed`: the arms' open ends can be closed. The
+    /// models end just outside the games' own picture, so others only follow
+    /// a narrower one.
+    pub fn arms(&self, follow: bool, closed: bool) -> Arms {
+        let scale = self.scale(Group::Foot);
+        Arms {
+            scale: if follow && (scale <= 1.0 || closed) { 1.0 } else { scale },
+            whole: scale != 1.0,
         }
     }
 
@@ -304,6 +342,22 @@ mod tests {
         // The default's picture: 80.7 degrees across at 16:9.
         let default = across_at(&lens(FOOT_DEFAULT), reference, 16.0 / 9.0).to_degrees();
         assert!((default - 80.69).abs() < 0.01, "{default}");
+    }
+
+    #[test]
+    fn arms_follow_a_wider_view_only_when_their_ends_can_be_closed() {
+        let arms = |degrees, follow, closed| Lens::from_settings(degrees, 1.5, 1.5).arms(follow, closed);
+        for (follow, closed) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(arms(FOOT_DEFAULT, follow, closed), Arms::OWN);
+        }
+        let wide = foot_scale(FOOT_MAX);
+        assert_eq!(arms(FOOT_MAX, true, true), Arms { scale: 1.0, whole: true });
+        for (follow, closed) in [(false, false), (false, true), (true, false)] {
+            assert_eq!(arms(FOOT_MAX, follow, closed), Arms { scale: wide, whole: true });
+        }
+        assert_eq!(arms(FOOT_MIN, true, false).scale, 1.0);
+        assert_eq!(arms(FOOT_MIN, false, false).scale, foot_scale(FOOT_MIN));
+        assert_eq!((Arms::OWN.near(), arms(FOOT_MAX, true, true).near()), (0.3, 0.03));
     }
 
     #[test]
