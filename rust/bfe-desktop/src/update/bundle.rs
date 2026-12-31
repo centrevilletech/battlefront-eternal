@@ -253,20 +253,41 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 /// in its own cache, which `fsync` on macOS leaves to the drive.
 #[cfg(target_os = "macos")]
 fn make_durable_one(path: &Path, full: bool) -> std::io::Result<()> {
+    sync_handle(&fs::File::open(path)?, full)
+}
+
+/// Also used with open download handles while staging an update.
+#[cfg(target_os = "macos")]
+pub(super) fn sync_handle(file: &fs::File, full: bool) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
-    let file = fs::File::open(path)?;
-    // SAFETY: the descriptor is open for the duration of the call.
-    let result = unsafe {
-        if full {
-            libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC)
-        } else {
-            libc::fsync(file.as_raw_fd())
+    sync_with_fallback(full, |full| {
+        // SAFETY: the descriptor is open for the duration of the call.
+        let result = unsafe {
+            if full {
+                libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC)
+            } else {
+                libc::fsync(file.as_raw_fd())
+            }
+        };
+        if result == -1 {
+            return Err(std::io::Error::last_os_error());
         }
-    };
-    if result == -1 {
-        return Err(std::io::Error::last_os_error());
+        Ok(())
+    })
+}
+
+/// Retry interruptions at either level. Only an unsupported full flush permits a weaker one.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn sync_with_fallback(mut full: bool, mut sync: impl FnMut(bool) -> std::io::Result<()>) -> std::io::Result<()> {
+    loop {
+        match sync(full) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if full && matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::ENOTTY | libc::EINVAL)) => {
+                full = false;
+            }
+            result => return result,
+        }
     }
-    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -352,6 +373,27 @@ fn programs_running_from(_bundle: &Path) -> Option<bool> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn interrupted_flushes_retry_and_only_unsupported_barriers_fall_back() {
+        use std::io::Error;
+        for unsupported in [libc::ENOTSUP, libc::ENOTTY, libc::EINVAL] {
+            let mut errors = [libc::EINTR, unsupported, libc::EINTR].into_iter();
+            let mut calls = Vec::new();
+            sync_with_fallback(true, |full| {
+                calls.push(full);
+                errors.next().map_or(Ok(()), |errno| Err(Error::from_raw_os_error(errno)))
+            }).unwrap();
+            assert_eq!(calls, [true, true, false, false]);
+        }
+        for (full, errno) in [(true, libc::EIO), (false, libc::EINVAL)] {
+            let error = sync_with_fallback(full, |requested| {
+                assert_eq!(requested, full);
+                Err(Error::from_raw_os_error(errno))
+            }).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(errno));
+        }
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         let mut nonce = [0u8; 6];
