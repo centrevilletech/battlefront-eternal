@@ -147,13 +147,19 @@ pub struct InstalledMod {
 pub const MAP_LEFT_OUT: &str = "Map left out: ";
 
 impl InstalledMod {
+    /// Only offer the optional map or soldier update to a working mod. A broken copy
+    /// still needs the ordinary repair, even when its sides folder survived.
+    pub fn can_refresh_gameplay(&self, mods_dir: &Path) -> bool {
+        (self.prepared_ready || self.can_refresh_2004()) && self.record.gameplay_outdated(mods_dir)
+    }
+
     /// Whether this mod has add-on maps, preparable replacements or a Shader Patch look whose
     /// prepared overlay for the current generation is not ready yet.
     pub fn needs_prepare(&self) -> bool {
         is_preparable(&self.record) && !self.prepared_ready
     }
 
-    /// Older 2004 map builds remain playable while awaiting a material update.
+    /// Older 2004 map builds remain playable while awaiting a map update.
     /// A missing or broken build still needs the ordinary repair instructions.
     pub fn can_refresh_2004(&self) -> bool {
         self.record.game == GameFamily::Swbf1
@@ -1748,15 +1754,16 @@ impl ModContext {
         let damaged = |p: &str| p.starts_with(DAMAGED_FILE) && p.ends_with(SKIPPED_FOR_NOW);
         let mut found: Vec<_> = installed.iter()
             .filter(|m| {
+                let update = m.can_refresh_gameplay(&self.mods_dir);
                 let mut failures = m.record.problems.iter().filter_map(|p| p.strip_prefix(PREPARATION_FAILED)).peekable();
                 let to_repair = match m.record.prepared_generation {
-                    Some(_) if m.record.needs_swbf2_refresh() => failures.peek().is_none(),
+                    Some(_) if m.record.needs_swbf2_refresh() || update => failures.peek().is_none(),
                     Some(_) => failures.peek().is_some() && failures.all(damaged),
                     None => failures.peek().is_none() && self.finished_but_never_landed(m),
                 };
                 m.enabled
                     && to_repair
-                    && m.needs_prepare()
+                    && (m.needs_prepare() || update)
                     && m.release_conflict().is_none()
                     && m.missing_parts.is_empty()
                     && prepared[usize::from(m.record.game == GameFamily::Swbf2)]
@@ -5112,6 +5119,23 @@ echo '@@{"event":"finished"}'
 
         let listed = ctx.list_installed().unwrap();
         assert!(!listed[0].needs_prepare() && !listed[0].record.needs_swbf2_refresh(), "{:?}", listed[0].record.problems);
+        assert_eq!(bfe_content::mods::enabled_prepared(&ctx.mods_dir, GameFamily::Swbf2, None).len(), 1);
+        // A map or armies need updating. Both together get just one preparation.
+        let mut map = listed[0].clone();
+        map.record.addon_dirs.push("Pack".into());
+        assert_eq!(ctx.repairs_among(&[map]), ["kept"]);
+        assert!(ctx.repairable().is_empty());
+        fs::create_dir_all(receipt.with_file_name("sides")).unwrap();
+        assert!(!ctx.list_installed().unwrap()[0].needs_prepare(), "it plays until then");
+        assert_eq!(ctx.repairable(), ["kept"]);
+        // A missing file still calls for repair even when the armies also have an update.
+        fs::remove_file(receipt.with_file_name("maps").join("qq1/map.json")).unwrap();
+        let damaged = ctx.list_installed().unwrap();
+        assert!(damaged[0].needs_prepare());
+        assert!(!damaged[0].can_refresh_gameplay(&ctx.mods_dir));
+        assert_eq!(ctx.repairs_among(&damaged), ["kept"], "{:?}", damaged[0].record.problems);
+        ctx.prepare_mod("kept", &CancelToken::new(), |_| {}).unwrap();
+        assert_eq!(read_mod_record(&dir).unwrap().prepared_generation, Some(generation));
         assert!(ctx.repairable().is_empty());
         assert_eq!(bfe_content::mods::enabled_prepared(&ctx.mods_dir, GameFamily::Swbf2, None).len(), 1);
         let _ = fs::remove_dir_all(&root);
@@ -5598,6 +5622,16 @@ exit 1
         ctx.set_enabled(&installed.record.id, true).unwrap();
         assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "qq1", None, None), mod_root);
         assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "stock", None, None), ctx.content_root);
+
+        // The previous map build still plays while the charged turret update waits.
+        let mut old = installed.record;
+        old.prepared_generation = Some(20);
+        fs::rename(&mod_root, old.prepared_dir(&ctx.mods_dir, 20)).unwrap();
+        write_mod_record(&installed.dir, &old).unwrap();
+        assert_eq!(ctx.repairable(), [old.id.clone()]);
+        ctx.prepare_mod(&old.id, &CancelToken::new(), |_| {}).unwrap();
+        assert!(mod_root.join("maps/qq1/map.json").is_file());
+        assert!(ctx.repairable().is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 

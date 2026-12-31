@@ -132,6 +132,11 @@ fn guns_blades_and_unsupported_area_forms_are_refused_or_ignored() {
     assert_eq!(from_weapon(&record(r#"{"class":"inv_blade","base":"melee"}"#)), Ok(None));
     let chained = SHOVE.replace(r#""NoChaining":"1","#, "");
     assert!(from_weapon(&record(&chained)).is_err(), "a chaining emitter is refused");
+    // A pull without the key that has one target, or no reach to a second, strikes one body.
+    let single = TUG.replace(r#""NoChaining":"1","#, "");
+    assert_eq!(def(&single), def(TUG));
+    let still = chained.replace(r#""MaxTargets":"3""#, r#""MaxTargets":"3","MaxJumpDistance":"0""#);
+    assert!(matches!(def(&still).effect, Effect::Cone(c) if c.max_targets == 1));
     let cylinder = GRIP.replace(r#""AreaType":"Ray""#, r#""AreaType":"Cylinder""#);
     assert!(from_weapon(&record(&cylinder)).is_err());
     let negative = SHOVE.replace(r#""EnergyDrain":"30""#, r#""EnergyDrain":"-3""#);
@@ -1963,6 +1968,27 @@ mod live {
         f3::drain_swbf2_effects_into(&mut a.w, &mut effects);
         assert_eq!(effects.len(), 1, "PlayEffectOnOwner must emit once at the caster, not per ally");
         assert_eq!(effects[0].position, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_push_all_around_shows_its_owner_effect_once_whether_or_not_it_reaches_anyone() {
+        const WAVE: &str = r#"{"class":"inv_power_wave","base":"cannon","slot":4,"channel":1,"InitialSalvoDelay":"0.1",
+         "ShotDelay":"0.5","ordnance":{"base":"emitterordnance","ConeLength":"12","ConeAngle":"360","MaxTargets":"8",
+         "NoChaining":"1","Push":"9","AffectFriends":"0","Damage":"0","PlayEffectOnOwner":"inv_wave_fx"}}"#;
+        let class = hero(&[WAVE]);
+        for others in [vec![soldier(2.0, [0.0, 0.0, 4.0], 0.0), soldier(2.0, [0.0, 0.0, -4.0], 0.0)], vec![]] {
+            let mut a = arena(&class, soldier(1.0, [3.0, 0.0, 0.0], 0.0), others);
+            let kit = world::powers_in(&a.w).unwrap().kit_of("inv_hero").unwrap();
+            let t = tuning(100.0);
+            let mut energy = State::new(&t);
+            let caster = a.caster;
+            press_as(&mut a, caster, kit, 0, 10, &mut energy, &t);
+            let mut effects = Vec::new();
+            f3::drain_swbf2_effects_into(&mut a.w, &mut effects);
+            assert_eq!(effects.len(), 1, "once per cast, not per target");
+            assert_eq!(String::from_utf16(a.w.sim.strings.units(effects[0].name)).unwrap(), "inv_wave_fx");
+            assert_eq!(effects[0].position, [3.0, 0.0, 0.0]);
+        }
     }
 
     #[test]

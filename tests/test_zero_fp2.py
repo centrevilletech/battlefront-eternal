@@ -181,6 +181,49 @@ class ZeroFp2Tests(unittest.TestCase):
                 named.write_bytes(_ucfb(_chunk(b"lvl_", bytes(8) + model("other")), model("panel")))
                 self.assertEqual(zero_fp2._cockpit_source(root, "reed", "reed/front;Panel"), (named, "panel"))
 
+    @mock.patch.object(zero_fp2, "read_archive", Path.read_bytes)
+    def test_a_mods_side_file_can_carry_the_arms_its_fpm_folder_lacks(self):
+        def model(name, texture):
+            return _chunk(b"modl", _chunk(b"NAME", _cstr(name)) + _chunk(b"note", _cstr(texture)))
+
+        def collect(data, models, skeletons, sections, swbf2):
+            for begin, end in sections:
+                for tag, start, stop in zero_fp2.chunks(data, begin, end):
+                    if tag == b"modl":
+                        name = zero_fp2.cstr_at(data, *zero_fp2.child(data, start, stop, b"NAME"))
+                        models[name] = [{"texture": zero_fp2.cstr_at(data, *zero_fp2.child(data, start, stop, b"note"))}]
+                    if tag == b"skel":
+                        skeletons[zero_fp2.cstr_at(data, *zero_fp2.child(data, start, stop, b"INFO"))] = {}
+
+        def images(data, found, sections, decodable, cubes):
+            for begin, end in sections:
+                for tag, start, stop in zero_fp2.chunks(data, begin, end):
+                    if tag == b"tex_":
+                        found[zero_fp2.cstr_at(data, *zero_fp2.child(data, start, stop, b"NAME"))] = "image"
+
+        def skel(name):
+            return _chunk(b"skel", _chunk(b"INFO", _cstr(name) + struct.pack("<HH", 1, 0)))
+
+        def tex(name):
+            return _chunk(b"tex_", _chunk(b"NAME", _cstr(name)))
+
+        with tempfile.TemporaryDirectory() as temp:
+            side, parent = Path(temp) / "reed.lvl", Path(temp) / "blue.lvl"
+            package = _chunk(b"lvl_", bytes(8) + skel("Reed_Arms") + model("Reed_Arms", "Mitts") + model("sled", "rust"))
+            side.write_bytes(_ucfb(package, tex("mitts"), tex("rust"), model("bare", "mitts")))
+            parent.write_bytes(_ucfb(skel("bare"), model("bare", "wool"), tex("wool")))
+            with (mock.patch("zero_addon.side_archive", return_value=side), mock.patch.object(zero_fp2, "collect_models", collect),
+                  mock.patch.object(zero_fp2, "collect_textures", images),
+                  mock.patch.dict(os.environ, {"BFE_MOD_PARENTS": str(parent)})):
+                with mock.patch("zero_addon.is_mod_run", return_value=False):
+                    self.assertIsNone(zero_fp2._side_arms(Path(temp), "reed", "reed_arms"))
+                with mock.patch("zero_addon.is_mod_run", return_value=True):
+                    models, skeletons, textures, _ = zero_fp2._side_arms(Path(temp), "reed", "reed_arms")
+                    self.assertEqual((list(models), list(skeletons), textures), (["Reed_Arms"], ["Reed_Arms"], {"mitts": "image"}))
+                    # Arms without bones cannot be held: another army of the battle may have the whole pair.
+                    self.assertEqual(zero_fp2._side_arms(Path(temp), "reed", "bare")[2], {"wool": "image"})
+                    self.assertIsNone(zero_fp2._side_arms(Path(temp), "reed", "lost"))
+
     def test_explicit_class_bank_precedes_the_default_rig_policy(self):
         self.assertEqual(zero_fp2._bank_for_class("soldier", "plain", [("FirstPersonAnimationBank", "FlaxSpindle")]), "flaxspindle")
 
