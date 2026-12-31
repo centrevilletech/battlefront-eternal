@@ -1,6 +1,7 @@
 """The 2005 maps read each original sound stream from its archive once a run (tools/zero_stream_cache.py): invented
 streams, real files and links."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -30,18 +31,28 @@ class StreamCacheTests(unittest.TestCase):
         self.archive.write_bytes(b"woven music")
         self.reads = []
 
-    def write(self, data=b"woven music"):
+    def write(self, data=b"woven music", source=None):
         def write(folder):
             self.reads.append(folder)
             (folder / "warp.bin").write_bytes(data)
             (folder / "warp.json").write_text('{"segments":{"reed":[0,4,2,8000]}}')
-            return 1
+            return 1, streams.identity(source or self.archive)
         return write
+
+    def swap(self, data, *, aside=None):
+        """Put another file at the archive's path, the one there kept at aside; returns the new one's identity."""
+        if aside:
+            os.replace(self.archive, aside)
+        part = self.root / "part"
+        part.write_bytes(data)
+        os.replace(part, self.archive)
+        return streams.identity(self.archive)
 
     def place(self, map_id, write=None, source=None):
         out = self.root / "content/.locks" / f"products-{map_id}" / "audio/streams"
         out.mkdir(parents=True, exist_ok=True)
-        self.assertEqual(streams.place(self.cache, source or self.archive, "warp", out, write or self.write()), 1)
+        self.assertEqual(streams.place(self.cache, source or self.archive, "warp", out, write or self.write()),
+                         (1, streams.identity(source or self.archive)))
         return out / "warp.bin"
 
     def test_each_map_gets_the_one_copy_and_its_own_index(self):
@@ -67,7 +78,7 @@ class StreamCacheTests(unittest.TestCase):
         other = self.root / "addon.lvl"
         other.write_bytes(b"other music")
         self.place("loom")
-        self.assertEqual(self.place("spool", self.write(b"other music"), other).read_bytes(), b"other music")
+        self.assertEqual(self.place("spool", self.write(b"other music", other), other).read_bytes(), b"other music")
         self.assertEqual(self.place("weave").read_bytes(), b"woven music")
         # The same path with new contents too.
         self.archive.write_bytes(b"woven music, longer")
@@ -105,25 +116,79 @@ class StreamCacheTests(unittest.TestCase):
                 self.reads.append(name)
                 (folder / f"{name}.bin").write_bytes(name.encode())
                 (folder / f"{name}.json").write_text(json.dumps({"name": name}))
-                return 1
+                return 1, streams.identity(self.archive)
             for map_id in ("loom", "spool"):
                 out = self.root / f"{number}-{map_id}"
                 out.mkdir()
-                self.assertEqual(streams.place(self.cache, self.archive, name, out, write), 1)
+                self.assertEqual(streams.place(self.cache, self.archive, name, out, write)[0], 1)
                 self.assertEqual((out / f"{name}.bin").read_bytes(), name.encode())
                 self.assertEqual(json.loads((out / f"{name}.json").read_bytes()), {"name": name})
         self.assertEqual(self.reads, list(names), "each is read once")
 
     def test_an_archive_that_changes_while_it_is_read_finishes_no_entry(self):
         def changing(folder):
-            count = self.write()(folder)
-            self.archive.write_bytes(b"another weave")
-            return count
+            made = self.write()(folder)
+            self.archive.write_bytes(b"another weave" * len(self.reads))
+            return made
         before = entry_of(self.cache, self.archive, "warp")
         with self.assertRaisesRegex(OSError, "changed while"):
             self.place("loom", changing)
+        self.assertEqual(len(self.reads), streams.ATTEMPTS)
         self.assertFalse(streams.record_path(before).exists())
+        self.assertEqual(list(self.cache.glob("*.ready")), [])
         self.assertEqual(self.place("loom", self.write(b"another")).read_bytes(), b"another")
+
+    def test_an_archive_replaced_while_a_map_waits_for_its_entry_is_the_one_it_gets(self):
+        self.place("loom")
+        lock = streams.file_lock
+        waits = []
+
+        @contextmanager
+        def waiting(path):
+            with lock(path):
+                if not waits:
+                    self.swap(b"other music")
+                waits.append(path)
+                yield
+        with mock.patch.object(streams, "file_lock", waiting):
+            self.assertEqual(self.place("spool", self.write(b"other music")).read_bytes(), b"other music")
+        self.assertEqual((len(waits), len(self.reads)), (2, 2))
+
+    def test_bytes_read_while_another_archive_was_there_are_not_kept(self):
+        kept = self.root / "kept"
+
+        def write(folder):
+            if self.reads:
+                return self.write()(folder)
+            # Replaced before the read and put back after it: the same archive before and after.
+            self.swap(b"other music", aside=kept)
+            made = self.write(b"other music")(folder)
+            os.replace(kept, self.archive)
+            return made
+        self.assertEqual(self.place("loom", write).read_bytes(), b"woven music")
+        self.assertEqual(len(self.reads), 2)
+
+    def test_a_stream_is_remembered_with_the_archive_it_was_read_from(self):
+        stream = {"head": {"Name": zero_sound.fnv1a("warp")}, "data": (0, 5), "items": []}
+        out, kept = self.root / "a", self.root / "kept"
+
+        def replaced(*_):
+            self.swap(b"other music", aside=kept)
+            raise OSError("disk")
+        with (mock.patch.dict(os.environ, BFE_STREAM_CACHE=str(self.cache)), mock.patch("zero_family.is_swbf2", return_value=True),
+              mock.patch.dict(zero_sound.STREAM_FILES, clear=True), mock.patch.dict(zero_sound.WRITTEN_STREAMS, clear=True),
+              mock.patch.object(zero_sound, "archive_contents", return_value={"streams": [stream]}),
+              mock.patch.object(zero_sound, "read_archive", side_effect=lambda path: path.read_bytes()),
+              mock.patch.object(zero_sound, "sound_file", return_value=self.archive)):
+            before = streams.identity(self.archive)
+            with mock.patch.object(streams, "place", replaced):
+                zero_sound.write_streams([("weave", "warp")], out)
+            self.assertEqual((out / "warp.bin").read_bytes(), b"other")
+            self.assertEqual(zero_sound.WRITTEN_STREAMS[(out, "warp")][0], streams.identity(self.archive))
+            os.replace(kept, self.archive)
+            self.assertEqual(streams.identity(self.archive), before)
+            zero_sound.write_streams([("weave", "warp")], out)
+            self.assertEqual((out / "warp.bin").read_bytes(), b"woven")
 
     def test_an_archive_replaced_between_two_streams_is_read_anew(self):
         contents = {b"woven": 1, b"spun!": 2}
@@ -274,7 +339,7 @@ class PublicationTests(StreamCacheTests):
                 target.unlink(missing_ok=True)
                 writers = products.MapFiles(self.root / str(number), {})
                 for map_id in order:
-                    options = {"write": self.write(b"other music"), "source": other} if map_id == "spool" else {}
+                    options = {"write": self.write(b"other music", other), "source": other} if map_id == "spool" else {}
                     self.publish(writers, map_id, **options)
                 writers.publish(self.root / "content")
                 self.assertEqual(target.read_bytes(), b"other music")

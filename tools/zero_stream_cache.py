@@ -20,6 +20,14 @@ import shutil
 from zero_paths import file_lock, replace_durably, write_text_lf
 from zero_retry import replace, rmtree, unlink
 
+# How often a stream is asked for again when its archive is replaced meanwhile.
+ATTEMPTS = 3
+
+
+class ArchiveReplaced(OSError):
+    def __init__(self, source):
+        super().__init__(f"{source} changed while its streams were read")
+
 
 def folder():
     """The run's folder of streams, or None outside a preparation that keeps one."""
@@ -73,27 +81,38 @@ def link_or_copy(source, target):
 
 def place(cache, source, name, out_dir, write):
     """Put the stream `name` of the archive `source` in out_dir, from the cache. write(folder) writes its .bin
-    and .json into a folder and returns its segment count, or None when the archive has no such stream."""
+    and .json into a folder and returns its segment count, or None when the archive has no such stream, with the
+    archive (identity) it read. Returns the same two for what is in out_dir: an archive replaced while this
+    waited for the entry or read it is not the one a map asks for, and the new one is read instead."""
     files = (f"{name}.bin", f"{name}.json")
-    archive = identity(source)
-    key = entry_name(archive, name)
-    entry = cache / key
-    with file_lock(cache / f"{key}.lock"):
-        segments = _segments(entry, files)
-        if segments is None:
-            unlink(record_path(entry), missing_ok=True)
-            if entry.exists():
-                rmtree(entry)
-            entry.mkdir()
-            segments = write(entry)
-            if segments is None:
-                return None
+    for _ in range(ATTEMPTS):
+        archive = identity(source)
+        key = entry_name(archive, name)
+        entry = cache / key
+        with file_lock(cache / f"{key}.lock"):
+            segments = _segments(entry, files)
+            found = segments is not None
+            if not found:
+                unlink(record_path(entry), missing_ok=True)
+                if entry.exists():
+                    rmtree(entry)
+                entry.mkdir()
+                try:
+                    segments, read = write(entry)
+                except ArchiveReplaced:
+                    continue
+                if read != archive:
+                    continue
             if identity(source) != archive:
-                raise OSError(f"{source} changed while its streams were read")
-            part = record_path(entry).with_suffix(".part")
-            write_text_lf(part, json.dumps({"segments": segments,
-                                            "files": {file: _stamp(entry / file) for file in files}}))
-            replace(part, record_path(entry))
-    for file in files:
-        link_or_copy(entry / file, out_dir / file)
-    return segments
+                continue
+            if segments is None:
+                return None, archive
+            if not found:
+                part = record_path(entry).with_suffix(".part")
+                write_text_lf(part, json.dumps({"segments": segments,
+                                                "files": {file: _stamp(entry / file) for file in files}}))
+                replace(part, record_path(entry))
+        for file in files:
+            link_or_copy(entry / file, out_dir / file)
+        return segments, archive
+    raise ArchiveReplaced(source)

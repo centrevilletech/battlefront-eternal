@@ -790,7 +790,8 @@ def write_streams(stream_calls, out_dir, root=None):
                 continue
             except (OSError, ValueError, KeyError):
                 pass
-        count = _place_stream(path, name, out_dir)
+        # The archive the bytes are of, which can be a newer one than was there above.
+        count, archive = _place_stream(path, name, out_dir)
         if count is not None:
             written[name] = count
             WRITTEN_STREAMS[(Path(out_dir), name)] = (archive, count)
@@ -799,14 +800,14 @@ def write_streams(stream_calls, out_dir, root=None):
 
 def _place_stream(path, name, out_dir):
     """Write the stream `name` of the archive at path into out_dir: its segment count, None when the archive has
-    none. A preparation that keeps its maps' streams (tools/zero_stream_cache.py) reads each once."""
+    none, and the archive it is of (zero_stream_cache.identity). A preparation that keeps its maps' streams (tools/zero_stream_cache.py) reads each once."""
     from zero_outputs2 import component
     try:
         # A mission script names the stream, an add-on's too: never a path out of the folder.
         component(name)
     except ValueError as error:
         print(f"  audio stream left out: {error}", flush=True)
-        return None
+        return None, None
 
     def write(folder):
         archive = stream_cache.identity(path)
@@ -824,8 +825,8 @@ def _place_stream(path, name, out_dir):
             del STREAM_FILES[path]
             for suffix in ("bin", "json"):
                 unlink(folder / f"{name}.{suffix}", missing_ok=True)
-            raise OSError(f"{path} changed while its streams were read")
-        return count
+            raise stream_cache.ArchiveReplaced(path)
+        return count, archive
 
     cache = stream_cache.folder()
     if cache is not None:
