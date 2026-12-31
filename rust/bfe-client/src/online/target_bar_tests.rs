@@ -580,7 +580,7 @@ fn prepared_vehicles_show_their_bar_from_inside_another() {
                         } else {
                             replay.present_local(&receiver, &sender, 1. / 60.);
                         }
-                        hud.corrected = u64::MAX;
+                        hud.corrected = receiver.corrections.wrapping_sub(1);
                         hud.target_in(&mut model, &receiver, &replay, Some((from, std::array::from_fn(|i| to[i] - from[i]))));
                         tried += 1;
                         let shown = hud.panel_hover(&receiver).is_some_and(|h| h.key == (200, 1) && hud.target_max_health(&receiver, h).is_some());
