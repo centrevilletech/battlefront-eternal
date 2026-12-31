@@ -117,7 +117,15 @@ impl NextMatch {
             .then(|| matches!(fields.get("heroes"), "1" | "true"));
         let captures = fields.get("limit").parse().ok()
             .filter(|n| matches!(mode, "ctf" | "1flag") && (1..=100_000).contains(n));
-        let rule = scenario_rule(heroes, captures);
+        let mut rule = scenario_rule(heroes, captures);
+        if fields.get("padAimAssist") == "1" {
+            if !rule.is_empty() {
+                rule.push_str(" · ");
+            }
+            rule.push_str(caption("Controller Aim Assist"));
+            rule.push_str(": ");
+            rule.push_str(caption("On"));
+        }
         let localized = |text: &str| {
             let upper = text.to_uppercase();
             let translated = caption(&upper);
@@ -274,7 +282,8 @@ mod tests {
             ("?map=swbf2/yard&side=all&mode=con&heroes=1", "BFII · GCW · Conquest · Heroes on"),
             ("?map=swbf2/yard&side=all&mode=con&heroes=0", "BFII · GCW · Conquest · Heroes off"),
             ("?map=swbf2/yard&side=rep&mode=1flag&era=k&limit=5", "BFII · K · 1-flag CTF · First to 5"),
-            ("?map=yard&side=rep", "BF · CW · Conquest")
+            ("?map=yard&side=rep", "BF · CW · Conquest"),
+            ("?map=yard&side=rep&padAimAssist=1", "BF · CW · Conquest · Controller Aim Assist: On")
         ] {
             let query = format!("{query}&match=0123456789abcdef0123456789abcdef");
             let mut message = serde_json::json!({

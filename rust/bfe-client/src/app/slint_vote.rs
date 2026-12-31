@@ -191,7 +191,8 @@ fn row(card: &Card, shell: Option<&ShellHost>) -> (VoteCard, Option<String>) {
     });
     if s.family == bfe_family::GameFamily::Swbf1 {
         // Entries can name opposite starting sides of the same era.
-        text.rule = bfe_online::text::display_text(&s.side, 16).to_uppercase();
+        let side = bfe_online::text::display_text(&s.side, 16).to_uppercase();
+        text.rule = if text.rule.is_empty() { side } else { format!("{side} · {}", text.rule) };
     }
     (
         VoteCard {
@@ -302,6 +303,13 @@ mod tests {
                 "First to 5",
             ),
             ("?map=yard&side=cis", "BF · CW · Conquest", "CIS"),
+            ("?map=yard&side=cis&padAimAssist=1", "BF · CW · Conquest", "CIS · Controller Aim Assist: On"),
+            ("?map=yard&side=cis&padAimAssist=0", "BF · CW · Conquest", "CIS"),
+            (
+                "?map=swbf2/yard&side=all&heroes=1&padAimAssist=1",
+                "BFII · GCW · Conquest",
+                "Heroes on · Controller Aim Assist: On",
+            ),
         ] {
             let card = Card {
                 id: 1,
