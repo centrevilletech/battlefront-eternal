@@ -125,7 +125,6 @@ impl Poll {
         if closed {
             return Some(votes);
         }
-        udp.voting = true;
         if self.answered(udp) {
             // Leave a short correction window. Changes of mind, late arrivals
             // and reconnects cannot restart or extend it.

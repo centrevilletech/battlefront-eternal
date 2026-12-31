@@ -225,7 +225,11 @@ impl Voting {
         }
         // A Battlefront II battle shows its result first, the short one.
         let shown = if local.family == bfe_family::GameFamily::Swbf2 { SWBF2_RESULT_MS } else { 0 };
-        let waited = local.udp.lock().ok()?.played();
+        let waited = {
+            let mut udp = local.udp.lock().ok()?;
+            udp.voting = true;
+            udp.played()
+        };
         Some(Self {
             udp: Arc::clone(&local.udp),
             round: match_token(&local.query).to_owned(),

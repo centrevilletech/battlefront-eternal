@@ -416,7 +416,13 @@ fn a_vote_is_short_and_its_winner_comes_without_a_second_wait() {
     let service = voting("vote", &[YARD, FIRST, DUEL]);
     let mut one = service.join(&mut []);
     let mut two = service.join(&mut [&mut one]);
-    let opened = ballot(&mut [&mut one, &mut two], &service, 1);
+    // Someone who comes in between the end and the first cards is not turned away.
+    until(20, &mut [&mut one, &mut two], &service, "the end", |_| service.log().contains("battle ended").then_some(()));
+    let ended = Instant::now();
+    until(5, &mut [&mut one, &mut two], &service, "a moment", |_| (ended.elapsed() > Duration::from_millis(500)).then_some(()));
+    assert!(one.last("map-ballot").is_none(), "the result comes first");
+    let mut early = service.join_as(&service.info().unwrap());
+    let opened = ballot(&mut [&mut one, &mut two, &mut early], &service, 1);
     assert!(one.last("match").is_none() && one.last("next-battle").is_none(), "no NEXT and nothing announced while they vote");
     let choice = json!({"entry": one.card("side=all")});
     // A flood of one player's, for old sets, unknown cards and with old serials: one vote.
@@ -428,11 +434,11 @@ fn a_vote_is_short_and_its_winner_comes_without_a_second_wait() {
     two.vote(1, 1, choice.clone());
     // Someone who comes in now may vote, and neither he nor his vote holds the others up.
     let mut late = service.join_as(&service.info().unwrap());
-    until(5, &mut [&mut one, &mut two, &mut late], &service, "both votes", |p| {
+    until(5, &mut [&mut one, &mut two, &mut late, &mut early], &service, "both votes", |p| {
         let seen = &p[1].last("map-ballot")?["vote"];
         (seen["counts"]["votes"].as_array()?.iter().filter_map(Value::as_f64).sum::<f64>() == 2. && seen["left"].as_f64()? <= 2_000.).then_some(())
     });
-    until(5, &mut [&mut one, &mut two, &mut late], &service, "the winner", |p| p.iter().all(|p| p.announced("side=all")).then_some(()));
+    until(5, &mut [&mut one, &mut two, &mut late, &mut early], &service, "the winner", |p| p.iter().all(|p| p.announced("side=all")).then_some(()));
     let decided = opened.elapsed().as_secs_f32();
     assert!(decided < 4., "two seconds to change one's mind, then the winner: {decided}");
     for player in [&one, &two] {
@@ -476,9 +482,8 @@ fn next_runs_after_vote(player: &mut Player, service: &Service, from: Instant) -
 
 #[test]
 fn a_voted_battle_that_is_gone_or_refused_gives_way_and_the_rotation_goes_on() {
-    use sha2::Digest;
     // The schedule's next battle has its own rule, which it must be started with as the replacement.
-    let rotation = [YARD, "swbf2/yard:cw:con", FIRST, DUEL];
+    let rotation = [YARD, "swbf2/yard:cw:con", FIRST, "swbf2/field:cw:duel"];
     let config = ServerConfig::from_json_value(&json!({"rotation": rotation, "mapVote": "both",
         "rotationScenarios": {"swbf2/yard:cw:con": [{"id": 7, "label": "Patrol", "heroes": false}]}})).unwrap();
     for refused in [false, true] {
@@ -487,6 +492,15 @@ fn a_voted_battle_that_is_gone_or_refused_gives_way_and_the_rotation_goes_on() {
         std::fs::create_dir_all(&dir).unwrap();
         let root = common::minimal_content_dir(&dir);
         let later = bfe_family::GameFamily::Swbf2.content_dir(&root);
+        // A map which is all there as the preparation wrote it. Only the loading world finds its class unreadable.
+        common::invented_battle_rolling(&later, 25, false);
+        std::fs::rename(later.join("maps/yard"), later.join("maps/field")).unwrap();
+        std::fs::rename(later.join("sides/rep"), later.join("sides/odd")).unwrap();
+        let field = later.join("maps/field/map.json");
+        let mut broken: Value = serde_json::from_slice(&std::fs::read(&field).unwrap()).unwrap();
+        broken["name"] = json!("field");
+        broken["missions"] = json!({"field_duel": {"legacyFixture": true, "mode": "duel", "era": "cw", "layers": [], "sides": {"odd": []}}});
+        std::fs::write(field, broken.to_string()).unwrap();
         common::invented_mission(&later, &["cw", "gcw"]);
         let (map, scripts) = (later.join("maps/yard/map.json"), later.join("maps/yard/scripts"));
         let mut yard: Value = serde_json::from_slice(&std::fs::read(&map).unwrap()).unwrap();
@@ -498,17 +512,6 @@ fn a_voted_battle_that_is_gone_or_refused_gives_way_and_the_rotation_goes_on() {
         let mut mission = conquest(yard["missions"]["belfry_cw"].to_string());
         mission["mode"] = json!("con");
         yard["missions"]["belfry_con"] = mission;
-        if refused {
-            // Every file is there as the preparation wrote it. Only the loading world finds the script unreadable.
-            let bad = b"no script";
-            let sha = format!("{:x}", sha2::Sha256::digest(bad));
-            std::fs::write(later.join(format!("scripts/{sha}.luac")), bad).unwrap();
-            let mut script: Value = serde_json::from_slice(&std::fs::read(scripts.join("gcw-eli.json")).unwrap()).unwrap();
-            for record in [&mut script["scripts"][0], &mut yard["missions"]["belfry_gcw"]["scripts"][0]] {
-                (record["file"], record["length"], record["sha256"]) = (json!(format!("scripts/{sha}.luac")), json!(bad.len()), json!(sha));
-            }
-            std::fs::write(scripts.join("gcw-eli.json"), script.to_string()).unwrap();
-        }
         std::fs::write(&map, yard.to_string()).unwrap();
         let service = Service::run(dir, &root, &rotation, ServerConfig {
             ai: "off".into(),
@@ -518,7 +521,7 @@ fn a_voted_battle_that_is_gone_or_refused_gives_way_and_the_rotation_goes_on() {
         let saved = std::fs::read(bfe_server::config::config_path_in(&service.dir)).unwrap();
         let mut one = service.join(&mut []);
         let opened = ballot(&mut [&mut one], &service, 1);
-        let choice = json!({"entry": one.card(if refused { "side=all" } else { "map=nab2" })});
+        let choice = json!({"entry": one.card(if refused { "map=swbf2/field" } else { "map=nab2" })});
         one.vote(1, 1, choice);
         until(5, &mut [&mut one], &service, "the vote", |p| (p[0].last("map-ballot")?["vote"]["left"].as_f64()? <= 2_000.).then_some(()));
         if !refused { std::fs::remove_file(service.dir.join("content/maps/nab2/map.json")).unwrap(); }
