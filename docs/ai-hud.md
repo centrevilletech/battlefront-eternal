@@ -94,8 +94,8 @@ colours are (32,223,32), (223,32,32), (192,192,192), (223,223,32).
 
 In a 2004 battle a vehicle's icon follows its crew. It takes the relation of
 its first occupied seat's team, both for its colour and for whether it shows,
-so a hull taken from the other side reads as its new crew's. With nobody
-aboard it is nobody's: neutral, and on the map only where a sensor reaches it,
+so a hull taken from the other side reads as its new crew's. An empty
+ordinary vehicle is neutral and shows on the map even outside sensor range,
 whichever side's pad it stands on. Each man's
 seat is read from his live record or the newest tick that has arrived whole,
 whichever is newer (`Receiver::leases`): a part overtaken by the next tick's is
@@ -104,7 +104,7 @@ his own icon off the map while he sits in something.
 
 A hull is discovered anew whenever someone boards it empty or it changes hands,
 and so is every hull when the player changes sides. One whose crew gets out is
-still the hull he found, and fades on. Its fade and earlier flashes belong to
+neutral again unless it is a command vehicle. Its earlier flashes belong to
 the crew that held it, so an enemy who takes our empty vehicle unseen is not on
 the map until a sensor, a shot, Easy or few tickets shows it. A shot's record
 may come up to 120 ticks late. It flashes the hull only if the shooter's team
@@ -137,7 +137,7 @@ late whose it is.
 
 The health panel shows who is aboard in any vehicle seat, armed or not.
 
-Visibility checks friendship, reinforcements no greater than live non-hero
+Visibility checks team zero, friendship, reinforcements no greater than live non-hero
 soldiers, then Easy difficulty. Otherwise a sensor or a shot reveals the
 unit, with alpha falling by 32/255 per second. Sensors require strictly
 inside a scan circle; a same-team transmitter must reach the controlled
