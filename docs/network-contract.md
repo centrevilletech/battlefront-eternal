@@ -216,8 +216,7 @@ weapons and legs among them. The wire layout is unchanged.
 
 **Hovers in water after Preview 506.** In `bfe-sim-69`, each spring of a hover in
 either game lifts it before the next meets the water, so fewer of them slow it.
-`FloatsOnWater 0` takes a class out of the water's reach. The wire layout is
-unchanged.
+Only Battlefront II honors `FloatsOnWater 0`. The wire layout is unchanged.
 
 **Hover spring defaults after Preview 506.** In `bfe-sim-69`, a hover whose class
 leaves out one of the six spring settings gets the original game's value instead

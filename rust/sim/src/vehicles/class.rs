@@ -91,6 +91,10 @@ impl HullClass {
     /// The class `def` (the vehicle pack's), for a hull whose own turn rate
     /// is `turn_rate`.
     pub fn new(def: &Value, turn_rate: f64) -> HullClass {
+        Self::for_game(def, turn_rate, true)
+    }
+
+    pub(super) fn for_game(def: &Value, turn_rate: f64, swbf2: bool) -> HullClass {
         let n = |name: &str, fallback: f64| num(class_setting(Some(def), name), fallback);
         let springs = def.get("springs").and_then(Value::as_array).unwrap_or(&[]);
         let hover = HoverClass {
@@ -110,7 +114,7 @@ impl HullClass {
             omega_z_damp: n("OmegaZDamp", 1.0),
             collision_threshold: crate::units::class::triple(class_setting(Some(def), "CollisionThreshold"), HOVER_COLLISION_THRESHOLD),
             collision_scale: crate::units::class::triple(class_setting(Some(def), "CollisionScale"), HOVER_COLLISION_SCALE),
-            floats: n("FloatsOnWater", 1.0) != 0.0,
+            floats: !swbf2 || n("FloatsOnWater", 1.0) != 0.0,
             springs: springs
                 .iter()
                 .take(super::hover::SPRINGS)
