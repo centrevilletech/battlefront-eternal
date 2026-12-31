@@ -152,13 +152,19 @@ pub(crate) fn apply(w: &mut World, c: &Call) -> RuleResult<()> {
     };
     if !(count >= 0.0 && count.fract() == 0.0) || coords.len() < count as usize * 4 { return Err(invalid); }
     let (coords, extension) = coords.split_at(count as usize * 4);
-    let ctf = if extension.is_empty() { None } else { Some(Box::new(decode_ctf(extension, &objects, &label)?)) };
+    let mut ctf = if extension.is_empty() { None } else { Some(Box::new(decode_ctf(extension, &objects, &label)?)) };
     let (rows, remainder) = coords.as_chunks::<4>();
     if !remainder.is_empty() { return Err(invalid); }
     let mut centres = Vec::with_capacity(rows.len());
     for &[name, x, y, z] in rows {
         if !(x.is_finite() && y.is_finite() && z.is_finite()) { return Err(invalid); }
         centres.push((label(name)?.into_bytes().into_boxed_slice(), crate::ai::nav::math::Vec3::new(x, y, z)));
+    }
+    if let Some(flags) = ctf.as_mut().filter(|_| crate::battle::f4_tail::enhanced(&w.battle)) {
+        for r in flags.prepare_short_names(&mode) {
+            let [x, y, z] = r.centre;
+            centres.push((r.name.as_bytes().into(), crate::ai::nav::math::Vec3::new(x, y, z)));
+        }
     }
     let previous = w.battle.map_goal_regions.replace(crate::ai::goals::GoalRegions::new(centres));
     let result = crate::battle::f4_tail::select_rules_with_ctf(w, family, &mode, parameters, objects, ctf);

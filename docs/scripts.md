@@ -470,6 +470,12 @@ suggesting **Human players only** in #390.
 
 A post's name reaches its building when it has one; that building answers with the post's owner as its team.
 
+In Enhanced Capture the Flag, a script and its bot goals can use a short
+region name if the map only supplies a unique name prefixed with `2flag_`
+in two-flag play or `1flag_` in one-flag play. A callback for that short
+name sees the short name through `GetRegionName`. Exact names take priority.
+Classic keeps the original game's whole-name lookup.
+
 ## What is planned (not yet implemented)
 
 - Remaining host functions and shell hooks used by Unofficial v1.3 Patch custom
