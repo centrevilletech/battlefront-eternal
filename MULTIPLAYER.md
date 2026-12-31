@@ -264,8 +264,10 @@ or move with the arrow keys or D-pad and confirm with Enter or the
 controller's confirm button. The border shows focus. **YOUR VOTE** marks
 the choice the server has counted. Choose again to change it or select
 **Abstain** to withdraw it. **Other Scenarios** asks everyone to vote on
-a fresh set. Use **Scoreboard**, Tab or the top face button to switch
-between the results and voting. You can vote even while sitting out.
+a fresh set. Choose **Scoreboard** to see the results. Press **V** or the
+left face button (**X** on Xbox, **Square** on PlayStation) to switch
+between the ballot and results. The top face button still opens Details
+in the 2004 game. Spectators and players sitting out can vote too.
 
 LAN and ONLINE share one session list:
 
