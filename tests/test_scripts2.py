@@ -492,7 +492,9 @@ class ScriptChainTests(unittest.TestCase):
                              lambda stage, sublevel, session: (extract("enhance_audio.py", sublevel), None)),
                   mock.patch("zero_mission2.write_interface", side_effect=interface_files), mock.patch("prepare.maintain_sound"),
                   mock.patch("prepare.emit"), mock.patch("prepare.has_modules", return_value=True),
-                  mock.patch("prepare.ffmpeg_ok", return_value=True)):
+                  mock.patch("prepare.ffmpeg_ok", return_value=True),
+                  # The computer's own KTX2 encoder would add the textures step (tests/test_textures2.py).
+                  mock.patch.dict(os.environ, KTX2_ENCODER="off")):
                 recorder.return_value["calls"].append({"name": "ReadDataFile", "args": ["sound/loom.lvl;fabric"]})
 
                 def run(expect=0, **options):
