@@ -1756,6 +1756,9 @@ fn commit_staged_with_record(
     records: Option<&Path>,
 ) -> Result<(), String> {
     let live = family_dir(content_root, family);
+    // The cache may be on a different drive with no space left. The note alone then
+    // invalidates the replaced library's verdicts and the tools verify the new sound.
+    let record_lock = records.and_then(|dir| sound_health::lock(dir).ok());
     // Noted in the staged folder, so it holds from the moment that is the library.
     let note = match records {
         Some(_) => sound_health::offer(&family_dir(stage_dir, family))
@@ -1764,17 +1767,25 @@ fn commit_staged_with_record(
     };
     // A record the library now replaced was itself still to be given.
     let unfinished = sound_health::offered(&live);
-    match family {
+    let records = records.filter(|dir| {
+        record_lock.is_some() && note.as_ref().is_some_and(|note| sound_health::bind(dir, &live, note).is_ok())
+    });
+    let result = match family {
         GameFamily::Swbf1 => commit_staged_swbf1(stage_dir, content_root, tools_dir),
         GameFamily::Swbf2 => commit_staged_swbf2(stage_dir, content_root, tools_dir),
-    }?;
+    };
     if let (Some(records), Some(note)) = (records, note) {
+        if result.is_err() {
+            sound_health::unbind(records, &live, &note);
+            return result;
+        }
         sound_health::accept(records, &live, &note);
-        if let Some(old) = unfinished.filter(|old| old.record != note.record) {
+        if let Some(old) = unfinished.filter(|old| old.record != note.record && sound_health::bound(records, &live, old)) {
             sound_health::forget(records, &old.record);
+            sound_health::unbind(records, &live, &old);
         }
     }
-    Ok(())
+    result
 }
 
 /// Every 2004 top-level entry (`swbf2/` is never touched), in the order a rebuild's are moved into
