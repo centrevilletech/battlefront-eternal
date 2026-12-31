@@ -377,25 +377,24 @@ def wanted(base):
     return (base / "audio" / "enhanced").is_dir()
 
 
-def place_streams(made, library, banks):
-    """Put the streams each bank's manifest names and the library does not play the same into the bank's own
-    folder, where a battle looks before it takes the library's. `made`: the working folder's Enhanced sound,
-    whose streams all its banks share; `library`: the library's."""
-    from zero_sound_health import listing
-    theirs = listing(library)
+def place_streams(made, library, banks, out):
+    """Put the streams the banks' manifests name and the library does not play the same into `out`, once for all
+    the banks: a battle looks there before it takes the library's. `made`: the working folder's Enhanced sound,
+    whose streams all its banks share; `library`: the library's, where a bank of the mod's own plays the shared
+    streams like any other."""
     same = {}
 
-    def library_plays(bank, file):
-        """Whether the library plays this very stream for the bank: from the bank's own folder where an older
-        preparation linked it, else the shared one."""
-        name = f"{bank}/{file}" if f"{bank}/{file}" in theirs else file
-        if name not in theirs:
+    def library_has(name, file):
+        """Whether the library's file `name` is this very stream. Compared once for each file on the disk: a
+        bank's link is the shared one, but one bank's copy can differ from another's of its size and time."""
+        there = library / name
+        try:
+            info = there.stat()
+        except OSError:
             return False
-        # A bank's link has the shared stream's size and time: compared once for all the banks.
-        key = (file, *theirs[name])
+        key = file, info.st_dev, info.st_ino or name
         if key not in same:
-            ours, there = made / file, library / name
-            same[key] = ours.is_file() and (ours.samefile(there) or _same_file(ours, there))
+            same[key] = _same_file(made / file, there)
         return same[key]
 
     for bank in banks:
@@ -403,8 +402,16 @@ def place_streams(made, library, banks):
         for segments in (manifest.get("streams") or {}).values():
             for report in segments.values():
                 for file in (report.get("files") or {}).values():
-                    if not library_plays(bank, file):
-                        _link(made / file, made / bank / file)
+                    # The library's file for the bank: its own where an older preparation put one there.
+                    own = f"{bank}/{file}"
+                    if library_has(own if (library / own).is_file() else file, file):
+                        continue
+                    if library_has(file, file):
+                        # Only this bank's own file in the library differs. The shared one would be dropped as the
+                        # library's (drop_library_copies), so this one bank gets the file in its own folder.
+                        _link(made / file, made / own)
+                    elif not (out / file).is_file():
+                        _link(made / file, out / file)
 
 
 def make(public, base, out, jobs, run_tool, env):
@@ -427,7 +434,8 @@ def make(public, base, out, jobs, run_tool, env):
                               env=dict(env, BFE_STEP_PART=f"{at}/{len(banks)}"))
             if not result:
                 return result
-        place_streams(work / "audio" / "enhanced", base / "audio" / "enhanced", banks)
+        place_streams(work / "audio" / "enhanced", base / "audio" / "enhanced", banks, out / "audio" / "enhanced")
+        rmtree(public / "audio" / "enhanced" / "streams", ignore_errors=True)
         for bank in banks:
             made = work / "audio" / "enhanced" / bank
             if (made / "manifest.json").is_file():

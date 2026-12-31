@@ -13,7 +13,7 @@ import time
 from uuid import uuid4
 
 from zero_paths import atomic_write, plain
-from zero_retry import unlink
+from zero_retry import replace, unlink
 
 VERSION = 2
 TEMPORARY_FAILURE = 75
@@ -42,18 +42,60 @@ def extraction_status(main):
         return TEMPORARY_FAILURE
 
 
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ/", "abcdefghijklmnopqrstuvwxyz\\")
+
+
+def spelling(path, windows=os.name == "nt"):
+    """A resolved path as the record's name is made from it. On Windows without the long form's prefix, and of
+    its letters only A to Z lowered: how other letters are lowered differs between Windows (os.path.normcase),
+    Python and Rust, and a resolved path has them as they are on the disk."""
+    return plain(path).translate(ASCII_LOWER) if windows else plain(path)
+
+
 def record_path(root):
     """The record of the prepared folder `root`: its name is the SHA-256 of the folder's resolved path. The
     client finds it the same way when it moves a finished rebuild into place, so that the record follows the
     folder (rust/bfe-desktop/src/sound_health.rs): the two change together."""
     cache = Path(os.environ.get("XDG_CACHE_HOME") or os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
-    key = hashlib.sha256(os.fsencode(os.path.normcase(plain(root.resolve())))).hexdigest()
+    key = hashlib.sha256(os.fsencode(spelling(root.resolve()))).hexdigest()
     return cache / "battlefront-eternal" / "sound" / (key + ".json")
 
 
-def load(root):
+def earlier_path(root):
+    """The record's name before spelling(), which another one has only where the path has capital letters beyond
+    A to Z."""
+    key = hashlib.sha256(os.fsencode(os.path.normcase(plain(root.resolve())))).hexdigest()
+    return record_path(root).with_name(key + ".json")
+
+
+def handoff(root):
+    """What the client noted in a rebuilt folder before moving it into place (rust/bfe-desktop/src/sound_health.rs):
+    (the path of the record made for it where it was prepared, whether there was one). None without a note, and
+    where the folder is still in that place. While the note is there, the record under the folder's own name is
+    of the library that was replaced, unless the client moved the other there and had no time to remove the note."""
     try:
-        record = json.loads(record_path(root).read_bytes())
+        note = json.loads((root / ".locks" / "sound-record.json").read_bytes())
+        name, saved = note["record"], note["saved"]
+        if not re.fullmatch(r"[0-9a-f]{64}", name) or not isinstance(saved, bool):
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    path = record_path(root)
+    return None if name == path.stem else (path.with_name(name + ".json"), saved)
+
+
+def load(root):
+    path = record_path(root)
+    given = handoff(root)
+    if given:
+        if given[0].exists():
+            path = given[0]
+        elif not given[1]:
+            return {"version": VERSION}
+    elif not path.exists():
+        path = earlier_path(root)
+    try:
+        record = json.loads(path.read_bytes())
         if isinstance(record, dict) and record.get("version") == VERSION:
             return record
     except (OSError, ValueError):
@@ -92,7 +134,30 @@ def retry_later(audio, reason):
 
 def save(root, record):
     """Whether the record was written."""
-    return write_record(record_path(root), record)
+    path = record_path(root)
+    if not write_record(path, record):
+        return False
+    settle(root)
+    if (earlier := earlier_path(root)) != path:
+        forget_encodes([earlier])
+    return True
+
+
+def settle(root):
+    """Finish what the client could not after moving a rebuilt folder into place, once the folder's own record
+    is written: what encoders left for the next verification takes the folder's name, and the note and the
+    record it names go. The note goes first: without the record it names it would be taken for having none."""
+    given = handoff(root)
+    if not given:
+        return
+    path = record_path(root)
+    try:
+        for part in fresh_files(given[0]):
+            replace(part, part.with_name(path.stem + part.name.removeprefix(given[0].stem)))
+        unlink(root / ".locks" / "sound-record.json", missing_ok=True)
+        unlink(given[0], missing_ok=True)
+    except OSError as error:
+        print(f"Could not finish moving the sound record: {error}")
 
 
 def write_record(path, record):
@@ -115,12 +180,17 @@ def remember_encodes(root, verified):
     return write_record(path.with_name(f"{path.stem}.{uuid4().hex}.fresh.json"), {"version": VERSION, "streams": verified})
 
 
+def fresh_files(path):
+    """What remember_encodes left beside the record `path`."""
+    return sorted(path.parent.glob(path.stem + ".*.fresh.json"))
+
+
 def remembered_encodes(root):
     """({file: [[size, time], ...]}, the files read): what remember_encodes kept and no verification has taken
     into the record yet."""
-    path = record_path(root)
     found, read = {}, []
-    for part in sorted(path.parent.glob(path.stem + ".*.fresh.json")):
+    given = handoff(root)
+    for part in fresh_files(record_path(root)) + (fresh_files(given[0]) if given else []):
         try:
             data = json.loads(part.read_bytes())
             rows = data["streams"].items() if data["version"] == VERSION else ()

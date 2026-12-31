@@ -425,9 +425,9 @@ class EnhancedTests(SharedSoundCase):
         self.assertEqual(contents(public), before)
 
     def test_a_mod_keeps_only_the_streams_its_library_does_not_play_the_same(self):
-        """The mod's banks share one working folder of streams. Each bank gets those the library, linked per
-        battle (as made before) or shared, does not hold for it."""
-        made, library = self.tmp / "work", self.tmp / "library-enhanced"
+        """The mod's banks share one working folder of streams, and the mod keeps one of each the library does
+        not play the same, whether the library has links per battle (as made before) or not."""
+        made, library, out = self.tmp / "work", self.tmp / "library-enhanced", self.tmp / "out"
         report = {"files": {"1ch": "streams/era/a.opus"}}, {"files": {"1ch": "streams/era/b.opus"}}, {"files": {}}
         for bank in ("own", "other"):
             touch(made / bank / "manifest.json", json.dumps({"streams": {"era": dict(zip("abc", report))}}).encode())
@@ -437,10 +437,55 @@ class EnhancedTests(SharedSoundCase):
         touch(library / "streams/era/b.opus", b"as it was")
         # A battle's own file is what the library plays, whatever the shared one holds.
         touch(library / "other/streams/era/b.opus", b"an earlier one")
-        zero_mod_sound.place_streams(made, library, ["own", "other"])
-        self.assertEqual(sorted(p.relative_to(made).as_posix() for bank in ("own", "other") for p in (made / bank).rglob("*.opus")),
-                         ["other/streams/era/a.opus", "other/streams/era/b.opus", "own/streams/era/a.opus"])
-        self.assertEqual((made / "own/streams/era/a.opus").read_bytes(), b"the mod's")
+        zero_mod_sound.place_streams(made, library, ["own", "other"], out)
+        self.assertEqual({p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*.opus")},
+                         {"streams/era/a.opus": b"the mod's"})
+        # The mod's shared one would go as a copy of the library's shared one: this bank has it itself.
+        self.assertEqual([p.relative_to(made).as_posix() for bank in ("own", "other") for p in (made / bank).rglob("*.opus")],
+                         ["other/streams/era/b.opus"])
+
+    def test_a_bank_of_the_mod_s_own_leaves_the_game_s_streams_to_the_library(self):
+        """The library has no such bank, and its shared streams are played by every bank."""
+        made, library, out = self.tmp / "work", self.tmp / "library-enhanced", self.tmp / "out"
+        touch(made / "annex/manifest.json", json.dumps({"streams": {"era": {
+            key: {"files": {"1ch": f"streams/era/{key}.opus"}} for key in ("a", "b", "missing")}}}).encode())
+        for key, theirs in (("a", b"as it was"), ("b", b"the game's")):
+            touch(made / f"streams/era/{key}.opus", b"as it was")
+            touch(library / f"streams/era/{key}.opus", theirs)
+        zero_mod_sound.place_streams(made, library, ["annex"], out)
+        self.assertEqual([(p.relative_to(out).as_posix(), p.read_bytes()) for p in out.rglob("*.opus")],
+                         [("streams/era/b.opus", b"as it was")])
+        self.assertFalse((made / "annex/streams").exists())
+
+    def test_two_banks_copies_of_one_size_and_time_are_each_compared(self):
+        """An old library can hold copies, not links: one battle's can differ from another's with the same size
+        and time. What the mod keeps does not depend on which bank is looked at first."""
+        for shared in (None, b"the mod's", b"different"):
+            found = []
+            for order in (["east", "west"], ["west", "east"]):
+                with tempfile.TemporaryDirectory(dir=self.tmp) as folder:
+                    made, library, out = (Path(folder) / name for name in ("work", "library", "out"))
+                    touch(made / "streams/era/a.opus", b"the mod's")
+                    files = {"east": b"the mod's", "west": b"the game1", "": shared}
+                    for bank, data in files.items():
+                        if bank:
+                            touch(made / bank / "manifest.json",
+                                  json.dumps({"streams": {"era": {"a": {"files": {"1ch": "streams/era/a.opus"}}}}}).encode())
+                        if data is not None:
+                            os.utime(touch(library / bank / "streams/era/a.opus", data), ns=(10**18, 10**18))
+                    zero_mod_sound.place_streams(made, library, order, out)
+                    # As a battle finds it: the mod's own folder, the mod's shared one, then the library's the
+                    # same way, less a shared one the library has byte for byte (drop_library_copies).
+                    kept = out / "streams/era/a.opus"
+                    if kept.is_file() and shared == kept.read_bytes():
+                        kept.unlink()
+                    for bank in order:
+                        places = [made / bank, out, library / bank, library]
+                        played = next(p / "streams/era/a.opus" for p in places if (p / "streams/era/a.opus").is_file())
+                        self.assertEqual(played.read_bytes(), b"the mod's", (shared, order, bank))
+                    found.append((list(contents(out)), sorted(p.name for p in made.iterdir() if (p / "streams").exists())))
+            self.assertEqual(found[0], found[1], shared)
+            self.assertEqual(found[0], ([], ["west"]) if shared == b"the mod's" else (["streams/era/a.opus"], []))
 
 
 class OptionTests(unittest.TestCase):

@@ -1043,7 +1043,8 @@ def write_opus_from(path, channels, frames, chunk):
             os.fsync(output.fileno())
         # Taken before the bytes are read: a file changed after that no longer has this size and time.
         stamp = health.stamp(part)
-        if not complete_opus(part, frames, accept_decodable=True):
+        # As long as what was encoded: only a library's older files are taken with another length (repair_streams).
+        if not complete_opus(part, frames):
             raise OSError(errno.EIO, "the encoded stream did not read back whole", str(path))
         replace(part, path)
         return stamp
@@ -1272,6 +1273,21 @@ def shared_stream_settings(session, stream, settings):
         write_text_lf(pending, json.dumps(saved))
         replace(pending, choices)
         return settings
+
+
+def made_stream_settings(stream):
+    """The treatment a shared stream was made with, None when it is not made. A battle made by itself (one whose
+    manifest was lost) keeps it: its own would make the stream again under the other battles, whose manifests
+    have the gain of the one there is."""
+    for path in sorted((OUT / "streams" / stream).glob("*.json")):
+        try:
+            entry = json.loads(path.read_bytes())
+            settings = entry["kind"], entry["loop"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if current_entry(path, *settings) is not None:
+            return settings
+    return None
 
 
 def plan_stream_settings(session, battles):
@@ -1946,6 +1962,8 @@ class Battle:
             index = json.loads((PUBLIC / "streams" / f"{name}.json").read_text(encoding="utf-8"))
             self.indexes[name] = index
             settings = kinds.get(name, ("voice" if "vo" in name else "ambience", False))
+            if session is None:
+                settings = made_stream_settings(name) or settings
             kind, loop = shared_stream_settings(session, name, settings)
             items = list(index["segments"].items())
             if count:

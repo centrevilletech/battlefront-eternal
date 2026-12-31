@@ -1747,7 +1747,7 @@ pub fn commit_staged_family(
 }
 
 /// [`commit_staged_family`], the tools' records of verified sound being in `records`: the staged
-/// folder's becomes the library's once the swap is done, and only then.
+/// folder's becomes the library's with the swap, and only then.
 fn commit_staged_with_record(
     stage_dir: &Path,
     content_root: &Path,
@@ -1755,14 +1755,20 @@ fn commit_staged_with_record(
     tools_dir: Option<&Path>,
     records: Option<&Path>,
 ) -> Result<(), String> {
-    // Named by the folder's path, which the swap ends.
-    let staged = sound_health::key(&family_dir(stage_dir, family));
+    let live = family_dir(content_root, family);
+    // Noted in the staged folder, so it holds from the moment that is the library.
+    let note = records.and_then(|records| sound_health::offer(records, &family_dir(stage_dir, family)));
+    // A record the library now replaced was itself still to be given.
+    let unfinished = sound_health::offered(&live);
     match family {
         GameFamily::Swbf1 => commit_staged_swbf1(stage_dir, content_root, tools_dir),
         GameFamily::Swbf2 => commit_staged_swbf2(stage_dir, content_root, tools_dir),
     }?;
-    if let (Some(records), Some(staged), Some(live)) = (records, staged, sound_health::key(&family_dir(content_root, family))) {
-        sound_health::hand_over(records, &staged, &live);
+    if let (Some(records), Some(note)) = (records, note) {
+        sound_health::accept(records, &live, &note);
+        if let Some(old) = unfinished.filter(|old| old.record != note.record) {
+            sound_health::forget(records, &old.record);
+        }
     }
     Ok(())
 }
@@ -2343,6 +2349,32 @@ mod tests {
             assert_eq!(fs::read_to_string(&of_live).unwrap(), body);
             assert!(!of_stage.exists());
             assert_eq!(fs::read_to_string(record(&live, other)).unwrap(), "the other game's");
+
+            // The swap is done and the record cannot be moved: the library is in its place all the
+            // same, and says which record is its own until the next one replaces it.
+            let rebuilt = |record_text: &str| {
+                let stage = create_staging_dir(&live, family).unwrap();
+                match family {
+                    GameFamily::Swbf1 => write_invented_swbf1(&stage, &ver, true),
+                    GameFamily::Swbf2 => write_invented_swbf2(&stage, &tools, tools.generation, true),
+                }
+                let of_stage = record(&stage, family);
+                fs::write(&of_stage, record_text).unwrap();
+                (stage, of_stage)
+            };
+            let (stage, waiting) = rebuilt(body);
+            fs::remove_file(&of_live).unwrap();
+            fs::create_dir_all(of_live.join("held")).unwrap();
+            commit(&stage, family).unwrap();
+            assert!(!stage.exists() && waiting.is_file());
+            let note = sound_health::offered(&family_dir(&live, family)).unwrap();
+            assert_eq!(waiting.file_stem().unwrap().to_str(), Some(note.record.as_str()));
+            fs::remove_dir_all(&of_live).unwrap();
+            let (stage, _) = rebuilt("the newest rebuild's");
+            commit(&stage, family).unwrap();
+            assert_eq!(fs::read_to_string(&of_live).unwrap(), "the newest rebuild's");
+            assert!(!waiting.exists(), "the record of a library that is gone");
+            assert_eq!(sound_health::offered(&family_dir(&live, family)), None);
         }
         let _ = fs::remove_dir_all(&outer);
     }

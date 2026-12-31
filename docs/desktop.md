@@ -748,7 +748,9 @@ thread (`rust/bfe-desktop/src/reprepare.rs`):
   game into place atomically while leaving the other game untouched. The old
   copy is removed immediately after the swap succeeds. The tools' record of
   verified Enhanced sound follows the new copy to its final folder, so the next
-  launch does not read every stream again. When preparing both
+  launch does not read every stream again. A note in the copy's `.locks` names
+  that record before the swap. If the program stops between the two, or the
+  record cannot be moved, the tools find it by the note and finish the move. When preparing both
   games, 2004 swaps and frees its backup before 2005 stages, so peak extra disk
   space is the larger single game rather than both at once.
 - While preparation runs, **CANCEL** (or Escape / B on a controller) stops the

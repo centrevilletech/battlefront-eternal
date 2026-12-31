@@ -27,8 +27,9 @@ use bfe_family::GameFamily;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::enhanced::{is_enhanced_stream, EnhancedSound, LinkFolder};
 use crate::files::read_file;
-use crate::layout::{enhanced_stream, family_dir, is_enhanced_stream};
+use crate::layout::family_dir;
 use crate::mods::{ModFileAction, ModKind, ModOptionScope, ModRecord, SHADER_PATCH_LOOK_FILE};
 use crate::mods_changes::{ModChanges, CHANGES_FILE};
 use crate::value::{Object as JsObject, Value as JsValue};
@@ -1048,7 +1049,7 @@ fn build_overlay(
                     bank_owner.insert(bank.clone(), index);
                 }
             }
-            sources.push(AudioSource { root, enhanced });
+            sources.push(AudioSource { root, sound: EnhancedSound::at(root), enhanced });
         }
     }
     let mut shared = BTreeMap::new();
@@ -1063,6 +1064,7 @@ fn build_overlay(
     }
     let sound = Sound {
         base_family,
+        library: EnhancedSound::at(base_family),
         sources: &sources,
         shared: &shared,
         bank_owner: &bank_owner,
@@ -1456,24 +1458,25 @@ fn read_object(path: &Path) -> Option<Map<String, Value>> {
     }
 }
 
-/// One Enhanced version of a bank (`audio/enhanced/<bank>/`, tools/enhance_audio.py): its folder,
-/// its manifest, and the library's folder of the same bank, which holds the files a layer's
-/// preparation left out because the library has them byte for byte.
-struct Version {
-    folder: PathBuf,
-    library: Option<PathBuf>,
+/// One Enhanced version of a bank (`audio/enhanced/<bank>/`, tools/enhance_audio.py): the sound it
+/// is in and its folder's name there, its manifest, and for a layer's the library's sound (with the
+/// name of the same bank there, which it need not have), for the files the layer's preparation left
+/// out because the library has them byte for byte.
+struct Version<'a> {
+    own: (&'a EnhancedSound, String),
+    library: Option<(&'a EnhancedSound, String)>,
     manifest: Map<String, Value>,
 }
 
-impl Version {
+impl Version<'_> {
     /// The file `rel` (relative to the bank's folder) this version plays: its own, else the library's.
     /// Each looks for a stream in the bank's folder and then among those its banks share.
     fn file(&self, rel: &str, allow_library: bool) -> Option<PathBuf> {
-        if !is_safe_rel_path(rel) {
-            return None;
-        }
-        let find = |folder: &Path| Some(folder.join(rel)).filter(|path| path.is_file()).or_else(|| enhanced_stream(folder, rel));
-        find(&self.folder).or_else(|| find(self.library.as_deref().filter(|_| allow_library)?))
+        let (own, bank) = &self.own;
+        own.file(bank, rel).or_else(|| {
+            let (library, bank) = self.library.as_ref().filter(|_| allow_library)?;
+            library.file(bank, rel)
+        })
     }
 
     /// The files of its streams' segments, as the manifest names them.
@@ -1521,6 +1524,7 @@ fn same_samples(selected: &Path, other: &Path, bank: &str) -> bool {
 
 struct AudioSource<'a> {
     root: &'a Path,
+    sound: EnhancedSound,
     enhanced: BTreeMap<String, String>,
 }
 
@@ -1533,6 +1537,7 @@ struct AudioSource<'a> {
 /// another layer replaced.
 struct Sound<'a> {
     base_family: &'a Path,
+    library: EnhancedSound,
     sources: &'a [AudioSource<'a>],
     shared: &'a BTreeMap<String, BTreeSet<String>>,
     bank_owner: &'a BTreeMap<String, usize>,
@@ -1570,6 +1575,7 @@ impl Sound<'_> {
     /// by item has its streams in its own folder, taken before these.)
     fn link_library_streams(&self, work_family: &Path, banks: &BTreeSet<String>) -> Result<(), String> {
         let enhanced = work_family.join("audio/enhanced");
+        let mut links = LinkFolder::at(work_family).map_err(|e| format!("Failed reading {}: {e}", work_family.display()))?;
         for bank in banks {
             let Some(name) = self.library_folders.get(bank) else { continue };
             let dest = enhanced.join(name);
@@ -1583,10 +1589,9 @@ impl Sound<'_> {
                 }
                 let Some(source) = version.file(rel, false) else { continue };
                 next_file()?;
-                let target = enhanced.join(rel);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
-                }
+                let target = links
+                    .target(&format!("audio/enhanced/{rel}"))
+                    .map_err(|e| format!("Failed creating the folder of {rel}: {e}"))?;
                 if fs::hard_link(source, &target).is_err() {
                     // Never copied across drives: the bank's Classic sound plays instead.
                     let _ = fs::remove_dir_all(&dest);
@@ -1597,27 +1602,24 @@ impl Sound<'_> {
         Ok(())
     }
 
-    fn library_folder(&self, bank: &str) -> Option<PathBuf> {
+    fn library_version(&self, bank: &str) -> Option<Version<'_>> {
         let name = self.library_folders.get(bank)?;
-        Some(self.base_family.join("audio/enhanced").join(name))
+        let manifest = read_object(&self.library.bank(name).join("manifest.json"))?;
+        Some(Version { own: (&self.library, name.clone()), library: None, manifest })
     }
 
-    fn library_version(&self, bank: &str) -> Option<Version> {
-        let folder = self.library_folder(bank)?;
-        let manifest = read_object(&folder.join("manifest.json"))?;
-        Some(Version { folder, library: None, manifest })
-    }
-
-    fn layer_version(&self, index: usize, bank: &str) -> Option<Version> {
+    fn layer_version(&self, index: usize, bank: &str) -> Option<Version<'_>> {
         let source = self.sources.get(index)?;
-        let folder = source.root.join("audio/enhanced").join(source.enhanced.get(bank)?);
-        let manifest = read_object(&folder.join("manifest.json"))?;
-        Some(Version { folder, library: self.library_folder(bank), manifest })
+        let name = source.enhanced.get(bank)?;
+        let manifest = read_object(&source.sound.bank(name).join("manifest.json"))?;
+        // The library's streams are every bank's, one that only the layer has too.
+        let library = (&self.library, self.library_folders.get(bank).unwrap_or(name).clone());
+        Some(Version { own: (&source.sound, name.clone()), library: Some(library), manifest })
     }
 
     /// The version of stream `lower` that layer `index` made: from its version of `bank`, else of
     /// another bank.
-    fn layer_stream(&self, index: usize, bank: &str, lower: &str) -> Option<(Version, String, Value)> {
+    fn layer_stream(&self, index: usize, bank: &str, lower: &str) -> Option<(Version<'_>, String, Value)> {
         let banks = self.sources.get(index)?.enhanced.keys();
         std::iter::once(bank)
             .chain(banks.map(String::as_str).filter(|other| *other != bank))
@@ -1626,6 +1628,33 @@ impl Sound<'_> {
                 let (name, entry) = version.stream(lower)?;
                 Some((version, name, entry))
             })
+    }
+
+    /// The library's version of stream `lower`, which no layer replaced: as its version of `bank`
+    /// names it, else (a bank the library does not have, or not with this stream) as the last
+    /// layer's does, less the lines that layer has another recording of (one of its options can go
+    /// back to the library's stream).
+    fn library_stream(&self, bank: &str, lower: &str) -> Option<(Version<'_>, String, Value)> {
+        if let Some(version) = self.library_version(bank) {
+            if let Some((name, entry)) = version.stream(lower) {
+                return Some((version, name, entry));
+            }
+        }
+        (0..self.sources.len()).rev().filter_map(|index| self.layer_version(index, bank)).find_map(|version| {
+            let (name, mut entry) = version.stream(lower)?;
+            let (own, folder) = &version.own;
+            let (library, library_folder) = version.library.as_ref()?;
+            let segments = entry.as_object_mut()?;
+            segments.retain(|_, segment| {
+                segment.get("files").and_then(Value::as_object).into_iter().flat_map(Map::values).filter_map(Value::as_str).all(|rel| {
+                    own.file(folder, rel).is_none_or(|mine| library.file(library_folder, rel).is_some_and(|theirs| same_bytes(&mine, &theirs)))
+                })
+            });
+            if segments.is_empty() {
+                return None;
+            }
+            Some((Version { own: version.library?, library: None, manifest: Map::new() }, name, entry))
+        })
     }
 
     fn assemble(&self, work_family: &Path, bank: &str) -> Result<(), String> {
@@ -1670,10 +1699,7 @@ impl Sound<'_> {
         for lower in &names {
             let chosen = match self.stream_owner.get(lower) {
                 Some(&index) => self.layer_stream(index, bank, lower),
-                None => library.as_ref().and_then(|version| {
-                    let (name, entry) = version.stream(lower)?;
-                    Some((Version { folder: version.folder.clone(), library: None, manifest: Map::new() }, name, entry))
-                }),
+                None => self.library_stream(bank, lower),
             };
             // A stream replaced without an Enhanced version plays as that mod has it.
             let Some((version, name, mut entry)) = chosen else { continue };
@@ -1714,12 +1740,12 @@ impl Sound<'_> {
             .cloned()
             .or_else(|| self.bank_owner.get(bank).and_then(|&index| self.sources[index].enhanced.get(bank)).cloned())
             .unwrap_or_else(|| bank.to_string());
-        let dest = work_family.join("audio/enhanced").join(folder);
+        let dest = work_family.join("audio/enhanced").join(&folder);
+        let mut place = LinkFolder::at(work_family).map_err(|e| format!("Failed reading {}: {e}", work_family.display()))?;
         for (rel, path) in &links {
-            let target = dest.join(rel);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
-            }
+            let target = place
+                .target(&format!("audio/enhanced/{folder}/{rel}"))
+                .map_err(|e| format!("Failed creating the folder of {rel}: {e}"))?;
             if fs::hard_link(path, &target).is_err() {
                 // Never copy thousands of Enhanced sound files across drives: the bank's Classic
                 // sound plays instead.
@@ -2294,7 +2320,7 @@ fn is_safe_rel_path(rel: &str) -> bool {
     !rel.is_empty()
         && !rel.starts_with('/')
         && !rel.contains('\\')
-        && !rel.contains(':')
+        && !rel.contains([':', '\0'])
         && Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
 }
 

@@ -990,8 +990,10 @@ between 100 Hz and 4 kHz):
   own band;
 - under 40 kHz: the chain as for the game's own sound.
 
-Only `audio/enhanced/<bank>/` is kept, with the streams the library does not
-play the same, less the files the library has byte for byte. A mod prepared before this step has no Enhanced sound of its own until
+Only `audio/enhanced/<bank>/` is kept, and once for all the banks, in
+`audio/enhanced/streams/`, the streams the library does not play the same, less
+the files the library has byte for byte. A bank only the mod has plays the
+library's shared streams like any other. A mod prepared before this step has no Enhanced sound of its own until
 it is prepared again.
 
 ### Configurable mod options

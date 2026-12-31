@@ -207,7 +207,7 @@ fn both_games_go_in_one_pack_and_come_back_with_their_links() {
 /// each battle: a pack brings back either as it was, links and all, and each battle its stream.
 #[test]
 fn enhanced_streams_come_back_whether_the_battles_share_them_or_have_links() {
-    use bfe_content::layout::enhanced_stream;
+    use bfe_content::enhanced::EnhancedSound;
     let key = |path: &Path| crate::archive::hardlink_key(path, &fs::metadata(path).unwrap());
     let file = "streams/era_vo/0xa1.opus";
     for linked in [false, true] {
@@ -234,7 +234,7 @@ fn enhanced_streams_come_back_whether_the_battles_share_them_or_have_links() {
             let (before, after) = (family_dir(&root, family).join("audio/enhanced"), family_dir(&dest, family).join("audio/enhanced"));
             assert_eq!(snapshot(&after), snapshot(&before), "{family:?}, linked {linked}");
             for battle in ["zz1", "zz2"] {
-                let played = enhanced_stream(&after.join(battle), file).unwrap();
+                let played = EnhancedSound::at(&family_dir(&dest, family)).file(battle, file).unwrap();
                 assert_eq!(played, if linked { after.join(battle).join(file) } else { after.join(file) });
                 assert_eq!(fs::read_to_string(&played).unwrap(), family.as_str().repeat(9000));
                 assert_eq!(key(&played).is_some(), linked);

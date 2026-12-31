@@ -86,8 +86,9 @@ battle that reserves a segment chooses its stream treatment for that run.
 The encoder finishes a temporary
 file in the destination directory, syncs it and verifies it before replacing
 the published Opus file, so a damaged encode is never published. The check
-covers the Ogg page checksums, serial, sequence and final frame. A stream that
-decodes completely is accepted when its final frame differs from the manifest.
+covers the Ogg page checksums, serial, sequence and final frame, which must be
+that of the sound encoded. In an existing library, a stream that decodes
+completely is accepted when its final frame differs from the manifest.
 The file's size and modification time are recorded with the result, and the
 check at the end of preparation reads only streams without a current record,
 including encodes whose battle manifest was interrupted.
