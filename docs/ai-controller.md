@@ -429,6 +429,9 @@ setup say. The native owner binds them all:
 - `control/mod.rs` input step: a droideka's wanted mode becomes a `use` press when it is
   rolled (deploy) or standing (roll); the original's extra blocking flag is
   not modeled.
+  A Battlefront II bot starts out wanting to roll, as the original does, so its
+  droideka rolls up when it spawns and not only after its first fight. The 2004
+  game starts the same way; ours still leaves that droideka deployed.
 - `control/patrol.rs`: an empty hint stance mask stands (the original would loop).
 - `control/mod.rs` (the Random agent): a soldier still within a metre of where
   its last timed retry (3 s) left it jumps as it sets off again (a jet
