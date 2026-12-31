@@ -1282,11 +1282,6 @@ impl Replay {
     fn present_local_view(&mut self, r: &Receiver, sender: &Sender, dt: f64) {
         let on_foot = r.own.alive && r.own.mount.is_none() && r.own.vehicle == 0.
             && !r.own.walker && r.own.remote.is_none() && r.space.is_none();
-        // Local space presents authoritative records without running predict().
-        // Move its aim and camera collision bodies to the same tick as the field.
-        if r.space.is_some() {
-            self.props.frame(r, &mut collision_mut(&self.collision));
-        }
         if on_foot && self.predict(r, sender).is_ok() && self.body.is_some() && self.fleet.identity.is_none() {
             self.followed = true;
             self.local_prediction = true;
@@ -1326,6 +1321,13 @@ impl Replay {
         self.present_body(alpha, dt);
     }
     pub(crate) fn present_local_infantry(&mut self, r: &Receiver, sender: &Sender) {
+        // Local mounted, walker, space and dead views present authoritative records without
+        // running predict(). Move prop and hull collision bodies to the same tick as the field.
+        {
+            let mut collision = collision_mut(&self.collision);
+            self.props.frame(r, &mut collision);
+            self.fleet.bodies.frame(r, &mut collision, self.world);
+        }
         self.followed = true;
         self.local_prediction = false;
         self.predicted_zoom = None;
@@ -1835,6 +1837,11 @@ impl Replay {
     /// The placed buildings' bodies in the own collision world.
     pub(crate) fn props(&self) -> &super::props::Props {
         &self.props
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_props(&mut self, props: super::props::Props) {
+        self.props = props;
     }
 }
 

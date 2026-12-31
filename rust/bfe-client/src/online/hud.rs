@@ -1381,6 +1381,7 @@ impl Prepared {
             .chain(
                 defs.vehicles
                     .iter()
+                    .filter(|v| v.registry_id.is_some())
                     .flat_map(|v| &v.seats)
                     .flat_map(|s| s.weapons.iter().enumerate().filter_map(|(channel, w)| w.get("def").map(|def| (def, Some(channel))))),
             )
@@ -2766,11 +2767,15 @@ impl Hud {
     // and the seat's view in a vehicle or turret; None hides nothing, the
     // dead and the unspawned simply have no target.
     pub fn target(&mut self, bridge: &mut Bridge, receiver: &Receiver, prediction: &Replay, ray: Option<([f64; 3], [f64; 3])>) {
+        self.target_in(&mut bridge.hud_model, receiver, prediction, ray);
+    }
+
+    fn target_in(&mut self, hud_model: &mut bfe_render::hud_model::HudModel, receiver: &Receiver, prediction: &Replay, ray: Option<([f64; 3], [f64; 3])>) {
         // A marked craft moves between two corrections.
         let mark = receiver.own.power_lock.map(super::hud_target::marked_key);
         self.craft = mark.into_iter().chain(self.locks.iter().flatten().map(|lock| lock.key))
             .find_map(|key| Some((key, super::hud_target::craft_point(receiver, key)?)));
-        if !self.target_due(receiver, &mut bridge.hud_model.input) {
+        if !self.target_due(receiver, &mut hud_model.input) {
             return;
         }
         let own = (receiver.own.id as u32, receiver.own.generation as u32);
@@ -2800,15 +2805,16 @@ impl Hud {
                 );
             }
             let craft = super::space_hulls::shown_craft(receiver, prediction.space.as_ref().map(|space| &*space.meta));
+            let ignore = prediction.sight_body(receiver).and_then(|id| i32::try_from(id).ok()).unwrap_or(-1);
             // In Space the direct sighting names a building (`panel_hover`).
             let struck = (receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.space.is_none())
-                .then(|| building_body(&mut collision, prediction.world, ray))
+                .then(|| building_body(&mut collision, prediction.world, ignore, ray))
                 .flatten()
                 .and_then(|(body, point)| self.struck(prediction.props().building_for_body(body)?, point));
-            self.targets.find(receiver, &self.radar, &prediction.fleet.bodies, &mut collision, prediction.world, ray, viewer, weapons, &craft, struck)
+            self.targets.find_ignoring(receiver, &self.radar, &prediction.fleet.bodies, &mut collision, prediction.world, ignore, ray, viewer, weapons, &craft, struck)
         });
         self.enterable_mount = enterable;
-        let x = &mut bridge.hud_model.input;
+        let x = &mut hud_model.input;
         x[H::TARGET_RELATION] = found.as_ref().map_or(4., |found| found.relations[0]);
         x[H::SECOND_RELATION] = found.as_ref().map_or(4., |found| found.relations[1]);
         self.reticle_relation = x[H::TARGET_RELATION];
@@ -2823,7 +2829,7 @@ impl Hud {
         self.hover_target = found.and_then(|found| found.hover);
         if let Some(target) = self.hover_target.filter(|h| h.relation == 2.) {
             let (fill, icon) = self.enemy_bar(receiver, target);
-            self.feed.raise(&mut bridge.hud_model, "enemy", C::ENEMY, [fill, icon as f64, 0., 0.]);
+            self.feed.raise(hud_model, "enemy", C::ENEMY, [fill, icon as f64, 0., 0.]);
         }
     }
 
@@ -3542,7 +3548,7 @@ mod spawn_countdown_tests {
 }
 
 /// The first body a round along `ray` would meet, and where.
-fn building_body(collision: &mut bfe_sim::collision::CollisionOwner, world: u32, (from, dir): ([f64; 3], [f64; 3])) -> Option<(u32, [f64; 3])> {
+fn building_body(collision: &mut bfe_sim::collision::CollisionOwner, world: u32, ignore: i32, (from, dir): ([f64; 3], [f64; 3])) -> Option<(u32, [f64; 3])> {
     let length = dir[0].hypot(dir[1]).hypot(dir[2]);
     if !length.is_finite() || length <= f64::EPSILON {
         return None;
@@ -3550,9 +3556,13 @@ fn building_body(collision: &mut bfe_sim::collision::CollisionOwner, world: u32,
     let [dx, dy, dz] = dir.map(|v| v / length);
     let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx, dy, dz };
     // As far as the reticle's point; the search holds it to the weapon's own range.
-    let (body, hit) = collision.ray_hit_masked(world, ray, 1024., -1, bfe_content::collision::mask::ORDNANCE)?;
+    let (body, hit) = collision.ray_hit_masked(world, ray, 1024., ignore, bfe_content::collision::mask::ORDNANCE)?;
     Some((u32::try_from(body).ok()?, [hit.px, hit.py, hit.pz]))
 }
+
+#[cfg(test)]
+#[path = "target_bar_tests.rs"]
+mod target_bar_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3705,7 +3715,7 @@ mod tests {
             let (center, radius) = super::super::hud_target::turret_sphere(models.get(model).and_then(|m| m.get("box")), &matrix);
             let hits = |from: [f64; 3], to: [f64; 3]| {
                 let ray = (from, std::array::from_fn(|i| to[i] - from[i]));
-                building_body(&mut replay.collision.borrow_mut(), replay.world, ray)
+                building_body(&mut replay.collision.borrow_mut(), replay.world, -1, ray)
                     .is_some_and(|(body, _)| replay.props().building_for_body(body) == Some(building))
             };
             let row = met.entry(hud.building_classes[building].0.clone()).or_default();
