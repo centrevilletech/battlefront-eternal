@@ -288,7 +288,7 @@ mod tests {
     fn the_counted_arsenal_covers_every_set_of_medals() {
         let name = |m: &str| m.replace('"', "text");
         let lock = |c: u8, m: &str| format!(r#"{{"base":"cannon","class":"own{c}{}","channel":{c},"RoundsPerClip":0,"ammo":0,"MedalsTypeToLock":{m}}}"#, name(m));
-        let award = |c: u8, m: &str, by: &str| format!(r#"{{"base":"cannon","class":"award{c}{m}{by}","channel":{c},"RoundsPerClip":0,"ammo":0,"MedalsTypeToUnlock":{m},"MedalsTypeToLock":{by}}}"#);
+        let award = |c: u8, m: &str, by: &str| format!(r#"{{"base":"cannon","class":"award{c}{}{by}","channel":{c},"RoundsPerClip":0,"ammo":0,"MedalsTypeToUnlock":{m},"MedalsTypeToLock":{by}}}"#, name(m));
         for (own, awards, most) in [
             // The common case: every award takes a weapon's place.
             (vec![lock(0, "1"), lock(0, "0"), lock(1, "null"), lock(1, "2")], vec![award(0, "1", "null"), award(0, "0", "null"), award(1, "2", "null")], 4),
@@ -296,6 +296,9 @@ mod tests {
             (vec![lock(0, "3"), lock(1, "null")], vec![award(0, "3", "null"), award(0, "3", "null"), award(0, "null", "null")], 3),
             // An award in the other channel leaves the class its first weapon.
             (vec![lock(0, "5")], vec![award(1, "5", "null")], 2),
+            // A fallback is already in the loadout. Combat trims numeric text before reading it.
+            (vec![lock(0, "5")], vec![award(1, "4", "null")], 2),
+            (vec![lock(0, "null")], vec![award(1, "\"\u{85}4\"", "null")], 2),
             // Text, and an award another medal locks.
             (vec![lock(0, "\"4\""), lock(0, "5")], vec![award(0, "4", "5"), award(0, "5", "4")], 3),
             (vec![lock(0, "1"), lock(1, "1")], vec![], 2),

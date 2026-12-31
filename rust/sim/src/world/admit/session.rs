@@ -275,8 +275,8 @@ pub(super) fn both_sides(local_mission: bool) -> usize {
 pub(super) fn largest_arsenal(class: &ContentValue) -> usize {
     fn medal(weapon: &ContentValue, key: &str) -> Option<usize> {
         let n = match weapon.get(key)? {
-            ContentValue::String(text) if text.trim().is_empty() => return None,
-            value @ (ContentValue::Number(_) | ContentValue::String(_)) => bfe_content::js::to_number(Some(value)),
+            ContentValue::Number(n) => *n,
+            ContentValue::String(text) if !text.trim().is_empty() => bfe_content::js::string_to_number(text.trim()),
             _ => return None,
         };
         (n.fract() == 0.0 && (0.0..16.0).contains(&n)).then_some(n as usize)
@@ -298,7 +298,8 @@ pub(super) fn largest_arsenal(class: &ContentValue) -> usize {
             channel(a) == c && medal(a, "MedalsTypeToUnlock") == Some(m) && medal(a, "MedalsTypeToLock").is_none()
         })))
     }).count();
-    (own.len() + more.iter().sum::<usize>() + if awards.is_empty() { 0 } else { kept }).min(12)
+    // A fallback comes from the loadout, so only awards can increase its size.
+    (own.len() + (more.iter().sum::<usize>() + kept).min(awards.len())).min(12)
 }
 
 /// The same payload sizes and chunking apply when sizing a Conquest roster
