@@ -207,3 +207,24 @@ impl Draws {
         json!({"quality":{"scale":scale,"maxSize":max_size,"planarNear":planar},"ocean":self.ocean,"low":!enhanced,"surface":enhanced||!low,"enhanced":enhanced,"planar":planar})
     }
 }
+
+#[test]
+fn fog_reaches_all_three_water_materials_on_both_sides_of_the_near_limit() {
+    let mut draws = Draws::default();
+    let color = [0.25, 0.5, 0.75];
+    let range = [-10., 650.];
+    draws.input[input::FOG_COLOR..][..3].copy_from_slice(&color);
+    draws.input[input::FOG_RANGE..][..2].copy_from_slice(&range);
+    let fields = [
+        (tint::FOG_COLOR, tint::FOG_RANGE),
+        (reflection::FOG_COLOR, reflection::FOG_RANGE),
+        (textured::FOG_COLOR, textured::FOG_RANGE),
+    ];
+    for slot in 0..6 {
+        draws.prepare(slot, &[0.; out::STRIDE], &[0.; policy::STRIDE]);
+        let (rgb, band) = fields[slot % 3];
+        let row = draws.values(slot);
+        assert_eq!(row[rgb..][..3], color, "slot {slot}");
+        assert_eq!(row[band..][..2], range, "slot {slot}");
+    }
+}

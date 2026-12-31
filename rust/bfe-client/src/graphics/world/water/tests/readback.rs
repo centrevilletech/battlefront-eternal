@@ -524,3 +524,25 @@ fn a_wake_and_two_shore_batches_change_their_own_pixels_without_touching_motion(
         "{counts:?}"
     );
 }
+
+#[test]
+#[ignore = "requires a graphics adapter, including software Vulkan"]
+fn near_water_only_uses_distance_fog_when_the_map_requests_it() {
+    let gpu = Gpu::new();
+    for near_fog in [false, true] {
+        let mut world = scene(true, Vec::new());
+        let mut data = map();
+        data["look"]["nearFog"] = json!(near_fog);
+        let state = crate::online::water::from_data(&data);
+        let water = world.water_frame.published.as_mut().unwrap();
+        water.source = Source::new(&state, &data, 300., [0.; 4]).into();
+        for (eye, row, near) in [([2., 2., 2.], 48, true), ([2., 24.96875, 90.], 40, false)] {
+            let mut view = camera_at(eye);
+            view.values[camera::FOG_RANGE..][..2].copy_from_slice(&[0., 1.]);
+            view.values[camera::FOG_COLOR..][..3].copy_from_slice(&[0., 0., 1.]);
+            gpu.draw(&mut world, &view, Quality::Low, true);
+            let expected = if near && !near_fog { [100, 75, 40] } else { [0, 0, 255] };
+            gpu.check(&gpu.target.color, 32, row, expected);
+        }
+    }
+}
