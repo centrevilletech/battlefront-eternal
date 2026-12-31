@@ -4,11 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: The countdown to the next online battle is now ten seconds, and shorter once every player presses NEXT on the results.
-New: Host a game and open MANAGE SERVER in the pause menu to skip, restart or change maps, kick a player or shut down (thanks Levia).
-New: Pause Battlefront II Instant Action on foot and open FAKE CONSOLE to restore health, ammo and energy, cool weapons or hide the HUD (thanks nalyDzzz).
-New: Enhanced bots in Battlefront II Conquest gather and push together when the way into a command post is held (thanks nalyDzzz).
-Fixed: Squad Command in Battlefront II calls a friendly soldier to follow you, and a second press sends him off (thanks Ayto).
-Fixed: Seventeen Conversion Pack missions that would not start or let you play now let you spawn and move.
-Fixed: The Mac version reads Xbox and PlayStation controllers through Apple's own controller support (thanks swbfer, drk).
-Fixed: Your own side is blue on the Battlefront II spawn map, as in the original (thanks TheNobleMenace).
+New: Hosts can let everyone vote for the next battle on the results screen. Turn on Next Map Vote when you host (thanks Valzhar, nalyDzzz).
+New: Shuffle your Instant Action playlist with one button, or press S (thanks rodrigovalle6061).
+New: Press Escape on Battlefront II Instant Action results to restart the mission (thanks DregSmoker Dixie).
+New: Maps from a mod show the mod's name in the map list and the playlist (thanks DregSmoker Dixie).
+Fixed: Conversion Pack heroes keep their lightsaber combos, and staff and sword soldiers hit in close combat (thanks DregSmoker Dixie).
+Fixed: Conversion Pack fighters on ground maps have a proper chase camera, full speed and boost, and can land on open decks (thanks DregSmoker Dixie).
+Fixed: You can hear nearby soldiers' footsteps in Battlefront II (thanks DregSmoker Dixie).
+Fixed: Barriers and bushes along the edges of Battlefront II maps such as Dagobah are solid (thanks TimeFreeze, DregSmoker Dixie).
