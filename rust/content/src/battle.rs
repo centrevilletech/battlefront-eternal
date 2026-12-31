@@ -2855,25 +2855,28 @@ fn enrich_placed_turret_weapons(props: Option<&Value>, sides: &[SideFiles], map_
             && inst.get("weapon").is_none_or(Value::is_null)
         {
             let cls = inst.get("class").and_then(Value::as_str).unwrap_or("");
-            let found_weapon = sides.iter().find_map(|s| {
+            let mut definitions = sides.iter().filter_map(|s| {
                 s.units
                     .as_object()
                     .and_then(|u| {
                         u.get(cls)
                             .or_else(|| u.entries().find(|(k, _)| k.eq_ignore_ascii_case(cls)).map(|(_, v)| v))
                     })
-                    .and_then(|u| u.get("weapons"))
-                    .and_then(|w| w.at(0))
-                    .cloned()
-            }).or_else(|| {
-                let settings = inst.get("settings")?;
-                let pilot = settings.get("PilotType").and_then(Value::as_str);
-                if pilot.is_some_and(|p| p.eq_ignore_ascii_case("self")) {
-                    return None;
-                }
-                let own = settings.get("WeaponName")?.as_str()?;
-                materialize_swbf2_weapon_from_classes(map_classes?, own)
-            });
+            }).peekable();
+            // An army can supply an unarmed class. Only consult the map if
+            // none of the loaded armies defines this class at all.
+            let found_weapon = if definitions.peek().is_some() {
+                definitions.find_map(|u| u.get("weapons")?.at(0)).cloned()
+            } else {
+                inst.get("settings").and_then(|settings| {
+                    let pilot = settings.get("PilotType").and_then(Value::as_str);
+                    if pilot.is_some_and(|p| p.eq_ignore_ascii_case("self")) {
+                        return None;
+                    }
+                    let own = settings.get("WeaponName")?.as_str()?;
+                    materialize_swbf2_weapon_from_classes(map_classes?, own)
+                })
+            };
             if let Some(w) = found_weapon {
                 let mut obj = inst.as_object().cloned().unwrap_or_default();
                 obj.set(Rc::from("weapon"), w);
@@ -4179,7 +4182,9 @@ mod swbf2_tests {
             {"class": "side_gun", "base": "armedbuilding", "settings": {"WeaponName": "zoom_gun"}},
             {"class": "wall", "base": "armedbuilding", "settings": {}},
             {"class": "lost", "base": "armedbuilding", "settings": {"WeaponName": "absent"}},
-            {"class": "auto", "base": "armedbuilding", "settings": {"WeaponName": "zoom_gun", "PilotType": "self"}}
+            {"class": "auto", "base": "armedbuilding", "settings": {"WeaponName": "zoom_gun", "PilotType": "SeLf"}},
+            {"class": "empty_gun", "base": "armedbuilding", "settings": {"WeaponName": "zoom_gun"}},
+            {"class": "map_gun", "base": "armedbuilding", "settings": {"WeaponName": "zoom_gun"}, "weapon": {"weapon": "placed"}}
         ]}"#).unwrap();
         let classes = json::parse(r#"{"wpnc": {
             "zoom_gun": {"base": "zoom_base", "properties": [["ZoomMax", "8.0"], ["OrdnanceName", "round"]]},
@@ -4188,7 +4193,7 @@ mod swbf2_tests {
         let empty = || Value::Object(Rc::new(Object::new()));
         let sides = [SideFiles {
             name: "side".into(), dir: String::new(), units_file: empty(), items: empty(), weapons: empty(), fire_points: empty(),
-            units: json::parse(r#"{"side_gun": {"weapons": [{"weapon": "side_weapon"}]}}"#).unwrap(),
+            units: json::parse(r#"{"side_gun": {"weapons": [{"weapon": "side_weapon"}]}, "Empty_Gun": {"weapons": []}}"#).unwrap(),
             weapon_buf: Rc::from(Vec::new()), weapon_index_buf: Rc::from(Vec::new()), fx: None,
         }];
         let out = enrich_placed_turret_weapons(Some(&props), &sides, Some(&classes)).unwrap();
@@ -4198,6 +4203,8 @@ mod swbf2_tests {
         assert_eq!(made.get("ordnance").and_then(|o| o.get("Velocity")).and_then(Value::as_f64), Some(100.));
         assert_eq!(gun(1).and_then(|g| g.get("weapon")).and_then(Value::as_str), Some("side_weapon"));
         assert!((2..5).all(|i| gun(i).is_none()));
+        assert!(gun(5).is_none(), "a loaded class with no weapons stays unarmed");
+        assert_eq!(gun(6).and_then(|g| g.get("weapon")).and_then(Value::as_str), Some("placed"));
         let without = enrich_placed_turret_weapons(Some(&props), &sides, None).unwrap();
         assert!(without.get("instances").unwrap().at(0).unwrap().get("weapon").is_none());
     }
