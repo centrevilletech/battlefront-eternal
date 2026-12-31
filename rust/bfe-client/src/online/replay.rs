@@ -1518,7 +1518,13 @@ impl Replay {
         // same correction parser and weapon continuation.
         self.arsenal.restore(&r.checkpoint[..r.checkpoint_length])?;
         let (weapons, weapons_words) = self.arsenal.write(x);
-        let (commands_at, commands_count) = sender.history.write(x);
+        // An input acknowledgement can advance the clock by seconds while the
+        // soldier's checkpoint is still old. Do not replay the last held keys
+        // across that jump. Keep sending commands and let the next checkpoint
+        // replay those still pending. Ordinary, continuous prediction carries on.
+        let waiting_for_body = !r.deployed_local && r.latest - r.own.tick > LETS_GO
+            && last - self.shown_tick.max(r.own.tick) > LETS_GO;
+        let (commands_at, commands_count) = if waiting_for_body { (0, 0) } else { sender.history.write(x) };
         let flags_at = x.len();
         let flags_count = collision.state.worlds[self.world as usize].order.len();
         x.extend_from_slice(&self.fleet.bodies.flags);
@@ -1588,7 +1594,11 @@ impl Replay {
         frame.put(x, &mut Vec::new());
         if self.owner.swbf2_state().is_some() {
             self.owner.set_online_spread(!r.deployed_local);
-            sender.history.write_swbf2_controls(&mut self.swbf2_cmd_controls);
+            if waiting_for_body {
+                self.swbf2_cmd_controls.clear();
+            } else {
+                sender.history.write_swbf2_controls(&mut self.swbf2_cmd_controls);
+            }
             let slot = r.own.id as u32;
             let life = r.own.generation as u32;
             let display = r.swbf2_combat_display(slot, life);

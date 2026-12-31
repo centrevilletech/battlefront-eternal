@@ -1011,3 +1011,57 @@ fn a_2004_runner_is_drawn_through_not_hearing_the_server_at_15_pictures() { draw
 fn a_2005_runner_is_drawn_through_a_silence_at_15_pictures() { drawn(GameFamily::Swbf2, Plan::Silent, 4); }
 #[test]
 fn a_2005_runner_is_drawn_through_not_hearing_the_server_at_15_pictures() { drawn(GameFamily::Swbf2, Plan::Unseen, 4); }
+
+// A client wakes with old packets still queued. An acknowledgement can give
+// it the current server tick before its own position arrives.
+fn resume_before_position(family: GameFamily, pause: u32) {
+    let (dir, mut battle) = begin(family, "before-position", Arm::Automatic);
+    for _ in 0..300 {
+        battle.step(|_, _| Default::default());
+        let player = &mut battle.clients[0];
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.receiver.publications.clear();
+    }
+    let mut position = battle.clients[0].replay.body.as_ref().unwrap().position;
+    // Only the oldest packets fit while the client is asleep.
+    for _ in 0..6 { battle.step_host(None); }
+    let mut queued = std::mem::take(&mut battle.clients[0].to_client);
+    for _ in 0..pause {
+        battle.step_host(None);
+        battle.clients[0].to_client.clear();
+    }
+    for row in &mut queued { row.0 = battle.now; }
+    battle.clients[0].to_client = queued;
+    battle.clients[0].states_lost_until = battle.now + 18. * TICK_MS;
+    let (mut behind, mut moved) = (0f64, 0f64);
+    for _ in 0..100 {
+        battle.step(|_, _| (ClientCommand { held: 1 << ClientHeld::Forward as u8, ..Default::default() }, ClientLook::default()));
+        let player = &mut battle.clients[0];
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.replay.present(1., 1. / 60., &player.sender.history.loose, &player.receiver.own);
+        player.receiver.publications.clear();
+        let here = player.replay.displayed.as_ref().unwrap().position;
+        behind = behind.max(player.receiver.latest - player.receiver.own.tick);
+        moved = moved.max(metres(here, position));
+        position = here;
+    }
+    let player = &battle.clients[0];
+    let caught_up = player.replay.predicted_tick() >= player.receiver.latest && player.receiver.own.tick >= player.receiver.latest - 3.;
+    drop(battle);
+    let _ = std::fs::remove_dir_all(dir);
+    println!("{family:?} pause {pause} ticks, position behind by {behind} ticks, largest step {moved:.3} m");
+    assert!(caught_up, "the soldier must resume prediction");
+    assert!(behind >= f64::from(pause), "fresh timing must arrive before the soldier: {behind}");
+    assert!(moved < 1., "{family:?} moved {moved:.2} m in one frame");
+}
+
+#[test]
+fn a_2004_timing_update_does_not_run_an_old_body_into_the_future() {
+    for pause in [60, 120, 180, 420] { resume_before_position(GameFamily::Swbf1, pause); }
+}
+#[test]
+fn a_2005_timing_update_does_not_run_an_old_body_into_the_future() {
+    for pause in [60, 120, 180, 420] { resume_before_position(GameFamily::Swbf2, pause); }
+}

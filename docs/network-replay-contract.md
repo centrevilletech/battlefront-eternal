@@ -88,6 +88,7 @@ Every authoritative snapshot emitted at `simTick` contains:
    - While only his own packets are lost, states still arrive and each corrects him a little. This rule does not apply then. It never applies to vehicles, turrets, ships, remotes and local battles.
    - Triggers are not touched. The server refuses a press stamped more than `30` ticks ago, so a press made early in a long gap is lost. A gun held through a long gap is let go by the server, and fires again when the player presses again. Rounds he sees himself fire in such a gap may never have been fired.
    - After a gap the first frame can include a pullback or several ticks of catch-up. Online infantry replay compares positions at the adjusted tick and eases offsets up to `12 m` with a `0.1 s` time constant for up to `0.3 s`. The full simulation advances immediately.
+   - If a timing update leads the soldier’s own state by more than 30 ticks and would advance replay by more than 30 ticks in one frame, prediction waits for a newer position. Commands still go to the server.
    - The tests play this on flat ground at one fixed delay, with gaps of `400 ms` to `3 s` in both directions and in each alone.
    - For input timing, the client skips acknowledgements that waited more than `250 ms` at the other end. If three such waits span at least two seconds with no shorter one between them, it uses them again. Transport timing still counts every sample with at most `40 ms` taken off. The server's [ping limit and rewind rules](dedicated-fair-play.md) are unchanged.
 
