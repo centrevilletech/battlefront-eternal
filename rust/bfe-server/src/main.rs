@@ -12,7 +12,7 @@ use bfe_server::browser_info::{browser_info_for_family, map_names};
 use bfe_server::cli::{self, Command};
 use bfe_server::config::{state_dir, ServerConfig};
 use bfe_server::identity::ServerIdentity;
-use bfe_server::local_server::LocalDedicatedServer;
+use bfe_server::local_server::{LocalDedicatedServer, MatchStart};
 
 use bfe_server::network_contract::NetworkContract;
 use bfe_server::online_server::OnlineServer;
@@ -32,6 +32,7 @@ extern "C" fn handle_signal(_sig: libc::c_int) {
 
 /// Shared service state connecting `OperatorHttpServer` (`/admin` and `/healthz`) to the active
 /// `LocalDedicatedServer` and `OnlineServer` (`serve()`).
+#[derive(Default)]
 struct ServiceControl {
     started_at: u64,
     status: RwLock<String>,
@@ -537,20 +538,37 @@ fn menu(directory: &Path, operator_port: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// Launch each round through the same admission, LAN and online setup.
-/// rotate closes the previous listeners before invoking launch again;
-/// the fresh host must advertise the token sent in the match notification.
+enum Launch<'a> {
+    New(&'a ServerConfig),
+    Rotation(&'a mut rotation::PendingMatch),
+}
+
+/// Publish the exact world announced by the previous battle. A voting server
+/// already has it waiting on its worker, with no further content reads needed.
 fn launch_match(
     directory: &Path,
-    config: &ServerConfig,
     operator: &Arc<OperatorStore>,
     control: &Arc<ServiceControl>,
-    started_at: u64,
-    start: bfe_server::local_server::MatchStart<'_>,
-    port: Option<bfe_server::local_server::GamePort>,
+    launch: Launch<'_>,
 ) -> Result<(), String> {
-    *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
+    let started_at = control.started_at;
     let identity = ServerIdentity::load(directory)?;
+    *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
+    let (config, start, port, admitted) = match launch {
+        Launch::New(config) => (config, MatchStart::New(None), None, None),
+        Launch::Rotation(next) => {
+            // Keep the game port, registration and relay allocations across
+            // battles, but never carry the previous world's sessions over.
+            let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(online) = online {
+                online.hold_relays();
+            }
+            let previous = control.local.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let port = previous.map(LocalDedicatedServer::hand_over);
+            let start = MatchStart::Announced { family: next.family, token: &next.token, query: &next.query };
+            (&next.config, start, port, next.admitted.take())
+        }
+    };
     let op_for_ban = Arc::clone(operator);
     // The game port separately checks its verified online snapshots on every path.
     let is_banned = move |peer_id: &str| op_for_ban.banned(peer_id);
@@ -569,14 +587,11 @@ fn launch_match(
             );
         };
 
-    match LocalDedicatedServer::start_match(
-        config,
-        &identity,
-        is_banned,
-        on_score,
-        start,
-        port,
-    ) {
+    let launched = match admitted {
+        Some(world) => LocalDedicatedServer::start_admitted(config, &identity, is_banned, port, world),
+        None => LocalDedicatedServer::start_match(config, &identity, is_banned, on_score, start, port),
+    };
+    match launched {
         Ok(local) => {
             let family = local.family;
             let query = local.query.clone();
@@ -693,6 +708,46 @@ fn catch_signals() {
     }
 }
 
+fn waiting_for_mods(config: &ServerConfig, control: &ServiceControl) -> bool {
+    let Some(stale) = config.unprepared_update() else { return false };
+    let wait = format!(
+        "waiting to start the next battle: mod '{}' was updated and is not prepared yet (bfeserver mods prepare {})",
+        stale.name, stale.id
+    );
+    let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
+    if error.as_deref() != Some(wait.as_str()) {
+        eprintln!("battle rotation {wait}");
+        *error = Some(wait);
+    }
+    true
+}
+
+fn prepare_rotation(
+    control: &ServiceControl,
+    rotation: &mut rotation::Rotation,
+    config: &ServerConfig,
+    decision: rotation::vote::Decision,
+    restart: bool,
+    now: std::time::Instant,
+) {
+    match rotation.prepare(config, decision, restart, now) {
+        Ok(next) => {
+            control.rotating.store(true, Ordering::Release);
+            if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                let labels = (!next.config.scenarios.is_empty() || config.map_vote != bfe_online::vote::MapVote::Off)
+                    .then(|| bfe_online::scenario::Labels::from_scenario(next.config.active_scenario()));
+                local.announce_rotation(&next.query, next.delay_ms as f64, labels);
+            }
+            eprintln!("battle rotation scheduled: query={} delayMs={}", next.query, next.delay_ms);
+        }
+        Err(err) => {
+            *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
+            control.rotating.store(false, Ordering::Release);
+            eprintln!("battle rotation failed: {err}");
+        }
+    }
+}
+
 /// Runs the headless dedicated server (`bfeserver --serve` or the menu's Start server).
 fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result<(), String> {
     catch_signals();
@@ -760,11 +815,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     let control = Arc::new(ServiceControl {
         started_at,
         status: RwLock::new("setup".to_string()),
-        error: RwLock::new(None),
-        local: Mutex::new(None),
-        online: Mutex::new(None),
-        restart_requested: AtomicBool::new(false),
-        rotating: AtomicBool::new(false),
+        ..Default::default()
     });
 
     // Bind loopback `/admin` and `/healthz` before launching the world so health probes work during `"setup"` and `"loading"`.
@@ -784,7 +835,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
         *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
         eprintln!("bfeserver: not hosting a match: {why}");
     } else if let Err(err) =
-        launch_match(directory, &config, &operator, &control, started_at, bfe_server::local_server::MatchStart::New(None), None)
+        launch_match(directory, &operator, &control, Launch::New(&config))
     {
         *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".to_string();
         *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
@@ -797,6 +848,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     let mut rotation = rotation::Rotation::default();
     let mut active_config = config.clone();
     let mut voting = None;
+    let mut reserved = None;
     let mut active_slot = 0;
     let mut last_recovery = None;
     while !SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
@@ -810,6 +862,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             drop(previous);
             rotation = rotation::Rotation::default();
             voting = None;
+            reserved = None;
             control.rotating.store(false, Ordering::Release);
             rotation::recover_playlist(&mut config, &active_config, active_slot);
             active_slot = 0;
@@ -821,8 +874,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 last_recovery = Some(now);
                 eprintln!("bfeserver: battle stopped unexpectedly; restarting with a fresh world and sessions");
                 *control.error.write().unwrap_or_else(|e| e.into_inner()) = None;
-                if let Err(err) = launch_match(directory, &active_config, &operator, &control, started_at,
-                    bfe_server::local_server::MatchStart::New(None), None) {
+                if let Err(err) = launch_match(directory, &operator, &control, Launch::New(&active_config)) {
                     eprintln!("bfeserver: battle recovery failed: {err}");
                     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".into();
                     *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err);
@@ -848,8 +900,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 } else if players_handle.is_none() && bfe_server::players::wanted(true, saved.record_players, operator.is_open()) {
                     players_handle = bfe_server::players::install(directory);
                 }
-                launch_match(directory, &saved, &operator, &control, started_at,
-                    bfe_server::local_server::MatchStart::New(None), None)?;
+                launch_match(directory, &operator, &control, Launch::New(&saved))?;
                 config = saved.clone();
                 active_config = saved;
                 active_slot = 0;
@@ -876,7 +927,9 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|local| local.finished.load(Ordering::Acquire));
-        if !rotation.pending() && (restart || finished) {
+        // A failed lap keeps the end table and operator controls live. Do
+        // not reopen the same ballot on every service turn.
+        if reserved.is_none() && rotation.can_schedule(restart, finished) {
             use rotation::vote::Decision;
             let decision = if restart || config.map_vote == bfe_online::vote::MapVote::Off {
                 Some(Decision::Scheduled)
@@ -897,79 +950,32 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 continue;
             }
             voting = None;
-            let plan = match decision {
-                Decision::Scheduled => rotation.schedule(&config, !restart, now),
-                Decision::Selected(index) => rotation.selected(&config, index, std::time::Instant::now()),
-            };
-            match plan {
-                Ok(next) => {
-                    control.rotating.store(true, Ordering::Release);
-                    if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                        let labels = (!next.config.scenarios.is_empty() || config.map_vote != bfe_online::vote::MapVote::Off)
-                            .then(|| bfe_online::scenario::Labels::from_scenario(next.config.active_scenario()));
-                        local.announce_rotation(&next.query, next.delay_ms as f64, labels);
-                    }
-                    eprintln!(
-                        "battle rotation scheduled: query={} delayMs={}",
-                        next.query, next.delay_ms
-                    );
-                }
-                Err(err) => {
-                    *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
-                    control.rotating.store(false, Ordering::Release);
-                    eprintln!("battle rotation failed: {err}");
-                }
+            reserved = Some((now, decision, restart));
+        }
+        if let Some((_, decision, restart)) = reserved.take_if(|(at, ..)| now >= *at) {
+            // Voting loads before the notice. Preserve the mod preparation
+            // hold at that same boundary, keeping the decision while we wait.
+            if config.map_vote != bfe_online::vote::MapVote::Off && waiting_for_mods(&config, &control) {
+                reserved = Some((now + Duration::from_secs(10), decision, restart));
+                continue;
             }
+            prepare_rotation(&control, &mut rotation, &config, decision, restart, now);
         }
         // A mod of the next battle updated and not prepared again yet holds that battle back (the
         // one ending keeps the game port and shows its end) until it is prepared, rather than
         // closing the port on a refused start.
-        let ready = match rotation.take_ready(now) {
-            Some(next) => match next.config.unprepared_update() {
-                Some(stale) => {
-                    let wait = format!(
-                        "waiting to start the next battle: mod '{}' was updated and is not prepared yet (bfeserver mods prepare {})",
-                        stale.name, stale.id
-                    );
-                    let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
-                    if error.as_deref() != Some(wait.as_str()) {
-                        eprintln!("battle rotation {wait}");
-                        *error = Some(wait);
-                    }
-                    rotation.hold(next, now + Duration::from_secs(10));
-                    None
-                }
-                None => Some(next),
-            },
-            None => None,
-        };
-        if let Some(next) = ready {
-            *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
-            // No old snapshot baseline or own-player mapping crosses rounds, but the game port
-            // outlives the battle (the next battle takes it over), and so do the online
-            // registration, its signalling connection and its relay allocations.
-            let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(online) = online {
-                online.hold_relays();
+        if let Some(mut next) = rotation.take_ready(now) {
+            if next.admitted.is_none() && waiting_for_mods(&next.config, &control) {
+                rotation.hold(next, now + Duration::from_secs(10));
+                continue;
             }
-            let port = control.local.lock().unwrap_or_else(|e| e.into_inner()).take().map(LocalDedicatedServer::hand_over);
-            match launch_match(
-                directory,
-                &next.config,
-                &operator,
-                &control,
-                started_at,
-                bfe_server::local_server::MatchStart::Announced {
-                    family: next.family, token: &next.token, query: &next.query,
-                },
-                port,
-            ) {
+            match launch_match(directory, &operator, &control, Launch::Rotation(&mut next)) {
                 Ok(()) => {
                     active_slot = rotation.index();
                     active_config = next.config;
                     eprintln!("battle rotation ready: query={}", next.query);
                     let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
-                    if error.as_deref().is_some_and(|text| text.starts_with("waiting to start the next battle")) {
+                    if error.as_deref().is_some_and(|text| text.starts_with("waiting to start the next battle") || text.starts_with("no playable replacement")) {
                         *error = None;
                     }
                 }

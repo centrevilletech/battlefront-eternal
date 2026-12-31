@@ -2,7 +2,7 @@
 //! Scheduling is cold: keep the finished world visible until its delay expires.
 use bfe_server::{
     config::{check_families, entry_has_content_with, names_swbf2, played_entry, query_for_rotation_family, rotation_family, with_ai_settings, with_friendly_fire, ServerConfig},
-    local_server::{random_match_hex, with_match_param},
+    local_server::{random_match_hex, with_match_param, AdmittedMatch, LocalDedicatedServer},
 };
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,7 @@ pub struct PendingMatch {
     pub query: String,
     pub token: String,
     pub delay_ms: u64,
+    pub admitted: Option<AdmittedMatch>,
     at: Instant,
 }
 
@@ -25,6 +26,7 @@ pub const SWBF2_END_MS: u32 = 7_600 + 1_000 + 30_000;
 pub struct Rotation {
     index: usize,
     next: Option<PendingMatch>,
+    failed: bool,
 }
 
 /// The entry from `first` on, in rotation order, that this server has prepared
@@ -108,6 +110,10 @@ impl Rotation {
         self.next.is_some()
     }
 
+    pub fn can_schedule(&self, restart: bool, finished: bool) -> bool {
+        !self.pending() && (restart || (finished && !self.failed))
+    }
+
     /// A completed round advances; operator restart reloads the current entry.
     /// Match main.js ROTATION_DELAY_MS bounds and RESTART_DELAY_MS exactly.
     pub fn schedule(
@@ -178,8 +184,68 @@ impl Rotation {
             query,
             token,
             delay_ms,
+            admitted: None,
             at: now + Duration::from_millis(delay_ms),
         }))
+    }
+
+    /// Readiness probes follow the exact token in the first match notice. Give
+    /// them only an admitted world, keeping the running slot on any failure.
+    /// Try the winner first, then one lap from the scheduled slot, including
+    /// the current battle last. An operator restart never picks a substitute.
+    pub fn prepare(
+        &mut self,
+        config: &ServerConfig,
+        decision: vote::Decision,
+        restart: bool,
+        now: Instant,
+    ) -> Result<&PendingMatch, String> {
+        if config.map_vote == bfe_online::vote::MapVote::Off {
+            return self.schedule(config, !restart, now);
+        }
+        let len = config.rotation.len();
+        if self.pending() || len == 0 {
+            return Err("No battle available to schedule".into());
+        }
+        let current = self.index;
+        let first = match decision {
+            vote::Decision::Selected(index) => index,
+            vote::Decision::Scheduled if restart => current,
+            vote::Decision::Scheduled => present_from(config, (current + 1) % len),
+        };
+        let mods = config.mods_path();
+        let alternatives = (1..=len)
+            .map(|step| (current + step) % len)
+            .filter(|&i| !restart && i != first && entry_has_content_with(&config.data, &mods, &config.rotation[i], &config.ai));
+        let mut last_error = String::new();
+        for index in std::iter::once(first).chain(alternatives) {
+            let plan = match decision {
+                vote::Decision::Selected(_) => self.selected(config, index, now),
+                vote::Decision::Scheduled => self.schedule_at(config, index, !restart, now).map(|next| &*next),
+            };
+            let admitted = plan.and_then(|next| {
+                LocalDedicatedServer::admit_rotation(&next.config, next.family, &next.token, &next.query)
+            });
+            match admitted {
+                Ok(admitted) => {
+                    self.failed = false;
+                    let next = self.next.as_mut().expect("admitted a scheduled battle");
+                    next.admitted = Some(admitted);
+                    // Loading can take longer than the notice. Let the old
+                    // world deliver it for the full advertised interval.
+                    next.at = Instant::now() + Duration::from_millis(next.delay_ms);
+                    return Ok(next);
+                }
+                Err(error) => {
+                    self.next = None;
+                    self.index = current;
+                    eprintln!("battle rotation: slot {index} could not start: {error}");
+                    last_error = error;
+                }
+            }
+        }
+        self.failed = true;
+        Err(format!("no playable replacement: {last_error}. Correct the content and restart the battle"))
     }
 
     /// Take a plan once. Listener teardown and admission run on the service
@@ -197,6 +263,9 @@ impl Rotation {
         self.next = Some(PendingMatch { at, ..next });
     }
 }
+
+#[cfg(test)]
+mod handover;
 
 #[cfg(test)]
 mod tests {
@@ -285,7 +354,8 @@ mod tests {
         };
         let now = Instant::now();
         let mut rotation = Rotation::default();
-        let next = rotation.schedule(&config, true, now).unwrap();
+        let next = rotation.prepare(&config, vote::Decision::Scheduled, false, now).unwrap();
+        assert!(next.admitted.is_none(), "voting off keeps the original admission deadline");
         assert_eq!(next.delay_ms, 10_000);
         assert!(next
             .query
@@ -393,13 +463,13 @@ mod tests {
         let mut none = config(&["swbf1/cor1:rep:conquest", "swbf2/kam9:gcw:hunt"]);
         skip_missing_first(&mut none);
         assert_eq!(none.rotation[0], "swbf1/cor1:rep:conquest");
-        let mut rotation = Rotation { index: 1, next: None };
+        let mut rotation = Rotation { index: 1, ..Default::default() };
         assert!(ends(&mut rotation, &none).starts_with("?map=cor1&side=rep"));
 
         let mut released = config(&["swbf1/kam9:rep:conquest", "swbf1/nab2:rep:conquest"]);
         skip_missing_first(&mut released);
         assert_eq!(released.rotation[0], "swbf1/kam9:rep:conquest");
-        let mut rotation = Rotation { index: 1, next: None };
+        let mut rotation = Rotation { index: 1, ..Default::default() };
         assert!(ends(&mut rotation, &released).starts_with("?map=kam9&side=rep"));
         let _ = std::fs::remove_dir_all(&dir);
     }
