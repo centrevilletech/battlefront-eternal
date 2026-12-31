@@ -1726,95 +1726,6 @@ impl Prepared {
             bridge.hud_model_text(&format!("{} TO CHANGE UNIT", bfe_interface::key_name("KeyE")), false) as f64;
         Ok(hud)
     }
-
-    #[cfg(test)]
-    pub(crate) fn into_test_hud(self) -> Hud {
-        let mut strings = HashMap::new();
-        if let Some(obj) = self.strings.as_object() {
-            for (k, v) in obj {
-                if let Some(s) = v.as_str() {
-                    strings.insert(k.clone(), s.to_string());
-                }
-            }
-        }
-        Hud {
-            loadouts: self.loadouts,
-            sharp: self.sharp,
-            enhanced_reticle: true,
-            weapons: self.weapons,
-            mounts: self.mounts,
-            remotes: self.remotes,
-            size: [1280, 720],
-            quads: 0,
-            frames: 0,
-            teams: [[0.; 4]; 8],
-            health_subject: None,
-            radar: self.radar,
-            map: self.map,
-            posts: self.posts,
-            max_health: self.max_health,
-            unit_defs: self.unit_defs,
-            countdown: f64::NAN,
-            spawn_countdown: SpawnCountdown::default(),
-            losing: false,
-            over: false,
-            game_over: false,
-            finished: false,
-            loser: 0,
-            end_labels: [0, 0],
-            names: self.names.into_iter().collect(),
-            map_icons: Vec::new(),
-            strings,
-            class_meta: self.class_meta,
-            jet_threshold: self.jet_threshold,
-            post_meta: self.post_meta,
-            space_posts: self.space_posts,
-            record_names: self.record_names,
-            own_summary: HudOwnSummary::default(),
-            auto_build: false,
-            flight_key: String::new(),
-            use_key: String::new(),
-            scope: 0,
-            scope_weapon: None,
-            zoom_first_person: false,
-            scoped: false,
-            scope_view: false,
-            gun_scope: None,
-            sight: Default::default(),
-            reticle_at: [0.5, 0.5],
-            reticle_visible: true,
-            reticle_ray: None,
-            reticle_relation: 4.,
-            hover_target: None,
-            lock_target: None,
-            marked: None,
-            aimed_space: None,
-            feed: super::hud_feed::Feed::new(self.feed),
-            team_names: self.team_names,
-            post_changes: Vec::new(),
-            targets: super::hud_target::Targets::new(self.target_classes, self.turrets),
-            reticles: self.reticles,
-            target_icons: self.target_icons,
-            aimed: [None; 2],
-            locks: [None; 2],
-            seat_weapons: [None; 2],
-            gunner_yaw: None,
-            recon: None,
-            infantry_weapons: self.infantry_weapons,
-            no_enter: self.no_enter,
-            enterable_mount: None,
-            corrected: 0,
-            craft_classes: self.craft_classes,
-            craft: None,
-            score: None,
-            shield_max: self.shield_max,
-            shield_icon: self.shield_icon,
-            buildings: self.buildings,
-            building_classes: self.building_classes,
-            repair_icon: self.repair_icon,
-            end_picture: self.end_picture,
-        }
-    }
 }
 /// The minimap's heading before the vehicles and turrets are placed (a seat's or a manned
 /// turret's shown aim replaces it then). On foot, as a droideka and at a predicted hull's
@@ -2108,42 +2019,6 @@ impl Hud {
     #[cfg(test)]
     pub(crate) fn empty_for_test() -> Self {
         heading_tests::empty_hud()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_test_aimed(&mut self, aimed: [Option<super::hud_target::Aimed>; 2]) {
-        self.aimed = aimed;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_reticle(&self, index: usize) -> Option<super::hud_target::Reticle> {
-        self.reticles.get(index).copied()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn test_infantry_weapons(&self) -> usize {
-        self.infantry_weapons
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_test_radar(&mut self, radar: super::radar::Teams) {
-        self.radar = radar;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_test_buildings(&mut self, buildings: Vec<(f64, u32)>, classes: Vec<(String, u8)>) {
-        self.buildings = buildings;
-        self.building_classes = classes;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_test_max_health(&mut self, max_health: Vec<f64>) {
-        self.max_health = max_health;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_test_reticle_ray(&mut self, ray: Option<[f64; 3]>) {
-        self.reticle_ray = ray;
     }
 
     #[cfg(test)]
@@ -2898,7 +2773,7 @@ impl Hud {
         self.target_in(&mut bridge.hud_model, receiver, prediction, ray);
     }
 
-    pub(crate) fn target_in(&mut self, hud_model: &mut bfe_render::hud_model::HudModel, receiver: &Receiver, prediction: &Replay, ray: Option<([f64; 3], [f64; 3])>) {
+    fn target_in(&mut self, hud_model: &mut bfe_render::hud_model::HudModel, receiver: &Receiver, prediction: &Replay, ray: Option<([f64; 3], [f64; 3])>) {
         // A marked craft moves between two corrections.
         let mark = receiver.own.power_lock.map(super::hud_target::marked_key);
         self.craft = mark.into_iter().chain(self.locks.iter().flatten().map(|lock| lock.key))
@@ -3697,6 +3572,10 @@ fn building_body(collision: &mut bfe_sim::collision::CollisionOwner, world: u32,
     let (body, hit) = collision.ray_hit_masked(world, ray, 1024., ignore, bfe_content::collision::mask::ORDNANCE)?;
     Some((u32::try_from(body).ok()?, [hit.px, hit.py, hit.pz]))
 }
+
+#[cfg(test)]
+#[path = "target_bar_tests.rs"]
+mod target_bar_tests;
 
 #[cfg(test)]
 mod tests {

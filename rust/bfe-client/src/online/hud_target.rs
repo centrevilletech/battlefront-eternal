@@ -87,11 +87,6 @@ impl Reticle {
         let lock = bfe_sim::world::admit::rows::units::lock_rule(def);
         Self { far, angle: lock.on_angle, lock_range: lock.range, relation_mask: lock.relation_mask, category_mask: lock.category_mask, first_game: false }
     }
-
-    #[cfg(test)]
-    pub(crate) fn far(&self) -> f64 {
-        self.far
-    }
 }
 
 /// A class as a target: its soldiers' CollisionRootScale and what its

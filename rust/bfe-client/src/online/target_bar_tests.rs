@@ -1,8 +1,8 @@
 //! Target health-bar tests for ground hulls, mounted seats, turrets, and
 //! prepared stock/pack vehicle rosters (Refs #529).
-use super::{
+use super::{Hud, Prepared};
+use crate::online::{
     collision::{Bodies, Geometry},
-    hud::{Hud, Prepared},
     hud_target::{Aimed, Reticle, Targets},
     input::Sender,
     props::Props,
@@ -15,8 +15,7 @@ use bfe_family::GameFamily;
 use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_render::hud_model::HudModel;
 use bfe_sim::collision::CollisionOwner;
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn make_box_tree(collision: &mut CollisionOwner, lo: [f32; 3], hi: [f32; 3]) -> u32 {
     let [x0, y0, z0] = lo;
@@ -78,7 +77,7 @@ fn invented_replay(tag: &str) -> (PathBuf, Replay) {
     let _ = std::fs::remove_dir_all(&dir);
     let root = dir.join("content");
     let folder = GameFamily::Swbf2.content_dir(&root);
-    super::replay::invented_content::invented_battle(&folder);
+    crate::online::replay::invented_content::invented_battle(&folder);
     let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
     let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
     let replay = Replay::new(&content).unwrap();
@@ -113,9 +112,9 @@ fn local_mounted_present_updates_vehicle_bodies_and_hides_own_hull() {
     receiver.set_test_row(2, vehicle_row(11, 1, class_id, 2, [0., 0., -20.], 800.));
 
     let mut hud = Hud::empty_for_test();
-    hud.set_test_radar(standard_teams());
-    hud.set_test_max_health(vec![100., 1000.]);
-    hud.set_test_aimed([Some(rifle_aimed()), None]);
+    hud.radar = standard_teams();
+    hud.max_health = vec![100., 1000.];
+    hud.aimed = [Some(rifle_aimed()), None];
     let mut model = HudModel::new();
     let sender = Sender::new(&[]);
 
@@ -171,6 +170,38 @@ fn local_mounted_present_updates_vehicle_bodies_and_hides_own_hull() {
         "droideka in local Instant Action must see newly spawned vehicles"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A building that falls while the player drives stops standing in his camera's and his sight's way.
+#[test]
+fn a_building_that_falls_while_the_player_drives_no_longer_blocks_his_sight() {
+    let (dir, mut replay) = invented_replay("local-props");
+    let wall = {
+        let mut coll = replay.collision.borrow_mut();
+        let tree = make_box_tree(&mut coll, [-3., 0., -11.], [3., 4., -10.]);
+        let wall = coll.body_new(tree, 0) as u32;
+        coll.io_mut()[20..26].copy_from_slice(&[-3., 0., -11., 3., 4., -10.]);
+        coll.body_set(wall);
+        let world = &mut coll.state.worlds[replay.world as usize];
+        world.order.push(wall);
+        world.version += 1;
+        coll.enable_body(wall, true);
+        wall
+    };
+    replay.set_test_props(Props::for_test_buildings(&[(0, wall)]));
+    replay.fleet.bodies = Bodies::new(&mut replay.collision.borrow_mut(), replay.world, &[], 0);
+    let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
+    receiver.control_family = GameFamily::Swbf2;
+    receiver.enable_local_infantry_view();
+    receiver.own = Own { id: 1., generation: 1., team: 1, alive: true, tick: 10., mount: Some((10, 1, 0)), mount_kind: k::VEHICLE, ..Default::default() };
+    receiver.infantry_view.as_mut().unwrap().publish(&receiver.own);
+    let sender = Sender::new(&[]);
+    for (look, stands) in [(0, true), (1, false)] {
+        receiver.building_looks = vec![Some(look)];
+        replay.present_local(&receiver, &sender, 1. / 60.);
+        assert_eq!(replay.collision.borrow().body_enabled(wall), stands, "look {look}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -265,15 +296,16 @@ fn turret_gunner_sight_ignores_own_turret_body_for_vehicles_and_buildings() {
     // Publish building 1's live health summary.
     let mut sum_row = [0.; r::STRIDE];
     sum_row[r::KIND] = f64::from(k::SUMMARY);
-    sum_row[r::ID] = f64::from(super::hud_feed::BUILDING_STATE_ID) + 1.;
+    sum_row[r::ID] = f64::from(crate::online::hud_feed::BUILDING_STATE_ID) + 1.;
     sum_row[r::SCHEMA] = 7.;
     receiver.publications.push(&sum_row, br#"[1,"built",5000,2,null,0,0,0,0,false,false]"#);
 
     let mut hud = Hud::empty_for_test();
-    hud.set_test_radar(standard_teams());
-    hud.set_test_max_health(vec![100., 1000.]);
-    hud.set_test_buildings(vec![(500., 0), (5000., 0)], vec![("turret".into(), 1), ("post".into(), 2)]);
-    hud.set_test_aimed([Some(rifle_aimed()), None]);
+    hud.radar = standard_teams();
+    hud.max_health = vec![100., 1000.];
+    hud.buildings = vec![(500., 0), (5000., 0)];
+    hud.building_classes = vec![("turret".into(), 1), ("post".into(), 2)];
+    hud.aimed = [Some(rifle_aimed()), None];
     hud.test_feed_frame(&receiver);
     let mut model = HudModel::new();
 
@@ -398,524 +430,168 @@ fn tilted_ground_hull_and_hull_behind_low_dune_remain_targetable() {
     );
 }
 
-#[test]
-fn cleared_ordnance_hull_keeps_finite_bounds_in_hull_bounds() {
-    use bfe_content::content::VehicleTemplate;
-    let doc = bfe_content::json::parse(r#"{"drawModel":"sled"}"#).unwrap();
-    let template = VehicleTemplate {
-        name: "sled".into(),
-        rig: doc,
-        shape: bfe_content::collision::BodyTriangles {
-            positions: std::rc::Rc::from([-2.0f32, 0., -3., 2., 1.5, 3.]),
-            indices: Vec::new(),
-            polygons: Vec::new(),
-            masks: Vec::new(),
-        },
-        clips: None,
-        parts: std::rc::Rc::new(Vec::new()),
-        muzzle_tips: Vec::new(),
-        wheel_radii: Vec::new(),
-        gear_foot: None,
-    };
-    let (lo, hi) = bfe_sim::vehicles::build::hull_bounds(&template);
-    assert!(lo.iter().chain(&hi).all(|v| v.is_finite()), "hull_bounds must be finite: {lo:?} {hi:?}");
-    assert_eq!(lo, [-2., 0., -3.]);
-    assert_eq!(hi, [2., 1.5, 3.]);
+/// One hull of each row on flat ground, and what the reticle finds.
+struct Range {
+    collision: Box<CollisionOwner>,
+    world: u32,
+    bodies: Bodies,
+    receiver: Box<Receiver>,
+    targets: Targets,
 }
 
-/// Exhaustive prepared-content vehicle target-bar census across stock and pack roots.
-/// Set `BFE_SWBF2_CENSUS_ROOTS="stock=/path/to/stock/.content,pack=/path/to/pack/.content"`
-/// (or `BFE_SWBF2_PREPARED=/path/to/.content`).
-#[test]
-#[ignore = "requires prepared 2005 content in BFE_SWBF2_PREPARED or BFE_SWBF2_CENSUS_ROOTS"]
-fn prepared_vehicle_target_bars_census() {
-    let roots: Vec<(String, PathBuf)> = if let Ok(spec) = std::env::var("BFE_SWBF2_CENSUS_ROOTS") {
-        spec.split(',')
-            .filter(|s| !s.trim().is_empty())
-            .map(|entry| {
-                let (label, path) = entry.split_once('=').expect("label=path");
-                (label.trim().to_string(), PathBuf::from(path.trim()))
-            })
-            .collect()
-    } else {
-        let path = PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("BFE_SWBF2_PREPARED"));
-        vec![("prepared".to_string(), path)]
-    };
-
-    #[derive(Default)]
-    struct ClassRow {
-        maps: Vec<String>,
-        kind: &'static str,
-        display_name: String,
-        max_health: f64,
-        seat0_weapon: bool,
-        seat0_far: f64,
-        bounds_finite: bool,
-        // [occ_own, occ_enemy, empty]
-        foot: [bool; 3],
-        veh_local_board: [bool; 3],
-        veh_local_new: [bool; 3],
-        veh_online: [bool; 3],
-        crowded_4: bool,
-        drive_shows: bool,
-        bodies_refused_max: u64,
+impl Range {
+    /// A wall 6 m either side of the middle at z = 0, as high as `wall`, and ground hulls (class 1) and
+    /// flyers (class 2) 2.4 m high and 8 m long.
+    fn new(wall: f32, rows: &[[f64; r::STRIDE]]) -> Self {
+        let mut collision = Box::new(CollisionOwner::new());
+        let tree = make_box_tree(&mut collision, [-6., 0., -0.1], [6., wall, 0.1]);
+        let world = collision.world(tree, -1, -1);
+        let tree = make_box_tree(&mut collision, [-1., 0., -4.], [1., 2.4, 4.]);
+        let class = |class, leans| Geometry { class, tree, bounds: [-1., 0., -4., 1., 2.4, 4.], leans };
+        let mut bodies = Bodies::new(&mut collision, world, &[class(1, true), class(2, false)], 0);
+        let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
+        receiver.own.team = 1;
+        for (slot, row) in rows.iter().enumerate() {
+            receiver.set_test_row(slot + 1, *row);
+        }
+        bodies.frame(&receiver, &mut collision, world);
+        Self { collision, world, bodies, receiver, targets: Targets::new(vec![], vec![]) }
     }
 
-    let mut summary: BTreeMap<(String, String), ClassRow> = BTreeMap::new();
+    /// The unit whose bar a player at z = 20 sees who looks straight ahead at `height`.
+    fn bar(&mut self, height: f64, family: GameFamily, viewer: (u32, u32)) -> Option<(u32, u32)> {
+        let def = bfe_content::json::parse(r#"{"ReticleRange":200,"ordnance":{"Velocity":200,"LifeSpan":1}}"#).unwrap();
+        let aimed = Aimed { reticle: Reticle::new_for_family(family, &def), lock: (-1., 0.) };
+        self.targets
+            .find(&self.receiver, &standard_teams(), &self.bodies, &mut self.collision, self.world,
+                ([0., height, 20.], [0., 0., -1.]), viewer, [Some(aimed), None], &[], None)
+            .hover
+            .map(|h| h.key)
+    }
+}
+
+/// What must not show a bar, in the 2005 game.
+#[test]
+fn no_bar_through_walls_or_hulls_past_the_range_or_for_the_dead_and_the_own_hull() {
+    use GameFamily::Swbf2;
+    let enemy = |z| vehicle_row(30, 1, 1, 2, [0., 0., z], 1000.);
+    let none = (0, 1);
+    assert_eq!(Range::new(0.1, &[enemy(-10.)]).bar(1.2, Swbf2, none), Some((30, 1)), "in the open");
+    assert_eq!(Range::new(3., &[enemy(-10.)]).bar(1.2, Swbf2, none), None, "a wall higher than the hull");
+    assert_eq!(Range::new(1.5, &[enemy(-10.)]).bar(2., Swbf2, none), Some((30, 1)), "over the wall, on the hull");
+    assert_eq!(Range::new(2.3, &[enemy(-10.)]).bar(2.6, Swbf2, none), None, "over the wall and over the hull");
+    let friend = vehicle_row(31, 1, 1, 1, [0., 0., 8.], 1000.);
+    assert_eq!(Range::new(0.1, &[enemy(-10.), friend]).bar(1.2, Swbf2, none), Some((31, 1)), "a hull in front");
+    assert_eq!(Range::new(0.1, &[enemy(-179.)]).bar(1.2, Swbf2, none), Some((30, 1)), "199 m");
+    assert_eq!(Range::new(0.1, &[enemy(-181.)]).bar(1.2, Swbf2, none), None, "201 m");
+    assert_eq!(Range::new(0.1, &[enemy(-10.)]).bar(1.2, Swbf2, (30, 1)), None, "his own");
+    let mut dead = enemy(-10.);
+    dead[r::HEALTH] = 0.;
+    assert_eq!(Range::new(0.1, &[dead]).bar(1.2, Swbf2, none), None, "spent");
+    dead = enemy(-10.);
+    dead[r::DEAD] = 1.;
+    assert_eq!(Range::new(0.1, &[dead]).bar(1.2, Swbf2, none), None, "destroyed");
+}
+
+/// The 2004 game keeps its own sight line, which ends one radius short of the hull and looks nowhere else.
+#[test]
+fn the_2004_game_does_not_look_along_the_aim_for_a_hull_behind_a_ridge() {
+    // The hull's ball is 4.3 m in radius: this ridge stands clear of it.
+    let row = vehicle_row(30, 1, 1, 2, [0., 0., -10.], 1000.);
+    assert_eq!(Range::new(1.5, &[row]).bar(2., GameFamily::Swbf2, (0, 1)), Some((30, 1)));
+    assert_eq!(Range::new(1.5, &[row]).bar(2., GameFamily::Swbf1, (0, 1)), None);
+}
+
+/// The bar's anchor and the hull a round meets are one frame: a tilted ground hull or walker by its record's
+/// lean, a flyer by its quaternion alone.
+#[test]
+fn a_hull_on_a_slope_is_aimed_at_where_its_body_stands() {
+    for (class, leans) in [(1, true), (2, false)] {
+        let mut row = vehicle_row(30, 1, class, 2, [3., 5., -20.], 1000.);
+        let mut turn = three::Quaternion::default();
+        turn.set_from_euler(&three::Euler::new(if leans { 0. } else { -0.4 }, 0.7, if leans { 0. } else { 0.2 }, three::EulerOrder::YXZ));
+        row[r::QUATERNION..r::QUATERNION + 4].copy_from_slice(&[turn.x, turn.y, turn.z, turn.w]);
+        row[r::TILT] = 4000.;
+        row[r::MOUNT_ROLL] = -2500.;
+        let mut range = Range::new(0.1, &[row]);
+        range.bar(1., GameFamily::Swbf2, (0, 1));
+        let (kernel, _) = range.bodies.hull((30, 1)).unwrap();
+        let mut body = three::Vector3::new(0., 1.2, 0.);
+        body.apply_matrix4(&three::Matrix4 { elements: range.collision.state.bodies[kernel as usize].matrix });
+        let anchor = range.targets.point((30, 1)).unwrap();
+        for (a, b) in anchor.iter().zip([body.x, body.y, body.z]) {
+            assert!((a - b).abs() < 1e-9, "class {class}: {anchor:?} against {body:?}");
+        }
+    }
+}
+
+/// Every vehicle class a prepared 2005 battle places reads from inside another: one that was there as the player
+/// boarded, one that came after, and the same joined. `BFE_SWBF2_CENSUS_ROOTS` holds content folders, separated by
+/// commas; `BFE_CENSUS_MAPS` picks maps.
+#[test]
+#[ignore = "requires prepared 2005 content in BFE_SWBF2_CENSUS_ROOTS"]
+fn prepared_vehicles_show_their_bar_from_inside_another() {
+    let roots = std::env::var("BFE_SWBF2_CENSUS_ROOTS").expect("BFE_SWBF2_CENSUS_ROOTS");
+    let only = std::env::var("BFE_CENSUS_MAPS").ok();
     let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
-
-    for (root_label, root) in &roots {
-        let maps_dir = root.join("maps");
-        let mut maps: Vec<String> = std::fs::read_dir(&maps_dir)
-            .unwrap_or_else(|e| panic!("read {}: {e}", maps_dir.display()))
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_dir())
-            .map(|e| e.file_name().to_string_lossy().to_string())
-            .collect();
+    let (mut tried, mut missing) = (0, Vec::new());
+    for root in roots.split(',').map(PathBuf::from) {
+        let mut maps: Vec<String> = std::fs::read_dir(root.join("maps")).unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         maps.sort();
-
-        for map in &maps {
-            let scripts_dir = maps_dir.join(map).join("scripts");
-            if !scripts_dir.is_dir() {
-                continue;
-            }
-            // Pick one mode per era (preferring con, then ass, then first available).
-            let mut by_era: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for entry in std::fs::read_dir(&scripts_dir).unwrap().filter_map(|e| e.ok()) {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let Some(stem) = name.strip_suffix(".json") else { continue };
-                let Some((era, mode)) = stem.split_once('-') else { continue };
-                by_era.entry(era.to_string()).or_default().push(mode.to_string());
-            }
-            for (era, mut modes) in by_era {
-                modes.sort();
-                let mode = if modes.iter().any(|m| m == "con") {
-                    "con".to_string()
-                } else if modes.iter().any(|m| m == "ass") {
-                    "ass".to_string()
-                } else {
-                    modes[0].clone()
-                };
-                let query = format!("?map={map}&era={era}&mode={mode}&seed=1");
-                let Ok(mut content) = crate::scene::Scene::online_content_swbf2(root, map, &query, textures, None) else {
-                    eprintln!("CENSUS_SKIP {root_label} {map}:{era}:{mode} load failed");
-                    continue;
-                };
-                let Ok(prepared) = Prepared::new(&mut content) else {
-                    eprintln!("CENSUS_SKIP {root_label} {map}:{era}:{mode} hud failed");
-                    continue;
-                };
-                let Ok(mut replay) = Replay::new(&content) else {
-                    eprintln!("CENSUS_SKIP {root_label} {map}:{era}:{mode} replay failed");
-                    continue;
-                };
+        for map in maps.iter().filter(|map| only.as_ref().is_none_or(|only| only.split(',').any(|m| m == *map))) {
+            for era in ["cw", "gcw"].into_iter().filter(|era| root.join(format!("maps/{map}/scripts/{era}-con.json")).is_file()) {
+                let query = format!("?map={map}&era={era}&mode=con&seed=1");
+                let mut content = crate::scene::Scene::online_content_swbf2(&root, map, &query, textures, None).unwrap();
+                let prepared = Prepared::new(&mut content).unwrap();
+                let mut replay = Replay::new(&content).unwrap();
                 let defs = content.defs().unwrap();
-                let mut hud = prepared.into_test_hud();
-
-                // Space maps: audit every craft profile via space_hit.
-                if let Some(space) = replay.space.as_ref().filter(|s| !s.meta.data.profiles.is_empty()) {
-                    let meta = &space.meta;
-                    eprintln!(
-                        "CENSUS_SPACE_MAP {root_label} {map}:{era}:{mode} profiles={}",
-                        meta.data.profiles.len()
-                    );
-                    for (pi, profile) in meta.data.profiles.iter().enumerate() {
-                        let cname = defs
-                            .registry
-                            .classes
-                            .iter()
-                            .find(|name| audio_control::swbf2::zero_hash(name) == meta.profile_hashes[pi])
-                            .cloned()
-                            .unwrap_or_else(|| format!("hash_{:#x}", meta.profile_hashes[pi]));
-                        let label = content
-                            .content
-                            .battle
-                            .sides
-                            .iter()
-                            .find_map(|s| s.units.get(&cname)?.get("displayName")?.as_str())
-                            .unwrap_or(&cname)
-                            .to_string();
-                        let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
-                        receiver.control_family = GameFamily::Swbf2;
-                        receiver.own = Own { id: 1., generation: 1., team: 1, alive: true, ..Default::default() };
-                        let size = crate::local::space::Counts { fighters: 4, ..Default::default() };
-                        let mut probe_space = |team: u8, mounted: bool| -> bool {
-                            let cy = if profile.bounds_min[1].is_finite() && profile.bounds_max[1].is_finite() {
-                                (profile.bounds_min[1] + profile.bounds_max[1]) * 0.5
-                            } else {
-                                0.
-                            };
-                            let mut frame = crate::local::space::Frame::reserved(size);
-                            frame.tick = 10;
-                            if mounted {
-                                let mut own_h = crate::local::space::Hull {
-                                    id: 0,
-                                    generation: 1,
-                                    class: meta.profile_hashes[pi],
-                                    team: 1,
-                                    health: 1000.,
-                                    max_health: 1000.,
-                                    state: bfe_sim::space::flight::SpaceFlightState::Flying,
-                                    ..Default::default()
-                                };
-                                own_h.current.position = [0., 5000., 0.];
-                                own_h.current.rotation[3] = 1.;
-                                own_h.previous = own_h.current;
-                                frame.hulls.push(own_h);
-                                frame.mount = Some(0);
-                            }
-                            let mut tgt = crate::local::space::Hull {
-                                id: 1,
-                                generation: 2,
-                                class: meta.profile_hashes[pi],
-                                team,
-                                health: 1000.,
-                                max_health: 1000.,
-                                state: if team == 0 {
-                                    bfe_sim::space::flight::SpaceFlightState::Landed
-                                } else {
-                                    bfe_sim::space::flight::SpaceFlightState::Flying
-                                },
-                                ..Default::default()
-                            };
-                            tgt.current.position = [0., 5000., -80.];
-                            tgt.current.rotation[3] = 1.;
-                            tgt.previous = tgt.current;
-                            frame.hulls.push(tgt);
-                            let mut history = crate::local::space::History::new(size);
-                            history.publish(&mut frame);
-                            receiver.space = Some(history);
-                            receiver.clock.shown = 10.;
-                            hud.reticle_visible = true;
-                            hud.set_test_reticle_ray(Some([0., 0., -1.]));
-                            let hit = hud.space_hit(
-                                &receiver,
-                                &replay,
-                                [0., 5000. + cy, 10.],
-                                2000.,
-                                Some(([0., 5000. + cy, 10.], [0., 0., -1.])),
-                                None,
-                            );
-                            matches!(hit, Some(super::hud::SpaceHit::Craft { slot: 1, generation: 2, .. }))
-                        };
-                        let row = summary.entry((root_label.clone(), cname.clone())).or_default();
-                        row.kind = "space";
-                        if row.display_name.is_empty() {
-                            row.display_name = label;
-                        }
-                        row.maps.push(format!("{map}:{era}"));
-                        row.max_health = profile.max_health;
-                        row.seat0_weapon = true;
-                        row.seat0_far = 2000.;
-                        row.bounds_finite = profile.bounds_min.iter().chain(&profile.bounds_max).all(|v| v.is_finite());
-                        row.foot = [probe_space(1, false), probe_space(2, false), probe_space(0, false)];
-                        row.veh_local_board = [probe_space(1, true), probe_space(2, true), probe_space(0, true)];
-                        row.veh_local_new = row.veh_local_board;
-                        row.veh_online = row.veh_local_board;
-                        row.crowded_4 = true;
-                        row.drive_shows = row.veh_local_board[1];
-                    }
-                    continue;
-                }
-
-                // Ground maps: audit every vehicle class in defs.vehicles.
-                let veh_defs: Vec<_> = defs
-                    .vehicles
-                    .iter()
-                    .filter(|v| v.registry_id.is_some() && v.template.is_some())
-                    .collect();
-                if veh_defs.is_empty() {
-                    continue;
-                }
-                let spawns = content
-                    .content
-                    .battle
-                    .vehicle_def
-                    .as_ref()
-                    .and_then(|v| v.get("spawns"))
-                    .and_then(bfe_content::Value::as_array)
-                    .map_or(0, <[bfe_content::Value]>::len);
-                let unreg = defs.vehicles.iter().filter(|v| v.registry_id.is_none()).count();
-                eprintln!(
-                    "CENSUS_GROUND_MAP {root_label} {map}:{era}:{mode} veh_classes={} spawns={spawns} unreg={unreg}",
-                    veh_defs.len()
-                );
-
-                // Pick a real infantry primary rifle reticle from this battle.
-                let inf_count = hud.test_infantry_weapons();
-                let foot_reticle = (0..inf_count)
-                    .filter_map(|i| hud.test_reticle(i))
-                    .find(|r| r.far() >= 100.)
-                    .unwrap_or_else(|| rifle_aimed().reticle);
-                let foot_aimed = Aimed { reticle: foot_reticle, lock: (-1., 0.) };
-
-                // Map each vehicle class -> its seat 0 channel 0 weapon reticle (if any).
-                let mut seat0_reticles: BTreeMap<usize, Option<Reticle>> = BTreeMap::new();
-                let mut w_cursor = inf_count;
-                for v in defs.vehicles.iter().filter(|v| v.registry_id.is_some()) {
-                    let mut first_seat_ch0 = None;
-                    for (si, s) in v.seats.iter().enumerate() {
-                        for (wi, w) in s.weapons.iter().enumerate() {
-                            if w.get("def").is_some() {
-                                if si == 0 && wi == 0 {
-                                    first_seat_ch0 = hud.test_reticle(w_cursor);
-                                }
-                                w_cursor += 1;
-                            }
-                        }
-                    }
-                    if let Some(id) = v.registry_id {
-                        seat0_reticles.insert(id as usize, first_seat_ch0);
-                    }
-                }
-                // Pick a mounted driver reticle from the first armed vehicle on this map.
-                let armed_veh = veh_defs
-                    .iter()
-                    .find_map(|v| {
-                        let id = v.registry_id? as usize;
-                        Some((id, (*seat0_reticles.get(&id)?)?))
-                    });
-                let (own_veh_class, own_veh_center_y, own_veh_aimed) = match armed_veh {
-                    Some((id, ret)) => {
-                        let ov = veh_defs.iter().find(|v| v.registry_id == Some(id as u16)).unwrap();
-                        let ot = &content.content.vehicle_templates[ov.template.unwrap()];
-                        let (olo, ohi) = bfe_sim::vehicles::build::hull_bounds(ot);
-                        let cy = if olo[1].is_finite() && ohi[1].is_finite() { (olo[1] + ohi[1]) * 0.5 } else { 1.0 };
-                        (id, cy, Some(Aimed { reticle: ret, lock: (-1., 0.) }))
-                    }
-                    None => (veh_defs[0].registry_id.unwrap() as usize, 1.0, None),
-                };
-
-                let mut model = HudModel::new();
-                let sender = Sender::new(&[]);
-                let mut corr = 1u64;
-                // Place test vehicles high above terrain (y=500) so map geometry never confounds per-class results.
-                let y = 500.0_f64;
-
-                for v in &veh_defs {
-                    let cname = defs.names.text(v.name).to_string();
-                    let cid = v.registry_id.unwrap() as usize;
-                    let label = v
-                        .record
-                        .get("label")
-                        .and_then(bfe_content::Value::as_str)
-                        .unwrap_or(&cname)
-                        .to_string();
-                    let max_hp = bfe_content::odf::num(
-                        v.record.get("settings").unwrap_or(&v.record).get("MaxHealth"),
-                        1000.,
-                    );
-                    let seat0_ret = seat0_reticles.get(&cid).copied().flatten();
-                    let t = &content.content.vehicle_templates[v.template.unwrap()];
-                    let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
-                    let bounds_finite = lo.iter().chain(&hi).all(|x| x.is_finite());
-                    let center_y = if bounds_finite { (lo[1] + hi[1]) * 0.5 } else { 1.0 };
-
-                    let mut check_case = |mode_kind: &str, target_team: u8, viewer_class: usize, viewer_aimed: Option<Aimed>| -> bool {
+                let vehicles: Vec<_> = defs.vehicles.iter().filter(|v| v.registry_id.is_some() && v.template.is_some()).collect();
+                let armed = vehicles.iter().find_map(|v| Some((v.registry_id? as usize, v.seats.first()?.weapons.first()?.get("def")?)));
+                let Some((own_class, def)) = armed else { continue };
+                let mut hud = Hud::empty_for_test();
+                hud.radar = standard_teams();
+                hud.max_health = prepared.max_health;
+                hud.aimed = [Some(Aimed { reticle: Reticle::new_for_family(GameFamily::Swbf2, def), lock: (-1., 0.) }), None];
+                let (mut model, sender) = (HudModel::new(), Sender::new(&[]));
+                for v in &vehicles {
+                    let class = usize::from(v.registry_id.unwrap());
+                    let (lo, hi) = bfe_sim::vehicles::build::hull_bounds(&content.content.vehicle_templates[v.template.unwrap()]);
+                    // High over the map, so that nothing else stands between.
+                    let from = [0., 501., 12.];
+                    let to = [0., 500. + (lo[1] + hi[1]) / 2., -40.];
+                    for (case, team) in ["there", "after", "joined"].into_iter().flat_map(|case| [0, 1, 2].map(|team| (case, team))) {
                         let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
                         receiver.control_family = GameFamily::Swbf2;
                         receiver.enable_local_infantry_view();
                         receiver.own = Own { id: 1., generation: 1., team: 1, alive: true, tick: 10., ..Default::default() };
                         receiver.infantry_view.as_mut().unwrap().publish(&receiver.own);
-
-                        let add_crew = |rec: &mut Receiver, slot: usize, unit_id: u32, team: u8, veh_id: u32| {
-                            let mut s = [0.; r::STRIDE];
-                            s[r::KIND] = k::SOLDIER as f64;
-                            s[r::ID] = f64::from(unit_id);
-                            s[r::GENERATION] = 1.;
-                            s[r::TEAM] = f64::from(team);
-                            s[r::HEALTH] = 100.;
-                            s[r::SEAT_PRESENT] = 1.;
-                            s[r::SEAT_VEHICLE_ID] = f64::from(veh_id);
-                            s[r::SEAT_VEHICLE_GENERATION] = 1.;
-                            rec.set_test_row(slot, s);
-                        };
-
-                        let tgt_pos = [0., y, -40.];
-                        let tgt_point = [0., y + center_y, -40.];
-                        let aim_origin = [0., y + own_veh_center_y, 12.];
-                        let aim_dir = [
-                            tgt_point[0] - aim_origin[0],
-                            tgt_point[1] - aim_origin[1],
-                            tgt_point[2] - aim_origin[2],
-                        ];
-
-                        match mode_kind {
-                            "foot" => {
-                                receiver.set_test_row(2, vehicle_row(200, 1, cid, target_team, tgt_pos, max_hp * 0.75));
-                                if target_team != 0 {
-                                    add_crew(&mut receiver, 3, 50, target_team, 200);
-                                }
-                                {
-                                    let mut coll = replay.collision.borrow_mut();
-                                    replay.fleet.bodies.frame(&receiver, &mut coll, replay.world);
-                                }
-                                hud.set_test_aimed([viewer_aimed, None]);
-                                corr += 1;
-                                receiver.corrections = corr;
-                                hud.target_in(&mut model, &receiver, &replay, Some((aim_origin, aim_dir)));
-                            }
-                            "veh_local_board" => {
-                                // Step 1: on foot with own vehicle at z=8 (4 m ahead of chase camera) and target at z=-40.
-                                receiver.set_test_row(1, vehicle_row(100, 1, viewer_class, 1, [0., y, 8.], 1000.));
-                                receiver.set_test_row(2, vehicle_row(200, 1, cid, target_team, tgt_pos, max_hp * 0.75));
-                                if target_team != 0 {
-                                    add_crew(&mut receiver, 3, 50, target_team, 200);
-                                }
-                                {
-                                    let mut coll = replay.collision.borrow_mut();
-                                    replay.fleet.bodies.frame(&receiver, &mut coll, replay.world);
-                                }
-                                // Step 2: board vehicle 100 and step Instant Action present_local.
-                                receiver.own.mount = Some((100, 1, 0));
-                                receiver.own.mount_kind = k::VEHICLE;
-                                receiver.own.tick = 11.;
-                                replay.present_local(&receiver, &sender, 1. / 60.);
-                                hud.set_test_aimed([viewer_aimed, None]);
-                                corr += 1;
-                                receiver.corrections = corr;
-                                hud.target_in(&mut model, &receiver, &replay, Some((aim_origin, aim_dir)));
-                            }
-                            "veh_local_new" => {
-                                // Step 1: on foot with only own vehicle at z=0.
-                                receiver.set_test_row(1, vehicle_row(100, 1, viewer_class, 1, [0., y, 0.], 1000.));
-                                {
-                                    let mut coll = replay.collision.borrow_mut();
-                                    replay.fleet.bodies.frame(&receiver, &mut coll, replay.world);
-                                }
-                                // Step 2: board vehicle 100, THEN target spawns at z=-40.
-                                receiver.own.mount = Some((100, 1, 0));
-                                receiver.own.mount_kind = k::VEHICLE;
-                                receiver.set_test_row(2, vehicle_row(200, 1, cid, target_team, tgt_pos, max_hp * 0.75));
-                                if target_team != 0 {
-                                    add_crew(&mut receiver, 3, 50, target_team, 200);
-                                }
-                                receiver.own.tick = 11.;
-                                replay.present_local(&receiver, &sender, 1. / 60.);
-                                hud.set_test_aimed([viewer_aimed, None]);
-                                corr += 1;
-                                receiver.corrections = corr;
-                                hud.target_in(&mut model, &receiver, &replay, Some((aim_origin, aim_dir)));
-                            }
-                            "veh_online" => {
-                                receiver.set_test_row(1, vehicle_row(100, 1, viewer_class, 1, [0., y, 0.], 1000.));
-                                receiver.set_test_row(2, vehicle_row(200, 1, cid, target_team, tgt_pos, max_hp * 0.75));
-                                if target_team != 0 {
-                                    add_crew(&mut receiver, 3, 50, target_team, 200);
-                                }
-                                receiver.own.mount = Some((100, 1, 0));
-                                receiver.own.mount_kind = k::VEHICLE;
-                                receiver.own.tick = 11.;
-                                replay.frame(&receiver, &sender);
-                                hud.set_test_aimed([viewer_aimed, None]);
-                                corr += 1;
-                                receiver.corrections = corr;
-                                hud.target_in(&mut model, &receiver, &replay, Some((aim_origin, aim_dir)));
-                            }
-                            _ => unreachable!(),
+                        receiver.set_test_row(1, vehicle_row(100, 1, own_class, 1, [0., 500., 6.], 1000.));
+                        let target = vehicle_row(200, 1, class, team, [0., 500., -40.], 500.);
+                        if case == "there" {
+                            receiver.set_test_row(2, target);
                         }
-                        hud.panel_hover(&receiver).is_some_and(|h| {
-                            h.key == (200, 1) && h.relation != 4. && hud.target_max_health(&receiver, h).is_some()
-                        })
-                    };
-
-                    let foot = [
-                        check_case("foot", 1, own_veh_class, Some(foot_aimed)),
-                        check_case("foot", 2, own_veh_class, Some(foot_aimed)),
-                        check_case("foot", 0, own_veh_class, Some(foot_aimed)),
-                    ];
-                    let veh_local_board = [
-                        check_case("veh_local_board", 1, own_veh_class, own_veh_aimed),
-                        check_case("veh_local_board", 2, own_veh_class, own_veh_aimed),
-                        check_case("veh_local_board", 0, own_veh_class, own_veh_aimed),
-                    ];
-                    let veh_local_new = [
-                        check_case("veh_local_new", 1, own_veh_class, own_veh_aimed),
-                        check_case("veh_local_new", 2, own_veh_class, own_veh_aimed),
-                        check_case("veh_local_new", 0, own_veh_class, own_veh_aimed),
-                    ];
-                    let veh_online = [
-                        check_case("veh_online", 1, own_veh_class, own_veh_aimed),
-                        check_case("veh_online", 2, own_veh_class, own_veh_aimed),
-                        check_case("veh_online", 0, own_veh_class, own_veh_aimed),
-                    ];
-
-                    // Driving FROM this vehicle class (with its own seat 0 channel 0 weapon).
-                    let drive_shows = check_case(
-                        "veh_online",
-                        2,
-                        cid,
-                        seat0_ret.map(|ret| Aimed { reticle: ret, lock: (-1., 0.) }),
-                    );
-
-                    // Crowded check: spawn 4 instances of this class simultaneously, aim at the 4th.
-                    let (crowded_4, refused_delta) = {
-                        let before_refused = replay.fleet.bodies.refused;
-                        let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
-                        receiver.control_family = GameFamily::Swbf2;
-                        receiver.own = Own { id: 1., generation: 1., team: 1, alive: true, ..Default::default() };
-                        for i in 0..4u32 {
-                            receiver.set_test_row(
-                                i as usize + 1,
-                                vehicle_row(300 + i, 1, cid, 2, [f64::from(i) * 30., y, -40.], max_hp),
-                            );
+                        replay.fleet.bodies.frame(&receiver, &mut replay.collision.borrow_mut(), replay.world);
+                        receiver.own.mount = Some((100, 1, 0));
+                        receiver.own.mount_kind = k::VEHICLE;
+                        receiver.set_test_row(2, target);
+                        if case == "joined" {
+                            replay.frame(&receiver, &sender);
+                        } else {
+                            replay.present_local(&receiver, &sender, 1. / 60.);
                         }
-                        {
-                            let mut coll = replay.collision.borrow_mut();
-                            replay.fleet.bodies.frame(&receiver, &mut coll, replay.world);
+                        hud.corrected = u64::MAX;
+                        hud.target_in(&mut model, &receiver, &replay, Some((from, std::array::from_fn(|i| to[i] - from[i]))));
+                        tried += 1;
+                        let shown = hud.panel_hover(&receiver).is_some_and(|h| h.key == (200, 1) && hud.target_max_health(&receiver, h).is_some());
+                        if !shown {
+                            missing.push(format!("{map} {era} {} {case} team {team}", defs.names.text(v.name)));
                         }
-                        hud.set_test_aimed([Some(foot_aimed), None]);
-                        corr += 1;
-                        receiver.corrections = corr;
-                        hud.target_in(&mut model, &receiver, &replay, Some(([90., y + center_y, 12.], [0., 0., -1.])));
-                        let ok = hud.panel_hover(&receiver).is_some_and(|h| {
-                            h.key == (303, 1) && hud.target_max_health(&receiver, h).is_some()
-                        });
-                        (ok, replay.fleet.bodies.refused - before_refused)
-                    };
-
-                    let entry = summary.entry((root_label.clone(), cname.clone())).or_default();
-                    entry.kind = "ground";
-                    if entry.display_name.is_empty() {
-                        entry.display_name = label;
                     }
-                    entry.maps.push(format!("{map}:{era}"));
-                    entry.max_health = max_hp;
-                    entry.seat0_weapon = seat0_ret.is_some();
-                    entry.seat0_far = seat0_ret.map_or(0., |r| r.far());
-                    entry.bounds_finite = bounds_finite;
-                    entry.foot = foot;
-                    entry.veh_local_board = veh_local_board;
-                    entry.veh_local_new = veh_local_new;
-                    entry.veh_online = veh_online;
-                    entry.crowded_4 = crowded_4;
-                    entry.drive_shows = drive_shows;
-                    entry.bodies_refused_max = entry.bodies_refused_max.max(refused_delta);
                 }
+                eprintln!("{map} {era}: {} classes, {} hulls without a body", vehicles.len(), replay.fleet.bodies.refused);
             }
         }
     }
-
-    eprintln!("\n=== CENSUS_TABLE ({} entries) ===", summary.len());
-    eprintln!("root|class|kind|label|max_hp|seat0_w|bounds_ok|foot(own/en/emp)|veh_board(own/en/emp)|veh_new(own/en/emp)|veh_onl(own/en/emp)|crowd4|drive_from|refused|maps");
-    let yn = |b: bool| if b { "Y" } else { "N" };
-    for ((root, cname), r) in &summary {
-        eprintln!(
-            "{root}|{cname}|{}|{}|{:.0}|{}|{}|{}/{}/{}|{}/{}/{}|{}/{}/{}|{}/{}/{}|{}|{}|{}|{}",
-            r.kind,
-            r.display_name,
-            r.max_health,
-            yn(r.seat0_weapon),
-            yn(r.bounds_finite),
-            yn(r.foot[0]), yn(r.foot[1]), yn(r.foot[2]),
-            yn(r.veh_local_board[0]), yn(r.veh_local_board[1]), yn(r.veh_local_board[2]),
-            yn(r.veh_local_new[0]), yn(r.veh_local_new[1]), yn(r.veh_local_new[2]),
-            yn(r.veh_online[0]), yn(r.veh_online[1]), yn(r.veh_online[2]),
-            yn(r.crowded_4),
-            yn(r.drive_shows),
-            r.bodies_refused_max,
-            r.maps.join(","),
-        );
-    }
-    let _ = Path::new("");
+    assert!(tried > 0 && missing.is_empty(), "{} of {tried} without a bar: {missing:#?}", missing.len());
 }
