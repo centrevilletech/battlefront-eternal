@@ -924,6 +924,18 @@ class StopAndResumeTests(TwoMapPreparation):
 class RecordingTests(TwoMapPreparation):
     """The missions are recorded several at once; nothing but the time may show it."""
 
+    def test_recorders_respect_cores_and_leave_room_for_the_game(self):
+        import zero_memory
+        import zero_mission2
+        with mock.patch.object(zero_memory, "reserve", return_value=zero_memory.GB):
+            for jobs, cores, free_mb, expected in [
+                (16, 2, 3000, 2), (16, 4, 6000, 4), (16, 16, 8000, 8),
+                (1, 8, 8000, 1), (8, 8, 1100, 1), (8, 8, 512, 1), (8, 8, None, 1),
+            ]:
+                with self.subTest(jobs=jobs, cores=cores, free=free_mb), mock.patch.object(
+                        zero_memory, "available", return_value=free_mb and free_mb * zero_memory.MB):
+                    self.assertEqual(zero_mission2.recorder_workers(jobs, cores), expected)
+
     def test_recordings_keep_the_lists_order_and_its_first_failure(self):
         import threading
         with tempfile.TemporaryDirectory() as tmp:
@@ -942,6 +954,7 @@ class RecordingTests(TwoMapPreparation):
                 return TwoMapPreparation.manifest(self, map_id, script)
             namespace = SimpleNamespace
             with (mock.patch.object(self, "manifest", side_effect=manifest),
+                  mock.patch("zero_mission2.recorder_workers", side_effect=lambda jobs: jobs),
                   mock.patch(f"{__name__}.SimpleNamespace", lambda **args: namespace(**{**args, "jobs": jobs[0]}))):
                 self.prepare(game, game / "one")
                 jobs[0] = 2
