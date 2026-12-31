@@ -92,6 +92,11 @@ impl ClassFx {
         };
         (!fx.thrust.is_empty() || !fx.damage.is_empty() || fx.water.is_some() || fx.dust.is_some() || fx.dying.is_some() || fx.chunks).then_some(fx)
     }
+    /// Only the pieces of a class that has any: a building the mission can
+    /// destroy comes apart and plays nothing else here.
+    pub fn pieces(class: usize, record: &Value, names: Vec<String>) -> Option<Self> {
+        Self::parse(class, record, names, |_| None).filter(|fx| fx.chunks)
+    }
     pub fn body_carrier(&mut self, node: usize, inverse_bind: three::Matrix4) {
         self.carrier = Some((node, inverse_bind));
     }

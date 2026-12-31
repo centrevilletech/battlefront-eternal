@@ -76,6 +76,11 @@ impl Spectator {
         }
     }
 
+    /// The Space craft the chase camera follows: its slot and life.
+    pub fn craft(&self) -> Option<(usize, u32)> {
+        self.target.filter(|t| self.mode == Mode::Chase && t.kind == FIGHTER).map(|t| (t.id as usize, t.life))
+    }
+
     pub fn paused_camera(&self) -> bool { self.mode == Mode::Paused }
 
     pub fn label(&self) -> &'static str {
@@ -199,6 +204,19 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_followed_craft_is_the_spectators_craft() {
+        let mut camera = Spectator::new([0.; 3]);
+        assert_eq!(camera.craft(), None);
+        camera.target = Some(Target { kind: FIGHTER, id: 4, life: 9 });
+        assert_eq!(camera.craft(), Some((4, 9)));
+        camera.key("KeyF", true, false);
+        assert_eq!(camera.craft(), None, "the free camera belongs to no craft");
+        camera.key("KeyF", true, false);
+        camera.target = Some(Target { kind: k::SOLDIER, id: 4, life: 9 });
+        assert_eq!(camera.craft(), None);
+    }
 
     #[test]
     fn cycling_tracks_lives_through_loss_and_wrap_in_either_direction() {

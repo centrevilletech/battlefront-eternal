@@ -8,7 +8,7 @@ use crate::render_bridge::Bridge;
 use bfe_content::Value;
 use bfe_content_native::BattleContent;
 use bfe_sim::{
-    battle::debris::{self as flight, Chunk, Hit, Launch, Piece},
+    battle::debris::{self as flight, AutoSpeed, Chunk, Drift, Hit, Launch, Piece},
     store::StrId,
 };
 use three::{Box3, Matrix4, Quaternion, Vector3};
@@ -37,6 +37,8 @@ pub struct Debris {
     serial: u32,
     // A 2005 explosion's own pieces (NumChunks), by combat definition.
     bursts: Vec<Option<Burst>>,
+    // The blended draws of pieces that fade out.
+    fades: crate::characters::near::Blends,
     collision: Collision,
     world: u32,
 }
@@ -144,11 +146,15 @@ impl Debris {
         classes.resize_with(buildings_at + building_count, Vec::new);
         // A droid's chunks are its class's; a hull's are in its effects
         // (VehicleEffects.blowApart).
-        let droids = defs.classes.iter().map(|c| (c.registry_id, c.record.get("chunks")));
+        // A hull or a ship's part in a 2005 Space battle comes apart in space.
+        let space = content.content.battle.family == bfe_content::GameFamily::Swbf2 && crate::scene::space_scene(&content.map);
+        let radius = |rig: Option<&Value>| rig.and_then(|rig| rig.get("sphere")).and_then(|s| s.at(3)).and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(0.);
+        let prop_models = content.content.battle.props.as_ref().and_then(|p| p.get("models"));
+        let droids = defs.classes.iter().map(|c| (c.registry_id, None, c.record.get("chunks")));
         // A 2005 hull keeps its chunks beside its effects.
-        let hulls = defs.vehicles.iter().map(|c| (c.registry_id, c.record.get("fx").and_then(|fx| fx.get("chunks")).or_else(|| c.record.get("chunks"))));
-        let buildings = defs.props.iter().map(|p| (Some((buildings_at + p.index) as u16), p.record.get("fx").and_then(|fx| fx.get("chunks"))));
-        for (id, chunks) in droids.chain(hulls).chain(buildings) {
+        let hulls = defs.vehicles.iter().map(|c| (c.registry_id, space.then(|| radius(c.template.map(|t| &content.content.vehicle_templates[t].rig))), c.record.get("fx").and_then(|fx| fx.get("chunks")).or_else(|| c.record.get("chunks"))));
+        let buildings = defs.props.iter().map(|p| (Some((buildings_at + p.index) as u16), space.then(|| radius(p.record.get("model").and_then(Value::as_str).and_then(|m| prop_models?.get(m)))), p.record.get("fx").and_then(|fx| fx.get("chunks"))));
+        for (id, size, chunks) in droids.chain(hulls).chain(buildings) {
             let Some(id) = id else {
                 continue;
             };
@@ -185,6 +191,7 @@ impl Debris {
                         terrain_effect: effect(chunk, "ChunkTerrainEffect"),
                         trail: effect(chunk, "ChunkTrailEffect"),
                         smoke: effect(chunk, "ChunkSmokeEffect"),
+                        drift: size.map(|size| drift(chunk, size)),
                     },
                 });
             }
@@ -238,6 +245,7 @@ impl Debris {
             shown: Vec::with_capacity(PIECES),
             queued: Vec::with_capacity(PIECES),
             serial: 0,
+            fades: Default::default(),
             collision,
             world,
             bursts,
@@ -323,7 +331,7 @@ impl Debris {
                 burst.model,
                 Launch {
                     id: self.serial,
-                    chunk: Chunk { speed, omega, still: false, terrain_collisions: burst.bounces, terrain_effect: burst.ground, trail: burst.trail, smoke: None },
+                    chunk: Chunk { speed, omega, still: false, terrain_collisions: burst.bounces, terrain_effect: burst.ground, trail: burst.trail, smoke: None, drift: None },
                     matrix,
                     bounds: flight::Bounds { min: nothing, max: nothing },
                     origin: Vector3::new(at[0], at[1], at[2]),
@@ -349,9 +357,30 @@ impl Debris {
             for part in &self.models[*model].bounds { bounds.union(part); }
             launch.bounds = flight::Bounds { min: bounds.min, max: bounds.max };
             launch.center = true;
-            launch.floor = floor;
+            // In space there is no ground under it.
+            if launch.chunk.drift.is_none() { launch.floor = floor; }
         }
         true
+    }
+    /// A wrecked hull's pieces, each from its node (`starts`, in the class's
+    /// order). In space they fly out from the middle of the group at the
+    /// hull's height, elsewhere from the hull's origin.
+    pub fn blow_apart_wreck(&mut self, class: usize, starts: &[Matrix4], mut origin: [f64; 3], velocity: [f64; 3]) {
+        let middles: Vec<Vector3> = self.parts(class).iter().zip(starts).filter(|(part, _)| part.chunk.drift.is_some()).map(|(part, start)| {
+            let mut bounds = Box3::default();
+            for part in &self.models[part.model].bounds { bounds.union(part); }
+            let mut middle = Vector3::default();
+            if !bounds.is_empty() { middle.add_vectors(&bounds.min, &bounds.max).multiply_scalar(0.5); }
+            *middle.apply_matrix4(start)
+        }).collect();
+        if !middles.is_empty() {
+            let count = middles.len() as f64;
+            origin[0] = middles.iter().map(|m| m.x).sum::<f64>() / count;
+            origin[2] = middles.iter().map(|m| m.z).sum::<f64>() / count;
+        }
+        for (part, start) in starts.iter().enumerate() {
+            self.blow_apart_hull(class, part, *start, origin, velocity);
+        }
     }
     /// Debris.update, after the launches asked for since the last frame.
     pub fn step(&mut self, dt: f64, effects: &mut Spawner, played: &mut u64, refused: &mut u64) {
@@ -371,15 +400,48 @@ impl Debris {
     pub fn record_budget(&self) -> usize {
         self.shown.iter().map(|(_, model, _)| self.models[*model].rows.len()).sum()
     }
-    pub fn append(&self, bridge: &mut Bridge, mut records: usize, mut bones: usize) -> (usize, usize) {
+    /// Room for the pieces `append_drifting` adds.
+    pub fn drifting_budget(&self) -> usize {
+        self.flight.pieces.iter().zip(&self.shown).filter(|(piece, _)| piece.chunk.drift.is_some()).map(|(_, (_, model, _))| self.models[*model].rows.len()).sum()
+    }
+    pub fn append(&mut self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
+        self.append_pieces(bridge, records, bones, false)
+    }
+    /// The pieces of the ships in space, which are drawn as far off as the ships.
+    pub fn append_drifting(&mut self, bridge: &mut Bridge, records: usize, bones: usize) -> (usize, usize) {
+        self.append_pieces(bridge, records, bones, true)
+    }
+    fn append_pieces(&mut self, bridge: &mut Bridge, mut records: usize, mut bones: usize, drifting: bool) -> (usize, usize) {
         // Debris.blowApart sets every piece's scale to one, whatever its bone's.
         for (piece, (_, model, center)) in self.flight.pieces.iter().zip(&self.shown) {
+            if piece.chunk.drift.is_some() != drifting { continue; }
             let matrix = piece_matrix(&piece.position, &piece.quaternion, center);
+            let first = records;
             (records, bones) = self.models[*model].append(bridge, &matrix.elements, records, bones);
+            let fade = 1. - piece.opacity();
+            if fade > 0. { self.fades.apply(bridge, first, records, fade); }
         }
         (records, bones)
     }
 }
+/// How a chunk of a hull whose bounding sphere has the radius `size` flies in space, as its class says.
+fn drift(chunk: &Value, size: f64) -> Drift {
+    let number = |key: &str| chunk.get(key).and_then(Value::as_f64).filter(|v| v.is_finite());
+    let physics = |name: &str| chunk.get("ChunkPhysics").and_then(Value::as_str).is_some_and(|p| p.eq_ignore_ascii_case(name));
+    let still = physics("STATIC");
+    let gravity = match finite_numbers(chunk.get("ChunkGravity"))[..] {
+        [x, y, z, ..] => Vector3::new(x, y, z),
+        _ => Drift::GRAVITY,
+    };
+    Drift {
+        gravity,
+        up: number("ChunkUpFactor").unwrap_or(Drift::UP),
+        share: number("ChunkVelocityFactor").unwrap_or(1.),
+        life: number("ChunkLifetime").filter(|life| *life >= 0.).unwrap_or(if still { Drift::STILL_LIFE } else { Drift::LIFE }),
+        auto: number("ChunkSpeed").is_none_or(|speed| speed < 0.).then(|| AutoSpeed { size, leaf: physics("LEAF") }),
+    }
+}
+
 /// A class value's numbers (one number, a "1 2 3" text or a list), the
 /// finite ones only: a NaN or infinite speed or spin never reaches a piece.
 fn finite_numbers(value: Option<&Value>) -> Vec<f64> {
@@ -404,6 +466,18 @@ fn piece_matrix(position: &Vector3, turn: &Quaternion, center: &Vector3) -> Matr
 #[cfg(test)]
 mod finite_tests {
     use super::*;
+
+    #[test]
+    fn a_ships_piece_in_space_flies_by_its_own_class() {
+        let chunk = |json: serde_json::Value| bfe_content::json::parse(&json.to_string()).unwrap();
+        let frigate = drift(&chunk(serde_json::json!({"ChunkSpeed": 0.05, "ChunkGravity": [0, 0, 0], "ChunkUpFactor": 5, "ChunkVelocityFactor": 0.5})), 90.);
+        assert_eq!(frigate, Drift { gravity: Vector3::default(), up: 5., share: 0.5, life: 8., auto: None });
+        let plain = drift(&chunk(serde_json::json!({"ChunkPhysics": "STATIC"})), 90.);
+        assert_eq!(plain, Drift { gravity: Vector3::new(0., -9.8, 0.), up: 0.25, share: 1., life: 53., auto: Some(AutoSpeed { size: 90., leaf: false }) });
+        let leaf = drift(&chunk(serde_json::json!({"ChunkSpeed": -1, "ChunkPhysics": "Leaf", "ChunkLifetime": 20})), 4.);
+        assert_eq!((leaf.life, leaf.auto), (20., Some(AutoSpeed { size: 4., leaf: true })));
+        assert_eq!(drift(&chunk(serde_json::json!({"ChunkSpeed": 0})), 4.).auto, None, "a speed of nothing is a speed");
+    }
 
     #[test]
     fn chunk_numbers_keep_only_finite_values() {
