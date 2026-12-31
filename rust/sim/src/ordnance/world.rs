@@ -60,10 +60,12 @@ pub struct Shooter {
 }
 
 /// A target of the items (watch): its side toward the item's team and,
-/// unless that is 0, where it is, its size and its velocity.
+/// unless that is 0, where it is, its size, its velocity and whether its
+/// class sets off no enemy's mine.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Watched {
     pub relation: f64,
+    pub immune: bool,
     pub center: Vec3,
     pub radius: f64,
     pub velocity: Vec3,

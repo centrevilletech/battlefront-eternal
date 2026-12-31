@@ -198,6 +198,10 @@ Battlefront II droideka bot sets out rolled up, as in the original game. Before,
 it walked deployed until its first fight was over. Battlefront (2004) and the
 wire layout are unchanged.
 
+**Battlefront II engineers and mines after Preview 508.** A soldier whose class
+sets `ImmuneToMines` sets off no enemy's mine. The server alone sets mines off,
+so a joined client predicts nothing new. The wire layout is unchanged.
+
 **Battlefront (2004) droideka bots after Preview 508.** They set out rolled up
 as well, as in the original game. The wire layout is unchanged.
 

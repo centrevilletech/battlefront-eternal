@@ -449,7 +449,8 @@ pub(crate) fn taker_body_in(world_ctx: &mut crate::world::owner::World, index: u
     }
 }
 // A mine's trigger measures everyone to the sphere a blast measures him to,
-// as the 2004 game's do: a hull's about its model, turned with it.
+// as the 2004 game's do: a hull's about its model, turned with it. A hull is
+// never immune, whoever drives it.
 pub(crate) fn watch_in(world_ctx: &mut crate::world::owner::World, index: usize, team: f64) -> crate::ordnance::world::Watched {
     let (unit, hull) = {
         let row = &super::f3::items_in(&mut world_ctx.units).targets[index];
@@ -458,18 +459,21 @@ pub(crate) fn watch_in(world_ctx: &mut crate::world::owner::World, index: usize,
     if let Some(r) = unit {
         let class = world_ctx.sim.store.unit.get(r).unwrap().class_def;
         // A droideka's sphere is the one its blasts measure it to.
-        let model = crate::combat::module::defs_in(&mut world_ctx.combat).model_sphere(class);
+        let defs = crate::combat::module::defs_ref(&world_ctx.combat);
+        let model = defs.model_sphere(class);
+        // Only the 2005 game knows classes that set off no enemy's mine.
+        let immune = world_ctx.movement.family() == bfe_family::GameFamily::Swbf2 && defs.immune_to_mines(class);
         let unit = world_ctx.sim.store.unit.get(r).unwrap();
         let v = unit.velocity();
         let (center, radius) = unit_sphere(unit, model);
         crate::ordnance::world::Watched {relation:super::f3::relation_in(&world_ctx.units, unit.team,team),
-            center,radius,velocity:[v.x,v.y,v.z]}
+            immune,center,radius,velocity:[v.x,v.y,v.z]}
     } else {
         let hull = hull.unwrap();
         let (center, radius) = super::f3_hulls::sphere_in(world_ctx, hull, true);
         let v = world_ctx.sim.store.vehicle.get(hull).unwrap();
         crate::ordnance::world::Watched {relation:super::f3::relation_in(&world_ctx.units, v.team.unwrap_or(0.0),team),
-            center:[center.x,center.y,center.z],radius,velocity:v.velocity}
+            immune:false,center:[center.x,center.y,center.z],radius,velocity:v.velocity}
     }
 }
 
@@ -653,6 +657,27 @@ mod tests {
         for (value, heals) in [(0.0, true), (10.0, true), (-5.0, false)] {
             let with = read(Some(&bfe_content::Value::Number(value)));
             assert_eq!(with.heals(), heals, "AddHealth {value}");
+        }
+    }
+
+    #[test]
+    fn only_a_2005_battles_soldier_on_foot_is_immune_to_mines() {
+        for (family, immune) in [(bfe_family::GameFamily::Swbf2, true), (bfe_family::GameFamily::Swbf1, false)] {
+            let mut w = crate::world::owner::World::new();
+            w.movement.select_family(family).unwrap();
+            crate::units::f3::f3_init_in(&mut w, 0, f64::NAN, 0);
+            let mut rows = crate::world::admit::rows::combat::CombatRows::default();
+            let classes = [r#"{"base":"soldier"}"#, r#"{"base":"soldier","ImmuneToMines":"1"}"#]
+                .map(|class| rows.class(&bfe_content::json::parse(class).unwrap(), &mut w.sim.strings).unwrap());
+            for call in rows.calls {
+                w.sim.calls.result(call.call.row.len(), |row, _| row.copy_from_slice(&call.call.row));
+                crate::combat::module::cmb_class_in(&mut w, call.call.args[0] as u32);
+            }
+            let bodies = classes.map(|class_def| {
+                w.sim.store.unit.insert(Unit { class_def, team: 2.0, alive: true, generation: 1.0, ..Default::default() })
+            });
+            crate::units::f3::items_in(&mut w.units).targets.extend(bodies.map(|r| F3ItemTarget { unit: Some(r), hull: None, life: 1.0 }));
+            assert_eq!([0, 1].map(|i| watch_in(&mut w, i, 1.0).immune), [false, immune], "{family:?}");
         }
     }
 

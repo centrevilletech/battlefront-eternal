@@ -170,6 +170,10 @@ impl CombatRows {
         if let Some(sphere) = def.get("sphere").filter(|value| value.as_array().is_some()) {
             fields.push(("sphere", Some(sphere)));
         }
+        // Whether the class sets off no enemy's mine: only a class that says so sends it.
+        if let Some(immune) = def.get("ImmuneToMines") {
+            fields.push(("ImmuneToMines", Some(immune)));
+        }
         let mut row = vec![7.0, (fields.len() + usize::from(awards.is_some())) as f64];
         for (key, value) in fields {
             row.push(strings.intern_str(key).0 as f64);
@@ -279,6 +283,29 @@ mod tests {
         assert_eq!(want, [DefId(2), DefId(3)]);
         defs.arsenal(class_id, 0, &mut want);
         assert_eq!(want, [DefId(0), DefId(1)]);
+    }
+
+    #[test]
+    fn only_a_soldiers_class_can_be_immune_to_mines() {
+        let immune = |class: &str| {
+            let class = bfe_content::json::parse(class).unwrap();
+            let mut rows = CombatRows::default();
+            let mut strings = Strings::new();
+            let id = rows.class(&class, &mut strings).unwrap();
+            let mut world = World::new();
+            world.sim.strings = strings;
+            for call in rows.calls {
+                world.sim.calls.result(call.call.row.len(), |row, _| row.copy_from_slice(&call.call.row));
+                cmb_class_in(&mut world, call.call.args[0] as u32);
+            }
+            crate::combat::module::defs_ref(&world.combat).immune_to_mines(id)
+        };
+        assert!(immune(r#"{"base":"soldier","ImmuneToMines":"1"}"#));
+        assert!(immune(r#"{"base":"soldier","ImmuneToMines":1}"#));
+        for off in [r#"{"base":"soldier"}"#, r#"{"base":"soldier","ImmuneToMines":"0"}"#,
+            r#"{"base":"soldier","ImmuneToMines":"0.5"}"#, r#"{"base":"walkerdroid","ImmuneToMines":"1"}"#] {
+            assert!(!immune(off), "{off}");
+        }
     }
 
     #[test]

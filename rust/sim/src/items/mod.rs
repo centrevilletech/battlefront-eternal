@@ -1055,7 +1055,8 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     /// watch: a mine, set off by an enemy near enough and no longer
     /// closing in, unless a friend is near. A mine whose class says so
     /// (`TriggerContact`) is set off by an enemy touching it too, still
-    /// closing or not and whoever else is near.
+    /// closing or not and whoever else is near. An enemy whose class sets off
+    /// no mines (a 2005 engineer) does neither; as a friend he still holds one.
     fn watch(&mut self, r: Ref<Item>, targets: usize) {
         let (landed, def, team, position, owner) = {
             let i = self.item(r);
@@ -1084,6 +1085,9 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 if suppress_radius.positive() && gap < reach * reach {
                     held = true;
                 }
+                continue;
+            }
+            if target.immune {
                 continue;
             }
             let reach = trigger_radius.num() + target.radius;
@@ -1245,6 +1249,8 @@ mod tests {
         soldier: Option<Ref<Unit>>,
         deck: Option<(Ref<Body>, Ref<Vehicle>)>,
         creature: bool,
+        // Whether the class of what a mine watches sets off no mines.
+        immune: bool,
         // The one thing a mine watches.
         target: Option<Watch>,
         explosions: Vec<(Field, Vec3)>,
@@ -1379,12 +1385,12 @@ mod tests {
                     matrix.elements = self.store.vehicle.get(hull).unwrap().matrix;
                     let mut center = three::Vector3::new(center[0], center[1], center[2]);
                     center.apply_matrix4(&matrix);
-                    Watched { relation: *relation, center: [center.x, center.y, center.z], radius, velocity: *velocity }
+                    Watched { relation: *relation, immune: self.immune, center: [center.x, center.y, center.z], radius, velocity: *velocity }
                 }
                 Watch::Soldier { relation, velocity } => {
                     let unit = self.store.unit.get(self.soldier.expect("the watched soldier")).unwrap();
                     let (center, radius) = crate::units::f3_items::unit_sphere(unit, None);
-                    Watched { relation: *relation, center, radius, velocity: *velocity }
+                    Watched { relation: *relation, immune: self.immune, center, radius, velocity: *velocity }
                 }
             }
         }
@@ -1423,7 +1429,7 @@ mod tests {
         contact_mine.trigger_contact = num(1.0);
         contact_mine.explosion_trigger = num(1.0);
         let defs = Defs { item: vec![item("mine", Field::Undefined), item("mine", num(5.0)), item("powerupitem", num(30.0)), landmine, contact_mine], ..Default::default() };
-        Stand { store, strings: Strings::default(), defs, soldier, deck, creature: false, target: None, explosions: Vec::new(),
+        Stand { store, strings: Strings::default(), defs, soldier, deck, creature: false, immune: false, target: None, explosions: Vec::new(),
             turrets: Vec::new(), blasts: Vec::new(), sights: 0, walled: false, wall: None, flank: None, taker: None, taken: Vec::new() }
     }
 
@@ -1580,6 +1586,35 @@ mod tests {
             assert!(!lay(-1.0, 0.4, &|d| d.trigger_contact = Field::Str(off.into())), "TriggerContact {off}");
         }
         assert!(lay(-1.0, 0.4, &|d| d.trigger_contact = Field::Str("2.3".into())), "TriggerContact 2.3");
+    }
+
+    #[test]
+    fn an_enemy_whose_class_is_immune_sets_off_no_mine_but_still_holds_his_teams() {
+        // He stands over it, in reach of its watch and touching it.
+        let lay = |def: DefId, immune: bool| {
+            let mut w = stand(true, false);
+            w.immune = immune;
+            w.target = Some(Watch::Soldier { relation: -1.0, velocity: [0.0; 3] });
+            w.taker = Some(([0.0; 3], crate::units::separate::MAIN_STAND));
+            let mine = lay_def(&mut w, def, [0.4, 0.5, 0.0], [0.0; 3]);
+            went_off(&w, mine)
+        };
+        for def in [LANDMINE, CONTACT_MINE] {
+            assert!(lay(def, false), "{def:?} under an ordinary enemy");
+            assert!(!lay(def, true), "{def:?} under an immune one");
+        }
+        // A friend of the mine's team within SuppressRadius holds it, immune or not, against an enemy's mine.
+        for (relation, off) in [(1.0, false), (0.0, true)] {
+            let mut w = stand(true, false);
+            w.immune = true;
+            w.target = Some(Watch::Soldier { relation, velocity: [0.0; 3] });
+            w.defs.item[LANDMINE.0 as usize].suppress_radius = Field::Num(4.0);
+            let mut cx = Cx::new(&mut w);
+            let first = cx.spawn(LANDMINE, [2.0, 0.5, 0.0], [0.0; 3], 0.0, ItemOwner::Null, 1.0).unwrap();
+            let second = cx.spawn(LANDMINE, [3.1, 0.5, 0.0], [0.0; 3], 0.0, ItemOwner::Null, 2.0).unwrap();
+            for _ in 0..120 { cx.items_update(1.0 / 60.0, 1); }
+            assert_eq!(went_off(&w, first) || went_off(&w, second), off, "relation {relation}");
+        }
     }
 
     #[test]
