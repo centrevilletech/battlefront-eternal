@@ -60,7 +60,7 @@ fn flake(i: u32, start: u32, corner: vec2f, uv: vec2f) -> Quad {
     let motion = state.yzw;
     let cell = weather.rows[start + 2u * count + i / count];
     let center = cell.xyz + (at.xyz - .5) * 5.;
-    if dot(motion, motion) > 1e-6 {
+    if dot(motion, motion) >= 1e-6 {
         // A raindrop: a streak along its motion relative to the eye, running back from the drop.
         let along = (camera.view * vec4f(motion, 0.)).xyz;
         let side = along.xy * inverseSqrt(max(dot(along.xy, along.xy), 1e-8));

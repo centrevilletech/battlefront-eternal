@@ -6,6 +6,7 @@ struct Ocean {
     tiles: vec4f,       // MainTexture and FoamTexture tiling
     flow: vec4f,        // undivided velocity, rain ripples, storm material
     color: vec4f,       // dry scatter and reflection amount, or storm haze
+    fog: vec4f,         // even Classic fog, as the 2005 game draws it
     origin_time: vec4f, // snapped X, sea level, snapped Z, ocean time
     previous: vec4f,    // last snapped XZ and ocean time, panorama ready
     eyes: vec4f,        // current and previous centre-eye XZ
@@ -115,7 +116,9 @@ fn textured(v: Surface) -> Pixel {
     color += camera.sunlight.rgb * pow(max(dot(n, unit(view + light)), 0.), 48.) * .2;
     let fog = camera.fog_range_lights.xy;
     if fog.y > fog.x {
-        color = mix(color, camera.fog.rgb, smoothstep(fog.x, fog.y, v.rest_depth.z));
+        let even = clamp((v.rest_depth.z - fog.x) / (fog.y - fog.x), 0., 1.);
+        let amount = select(smoothstep(fog.x, fog.y, v.rest_depth.z), even, ocean.fog.x > .5);
+        color = mix(color, camera.fog.rgb, amount);
     }
     return pixel(v, color);
 }

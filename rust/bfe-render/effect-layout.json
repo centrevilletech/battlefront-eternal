@@ -500,6 +500,7 @@
       "fogRange": 2,
       "cell": 1,
       "gridWidth": 1,
+      "fogLinear": 1,
       "fogColor": 3,
       "sunColor": 3,
       "sunDirection": 3,

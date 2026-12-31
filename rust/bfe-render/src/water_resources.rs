@@ -85,6 +85,8 @@ pub fn defaults(kind:usize,source:&WaterSource)->Result<Vec<f64>,&'static str>{
  if matches!(kind,k::OCEAN_CLASSIC|k::OCEAN|k::OCEAN_STORM|k::OCEAN_SPRAY|k::OCEAN_SPRAY_STORM){
   put("tile",&pair(look,"Tile",[1.,1.]));put("velocity",&pair(look,"Velocity",[0.,0.]));
  }
+ // The 2005 game's fog grows evenly with depth on the sea as on everything else.
+ put("fogLinear",&[f64::from(look["nearFog"].as_bool().unwrap_or(false))]);
  for name in ["waterMap","foamMap","mask","skyProbe","cloudMap"]{put(name,&[-1.]);}
  put("reflectionMatrix",&[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.]);Ok(values)
 }
