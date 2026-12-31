@@ -19,6 +19,14 @@ still end with the old driver. Each viewer poses an empty gun directly
 from the seat angles, within each barrel's limits. Target convergence
 and turn lag apply while the gun is manned.
 
+## Moving tracks
+
+Battlefront II vehicle rigs keep the material names used by `WheelTexture`.
+Two tracks can use the same image and move independently. Each wheel section
+scales signed travel along the hull and its change in heading into texture
+offsets. Each drawn vehicle keeps its own offsets when stopped. Prepare the
+vehicle's side again to restore names missing from older rigs.
+
 ## Flight model
 
 Aircraft integrate at 60 Hz and render interpolated position and quaternion;

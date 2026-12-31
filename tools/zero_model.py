@@ -411,7 +411,7 @@ def _face_missing_normals(vertices, tris):
 def parse_segment(data, body, end, box, swbf2=False):
     topology = TRI_LIST
     textures = {}
-    texture_override = 0
+    material_name = ""
     vbufs = []
     indices = []
     material = {"flags": LIT, **swbf2_surface(0)} if swbf2 else {"flags": LIT}
@@ -430,7 +430,7 @@ def parse_segment(data, body, end, box, swbf2=False):
             material = parse_material(data, b, e, swbf2)
         elif swbf2 and t == b"MNAM":
             # The material name selects a class override independently of its base texture.
-            texture_override = {"override_texture": 1, "override_texture2": 2}.get(cstr_at(data, b, e).lower(), 0)
+            material_name = cstr_at(data, b, e).lower()
         elif t == b"RTYP":
             render = cstr_at(data, b, e)
         elif t == b"TNAM":
@@ -531,6 +531,9 @@ def parse_segment(data, body, end, box, swbf2=False):
         # Retain the original names outside the gameplay material record.
         part["environment"] = textures[3]
         part["sourceBump"] = textures.get(1, "")
+    if material_name:
+        part["materialName"] = material_name
+    texture_override = {"override_texture": 1, "override_texture2": 2}.get(material_name, 0)
     if texture_override:
         part["textureOverride"] = texture_override
     if blend is not None and len(blend) == count:

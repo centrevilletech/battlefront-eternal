@@ -2430,6 +2430,7 @@ def write_meshes(models, names, out, file, local=False, swbf2=False):
             records.setdefault(name, []).append({
                 "texture": part["texture"],
                 **({"material": part["material"], "bump": part.get("bump")} if swbf2 else {}),
+                **({"materialName": part["materialName"]} if swbf2 and local and part.get("materialName") else {}),
                 "vertexOffset": base * 32,
                 "vertexCount": len(part["local_positions"]),
                 "indexOffset": index_at * 4,

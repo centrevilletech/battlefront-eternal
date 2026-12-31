@@ -35,6 +35,7 @@ pub enum Blend {
     Alpha,
     Additive,
 }
+#[derive(Clone)]
 pub struct Material {
     pub kind: MaterialKind,
     pub extended: Option<ExtendedSurface>,

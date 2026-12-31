@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use bfe_sim::units::shapes::{arr, v3};
 use three::{Matrix4, Quaternion, Vector3};
 mod tethers;
+mod treads;
 const POOL: usize = 64;
 
 fn touches_triangles(positions: &[f32], indices: &[u32], point: [f64; 3], reach: f64) -> bool {
@@ -416,6 +417,7 @@ fn aimed_round(
 // Separating them avoids both object construction and class lookup on draw.
 struct Model {
     class_hash: u32,
+    belts: Vec<(usize, treads::Rates)>,
     // Each seat's turret node (its sounds' place) and top turn rate, rad/s.
     turret_seats: Vec<(Option<usize>, f64)>,
     guns: Vec<Vec<SeatGun>>,
@@ -481,12 +483,14 @@ struct Slot {
     // phase and blend as drawn.
     feet: Option<usize>,
     foot_generation: u32,
+    travel: treads::Travel,
     walk: [f64; 2],
     cable: Option<tethers::Cable>,
 }
 impl Slot {
     fn bind(&mut self, identity: (u32, u32)) {
         self.identity = Some(identity);
+        self.travel = Default::default();
         self.dying = false;
         self.kicks.fill(f64::NAN);
         self.pending_kicks.clear();
@@ -565,9 +569,9 @@ impl Hulls {
             let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
             let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
             let mut class_json = authored_json(&class.record);
-            if let Some(pairs) = swbf2_unit_pairs(content, defs.names.text(class.name)) {
-                overlay_swbf2_walker_cameras(&pairs, &mut class_json);
-            }
+            let pairs = swbf2_unit_pairs(content, defs.names.text(class.name)).unwrap_or_default();
+            overlay_swbf2_walker_cameras(&pairs, &mut class_json);
+            let wheels = treads::sections(&pairs);
             let records = rig_records(t, class, class_json)?;
             let nodes = records["nodes"].as_array().ok_or("invalid vehicle node records")?;
             let bones:Vec<_>=nodes[1..1+bone_count].iter().map(|node|{let p=node["pose"].as_array().unwrap();json!({"parent":node["parent"].as_i64().unwrap_or(-1)-1,"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"bind":[p[3],p[4],p[5],p[6],p[0],p[1],p[2]]})}).collect();
@@ -602,7 +606,22 @@ impl Hulls {
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }
-            let admission = crate::static_scene::moving_props(bridge, content, textures, placements, shadow_cascades)?;
+            // Admission skips missing meshes and otherwise keeps part order.
+            let mut belts = Vec::new();
+            let mut programs = Vec::new();
+            if !wheels.is_empty() {
+                let meshes = placements.parts.iter().filter_map(|p| content.placed_mesh(&p.model, p.source));
+                for (i, mesh) in meshes.enumerate() {
+                    if let Some((rates, key)) = treads::bind(&mesh.material, &wheels, shadow_cascades) {
+                        belts.push((i, rates));
+                        programs.push(bridge.add_owned_program(&key)?);
+                    }
+                }
+            }
+            let mut admission = crate::static_scene::moving_props(bridge, content, textures, placements, shadow_cascades)?;
+            for (&(i, _), program) in belts.iter().zip(programs) {
+                admission.records[i][draw::REC_PROGRAM] = program as f64;
+            }
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }
@@ -771,6 +790,7 @@ impl Hulls {
             let weapon_count = guns.iter().map(Vec::len).sum();
             descriptors.push(descriptor);
             models.push(Model {
+                belts,
                 class_hash: audio_control::swbf2::zero_hash(defs.names.text(class.name)),
                 guns,
                 kick_count: kick_cursor,
@@ -844,7 +864,7 @@ impl Hulls {
                     next_barrels: vec![0; m.weapon_count],
                     posed: false,
                     feet: foot,
-                    foot_generation: 0,
+                    foot_generation: 0, travel: Default::default(),
                     walk: [0.; 2],
                     cable: if m.has_tow {
                         Some(tethers::Cable::new(bridge, tow_program.unwrap())?)
@@ -1116,6 +1136,7 @@ impl Hulls {
                 slot.next_barrels.fill(0);
                 slot.posed = false;
                 slot.foot_generation = slot.foot_generation.wrapping_add(1);
+                slot.travel = Default::default();
                 if let Some(cable) = &mut slot.cable { cable.state = None; }
             }
             self.epoch = receiver.epoch;
@@ -1303,6 +1324,9 @@ impl Hulls {
             // Retain the same presented motion facts for VehicleCamera.
             // The camera must not infer velocity from its own eased pose.
             s.velocity.copy_from_slice(&x[e::VELOCITY..e::VELOCITY + 3]);
+            if !m.belts.is_empty() && !s.dying {
+                s.travel.advance(s.velocity, x[e::YAW], x[e::TILT], dt);
+            }
             s.flight_frame.copy_from_slice(&x[e::QUATERNION..e::QUATERNION + 4]);
             let start = self.owner.slot_seats(s.rig, 0);
             let held = receiver.vehicle_seats(key.0, key.1);
@@ -1765,6 +1789,10 @@ impl Hulls {
                     continue;
                 }
                 let mut row = *template;
+                if let Some((_, rates)) = m.belts.iter().find(|(i, _)| *i == part) {
+                    let time = bridge.r.core.input[bfe_render::cameras::layout::shader_frame::TIME];
+                    s.travel.apply(*rates, time, &mut row);
+                }
                 let(id,generation)=s.identity.unwrap_or((0,0));row[draw::REC_MOTION_ID]=12884901888.+id as f64;row[draw::REC_MOTION_GENERATION]=generation as f64;row[draw::REC_MOTION_PART]=part as f64;
                 row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(root);
                 let mut inverse = Matrix4::default();
@@ -2159,7 +2187,7 @@ mod heading_tests {
             rig: 0, model: 0, identity: None, active: true, skin: Vec::new(), dying: false,
             velocity: [0.; 3], flight_frame: [0., 0., 0., 1.], health: 1., boosting: false,
             kicks: Vec::new(), pending_kicks: Vec::new(), next_barrels: Vec::new(), posed: false,
-            feet: Some(0), foot_generation: 0, walk: [0.; 2], cable: None,
+            feet: Some(0), foot_generation: 0, travel: Default::default(), walk: [0.; 2], cable: None,
         }
     }
 
@@ -2540,7 +2568,7 @@ pub(super) mod recoil_tests {
             }],
         ];
         let model = Model {
-            class_hash: 1,
+            class_hash: 1, belts: Vec::new(),
             turret_seats: vec![(None, 2.), (Some(4), 2.)],
             guns,
             kick_count: 3,
@@ -2575,7 +2603,7 @@ pub(super) mod recoil_tests {
                 rig, model: 0, identity: None, active: false, skin: vec![0.; 5 * 16], dying: false,
                 velocity: [0.; 3], flight_frame: [0., 0., 0., 1.], health: 100., boosting: false,
                 kicks: vec![f64::NAN; 3], pending_kicks: Vec::with_capacity(PENDING_KICKS),
-                next_barrels: vec![0; 2], posed: false, feet: None, foot_generation: 0, walk: [0.; 2], cable: None,
+                next_barrels: vec![0; 2], posed: false, feet: None, foot_generation: 0, travel: Default::default(), walk: [0.; 2], cable: None,
             });
         }
         let hulls = Hulls {
@@ -2935,7 +2963,7 @@ pub(super) mod recoil_tests {
             let mut owner = Box::new(Vehicles::new());
             let rig = owner.add_rig(array(&descriptor).unwrap());
             let model = Model {
-                class_hash: 1, turret_seats: vec![(None, 2.); seats.len()], guns, kick_count: kick_cursor,
+                class_hash: 1, belts: Vec::new(), turret_seats: vec![(None, 2.); seats.len()], guns, kick_count: kick_cursor,
                 weapon_count, rows: Vec::new(), culled: Vec::new(),
                 inverses: inverses.into_iter().map(|elements| Matrix4 { elements }).collect(),
                 walk_length: 0., views: Vec::new(), bounds: [-2., 0., -2., 2., 3., 2.], contact: None,
@@ -2951,7 +2979,7 @@ pub(super) mod recoil_tests {
                     rig, model: 0, identity: None, active: false, skin: vec![0.; inv_count * 16], dying: false,
                     velocity: [0.; 3], flight_frame: [0., 0., 0., 1.], health: 100., boosting: false,
                     kicks: vec![f64::NAN; kick_cursor], pending_kicks: Vec::with_capacity(PENDING_KICKS),
-                    next_barrels: vec![0; weapon_count], posed: false, feet: None, foot_generation: 0,
+                    next_barrels: vec![0; weapon_count], posed: false, feet: None, foot_generation: 0, travel: Default::default(),
                     walk: [0.; 2], cable: None,
                 }],
                 bound: Index::new(8), visible: 0, refused: 0, census: false, census_tick: 0,
