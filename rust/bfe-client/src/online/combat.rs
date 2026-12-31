@@ -147,11 +147,14 @@ fn reconcile_cosmetic_end(cosmetic: &mut Cosmetic, point: [f64; 3]) {
 
 /// A launch can confirm just one of the owner's predicted rounds. The
 /// attribution channel on the wire may differ from the mounted weapon slot.
-fn claim_bolt(cosmetics: &mut [Cosmetic], definition: usize, channel: u32, fired: f64) -> Option<u32> {
+/// Pellets of one shot differ only in direction, and a lost packet can bring
+/// their launches in any order: the nearest ray is the same pellet.
+fn claim_bolt(cosmetics: &mut [Cosmetic], definition: usize, channel: u32, fired: f64, direction: [f64; 3]) -> Option<u32> {
+    let along = |c: &Cosmetic| (0..3).map(|i| c.direction[i] * direction[i]).sum::<f64>();
     let cosmetic = cosmetics.iter_mut()
         .filter(|c| !c.claimed && c.recon == 0 && c.channel == channel && c.definition == definition)
         .filter(|c| (c.tick - fired).abs() <= 30.)
-        .min_by(|a, b| (a.tick - fired).abs().total_cmp(&(b.tick - fired).abs()))?;
+        .min_by(|a, b| (a.tick - fired).abs().total_cmp(&(b.tick - fired).abs()).then_with(|| along(b).total_cmp(&along(a))))?;
     cosmetic.claimed = true;
     Some(cosmetic.key)
 }
@@ -2111,7 +2114,7 @@ impl Combat {
                     if let Some(serial) = answered {
                         claim_recon(shots, serial, self.recon_shown)
                     } else if owner == own {
-                        claim_bolt(shots, source.definition as usize, source.channel as u32, source.execution_tick)
+                        claim_bolt(shots, source.definition as usize, source.channel as u32, source.execution_tick, source.view.direction.unwrap_or_default())
                     } else {
                         None
                     }
@@ -3352,8 +3355,8 @@ mod record_tests {
         let hit = [0., 0., 180.];
         for early in [false, true] {
             let mut shots = [shot];
-            assert_eq!(claim_bolt(&mut shots, 3, 0, 0.), Some(7));
-            assert_eq!(claim_bolt(&mut shots, 3, 0, 0.), None);
+            assert_eq!(claim_bolt(&mut shots, 3, 0, 0., [0.; 3]), Some(7));
+            assert_eq!(claim_bolt(&mut shots, 3, 0, 0., [0.; 3]), None);
             let c = &mut shots[0];
             reconcile_cosmetic_launch(c, &launch, early.then_some(hit));
             if !early {
@@ -3377,12 +3380,26 @@ mod record_tests {
             round(3, 109., 91, 0),
             round(4, 102., 91, 0),
         ];
-        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101.), Some(4));
-        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101.), Some(3));
-        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101.), None);
-        assert_eq!(claim_bolt(&mut rounds, 91, 1, 132.), None);
-        assert_eq!(claim_bolt(&mut rounds, 91, 1, 101.), Some(2));
-        assert_eq!(claim_bolt(&mut rounds, 90, 0, 101.), Some(1));
+        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101., [0.; 3]), Some(4));
+        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101., [0.; 3]), Some(3));
+        assert_eq!(claim_bolt(&mut rounds, 91, 0, 101., [0.; 3]), None);
+        assert_eq!(claim_bolt(&mut rounds, 91, 1, 132., [0.; 3]), None);
+        assert_eq!(claim_bolt(&mut rounds, 91, 1, 101., [0.; 3]), Some(2));
+        assert_eq!(claim_bolt(&mut rounds, 90, 0, 101., [0.; 3]), Some(1));
+    }
+
+    #[test]
+    fn a_pellet_answers_to_its_own_launch_whatever_order_the_burst_arrives_in() {
+        use super::{claim_bolt, Cosmetic};
+        let ray = |yaw: f64| [yaw.sin(), 0., yaw.cos()];
+        let shot = |key, tick, yaw| Cosmetic { key, tick, definition: 4, direction: ray(yaw), ..Default::default() };
+        let mut burst = [shot(1, 100., 0.), shot(2, 100., 0.02), shot(3, 100., -0.03), shot(4, 160., 0.01)];
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 100., ray(-0.03)), Some(3));
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 100., ray(0.02)), Some(2));
+        // The nearest tick still decides between two bursts.
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 101., ray(0.01)), Some(1));
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 160., ray(-0.03)), Some(4));
+        assert_eq!(claim_bolt(&mut burst, 4, 0, 100., ray(0.)), None);
     }
 
     #[test]
@@ -3391,8 +3408,8 @@ mod record_tests {
         let shot = |key, recon| Cosmetic { key, recon, tick: 100., definition: 5, ..Default::default() };
         let mut shots = [shot(8, 0), shot(9, 3)];
         // Another gun's round of the same tick never takes the droid's place.
-        assert_eq!(claim_bolt(&mut shots, 5, 0, 100.), Some(8));
-        assert_eq!(claim_bolt(&mut shots, 5, 0, 100.), None);
+        assert_eq!(claim_bolt(&mut shots, 5, 0, 100., [0.; 3]), Some(8));
+        assert_eq!(claim_bolt(&mut shots, 5, 0, 100., [0.; 3]), None);
         assert_eq!(claim_recon(&mut shots, 3, 3), Some(9));
         assert!(shots[1].claimed);
         // Round 2 has flown and gone; round 4 was never drawn here.
@@ -4026,7 +4043,7 @@ mod tests {
         // and schema 2 after local end must NOT extend/resurrect it or set world_ended.
         let launch_ord = make_schema_1(5, pos_shifted, dir_shifted, 100., 1.0, 100);
         decode_bolt_into(1., 100., &launch_ord, &mut decoded).unwrap();
-        let key_ord = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick).unwrap();
+        let key_ord = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick, [0.; 3]).unwrap();
         let ord = cosmetics.iter_mut().find(|c| c.key == key_ord).unwrap();
         reconcile_cosmetic_launch(ord, &launch(&decoded), None);
         assert_eq!(ord.origin, [0., 1.6, 0.], "ordinary bolt must keep its predicted launch origin");
@@ -4042,7 +4059,7 @@ mod tests {
         // and schema 2 extends the ended streak to the true 180 m hit point.
         let launch_snp = make_schema_1(6, pos_shifted, dir_shifted, 2000., 0.15, 100);
         decode_bolt_into(1., 100., &launch_snp, &mut decoded).unwrap();
-        let key_snp = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick).unwrap();
+        let key_snp = claim_bolt(&mut cosmetics, decoded.definition as usize, decoded.channel as u32, decoded.execution_tick, [0.; 3]).unwrap();
         let snp = cosmetics.iter_mut().find(|c| c.key == key_snp).unwrap();
         reconcile_cosmetic_launch(snp, &launch(&decoded), None);
         assert!((snp.origin[0] - pos_shifted[0]).abs() < 1e-6, "sniper streak must take authoritative launch origin");
