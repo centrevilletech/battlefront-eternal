@@ -184,9 +184,13 @@ pub struct Ask {
     pub sound: usize, pub emitter: usize, pub position: Option<Point>, pub category: usize,
     pub looping: Option<bool>, pub gain: f64, pub pitch: f64, pub curve: Option<Curve>,
     pub protected: bool,
+    /// Gives way to every sound at least `YIELD` times as loud when a 2005 battle runs out of voices.
+    pub yields: bool,
 }
+/// The share of its score that a yielding sound competes with: 20 dB down.
+const YIELD: f64 = 0.1;
 impl Ask {
-    pub fn new(sound: usize, category: usize) -> Self { Self { sound, category, emitter: NONE, position: None, looping: None, gain: 1.0, pitch: 1.0, curve: None, protected: false } }
+    pub fn new(sound: usize, category: usize) -> Self { Self { sound, category, emitter: NONE, position: None, looping: None, gain: 1.0, pitch: 1.0, curve: None, protected: false, yields: false } }
 }
 
 #[derive(Clone, Copy)]
@@ -198,7 +202,7 @@ pub struct Voice {
     pub elapsed: f64, pub begun: bool, pub glide: Option<f64>, pub done: bool,
     pub real: bool, pub slot: usize, pub distance: f64, pub span: f64, pub local: Point,
     pub radial: f64, pub last: Option<f64>, pub audible: f64, pub score: f64,
-    pub protected: bool,
+    pub protected: bool, pub yields: bool,
     pub occlusion_rays: [f64; 3], pub occlusion_aim: i32, pub occluded_target: f64, pub occluded: Option<f64>,
     pub level_target: Target, pub rate_target: Target, pub position_target: [Target; 3],
     pub pan_target: Target, pub send_target: Target, pub cutoff: f64, pub sent: [f32; 5],
@@ -212,7 +216,7 @@ impl Default for Voice {
             curve: Curve { roll_in: 0.0, min: 0.0, mute: 1.0, max: 1.0, roll: 0.0 },
             gain: 1.0, pitch: 1.0, gain_scale: 1.0, pitch_scale: 1.0, elapsed: 0.0, begun: false,
             glide: None, done: true, real: false, slot: NONE, distance: 0.0, span: 0.0, local: [0.0, 0.0, -1.0],
-            radial: 0.0, last: None, audible: 0.0, score: 0.0, protected: false,
+            radial: 0.0, last: None, audible: 0.0, score: 0.0, protected: false, yields: false,
             occlusion_rays: [0.0; 3], occlusion_aim: -1, occluded_target: 0.0, occluded: None,
             level_target: Target::default(), rate_target: Target::default(), position_target: [Target::default(); 3],
             pan_target: Target::default(), send_target: Target::default(), cutoff: 20000.0, sent: [f32::NAN; 5], fresh: true }
@@ -317,6 +321,7 @@ impl Engine {
         let bias = sound.bias; let priority = sound.priority; let bus = sound.bus;
         let mode3d_sound = sound.mode3d; let sound_gain = sound.gain;
         let protected = self.swbf2_voice_scoring && ask.protected;
+        let yields = self.swbf2_voice_scoring && ask.yields;
         let initial_score = if self.swbf2_voice_scoring {
             let dist_gain = if mode3d_sound {
                 at.map_or(1.0, |p| curve.gain(length(sub(p, self.listener.ear))))
@@ -325,7 +330,7 @@ impl Engine {
             };
             let audible = (sound_gain * self.bus_gain(bus)).min(1.0) * ask.gain * dist_gain;
             if audible > 0.000001 {
-                (1.0 - bias) * audible + bias * priority
+                ((1.0 - bias) * audible + bias * priority) * if yields { YIELD } else { 1.0 }
             } else {
                 0.0
             }
@@ -367,7 +372,7 @@ impl Engine {
         self.serial += 1;
         let mut voice = Voice { serial: self.serial, sound: ask.sound, sample: sample_id, sample_info: sample, category: ask.category, bus,
             emitter: ask.emitter, position: ask.position, mode3d: sound.mode3d && at.is_some(), looping,
-            curve, gain, pitch, elapsed, score: initial_score, protected, done: !sample.available, ..Voice::default() };
+            curve, gain, pitch, elapsed, score: initial_score, protected, yields, done: !sample.available, ..Voice::default() };
         for target in &mut voice.position_target { target.hold(0.0); }
         voice.pan_target.hold(0.0); voice.send_target.hold(0.0);
         self.voices[id] = voice;
@@ -414,6 +419,7 @@ impl Engine {
         } else { v.distance = 0.0; v.span = 0.0; }
         v.audible = gain; let sound = &self.sounds[v.sound];
         v.score = if gain > 0.000001 { (1.0 - sound.bias) * gain + sound.bias * sound.priority } else { 0.0 };
+        if v.yields { v.score *= YIELD; }
     }
     /// ports Voice.measure. Its silent clock deliberately ignores Doppler
     /// and the Classic glide, just as the client's virtual clock did.
