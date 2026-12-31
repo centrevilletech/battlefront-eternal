@@ -197,8 +197,10 @@ are on.
 In Battlefront II after Preview 508, when a handheld weapon pairs every
 bullet with a visible bolt, the shooter sees the bolt on the firing frame.
 Each pellet uses its own spread and the tracer's speed and lifetime. The
-battle confirms each tracer once and decides hits and damage. Weapons that
-skip tracers between rounds still wait for the battle's shot count.
+battle confirms each tracer once and decides hits and damage. The shooter
+waits for the battle's bolts when the weapon skips tracers between rounds, or
+when the spread is not known yet: the trigger was held until the gun could
+fire, or pressed twice in one tick.
 
 Fighter exhaust follows the mounted model and its throttle or boost input.
 Each hull and each mounted round is one `ship_state` body per fixed step at

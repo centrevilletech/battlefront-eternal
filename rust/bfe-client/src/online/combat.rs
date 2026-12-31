@@ -174,6 +174,8 @@ fn claim_recon(cosmetics: &mut [Cosmetic], serial: u32, shown: u32) -> Option<u3
 struct Barrel {
     mounted: bool,
     needs_spread: bool,
+    // A bullet's visible bolt, whose pellets would all fly one line without their spread.
+    tracer: bool,
     definition: usize,
     style: usize,
     speed: f64,
@@ -184,15 +186,17 @@ struct Barrel {
 
 impl Barrel {
     // In a local battle we already have the launch. Avoid hiding it
-    // with a straight replay ray. Online, always show our own shot now.
+    // with a straight replay ray. Online, always show our own shot now,
+    // except for pellets the replay could not spread: a held shot, or two
+    // presses in one tick. Those wait for the battle's tracers.
     fn can_predict(self, local: bool, spread: [f64; 2]) -> bool {
-        !local || !self.needs_spread || spread != [0.; 2]
+        !(local || self.tracer) || !self.needs_spread || spread != [0.; 2]
     }
 }
 
-fn needs_spread(record: &bfe_content::Value, charge: Option<&bfe_content::Value>, swbf2: bool, mounted: bool) -> bool {
+fn needs_spread(record: &bfe_content::Value, charge: Option<&bfe_content::Value>, swbf2: bool, mounted: bool, tracer: bool) -> bool {
     let field = |key| charge.and_then(|c| c.get(key)).or_else(|| record.get(key)).and_then(bfe_content::Value::as_f64).unwrap_or(0.);
-    swbf2 && !mounted && field("TriggerSingle") <= 0. && (field("YawSpread") > 0. || field("PitchSpread") > 0.)
+    swbf2 && !mounted && (tracer || field("TriggerSingle") <= 0.) && (field("YawSpread") > 0. || field("PitchSpread") > 0.)
 }
 
 // What a weapon's rocket, shell or grenade needs to be drawn ahead of the
@@ -1237,9 +1241,11 @@ impl Combat {
                         let definition = defs.combat_id(round)? as usize;
                         let style = definitions.get(definition).copied().flatten()?;
                         let (speed, span) = bolt_flight(round);
+                        let tracer = predicted_round(record, charge, mounted).is_some_and(|(primary, _)| !primary.same(round));
                         Some(Barrel {
                             mounted,
-                            needs_spread: needs_spread(record, charge, swbf2, mounted),
+                            needs_spread: needs_spread(record, charge, swbf2, mounted, tracer),
+                            tracer,
                             definition,
                             style,
                             speed,
@@ -1279,6 +1285,7 @@ impl Combat {
                     *slot = Some(Barrel {
                         mounted: true,
                         needs_spread: false,
+                        tracer: false,
                         definition,
                         style,
                         speed,
@@ -3256,18 +3263,26 @@ mod record_tests {
         let def = bfe_content::json::parse(r#"{"YawSpread":0.4,"PitchSpread":0.3}"#).unwrap();
         let exact = bfe_content::json::parse(r#"{"YawSpread":0,"PitchSpread":0}"#).unwrap();
         let rifle = Barrel {
-            mounted: false, needs_spread: needs_spread(&def, None, true, false),
+            mounted: false, tracer: false, needs_spread: needs_spread(&def, None, true, false, false),
             definition: 1, style: 1, speed: 100., span: 1., fade: 0., elevate: 0.,
         };
         assert!(rifle.can_predict(false, [0., 0.]));
         assert!(!rifle.can_predict(true, [0., 0.]));
         assert!(rifle.can_predict(true, [0., 0.001]));
         let single = bfe_content::json::parse(r#"{"TriggerSingle":1}"#).unwrap();
-        assert!(!needs_spread(&def, Some(&single), true, false));
-        assert!(!needs_spread(&def, Some(&exact), true, false));
-        assert!(needs_spread(&exact, Some(&def), true, false));
-        assert!(!needs_spread(&def, None, true, true));
-        assert!(!needs_spread(&def, None, false, false));
+        assert!(!needs_spread(&def, Some(&single), true, false, false));
+        assert!(!needs_spread(&def, Some(&exact), true, false, false));
+        assert!(needs_spread(&exact, Some(&def), true, false, false));
+        assert!(!needs_spread(&def, None, true, true, false));
+        assert!(!needs_spread(&def, None, false, false, false));
+        // Pellets the replay could not spread wait for the battle online too, whatever the trigger.
+        let pellets = Barrel { tracer: true, needs_spread: needs_spread(&def, Some(&single), true, false, true), ..rifle };
+        for local in [false, true] {
+            assert!(!pellets.can_predict(local, [0., 0.]));
+            assert!(pellets.can_predict(local, [0.01, 0.]));
+        }
+        let straight = Barrel { needs_spread: needs_spread(&exact, None, true, false, true), ..pellets };
+        assert!(straight.can_predict(false, [0., 0.]));
     }
 
     #[test]
