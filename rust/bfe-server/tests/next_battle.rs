@@ -379,3 +379,198 @@ fn the_wait_between_real_battles_is_measured() {
     }
     println!("{}", service.log());
 }
+
+const DUEL: &str = "swbf2/yard:gcw:eli";
+const FIRST: &str = "swbf1/nab2:rep:conquest";
+
+/// A server that lets the players vote.
+fn voting(name: &str, rotation: &[&str]) -> Service {
+    Service::with_settings(name, rotation, ServerConfig { map_vote: bfe_online::vote::MapVote::Both, ..Default::default() })
+}
+
+/// Until all `players` have the cards of set `set`; when they had.
+fn ballot(players: &mut [&mut Player], service: &Service, set: u32) -> Instant {
+    until(20, players, service, "the ballot", |players| players.iter().all(|p| p.last("map-ballot").is_some_and(|b| b["vote"]["set"] == set)).then_some(()));
+    Instant::now()
+}
+
+impl Player {
+    /// The ID of the card whose battle contains `part`.
+    fn card(&self, part: &str) -> u32 {
+        self.told.iter().rev().find_map(|(_, m)| m["vote"]["offer"]["cards"].as_array()).unwrap().iter()
+            .find(|card| card["battle"].as_str().unwrap().contains(part)).unwrap_or_else(|| panic!("no card for {part}"))["id"].as_u64().unwrap() as u32
+    }
+
+    fn vote(&mut self, set: u32, serial: u32, choice: Value) {
+        let round = self.token.clone();
+        self.send(json!({"type": "map-vote", "vote": {"round": round, "set": set, "serial": serial, "choice": choice}}));
+    }
+
+    fn announced(&self, part: &str) -> bool {
+        self.last("match").is_some_and(|m| m["query"].as_str().unwrap().contains(part))
+    }
+}
+
+#[test]
+fn a_vote_is_short_and_its_winner_comes_without_a_second_wait() {
+    let service = voting("vote", &[YARD, FIRST, DUEL]);
+    let mut one = service.join(&mut []);
+    let mut two = service.join(&mut [&mut one]);
+    // Someone who comes in between the end and the first cards is not turned away.
+    until(20, &mut [&mut one, &mut two], &service, "the end", |_| service.log().contains("battle ended").then_some(()));
+    let ended = Instant::now();
+    until(5, &mut [&mut one, &mut two], &service, "a moment", |_| (ended.elapsed() > Duration::from_millis(500)).then_some(()));
+    assert!(one.last("map-ballot").is_none(), "the result comes first");
+    let mut early = service.join_as(&service.info().unwrap());
+    let opened = ballot(&mut [&mut one, &mut two, &mut early], &service, 1);
+    assert!(one.last("match").is_none() && one.last("next-battle").is_none(), "no NEXT and nothing announced while they vote");
+    let choice = json!({"entry": one.card("side=all")});
+    // A flood of one player's, for old sets, unknown cards and with old serials: one vote.
+    for serial in 1..60 { one.vote(1, serial, choice.clone()); }
+    one.vote(2, 99, json!("other"));
+    one.vote(1, 99, json!({"entry": 4_000_000}));
+    one.vote(1, 3, json!("again"));
+    one.send(json!({"type": "map-vote", "vote": "x"}));
+    two.vote(1, 1, choice.clone());
+    // Someone who comes in now may vote, and neither he nor his vote holds the others up.
+    let mut late = service.join_as(&service.info().unwrap());
+    until(5, &mut [&mut one, &mut two, &mut late, &mut early], &service, "both votes", |p| {
+        let seen = &p[1].last("map-ballot")?["vote"];
+        (seen["counts"]["votes"].as_array()?.iter().filter_map(Value::as_f64).sum::<f64>() == 2. && seen["left"].as_f64()? <= 2_000.).then_some(())
+    });
+    until(5, &mut [&mut one, &mut two, &mut late, &mut early], &service, "the winner", |p| p.iter().all(|p| p.announced("side=all")).then_some(()));
+    let decided = opened.elapsed().as_secs_f32();
+    assert!(decided < 4., "two seconds to change one's mind, then the winner: {decided}");
+    for player in [&one, &two] {
+        assert_eq!(player.told.iter().filter(|(_, m)| m["type"] == "match").count(), 1, "one announcement");
+        assert_eq!(player.last("match").unwrap()["delayMs"], 3000);
+        assert!(player.last("next-battle").is_none(), "no NEXT after a vote");
+    }
+    let took = next_runs(&mut [&mut one, &mut two], &service, opened);
+    println!("voted battle {took:.1} s after the ballot opened");
+    assert!(took < 9., "{took}");
+    // The rotation goes on after the voted battle, and its results have a vote again.
+    let mut again = service.join(&mut []);
+    ballot(&mut [&mut again], &service, 1);
+    until(12, &mut [&mut again], &service, "the battle after the voted one", |p| p[0].announced("side=rep").then_some(()));
+    assert!(again.last("match").unwrap()["query"].as_str().unwrap().contains("map=swbf2/yard"));
+}
+
+#[test]
+fn a_vote_nobody_answers_takes_about_as_long_as_the_results_do() {
+    let service = voting("silent", &[YARD, DUEL]);
+    let mut one = service.join(&mut []);
+    let mut two = service.join(&mut [&mut one]);
+    let opened = ballot(&mut [&mut one, &mut two], &service, 1);
+    // One answers. The other leaves: he is not waited for.
+    one.vote(1, 1, json!("abstain"));
+    two.link.close(0, b"leaving");
+    until(5, &mut [&mut one, &mut two], &service, "the shorter clock", |p| (p[0].last("map-ballot")?["vote"]["left"].as_f64()? <= 2_000.).then_some(()));
+    let took = next_runs_after_vote(&mut one, &service, opened);
+    assert!(took < 9., "{took}");
+    let mut one = service.join(&mut []);
+    let opened = ballot(&mut [&mut one], &service, 1);
+    let took = next_runs_after_vote(&mut one, &service, opened);
+    println!("unanswered vote: next battle {took:.1} s after the ballot opened");
+    assert!((8.5..12.).contains(&took), "six seconds and three: {took}");
+}
+
+fn next_runs_after_vote(player: &mut Player, service: &Service, from: Instant) -> f32 {
+    until(15, &mut [&mut *player], service, "the announcement", |p| p[0].last("match").map(|_| ()));
+    next_runs(&mut [player], service, from)
+}
+
+#[test]
+fn a_voted_battle_that_is_gone_or_refused_gives_way_and_the_rotation_goes_on() {
+    // The schedule's next battle has its own rule, which it must be started with as the replacement.
+    let rotation = [YARD, "swbf2/yard:cw:con", FIRST, "swbf2/field:cw:duel"];
+    let config = ServerConfig::from_json_value(&json!({"rotation": rotation, "mapVote": "both",
+        "rotationScenarios": {"swbf2/yard:cw:con": [{"id": 7, "label": "Patrol", "heroes": false}]}})).unwrap();
+    for refused in [false, true] {
+        let dir = std::env::temp_dir().join(format!("bfe-next-battle-voted-{refused}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = common::minimal_content_dir(&dir);
+        let later = bfe_family::GameFamily::Swbf2.content_dir(&root);
+        // A map which is all there as the preparation wrote it. Only the loading world finds its class unreadable.
+        common::invented_battle_rolling(&later, 25, false);
+        std::fs::rename(later.join("maps/yard"), later.join("maps/field")).unwrap();
+        std::fs::rename(later.join("sides/rep"), later.join("sides/odd")).unwrap();
+        let field = later.join("maps/field/map.json");
+        let mut broken: Value = serde_json::from_slice(&std::fs::read(&field).unwrap()).unwrap();
+        broken["name"] = json!("field");
+        broken["missions"] = json!({"field_duel": {"legacyFixture": true, "mode": "duel", "era": "cw", "layers": [], "sides": {"odd": []}}});
+        std::fs::write(field, broken.to_string()).unwrap();
+        common::invented_mission(&later, &["cw", "gcw"]);
+        let (map, scripts) = (later.join("maps/yard/map.json"), later.join("maps/yard/scripts"));
+        let mut yard: Value = serde_json::from_slice(&std::fs::read(&map).unwrap()).unwrap();
+        // The same script once more, as a Conquest mission.
+        let conquest = |text: String| serde_json::from_str::<Value>(&text.replace("belfry_cw", "belfry_con").replace("cw-eli", "cw-con")).unwrap();
+        let mut script = conquest(std::fs::read_to_string(scripts.join("cw-eli.json")).unwrap());
+        script["mode"] = json!("con");
+        std::fs::write(scripts.join("cw-con.json"), script.to_string()).unwrap();
+        let mut mission = conquest(yard["missions"]["belfry_cw"].to_string());
+        mission["mode"] = json!("con");
+        yard["missions"]["belfry_con"] = mission;
+        std::fs::write(&map, yard.to_string()).unwrap();
+        let service = Service::run(dir, &root, &rotation, ServerConfig {
+            ai: "off".into(),
+            mode_rules: bfe_server::config::ModeRules { hero_assault_score: Some(160), ..Default::default() },
+            map_vote: config.map_vote, scenarios: config.scenarios.clone(), ..Default::default()
+        }, env!("CARGO_BIN_EXE_bfeserver").as_ref());
+        let saved = std::fs::read(bfe_server::config::config_path_in(&service.dir)).unwrap();
+        let mut one = service.join(&mut []);
+        let opened = ballot(&mut [&mut one], &service, 1);
+        let choice = json!({"entry": one.card(if refused { "map=swbf2/field" } else { "map=nab2" })});
+        one.vote(1, 1, choice);
+        until(5, &mut [&mut one], &service, "the vote", |p| (p[0].last("map-ballot")?["vote"]["left"].as_f64()? <= 2_000.).then_some(()));
+        if !refused { std::fs::remove_file(service.dir.join("content/maps/nab2/map.json")).unwrap(); }
+        until(12, &mut [&mut one], &service, "the scheduled battle in its place", |p| p[0].announced("mode=con").then_some(()));
+        assert_eq!(service.log().contains("did not load during the results"), refused, "{}", service.log());
+        let replaced = one.last("match").unwrap();
+        assert!(replaced["query"].as_str().unwrap().contains("heroes=0"), "{replaced}");
+        assert_eq!(replaced["scenario"]["label"], "Patrol");
+        let took = next_runs(&mut [&mut one], &service, opened);
+        println!("voted battle {}: the scheduled one runs {took:.1} s after the ballot opened", if refused { "refused" } else { "gone" });
+        assert!(took < 14., "{took}");
+        // Players get in, and the rotation stands on that battle's slot.
+        let mut again = service.join(&mut []);
+        until(10, &mut [&mut again], &service, "the welcome", |p| p[0].last("welcome").map(|_| ()));
+        let status = operator_request(&service.dir, &json!({"action": "status"}), service.admin).unwrap();
+        assert_eq!(status["battle"]["entry"], "swbf2/yard:cw:con", "{status}");
+        assert_eq!(status["battle"]["next"], FIRST, "{status}");
+        assert_eq!(std::fs::read(bfe_server::config::config_path_in(&service.dir)).unwrap(), saved, "the saved playlist is untouched");
+    }
+}
+
+#[test]
+fn the_operators_skip_ends_a_vote_with_the_choice_so_far_and_a_restart_overrides_it() {
+    let service = voting("vote-skip", &[YARD, FIRST, DUEL]);
+    let mut one = service.join(&mut []);
+    let mut two = service.join(&mut [&mut one]);
+    let ask = |step: &str, seen: &str| operator_request(&service.dir, &json!({"action": "change-battle", "step": step, "match": seen}), service.admin);
+    let opened = ballot(&mut [&mut one, &mut two], &service, 1);
+    let choice = json!({"entry": one.card("side=all")});
+    one.vote(1, 1, choice);
+    until(5, &mut [&mut one, &mut two], &service, "the vote", |p| (p[1].last("map-ballot")?["vote"]["counts"]["votes"].as_array()?.iter().any(|n| n == 1)).then_some(()));
+    assert!(ask("restart", &one.token).is_err(), "the battle is over");
+    assert_eq!(ask("skip", &one.token).unwrap()["ok"], true);
+    until(3, &mut [&mut one, &mut two], &service, "the choice so far", |p| p[1].announced("side=all").then_some(()));
+    assert!(opened.elapsed() < Duration::from_secs(3), "{:?}", opened.elapsed());
+    next_runs(&mut [&mut one, &mut two], &service, opened);
+    // The next vote, which the operator's restart of the battle ends.
+    let mut one = service.join(&mut []);
+    ballot(&mut [&mut one], &service, 1);
+    operator_request(&service.dir, &json!({"action": "restart"}), service.admin).unwrap();
+    until(3, &mut [&mut one], &service, "the restart", |p| p[0].announced("side=all").then_some(()));
+    assert_eq!(one.last("match").unwrap()["delayMs"], 3000);
+    next_runs(&mut [&mut one], &service, Instant::now());
+}
+
+#[test]
+fn an_empty_server_with_voting_keeps_the_ordinary_wait() {
+    let service = voting("vote-empty", &[YARD, DUEL]);
+    let first = until(20, &mut [], &service, "a battle", |_| service.info())["query"].as_str().unwrap().to_string();
+    until(30, &mut [], &service, "the next one", |_| service.info().filter(|i| i.get("state").is_none() && i.get("next").is_none() && i["query"] != first.as_str()));
+    assert!(service.log().contains("delayMs=10000"), "{}", service.log());
+}

@@ -482,6 +482,8 @@ fn released_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             for ev in events {
                 match ev {
                     WorldPeerEvent::Joined { id, name, plan, spectator, seed, .. } => {
+                        // While the finished battle's players vote, a newcomer waits to hear the winner with them.
+                        if u.voting { continue; }
                         // The battle is over and the next one is announced: the finished
                         // world has no spawn for a newcomer, so send it on to the next battle.
                         if let Some(next) = u.joiner_match_event() {
@@ -777,6 +779,8 @@ fn swbf2_world_loop(w: &mut NativeWorldHost, state: WorldLoop) {
             for ev in events {
                 match ev {
                     WorldPeerEvent::Joined { id, name, plan, spectator, seed, .. } => {
+                        // While the finished battle's players vote, a newcomer waits to hear the winner with them.
+                        if u.voting { continue; }
                         if let Some(next) = u.joiner_match_event() {
                             u.send_events(&id, &next);
                             continue;
@@ -1695,7 +1699,12 @@ impl LocalDedicatedServer {
     pub fn announce_rotation(&self, query: &str, delay_ms: f64, labels: Option<bfe_online::scenario::Labels>) {
         let Ok(mut u) = self.udp.lock() else { return };
         let now = u.now_ms();
+        // What comes next is decided, by the vote or by the operator: no ballot stays open.
+        for id in crate::vote::participants(&u) {
+            if let Some(peer) = u.peers.get_mut(&id) { peer.session.vote = Default::default(); }
+        }
         u.pending_match = Some((query.to_string(), now + delay_ms, labels));
+        u.voting = false;
         u.announced_running = false;
         if let Some(event) = u.match_event_at(now) {
             u.broadcast_events(&event);

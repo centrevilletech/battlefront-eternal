@@ -173,7 +173,9 @@ pub(in crate::app::battle) fn end_show(
     };
     let fraction = if fraction.is_finite() { fraction.clamp(0., 1.) } else { 0. };
     let age = (observed.tick.saturating_sub(decided) as f32 + fraction) / 60.;
-    let short = receiver.next_match.as_ref().is_some_and(|next| next.wait < FULL_RESULT_WAIT_MS);
+    // A vote opens when the short result is over.
+    let short = receiver.voting.ballot.is_some()
+        || receiver.next_match.as_ref().is_some_and(|next| next.wait < FULL_RESULT_WAIT_MS);
     Some(EndShow { won, age, short })
 }
 

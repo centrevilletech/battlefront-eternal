@@ -149,6 +149,13 @@ pub fn host_options_from_shell(cfg: &HostConfig) -> HostOptions {
     HostOptions {
         playlist,
         rotation_scenarios,
+        map_vote: match value(s, "mapVote") {
+            1 => bfe_online::vote::MapVote::Maps,
+            2 => bfe_online::vote::MapVote::PlayAgain,
+            3 => bfe_online::vote::MapVote::Random,
+            4 => bfe_online::vote::MapVote::Both,
+            _ => bfe_online::vote::MapVote::Off,
+        },
         bots: Some(bots.to_string()),
         // At the game's own 16 nothing is written, so a host left at the game's settings sends the
         // battle query it always sent.
@@ -4699,6 +4706,16 @@ mod multiplayer_form_tests {
         cfg.playlist = vec![PlaylistEntry::new("hill", Some("cw"))];
         let plain = host_options_from_shell(&cfg).to_server_config_json(Path::new("."), Path::new("."), 18451, "");
         assert!(plain.get("rotationScenarios").is_none());
+        assert!(plain.get("mapVote").is_none());
+        for (i, name) in [(1, "maps"), (2, "playAgain"), (3, "random"), (4, "both")] {
+            set(&mut cfg.settings, "mapVote", i);
+            let host = host_options_from_shell(&cfg);
+            let saved = host.to_server_config_json(Path::new("."), Path::new("."), 18451, "");
+            assert_eq!(saved["mapVote"], name);
+            let server = bfe_server::config::ServerConfig::from_json_value(&saved).unwrap();
+            assert_eq!(server.map_vote, host.map_vote);
+            assert_eq!(server.to_json_value()["mapVote"], name);
+        }
     }
 
     #[test]

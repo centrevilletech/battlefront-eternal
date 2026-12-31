@@ -6,6 +6,8 @@ import { SpectatorScores } from "spectator-scores.slint";
 import { Theme, ControlState, MenuSound } from "theme.slint";
 import { Motion } from "motion.slint";
 import { ListEntry } from "components/list.slint";
+import { VoteModel, VotePanel } from "components/map-vote.slint";
+export { VoteModel, VoteCard, VoteButton } from "components/map-vote.slint";
 import { TouchControls, TouchModel, TouchButtonItem } from "components/touch-controls.slint";
 import {
     MenuRowItem,
@@ -266,7 +268,9 @@ export component GameUi inherits Window {
             && y < theme-picker.y + theme-picker.height + (root.theme-picker-open ? 3 * Theme.list-row-height + 8px : 0px);
     }
 
+    out property <int> vote-columns: root.width >= root.height * 1.18 ? 3 : 2;
     public function controls-at(x: length, y: length) -> bool {
+        if (VoteModel.active && (!VoteModel.scores || (x < root.width * 0.33 && y < root.height * 0.075))) { return true; }
         if (root.gameplay) {
             return battle-screen.controls-at(x, y);
         }
@@ -610,6 +614,10 @@ export component GameUi inherits Window {
     }
     if TouchModel.visible && root.gameplay && root.render-pass == 0: TouchControls {
         x: 0px; y: 0px; width: root.width; height: root.height;
+    }
+    if VoteModel.active && root.render-pass != 1: VotePanel {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        columns: root.vote-columns;
     }
     if root.pad-cursor && root.render-pass != 1: Rectangle {
         x: root.pad-x - 5px; y: root.pad-y - 5px;

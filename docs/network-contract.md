@@ -54,13 +54,41 @@ adds an optional `scenario` object to the existing reliable `match` event.
 It holds only `displayName` and `label` strings, both optional. Joining
 during the results screen gets the same object with the remaining delay.
 An empty object requests the standard map name and rule summary. Plain
-rotations omit the object. Players still need matching simulation revisions.
+rotations without voting omit the object. Players still need matching simulation revisions.
 Protocol 5 readers that ignore unknown fields continue to follow `query`
 and `delayMs`. On a valid match event the client skips the caption if its
 fields are malformed or the event exceeds 4 KiB. The usual message size
 limit still applies. The existing `heroes` and
 `limit` query fields carry the effective Battlefront II overrides. There
 is no change to the handshake, match token, simulation or player input.
+
+### Optional map votes
+
+[Voting](native-server.md#voting-for-the-next-map) uses reliable, ordered
+Events JSON. Both messages have a `type` and a `vote` object. Neither changes
+admission, the simulation revision or any binary packet. Older readers
+ignore unknown events and still follow the single `match` announcement.
+Clients send nothing until they have received an offer and the player acts.
+
+- `map-ballot` from the authority carries the current match token in
+  `round`, a one-based `set`, milliseconds `left` and `counts`. The first
+  update per connection and set includes `offer` with `cards`, optional
+  `again`, `random` and remaining `refreshes`. Each card carries an entry
+  `id`, a display-only battle query and `labels`. The nine `counts.votes`
+  slots are six cards, Other Scenarios, Play Again and Random.
+  `counts.yours` acknowledges only the recipient's choice. The server
+  coalesces changes at 100 ms intervals. A set lasts up to six seconds.
+  A client accepts up to sixty.
+  Once every player NEXT would wait for has answered, the server reduces `left` to
+  at most two seconds, even when abstentions leave the counts unchanged.
+  The `match` event closes the poll and names the winner.
+  Updates are bounded to 24 KiB. No images or voter lists cross the wire.
+- `map-vote` from the player carries `round`, `set`, an increasing positive
+  `serial` and `choice` (for example `{"entry":2}`, `"other"`, `"again"`,
+  `"random"` or `"abstain"`). The server ignores commands over 256 bytes,
+  unavailable choices, expired votes, old sets and superseded serials.
+  Each vote belongs to its authenticated connection. The server selects
+  the actual query and rules from its own rotation.
 
 The [optional gameplay rules](native-server.md#optional-gameplay-rules) that
 are on travel in the same query, one `<name>=1` each, in `/info`, the LAN reply,
