@@ -695,14 +695,17 @@ centre has a floor up to two ordinary drops below. They steer in the air by
 that floor. A landing beyond the reach of one jump must also be clear of the
 planning barriers, with a consistent floor on the way. When pursuing an enemy
 flag carrier, they treat a rail too high to step onto as a takeoff point too.
-In Enhanced, a soldier pressed against a ledge up to 1.25 m high jumps onto it
-if the floor stays raised across the landing, or goes on from the ledge, as
+In Enhanced flag battles, a soldier pressed against a ledge up to 1.25 m high
+jumps onto it if the floor stays raised across the landing or continues as
 stairs do behind the parapet of a courtyard in Mos Eisley. He does so too where
 a sloping base stops him without a wall contact, as outside the rims on Kamino.
 The check covers six metres in the jump's direction, also beyond a nearer
-waypoint. If the jump gets nowhere he steps aside before trying again. In
-Classic these courtyards hold bots, as in the original game.
-In Enhanced, a step round a wall goes to the side whose floor runs on without a
+waypoint. In other Enhanced battles the low ledge check still needs wall
+contact and follows the floor only to the next point or six metres, whichever
+is nearer. If the jump gets nowhere the soldier steps aside before trying again.
+Classic keeps its existing movement.
+
+In Enhanced flag battles a step round a wall prefers a side without a
 ledge higher than a step. On Kamino bots who pressed on a wall at a platform's
 edge stepped over its rim, onto a slope outside that no route leads from. With
 ledges or drops on the other side too, the step is taken as before.

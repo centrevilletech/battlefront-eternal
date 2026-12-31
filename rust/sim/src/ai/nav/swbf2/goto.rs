@@ -183,6 +183,8 @@ fn ledge_ahead(
     pos: Vec3,
     ux: f64,
     uz: f64,
+    to_len: f64,
+    flag_battle: bool,
 ) -> bool {
     const LANDING: [f64; 6] = [1.5, 2.0, 3.0, 4.0, 5.0, 6.0];
     if !world.corner_room(LEDGE_RAYS) {
@@ -190,7 +192,8 @@ fn ledge_ahead(
     }
     let mut raised = |d: f64| {
         let p = Vec3::new(pos.x + ux * d, pos.y, pos.z + uz * d);
-        world.ledge_floor(p).filter(|f| {
+        let floor = if flag_battle { world.ledge_floor(p) } else { world.corner_floor(p) };
+        floor.filter(|f| {
             let rise = f.y - pos.y;
             rise > crate::movement::soldier::STEP_HEIGHT && rise <= LEDGE_JUMP_HEIGHT
         })
@@ -203,7 +206,7 @@ fn ledge_ahead(
     };
     deck || ledge.is_some_and(|top| {
         // The jump can carry the soldier past a nearby waypoint.
-        let reach = LANDING[5];
+        let reach = if flag_battle { LANDING[5] } else { v8math::min(to_len, LANDING[5]) };
         floor_run(
             world,
             top,
@@ -1377,6 +1380,7 @@ impl super::super::route::MapNavigation {
             return;
         }
         let req = self.common.controls[control].request;
+        let flag_battle = self.swbf2.as_ref().is_some_and(|state| state.flag_battle);
         let walking = self.common.controls[control].executor.as_ref().is_some_and(|e| !e.hold);
         let Some(wp_slot) = self
             .swbf2
@@ -1443,7 +1447,7 @@ impl super::super::route::MapNavigation {
             // that produces no horizontal wall-avoidance vector. In Enhanced,
             // when a walking soldier makes no forward progress toward his waypoint,
             // still test for a jumpable ledge ahead.
-            let stalled_forward = walking
+            let stalled_forward = flag_battle && walking
                 && !wp_slot.leapt
                 && unit.kind == kind::SOLDIER
                 && world.can_jump_ledge(unit)
@@ -1452,7 +1456,7 @@ impl super::super::route::MapNavigation {
                 wp_slot.pressed += dt;
                 if wp_slot.pressed >= WALL_PRESS_TRIGGER {
                     wp_slot.pressed = 0.0;
-                    if ledge_ahead(world, pos, ux, uz) {
+                    if ledge_ahead(world, pos, ux, uz, to_len, flag_battle) {
                         wp_slot.leapt = true;
                         self.swbf2
                             .as_mut()
@@ -1487,7 +1491,7 @@ impl super::super::route::MapNavigation {
         if !wp_slot.leapt
             && unit.kind == kind::SOLDIER
             && world.can_jump_ledge(unit)
-            && ledge_ahead(world, pos, ux, uz)
+            && ledge_ahead(world, pos, ux, uz, to_len, flag_battle)
         {
             wp_slot.pressed = 0.0;
             wp_slot.leapt = true;
@@ -1524,7 +1528,7 @@ impl super::super::route::MapNavigation {
                     return;
                 }
             },
-            DropCheck::Clear | DropCheck::Unseen if world.keeps_off_ledges(unit) => {
+            DropCheck::Clear | DropCheck::Unseen if flag_battle && world.keeps_off_ledges(unit) => {
                 // Over a rim he would stand where no route leads on.
                 if !world.corner_room(DETOUR_RAYS) { return; }
                 if !sidestep_level(world, pos, toward(chosen)) {

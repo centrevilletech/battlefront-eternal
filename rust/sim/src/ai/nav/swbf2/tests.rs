@@ -4519,9 +4519,10 @@ fn a_sidestep_keeps_off_a_drop_and_the_walk_plans_again_after_it() {
 /// On Kamino soldiers who pressed on a wall by a platform's edge stepped over its rim, onto a slope no route leads from.
 #[test]
 fn an_enhanced_sidestep_keeps_off_a_raised_rim() {
-    let side = |rims, pits: Vec<[f64; 4]>| {
+    let side = |flags, rims, pits: Vec<[f64; 4]>| {
         let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
         let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        nav.swbf2.as_mut().unwrap().flag_battle = flags;
         let mut world = TestWorld::new(71);
         world.rims = rims;
         world.pits = pits;
@@ -4536,11 +4537,12 @@ fn an_enhanced_sidestep_keeps_off_a_raised_rim() {
             (target.x < -0.5 && v8math::abs(target.z) > 1.).then(|| target.z.signum())
         })
     };
-    assert_eq!(side(None, vec![]), Some(1.), "Classic looks for drops only");
-    assert_eq!(side(Some([false, false]), vec![]), Some(1.));
-    assert_eq!(side(Some([true, false]), vec![]), Some(-1.), "a rim to the north: the step goes south");
-    assert_eq!(side(Some([true, true]), vec![]), Some(1.), "rims on both sides: a step is better than none");
-    assert_eq!(side(Some([true, false]), vec![[-10., -10., 10., -1.]]), Some(1.), "a rim is better than a drop");
+    assert_eq!(side(true, None, vec![]), Some(1.), "Classic looks for drops only");
+    assert_eq!(side(true, Some([false, false]), vec![]), Some(1.));
+    assert_eq!(side(true, Some([true, false]), vec![]), Some(-1.), "a rim to the north: the step goes south");
+    assert_eq!(side(true, Some([true, true]), vec![]), Some(1.), "rims on both sides: a step is better than none");
+    assert_eq!(side(true, Some([true, false]), vec![[-10., -10., 10., -1.]]), Some(1.), "a rim is better than a drop");
+    assert_eq!(side(false, Some([true, false]), vec![]), Some(1.), "without flags the usual sidestep stands");
 }
 
 /// A rule of ours: a fight's straight slide (a direct walk) that would take a soldier off a drop is not made; the
@@ -4731,9 +4733,10 @@ fn reissuing_follow_for_the_same_live_target_preserves_the_walk_and_stall_clock(
 
 #[test]
 fn an_enhanced_soldier_jumps_a_higher_or_sloped_foot_parapet_while_classic_does_not() {
-    let jumps = |enhanced: bool, height: f64, wall_contact: bool, pit: bool, stairs: bool| {
+    let jumps = |flags, enhanced: bool, height: f64, wall_contact: bool, pit: bool, stairs: bool| {
         let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
         let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        nav.swbf2.as_mut().unwrap().flag_battle = flags;
         let mut world = TestWorld::new(81);
         world.carrier = enhanced;
         world.ledge = Some(height);
@@ -4756,19 +4759,24 @@ fn an_enhanced_soldier_jumps_a_higher_or_sloped_foot_parapet_while_classic_does_
         })
     };
     // Sloped-foot stall (no horizontal avoidance normal) before a parapet with stairs behind.
-    assert!(jumps(true, 0.6, false, false, true), "Enhanced jumps a sloped-foot parapet");
-    assert!(!jumps(false, 0.6, false, false, true), "Classic keeps sloped-foot courtyards");
-    assert!(!jumps(true, 0.6, false, true, true), "never jumps into a pit");
+    assert!(jumps(true, true, 0.6, false, false, true), "Enhanced jumps a sloped-foot parapet");
+    assert!(!jumps(true, false, 0.6, false, false, true), "Classic keeps sloped-foot courtyards");
+    assert!(!jumps(true, true, 0.6, false, true, true), "never jumps into a pit");
     // Higher parapet (1.0 m > 0.65 m step probe, within jump height).
-    assert!(jumps(true, 1.0, true, false, true), "Enhanced jumps a 1.0 m parapet");
-    assert!(jumps(true, 1.0, false, false, true), "Enhanced jumps a 1.0 m sloped-foot parapet");
-    assert!(!jumps(false, 1.0, true, false, true), "Classic does not jump a 1.0 m parapet");
+    assert!(jumps(true, true, 1.0, true, false, true), "Enhanced jumps a 1.0 m parapet");
+    assert!(jumps(true, true, 1.0, false, false, true), "Enhanced jumps a 1.0 m sloped-foot parapet");
+    assert!(!jumps(true, false, 1.0, true, false, true), "Classic does not jump a 1.0 m parapet");
+    // Without flags the original Enhanced jump still needs wall contact and a low ledge.
+    assert!(jumps(false, true, 0.6, true, false, true));
+    assert!(!jumps(false, true, 1.0, true, false, true));
+    assert!(!jumps(false, true, 0.6, false, false, true));
 }
 
 #[test]
 fn a_short_waypoint_does_not_hide_a_drop_beyond_a_parapet() {
     let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
     let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    nav.swbf2.as_mut().unwrap().flag_battle = true;
     let mut world = TestWorld::new(84);
     world.carrier = true;
     world.ledge = Some(1.0);

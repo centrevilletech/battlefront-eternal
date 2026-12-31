@@ -121,9 +121,9 @@ update before joining.
 **Flag bots after Preview 508.** From `bfe-sim-71`, Battlefront II flag bots
 plan a carrier's way through rooms they turned back from before. In Enhanced
 flag battles on the ground their routes leave out an open arc of the planning
-graph that barriers shut, as at the gate on Mustafar. In every Enhanced battle
-bots keep their steps round a wall off raised rims and jump ledges up to
-1.25 m. This changes bot decisions on the host only. The wire layout is
+graph that barriers shut, as at the gate on Mustafar. In Enhanced flag battles
+bots try to step around walls without climbing raised rims, and soldiers can
+jump ledges up to 1.25 m. This changes bot decisions on the host only. The wire layout is
 unchanged.
 
 **Ground vehicles and riders after Preview 507.** These changes affect
