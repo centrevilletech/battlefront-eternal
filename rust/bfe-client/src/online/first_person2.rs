@@ -1430,6 +1430,7 @@ impl Prepared {
             poses: Poses::new(), rendered: false, last_flash: None,
             predicted: false,
             predicted_throw: None,
+            stealth_serial: 0,
             last_world_tick: None,
             motion_time: std::array::from_fn(|i| self.camera_motions[i].time.iter().sum()),
             cloak_fade: 0.0,
@@ -2333,6 +2334,8 @@ pub struct Views {
     predicted: bool,
     /// The thrown weapon whose throw is under way in the prediction.
     predicted_throw: Option<usize>,
+    /// The last stealth field switched on that the arms have shown (`Replay::stealth_serial`).
+    stealth_serial: u32,
     last_world_tick: Option<f64>,
     motion_time: [f64; 7],
     cloak_fade: f64,
@@ -2955,12 +2958,25 @@ impl Views {
 
     /// Observe predicted 2005 soldier ticks when prediction is active, falling back to
     /// authoritative `observe` when unpredicted (e.g. local Space hangar or replay playback).
+    /// The arms play the field's fire clip as it is switched on. It sends no
+    /// round, so it has no muzzle flash. The arms are observed more than once
+    /// in a frame; `serial` tells one press from the next.
+    fn switch_stealth_on(&mut self, serial: u32, device: Option<super::replay::StealthDevice>) {
+        if std::mem::replace(&mut self.stealth_serial, serial) == serial { return; }
+        let (Some(device), Some(binding)) = (device, self.active_class) else { return };
+        let Some(meta) = self.weapons.get(device.def) else { return };
+        let act = ActionEvent::Shoot { weapon: device.def, set: meta.set, no_fire_anim: meta.no_fire_anim };
+        self.controller.apply_event(act, &self.banks[binding.bank]);
+    }
+
     pub(crate) fn observe_predicted(
         &mut self,
         receiver: &Receiver,
         replay: &super::replay::Replay,
         guns: Option<&super::lightning::Guns>,
     ) {
+        let own = &receiver.own;
+        self.switch_stealth_on(replay.stealth_serial(), replay.stealth_cue(receiver, (own.id as u32, own.generation as u32), own.class));
         let Some((pred_tick, _)) = replay.swbf2_predicted_ticks() else {
             if self.predicted {
                 self.poses.clear();
@@ -5084,6 +5100,35 @@ mod tests {
                 assert!(view.controller.slot != SLOT_SHOOT || view.controller.time > time, "the throw began again at tick {tick}");
                 time = view.controller.time;
             }
+        }
+    }
+
+    /// The arms are observed twice in a frame, by the camera and as they are drawn.
+    #[test]
+    fn a_stealth_field_plays_its_devices_fire_clip_once_and_has_no_muzzle_flash() {
+        use super::super::replay::StealthDevice;
+        let mut view = fixture::admitted();
+        let mut receiver = Receiver::new(json!({}));
+        receiver.own = super::super::receiver::Own {
+            id: 6., generation: 3., class: 1, alive: true, tick: 40., ..Default::default()
+        };
+        receiver.own_fact[r::WEAPON] = 5.;
+        let device = StealthDevice { def: 0, weapon: 5, channel: 0 };
+        let mut time = 0.;
+        for tick in 45..=52u32 {
+            let pressed = tick == 48;
+            let serial = u32::from(tick >= 48);
+            let steps = [step_pose(f64::from(tick), [0.; 3], 0, None)];
+            for _ in 0..2 {
+                view.switch_stealth_on(serial, pressed.then_some(device));
+                view.observe_predicted_steps(&receiver, &steps, &[], [0.; 2], None, true, &[], None);
+            }
+            assert_eq!(view.controller.slot == SLOT_SHOOT, tick >= 48, "tick {tick}");
+            if tick >= 48 {
+                assert!(view.controller.time > time, "the clip began again at tick {tick}");
+                time = view.controller.time;
+            }
+            assert!(view.last_flash.is_none());
         }
     }
 

@@ -898,6 +898,13 @@ fn authored_look(def: &bfe_content::Value) -> serde_json::Value {
     }
     record
 }
+// The registry path ends with the field that supplied this round, including
+// for charge levels and award weapons. A secondary bolt is the visible
+// tracer paired with the primary round. Its fade is not a sniper effect.
+fn secondary_bolt(swbf2: bool, base: &str, path: &str) -> bool {
+    swbf2 && base == "bolt" && path.ends_with(r#""secondaryOrdnance"]"#)
+}
+
 /// The colour of a fading round's tracer, 0 to 255 a channel.
 fn rail_color(def: &bfe_content::Value) -> [f64; 3] {
     let rgb = ["LaserGlowColor", "LightColor"].iter().find_map(|key| channels(def, key)).unwrap_or_default();
@@ -1116,9 +1123,10 @@ impl Combat {
             // the Enhanced bolt, beam and sniper looks, drawn from them, step aside for it.
             let section = if base == "explosion" { "expc" } else { "ordc" };
             let modded = changes.class_look(section, class, BOLT_LOOK) || changes.picture(laser) || changes.picture("lightglow");
-            if swbf2 || modded {
-                row[s::STYLE_FLAGS] = f64::from(u32::from(swbf2) << sf::SWBF2 | u32::from(modded) << sf::CLASSIC);
-            }
+            let tracer = secondary_bolt(swbf2, base, path);
+            row[s::STYLE_FLAGS] = f64::from(
+                u32::from(swbf2) << sf::SWBF2 | u32::from(modded) << sf::CLASSIC | u32::from(tracer) << sf::TRACER,
+            );
             if modded && (base == "bolt" || base == "beam") {
                 super::mod_look(base, class);
             }
@@ -1164,7 +1172,7 @@ impl Combat {
             let enhanced_trail = stepped("rocket trail", (swbf2 && base == "missile").then(|| enhanced(ENHANCED_TRAIL, "TrailEffect")).flatten(), "TrailEffect");
             let enhanced_blast = stepped("rocket blast", (swbf2 && base == "explosion").then(|| enhanced(ENHANCED_BLAST, "Effect")).flatten(), "Effect");
             let fade_out_ticks = if base == "beam" { number(def, "FadeOutTime").max(0.) * 60. } else { 0. };
-            let rail = (!(swbf2 && base == "beam") && number(def, "FadeOutTime") > 0.)
+            let rail = (!(tracer || swbf2 && base == "beam") && number(def, "FadeOutTime") > 0.)
                 .then(|| (rail_color(def), number(def, "Velocity") * number(def, "LifeSpan")));
             styles.push(Style {
                 model: Model::new(content, bridge, textures, name, shadow_cascades)?,
@@ -3759,6 +3767,20 @@ mod tests {
         assert_eq!((channels(&def, "LightColor"), channels(&def, "LaserGlowColor"), channels(&def, "Effect")), (None, None, None));
         assert_eq!(color(&def, "LightColor"), [1.; 3]);
         assert_eq!(rail_color(&def), [120., 160., 255.]);
+    }
+
+    #[test]
+    fn only_the_secondary_bolt_is_a_tracer_in_the_combat_registry() {
+        let weapon = bfe_content::json::parse(r#"{"levels":[{
+            "ordnance":{"base":"bolt","Velocity":190,"LifeSpan":1,"FadeOutTime":0.4},
+            "secondaryOrdnance":{"base":"bolt","Velocity":160,"LifeSpan":0.15,"FadeOutTime":0.15}
+        }]}"#).unwrap();
+        let entries = bfe_content::registry::combat_registry(&weapon).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(!secondary_bolt(true, "bolt", &entries[0].0));
+        assert!(secondary_bolt(true, "bolt", &entries[1].0));
+        assert!(!secondary_bolt(false, "bolt", &entries[1].0));
+        assert!(!secondary_bolt(true, "beam", &entries[1].0));
     }
 
     #[test]

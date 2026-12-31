@@ -2572,3 +2572,74 @@ fn recorder_preload_scripts_and_answered_queries_work_for_globals_and_manifests(
     assert!(globals_res.is_ok(), "{globals_res:?}");
     assert!(addon_res.is_ok(), "{addon_res:?}");
 }
+
+/// What a mission uses of a script extension without asking for it is told: a call setup makes,
+/// calls in functions setup never runs, and the extension's table. A mission that asks first
+/// needs nothing, and its manifest says nothing.
+#[test]
+fn recorder_names_what_a_mission_needs_of_a_script_extension() {
+    let record = |name: &str, others: &[(&str, &[u8])]| {
+        let entry = fixture_bytes(&format!("{name}.luac"));
+        let mut scripts = vec![(name, entry.as_slice())];
+        scripts.extend_from_slice(others);
+        let lvl = build_synthetic_lvl(&scripts);
+        record_manifest_with_config(&ScriptArchive::parse(&lvl).unwrap(), name, RecorderOptions::default())
+    };
+    let required = record("32_extension_required", &[]).unwrap();
+    assert_eq!(required.extension_features, [
+        "reading a weapon's ammunition (GetWeaponAmmo)",
+        "setting a weapon's ammunition (SetWeaponAmmo)",
+        "changing the map's outer limits (SetWorldKillBounds)",
+        "its own loading screen (SetLoadDisplayLevel)",
+    ]);
+    let printed: serde_json::Value = serde_json::from_str(&required.to_json_pretty()).unwrap();
+    assert_eq!(printed["extension_features"], serde_json::json!(required.extension_features));
+    assert_eq!(record("32_extension_table", &[]).unwrap().extension_features,
+        ["reading the extension's settings (GameExt)"]);
+
+    let optional = record("32_extension_optional", &[]).unwrap();
+    assert!(optional.extension_features.is_empty(), "{:?}", optional.extension_features);
+    assert_eq!(optional.calls[0].args, [RecordedValue::String("SIDE\\harbor.lvl".into())], "the fallback is read");
+    assert!(!optional.to_json_pretty().contains("extension_features"), "other manifests stay as they were");
+
+    // Only a loaded definition supplies the missing function.
+    let ret = 27 | (1 << 15);
+    let body = synthetic_chunk(b"@empty", &[], &[ret]);
+    let own = synthetic_function(b"@own", &[b"SetWeaponAmmo"], &[34, 7, ret], 0, &[body]);
+    let entry = fixture_bytes("32_extension_required.luac");
+    let lvl = build_synthetic_lvl(&[("mission", &entry), ("own", &own)]);
+    let archive = ScriptArchive::parse(&lvl).unwrap();
+    assert_eq!(record_manifest(&archive, "mission").unwrap().extension_features, required.extension_features);
+    let options = RecorderOptions { preload_scripts: vec!["own".into()], ..Default::default() };
+    let brought = record_manifest_with_config(&archive, "mission", options).unwrap();
+    assert!(!brought.extension_features.iter().any(|f| f.contains("SetWeaponAmmo")), "{:?}", brought.extension_features);
+
+    let every = record("32_extension_every", &[]).unwrap().extension_features.join(" ");
+    for (function, _) in bfe_script::recorder::extension::FUNCTIONS {
+        assert!(every.contains(function), "{function}");
+    }
+    let error = record("32_extension_setup", &[]).unwrap_err().to_string();
+    assert!(error.contains("`GameExt'"), "tools/zero_mod2.py reads this: {error}");
+}
+
+#[test]
+fn optional_extension_calls_stay_optional_beside_other_missions() {
+    let every = fixture_bytes("32_extension_every.luac");
+    let ret = 27 | (1 << 15);
+    let jump = 20 | ((131071 + 2) << 6);
+    let call = 25 | (1 << 15) | (1 << 6);
+    // if type(GameExt) == "table" then SetWeaponAmmo() end
+    let by_type = synthetic_chunk(b"@type", &[b"type", b"GameExt", b"table", b"SetWeaponAmmo"], &[
+        5, 5 | (1 << 24) | (1 << 6), 25 | (2 << 15) | (2 << 6), 21 | (130 << 6), jump, 5 | (3 << 6), call, ret,
+    ]);
+    // if GetMissionName then GetMissionName() end
+    let by_name = synthetic_chunk(b"@name", &[b"GetMissionName"], &[5, 24, jump, 5, call, ret]);
+    let plain = synthetic_chunk(b"@plain", &[], &[ret]);
+    let lvl = build_synthetic_lvl(&[("type", &by_type), ("name", &by_name), ("plain", &plain), ("plain", &every), ("other", &every)]);
+    let archive = ScriptArchive::parse(&lvl).unwrap();
+    for script in ["type", "name", "plain"] {
+        let manifest = record_manifest(&archive, script).unwrap();
+        assert!(manifest.extension_features.is_empty(), "{script}: {:?}", manifest.extension_features);
+    }
+    assert!(!record_manifest(&archive, "other").unwrap().extension_features.is_empty());
+}

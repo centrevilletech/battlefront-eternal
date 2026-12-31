@@ -1,5 +1,8 @@
 //! One controller owns the local seat. gilrs reads evdev, Windows.Gaming.Input or IOKit
 //! and names buttons by position. Windows can also read PlayStation reports and XInput.
+//! macOS also reads extended gamepads through Game Controller.
+#[cfg(any(target_os = "macos", test))]
+mod apple;
 mod browser;
 pub(crate) mod rumble;
 mod settings;
@@ -167,7 +170,7 @@ impl From<sony::Change> for Input {
 
 /// One seat, one pad: whichever pad holds it, every other pad's events are ignored, so a pad
 /// presented twice (the PlayStation pad itself and a wrapper's or Steam's Xbox-style copy of
-/// it) never acts twice. On Windows the first standard device is provisional until used:
+/// it) never acts twice. On Windows and macOS the first standard device is provisional until used:
 /// a silent interface must not lock a working controller out of the seat.
 struct Devices {
     gilrs: Option<Gilrs>,
@@ -175,7 +178,11 @@ struct Devices {
     claimed: bool,
     #[cfg(windows)]
     xinput: Option<xinput::Windows>,
-    /// A PlayStation pad read from its own reports holds the seat (Windows).
+    #[cfg(target_os = "macos")]
+    apple: apple::Pads<apple::Handle>,
+    #[cfg(target_os = "macos")]
+    trace: apple::Trace,
+    /// Direct PlayStation reports (Windows) or Game Controller (macOS) own the seat.
     report_seat: bool,
     /// The player's choice: PlayStation pads read Direct (Windows only).
     direct: bool,
@@ -212,6 +219,12 @@ impl Devices {
                 eprintln!("Windows.Gaming.Input unavailable ({error}), listening for XInput");
                 None
             }
+            #[cfg(target_os = "macos")]
+            Err(_) => {
+                eprintln!("Controller IOKit unavailable, listening for GameController");
+                None
+            }
+            #[cfg(not(target_os = "macos"))]
             Err(error) => return Err(error.to_string()),
         };
         let mut devices = Self {
@@ -220,6 +233,10 @@ impl Devices {
             claimed: false,
             #[cfg(windows)]
             xinput,
+            #[cfg(target_os = "macos")]
+            apple: apple::Pads::new(),
+            #[cfg(target_os = "macos")]
+            trace: apple::Trace::default(),
             report_seat: false,
             direct,
             #[cfg(windows)]
@@ -240,6 +257,10 @@ impl Devices {
 
     /// How the seated pad is read, for the Options pages.
     fn path(&self) -> Option<&'static str> {
+        #[cfg(target_os = "macos")]
+        if self.seated() {
+            return Some(if self.report_seat { "GAME CONTROLLER" } else { "IOKIT" });
+        }
         if self.on_xinput() {
             return Some("XINPUT");
         }
@@ -433,6 +454,36 @@ impl Devices {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn poll_apple(&mut self, focused: bool, gameplay: bool) {
+        // Game Controller has no USB IDs. Leave filtered devices to gilrs,
+        // which can apply Steam Input's exact allow and ignore lists.
+        let filtered = [self.ignore.as_deref(), self.except.as_deref()]
+            .into_iter().flatten().any(|list| !list.trim().is_empty());
+        let pads = if filtered { Vec::new() } else { self.apple.samples() };
+        self.trace.context(focused, gameplay, filtered, pads.len());
+        if filtered {
+            return;
+        }
+        let selected = self.apple.update(pads, focused && !self.claimed,
+            self.seat.is_some(), &mut self.pending);
+        if let Some(face) = selected {
+            self.seat = None;
+            self.report_seat = true;
+            self.face = face;
+            self.name.clear();
+            self.clear_ff();
+            eprintln!("Controller GameController selected {face:?}");
+        } else if self.report_seat && !self.apple.active() {
+            self.report_seat = false;
+            eprintln!("Controller GameController disconnected");
+            self.attach_any();
+            if self.seat.is_some() {
+                self.pending.push_back(Input::Attached);
+            }
+        }
+    }
+
     fn clear_ff(&mut self) {
         if let Some(mut fx) = self.ff.take() {
             fx.stop_now();
@@ -450,7 +501,10 @@ impl Devices {
         let Some(gilrs) = &mut self.gilrs else { return };
         let pad = gilrs.gamepad(id);
         self.claimed = false;
+        #[cfg(not(target_os = "macos"))]
         eprintln!("Game controller connected: {}", pad.name());
+        #[cfg(target_os = "macos")]
+        eprintln!("Controller IOKit selected id={id}");
         self.face = Face::of(pad.vendor_id(), pad.name());
         self.name = pad.name().trim().to_owned();
         self.calibration = Default::default();
@@ -486,6 +540,10 @@ impl Devices {
             return Some(input);
         }
         while let Some(gilrs::Event { id, event, .. }) = self.gilrs.as_mut().and_then(Gilrs::next_event) {
+            #[cfg(target_os = "macos")]
+            if let Some(pads) = &self.gilrs {
+                self.trace.hid(pads.gamepad(id), id, event, self.seat == Some(id));
+            }
             if matches!(event, EventType::Disconnected) {
                 self.forget_lost(id);
             }
@@ -505,9 +563,9 @@ impl Devices {
                     return Some(Input::Detached);
                 }
                 // A second standard pad (including a Switch Pro layout) can
-                // answer first when Windows listed an idle interface first.
+                // answer first if the system listed an idle interface first.
                 EventType::ButtonPressed(button, _)
-                    if cfg!(windows) && focused && Some(id) != self.seat && !self.claimed && !self.on_xinput()
+                    if cfg!(any(windows, target_os = "macos")) && focused && Some(id) != self.seat && !self.claimed && !self.on_xinput()
                         && self.usable(id) =>
                 {
                     let raw = standard::Raw::Button(button, true);
@@ -1264,11 +1322,15 @@ impl StandaloneWindowApp {
             self.pad.battle_captions = None;
         }
         self.sync_pad_options();
+        #[cfg(target_os = "macos")]
+        let gameplay = self.pad_gameplay();
         let direct = self.pad.profile.tuning.playstation_direct;
         if let Some(devices) = self.pad.devices.as_mut() {
             devices.set_direct(direct);
             #[cfg(windows)]
             devices.poll_xinput(now, self.focused);
+            #[cfg(target_os = "macos")]
+            devices.poll_apple(self.focused, gameplay);
         }
         let raw_dt = now
             .duration_since(self.pad.last_frame)
@@ -1287,6 +1349,10 @@ impl StandaloneWindowApp {
             self.show_pad_browser();
         }
         while let Some(input) = self.pad.devices.as_mut().and_then(|d| d.next(self.focused)) {
+            #[cfg(target_os = "macos")]
+            if let Some(devices) = self.pad.devices.as_mut() {
+                devices.trace.delivered(input);
+            }
             match input {
                 Input::Button(key, down) => self.pad_button(key, down, el),
                 Input::Stick(i, v) => {
@@ -1667,7 +1733,17 @@ impl StandaloneWindowApp {
             AppState::Battle(b) => b.end_board(),
             _ => None,
         } {
-            if table { 17 } else { 18 }
+            // Online DONE is NEXT, while it can be pressed.
+            let next = match &self.state {
+                AppState::Battle(b) => b.end_board_next(),
+                _ => None,
+            };
+            match (table, next) {
+                (true, None) => 17,
+                (true, Some(true)) => 20,
+                (true, Some(false)) => 21,
+                _ => 18,
+            }
         } else {
             3
         };
@@ -1709,6 +1785,10 @@ impl StandaloneWindowApp {
                 format!("{lb} {shoulder} Tabs    D-pad Move    {a} Select    {b} Back")
             } else if mode == 17 {
                 format!("{a} Awards    {b} Done    {y_button} Details    {start} Pause    R stick Pointer")
+            } else if mode == 20 {
+                format!("{a} Awards    {b} Next    {y_button} Details    {start} Pause    R stick Pointer")
+            } else if mode == 21 {
+                format!("{a} Awards    {y_button} Details    {start} Pause    R stick Pointer")
             } else if mode == 18 {
                 format!("{b} Back    {start} Pause    R stick Pointer")
             } else if mode == 19 {

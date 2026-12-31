@@ -72,6 +72,8 @@ While a server waits to start, both games keep chat clear of the waiting line on
 
 Each draw borrows a battle observation from the recording. Health, stamina, map contacts, target bounds and equipment energy interpolate between adjacent 60 Hz samples. Deadlines and message expiry use simulation ticks. The observation supplies team scores, victory conditions, hero health and message audiences. A roster hero uses the ordinary health bar. A hero awarded during play uses the hero meter. Developers can drive the interface with a recorded sequence while the 2005 family is unavailable in the player menu.
 
+An awarded hero spends health over time. This alone leaves the screen clear. Online, the HUD measures that drain between the ticks that supplied the soldier’s health. Confirmed hits and the fade of the red edges follow the battle clock, even while the next health update is in transit.
+
 The Battlefront (2004) scoreboard moves the shared chat box to the strip above its board ([scoreboard.md](scoreboard.md)).
 
 The player list key opens the battle's boards, drawn in the selected look like the 2004 game's themed scoreboard, with the 2005 game's own elements: Team Stats (player points, kills, deaths and flags under the game's column pictures, each team's emblem and headline figure, and the awards), Personal Stats, and in a network battle the player list (name, team, kills and ping). The end of a battle shows them on black after the end display. The local Battlefront II scoreboard keeps the connected player’s profile name and team through death and redeployment. That player appears on the opening score page. In multiplayer, the player list, scoreboard, name tags and kill feed keep human player names through hero changes. Bots playing heroes use the localized hero name. Hero Assault scores each character by the points its mission adds to the killer’s team during the death callback. Team changes outside a death callback have no personal recipient.
@@ -96,11 +98,21 @@ The `battle_screens` example accepts a prepared root, a JSON observation sequenc
 
 In a vehicle the system icons are accompanied by the selected team's system names and hull percentages. Targeting a friendly ship switches the readout to that team. Destroyed components remain in their mission slots at zero hull. Mission objectives wrap at the current font's measured width. Only whole system rows that fit between the objectives, timers and lower target instruments are shown.
 
-In Battlefront II, a command post with `MapScale` set to zero stays off the small and expanded maps. The spawn map omits hidden auxiliary spawns and keeps deployment choices for the two player teams. A post can still appear without a number when its `HUDIndexDisplay` is off.
+In Battlefront II, a command post with `MapScale` set to zero stays off the small and expanded maps. The spawn map omits hidden auxiliary spawns and keeps deployment choices for the two player teams. A post can still appear without a number when its `HUDIndexDisplay` is off. The expanded map of a shipped battle prints the game's own numbers: the post's HUD index, or its place in the mission counted from zero. On added maps, a post without a positive HUD index takes the lowest free number in mission order, the expanded map and numbered captions use the same number, and deployment captions and capture messages use the post's display name or its localized place name when available.
+
+On the Battlefront II minimap and expanded map, a command post pulses toward the colour of the team neutralizing or capturing it once a second. An interrupted capture can leave a partly filled gauge. The warning stops while nobody is moving the gauge.
+
+Battlefront II uses the mission's `mapbounds` box to place the map picture. Without that box, the map centres on the extent of the placed command posts and adds 100 metres at each end of the longer axis to make a square.
+
+When the mission requests a half turn of the map picture with `SetMapNorthAngle(180)`, deployment and both in-game maps share the turned picture. The marker coordinates and headings stay in world space.
 
 The small map stays centred on the player and turns with their heading. Terrain, contacts and the north mark turn together under the upright field-of-view cone. Up to 128 contacts inside the circle are drawn. Headings interpolate along the shortest arc. An equipment name appears on a change of slot and fades on the viewport's schedule. An empty round count uses the unlimited-ammunition mesh. The recording can supply an image for equipment without a dedicated HUD icon. The example uploads that image. A model silhouette must already have been projected when the recording was prepared.
 
 During play the reticle, target, gauges, radar, system grid and scores have first claim on the overlay batch. Up to four objectives share twelve text rows. Each visible objective gets a line before any continuation uses the draw budget. Up to three timers follow, with the countdown reserved before the label. The named system readout and the four most recent visible notices share the remaining space. Labels shrink to a nine-pixel minimum before shortening. Narrow strokes align with device pixels in small windows. The draw reports the number of omitted glyph layers and quads when it reaches a presentation budget.
+
+### The end countdown
+
+While one side holds every command post in Conquest, its players see **Victory in** and the other side **Defeat in**, with the seconds left. Taking a post back removes the countdown, and the next complete hold starts it over. In Battlefront it is the clock of the side without a post, drawn under the reinforcements. The server's flag for the losing side is the same for every player, so the client finds the player's side by its clock. In Battlefront II it is the timer the mission sets, drawn by the game's own victory and defeat groups at the right edge. If the mission also shows an objective clock, the countdown moves down one line to make room. The spawn page shows the same countdown in both games.
 
 ### Hero Assault observations
 

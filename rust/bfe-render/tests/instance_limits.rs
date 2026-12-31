@@ -886,6 +886,28 @@ fn original_velocity_admission_fills_the_scene_then_places_the_view() {
 }
 
 #[test]
+fn an_identity_two_bodies_share_supplies_no_motion() {
+    let mut r = synthetic_renderer(1024);
+    register_basic_draw_targets(&mut r);
+    let mut native = NativeMotion::new(&mut r.core).unwrap();
+    let mut frame = |ids: [f64; 3], moved: f64| {
+        for (i, id) in ids.into_iter().enumerate() {
+            write_record(&mut r.core.input, i, 0., 1, i as f64 * 10. + moved);
+            r.core.input[I::IN_RECORDS + i * I::REC_STRIDE + I::REC_MOTION_ID] = id;
+        }
+        native.prepare(&r.core, &mut r.motion, 3, true);
+        native.complete(true);
+        (native.count, r.motion.input[MO::IN_RECORDS + MO::REC_PREVIOUS_WORLD + 12])
+    };
+    // Each body follows its own last pose.
+    frame([5., 6., 7.], 0.);
+    assert_eq!(frame([5., 6., 7.], 1.), (3, 0.));
+    // The first two share an identity: only the third knows where it was.
+    frame([5., 5., 7.], 2.);
+    assert_eq!(frame([5., 5., 7.], 3.), (1, 22.));
+}
+
+#[test]
 fn a_shared_skin_palette_preserves_the_last_instances_previous_pose() {
     for extended in [false, true] {
         let mut r = synthetic_renderer(1024);

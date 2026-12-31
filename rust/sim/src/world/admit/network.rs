@@ -14,6 +14,11 @@ pub fn flight_ceiling(world: &World) -> Option<f64> {
     world.network.as_ref().map(|network| bodies::mission_ceiling(&network.content.battle.world))
 }
 
+/// The dedicated Battlefront II host sends one notice for the rounds of an infantry blast.
+pub(crate) fn group_infantry_fire(world: &World) -> bool {
+    world.network.as_ref().is_some_and(|network| network.options.family == bfe_family::GameFamily::Swbf2)
+}
+
 /// The most registry ids the battle's bodies may take so far.
 #[cfg(test)]
 pub(crate) fn body_ids(world: &World) -> Option<u32> {
@@ -965,6 +970,74 @@ mod tests {
             };
             context.world_network_admit(&files, &options).unwrap();
             assert_eq!(context.owned(|w| crate::units::f3::spawn_protection_seconds_in(&w.units)).unwrap(), seconds);
+        }
+    }
+
+    #[test]
+    fn conquest_reinforcements_scale_starting_counts_in_local_and_hosted_2004_battles() {
+        let Ok(root) = std::env::var("BFE_CONTENT_DIR") else {
+            return;
+        };
+        for (map, side) in [("end1", "all"), ("nab2", "rep"), ("bes1", "all"), ("hot1", "all")] {
+            let mut baseline = None;
+            for pct in [100u32, 50, 200] {
+                let norm = crate::world::admit::normalize_reinforcement_percent(Some(pct));
+                for hosted in [false, true] {
+                    let files = DirFiles::new(root.clone(), bfe_family::GameFamily::Swbf1);
+                    let context = Context::new();
+                    let options = Options {
+                        family: bfe_family::GameFamily::Swbf1,
+                        map: map.into(),
+                        side: side.into(),
+                        enhanced: true,
+                        seed: 1,
+                        bots: crate::world::admit::Bots {
+                            tier: 3,
+                            reinforcement_percent: norm,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    if hosted {
+                        context.world_network_admit(&files, &options).unwrap();
+                    } else {
+                        context.world_admit(&files, &options).unwrap();
+                    }
+                    let (t1, t2, s1, s2, sp1, sp2, local, b1_rules, b2_rules) = context
+                        .owned(|w| {
+                            let b = &w.sim.store.battle;
+                            (
+                                b.reinforcements.at(1.0).unwrap_or(-1.0),
+                                b.reinforcements.at(2.0).unwrap_or(-1.0),
+                                b.start.at(1.0).unwrap_or(-1.0),
+                                b.start.at(2.0).unwrap_or(-1.0),
+                                w.sim.store.spawning.teams.get(1).map(|t| t.tickets),
+                                w.sim.store.spawning.teams.get(2).map(|t| t.tickets),
+                                b.reinforcements.at(3.0),
+                                b.bleed_rules.get(1.0).cloned().unwrap_or_default(),
+                                b.bleed_rules.get(2.0).cloned().unwrap_or_default(),
+                            )
+                        })
+                        .unwrap();
+                    assert_eq!((t1, t2), (s1, s2), "{map} pct={pct} hosted={hosted}");
+                    if pct == 100 && !hosted {
+                        baseline = Some((t1, t2));
+                    }
+                    let (b1, b2) = baseline.unwrap();
+                    let e1 = crate::world::admit::rows::battle::scale_reinforcements(b1, norm);
+                    let e2 = crate::world::admit::rows::battle::scale_reinforcements(b2, norm);
+                    assert_eq!((t1, t2), (e1, e2), "{map} pct={pct} hosted={hosted}");
+                    if norm.is_some() {
+                        assert_eq!((sp1, sp2), (Some(e1), Some(e2)), "spawning tickets {map} pct={pct} hosted={hosted}");
+                    }
+                    if let Some(local_count) = local {
+                        assert_eq!(local_count, 2147483647.0, "locals unchanged on {map} pct={pct}");
+                    }
+                    eprintln!(
+                        "reinf_measure map={map} side={side} hosted={hosted} pct={pct} team1={t1} team2={t2} local={local:?} bleed1={b1_rules:?} bleed2={b2_rules:?}"
+                    );
+                }
+            }
         }
     }
 

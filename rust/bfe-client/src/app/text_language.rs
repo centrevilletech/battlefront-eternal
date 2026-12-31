@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
+use bfe_online::gameplay_rules::Rule;
 use bfe_render::hud_model2::catalog::{self, Catalog};
 
 type Dictionary = HashMap<String, String>;
@@ -43,6 +44,12 @@ pub(crate) fn scenario_rule(heroes: Option<bool>, captures: Option<u32>) -> Stri
         (_, Some(score)) => format!("{} {score}", caption("First to")),
         _ => String::new(),
     }
+}
+
+/// The optional gameplay rules named, each on or off, in the menu's language.
+pub(crate) fn gameplay_rules(rules: impl IntoIterator<Item = (Rule, bool)>) -> String {
+    let named = |(rule, on): (Rule, bool)| format!("{}: {}", caption(rule.label()), caption(if on { "On" } else { "Off" }));
+    rules.into_iter().map(named).collect::<Vec<_>>().join(" · ")
 }
 
 /// A key's name as German keyboards print it.
@@ -124,11 +131,49 @@ mod tests {
     }
 
     #[test]
+    fn every_gameplay_rule_is_translated_in_both_catalogues() {
+        for raw in [include_str!("catalogue-de.json"), include_str!("catalogue-fr.json")] {
+            let map: Dictionary = serde_json::from_str(raw).unwrap();
+            let rules = Rule::ALL.into_iter().flat_map(|rule| [rule.label().to_string(), rule.label().to_uppercase(), rule.help().to_string()]);
+            for key in rules.chain(["SERVER RULES", "On", "Off", "(host)"].map(String::from)) {
+                assert!(map.get(&key).is_some_and(|text| *text != key), "{key}");
+            }
+        }
+        assert_eq!(gameplay_rules([(Rule::ControllerAimAssist, true)]), "Controller Aim Assist: On");
+        assert_eq!(gameplay_rules([]), "");
+    }
+
+    #[test]
     fn german_keys_carry_their_german_names() {
         assert_eq!(german_key("CONTROL"), Some("STRG"));
         assert_eq!(german_key("PAGE UP"), Some("BILD AUF"));
         assert_eq!(german_key("LEFT"), Some("PFEIL LINKS"));
         assert_eq!(german_key("W"), None, "a letter is its own name");
+    }
+
+    #[test]
+    fn the_foot_camera_row_and_its_help_are_translated_in_both_catalogues() {
+        let mut settings = bfe_interface::Settings::new();
+        for look in ["enhanced", "classic"] {
+            settings.set("footCamera", look);
+            let help = bfe_interface::option_note("footCamera", &settings, &HashMap::new(), true, None);
+            assert!(help.contains("2004 ONLY"), "{help}");
+            for (index, text) in [0, 1].into_iter().flat_map(|index| [(index, help.as_str()), (index, "ON-FOOT CAMERA")]) {
+                assert_ne!(translated(index, text), text, "missing translation for {text}");
+            }
+        }
+    }
+
+    // The Host page is left out: most of its own help has no translation yet.
+    #[test]
+    fn every_battle_setting_help_line_is_translated_in_both_catalogues() {
+        use bfe_shell::screens::match_pages::{Page, CONTROLS};
+        for raw in [include_str!("catalogue-de.json"), include_str!("catalogue-fr.json")] {
+            let map: Dictionary = serde_json::from_str(raw).unwrap();
+            for control in CONTROLS.iter().filter(|control| control.page != Page::Host) {
+                assert!(map.get(control.help).is_some_and(|v| !v.is_empty()), "missing translation for {}", control.help);
+            }
+        }
     }
 
     #[test]

@@ -707,6 +707,10 @@ pub fn describe_server(
         Some(seconds @ 1..=30) if seconds != 15 => chips.push(format!("SPAWN WAVES {seconds} S")),
         _ => {}
     }
+    // The optional gameplay rules its battle is played by.
+    for rule in crate::gameplay_rules::in_query(server.query.as_deref().unwrap_or_default()) {
+        chips.push(rule.label().to_uppercase());
+    }
     if !server.mods.is_empty() {
         chips.push("MODS".to_string());
     }
@@ -826,6 +830,19 @@ mod join_tests {
 
     fn row(text: &str) -> ServerEntry {
         serde_json::from_str(text).unwrap()
+    }
+
+    // GAME INFO names an optional gameplay rule only while the server's battle has it on.
+    #[test]
+    fn game_info_names_the_optional_gameplay_rules_that_are_on() {
+        for rule in crate::gameplay_rules::Rule::ALL {
+            let label = rule.label().to_uppercase();
+            for (query, on) in [("", false), ("?map=nab2", false), (&format!("?map=nab2&{}=1", rule.key()), true), (&format!("?map=nab2&{}=0", rule.key()), false)] {
+                let server = row(&serde_json::json!({"id": "a", "battle": {"map": "nab2"}, "query": query}).to_string());
+                let info = describe_server(&server, &[], &ServerContract::current());
+                assert_eq!(info.chips.contains(&label), on, "{query}");
+            }
+        }
     }
 
     // GAME INFO says the host's damage rules a server announces, and nothing for one that does not.

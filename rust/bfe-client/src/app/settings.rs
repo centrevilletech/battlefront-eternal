@@ -249,6 +249,8 @@ pub enum CareerRecord {
     /// Not added: no frame has shown the local player with a medal yet.
     #[default]
     Pending,
+    /// Fake Console supplies were requested. This match never writes medals.
+    Assisted,
     /// Added; the profile not yet written (tried again after `wait` frames).
     Unsaved { wait: u16 },
     Saved,
@@ -475,6 +477,7 @@ impl PersistedPlayerSettings {
         self.pause_kv.remove("gameplayTips");
         self.pause_kv.remove("killFeed");
         self.pause_kv.remove("chatDuration");
+        self.pause_kv.remove("footCamera");
         self.pause_kv.remove("utilityBindings");
         self.pause_kv.extend(Self::interface_to_pause_kv(interface, &self.shell));
     }
@@ -1763,6 +1766,24 @@ mod tests {
             assert_eq!(saved.interface.get_string("shadows"), "medium");
             assert_eq!(saved.player.values.contains_key("chatDuration"), value == "long");
             assert_eq!(saved.player.pause_kv.contains_key("chatDuration"), value == "long");
+        }
+        fs::remove_dir_all(paths.user_data_dir).unwrap();
+    }
+
+    #[test]
+    fn the_on_foot_camera_is_saved_and_its_default_leaves_nothing_behind() {
+        let paths = test_paths();
+        let mut app = ShellApp::new(bfe_shell::data::ShellData::default(), None);
+        assert_eq!(AppSettingsStore::load(paths.clone()).interface.get_string("footCamera"), "enhanced");
+        for value in ["classic", "enhanced", "classic"] {
+            let mut store = AppSettingsStore::load(paths.clone());
+            let mut page = store.interface.clone();
+            page.set("footCamera", value);
+            assert!(store.capture_from_interface_settings(&page, &mut app).unwrap());
+            let saved = AppSettingsStore::load(paths.clone());
+            assert_eq!(saved.interface.get_string("footCamera"), value);
+            assert_eq!(saved.player.values.contains_key("footCamera"), value == "classic");
+            assert_eq!(saved.player.pause_kv.contains_key("footCamera"), value == "classic");
         }
         fs::remove_dir_all(paths.user_data_dir).unwrap();
     }

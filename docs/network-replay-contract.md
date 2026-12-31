@@ -80,6 +80,16 @@ Every authoritative snapshot emitted at `simTick` contains:
         - Re-simulate all buffered local inputs with `seq > lastProcessedInputSeq` through the shared movement & weapon step function (`rust/sim`).
         - Accumulate visual smoothing offset (`visualErrorOffset`) so the camera/mesh interpolates smoothly over `50 to 100ms` without affecting simulation coordinates.
 
+3. **When the connection goes silent** (`rust/bfe-client/src/online/input.rs`, both games):
+   - The server releases a player's keys when it has received nothing from him for more than `500 ms`.
+   - The client makes a soldier on foot stand still, on screen and in the commands sent, when nothing has arrived from the server for more than `46` ticks (`767 ms`). Only movement, jumps and rolls stop. He moves again with the first state that arrives.
+   - It starts that late on purpose. In a gap of up to `600 ms` most of what he walks is right, and stopping him would move him more than it saves.
+   - Silence is timed from the last arrival, not from the estimated server tick. A stalled server gives up ticks, which leaves that estimate too high for a few seconds.
+   - While only his own packets are lost, states still arrive and each corrects him a little. This rule does not apply then. It never applies to vehicles, turrets, ships, remotes and local battles.
+   - Triggers are not touched. The server refuses a press stamped more than `30` ticks ago, so a press made early in a long gap is lost. A gun held through a long gap is let go by the server, and fires again when the player presses again. Rounds he sees himself fire in such a gap may never have been fired.
+   - The tests play this on flat ground at one fixed delay, with gaps of `400 ms` to `3 s` in both directions and in each alone.
+   - For input timing, the client skips acknowledgements that waited more than `250 ms` at the other end. If three such waits span at least two seconds with no shorter one between them, it uses them again. Transport timing still counts every sample with at most `40 ms` taken off. The server's [ping limit and rewind rules](dedicated-fair-play.md) are unchanged.
+
 ---
 
 ## 4. Replay Log & Verification Harness

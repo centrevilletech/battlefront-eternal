@@ -9,7 +9,11 @@ pub const AGAIN: usize = OTHER + 1;
 pub const RANDOM: usize = AGAIN + 1;
 pub const SLOTS: usize = RANDOM + 1;
 pub const REFRESHES: u8 = 2;
-pub const VOTE_MS: u32 = 8_000;
+/// A set of cards. With the three seconds the winner is announced for, a vote takes about as
+/// long as the results stay up without one.
+pub const VOTE_MS: u32 = 6_000;
+/// The longest set a player follows: a server may give more time than this version does.
+pub const LONGEST_MS: u32 = 60_000;
 pub const MAX_BYTES: usize = 24 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -122,8 +126,6 @@ pub struct Update {
     pub counts: Counts,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offer: Option<Offer>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub winner: Option<Card>,
 }
 
 #[cfg(test)]
@@ -153,7 +155,6 @@ mod tests {
             left: VOTE_MS,
             counts: Counts::default(),
             offer: Some(offer.clone()),
-            winner: None,
         };
         let bytes = serde_json::to_vec(&serde_json::json!({"type":"map-ballot","vote":update})).unwrap();
         assert!(bytes.len() < MAX_BYTES);

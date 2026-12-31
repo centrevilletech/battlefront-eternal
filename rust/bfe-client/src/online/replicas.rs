@@ -17,7 +17,7 @@ use bfe_presentation::{
         unit_command as command, unit_command_kind as kind, unit_frame as f, unit_input as i, unit_limits as lim, unit_output as o, VERSION,
     },
     network_layout::{net_kind as k, net_record as r},
-    units::Units,
+    units::{Units, BODY_HEIGHT},
 };
 use bfe_render::instances as draw;
 use three::Matrix4;
@@ -517,8 +517,7 @@ impl Replicas {
                 }
             }
             row[draw::REC_BIND..draw::REC_BIND + 16].copy_from_slice(&actor.bind_matrix.elements);
-            row[draw::REC_SPHERE + 1] = 0.9;
-            row[draw::REC_SPHERE + 3] = 2.2;
+            row[draw::REC_SPHERE + 1] = BODY_HEIGHT;
             row[draw::REC_FLAGS] = 8.;
             row[draw::REC_RECEIVE_SHADOW] = 1.;
             row[draw::REC_LOOK] = 1.;
@@ -775,6 +774,11 @@ impl Replicas {
             weapon_classes[id as usize] = Some(held.len());
             held.push(model);
             held_names.push(name.to_string());
+        }
+        let longest = held.iter().flatten().flat_map(|m| &m.bounds).map(super::body_reach::from_origin).fold(0., bfe_pose::js_max);
+        for (name, model) in names.iter().zip(&models) {
+            crate::loading_work::frame().await;
+            super::body_reach::measure(content, &mut units, name, model.content, longest);
         }
         crate::loading_work::frame().await;
         bridge.r.core.state.reset();
@@ -1710,8 +1714,8 @@ impl Replicas {
     // The seated camera's final attachment still depends on this pose.
     fn pose_frame(&mut self) {
         if let Some(views) = self.combat.map_effects.tracked.as_ref() {
-            self.units.pose_frame_with_visibility(Some(&|center| {
-                views.eyes.iter().any(|eye| eye.frustum.intersects_sphere(center, 2.2))
+            self.units.pose_frame_with_visibility(Some(&|center, radius| {
+                views.eyes.iter().any(|eye| eye.frustum.intersects_sphere(center, radius))
             }));
         } else {
             self.units.pose_frame();
@@ -1793,12 +1797,13 @@ impl Replicas {
             if !slot.active { continue; }
             let input = &self.units.input[f::STRIDE + slot.actor * i::STRIDE..];
             let out = &self.units.output[slot.actor * o::STRIDE..];
+            let radius = self.units.body_radius(slot.actor);
             let visible = (0..6).all(|plane| {
                 let at = f::FRUSTUM + plane * 4;
                 self.units.input[at] * out[o::POSITION]
-                    + self.units.input[at + 1] * (out[o::POSITION + 1] + 0.9)
+                    + self.units.input[at + 1] * (out[o::POSITION + 1] + BODY_HEIGHT)
                     + self.units.input[at + 2] * out[o::POSITION + 2]
-                    + self.units.input[at + 3] >= -2.2
+                    + self.units.input[at + 3] >= -radius
             });
             let hidden_in_space = slot.identity.is_some_and(|id| self.hidden_crew.contains(&id));
             if visible && !hidden_in_space && slot.mount.is_none() && !slot.dead && slot.gone.is_none() && out[o::DEAD] == 0. && out[o::SHADOW_NEAR] != 0. {
@@ -2834,15 +2839,16 @@ impl Replicas {
         Some([world[12], world[13], world[14]])
     }
     // drawnKiller reads the killer's feet from his drawn
-    // actor root, not from the newest network row.
+    // actor root, not from the newest network row. Remote actors defer
+    // ROOT_WORLD updates until append_visible draws them, so while an actor
+    // is off-camera or newly rebound, fall back to its current posed feet
+    // and require the output row to belong to the queried life.
     pub fn drawn_feet(&self, id: u32, generation: u32) -> Option<[f64; 3]> {
         let slot = self
             .slots
             .iter()
             .find(|slot| slot.active && slot.identity == Some((id, generation)))?;
-        let root = slot.actor * o::STRIDE + o::ROOT_WORLD;
-        let world = self.units.output.get(root..root + 16)?;
-        Some([world[12], world[13], world[14]])
+        actor_feet(&self.units.output, slot.actor, generation)
     }
 
     // PlayerCombat.updateHud reads the displayed unit's existing aim basis.
@@ -3008,6 +3014,8 @@ impl Replicas {
             .copy_from_slice(&output[o::BIND_INVERSE..o::BIND_INVERSE + 16]);
         row[draw::REC_BONES] = output[o::SKIN_COUNT];
         row[draw::REC_BONE_AT] = bones as f64;
+        // His cape's row is a copy of this one.
+        row[draw::REC_SPHERE + 3] = self.units.body_radius(slot.actor);
         row
     }
 
@@ -3042,8 +3050,8 @@ impl Replicas {
             }
             // An off-camera actor retains stale bone matrices. Cull from
             // its current displayed feet, then place only an actual draw.
-            let center = [output[o::POSITION], output[o::POSITION + 1] + 0.9, output[o::POSITION + 2]];
-            if !camera.sphere(&center, 2.2) { continue; }
+            let center = [output[o::POSITION], output[o::POSITION + 1] + BODY_HEIGHT, output[o::POSITION + 2]];
+            if !camera.sphere(&center, self.units.body_radius(slot.actor)) { continue; }
             // A soldier's torso nearer than the near distance is not drawn,
             // gear and all; a little past it he is faded.
             let fade = match near_rule {
@@ -3618,5 +3626,84 @@ mod walker_aim_tests {
         assert_eq!(unit_look(Swbf2, shaded), [1., 0., 0., 0.7]);
         assert_eq!(first_person_look(Swbf1, shaded, 0.25), [0.1, 0.5, 0.25, 0.7]);
         assert_eq!(first_person_look(Swbf2, shaded, 0.0), [1., 0., 0., 0.7]);
+    }
+
+    // Remote actors defer ROOT_WORLD updates until append_visible draws them.
+    // Reusing a pooled actor slot after death must never report the old life's
+    // drawn position for a newly spawned or off-camera soldier.
+    #[test]
+    fn reused_off_camera_actor_reports_live_feet_not_previous_life_death_spot() {
+        let set = vec![None::<usize>; 9];
+        let input: bfe_presentation::unit_content::Input = serde_json::from_value(serde_json::json!({
+            "bones": [{"name": "DummyRoot", "parent": -1, "pose": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]}],
+            "clips": [], "walker": null,
+            "tables": {
+                "sets": [set, set, set], "alert": set,
+                "transitions": [[null, null, null], [null, null, null], [null, null, null]],
+                "thrown": [[null, null, null, null], [null, null, null, null]], "upper": []
+            }
+        })).unwrap();
+        let mut units = Units::preview();
+        let content = units.share(std::sync::Arc::new(input.load()));
+        let actor = units.actor(content, &[Matrix4::default().elements]);
+        let pose_remote = |units: &mut Units, generation: f64, pos: [f64; 3]| {
+            units.input[f::VERSION] = VERSION as f64;
+            units.input[f::FIRST_PERSON] = -1.;
+            units.input[f::ACTORS] = 1.;
+            units.input[f::DT] = 1. / 60.;
+            let row = &mut units.input[f::STRIDE + actor * i::STRIDE..][..i::STRIDE];
+            row.fill(0.);
+            row[i::ACTOR] = actor as f64;
+            row[i::ID] = 7.;
+            row[i::GENERATION] = generation;
+            row[i::PRESENT] = 1.;
+            row[i::NETWORK] = 1.;
+            row[i::POSITION..i::POSITION + 3].copy_from_slice(&pos);
+            row[i::PREVIOUS_POSITION..i::PREVIOUS_POSITION + 3].copy_from_slice(&pos);
+            units.pose_frame_with_visibility(None);
+        };
+        let death_spot = [12., 0., -8.];
+        let spawn_spot = [-40., 0., 50.];
+        let away_spot = [-55., 0., 60.];
+
+        // Life 1 is drawn in view at death_spot, populating ROOT_WORLD.
+        pose_remote(&mut units, 1., death_spot);
+        units.refresh_actor(actor);
+        assert_eq!(actor_feet(&units.output, actor, 1), Some(death_spot));
+
+        // Life 1 dies and the pooled actor is rebound for life 2. Before pose_frame
+        // runs for life 2, no feet exist for either life.
+        units.reset_binding(actor);
+        assert_eq!(actor_feet(&units.output, actor, 1), None);
+        assert_eq!(actor_feet(&units.output, actor, 2), None);
+
+        // Life 2 spawns behind cover / off-camera: pose_frame updates POSITION
+        // and leaves STALE=1 while ROOT_WORLD still holds life 1's death_spot.
+        pose_remote(&mut units, 2., spawn_spot);
+        assert_eq!(units.output[actor * o::STRIDE + o::STALE], 1.);
+        assert_eq!(units.output[actor * o::STRIDE + o::ROOT_WORLD + 12], death_spot[0]);
+        assert_eq!(actor_feet(&units.output, actor, 1), None);
+        assert_eq!(actor_feet(&units.output, actor, 2), Some(spawn_spot));
+
+        // Once drawn in view, ROOT_WORLD updates; moving off-camera again still tracks live feet.
+        units.refresh_actor(actor);
+        assert_eq!(units.output[actor * o::STRIDE + o::STALE], 0.);
+        assert_eq!(actor_feet(&units.output, actor, 2), Some(spawn_spot));
+        pose_remote(&mut units, 2., away_spot);
+        assert_eq!(units.output[actor * o::STRIDE + o::STALE], 1.);
+        assert_eq!(actor_feet(&units.output, actor, 2), Some(away_spot));
+    }
+}
+
+pub(crate) fn actor_feet(output: &[f64], actor: usize, generation: u32) -> Option<[f64; 3]> {
+    let base = actor * o::STRIDE;
+    let row = output.get(base..base + o::STRIDE)?;
+    if row[o::GENERATION] != f64::from(generation) || row[o::GONE] == -1. {
+        return None;
+    }
+    if row[o::STALE] == 0. {
+        Some([row[o::ROOT_WORLD + 12], row[o::ROOT_WORLD + 13], row[o::ROOT_WORLD + 14]])
+    } else {
+        Some([row[o::POSITION], row[o::POSITION + 1], row[o::POSITION + 2]])
     }
 }

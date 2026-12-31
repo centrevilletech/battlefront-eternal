@@ -1,6 +1,6 @@
 //! Player and map-free sessions use the same ballot. Only a server receipt
 //! changes the recorded choice. The cursor and the scoreboard are local.
-use bfe_online::vote::{Card, Cast, Choice, Counts, Offer, Update, MAX_BYTES, REFRESHES, SLOTS, VOTE_MS};
+use bfe_online::vote::{Card, Cast, Choice, Counts, Offer, Update, LONGEST_MS, MAX_BYTES, REFRESHES, SLOTS};
 use bfe_transport::{connection::Lane, endpoint::Endpoint};
 
 pub const ABSTAIN: usize = SLOTS;
@@ -55,56 +55,50 @@ impl Voting {
         };
         if vote.round != self.round
             || !(1..=REFRESHES + 1).contains(&vote.set)
-            || vote.left > VOTE_MS
+            || vote.left > LONGEST_MS
             || vote.counts.votes.iter().map(|n| u32::from(*n)).sum::<u32>() > 256
             || self
                 .ballot
                 .as_ref()
-                .is_some_and(|b| vote.set < b.set || (b.winner.is_some() && vote.winner.is_none()))
+                .is_some_and(|b| vote.set < b.set || b.winner.is_some())
         {
             return;
         }
         let ends = now + f64::from(vote.left);
-        if let Some(card) = &vote.winner {
-            if !card.valid() || vote.offer.is_some() {
-                return;
-            }
-        } else {
-            let current = self.ballot.as_ref().filter(|b| b.set == vote.set);
-            if current.is_some() == vote.offer.is_some() {
-                return;
-            }
-            let Some(offer) = vote.offer.as_ref().or_else(|| current?.offer.as_ref()) else {
-                return;
-            };
-            if !offer.valid()
-                || vote.set + offer.refreshes > 1 + REFRESHES
-                || (vote.counts.yours != Choice::Abstain
-                    && offer
-                        .slot(vote.counts.yours)
-                        .is_none_or(|slot| vote.counts.votes[slot] == 0))
-                || vote
-                    .counts
-                    .votes
-                    .iter()
-                    .enumerate()
-                    .any(|(i, &n)| n != 0 && offer.choice(i).is_none())
-            {
-                return;
-            }
-            if let Some(b) = self.ballot.as_mut().filter(|b| b.set == vote.set) {
-                b.ends = b.ends.min(ends);
-                b.counts = vote.counts;
-                return;
-            }
+        let current = self.ballot.as_ref().filter(|b| b.set == vote.set);
+        if current.is_some() == vote.offer.is_some() {
+            return;
+        }
+        let Some(offer) = vote.offer.as_ref().or_else(|| current?.offer.as_ref()) else {
+            return;
+        };
+        if !offer.valid()
+            || vote.set + offer.refreshes > 1 + REFRESHES
+            || (vote.counts.yours != Choice::Abstain
+                && offer
+                    .slot(vote.counts.yours)
+                    .is_none_or(|slot| vote.counts.votes[slot] == 0))
+            || vote
+                .counts
+                .votes
+                .iter()
+                .enumerate()
+                .any(|(i, &n)| n != 0 && offer.choice(i).is_none())
+        {
+            return;
+        }
+        if let Some(b) = self.ballot.as_mut().filter(|b| b.set == vote.set) {
+            b.ends = b.ends.min(ends);
+            b.counts = vote.counts;
+            return;
         }
         self.ballot = Some(Ballot {
             round: vote.round,
             set: vote.set,
             counts: vote.counts,
             offer: vote.offer,
-            focus: if vote.winner.is_some() { SCORE } else { 0 },
-            winner: vote.winner,
+            focus: 0,
+            winner: None,
             scores: false,
             failed: false,
             serial: 0,
@@ -257,6 +251,7 @@ impl Ballot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bfe_online::vote::VOTE_MS;
     use serde_json::json;
 
     fn round() -> String {
@@ -284,7 +279,7 @@ mod tests {
 
     fn event(set: u8, offer: Option<Offer>, counts: Counts) -> Vec<u8> {
         serde_json::to_vec(&json!({"type":"map-ballot", "vote": Update {
-            round: round(), set, left: VOTE_MS, counts, offer, winner: None,
+            round: round(), set, left: VOTE_MS, counts, offer,
         }}))
         .unwrap()
     }
@@ -323,7 +318,7 @@ mod tests {
         counts.votes[0] = 1;
         voting.receive(&event(1, None, counts), 3000.);
         let b = voting.ballot.as_mut().unwrap();
-        assert_eq!((b.focus, b.counts.yours, b.seconds(3000.)), (3, Choice::Entry(11), 5));
+        assert_eq!((b.focus, b.counts.yours, b.seconds(3000.)), (3, Choice::Entry(11), 3));
         assert!(b.command(1, f64::from(VOTE_MS)).is_none());
         assert!(b.key("Tab", true, 3, &mut endpoint) && b.scores);
         assert!(!b.key("Enter", true, 3, &mut endpoint));
@@ -331,7 +326,7 @@ mod tests {
         let (_, allocations) = bfe_test_alloc::measure_thread(|| {
             for _ in 0..120 {
                 b.navigate("ArrowRight", 3);
-                assert_eq!(b.seconds(4000.), 4);
+                assert_eq!(b.seconds(4000.), 2);
             }
         });
         assert_eq!(allocations, 0);

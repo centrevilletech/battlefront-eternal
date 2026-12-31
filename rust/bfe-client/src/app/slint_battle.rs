@@ -8,7 +8,7 @@ use super::{
     slint_ui::{
         BattleChatLine, BattleClassModel, BattleModel, BattlePauseActionModel, BattlePinModel,
         BattleScorePlayerModel, BattleStatLineModel, BattleTeamModel, CountMotionModel, GameUi,
-        ListEntry, Theme,
+        ListEntry, ManageFact, ManageModel, Theme,
     },
 };
 use bfe_battle_ui::{
@@ -37,6 +37,7 @@ pub(super) struct BattleLists {
     award_lines: Rc<VecModel<BattleStatLineModel>>,
     pause_rows: Rc<VecModel<BattlePauseActionModel>>,
     pause_players: Rc<VecModel<ListEntry>>,
+    manage: ManageLists,
     stats2: super::slint_battle_stats::Stats2Lists,
     // Preserve the list's hover and scroll state while names and badges are unchanged.
     player_names: RefCell<Vec<(String, String)>>,
@@ -57,10 +58,12 @@ impl BattleLists {
             award_lines: Rc::default(),
             pause_rows: Rc::default(),
             pause_players: Rc::default(),
+            manage: Default::default(),
             player_names: RefCell::default(),
             stats2: Default::default(),
         };
         lists.stats2.bind(root);
+        lists.manage.bind(root);
         bm.set_classes(ModelRc::from(lists.classes.clone()));
         bm.set_chat_lines(ModelRc::from(lists.chat_lines.clone()));
         bm.set_objectives(ModelRc::from(lists.objectives.clone()));
@@ -98,6 +101,7 @@ pub(super) enum BattleUiAction {
     PauseRowActivated(usize),
     PauseOptionHovered(usize),
     PauseOptionActivated(usize),
+    ConsoleRow(usize, bool),
     PausePlayerSelected(usize),
     PauseFriendToggled(usize, String),
     PauseBackHovered,
@@ -113,6 +117,9 @@ pub(super) enum BattleUiAction {
     BugFocused(usize),
     BugSend,
     BugCancel,
+    ManageFocused(usize),
+    ManageChosen(usize, usize),
+    ManagePressed(usize),
 }
 
 pub(super) fn register_battle_callbacks(
@@ -181,6 +188,8 @@ pub(super) fn register_battle_callbacks(
         push(&q, BattleUiAction::PauseOptionActivated(idx.max(0) as usize));
     });
     let q = Rc::clone(actions);
+    bm.on_console_row(move |idx, activate| push(&q, BattleUiAction::ConsoleRow(idx as usize, activate)));
+    let q = Rc::clone(actions);
     bm.on_pause_player_selected(move |idx| {
         push(&q, BattleUiAction::PausePlayerSelected(idx.max(0) as usize));
     });
@@ -218,6 +227,13 @@ pub(super) fn register_battle_callbacks(
     bm.on_bug_send(move || push(&q, BattleUiAction::BugSend));
     let q = Rc::clone(actions);
     bm.on_bug_cancel(move || push(&q, BattleUiAction::BugCancel));
+    let mm = root.global::<ManageModel>();
+    let q = Rc::clone(actions);
+    mm.on_focused(move |part| push(&q, BattleUiAction::ManageFocused(part.max(0) as usize)));
+    let q = Rc::clone(actions);
+    mm.on_chosen(move |part, row| push(&q, BattleUiAction::ManageChosen(part.max(0) as usize, row.max(0) as usize)));
+    let q = Rc::clone(actions);
+    mm.on_pressed(move |part| push(&q, BattleUiAction::ManagePressed(part.max(0) as usize)));
 }
 
 pub(super) fn battle_overlay_visible(root: &GameUi) -> bool {
@@ -252,11 +268,7 @@ pub(super) fn spawn_battle_status(battle: &BattleController) -> SpawnBattleStatu
     battle.scene.online.as_ref().map_or_else(
         SpawnBattleStatus::default,
         |r| SpawnBattleStatus {
-            countdown: r
-                .hud
-                .countdown
-                .is_finite()
-                .then_some((r.hud.countdown.floor().max(0.) as u32, r.hud.losing)),
+            countdown: r.hud.end_countdown(battle.authority.receiver(), battle.spawn_ctrl.model.team),
             start: [r.hud.teams[1][1], r.hud.teams[2][1]],
             bleeding: [r.hud.teams[1][3] > 0., r.hud.teams[2][3] > 0.],
         },
@@ -368,6 +380,7 @@ pub(super) fn sync_battle(root: &GameUi, lists: &BattleLists, battle: &mut Battl
         }
     }
     if pause_open {
+        sync_manage_model(root, &lists.manage, battle);
         sync_pause_model(&bm, lists, battle);
     }
 }
@@ -568,7 +581,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
         } else {
             seconds.to_string()
         };
-        let label = if losing { "DEFEAT IN" } else { "VICTORY IN" };
+        let label = caption(if losing { "DEFEAT IN" } else { "VICTORY IN" });
         bm.set_countdown_visible(true);
         bm.set_countdown_text(format!("{label} {clock}").into());
         bm.set_countdown_winning(!losing);
@@ -708,6 +721,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     bm.set_map_y(layout.map[1] as f32);
     bm.set_map_w((layout.map[2] - layout.map[0]) as f32);
     bm.set_map_h((layout.map[3] - layout.map[1]) as f32);
+    bm.set_friendly_blue(battle.authority.family() == bfe_family::GameFamily::Swbf2);
 
     // The labels keep the places the page chose for this view of the map and
     // ride the disc (page_battle/labels.rs).
@@ -946,12 +960,39 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
     let is_table = model.page == BoardPage::Table;
     let done = is_end && is_table;
     bm.set_score_show_left_foot(!done || port.can_restart());
-    bm.set_score_left_foot_label(if done { "DONE" } else { "BACK" }.into());
+    let next = port.next().filter(|_| is_end);
+    bm.set_score_left_foot_label(match next {
+        Some(next) if done => next.label.as_str(),
+        _ if done => "DONE",
+        _ => "BACK",
+    }.into());
+    set_next_status(bm, next);
     bm.set_score_show_mid_foot(is_table);
     bm.set_score_show_right_foot(is_end && is_table);
 }
 
+/// The line of an online battle's results on who is ready for the next one, and when it comes.
+pub(super) fn set_next_status(bm: &BattleModel<'_>, next: Option<&bfe_battle_ui::scoreboard::NextFoot>) {
+    let text = next.map_or("", |next| next.text.as_str());
+    if bm.get_score_next_status().as_str() != text { bm.set_score_next_status(text.into()); }
+}
+
 fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut BattleController) {
+    if let Some(PauseScreenState::FakeConsole(page)) = battle.pause_menu.top() {
+        if bm.get_pause_subscreen() != "console" {
+            bm.set_pause_subscreen("console".into());
+        }
+        bm.set_pause_back_focused(battle.pause_menu.back_focused);
+        bm.set_console_focus(page.focused as i32);
+        let [health, ammo, energy, cool, toggle] = page.selected;
+        bm.set_console_health(health);
+        bm.set_console_ammo(ammo);
+        bm.set_console_energy(energy);
+        bm.set_console_cool(cool);
+        bm.set_console_toggle(toggle);
+        bm.set_console_hud_hidden(battle.console.hud_hidden());
+        return;
+    }
     let Some(replicas) = &battle.scene.online else {
         return;
     };
@@ -1016,9 +1057,11 @@ fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut Batt
             bm.set_bug_note_tone(view.tone);
             bm.set_bug_busy(view.busy);
         }
+        Some(PauseScreenState::Manage(_)) => bm.set_pause_subscreen("manage".into()),
         Some(PauseScreenState::Main) | None => {
             bm.set_pause_subscreen("main".into());
         }
+        Some(PauseScreenState::FakeConsole(_)) => unreachable!(),
         Some(PauseScreenState::Options { focused_row }) => {
             bm.set_pause_subscreen("options".into());
             bm.set_pause_option_focused(*focused_row as i32);
@@ -1067,6 +1110,107 @@ fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut Batt
             bm.set_pause_subscreen("confirm".into());
             bm.set_pause_confirm_message(caption(message.as_str()).into());
             bm.set_pause_confirm_focused_button(*focused_button as i32);
+        }
+    }
+}
+
+#[derive(Default)]
+struct ManageLists {
+    facts: Rc<VecModel<ManageFact>>,
+    rows: Rc<VecModel<BattlePauseActionModel>>,
+    /// The page's lists: the maps and the battles of the one chosen, or the players.
+    first: Rc<VecModel<ListEntry>>,
+    second: Rc<VecModel<ListEntry>>,
+    /// What the lists hold: a row made again would lose its hover and the list its place.
+    shown: RefCell<[Vec<Vec<String>>; 2]>,
+}
+
+impl ManageLists {
+    fn bind(&self, root: &GameUi) {
+        let mm = root.global::<ManageModel>();
+        mm.set_facts(ModelRc::from(self.facts.clone()));
+        mm.set_rows(ModelRc::from(self.rows.clone()));
+        mm.set_first(ModelRc::from(self.first.clone()));
+        mm.set_second(ModelRc::from(self.second.clone()));
+    }
+
+    fn list(&self, which: usize, rows: Vec<Vec<String>>) {
+        let shown = &mut self.shown.borrow_mut()[which];
+        if *shown == rows {
+            return;
+        }
+        let entries: Vec<ListEntry> = rows.iter().map(|cells| ListEntry {
+            cells: ModelRc::new(VecModel::from(cells.iter().map(SharedString::from).collect::<Vec<_>>())),
+            ..Default::default()
+        }).collect();
+        [&self.first, &self.second][which].set_vec(entries);
+        *shown = rows;
+    }
+}
+
+/// The MANAGE SERVER pages, and the buttons of the question over them.
+fn sync_manage_model(root: &GameUi, lists: &ManageLists, battle: &BattleController) {
+    use bfe_battle_ui::pause::manage::{ManagePage, ManageRow, MANAGE_ROWS};
+    let mm = root.global::<ManageModel>();
+    let menu = &battle.pause_menu;
+    let page = menu.manage_page();
+    let name = match page {
+        None => "",
+        Some(ManagePage::Overview { .. }) => "overview",
+        Some(ManagePage::Maps { .. }) => "maps",
+        Some(ManagePage::Players { .. }) => "players",
+    };
+    if mm.get_page().as_str() != name {
+        mm.set_page(name.into());
+    }
+    let Some(page) = page else { return };
+    let asking = matches!(menu.top(), Some(PauseScreenState::Confirm { .. }));
+    mm.set_accept(battle.manage.accept.as_str().into());
+    mm.set_cancel(battle.manage.cancel.as_str().into());
+    let hint = super::host_manage::hint(battle);
+    let (note, failed) = if hint.is_empty() { (battle.manage.note.as_str(), battle.manage.failed) } else { (caption(hint), false) };
+    if mm.get_note().as_str() != note {
+        mm.set_note(note.into());
+    }
+    mm.set_failed(failed);
+    match page {
+        ManagePage::Overview { row } => {
+            let facts: Vec<_> = battle.manage.facts.iter()
+                .map(|(label, value)| ManageFact { label: label.as_str().into(), value: value.as_str().into() }).collect();
+            sync_rows(&lists.facts, &facts);
+            let rows: Vec<_> = MANAGE_ROWS.iter().enumerate().map(|(i, id)| BattlePauseActionModel {
+                id: format!("{id:?}").into(),
+                label: caption(match id {
+                    ManageRow::Skip => "SKIP TO NEXT MAP",
+                    ManageRow::Restart => "RESTART BATTLE",
+                    ManageRow::Previous => "PREVIOUS MAP",
+                    ManageRow::ChangeMap => "CHANGE MAP",
+                    ManageRow::Players => "PLAYERS",
+                    ManageRow::ShutDown => "SHUT DOWN SERVER",
+                }).into(),
+                enabled: menu.manage.enabled(*id),
+                highlighted: !asking && i == *row && !menu.back_focused,
+            }).collect();
+            sync_rows(&lists.rows, &rows);
+        }
+        ManagePage::Maps { map, battle, focus } => {
+            lists.list(0, menu.manage.maps.iter().map(|map| vec![map.name.clone(), map.game.clone()]).collect());
+            let battles = menu.manage.maps.get(*map).map(|map| map.battles.iter().map(|(words, _)| vec![words.clone()]).collect());
+            lists.list(1, battles.unwrap_or_default());
+            mm.set_first_selected(*map as i32);
+            mm.set_second_selected(*battle as i32);
+            mm.set_focus(if menu.back_focused { -1 } else { *focus as i32 });
+            mm.set_can_act(menu.manage.enabled(ManageRow::ChangeMap) && menu.manage_battle().is_some());
+        }
+        ManagePage::Players { selected, kick } => {
+            lists.list(0, menu.manage.people.iter().map(|person| {
+                let tag = if person.own { caption("YOU").to_string() } else { person.tag.clone() };
+                vec![person.name.clone(), person.team.clone(), person.score.clone(), person.ping.clone(), tag]
+            }).collect());
+            let at = selected.and_then(|chosen| menu.manage.people.iter().position(|person| person.connection == chosen));
+            mm.set_first_selected(at.map_or(-1, |at| at as i32));
+            mm.set_focus(if menu.back_focused { -1 } else { i32::from(*kick) });
+            mm.set_can_act(menu.can_kick());
         }
     }
 }
@@ -1264,7 +1408,9 @@ pub(super) fn drain_battle_actions(
                     battle.height,
                 );
             }
+            BattleUiAction::ConsoleRow(idx, activate) => battle.pause_menu.console_row(idx, activate),
             BattleUiAction::PauseRowHovered(idx) => {
+                if !matches!(battle.pause_menu.top(), Some(PauseScreenState::Main)) { continue; }
                 if battle.pause_menu.focused_row != idx || battle.pause_menu.back_focused {
                     battle.pause_menu.focused_row = idx;
                     battle.pause_menu.back_focused = false;
@@ -1272,6 +1418,7 @@ pub(super) fn drain_battle_actions(
                 }
             }
             BattleUiAction::PauseRowActivated(idx) => {
+                if !matches!(battle.pause_menu.top(), Some(PauseScreenState::Main)) { continue; }
                 battle.pause_menu.focused_row = idx;
                 battle.pause_menu.back_focused = false;
                 if let Some(replicas) = &battle.scene.online {
@@ -1375,6 +1522,9 @@ pub(super) fn drain_battle_actions(
             BattleUiAction::BugFocused(part) => battle.pause_menu.focus_bug_report(part),
             BattleUiAction::BugSend => battle.pause_menu.press_bug_report(true),
             BattleUiAction::BugCancel => battle.pause_menu.press_bug_report(false),
+            BattleUiAction::ManageFocused(part) => battle.pause_menu.focus_manage(part),
+            BattleUiAction::ManageChosen(part, row) => battle.pause_menu.choose_manage(part, row),
+            BattleUiAction::ManagePressed(part) => battle.pause_menu.press_manage(part),
         }
     }
 }
@@ -1559,6 +1709,9 @@ pub(super) fn sync_scoreboard_hotspots(battle: &mut BattleController) {
 }
 
 pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
+    // This sheet clears the previous hit list on entry. Its Slint controls
+    // own every click, including Back.
+    if matches!(battle.pause_menu.top(), Some(PauseScreenState::FakeConsole(_))) { return; }
     let w = battle.page_size[0].max(1) as f64;
     let h = battle.page_size[1].max(1) as f64;
     let ih = battle.height;
@@ -1577,10 +1730,31 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
     let bh = (h * 0.056).clamp(38., 56.);
     let gap = (h * 0.011).clamp(8., 14.);
     let heading_h = (h * 0.046).clamp(26., 50.);
-    let pad_top = h * 0.07;
-    let pad_bottom = h * 0.06 + (h * 0.046).clamp(34., 46.);
-    let avail_h = (h - pad_top - pad_bottom).max(0.);
     let head_gap = h * 0.05;
+    // The row layout PauseMainBody and PauseOptionsBody share in battle.slint:
+    // the first row's top, the row height and the gap for `n` rows.
+    let rows_layout = |n: usize| {
+        let n = n.max(1);
+        let pad_top = (h * 0.07).max(44.);
+        let pad_hint_h = (h * 0.025).max(16.);
+        let footer_bottom = (h * 0.03).max(pad_hint_h + 3.);
+        let pad_bottom = footer_bottom + (h * 0.046).clamp(34., 46.) + h * 0.03;
+        let avail_h = (h - pad_top - pad_bottom).max(0.);
+        let natural_rows_h = n as f64 * bh + n.saturating_sub(1) as f64 * gap + 8.;
+        let tight = heading_h + head_gap + natural_rows_h > avail_h;
+        let head_gap = if tight { (h * 0.022).max(6.) } else { head_gap };
+        let gap = if tight { (h * 0.0085).max(3.) } else { gap };
+        let bh = if tight {
+            ((avail_h - heading_h - head_gap - 8. - n.saturating_sub(1) as f64 * gap) / n as f64)
+                .max(16.)
+                .min(bh)
+        } else {
+            bh
+        };
+        let rows_h = (n as f64 * bh + n.saturating_sub(1) as f64 * gap + 8.).max(0.);
+        let heading_y = pad_top.max(pad_top + (avail_h - (heading_h + head_gap + rows_h)) * 0.5);
+        (heading_y + heading_h + head_gap + 4., bh, gap)
+    };
     let confirm = matches!(battle.pause_menu.top(), Some(PauseScreenState::Confirm { .. }));
 
     if matches!(
@@ -1599,15 +1773,13 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
             };
             battle.pause_menu.visible_rows(&surface).len()
         } else {
-            6 + usize::from(battle.pause_menu.show_free_camera) + usize::from(!matches!(
+            6 + usize::from(battle.pause_menu.show_free_camera) + usize::from(battle.pause_menu.shows_console()) + usize::from(!matches!(
                 battle.pause_menu.restart_mode,
                 bfe_battle_ui::pause::PauseRestartMode::Hidden
-            )) + usize::from(battle.pause_menu.show_player_list)
+            )) + usize::from(battle.pause_menu.show_player_list) + usize::from(battle.pause_menu.show_manage)
         };
-        let (bh, gap) = if n >= 8 && h < 560. { (h * 0.065, h * 0.01) } else { (bh, gap) };
-        let rows_h = (n as f64 * bh + n.saturating_sub(1) as f64 * gap + 8.).max(0.);
-        let heading_y = pad_top + (avail_h - (heading_h + head_gap + rows_h)) * 0.5;
-        let top = heading_y + heading_h + head_gap + 4.;
+        let (top, bh, gap) = rows_layout(n);
+        let n = n.max(1);
         for i in 0..n {
             let y = top + i as f64 * (bh + gap);
             let r = [(w - bw) * 0.5, y, (w + bw) * 0.5, y + bh];
@@ -1618,9 +1790,7 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
         Some(PauseScreenState::Options { .. })
     ) {
         let n = 5usize;
-        let rows_h = n as f64 * bh + (n - 1) as f64 * gap + 8.;
-        let heading_y = pad_top + (avail_h - (heading_h + head_gap + rows_h)) * 0.5;
-        let top = heading_y + heading_h + head_gap + 4.;
+        let (top, bh, gap) = rows_layout(n);
         for i in 0..n {
             let y = top + i as f64 * (bh + gap);
             let r = [(w - bw) * 0.5, y, (w + bw) * 0.5, y + bh];

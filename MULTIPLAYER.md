@@ -789,6 +789,11 @@ it does not start a duplicate. Keep a local management and stop command
 available when the window is closed. Show the session status before the player
 exits.
 
+In the battle, **Esc** offers the host **MANAGE SERVER**: skip, restart, go back
+to the previous battle, change the map once without touching the playlist,
+remove a player, and shut the server down
+([docs/native-client.md](docs/native-client.md#hosting-from-the-native-client-hostcontroller)).
+
 The hosted server lifetime is independent of the client when keep-running is
 selected; test that on every desktop platform. Sleep, OS shutdown or a server
 crash still interrupts hosting; warn about sleep while hosting. Stopping the

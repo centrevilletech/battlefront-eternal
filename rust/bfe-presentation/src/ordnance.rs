@@ -1100,7 +1100,7 @@ impl Ordnance {
         };
         // Enhanced sniper shots: a rail from the gun as drawn to where the
         // round is, which the host's trace object draws and fades.
-        if sniper && !s.is_mounted() && s.fade_out > 0.0 {
+        if sniper && !s.is_mounted() && s.style_flags & (1 << sf::TRACER) == 0 && s.fade_out > 0.0 {
             let mut origin = position;
             origin.add_scaled_vector(&direction, -source_flown);
             let mut start = origin;
@@ -1742,6 +1742,42 @@ mod style_row_tests {
         let glow = lim::QUADS_PER_HANDLE;
         assert!((shape[glow * 4] - 0.625).abs() < 1e-6, "half of the glow width");
         assert_eq!(&color[glow * 4..glow * 4 + 3], &[0.5, 0.25, 0.125]);
+    }
+
+    #[test]
+    fn fading_secondary_bolt_keeps_its_own_span_and_width_with_sniper_effects() {
+        let mut ord = Ordnance::new();
+        ord.set_swbf2_bolts(true);
+        let content = serde_json::from_str(r#"{"LaserWidth":0.02,"LaserLength":6,"GlowLength":3,
+            "LaserGlowColor":[192,224,18,100],"FadeOutTime":0.15}"#).unwrap();
+        let mut row = style::row_swbf2(&content, true);
+        let infantry = row[st::STYLE_FLAGS];
+        row[st::STYLE_FLAGS] = f64::from(infantry as u32 | 1 << sf::TRACER);
+        ord.style_input[..st::STRIDE].copy_from_slice(&row);
+        ord.set_style(0);
+        ord.input[fr::VERSION] = VERSION as f64;
+        ord.input[fr::RECORDS] = 1.;
+        ord.input[fr::ENHANCED_BOLTS] = 1.;
+        ord.input[fr::ENHANCED_SNIPER] = 1.;
+        let at = fr::STRIDE;
+        ord.input[at + rc::KIND] = kind::BOLT as f64;
+        ord.input[at + rc::KEY] = 1.;
+        ord.input[at + rc::FLAGS] = ((1 << fl::LINEAR) | (1 << fl::HAS_CLOCK)) as f64;
+        ord.input[at + rc::DIRECTION + 2] = 1.;
+        ord.input[at + rc::SPEED] = 160.;
+        ord.input[at + rc::LIFE] = 0.15;
+        ord.input[at + rc::CLOCK_TICK] = 6.;
+        ord.present();
+        assert_eq!(ord.out.blasters, 1);
+        let [heads, tails, _, size] = ord.blaster_arrays();
+        assert_eq!(heads[2] - tails[2], 6.);
+        assert_eq!(&size[..2], &[0.009, 0.02]);
+
+        ord.style_input[st::STYLE_FLAGS] = infantry;
+        ord.set_style(0);
+        ord.present();
+        assert_eq!(ord.out.blasters, 0, "a primary rifle round still uses the sniper trace");
+        assert_eq!(ord.calls()[cl::KIND], ck::TOUCH as f64);
     }
 
     #[test]

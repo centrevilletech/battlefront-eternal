@@ -890,6 +890,12 @@ fn run() -> Result<(), String> {
     let (unit_light_ok, unit_light) = unit_light(&mut scene, solid_core_tex)?;
     sink.emit(&unit_light)?;
 
+    // Phase 5: where a body that moved is marked for the temporal upscaler.
+    let (body_motion_ok, body_motion) = if scene.temporal_upscaler() { body_motion(&mut scene)? } else {
+        (true, json!({"stage": "body-motion", "ok": true, "skipped": "no half-float images"}))
+    };
+    sink.emit(&body_motion)?;
+
     // Build structured assertion results.
     let mut results = Vec::new();
     results.push(AssertionResult {
@@ -901,6 +907,11 @@ fn run() -> Result<(), String> {
         name: "Each game's unit body shows its own game's white light".into(),
         ok: unit_light_ok,
         details: unit_light,
+    });
+    results.push(AssertionResult {
+        name: "A body that moved leaves its motion where it shows".into(),
+        ok: body_motion_ok,
+        details: body_motion,
     });
     if !args.scene_only {
     results.push(AssertionResult {
@@ -1081,21 +1092,14 @@ fn driver_limits(scene: &mut Scene) -> Result<(bool, Value), String> {
     })))
 }
 
-/// A unit body under each game's plain white light. A white square, skinned to one bone, is
-/// drawn through the instance pass by the program a battle of that game draws its unit bodies
-/// with (`bfe_client::scene::unit_body_program`), under the game's white light and under no
-/// light (`bfe_client::scene::plain_light`). It has to come out white under the white light, black
-/// under none. A body drawn by a program blind to its game's light is black under both:
-/// a 2005 battle's droidekas were, on the 2004 game's program, wherever a map kept its light in
-/// its shade regions. That mistake is drawn too (the 2004 program under the 2005 game's white
-/// light) and has to stay black, or this check would prove nothing.
-fn unit_light(scene: &mut Scene, white: u32) -> Result<(bool, Value), String> {
+const IDENTITY: [f64; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
+
+/// A square, skinned to one bone.
+fn square() -> bfe_content_native::geometry::Geometry {
     use bfe_content_native::geometry::{Attribute, Geometry, Group, Scalar};
-    use bfe_render::{instances as I, shader};
-    const IDENTITY: [f64; 16] = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
     let floats = |values: &[f32]| values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
     // Two metres across, three metres ahead of an eye at the origin that looks down -Z, facing it.
-    let square = Geometry {
+    Geometry {
         buffers: vec![
             floats(&[-1., -1., -3., 1., -1., -3., 1., 1., -3., -1., 1., -3.]),
             floats(&[0., 0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1.]),
@@ -1117,7 +1121,100 @@ fn unit_light(scene: &mut Scene, white: u32) -> Result<(bool, Value), String> {
         indices: vec![0, 1, 2, 0, 2, 3],
         vertices: 4,
         groups: vec![Group { first: 0, count: 6, material: 0 }],
-    };
+    }
+}
+
+/// The motion of a body between two frames. A square that moved to the right is drawn into the
+/// velocity image, rigid and skinned, over a scene depth that shows the square itself and over
+/// one that shows something nearer. Its motion has to be there in the first case, or the
+/// temporal upscaler takes the body for a part of the standing world and blends it with what was
+/// behind it, and must not be there in the second.
+fn body_motion(scene: &mut Scene) -> Result<(bool, Value), String> {
+    use bfe_render::{instances as I, motion as M, native_motion::NativeMotion, post as P};
+    const EDGE: i32 = 64;
+    const SAMPLING: &str = r#"{"wrapS":1001,"wrapT":1001,"wrapR":1001,"min":1003,"mag":1003,"anisotropy":1,"flip":false,"premultiply":false,"alignment":1,"mipmaps":false,"compare":null}"#;
+    let image = |kind: u32, target: bool| json!({"width":EDGE,"height":EDGE,"depth":1,"target":glow::TEXTURE_2D,"format":1023,"dataType":kind,"srgb":false,"renderTarget":target}).to_string();
+    // A lens from 1 to 6 m stores 0.8 for a surface 3 m away: 204 of 255.
+    let mut depths = [0; 2];
+    for (depth, stored) in depths.iter_mut().zip([204u8, 128]) {
+        let source = scene.resources.source(&image(1009, false))?;
+        scene.resources.source_pixels(source, &vec![stored; (EDGE * EDGE * 4) as usize])?;
+        let sample = scene.resources.sample(source, SAMPLING)?;
+        scene.resources.upload(sample)?;
+        *depth = scene.bridge.r.core.add_texture(scene.resources.texture(sample)?);
+    }
+    let source = scene.resources.source(&image(1016, true))?;
+    let velocity = scene.resources.sample(source, SAMPLING)?;
+    scene.resources.target(&json!({"width":EDGE,"height":EDGE,"color":velocity,"depth":null,"depthBuffer":false,"stencil":false,"samples":0,"resolveDepth":false,"resolveStencil":false,"cube":false}).to_string())?;
+    let velocity = scene.bridge.r.core.add_texture(scene.resources.texture(velocity)?);
+    let geometry = square().register(&mut scene.bridge.r, &bfe_client::scene::unit_body_program(true, 0)?)?;
+    let copy = scene.bridge.add_owned_program("post-hud/copy")?;
+    let r = &mut scene.bridge.r;
+    let lens = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -7. / 5., -1., 0., 0., -12. / 5., 0.];
+    for (at, matrix) in [(M::IN_PROJECTION, &lens), (M::IN_VIEW, &IDENTITY), (M::IN_CURRENT, &lens), (M::IN_PREVIOUS, &lens)] {
+        r.motion.input[at..at + 16].copy_from_slice(matrix);
+    }
+    r.motion.input[M::IN_TARGET] = f64::from(velocity);
+    r.motion.input[M::IN_SIZE..M::IN_SIZE + 2].fill(f64::from(EDGE));
+    r.motion.input[M::IN_CLEAR] = 1.;
+    let mut ok = true;
+    let mut cases = Vec::new();
+    for (kind, body) in [(0., "rigid"), (1., "skinned")] {
+        for (depth, shows) in [(depths[0], true), (depths[1], false)] {
+            let r = &mut scene.bridge.r;
+            r.core.bones[..16].copy_from_slice(&IDENTITY.map(|v| v as f32));
+            let mut native = NativeMotion::for_pass(&mut r.core, &r.motion)?;
+            // It moved 1.2 m in one frame: a fifth of the picture's width at 3 m.
+            for (x, history) in [(-1.2, false), (0., true)] {
+                let row = &mut r.core.input[I::IN_RECORDS..I::IN_RECORDS + I::REC_STRIDE];
+                row.fill(0.);
+                row[I::REC_KIND] = kind;
+                row[I::REC_GEOMETRY] = f64::from(geometry);
+                for at in [I::REC_WORLD, I::REC_BIND, I::REC_BIND_INVERSE] {
+                    row[at..at + 16].copy_from_slice(&IDENTITY);
+                }
+                row[I::REC_WORLD + 12] = x;
+                row[I::REC_BONES] = kind;
+                row[I::REC_FLAGS] = 2.;
+                row[I::REC_MOTION_ID] = 1.;
+                native.prepare(&r.core, &mut r.motion, 1, history);
+                native.complete(true);
+            }
+            r.motion.input[M::IN_DEPTH] = f64::from(depth);
+            r.core.state.reset();
+            r.motion.draw(&mut r.core, native.count);
+            clear_canvas(scene);
+            let size = scene.size;
+            let r = &mut scene.bridge.r;
+            let step = &mut r.post.input[..P::STEP];
+            step.fill(0.);
+            step[..P::STEP_FIRST + 3].copy_from_slice(&[
+                f64::from(copy), P::TARGET_CANVAS, f64::from(size[0]), f64::from(size[1]), 1.,
+                0., f64::from(P::TYPE_SAMPLER), f64::from(velocity),
+            ]);
+            r.post.draw(&mut r.core, 1);
+            let pixels = scene.pixels()?;
+            let middle = ((size[1] / 2 * size[0] + size[0] / 2) * 4) as usize;
+            let (moved, marked) = (pixels[middle], pixels[middle + 3]);
+            let right = if shows { moved.abs_diff(51) <= 1 && marked.abs_diff(128) <= 1 } else { moved == 0 && marked == 0 };
+            ok &= right;
+            cases.push(json!({"body": body, "shows": shows, "moved": moved, "marked": marked, "ok": right}));
+        }
+    }
+    Ok((ok, json!({"stage": "body-motion", "ok": ok, "cases": cases})))
+}
+
+/// A unit body under each game's plain white light. A white square, skinned to one bone, is
+/// drawn through the instance pass by the program a battle of that game draws its unit bodies
+/// with (`bfe_client::scene::unit_body_program`), under the game's white light and under no
+/// light (`bfe_client::scene::plain_light`). It has to come out white under the white light, black
+/// under none. A body drawn by a program blind to its game's light is black under both:
+/// a 2005 battle's droidekas were, on the 2004 game's program, wherever a map kept its light in
+/// its shade regions. That mistake is drawn too (the 2004 program under the 2005 game's white
+/// light) and has to stay black, or this check would prove nothing.
+fn unit_light(scene: &mut Scene, white: u32) -> Result<(bool, Value), String> {
+    use bfe_render::{instances as I, shader};
+    let square = square();
     // How bright the middle of the frame is (0 black, 1 white) with the square drawn by
     // `program` under the plain light of a game at a level.
     let brightness = |scene: &mut Scene, program: u32, geometry: u32, swbf2: bool, level: f64| -> Result<f64, String> {

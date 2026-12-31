@@ -18,17 +18,18 @@ use bfe_transport::endpoint::Endpoint;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::Cell, rc::Rc};
 
-fn session(state: &mut AppState) -> Option<(&mut Ballot, &mut Endpoint)> {
+/// The open ballot, its connection, and the battle announced after it.
+fn session(state: &mut AppState) -> Option<(&mut Ballot, &mut Endpoint, Option<&NextMatch>)> {
     match state {
         AppState::Battle(b) if !b.chat.is_open() && !b.pause_menu.is_open && !b.options_open => {
             let BattleAuthority::Online { client, .. } = &mut b.authority else {
                 return None;
             };
-            Some((client.receiver.voting.ballot.as_mut()?, &mut client.endpoint))
+            Some((client.receiver.voting.ballot.as_mut()?, &mut client.endpoint, client.receiver.next_match.as_ref()))
         }
         AppState::SitOut { session, .. } => {
             let client = &mut session.client;
-            Some((client.lobby.voting.ballot.as_mut()?, &mut client.endpoint))
+            Some((client.lobby.voting.ballot.as_mut()?, &mut client.endpoint, client.lobby.next.as_ref()))
         }
         _ => None,
     }
@@ -39,7 +40,9 @@ pub(super) struct VoteUi {
     click: Rc<Cell<Option<(u8, usize)>>>,
     round: String,
     set: u8,
-    winner: Option<u32>,
+    winner: Option<String>,
+    /// How long the announced battle still takes, or that it is loading.
+    foot: super::next_battle::Foot,
     counts: Option<Counts>,
     pending: Vec<(usize, String)>,
     cards: Rc<VecModel<VoteCard>>,
@@ -60,7 +63,7 @@ impl VoteUi {
     fn populate(&mut self, ballot: &Ballot, shell: Option<&ShellHost>) {
         self.round.clone_from(&ballot.round);
         self.set = ballot.set;
-        self.winner = ballot.winner.as_ref().map(|c| c.id);
+        self.winner = ballot.winner.as_ref().map(|c| c.battle.clone());
         self.pending.clear();
         self.counts = None;
         let cards = ballot.offer.iter().flat_map(|o| &o.cards).chain(&ballot.winner);
@@ -209,7 +212,7 @@ fn row(card: &Card, shell: Option<&ShellHost>) -> (VoteCard, Option<String>) {
 impl SlintHost {
     pub(super) fn sync_vote(&mut self, state: &mut AppState, shell: Option<&ShellHost>) {
         let model = self.root.global::<VoteModel>();
-        let Some((ballot, endpoint)) = session(state) else {
+        let Some((ballot, endpoint, next)) = session(state) else {
             if model.get_active() {
                 model.set_active(false);
                 self.vote.click.take();
@@ -222,7 +225,7 @@ impl SlintHost {
         };
         if self.vote.round != ballot.round
             || self.vote.set != ballot.set
-            || self.vote.winner != ballot.winner.as_ref().map(|c| c.id)
+            || self.vote.winner.as_deref() != ballot.winner.as_ref().map(|c| c.battle.as_str())
         {
             self.vote.populate(ballot, shell);
             model.set_ballot(i32::from(ballot.set));
@@ -235,6 +238,11 @@ impl SlintHost {
         let seconds = ballot.seconds(endpoint.now()) as i32;
         if model.get_seconds() != seconds {
             model.set_seconds(seconds);
+        }
+        self.vote.foot.update(next, endpoint.now());
+        let status = self.vote.foot.foot.as_ref().map_or("", |foot| foot.text.as_str());
+        if model.get_next_status().as_str() != status {
+            model.set_next_status(status.into());
         }
         if model.get_scores() != ballot.scores {
             model.set_scores(ballot.scores);
@@ -252,7 +260,7 @@ impl SlintHost {
 
     pub(super) fn vote_click(&self, state: &mut AppState) {
         if let Some((set, slot)) = self.vote.click.take() {
-            if let Some((b, endpoint)) = session(state) {
+            if let Some((b, endpoint, _)) = session(state) {
                 if self.vote.round == b.round {
                     b.activate(set, slot, endpoint);
                 }
@@ -261,7 +269,7 @@ impl SlintHost {
     }
 
     pub(super) fn vote_key(&mut self, state: &mut AppState, code: &'static str, down: bool, repeat: bool) -> bool {
-        let Some((b, endpoint)) = session(state) else {
+        let Some((b, endpoint, _)) = session(state) else {
             return false;
         };
         // A packet can arrive after presentation but before this event.

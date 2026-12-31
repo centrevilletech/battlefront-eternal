@@ -165,9 +165,12 @@ pub enum PauseRowId {
     Resume,
     Options,
     FreeCamera,
+    FakeConsole,
     Suicide,
     Restart,
     PlayerList,
+    /// `MANAGE SERVER`, for the player whose computer runs the server.
+    Manage,
     Quit,
     Exit,
 }
@@ -179,6 +182,8 @@ pub enum ConfirmKind {
     Restart,
     Quit,
     Exit,
+    /// A choice of the MANAGE SERVER pages ([`super::manage::ManageState::asked`]).
+    Manage,
 }
 
 impl ConfirmKind {
@@ -189,6 +194,7 @@ impl ConfirmKind {
             ConfirmKind::Restart => "confirm-restart",
             ConfirmKind::Quit => "confirm-quit",
             ConfirmKind::Exit => "confirm-exit",
+            ConfirmKind::Manage => "confirm-manage",
         }
     }
 }
@@ -213,10 +219,13 @@ pub enum PauseScreenState {
     },
     /// Options sub-menu (`id: "options"`).
     Options { focused_row: usize },
+    FakeConsole(super::FakeConsole),
     /// Network `PLAYER LIST` sub-screen (`id: "playerlist"`).
     PlayerList { selected: usize, first: usize },
     /// Consent and the editable nickname belong to this one visit to the sheet.
     BugReport { focus: usize, credit: bool, nickname: String },
+    /// The MANAGE SERVER pages.
+    Manage(super::manage::ManagePage),
 }
 
 /// Tab order on the report sheet. Skip the nickname when credit is off.
@@ -225,6 +234,9 @@ pub const BUG_CREDIT: usize = 1;
 pub const BUG_NICKNAME: usize = 2;
 pub const BUG_SEND: usize = 3;
 pub const BUG_CANCEL: usize = 4;
+
+/// What leaving his own server means for the player who runs it.
+pub const LEAVE_HOSTED: &str = "LEAVE THIS BATTLE? YOUR SERVER KEEPS RUNNING FOR THE OTHER PLAYERS.";
 
 /// The row RESUME GAME stands on: the menu opens with it lit, under the bug report row.
 pub const RESUME_ROW: usize = 1;
@@ -236,8 +248,10 @@ impl PauseScreenState {
             PauseScreenState::Main => "pause",
             PauseScreenState::Confirm { kind, .. } => kind.screen_id(),
             PauseScreenState::Options { .. } => "options",
+            PauseScreenState::FakeConsole(_) => "console",
             PauseScreenState::PlayerList { .. } => "playerlist",
             PauseScreenState::BugReport { .. } => "bugreport",
+            PauseScreenState::Manage(_) => "manage",
         }
     }
 }
@@ -331,10 +345,15 @@ pub struct PauseMenu {
     pub main_menu_url: String,
     /// Whether the network `PLAYER LIST` row is included on the main pause screen.
     pub show_player_list: bool,
+    /// Whether this player runs the server he plays on (the client knows): MANAGE SERVER shows.
+    pub show_manage: bool,
+    pub manage: super::manage::ManageState,
     /// The client offers a detached view to an on-foot player in offline Battlefront II.
     pub show_free_camera: bool,
     /// Keep the menu paused until the client takes this request and owns the camera.
     pub free_camera_requested: bool,
+    /// The life the client offers Fake Console to, only in a live offline 2005 mission.
+    pub(super) console_life: Option<[u32; 2]>,
     /// Connected human players displayed on the `PLAYER LIST` sub-screen.
     pub players: Vec<PlayerListRow>,
     // Roster slots live for a match. Names alone aren't unique, and slots can be reused.
@@ -409,8 +428,11 @@ impl PauseMenu {
             restart_mode: PauseRestartMode::Url("http://localhost/?map=nab2".to_string()),
             main_menu_url: "http://localhost/".to_string(),
             show_player_list: false,
+            show_manage: false,
+            manage: Default::default(),
             show_free_camera: false,
             free_camera_requested: false,
+            console_life: None,
             players: Vec::new(),
             friends: Default::default(),
             audio_panel_open: false,
@@ -505,11 +527,11 @@ impl PauseMenu {
 
     /// Visible rows on the main pause screen (`visibleRows`).
     ///
-    /// Builds the ordered row list (`SUBMIT BUG REPORT`, `RESUME GAME`, `OPTIONS`, optional `FREE CAMERA`, `RESPAWN`,
+    /// Builds the ordered row list (`SUBMIT BUG REPORT`, `RESUME GAME`, `OPTIONS`, optional `FREE CAMERA` and `FAKE CONSOLE`, `RESPAWN`,
     /// optional `RESTART MISSION`, optional network `PLAYER LIST`, `QUIT`, `EXIT TO <system>`)
     /// localized via `surface`. The bug report row is this program's own, in every language.
     pub fn visible_rows(&self, surface: &dyn BattleUiSurface) -> Vec<(PauseRowId, String)> {
-        let mut out = Vec::with_capacity(8);
+        let mut out = Vec::with_capacity(9);
         out.push((PauseRowId::BugReport, "SUBMIT BUG REPORT".to_string()));
         out.push((
             PauseRowId::Resume,
@@ -521,6 +543,9 @@ impl PauseMenu {
         ));
         if self.show_free_camera {
             out.push((PauseRowId::FreeCamera, "FREE CAMERA".to_string()));
+        }
+        if self.console_life.is_some() {
+            out.push((PauseRowId::FakeConsole, "FAKE CONSOLE".to_string()));
         }
         let suicide_label = self
             .respawn
@@ -560,9 +585,14 @@ impl PauseMenu {
             ));
         }
 
+        if self.show_manage {
+            out.push((PauseRowId::Manage, "MANAGE SERVER".to_string()));
+        }
+
+        // The host leaves his server running: the game's word for it would not say so.
         out.push((
             PauseRowId::Quit,
-            surface.string("common.quit", "QUIT").to_string(),
+            if self.show_manage { "LEAVE SERVER" } else { surface.string("common.quit", "QUIT") }.to_string(),
         ));
         // The system's own name, never the game's "EXIT TO WINDOWS" string.
         out.push((PauseRowId::Exit, crate::system_name::exit_label().to_string()));
@@ -654,6 +684,7 @@ impl PauseMenu {
                     )
                     .to_string(),
             },
+            ConfirmKind::Quit if self.show_manage => LEAVE_HOSTED.to_string(),
             ConfirmKind::Quit => surface
                 .string(
                     "ifs.pause.warn_host_quit",
@@ -661,6 +692,7 @@ impl PauseMenu {
                 )
                 .to_string(),
             ConfirmKind::Exit => crate::system_name::exit_really_question(),
+            ConfirmKind::Manage => return,
         };
         self.popup_yes_intro.start(0.0);
         self.popup_no_intro.start(0.0);
@@ -698,6 +730,13 @@ impl PauseMenu {
             }
             PauseRowId::Resume => self.close(true),
             PauseRowId::FreeCamera => self.free_camera_requested = true,
+            PauseRowId::FakeConsole => {
+                if let Some(life) = self.console_life {
+                    self.back_focused = false;
+                    self.hotspots.clear();
+                    self.stack.push(PauseScreenState::FakeConsole(super::FakeConsole::new(life)));
+                }
+            }
             PauseRowId::Options => {
                 self.stack.push(PauseScreenState::Options { focused_row: 0 });
             }
@@ -708,6 +747,10 @@ impl PauseMenu {
                     selected: 0,
                     first: 0,
                 });
+            }
+            PauseRowId::Manage => {
+                self.back_focused = false;
+                self.stack.push(PauseScreenState::Manage(super::manage::ManagePage::Overview { row: 0 }));
             }
             PauseRowId::Quit => self.ask(ConfirmKind::Quit, surface),
             PauseRowId::Exit => self.ask(ConfirmKind::Exit, surface),
@@ -726,12 +769,14 @@ impl PauseMenu {
             return;
         };
         self.stack.pop();
+        let managed = self.manage.asked.take();
         if !yes {
             self.sounds.push("shell_menu_cancel");
             return;
         }
         self.sounds.push("shell_menu_accept");
         match kind {
+            ConfirmKind::Manage => self.manage.requests.extend(managed),
             ConfirmKind::Suicide => {
                 if let Some(respawn) = &self.respawn {
                     if respawn.available {
@@ -867,6 +912,7 @@ impl PauseMenu {
                     _ => false,
                 }
             }
+            Some(PauseScreenState::FakeConsole(_)) => self.console_key(code, repeat),
             // Confirmation popup: Left/Right/A/D toggle between `YES` (`0`) and `NO` (`1`),
             // while Enter/Space answers the prompt with the currently focused button.
             Some(PauseScreenState::Confirm { focused_button, .. }) => match code {
@@ -974,6 +1020,7 @@ impl PauseMenu {
                 }
                 true
             }
+            Some(PauseScreenState::Manage(_)) => self.manage_key(code, repeat),
             None => false,
         }
     }

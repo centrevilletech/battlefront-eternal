@@ -101,6 +101,33 @@ impl MissionView<'_> {
         let due = if self.battle.over { None } else { self.timer_due(id, observed_tick) };
         Some(ShownTimer::of(timer, due))
     }
+
+    /// The victory or defeat countdown the script shows (`SetVictoryTimer`, `SetDefeatTimer`), as the
+    /// authority and a local world both read it. None once the match is over.
+    pub fn end_timer(&self, observed_tick: u32) -> Option<EndTimer> {
+        let (id, team, victory) = self.host.post_rules.end_timer()?;
+        if self.battle.over || team > 7 { return None; }
+        let shown = ShownTimer::of(self.host.timer(id)?, self.timer_due(id, observed_tick));
+        Some(EndTimer { victory, team: u8::try_from(team.max(0)).ok()?, due: shown.due, left: if shown.due.is_some() { 0 } else { shown.left } })
+    }
+}
+
+/// The countdown to the end of a match one side is about to win.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EndTimer {
+    /// Whether it counts to `team`'s victory or to its defeat.
+    pub victory: bool,
+    /// The team it speaks of, 0 for everyone.
+    pub team: u8,
+    /// The tick it is due at while it runs.
+    pub due: Option<u32>,
+    /// The ticks it has left while it stands still.
+    pub left: u32,
+}
+
+impl EndTimer {
+    /// Whether a player of `team` is about to win, for his label.
+    pub fn wins(&self, team: u8) -> bool { self.victory == (self.team == 0 || self.team == team) }
 }
 
 /// A timer the script shows on the HUD.
@@ -131,8 +158,8 @@ pub enum ScriptHostError {
     Execution { phase: ScriptPhase, error: ScriptError },
 }
 
-/// Why the last mission setup failed, in the script's own words. The player reads only that the
-/// battle could not start; the client's battle log keeps this beside it.
+/// What stopped a part of the last mission's setup, in the script's own words. The battle goes on
+/// if it can. If it cannot start, the player reads only that, and the client's battle log keeps this.
 static SETUP_FAULT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Takes the reason the last mission setup failed, if one did since the last call.
@@ -275,6 +302,10 @@ impl ScriptRules {
         insp
     }
 
+    /// True once a script error ended a setup function early. The mission goes on with what that
+    /// function did before.
+    pub fn setup_stopped(&self) -> bool { self.host.setup_stopped }
+
     pub fn setup_failure(&self) -> Option<&str> {
         self.host.setup_failure.as_deref()
     }
@@ -291,15 +322,7 @@ impl ScriptRules {
         self.host.outcome = Some(BattleOutcome::FaultedDraw);
         self.host.pending_fault_result = Some(crate::battle::rules::events::Outcome::Draw);
         let site = self.host.resolve_site(self.vm.failure_site());
-        let location = site.and_then(|s| self.host.chunks.get(s.chunk as usize)
-            .map(|chunk| format!("{} function {} instruction {}", chunk.name, s.function, s.instruction)))
-            .unwrap_or_else(|| format!("{} {phase:?} entry", self.entry_name));
-        let detail = format!("mission {:?} failed in {phase:?} at {location}: {:?}", self.entry_name, diagnostic_message(error));
-        eprintln!("{detail}");
-        if let Ok(mut fault) = SETUP_FAULT.lock() {
-            *fault = Some(detail.clone());
-        }
-        self.host.diagnostics.record_error(self.host.tick, phase, None, events::classify_error(error), detail);
+        self.host.report_setup_error(phase, site, events::classify_error(error), &diagnostic_message(error));
         self.host.setup_failure = Some(Self::startup_message(self.menu_title.as_deref()));
         self.sync_outputs();
     }
@@ -316,6 +339,7 @@ impl ScriptRules {
             LifecycleState::Faulted => return Err(ScriptHostError::Faulted),
             LifecycleState::Cold => {}
         }
+        take_setup_fault();
 
         if self
             .host
@@ -368,6 +392,11 @@ impl ScriptRules {
         if loaded == expected {
             return Ok(true);
         }
+        // Preparation records calls without running them, so it reads on past
+        // a script error that ends the setup here.
+        if self.host.setup_stopped && expected.starts_with(loaded) {
+            return Ok(true);
+        }
         if !self.host.config.network || loaded.len() >= expected.len() || loaded.first() != expected.first() {
             return Ok(false);
         }
@@ -383,7 +412,9 @@ impl ScriptRules {
         let config = ScriptRulesConfig { network: false, ..self.host.config.clone() };
         let mut local = Self::new(chain, config)?;
         local.host.mode_limits = state::ModeLimits { scaled_teams: 0, ..self.host.mode_limits };
-        Ok(local.run_load()?.loaded_scripts == expected)
+        local.run_load()?;
+        let scripts = &local.host.setup.loaded_scripts;
+        Ok(scripts == expected || local.host.setup_stopped && expected.starts_with(scripts))
     }
 
     /// Execute `ScriptPostLoad()` inside an active `RuleActions` scope.

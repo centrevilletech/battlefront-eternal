@@ -136,7 +136,7 @@ fn tick(w: &mut World) -> Vec<Event> {
         .filter_map(|f| {
             let owner = w.sim.store.owner_snapshot.get(f.pilot?.owner)?;
             let (position, radius) = f.sphere(&space.profiles[f.profile_index]);
-            Some(Walker { character: owner.character?, team: owner.team, position, alive: true, held: false, seat: Seat::Craft, reach: PICKUP_REACH + radius })
+            Some(Walker { character: owner.character?, team: owner.team, position, alive: true, held: false, seat: Seat::Craft, landing: false, reach: PICKUP_REACH + radius })
         })
         .collect();
     let mut events = Vec::new();
@@ -560,5 +560,48 @@ fn a_one_flag_missions_script_scores_the_flag_a_pilot_brings_and_he_takes_it_aga
         assert_eq!(seat_of(&w, &pilots[0]), Some(0));
         let flag = &flags(&w).flags[0];
         assert_eq!((flag.carrier, flag.at_home()), (carrier, carrier.is_none()), "{step}");
+    }
+
+    // The same pilot in the same bay keeps the flag only in a campaign.
+    let bay = [0.0, 300.0, 0.0];
+    let space = w.space_mut().unwrap();
+    space.fighters[0].position = bay;
+    space.bounds.landing_zones.push(crate::space::bounds::OrientedRegion::from_matrix(
+        "bay".into(), 1, pad(1, bay).matrix, [15.0; 3], None,
+    ));
+    for campaign in [true, false] {
+        w.event_rules_mut().unwrap().mission_mut().unwrap().host_mut().config.is_campaign = campaign;
+        script::tests::tick_world(&mut w, SPACE_FIXED_DT);
+        assert_eq!(flags(&w).flags[0].carrier, campaign.then_some(who));
+    }
+    script::tests::tick_world(&mut w, SPACE_FIXED_DT);
+    assert_eq!(points(), (1, 202), "one return and no extra capture");
+}
+
+#[test]
+fn a_flag_flown_into_a_hangar_goes_home_in_classic_and_enhanced() {
+    use crate::battle::script::tests::tick_world;
+    for enhanced in [false, true] {
+        let (mut w, pilots) = flag_battle(&[(1, [0.0; 3]), (2, [0.0, 0.0, 900.0])], None, &[], enhanced, ground(FLAG, AREAS));
+        let who = character(&w, &pilots[0]);
+        flags_mut(&mut w).flags[0].carrier = Some(who);
+        tick_world(&mut w, SPACE_FIXED_DT);
+        let craft = w.space().unwrap().fighters[0].position;
+        assert_eq!(flags(&w).flags[0].carrier, Some(who), "out in space he keeps it");
+        assert!(dist(flags(&w).flags[0].position, craft) < 20.0);
+        // The craft's own point decides, as it does whether it may land there.
+        let zone = |at: [f64; 3]| crate::space::bounds::OrientedRegion::from_matrix("bay".into(), 2, pad(2, at).matrix, [15.0; 3], None);
+        w.space_mut().unwrap().bounds.landing_zones.push(zone([craft[0], craft[1], craft[2] + 16.0]));
+        tick_world(&mut w, SPACE_FIXED_DT);
+        assert_eq!(flags(&w).flags[0].carrier, Some(who), "beside the hangar he keeps it");
+        w.space_mut().unwrap().bounds.landing_zones.push(zone([craft[0], craft[1], craft[2] + 15.0]));
+        tick_world(&mut w, SPACE_FIXED_DT);
+        assert_eq!(flags(&w).flags[0].carrier, Some(who), "on the face he keeps it");
+        w.space_mut().unwrap().bounds.landing_zones.push(zone(craft));
+        tick_world(&mut w, SPACE_FIXED_DT);
+        assert!(flags(&w).flags[0].at_home() && flags(&w).flags[0].position == FLAG, "enhanced {enhanced}");
+        if enhanced {
+            assert_eq!(errands(&mut w)[0].map(|e| (e.to, e.carrying)), Some((FLAG, false)));
+        }
     }
 }

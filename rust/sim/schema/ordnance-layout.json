@@ -76,7 +76,8 @@
     "OrdnanceStyleFlag": [
       "swbf2",
       "mounted",
-      "classic"
+      "classic",
+      "tracer"
     ]
   },
   "records": {

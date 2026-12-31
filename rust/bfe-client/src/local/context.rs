@@ -311,6 +311,10 @@ impl Engine for Native {
         self.context.value.owned(|w| w.local_infantry_sample()).ok().flatten()
     }
 
+    fn fake_console(&mut self, request: bfe_sim::units::infantry::fake_console::Request) -> Result<bool, String> {
+        self.context.value.owned(|w| w.apply_fake_console(request)).map_err(|e| e.to_string())
+    }
+
     fn spectate_exit(&mut self) -> Result<(), String> {
         self.context.value.owned(|w| w.spectate_on_next_respawn()).map_err(|e| e.to_string())
     }

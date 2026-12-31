@@ -1216,6 +1216,10 @@ mod tests {
         strip(-11., 13., 7., 15., 3., 0.);
         strip(-5., 6., 18., 23., 0., 0.);
         strip(-0.05, 0.05, 19., 22., 0., 0.26);
+        // Matching endpoints on an unclimbable ledge and a walkable slope.
+        strip(-1., 0.5, 26., 28., 0., 0.);
+        strip(0.5, 2., 26., 28., 1., 1.);
+        strip(0., 0.8, 31., 33., 0., 1.);
         let polygons = (0..triangles.len() as u32 / 3).collect::<Vec<_>>();
         let scene = MapCollision {
             tri_bounds: triangle_bounds(&vertices, &triangles),
@@ -1237,6 +1241,21 @@ mod tests {
         })
         .unwrap();
         ctx
+    }
+
+    #[test]
+    fn post_exit_distinguishes_a_high_step_from_a_ramp() {
+        let ctx = stepped_floor();
+        ctx.world(|world| {
+            for (z, clear) in [(27., false), (32., true)] {
+                let from = Vec3::new(0., 0., z);
+                let to = Vec3::new(0.8, 1., z);
+                let climbed = crate::ai::nav::swbf2::goto::exit_climb(
+                    from, to, |p| leg_floor(world, p),
+                );
+                assert_eq!(climbed, clear, "lane at {z}");
+            }
+        }).unwrap();
     }
 
     fn crosses(world: &mut World, a: Vec3, b: Vec3, movement: u8) -> bool {

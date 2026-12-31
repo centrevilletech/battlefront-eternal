@@ -60,7 +60,10 @@ After projection/selection each frame:
 - `hud.stats({kills, teamkills, deaths, captures})`: supply the human
   Character's cumulative stats every update. The initial sample is quiet;
   later changes show a three-second popup. Kills display `kills-2*teamkills`.
-- `hud.squadCommand(kind)`: after an order is spoken. It names one of twelve
+- Battlefront II shows the issuing player a single message for an accepted
+  squad order, such as FOLLOW ME or MOVE OUT. The player's call and the
+  soldier's reply use the class voice events for that order.
+- Battlefront (2004) calls `hud.squadCommand(kind)` after an order is spoken. It names one of twelve
   lines (`SQUAD_LABELS`), four to a menu in the order up, down, right, left:
   on foot MOVE OUT/HOLD POSITION/FOLLOW ME/AT EASE, in a vehicle PILE IN and
   EVERYONE OUT (right and left only), at a gun ALL CLEAR/HOLD HER STEADY/HOP

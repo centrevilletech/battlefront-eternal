@@ -738,6 +738,10 @@ pub trait AiWorld: Characters {
     fn unit_key(&self,index:usize)->UKey;
     fn unit_sphere_radius(&mut self,key:UKey)->Option<f64>;
     fn unit_forward(&mut self,key:UKey)->Option<Vec3>;
+    /// Where the unit looks and shoots from.
+    fn unit_origin(&mut self,key:UKey)->Option<Vec3> { self.unit_aim_point(key) }
+    fn squad_limit(&self) -> usize { 1 }
+    fn squad_visible(&mut self, _sender: UKey, _recipient: UKey) -> bool { true }
     fn unit_aim_point(&mut self,key:UKey)->Option<Vec3>;
     fn unit_has_origin_forward(&self,key:UKey)->bool;
     fn post(&self, index: usize) -> PostSnap;
@@ -984,6 +988,12 @@ pub trait AiWorld: Characters {
     }
     /// Metres on foot between two points for the Enhanced AI of a 2004 battle ([`crate::ai::nav::Nav::walk_distance`]).
     fn nav_walk_distance(&self, _from: Vec3, _to: Vec3, _mask: u32) -> Option<f64> { None }
+    /// The Enhanced AI's search for ways to a post clear of the places its soldiers were stopped at, and what it
+    /// found for one soldier ([`crate::ai::nav::lanes`]).
+    fn nav_survey(&mut self, _goal: Vec3, _places: &[Vec3], _friends: &[Vec3]) -> bool { false }
+    fn nav_lane(&self, _from: Vec3) -> Option<crate::ai::nav::lanes::Lane> { None }
+    fn nav_rally(&self, _from: Vec3, _back: f64) -> Option<Vec3> { None }
+    fn nav_floor(&self, point: Vec3) -> f64 { point.y }
     fn nav_clip_segment(&mut self, from: Vec3, to: Vec3, radius: f64, mask: f64) -> (bool, Vec3);
     fn nav_in_danger_region(&mut self, point: Vec3, pad: f64) -> bool;
     fn nav_query_hints(&mut self, mask: f64, center: Vec3, half_extent: f64, cap: f64, requester: Option<UKey>) -> List<usize>;

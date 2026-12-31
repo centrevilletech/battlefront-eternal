@@ -111,6 +111,7 @@ pub struct Mission {
     admission: Arc<Admission>,
     state: Option<wire::Match>,
     timer: Option<MissionTimer>,
+    end_timer: Option<bfe_sim::battle::script::EndTimer>,
     personal: Box<[Option<i32>; SLOTS]>,
     /// Flags captured, hero points and medals by roster slot (a server that sends them).
     tallies: Box<[Option<wire::Tally>; SLOTS]>,
@@ -195,6 +196,7 @@ impl Mission {
             admission: Arc::new(Admission { teams }),
             state: None,
             timer: None,
+            end_timer: None,
             personal: Box::new([None; SLOTS]),
             tallies: Box::new([None; SLOTS]),
             medal_seen: None,
@@ -262,7 +264,7 @@ impl Mission {
         }
         self.begun = false;
         self.local_slot = None;
-        (self.state, self.timer, self.held) = (None, None, [None; 2]);
+        (self.state, self.timer, self.end_timer, self.held) = (None, None, None, [None; 2]);
         self.personal.fill(None);
         self.tallies.fill(None);
         self.medal_seen = None;
@@ -288,7 +290,7 @@ impl Mission {
     /// Whether `schema` is one of the mission's world fields.
     pub fn carries(schema: u16) -> bool {
         schema == wire::STATE_SCHEMA || schema == wire::SYSTEM_SCHEMA || schema == wire::FLAG_SCHEMA || schema == wire::HERO_OFFER_SCHEMA || schema == wire::SPECIALIST_SCHEMA
-            || schema == wire::TALLY_SCHEMA || schema == wire::MARKER_SCHEMA
+            || schema == wire::TALLY_SCHEMA || schema == wire::MARKER_SCHEMA || schema == wire::END_TIMER_SCHEMA
     }
 
     /// Installs one world field, checked whole again: its revision and body,
@@ -309,6 +311,11 @@ impl Mission {
                     self.flags[usize::from(index)].1 = Some(FlagLook { team, map_scale: map_scale.map(f64::from), map_icon: text(map_icon), geometry: text(geometry) });
                 }
             }
+            return Ok(());
+        }
+        if schema == wire::END_TIMER_SCHEMA {
+            if id != 0 { return Err(INVALID); }
+            self.end_timer = Some(wire::read_end_timer(body)?);
             return Ok(());
         }
         if schema == wire::MARKER_SCHEMA {
@@ -439,6 +446,11 @@ impl Mission {
         if schema == wire::MARKER_SCHEMA {
             let at = usize::try_from(id).ok().and_then(|team| team.checked_sub(1)).ok_or(INVALID)?;
             *self.markers.get_mut(at).ok_or(INVALID)? = None;
+            return Ok(());
+        }
+        if schema == wire::END_TIMER_SCHEMA {
+            if id != 0 { return Err(INVALID); }
+            self.end_timer = None;
             return Ok(());
         }
         if schema == wire::SPECIALIST_SCHEMA {
@@ -597,6 +609,7 @@ impl Mission {
         (out.show_points, out.map_hidden, out.posts_hidden) = (state.points_shown, state.minimap_hidden, state.posts_hidden);
         out.reinforcements = state.reinforcements.map(|tickets| tickets.map(|n| i32::try_from(n).unwrap_or(i32::MAX)));
         out.timer = self.observed_timer(state.over);
+        out.end_timer = self.end_timer.filter(|_| !state.over);
 
         // Deploying: he may choose while the released spawn summary has him
         // neither alive nor dying, and deploys when his place's row is due.

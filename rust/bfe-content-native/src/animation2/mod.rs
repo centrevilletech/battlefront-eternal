@@ -11,6 +11,19 @@ pub struct Class {
     pub animation: Character,
     pub tables: state::Tables,
 }
+/// The sphere a soldier is culled by, how high over his feet and how wide (metres). It holds every pose but a few
+/// clips' and a throw's, which carry what it lacks (`Clip::reach`).
+pub const BODY_HEIGHT: f64 = 0.8;
+pub const BODY_RADIUS: f64 = 2.5;
+
+impl Class {
+    /// Measure how far each clip takes the soldier: his skinned `vertices` at rest, and what else he wears or
+    /// holds, each at a joint with how far it reaches from there.
+    pub fn measure(&mut self, vertices: &[(usize, three::Vector3)], held: &[(usize, f64)]) {
+        let flesh = bfe_pose::reach::Flesh::new(&self.animation.rest(), vertices.iter().copied());
+        self.animation.measure(&flesh, held, three::Vector3::new(0., BODY_HEIGHT, 0.), BODY_RADIUS);
+    }
+}
 /// Build palettes only for bodies in the admitted mission. Every track resolves
 /// to a named mesh joint or an authored joint of this character's animation rig.
 pub fn admit(battle_content: &crate::BattleContent) -> Result<Vec<Class>, String> {

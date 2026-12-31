@@ -77,6 +77,10 @@ impl Authority {
             let mut drained = Drain {
                 recon_definitions: &self.recon_definitions, // matrix-b
                 tick: tick - 1.0,
+                group_infantry_fire: context.world(|w| crate::world::admit::network::group_infantry_fire(w))
+                    .map_err(|e| e.message().to_string())?,
+                last_blast: None,
+                objective_hits: Vec::new(),
                 capture: self.capture.as_ref(),
                 content: &self.content,
                 journal: &mut self.journal,

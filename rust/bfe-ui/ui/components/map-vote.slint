@@ -13,6 +13,8 @@ export global VoteModel {
     in property <bool> won;
     in property <bool> failed;
     in property <int> seconds;
+    // Once a battle is announced: the time left, then that it is loading.
+    in property <string> next-status;
     in property <int> ballot;
     in property <int> cursor;
     in property <string> pad-toggle: "X";
@@ -227,6 +229,12 @@ export component VotePanel inherits Rectangle {
                 enabled: button.slot == 10 || VoteModel.seconds > 0;
                 accessible-label: button.label + (button.votes >= 0 ? " " + button.votes : "") + (parent.recorded ? " " + Theme.localized("YOUR VOTE") : "");
             }
+        }
+        if VoteModel.won: FitText {
+            x: root.edge; y: root.height * 0.925; height: root.height * 0.07; width: root.span;
+            ink: Theme.bfe-note; align: center; weight: 700;
+            size: min(root.line * 0.8, root.span / 40);
+            text: VoteModel.next-status;
         }
         if !VoteModel.won: FitText {
             x: root.edge; y: root.height * 0.925; height: root.height * 0.07; width: root.span;

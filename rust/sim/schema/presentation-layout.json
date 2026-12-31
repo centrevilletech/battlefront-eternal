@@ -718,7 +718,8 @@
       "turretCanonicalDirection": 1,
       "turretCanonicalEye": 1,
       "turretBounds": 6,
-      "turretHasBounds": 1
+      "turretHasBounds": 1,
+      "soldierClassic": 1
     },
     "CameraCommand": {
       "kind": 1,

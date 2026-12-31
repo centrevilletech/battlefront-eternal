@@ -162,7 +162,10 @@ pub(super) fn draw(
     } else {
         p.instrument(Instrument::Radar, |p| { radar(p, v, f, false); });
     }
-    p.instrument(Instrument::Clock, |p| timer(p, v));
+    p.instrument(Instrument::Clock, |p| {
+        let row = timer(p, v);
+        end_timer(p, v, row);
+    });
     p.instrument(Instrument::Capture, |p| capture(p, v, f));
     // The change of unit at a post holds the strip while he may (a control hint waits).
     let changing = matches!(v.enter_prompt, Some(Caption::Key(super::CHANGE_UNIT)));
@@ -599,17 +602,18 @@ pub(super) struct Hurt {
 const HURT_DRAIN_PER_TICK: f32 = 10. / 60.;
 
 impl Hurt {
-    fn strength(&mut self, observed: Option<(Controlled, f32)>, hit: Option<u32>, tick: u32, fraction: f32) -> f64 {
-        let Some((subject, health)) = observed.filter(|(_, hp)| hp.is_finite()) else {
+    fn strength(&mut self, observed: Option<(Controlled, u32, f32)>, hit: Option<u32>, tick: u32, fraction: f32) -> f64 {
+        let Some((subject, sample_tick, health)) = observed.filter(|(_, _, hp)| hp.is_finite()) else {
             *self = Self::default();
             return 0.;
         };
         match self.seen {
-            Some((last_subject, last_tick, last)) if last_subject == subject && last_tick <= tick => {
-                // Corrections can change health on the same displayed tick. Ground hull
-                // health is already a fraction, so never apply the soldier's debit to it.
+            Some((last_subject, last_tick, last)) if last_subject == subject && last_tick <= sample_tick => {
+                // Input acknowledgements advance the battle clock between health corrections.
+                // Count the full drain between samples, even when drawn one tick apart.
+                // The margin covers rounding, which grows with the health of a mod's hero.
                 let threshold = if matches!(subject, Controlled::Soldier(_)) {
-                    HURT_DRAIN_PER_TICK * (tick - last_tick).max(1) as f32 + 1e-3
+                    HURT_DRAIN_PER_TICK * (sample_tick - last_tick).max(1) as f32 + 1e-3 + last * f32::EPSILON
                 } else {
                     0.
                 };
@@ -619,7 +623,8 @@ impl Hurt {
             }
             _ => self.since = None,
         }
-        self.seen = Some((subject, tick, health));
+        self.seen = observed;
+        self.since = self.since.filter(|&at| at <= tick);
         if matches!(subject, Controlled::Soldier(_)) {
             self.since = self.since.max(hit.filter(|&at| at <= tick));
         }
@@ -639,9 +644,9 @@ fn hurt(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Hurt) {
         } else {
             Controlled::Craft(vehicle.subject)
         };
-        Some((subject, vehicle.hull.value.current))
+        Some((subject, v.tick, vehicle.hull.value.current))
     } else {
-        v.body.map(|b| (Controlled::Soldier(b.subject), b.health.value.current))
+        v.body.map(|b| (Controlled::Soldier(b.subject), v.health_tick.unwrap_or(v.tick), b.health.value.current))
     };
     let strength = memory.strength(observed, v.hurt_at, v.tick, f);
     if strength <= 0. { return; }
@@ -656,29 +661,48 @@ fn hurt(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, memory: &mut Hurt) {
 #[test]
 fn hurt_flash_skips_drain_and_clears_between_lives() {
     let mut hurt = Hurt::default();
-    let body = |generation, hp| Some((Controlled::Soldier(super::Subject { id: 1, generation }), hp));
-    assert_eq!(hurt.strength(body(1, 100.), None, 0, 0.), 0.);
-    assert_eq!(hurt.strength(body(1, 99.), None, 6, 0.), 0.);
-    assert_eq!(hurt.strength(body(1, 100.), None, 7, 0.), 0.);
-    assert_eq!(hurt.strength(body(1, 50.), None, 8, 0.), 1.);
-    assert_eq!(hurt.strength(body(1, 50.), None, 8, 0.5), 1.);
-    assert_eq!(hurt.strength(body(1, 50.), None, 38, 0.), 0.);
-    assert_eq!(hurt.strength(body(1, 40.), None, 38, 0.), 1., "same-tick correction");
-    assert_eq!(hurt.strength(body(2, 20.), None, 39, 0.), 0.);
-    assert_eq!(hurt.strength(body(2, 10.), None, 40, 0.), 1.);
+    let body = |generation, tick, hp| Some((Controlled::Soldier(super::Subject { id: 1, generation }), tick, hp));
+    assert_eq!(hurt.strength(body(1, 0, 100.), None, 0, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 6, 99.), None, 6, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 7, 100.), None, 7, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 8, 50.), None, 8, 0.), 1.);
+    assert_eq!(hurt.strength(body(1, 8, 50.), None, 8, 0.5), 1.);
+    assert_eq!(hurt.strength(body(1, 38, 50.), None, 38, 0.), 0.);
+    assert_eq!(hurt.strength(body(1, 38, 40.), None, 38, 0.), 1., "same-tick correction");
+    assert_eq!(hurt.strength(body(2, 39, 20.), None, 39, 0.), 0.);
+    assert_eq!(hurt.strength(body(2, 40, 10.), None, 40, 0.), 1.);
     assert_eq!(hurt.strength(None, None, 41, 0.), 0.);
-    assert_eq!(hurt.strength(body(2, 5.), None, 42, 0.), 0.);
+    assert_eq!(hurt.strength(body(2, 42, 5.), None, 42, 0.), 0.);
+}
+
+#[test]
+fn hero_drain_stays_clear_at_any_health_and_correction_interval() {
+    for (maximum, step) in [(1200., 1), (1200., 18), (20_000., 1), (20_000., 3), (1_000_000., 3)] {
+        let mut hurt = Hurt::default();
+        let mut body = |tick: u32, loss: f64, hit| {
+            let health = (maximum - f64::from(tick) / 6. - loss) as f32;
+            hurt.strength(Some((Controlled::Soldier(super::Subject::default()), tick, health)), hit, tick, 0.)
+        };
+        let last = step * 200;
+        for tick in (0..=last).step_by(step as usize) {
+            assert_eq!(body(tick, 0., None), 0., "{maximum} health, tick {tick}");
+        }
+        // One point lost beside the drain is still a hit without its record, and with it at any size.
+        assert_eq!(body(last + step, 1., None), 1., "{maximum} health");
+        assert_eq!(body(last + step + 60, 1., None), 0.);
+        assert_eq!(body(last + step + 61, 1.01, Some(last + step + 61)), 1.);
+    }
 }
 
 #[test]
 fn hurt_tracks_the_controlled_hull_without_inheriting_soldier_hits() {
     let mut hurt = Hurt::default();
     let id = super::Subject::default();
-    assert_eq!(hurt.strength(Some((Controlled::Soldier(id), 100.)), Some(10), 10, 0.), 1.);
+    assert_eq!(hurt.strength(Some((Controlled::Soldier(id), 10, 100.)), Some(10), 10, 0.), 1.);
     let mut tick = 11;
     for subject in [Controlled::Ground(id), Controlled::Craft(id), Controlled::Turret(id)] {
-        assert_eq!(hurt.strength(Some((subject, 0.8)), Some(10), tick, 0.), 0.);
-        assert_eq!(hurt.strength(Some((subject, 0.79)), Some(10), tick + 1, 0.), 1.);
+        assert_eq!(hurt.strength(Some((subject, tick, 0.8)), Some(10), tick, 0.), 0.);
+        assert_eq!(hurt.strength(Some((subject, tick + 1, 0.79)), Some(10), tick + 1, 0.), 1.);
         tick += 2;
     }
 }
@@ -1300,14 +1324,24 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
         ],
     ];
     for (index, (slot, [name, ammo, mesh, infinite, backdrop, model])) in slots.iter().zip(SIGNALS).enumerate() {
-        let Some(slot) = slot else { continue };
-        let first = p.surface.batch_mut().count;
         let layout = &p.catalog.layout;
+        let panel = layout.named(backdrop);
+        // A panel enabled at spawn belongs to the player even with no weapon in this slot.
+        // A HUD can put it on the opposite edge from the group that holds it.
+        let on_spawn = panel.is_some_and(|w| w.enable.eq_ignore_ascii_case("player1.spawn"));
+        let first = p.surface.batch_mut().count;
+        let role = if index == 0 { Instrument::Primary } else { Instrument::Secondary };
         // Larger `ZOrder` lies further back: backdrop, weapon, count, infinity.
-        if let Some(w) = layout.named(backdrop) {
-            p.place(w.pin);
+        if let Some(w) = panel.filter(|_| slot.is_some() || on_spawn) {
+            let own = bfe_render::hud_model2::pin(w.at);
+            let opposite = (own[1] - w.pin[1]).abs() == 1.;
+            p.place(if on_spawn && opposite { own } else { w.pin });
             p.model(&w.mesh, w.at, w.scale, w.color);
         }
+        let Some(slot) = slot else {
+            p.mark_instrument(first, role);
+            continue;
+        };
         let age = slot.changed_at.filter(|&start| start <= tick).map(|start| age_ticks(start, tick, f));
         let art = layout.mesh(mesh, slot.icon);
         if let Some(w) = layout.mesh_info(model, art) {
@@ -1325,7 +1359,6 @@ pub(super) fn equipment(p: &mut Painter<'_>, slots: &[Option<Slot<'_>>; 2], tick
             p.place(w.pin);
             p.model(&w.mesh, w.at, w.scale, w.color);
         }
-        let role = if index == 0 { Instrument::Primary } else { Instrument::Secondary };
         p.mark_instrument(first, role);
         if let Some(label) = layout.binding("text", name) {
             let opacity = if label.enable.is_empty() {
@@ -1876,6 +1909,10 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
     let post_art = layout
         .named("player1mapkey_CPIcon")
         .map_or("", |w| w.bitmap.as_str());
+    // Once per second, blend to the attacking team's colour and back over
+    // the first quarter second. All posts share the same battle clock.
+    let phase = (f64::from(v.tick % 60) + f64::from(f)) / 60.;
+    let pulse = (1. - (8. * phase - 1.).abs()).max(0.);
     for post in v.contacts.iter().filter(|c| c.icon == POST_CONTACT) {
         let uv = point(post.map, f);
         let [mut dx, mut dy] = [
@@ -1889,11 +1926,11 @@ fn radar(p: &mut Painter<'_>, v: &BattleView<'_>, f: f32, large: bool) -> Option
         }
         let [dx, dy] = rotate(r * dx, r * dy);
         let half = 0.5 * POST_ACROSS;
-        let color = if post.team == 0 {
-            [1.; 4]
-        } else {
-            team_color(post.team == v.team)
-        };
+        let base = if post.team == 0 { [1.; 4] } else { team_color(post.team == v.team) };
+        let color = post.post_attacker.map_or(base, |team| {
+            let taking = team_color(team == v.team);
+            std::array::from_fn(|i| base[i] + pulse * (taking[i] - base[i]))
+        });
         p.icon([x + dx - half, y + dy - half, 2. * half, 2. * half], post_art, color);
         if let Some(number) = post.post_number.filter(|_| large) {
             let setting = Setting { font: "gamefont_small", align: 2, valign: 1, shadow: true, scale: 0.8, spacing: 0. };
@@ -2771,21 +2808,37 @@ fn message_text<'a>(
     }
 }
 
-/// The objective timer group shows the selected mission timer's clock.
-fn timer(p: &mut Painter<'_>, v: &BattleView<'_>) {
+/// Reserve one line under the radar only when this player sees the objective clock.
+fn timer(p: &mut Painter<'_>, v: &BattleView<'_>) -> f64 {
     let Some(timer) = v
         .timers
         .iter()
         .find(|t| t.audience.includes(v.player, v.team))
     else {
-        return;
+        return 0.;
     };
     let Some(w) = p.catalog.layout.binding("text", "objectivetimer") else {
-        return;
+        return 0.;
     };
     let left = timer.due.saturating_sub(v.tick).div_ceil(60);
     p.place(w.pin);
     p.game_text(w, w.at, w.color, format_args!("{}", Clock(left)));
+    p.line_height(&w.font)
+}
+
+/// The game's Victory in and Defeat in groups: the words and, in the group's own colour, the whole
+/// seconds left before the side that holds every post wins. A counter that has run out stays at 0:00
+/// until the match is over.
+fn end_timer(p: &mut Painter<'_>, v: &BattleView<'_>, row: f64) {
+    let Some(timer) = v.end_timer else { return };
+    let layout = &p.catalog.layout;
+    let Some(clock) = layout.binding("text", if timer.victory { "victorytimer" } else { "defeattimer" }) else { return };
+    p.place(clock.pin);
+    let below = |[x, y]: [f64; 2]| [x, y + row];
+    for words in layout.siblings(clock).filter(|w| !w.text.is_empty()) {
+        p.game_label(words, below(words.at), words.color, Caption::Key(&words.text));
+    }
+    p.game_text(clock, below(clock.at), clock.color, format_args!("{}", Clock(timer.due.saturating_sub(v.tick) / 60)));
 }
 
 /// Seconds as the game's definition of the mission clocks formats them (`NumberToTime`

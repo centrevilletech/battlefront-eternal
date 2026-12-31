@@ -1289,6 +1289,21 @@ picture. **Options > Video** holds four settings:
 A profile that never changes them stores none of them in
 `player-settings.json`.
 
+## On-foot camera (2004)
+
+**Options > Video > ON-FOOT CAMERA** sets how the third-person camera follows
+your soldier in Battlefront (2004). It can be changed during a battle.
+
+- **ENHANCED** (the default) keeps up with your soldier and your aim at once,
+  so shots land on the reticle.
+- **CLASSIC** trails him a little when he runs, turns and jumps, as in the
+  original game. In a fast turn shots land beside the reticle, as they did
+  there.
+
+While you zoom, both keep up at once. First person, vehicles, turrets,
+droidekas, recon droids and Battlefront II have their own cameras and are the
+same with either. The option is not shown in a Battlefront II battle.
+
 ## Controllers
 
 Connect a controller before launch or during play. Xbox, PlayStation
@@ -1298,6 +1313,8 @@ ships with the client. Pads that Steam Input hands to games as a virtual pad
 are left to Steam. The directional pad moves menu focus, the bottom face button
 confirms, the right stick moves a pointer and Start pauses a battle. Text
 boxes take letters from the directional pad.
+
+On macOS, see [the controller input labels and troubleshooting steps](controllers.md#xbox-and-playstation-controllers-on-macos).
 
 On Windows, a controller that sends no input no longer blocks the one you
 use. The game searches for PlayStation controllers in the background so a slow
@@ -1326,7 +1343,8 @@ Aim assist is on by default. In Instant Action it slows the right stick
 over a visible enemy on foot, gently follows the target when the left stick
 leaves the dead zone and bends a primary shot toward it within a small cone.
 Raising Movement Threshold leaves this behavior unchanged. Online it only slows the
-stick, and only on servers that allow it (`padAimAssist`, off by default).
+stick, and only on servers whose host turned on **Controller Aim Assist** (off
+by default, [optional gameplay rules](native-server.md#optional-gameplay-rules)).
 The mouse uses its normal look and shot direction in every mode. Vibration
 works on Linux (including Switch Pro via `hid-nintendo`) and Windows (Switch
 Pro rumble on Windows uses Steam Input); every pulse is bounded and stops

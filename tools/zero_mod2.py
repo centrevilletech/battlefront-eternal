@@ -1346,6 +1346,30 @@ def check_recorder_failure(error):
         raise error
 
 
+def setup_problem(script, error):
+    """Why a mission's setup could not be recorded, naming the extension it cannot start without."""
+    if "`GameExt'" in str(error):
+        return f"{script}: cannot start without BF2 Game Extension, which Battlefront Eternal does not run."
+    return f"{script}: its setup could not be recorded ({error})"
+
+
+def take_extension_features(row, manifest):
+    """Move what the mission uses of BF2 Game Extension from its recording to its menu row: the
+    prepared files stay as they are, and the player is told before the battle."""
+    if features := manifest.pop("extension_features", None):
+        row["missing"] = features
+
+
+def extension_notes(rows):
+    """One note for the missions that use the same features of BF2 Game Extension."""
+    missions = {}
+    for row in rows:
+        if row.get("missing"):
+            missions.setdefault(tuple(row["missing"]), []).append(row["script"])
+    return [f"Not supported yet from BF2 Game Extension: {', '.join(features)}. "
+            f"May not play correctly: {', '.join(scripts)}." for features, scripts in missions.items()]
+
+
 def report_missing_maps(expected, missions, problems):
     """Keep the reason beside each lost map, before cosmetic notes. A map
     with even one playable mode stays on the menu."""
@@ -1391,7 +1415,7 @@ def menu_missions(rows, finished, locl, unavailable=()):
         missions[mission_id] = {
             "id": mission_id,
             **{k: row[k] for k in ("map", "era", "mode", "script", "online", "singleplayer", "addOn",
-                                   "mapColor", "modeDescription") if k in row},
+                                   "mapColor", "modeDescription", "missing") if k in row},
             "mapNameKey": f"mapname.name.{row.get('nameOf', row['map'])}",
             "mapName": map_name(locl, row.get("nameOf", row["map"])),
             "modeName": text(locl, row.get("modeName"), row.get("modeLabel") or row["mode"]),
@@ -1701,8 +1725,9 @@ def prepare_mod(args):
                     manifest = setup(archive, row["script"], add_on)
                 except (OSError, ValueError, RuntimeError) as error:
                     check_recorder_failure(error)
-                    problems.append(f"{row['script']}: its setup could not be recorded ({error})")
+                    problems.append(setup_problem(row["script"], error))
                     continue
+                take_extension_features(row, manifest)
                 if add_on:
                     manifest = _readable_addon_sides(manifest, add_on, add_on_by_name, active_lvl_pc, problems)
                 read.append((row, manifest, add_on.root if add_on else None, archive))
@@ -1741,9 +1766,12 @@ def prepare_mod(args):
                     manifest = setup(active_mission_lvl, row["script"])
                 except (OSError, ValueError, RuntimeError) as error:
                     check_recorder_failure(error)
-                    problems.append(f"{row['script']}: its setup could not be recorded ({error})")
+                    problems.append(setup_problem(row["script"], error))
                     continue
+                take_extension_features(row, manifest)
                 replacements.append((row, manifest, None, active_mission_lvl))
+
+        problems.extend(extension_notes(row for row, *_ in replacements + read))
 
         # Every selection must have its world and script source before any map is built.
         # Reserve unchanged library maps too, so a split cannot shadow one of them.

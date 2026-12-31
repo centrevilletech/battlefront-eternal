@@ -177,6 +177,34 @@
     "rust/bfe-script/tests/lua/31_addon_shell.luac": {
       "blob": "e46f80f3f00fac7e063850ddaaf652d5f639b76c",
       "reason": "Compiled from the script of the same name beside it, written for this repository: a small stand-in for the shell's mission lists."
+    },
+    "rust/bfe-script/tests/lua/32_extension_every.luac": {
+      "blob": "2424c9c13c75bce9a07cb9dff64b54e17bd876bd",
+      "reason": "The adjacent test script calls each unsupported function once."
+    },
+    "rust/bfe-script/tests/lua/32_extension_optional.luac": {
+      "blob": "bc0790232fc4d3aa59248fa4f84b78ed4efcdf26",
+      "reason": "The adjacent test mission checks for the extension and uses a fallback."
+    },
+    "rust/bfe-script/tests/lua/32_extension_required.luac": {
+      "blob": "46591d42125722693fbb0bc4d14f0678a5d5e463",
+      "reason": "The adjacent test mission calls unsupported functions in setup and during play."
+    },
+    "rust/bfe-script/tests/lua/32_extension_setup.luac": {
+      "blob": "003f9f99051770b8cdd71e0305d1bf61dff958c1",
+      "reason": "The adjacent test script writes to a missing table during setup."
+    },
+    "rust/bfe-script/tests/lua/32_extension_table.luac": {
+      "blob": "17ee60770f7b3ebc741db09ff424e4b1c5a32175",
+      "reason": "The adjacent test mission reads a missing table when the battle starts."
+    },
+    "rust/sim/tests/lua/28_setup_errors.luac": {
+      "blob": "9017833d2d475a373e23a70b18dae1af8abbb86a",
+      "reason": "Compiled from the script of the same name beside it, written for this repository: a mission whose setup stops at an error in a chosen place."
+    },
+    "rust/sim/tests/lua/29_led_outside.luac": {
+      "blob": "4ecc72bbf2dca73bd99e13afd3b86554e5f46356",
+      "reason": "Compiled from the script of the same name beside it, written for this repository: a mission script that brings in the waiting members of a team."
     }
   }
 }

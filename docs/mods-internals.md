@@ -659,6 +659,12 @@ root its own menu catalog listing the mod's maps.
   mod's record says. The game's own list is unchanged. A map the library lacks
   that two mods offer is listed as the later one's alone (its eras, modes and
   missions), as it is played.
+- A mission's receipt row lists in `missing` what it uses of BF2 Game Extension
+  (`extension_features` of its recording, [docs/scripts.md](scripts.md)). The
+  record keeps it with the mission and the map box shows it with the mod's name.
+  The prepared files do not hold it, so it changes no fingerprint. A mission of
+  the game whose script a mod replaces has no row of its own: its features are
+  in the mod's notes only.
 - A battle is played from the library with every enabled, prepared mod that
   changes it laid over it in the player's load order (`battle_content_root`;
   the order of `mods/state.json`, a later mod winning a file two mods both
@@ -932,7 +938,7 @@ the frame or the sound better from whatever content the battle has.
 | 2004 reticles (`reticleEffects`) | processing | outlines traced from the pictures the battle's HUD loaded | traced from the mod's pictures when it replaces them |
 | Tree detail (`treeDetail`) | processing | canopies made from the map's own trees | made from the mod's trees |
 | Texture compression (`textureCompression`) | processing | compressed copies of the pictures | a picture the mod replaced never uses the library's copy |
-| Water quality, far terrain, bump mapping, lamp lighting, shadows, antialiasing, render scale and upscaler, soft particles, vehicle motion blur, death camera, spawn count motion | processing | how the frame is drawn | kept |
+| Water quality, far terrain, bump mapping, lamp lighting, shadows, antialiasing, render scale and upscaler, soft particles, vehicle motion blur, on-foot camera (2004), death camera, spawn count motion | processing | how the frame is drawn | kept |
 | Enhanced spatial sound, room acoustics, dynamics | processing | how the sound is mixed | kept |
 | Droideka dust tint | tuned value | the dust colour under a droideka, per planet | kept: the game has no dust colour of its own for a mod to set |
 

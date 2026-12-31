@@ -76,6 +76,26 @@ pub fn soldier(actor: &Actor, clips: &Clips, banks: Option<&Value>) -> Input {
     soldier_from_tables(actor, clips, banks, sets, alert)
 }
 
+/// Fit the shared 2004 animation bank to this body's stride and hip height.
+/// Only the display copy changes. The other bones retain their own bind lengths.
+pub(crate) fn scale_root(input: &mut Input, scale: f64) {
+    let Some(root) = input.bones.iter().position(|b| b.name.eq_ignore_ascii_case("bone_root")) else { return };
+    if !scale.is_finite() || scale <= 0. || scale == 1. {
+        return;
+    }
+    for clip in &mut input.clips {
+        let Some(track) = clip.tracks.iter().position(|&i| i == root as i32) else { continue };
+        let Some(span) = clip.frames.checked_mul(7).filter(|&n| n > 0) else { continue };
+        let Some(samples) = clip.data.chunks_exact_mut(span).nth(track) else { continue };
+        for sample in samples.as_chunks_mut::<7>().0 {
+            for v in &mut sample[4..] {
+                *v = (f64::from(*v) * scale) as f32;
+            }
+        }
+        clip.speed *= scale;
+    }
+}
+
 /// Computes ordered clip-name prefixes for a 2005 unit from its definition and
 /// assigned animation banks (ordered lowest-to-highest precedence).
 ///
@@ -662,6 +682,26 @@ pub fn copy_first_person(
         forced_set: input.forced_set,
         offset: input.offset,
     }
+}
+
+#[test]
+fn body_scale_changes_only_the_displayed_root_translation_and_stride() {
+    let actor = bfe_content::actor::build_actor(&bfe_content::json::parse(r#"{"bones":[
+        {"name":"DummyRoot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+        {"name":"Bone_Root","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]}],
+        "parts":[{"vertexOffset":0,"vertexCount":1,"indexOffset":0,"indexCount":1,"texture":""}]}"#).unwrap(),
+        &[0.; 9]).unwrap();
+    let meta = bfe_content::json::parse(r#"{"fps":2,"bones":["DummyRoot","bone_root"],
+        "clips":{"human_rifle_stand_walkforward":{"frames":2,"flags":5,"offset":0,"tracks":[0,1],"travel":[0,0,2]}}}"#).unwrap();
+    let samples = [0., 0., 0., 1., 0.25, 1., -0.5].repeat(4);
+    let clips = drawing_clips(&meta, &samples.clone().into(), &["DummyRoot".into(), "Bone_Root".into()]);
+    let mut input = soldier(&actor, &clips, None);
+    scale_root(&mut input, 0.5);
+    let walk = &input.clips[input.tables.sets[0][1].unwrap()];
+    assert_eq!(&walk.data[..14], &samples[..14]);
+    assert_eq!(walk.data[14..], [0., 0., 0., 1., 0.125, 0.5, -0.25].repeat(2));
+    assert_eq!(walk.speed, 2.);
+    assert_eq!(clips.list[0].data(), samples);
 }
 
 #[cfg(test)]

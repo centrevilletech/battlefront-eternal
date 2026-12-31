@@ -284,8 +284,16 @@ impl MotionModels {
         } else {
             match battle.get_pause_subscreen().as_str() {
                 "options" => ("pause:options", 1),
+                "console" => ("pause:console", 1),
                 "playerlist" => ("pause:playerlist", 1),
                 "bugreport" => ("pause:bugreport", 1),
+                // The page under a question stays.
+                "manage" | "confirm" => match root.global::<super::slint_ui::ManageModel>().get_page().as_str() {
+                    "overview" => ("pause:manage", 1),
+                    "maps" => ("pause:manage-maps", 2),
+                    "players" => ("pause:manage-players", 2),
+                    _ => ("pause:main", 0),
+                },
                 _ => ("pause:main", 0),
             }
         };

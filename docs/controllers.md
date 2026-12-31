@@ -76,6 +76,11 @@ triggers; LS and RS a click of the left and right stick.
 | D-pad down | Target an enemy | | | Change view | |
 | D-pad left / right | Accept / decline a hero offer | same | same | same | same |
 
+On foot, aim at a friendly AI soldier and press D-pad up to call him
+to follow. Aim at him again and press D-pad up to dismiss him, or hold it for
+a second to dismiss everyone who follows you. The default keyboard bindings
+are F4 and Numpad 4.
+
 ## Feel
 
 | Setting | Default | Range |
@@ -87,7 +92,7 @@ triggers; LS and RS a click of the left and right stick.
 | Look acceleration | 40% faster after holding the stick fully over for 0.4 s | 0 to 100% |
 | Invert look | Off | |
 | Vibration | Medium (Linux and Windows) | Off, Low, Medium, High. Dual-motor pulses scale by weapon class, incoming damage, explosion distance, vehicle crashes, hard landings, saber clashes, Force powers, and one firm pulse on death, and cut to zero on pause, battle exit, focus loss, or disconnect |
-| Aim assist | On. In Instant Action the reticle slows over a visible enemy, gently follows it when the left stick leaves the dead zone and bends a shot slightly toward it. Online only the slowdown applies, and only on servers that allow it. | |
+| Aim assist | On. In Instant Action the reticle slows over a visible enemy, gently follows it when the left stick leaves the dead zone and bends a shot slightly toward it. Online only the slowdown applies, and only on servers whose host turned on [Controller Aim Assist](native-server.md#optional-gameplay-rules). | |
 | Menu confirm | Bottom face button (A / × / B) | Bottom or Right (B / ○ / A), useful for Nintendo-style A-to-confirm menus without changing battle bindings |
 
 As a soldier or hero, push the left stick a little to walk and farther to move faster.
@@ -125,18 +130,27 @@ scroll a panel.
 
 ## Vibration in Battlefront II
 
-Vibration works in Instant Action and online with audio muted and all mods
-disabled. It needs a controller and driver that support force feedback.
-Controllers without motors still work for input. The platform notes below
-cover macOS and Switch Pro limitations.
+In **Options > Controller Options**, set **Vibration** to Off, Low, Medium
+or High. The setting applies to both motors, even with sound muted. You
+can play in Instant Action and online with all mods disabled. You need a
+controller and driver that support vibration. A pad without motors still
+works for input. See the platform notes below for macOS and Switch Pro.
 
-On firing, each motor uses the weapon's own recoil settings where present.
-Missing settings use the weapon class. A strength or length of zero silences
-that motor. A weapon with charge feedback can build up vibration while you
-hold the trigger. Switching or cancelling stops the charge. Only a shot
-starts recoil. Incoming hits take priority over charge and recoil.
+When you fire, each motor uses the strength and timing set for that weapon.
+Missing settings come from the weapon class. A strength or duration of
+zero turns that motor off. A shotgun gives one kick for the whole blast.
+Online, a shot you already felt won't kick again when the server reports it.
 
-In Space, a local cockpit uses its selected guns. Online Space launch
+Some weapons build up vibration while you hold the trigger. Cancelling
+the charge stops it without a kick. Switching weapons stops the old
+weapon's vibration, including any kick that was due to start later.
+Hits on your soldier, hero or vehicle take priority over weapon vibration.
+Dying ends weapon vibration and gives one final pulse. Pausing, leaving
+the battle, switching away from the game or disconnecting the pad stops
+vibration.
+
+In Space, a local cockpit uses its selected guns. A kick already playing
+finishes when you change them, within 0.6 seconds. Online Space launch
 reports lack a shooter ID, so those reports cannot trigger vibration.
 When a server shot identifies the weapon but omits the charge level,
 Eternal uses the weapon's base recoil settings.
@@ -170,13 +184,29 @@ shows **XINPUT** after its name. Some receivers identify themselves as a generic
 The same controls work in the menus and in both games. To switch pads, disconnect the one in use
 and press a button on the other.
 
+## Xbox and PlayStation controllers on macOS
+
+Connect the pad, click the game window and press the D-pad. In **Options >
+Controller Options**, **GAME CONTROLLER** means the game reads Apple's extended
+gamepad profile. **IOKIT** means it reads a HID device through gilrs. The first
+pad to respond takes control. Disconnect it to switch pads. When Steam Input
+sets a device filter, the game uses IOKit to respect that filter.
+
+If the pad does nothing, try connecting it after launch and reconnecting it
+once. Note which label appears before and after a press. Include the build,
+macOS version, controller model, USB or Bluetooth connection and whether menus
+and battles both fail. The in-game bug report includes controller detection,
+mapping, focus and whether button and stick input reached the player. You can
+also share just the lines starting with `Controller ` in
+`~/Library/Logs/Battlefront Eternal/client.log`.
+
 ## Nintendo Switch Pro Controller and platform notes
 
 Buttons follow physical position on every platform, and the interface shows Nintendo glyphs (`B`, `A`, `Y`, `X`, `L`, `R`, `ZL`, `ZR`, `−`, `+`):
 
 - **Linux (`hid-nintendo` USB and Bluetooth):** positional mapping with digital `ZL`/`ZR` triggers and kernel `evdev` force-feedback rumble. When Steam Input manages the controller, Battlefront Eternal honours `SDL_GAMECONTROLLER_IGNORE_DEVICES` and reads Steam's virtual pad instead so inputs are never doubled.
 - **Windows (`Windows.Gaming.Input` / `RawGameController`):** positional mapping with Nintendo glyphs; direct `RawGameController` force feedback is not exposed by `gilrs`, so rumble on Windows Switch Pro uses Steam Input's virtual Xbox pad.
-- **macOS (`IOKit`):** positional mapping with Nintendo glyphs; `gilrs` does not expose macOS force feedback.
+- **macOS:** positional mapping with Nintendo glyphs. The game does not provide vibration on macOS.
 
 Players with existing custom button rebinds in `controller-settings.json` keep their saved physical-button-to-action assignments automatically on upgrade; untouched defaults adopt the updated 2005 on-foot layout (`X / □ / Y` Reload, `RB / R1 / R` Next primary, `LB / L1 / L` Next secondary).
 

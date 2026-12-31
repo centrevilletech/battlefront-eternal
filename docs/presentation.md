@@ -6,6 +6,11 @@ offsets, and unit skinning matrices that `bfe-render` draws each frame.
 
 ---
 
+For 2004 soldiers, each side’s optional `root-scales.json` maps body models to
+their authored `SkeletonRootScale`. The display copy of the shared animations
+scales the hip translation and stride together. The menu adds missing scale
+files to older libraries. Collision shapes and shared clips stay unchanged.
+
 ## Responsibilities
 
 | Module | Role |
@@ -32,6 +37,11 @@ window keeps drawing the loading screen while, in a Battlefront II battle, a sha
 particle programs; a 2004 battle draws its batches on the window's own context and opens no second one. A fence completes the display context’s final batch before play. If the
 driver rejects a warm draw, ordinary particle drawing initializes it in play.
 The reserved instance buffers retain their capacity as the live count changes.
+In both games, particles with animated hue, saturation or value use the
+CPU colour track. It converts to RGB after interpolation, so a spray that
+loses its saturation fades toward grey or white. Alpha-only moves can
+still use the GPU track.
+
 A Battlefront II streak joins consecutive particle positions from the same
 emitter. A turn bends the strip. A parked socket whose particles have no
 motion of their own uses no contrail slots or particle budget.
@@ -180,7 +190,9 @@ steps: the fastest rounds cross hundreds of metres in one. A contact plays its
 surface effect and the explosion its round names, including one that does no
 damage. Mounted, turret, space and tracer bolts with `FadeOutTime` fade as
 ordinary bolts rather than sniper rails, leaving the sniper trace for infantry
-sniper rifles.
+sniper rifles. This includes secondary tracers on handheld weapons. Each
+keeps its own bolt width, length and colour when Enhanced sniper effects
+are on.
 Fighter exhaust follows the mounted model and its throttle or boost input.
 Each hull and each mounted round is one `ship_state` body per fixed step at
 its published end point, retired on the fixed step its life ends. Rocket

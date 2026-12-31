@@ -197,6 +197,26 @@ pub(super) fn rig_records(
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
+/// A 2005 map supplies the animated hull, while the side supplies the
+/// mesh and the bind skeleton its joint indices refer to.
+pub(super) fn hull_batches(
+    t: &bfe_content::content::VehicleTemplate, rigs: &[bfe_content::content::CraftRig],
+) -> Result<(String, Vec<Value>), String> {
+    let source = t.rig.get("drawModel").and_then(bfe_content::Value::as_str).unwrap_or(&t.name);
+    let (model, drawn, bind) = bfe_content::content::CraftRig::drawn_parts(source, &t.parts, rigs);
+    let parts: Vec<_> = drawn.iter().map(|p| {
+        let mut part = authored_json(&p.record);
+        part["data"] = json!(p.data);
+        part["index"] = json!(p.index);
+        part
+    }).collect();
+    let recipe = integers(json!({
+        "rig": authored_json(&t.rig), "bindBones": bind.map(authored_json), "parts": parts, "separate": []
+    }));
+    let bytes = bfe_pose::rig::construction::batches(&serde_json::to_vec(&recipe).map_err(|e| e.to_string())?)?;
+    Ok((model, serde_json::from_slice(&bytes).map_err(|e| e.to_string())?))
+}
+
 // Authored JSON uses floating numbers, whereas rig indices are integral. The
 // numerical builder's resource boundary accepts their exact integer spelling.
 pub(super) fn integers(v: Value) -> Value {
@@ -554,31 +574,14 @@ impl Hulls {
             let records = rig_records(t, class, class_json)?;
             let nodes = records["nodes"].as_array().ok_or("invalid vehicle node records")?;
             let bones:Vec<_>=nodes[1..1+bone_count].iter().map(|node|{let p=node["pose"].as_array().unwrap();json!({"parent":node["parent"].as_i64().unwrap_or(-1)-1,"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"bind":[p[3],p[4],p[5],p[6],p[0],p[1],p[2]]})}).collect();
-            // A 2005 pack holds no drawn parts (its vehicles' rigs are the
-            // presentation's own): their parts are drawn on the template's rig.
-            let source = t.rig.get("drawModel").and_then(bfe_content::Value::as_str).unwrap_or(&t.name);
-            let (drawn_model, drawn_parts) = bfe_content::content::CraftRig::drawn_parts(source, &t.parts, &content.craft_rigs);
-            let parts: Vec<_> = drawn_parts
-                .iter()
-                .map(|p| {
-                    let mut v = authored_json(&p.record);
-                    v["data"] = json!(p.data);
-                    v["index"] = json!(p.index);
-                    integers(v)
-                })
-                .collect();
-            let batch = bfe_pose::rig::construction::batches(
-                &serde_json::to_vec(&integers(json!({"rig":authored_json(&t.rig),"parts":parts,"separate":[]})))
-                    .map_err(|e| e.to_string())?,
-            )?;
-            let batches: Value = serde_json::from_slice(&batch).map_err(|e| e.to_string())?;
+            let (drawn_model, batches) = hull_batches(t, &content.craft_rigs)?;
             // Skeleton inverse binds are captured before placement. The pose
             // owner later publishes world matrices; multiplying these same
             // inverses before the final f32 write preserves the client's skin
             // rounding and the distinction between the static and root bones.
             let inverses: Vec<[f64; 16]> = array(&records["inverses"])?;
             let mut placements = Placements { parts: vec![], deferred: 0 };
-            for b in batches.as_array().ok_or("invalid vehicle batch records")? {
+            for b in &batches {
                 placements.parts.push(Part {
                     instance: 0,
                     attachment: None,

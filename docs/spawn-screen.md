@@ -187,8 +187,8 @@ layout:
   lives ([human-spawn.md](human-spawn.md), "Command vehicles"): it shows as
   its vehicle icon, where it is now, and Tab and a click pick it as they
   pick a post; the spawn point window names it by its label (AT-AT);
-- the picked post gets a green ring, lit every frame while picked and fading
-  at 10 per second after. Its size is the icon's plus 3 × that highlight,
+- the picked post gets a ring in the player's own side's colour, lit every
+  frame while picked and fading at 10 per second after. Its size is the icon's plus 3 × that highlight,
   its line at 0.86 of that: 33 units across when lit, as measured;
 - no post names.
 
@@ -335,6 +335,13 @@ fills it from the replicated HUD metadata as before. A 2005 battle fills it
 from its mission's observation, which a local battle and an online one keep
 on the same receiver, and the same metadata. A 2005 battle always takes the
 front end's look: the Classic view is the 2004 game's own screen.
+
+The map's marks follow the battle's game, not the menu theme. The player's own
+side (posts, pins, labels, units and the picked post's ring) is green in a 2004
+battle and blue (1, 86, 213), the colour of the 2005 game's own spawn map
+legend, in a 2005 battle. The other side is red, a post nobody holds is grey and
+a local side is yellow. In both games an enemy unit shows only where the radar
+shows it.
 
 What a 2005 mission adds, each empty for a 2004 battle:
 

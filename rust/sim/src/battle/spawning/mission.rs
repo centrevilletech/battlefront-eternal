@@ -117,7 +117,7 @@ impl Waves {
         self.earlier.iter().find(|(r, _)| *r == who).map(|(_, class)| *class)
     }
 
-    fn forget(&mut self, who: Ref<Character>) {
+    pub(crate) fn forget(&mut self, who: Ref<Character>) {
         if let Some(i) = self.earlier.iter().position(|(r, _)| *r == who) {
             self.earlier.swap_remove(i);
         }

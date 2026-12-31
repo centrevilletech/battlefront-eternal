@@ -1,6 +1,6 @@
-//! A single break owned by the service thread. Nothing here edits the
-//! operator's rotation or starts a second world.
-use super::{random_below, Rotation, ServerConfig};
+//! The ballot between two battles, run by the service thread. It only chooses: the winner is
+//! announced, loaded and passed over like any other next battle.
+use super::{random_below, Place, Rotation, ServerConfig};
 use bfe_online::{
     scenario::Labels,
     vote::{Card, Choice, MapVote, Offer, AGAIN, CARDS, OTHER, RANDOM, REFRESHES, SLOTS},
@@ -13,7 +13,8 @@ use bfe_server::{
     lobby::match_token,
     local_server::LocalDedicatedServer,
     udp_server::UdpGameServer,
-    vote::{has_voters, Poll},
+    next_battle::SWBF2_RESULT_MS,
+    vote::{has_voters, Poll, Waited},
 };
 use std::{
     collections::BTreeSet,
@@ -40,21 +41,27 @@ struct Deck {
 }
 
 impl Deck {
-    fn new(config: &ServerConfig, current: usize, mut present: impl FnMut(&str) -> bool) -> Option<Self> {
+    fn new(config: &ServerConfig, current: &super::Place, mut present: impl FnMut(&str) -> bool) -> Option<Self> {
         let used: BTreeSet<_> = (0..config.rotation.len())
             .filter_map(|i| config.scenarios.get(i).map(|s| s.id))
             .collect();
         let mut legacy = (1..).filter(|id| !used.contains(id));
         let mut scheduled = None;
-        let ids: Vec<_> = (0..config.rotation.len())
+        let mut ids: Vec<_> = (0..config.rotation.len())
             .map(|i| config.scenarios.get(i).map_or_else(|| legacy.next().unwrap(), |s| s.id))
             .collect();
+        // A one-off battle has no playlist slot. Give it the extra position
+        // for Play Again and offer the entire playlist from the resume point.
+        let n = config.rotation.len();
+        if current.once.is_some() {
+            ids.push(legacy.next()?);
+        }
         let mut entries = Vec::new();
         let mut played = None;
         let mut seen = BTreeSet::new();
-        for step in 0..config.rotation.len() {
-            let index = (current + step) % config.rotation.len();
-            let entry = &config.rotation[index];
+        for step in 0..ids.len() {
+            let index = if step == 0 && current.once.is_some() { n } else { (current.index + step) % n };
+            let entry = config.rotation.get(index).or(current.once.as_ref())?;
             if !present(entry) || check_families(std::slice::from_ref(entry), config.gate).is_err() {
                 continue;
             }
@@ -169,7 +176,7 @@ impl Deck {
 /// A missing later map can also invalidate an otherwise playable launch
 /// (for example a 2004-only rotation). Recheck that exceptional case one
 /// slot at a time. Only the copy for this handover loses unavailable slots.
-pub(super) fn keep_available(active: &mut ServerConfig) -> Result<(), String> {
+pub fn keep_available(active: &mut ServerConfig) -> Result<(), String> {
     let mods = active.mods_path();
     let check = |entries: &[String]| check_content_with(&active.data, &mods, entries, &active.ai, active.gate).is_ok();
     if check(&active.rotation) {
@@ -189,225 +196,120 @@ pub(super) fn keep_available(active: &mut ServerConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// The vote after one battle. It keeps its own copy of the playlist, so that reading the maps
+/// holds no lock an operator's request or a health check waits for.
 pub struct Voting {
     udp: Arc<Mutex<UdpGameServer>>,
     round: String,
-    family: bfe_family::GameFamily,
-    reveal: Option<(Instant, Deck)>,
-    election: Option<Election>,
+    config: ServerConfig,
+    current: Place,
+    waited: Waited,
+    opens: Instant,
+    election: Option<(Deck, Option<Poll>)>,
 }
 
-struct Election {
-    deck: Deck,
-    poll: Poll,
-    winner: Option<(usize, Instant)>,
-}
-
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Decision {
+    /// No vote: the rotation goes on as it does without one.
     Scheduled,
+    /// The players' choice, a slot of the rotation or one past it for a one-off battle again.
     Selected(usize),
 }
 
 impl Voting {
-    /// Take only these handles under the service lock. Discovering and
-    /// hashing maps must leave health checks and operator commands available.
-    pub fn new(local: &LocalDedicatedServer) -> Self {
-        Self {
+    /// The vote after the battle `local` ended at `now`. None with voting off, or where the
+    /// operator already chose what comes next.
+    pub fn new(local: &LocalDedicatedServer, config: &ServerConfig, rotation: &Rotation, now: Instant) -> Option<Self> {
+        if config.map_vote == MapVote::Off || rotation.queued.is_some() || rotation.pending() {
+            return None;
+        }
+        // A Battlefront II battle shows its result first, the short one.
+        let shown = if local.family == bfe_family::GameFamily::Swbf2 { SWBF2_RESULT_MS } else { 0 };
+        let waited = local.udp.lock().ok()?.played();
+        Some(Self {
             udp: Arc::clone(&local.udp),
             round: match_token(&local.query).to_owned(),
-            family: local.family,
-            reveal: None,
+            config: config.clone(),
+            current: rotation.now.clone(),
+            waited: waited.into(),
+            opens: now + Duration::from_millis(shown.into()),
             election: None,
-        }
+        })
     }
 
-    /// None keeps the old world on screen. Only after a decision does the
-    /// service reserve the rotation and issue its one reliable match notice.
-    pub fn advance(&mut self, config: &ServerConfig, rotation: &Rotation, now: Instant) -> Option<Decision> {
-        if config.map_vote == MapVote::Off {
-            return Some(Decision::Scheduled);
-        }
-        let playable = |entry: &Entry| {
-            let battle = &config.rotation[entry.index];
-            let mods = config.mods_path();
-            let Ok(checked) = check_content_with(
-                &config.data,
-                &mods,
-                std::slice::from_ref(battle),
-                &config.ai,
-                config.gate,
-            ) else {
-                return false;
-            };
-            let query = with_slot_settings(
-                &with_friendly_fire(&checked.first_query, config.friendly_fire),
-                config,
-                entry.index,
-            );
-            // An omitted era may now resolve to a different mission. Never
-            // substitute that silently for the card everyone chose.
-            query == entry.card.battle
-                && (checked.fingerprint.is_some() || battle_digest(&checked.root, checked.family, &query).is_ok())
+    fn playable(&self, entry: &Entry) -> bool {
+        let config = &self.config;
+        let Some(battle) = config.rotation.get(entry.index).or(self.current.once.as_ref()) else { return false };
+        let mods = config.mods_path();
+        let Ok(checked) = check_content_with(&config.data, &mods, std::slice::from_ref(battle), &config.ai, config.gate) else {
+            return false;
         };
-        let round = &self.round;
-        if self.election.is_none() && self.reveal.is_none() {
+        let query = with_slot_settings(&with_friendly_fire(&checked.first_query, config.friendly_fire), config, entry.index);
+        // An omitted era may now resolve to a different mission. Never
+        // substitute that silently for the card everyone chose.
+        query == entry.card.battle
+            && (checked.fingerprint.is_some() || battle_digest(&checked.root, checked.family, &query).is_ok())
+    }
+
+    /// None keeps the old world on screen. `hurry` is the operator's skip: the votes given so
+    /// far decide at once.
+    pub fn advance(&mut self, now: Instant, hurry: bool) -> Option<Decision> {
+        if self.election.is_none() {
+            let config = &self.config;
             let mods = config.mods_path();
-            let Some(deck) = Deck::new(config, rotation.index, |entry| {
+            let Some(deck) = Deck::new(config, &self.current, |entry| {
                 entry_has_content_with(&config.data, &mods, entry, &config.ai)
             }) else {
                 return Some(Decision::Scheduled);
             };
-            let delay = if self.family == bfe_family::GameFamily::Swbf2 {
-                8_600
-            } else {
-                0
-            };
-            self.reveal = Some((now + Duration::from_millis(delay), deck));
+            self.election = Some((deck, None));
         }
-        // Skip the vote and result delay when nobody can vote, but still
-        // validate the scheduled map. Keep a winner already announced.
-        if self.election.as_ref().is_none_or(|e| e.winner.is_none())
-            && !has_voters(&*self.udp.lock().ok()?)
-        {
-            let deck = self.election.as_ref().map(|e| &e.deck)
-                .or_else(|| self.reveal.as_ref().map(|(_, deck)| deck))?;
-            return Some(deck.resolve(Choice::Abstain, playable)
-                .map_or(Decision::Scheduled, |entry| Decision::Selected(entry.index)));
+        let udp = Arc::clone(&self.udp);
+        if !has_voters(&*udp.lock().ok()?) {
+            return Some(Decision::Scheduled);
         }
-        if self.election.is_none() {
-            if self.reveal.as_ref().is_some_and(|(at, _)| now < *at) {
+        let (deck, poll) = self.election.as_mut()?;
+        if poll.is_none() && !hurry {
+            if now < self.opens {
                 return None;
             }
-            let (_, mut deck) = self.reveal.take()?;
             let offer = deck.deal();
-            let clock = self.udp.lock().ok()?.now_ms();
-            let poll = Poll::start(round, deck.set, offer, clock);
-            self.election = Some(Election {
-                deck,
-                poll,
-                winner: None,
-            });
+            let clock = udp.lock().ok()?.now_ms();
+            *poll = Some(Poll::start(&self.round, deck.set, offer, clock, self.waited.clone()));
         }
-        let Election { deck, poll, winner } = self.election.as_mut()?;
-        let votes = poll.sync(&mut *self.udp.lock().ok()?);
-        let entry = if let Some((index, until)) = *winner {
-            if now < until {
-                return None;
+        let choice = match poll {
+            // Skipped before anyone could vote.
+            None => Choice::Abstain,
+            Some(poll) => {
+                if hurry {
+                    poll.close();
+                }
+                let votes = poll.sync(&mut *udp.lock().ok()?)?;
+                match deck.decide(poll.offer(), votes, random_below) {
+                    Choice::Other if hurry => Choice::Abstain,
+                    Choice::Other => {
+                        let offer = deck.deal();
+                        let mut udp = udp.lock().ok()?;
+                        *poll = Poll::start(&self.round, deck.set, offer, udp.now_ms(), self.waited.clone());
+                        poll.sync(&mut udp);
+                        return None;
+                    }
+                    choice => choice,
+                }
             }
-            let selected = deck
-                .scheduled
-                .iter()
-                .chain(&deck.entries)
-                .chain(&deck.current)
-                .find(|e| e.index == index)?;
-            if playable(selected) {
-                return Some(Decision::Selected(index));
-            }
-            // A removed winner gets replaced before any readiness probe
-            // learns a match token. Show the replacement to everyone.
-            deck.resolve(Choice::Abstain, playable)
-        } else {
-            let choice = deck.decide(poll.offer(), votes?, random_below);
-            if choice == Choice::Other {
-                let offer = deck.deal();
-                let mut udp = self.udp.lock().ok()?;
-                *poll = Poll::start(round, deck.set, offer, udp.now_ms());
-                poll.sync(&mut udp);
-                return None;
-            }
-            deck.resolve(choice, playable)
         };
-        let Some(entry) = entry else {
+        let (deck, _) = self.election.as_ref()?;
+        let Some(entry) = deck.resolve(choice, |entry| self.playable(entry)) else {
             return Some(Decision::Scheduled);
         };
-        poll.finish(entry.card.clone());
-        poll.sync(&mut *self.udp.lock().ok()?);
-        *winner = Some((entry.index, Instant::now() + Duration::from_secs(2)));
-        None
+        Some(Decision::Selected(entry.index))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::common;
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn vote_rechecks_the_winner_before_reserving_the_handover() {
-        use bfe_family::GameFamily;
-        use bfe_server::identity::ServerIdentity;
-        let dir = std::env::temp_dir().join(format!("bfe-vote-{}", bfe_server::local_server::random_match_hex()));
-        let root = common::minimal_content_dir(&dir);
-        let later = GameFamily::Swbf2.content_dir(&root);
-        common::invented_battle(&later);
-        let config = ServerConfig {
-            data: root.to_string_lossy().into_owned(),
-            rotation: vec!["swbf1/nab2:rep:conquest".into(), "swbf2/yard:cw:duel".into()],
-            map_vote: MapVote::Both,
-            game_port: Some(0),
-            discovery: false,
-            gate: bfe_test_gate::OPEN,
-            ..Default::default()
-        };
-        let identity = ServerIdentity::generate().unwrap();
-        let token = "a".repeat(32);
-        let local = LocalDedicatedServer::start_with_match_token(
-            &config,
-            &identity,
-            |_| false,
-            |_, _, _, _, _, _| {},
-            Some(&token),
-            None,
-        )
-        .unwrap();
-        let mut rotation = Rotation::default();
-        // Bots alone never open a vote, even before the 2005 result fade.
-        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
-            let mut vote = Voting::new(&local);
-            vote.family = family;
-            assert!(matches!(vote.advance(&config, &rotation, Instant::now()), Some(Decision::Selected(1))));
-            assert!(vote.election.is_none());
-        }
-        // Presence alone is insufficient. A broken scheduled map still
-        // exists on disk but cannot win by default in an empty room.
-        let map = later.join("maps/yard/map.json");
-        let original = std::fs::read(&map).unwrap();
-        std::fs::write(&map, b"{").unwrap();
-        assert!(entry_has_content_with(&config.data, &config.mods_path(), &config.rotation[1], &config.ai));
-        let mut empty = Voting::new(&local);
-        assert!(matches!(empty.advance(&config, &rotation, Instant::now()), Some(Decision::Selected(0))));
-        std::fs::write(map, original).unwrap();
-        let mut vote = Voting::new(&local);
-        // A result already announced before the last player left is still
-        // checked at the end of its reveal, just as for a populated room.
-        let mut deck = Deck::new(&config, 0, |_| true).unwrap();
-        let offer = deck.deal();
-        assert_eq!(offer.cards.len(), 1);
-        assert!(offer.again.is_some());
-        let mut poll = Poll::start(&token, deck.set, offer, 0.);
-        poll.finish(deck.entries[0].card.clone());
-        let until = Instant::now() + Duration::from_secs(2);
-        vote.election = Some(Election { deck, poll, winner: Some((1, until)) });
-        assert!(vote.advance(&config, &rotation, Instant::now()).is_none());
-        assert!(!rotation.pending());
-        std::fs::remove_file(later.join("maps/yard/map.json")).unwrap();
-        assert!(vote.advance(&config, &rotation, until).is_none());
-        let (replacement, until) = vote.election.as_ref().unwrap().winner.unwrap();
-        assert_eq!(replacement, 0);
-        assert!(matches!(
-            vote.advance(&config, &rotation, until),
-            Some(Decision::Selected(0))
-        ));
-        let match_plan = rotation.selected(&config, replacement, until).unwrap();
-        assert_eq!(match_plan.family, GameFamily::Swbf1);
-        assert!(match_plan.config.check().is_ok());
-        assert_ne!(match_plan.token, token);
-        assert_eq!(config.rotation.len(), 2);
-        drop(vote);
-        drop(local);
-        let _ = std::fs::remove_dir_all(dir);
-    }
 
     fn mixed() -> ServerConfig {
         let mut config = ServerConfig::from_json_value(&json!({
@@ -427,7 +329,7 @@ mod tests {
     fn vote_loads_one_exact_variant_and_continues_after_it_without_saving() {
         let config = mixed();
         let saved = config.to_json_value();
-        let mut deck = Deck::new(&config, 0, |_| true).unwrap();
+        let mut deck = Deck::new(&config, &Default::default(), |_| true).unwrap();
         let offer = deck.deal();
         assert!(offer.valid());
         assert_eq!(offer.cards.len(), 3);
@@ -458,17 +360,15 @@ mod tests {
         assert!(query.starts_with(&format!("{}&match=", entry.card.battle)));
         assert!(rotation.selected(&config, 0, now).is_err());
         assert!(rotation.take_ready(now).is_none());
-        let ready = rotation.take_ready(now + Duration::from_secs(1)).unwrap();
+        let ready = rotation.take_ready(now + Duration::from_secs(3)).unwrap();
         assert_eq!(ready.config.active_scenario().unwrap().id, 2);
-        let mut recovered = config.clone();
-        let mut running = ready.config.clone();
-        running.rotation.truncate(1);
-        super::super::recover_playlist(&mut recovered, &running, rotation.index());
-        assert_eq!(recovered.rotation.len(), config.rotation.len());
-        assert_eq!(recovered.active_scenario().unwrap().id, 2);
-        assert_eq!(recovered.scenarios.get(1).unwrap().id, 3);
+        // A worker restart drops only the pending change. The running slot
+        // and full schedule are kept by the service.
+        rotation.abandon();
+        assert_eq!(rotation.now.index, 2);
+        assert_eq!(rotation.now.scenario(&config).unwrap().id, 2);
         assert!(!bfe_server::world_worker::parse_admit_options(&ready.query, "").heroes);
-        assert!(rotation.take_ready(now + Duration::from_secs(2)).is_none());
+        assert!(rotation.take_ready(now + Duration::from_secs(4)).is_none());
         assert!(rotation
             .schedule(&config, true, now)
             .unwrap()
@@ -478,20 +378,64 @@ mod tests {
     }
 
     #[test]
+    fn vote_respects_a_queued_battle_and_replays_the_temporary_slot() {
+        let config = mixed();
+        let mut rotation = Rotation::default();
+        let now = Instant::now();
+        let temporary = "swbf1/field:rep:conquest";
+        rotation.queue(temporary.into());
+        assert!(rotation.queued.is_some(), "the operator chose: no vote opens");
+        let at = rotation.schedule(&config, true, now).unwrap().at;
+        assert_eq!(rotation.take_ready(at).unwrap().config.rotation[0], temporary);
+        assert!(rotation.queued.is_none());
+        let mut deck = Deck::new(&config, &rotation.now, |_| true).unwrap();
+        let offer = deck.deal();
+        assert!(offer.valid());
+        assert_eq!(offer.cards[0].id, 1);
+        let replay = deck.resolve(Choice::Again, |_| true).unwrap();
+        let next = rotation.selected(&config, replay.index, at).unwrap();
+        assert_eq!(next.config.rotation[0], temporary);
+        assert!(next.config.active_scenario().is_none());
+        let at = next.at;
+        rotation.take_ready(at).unwrap();
+        assert_eq!(rotation.schedule(&config, true, at).unwrap().config.active_scenario().unwrap().id, 1);
+    }
+
+    #[test]
+    fn vote_distinguishes_the_same_battle_with_different_gameplay_rules() {
+        let mut config = ServerConfig::from_json_value(&json!({
+            "rotation": ["swbf1/grove:all:conquest", "swbf2/yard:cw:con", "swbf2/yard:cw:con"],
+            "rotationScenarios": {
+                "swbf2/yard:cw:con": [{"id":1,"gameplayRules":{"padAimAssist":false}},{"id":2}]
+            }, "mapVote":"maps", "padAimAssist":true
+        })).unwrap();
+        config.gate = bfe_test_gate::OPEN;
+        let mut deck = Deck::new(&config, &Default::default(), |_| true).unwrap();
+        let offer = deck.deal();
+        assert_eq!(offer.cards.len(), 2);
+        for (index, card) in offer.cards.iter().enumerate() {
+            assert_eq!(card.battle.contains("&padAimAssist=1"), index == 1);
+            let mut rotation = Rotation::default();
+            let next = rotation.selected(&config, index + 1, Instant::now()).unwrap();
+            assert!(next.query.starts_with(&format!("{}&match=", card.battle)));
+        }
+    }
+
+    #[test]
     fn vote_skips_missing_and_short_rotations_and_limits_refreshes() {
         let mut config = mixed();
         config.map_vote = MapVote::Off;
-        assert!(Deck::new(&config, 0, |_| true).is_none());
+        assert!(Deck::new(&config, &Default::default(), |_| true).is_none());
         assert!(config.to_json_value().get("mapVote").is_none());
         assert!(ServerConfig::from_json_value(&json!({"mapVote":"typo"})).is_err());
         config.map_vote = MapVote::Maps;
-        assert!(Deck::new(&config, 0, |s| !s.ends_with(":con")).is_none());
+        assert!(Deck::new(&config, &Default::default(), |s| !s.ends_with(":con")).is_none());
         let mut long = ServerConfig {
             map_vote: MapVote::Both,
             ..Default::default()
         };
         long.rotation = (0..26).map(|i| format!("swbf1/field{i}:rep:conquest")).collect();
-        let mut deck = Deck::new(&long, 0, |entry| !entry.contains("field2:")).unwrap();
+        let mut deck = Deck::new(&long, &Default::default(), |entry| !entry.contains("field2:")).unwrap();
         let mut seen = BTreeSet::new();
         for left in (0..=2).rev() {
             let offer = deck.deal();
@@ -505,7 +449,7 @@ mod tests {
             );
         }
         long.rotation.truncate(8);
-        let mut deck = Deck::new(&long, 0, |_| true).unwrap();
+        let mut deck = Deck::new(&long, &Default::default(), |_| true).unwrap();
         let first = deck.deal();
         let last = deck.deal();
         assert_eq!((first.refreshes, last.refreshes), (1, 0));

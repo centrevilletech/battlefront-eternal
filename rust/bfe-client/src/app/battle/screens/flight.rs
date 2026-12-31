@@ -202,6 +202,7 @@ impl FlightMap {
                         current: heading(hull.current),
                     }),
                     post_number: None,
+                    post_attacker: None,
                     icon_scale: 1.,
                     subject: id,
                     team,
@@ -226,10 +227,8 @@ impl FlightMap {
         });
         let mut bounds = None;
         let locked = now.target.map(|t| {
-            let prev = old
-                .target
-                .filter(|p| (p.id, p.life, p.name) == (t.id, t.life, t.name))
-                .unwrap_or(t);
+            let same_target = old.target.filter(|p| (p.id, p.life, p.name) == (t.id, t.life, t.name));
+            let prev = same_target.unwrap_or(t);
             let label = match t.name {
                 ContactName::Craft(i) => names.craft.get(i),
                 ContactName::Building(i) => names.objects.get(i),
@@ -243,16 +242,19 @@ impl FlightMap {
                 // A seat can keep its target through a loss of sight. Never blend
                 // a previous lock into a new acquisition between snapshots.
                 let i = usize::from(channel != 0);
-                let continuing = (prev.launcher == t.launcher || prev.fraction == 0.)
+                let continuing = same_target.is_some()
+                    && (prev.launcher == t.launcher || prev.fraction == 0.)
                     && prev.fraction <= t.fraction
                     && old.weapons[i].map(|w| w.index) == now.weapons[i].map(|w| w.index);
-                let from = if continuing { prev.fraction } else { t.fraction };
+                // A gap can hide the entire acquisition of a new target.
+                // Only its position and health can use the new sample at both ends.
+                let from = if continuing { prev.fraction } else if t.locked { 0. } else { t.fraction };
                 // The input fraction wraps several times per online snapshot.
                 // Sample the mark and reticle together on the craft's clock.
                 let amount = Sample { previous: from, current: t.fraction }.at(alpha as f32);
                 // Either endpoint can round up to the duration on the wire.
                 // Keep a new confirmation on its tick even when both read 1.
-                let complete = t.locked && (!continuing || prev.locked || alpha >= 1.);
+                let complete = t.locked && ((continuing && prev.locked) || alpha >= 1.);
                 let amount = if complete { 1. } else { amount.min(1_f32.next_down()) };
                 Gauge { value: Sample::steady(amount), maximum: 1. }
             });
@@ -510,9 +512,15 @@ mod tests {
         publish(&mut history, 40, Some(39), 2, 2, 4., true);
         let (_, lock, amount) = mark(&history, 39.75);
         assert!(lock == Lock::Acquiring && amount < 1.);
-        // A new target first seen with a full lock has no earlier sample.
-        publish(&mut history, 42, Some(40), 3, 1, 4., true);
-        assert_eq!(mark(&history, 41.), (Some(1), Lock::Locked, 1.));
+        // The whole lock on a different target can fit between updates.
+        publish(&mut history, 46, Some(40), 3, 1, 4., true);
+        assert_eq!(mark(&history, 43.), (Some(1), Lock::Acquiring, 0.5));
+        assert_eq!(mark(&history, 46.), (Some(1), Lock::Locked, 1.));
+        publish(&mut history, 52, Some(46), 3, 2, 4., true);
+        assert_eq!(mark(&history, 49.), (Some(1), Lock::Acquiring, 0.5));
+        assert_eq!(mark(&history, 52.), (Some(1), Lock::Locked, 1.));
+        publish(&mut history, 55, Some(52), 3, 2, 4., true);
+        assert_eq!(mark(&history, 53.), (Some(1), Lock::Locked, 1.));
     }
 
     #[test]

@@ -507,7 +507,10 @@ fn vote_reaches_playing_and_sitting_clients_and_follows_one_match() {
     };
     let replay = Card { id: 8, labels: Labels::default(), battle: "?map=nab2&side=rep".into() };
     let offer = Offer { cards: vec![selected.clone()], again: Some(replay), random: true, refreshes: 1 };
-    let mut poll = Poll::start(&round, 1, offer.clone(), first.udp.lock().unwrap().now_ms());
+    until(5, "the player in the battle", || (first.udp.lock().unwrap().played().len() == 1).then_some(()));
+    // Only the player is waited for. The one sitting it out votes all the same.
+    let waited: bfe_server::vote::Waited = first.udp.lock().unwrap().played().into();
+    let mut poll = Poll::start(&round, 1, offer.clone(), first.udp.lock().unwrap().now_ms(), waited.clone());
     poll.sync(&mut first.udp.lock().unwrap());
     let key = dir.join("second.key");
     let join = || sit_out_of(&address, &only_second, &key, gate, Why::NoMap, &round, GameFamily::Swbf1, false);
@@ -554,7 +557,7 @@ fn vote_reaches_playing_and_sitting_clients_and_follows_one_match() {
     wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 2);
     // The fresh set gets a full clock even though everybody answered the first one.
     let start = first.udp.lock().unwrap().now_ms();
-    let mut poll = Poll::start(&round, 2, Offer { refreshes: 0, ..offer }, start);
+    let mut poll = Poll::start(&round, 2, Offer { refreshes: 0, ..offer }, start, waited);
     wait(&mut poll, &mut player, &mut receiver, &mut sitting, 2, OTHER, 0);
     assert!(receiver.voting.ballot.as_ref().unwrap().seconds(player.now()) > 2);
     // An explicit abstention is an answer even though the counts stay at zero.
@@ -578,19 +581,16 @@ fn vote_reaches_playing_and_sitting_clients_and_follows_one_match() {
         poll.sync(&mut first.udp.lock().unwrap())
     });
     assert_eq!(tally, [2, 0, 0, 0, 0, 0, 0, 0, 0]);
-    poll.finish(selected.clone());
-    until(5, "both clients see the winning variant", || {
-        poll.sync(&mut first.udp.lock().unwrap());
-        pump(&mut player, &mut receiver, &mut sitting);
-        (receiver.voting.ballot.as_ref()?.winner.as_ref() == Some(&selected)
-            && sitting.client.lobby.voting.ballot.as_ref()?.winner.as_ref() == Some(&selected)).then_some(())
-    });
     let query = bfe_server::local_server::with_match_param(&selected.battle, &token);
-    first.announce_rotation(&query, 200., Some(selected.labels));
+    first.announce_rotation(&query, 200., Some(selected.labels.clone()));
     until(5, "one announcement", || {
         pump(&mut player, &mut receiver, &mut sitting);
         (receiver.next_match.as_ref()?.query == query && sitting.client.lobby.next.as_ref()?.query == query).then_some(())
     });
+    for ballot in [&receiver.voting.ballot, &sitting.client.lobby.voting.ballot] {
+        let winner = ballot.as_ref().unwrap().winner.as_ref().expect("the announced battle on the ballot");
+        assert_eq!((&winner.battle, &winner.labels), (&selected.battle, &selected.labels));
+    }
     config.rotate_to(1);
     let port = first.port;
     let next = LocalDedicatedServer::start_with_match_token(&config, &identity, |_| false, |_, _, _, _, _, _| {},

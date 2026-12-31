@@ -332,8 +332,10 @@ impl BattleRequest {
                 entries = shuffle(&entries, rand);
             }
         }
-        Self::from_rotation(None, None, entries, round as isize, playlist.random)
-            .unwrap_or_else(|_| self.restart())
+        let mut next = Self::from_rotation(None, None, entries, round as isize, playlist.random)
+            .unwrap_or_else(|_| self.restart());
+        next.ai = self.ai.clone();
+        next
     }
 
     /// Formats this battle request in the family-prefixed form (`"swbf1/nab2:cw:conquest"`).
@@ -803,6 +805,28 @@ mod tests {
         let next_req = playlist_req.next(seeded(1));
         assert_eq!(next_req.seed, None);
         assert_eq!(next_req.map, "nab2");
+        Ok(())
+    }
+
+    #[test]
+    fn playlist_next_preserves_instant_action_ai_and_mode_rules() -> Result<(), String> {
+        let mut rules = crate::screens::match_pages::Values::new();
+        crate::screens::match_pages::set(&mut rules, "conReinforcements", 200);
+        crate::screens::match_pages::set(&mut rules, "conAiUnits", 10);
+        let ai = BattleAi {
+            mode: "enhanced".into(),
+            difficulty: "hard".into(),
+            units_per_team: Some(12),
+            rules,
+        };
+        let entries = parse_rotation(Some("end1:gcw,nab2:cw,swbf2/tat2:cw:con"));
+        let mut req = BattleRequest::launch(&entries, false, seeded(1))?;
+        req.ai = Some(ai.clone());
+        for expected in ["nab2", "tat2", "end1"] {
+            req = req.next(seeded(1));
+            assert_eq!(req.map, expected);
+            assert_eq!(req.ai.as_ref(), Some(&ai), "ai rules kept on {expected}");
+        }
         Ok(())
     }
 }

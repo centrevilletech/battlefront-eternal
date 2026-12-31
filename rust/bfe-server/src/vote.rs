@@ -1,7 +1,7 @@
 //! The service opens a poll between battles. Each authenticated connection
 //! owns its ballot. Replacing or dropping the session drops its vote too.
 use crate::udp_server::UdpGameServer;
-use bfe_online::vote::{Card, Cast, Choice, Counts, Offer, Update, SLOTS, VOTE_MS};
+use bfe_online::vote::{Cast, Choice, Counts, Offer, Update, SLOTS, VOTE_MS};
 use std::sync::Arc;
 
 /// All connected identities, including spectators and clients sitting out.
@@ -31,14 +31,12 @@ pub(crate) struct Ballot {
     choice: Choice,
     ends: f64,
     sent: Option<(Counts, f64)>,
-    told_winner: Option<u32>,
 }
 
 impl Ballot {
     pub(crate) fn cast(&mut self, cast: Cast, now: f64) {
         let Some(window) = &self.window else { return };
         if now >= self.ends
-            || self.told_winner.is_some()
             || cast.round != window.round
             || cast.set != window.set
             || cast.serial <= self.serial
@@ -55,67 +53,79 @@ impl Ballot {
     }
 }
 
+/// The players the ended battle waits for, by key and session: the same ones as for NEXT
+/// (`UdpGameServer::played`). Everyone else may vote, but the vote never waits for them.
+pub type Waited = Arc<[(String, u32)]>;
+
 pub struct Poll {
     window: Arc<Window>,
+    waited: Waited,
     ends: f64,
     publish_at: f64,
-    winner: Option<Card>,
 }
 
 impl Poll {
-    pub fn start(round: &str, set: u8, offer: Offer, now: f64) -> Self {
+    pub fn start(round: &str, set: u8, offer: Offer, now: f64, waited: Waited) -> Self {
         Self {
             window: Arc::new(Window {
                 round: round.into(),
                 set,
                 offer,
             }),
+            waited,
             ends: now + f64::from(VOTE_MS),
             publish_at: now,
-            winner: None,
         }
-    }
-
-    pub fn finish(&mut self, winner: Card) {
-        self.winner = Some(winner);
-        self.publish_at = 0.;
     }
 
     pub fn offer(&self) -> &Offer {
         &self.window.offer
     }
 
+    /// Ends the set now: the next [`Self::sync`] gives its votes.
+    pub fn close(&mut self) {
+        self.ends = f64::NEG_INFINITY;
+    }
+
+    /// Whether everyone waited for who is still here has answered. An explicit abstention is an
+    /// answer: serial zero means there was none.
+    fn answered(&self, udp: &UdpGameServer) -> bool {
+        let mut here = self.waited.iter().filter_map(|(id, session)| {
+            udp.peers.get(id).filter(|peer| peer.peer.session_id == *session && !peer.session.closed)
+        }).peekable();
+        here.peek().is_some() && here.all(|peer| {
+            let ballot = &peer.session.vote;
+            ballot.current(&self.window) && ballot.serial != 0
+        })
+    }
+
     /// Coalesce changes, including several clicks in one poll, into at most
     /// ten small updates a second. A slow peer gets the latest complete tally
     /// when its events backlog drains. No work on the world tick.
+    /// Gives the votes once the set is over.
     pub fn sync(&mut self, udp: &mut UdpGameServer) -> Option<[u16; SLOTS]> {
         let now = udp.now_ms();
         let closed = now >= self.ends;
-        if now < self.publish_at && (!closed || self.winner.is_some()) {
+        if now < self.publish_at && !closed {
             return None;
         }
         self.publish_at = now + 100.;
         let ids = participants(udp);
         let mut votes = [0; SLOTS];
-        let mut waiting = false;
         for id in &ids {
             let peer = &udp.peers[id];
-            if peer.session.closed {
+            let ballot = &peer.session.vote;
+            if peer.session.closed || !ballot.current(&self.window) {
                 continue;
             }
-            let ballot = &peer.session.vote;
-            // Serial zero means no answer. An explicit abstention has the same
-            // choice but a positive serial and counts toward finishing early.
-            if !ballot.current(&self.window) || ballot.serial == 0 {
-                waiting = true;
-            } else if let Some(slot) = self.offer().slot(ballot.choice) {
+            if let Some(slot) = self.offer().slot(ballot.choice) {
                 votes[slot] += 1;
             }
         }
-        if closed && self.winner.is_none() {
+        if closed {
             return Some(votes);
         }
-        if !waiting && self.winner.is_none() {
+        if self.answered(udp) {
             // Leave a short correction window. Changes of mind, late arrivals
             // and reconnects cannot restart or extend it.
             self.ends = self.ends.min(now + 2_000.);
@@ -126,7 +136,7 @@ impl Poll {
                 continue;
             }
             // Players cannot send normal gameplay controls on the results
-            // screen. Keep them out of idle moderation through the reveal.
+            // screen. Keep them out of idle moderation while they vote.
             peer.controls.waiting(now);
             let ballot = &mut peer.session.vote;
             if !ballot.current(&self.window) {
@@ -142,27 +152,19 @@ impl Poll {
                 votes,
                 yours: ballot.choice,
             };
-            let changed = match &self.winner {
-                Some(winner) => ballot.told_winner != Some(winner.id),
-                None => ballot.sent != Some((counts, self.ends)),
-            };
-            if !changed {
+            if ballot.sent == Some((counts, self.ends)) {
                 continue;
             }
-            let first = ballot.sent.is_none();
             let vote = Update {
                 round: self.window.round.clone(),
                 set: self.window.set,
                 left: ((self.ends - now).ceil() as u32).min(VOTE_MS),
                 counts,
-                offer: (first && self.winner.is_none()).then(|| self.offer().clone()),
-                winner: self.winner.clone(),
+                offer: ballot.sent.is_none().then(|| self.offer().clone()),
             };
             let event = serde_json::json!({"type": "map-ballot", "vote": vote});
             if udp.send_superseding(&id, &event) {
-                let ballot = &mut udp.peers.get_mut(&id).unwrap().session.vote;
-                ballot.sent = Some((counts, self.ends));
-                ballot.told_winner = self.winner.as_ref().map(|c| c.id);
+                udp.peers.get_mut(&id).unwrap().session.vote.sent = Some((counts, self.ends));
             }
         }
         None
@@ -173,6 +175,7 @@ impl Poll {
 mod tests {
     use super::*;
     use crate::game_session::GameSessionState;
+    use bfe_online::vote::Card;
     use serde_json::json;
 
     #[test]
@@ -192,6 +195,7 @@ mod tests {
                 refreshes: 1,
             },
             0.,
+            Waited::from([]),
         )
         .window;
         session.vote.window = Some(window);

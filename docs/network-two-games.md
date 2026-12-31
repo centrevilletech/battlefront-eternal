@@ -1,7 +1,7 @@
 # Network contract for both games
 
 The client and dedicated server in this release use application protocol 5
-and simulation revision `bfe-sim-68`. Preview 505 used `bfe-sim-67`. Preview 504 used `bfe-sim-66`. Preview 503 used `bfe-sim-65`. Preview 502 used `bfe-sim-64`. Preview 501 used `bfe-sim-63`. Preview 500 used `bfe-sim-62`. Preview 499 used `bfe-sim-61`. Previews 497 and 498 used `bfe-sim-60`. Preview 496 used `bfe-sim-59`. Preview 495 used `bfe-sim-58`. Preview 494 used `bfe-sim-57`. Previews 490 to 493 used `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
+and simulation revision `bfe-sim-69`. Preview 506 used `bfe-sim-68`. Preview 505 used `bfe-sim-67`. Preview 504 used `bfe-sim-66`. Preview 503 used `bfe-sim-65`. Preview 502 used `bfe-sim-64`. Preview 501 used `bfe-sim-63`. Preview 500 used `bfe-sim-62`. Preview 499 used `bfe-sim-61`. Previews 497 and 498 used `bfe-sim-60`. Preview 496 used `bfe-sim-59`. Preview 495 used `bfe-sim-58`. Preview 494 used `bfe-sim-57`. Previews 490 to 493 used `bfe-sim-56`. Preview 489 used `bfe-sim-55`. Previews 485 to 488 used `bfe-sim-54`. Previews 481 and 482 used `bfe-sim-53`. Previews 479 and 480 used `bfe-sim-52`. Preview 477 used `bfe-sim-51`. Preview 476 used `bfe-sim-50`. Preview 475 used `bfe-sim-49`. The preceding revision was `bfe-sim-48`. Preview 468 used `bfe-sim-47`. Preview 464 used protocol 5 and
 `bfe-sim-46`, the one before that (Preview 462) protocol 5 and `bfe-sim-45`, the one before that (Preview 460) protocol 5 and `bfe-sim-44`, the one before that (Preview 458) protocol 5 and `bfe-sim-43`, the one before that (Preview 457) protocol 5 and `bfe-sim-42`, the one before that (Preview 453) protocol 5 and `bfe-sim-41`, the one before that (Preview 445) protocol 5 and `bfe-sim-40`, the one before that (Preview 443) protocol 5 and `bfe-sim-39`, the one before that protocol 5 and `bfe-sim-38`, the one before that protocol 5 and `bfe-sim-37`, the one before that protocol 5 and `bfe-sim-36`, Preview 398 protocol 5 and `bfe-sim-35`, Preview 396 protocol 5 and `bfe-sim-34`, Preview 394 protocol 5 and `bfe-sim-33`, Preview 393 protocol 5 and `bfe-sim-31`; Preview 391 used protocol 4 and `bfe-sim-30`. Both programs must be from a compatible release to play
 online. Both games play online.
 
@@ -33,7 +33,7 @@ features will fill in without another protocol change.
 ## A 2004 battle
 
 A 2004 battle keeps its input and snapshot formats with protocol 5 and
-`bfe-sim-68`. This applies to
+`bfe-sim-69`. This applies to
 every rotation, including one that also plays 2005 maps.
 
 - The hellos, the admission and its refusal texts, `/info`, the LAN reply,
@@ -175,6 +175,7 @@ shared framing changes.
 | Soldier buffs | 39 | server | revision 2 | no | world field `0x0227` |
 | Missile warning | 40 | server | revision 1 | no | personal field `0x0228` |
 | Marked scoring zones | 42 | server | revision 1 | no | world field `0x022a` |
+| End countdown | 43 | server | revision 1 | no | world field `0x022b` |
 
 Soldier buffs cover up to four pages of 128 unit slots each. The field id
 is the zero-based page number. After the revision, each active life takes
@@ -708,6 +709,14 @@ team's, and only while he carries the neutral flag. A client that does not read
 the field shows no zone, and a server that does not write it leaves its clients
 without one.
 
+**End countdown, `0x022b`** (kind 43, optional), id 0, life the epoch:
+`flags:u8` (bit 0 a victory, else a defeat; bit 1 running), `team:u8` (whose
+victory or defeat, 1 to 7 or 0 for everyone) and `ticks:u32` (the tick it is due at
+while it runs, else the ticks it has left). Sent while the mission script
+shows an end timer and the match is not over. The other side reads the same
+record as the opposite. A client that does not read the field shows no
+countdown, and a server that does not write it leaves its clients without one.
+
 **Notices** (kind 25, optional). Reliable records to each player they are for,
 with the body `{"sequence":N,"tick":T,"until":U,…}`: the recipient's own rising
 sequence, the authority tick it happened on, the tick it stops being worth
@@ -986,8 +995,10 @@ A command that starts, changes or ends such movement or a turn goes on its own
 tick, and in two packets beside the newest one. A packet has room for eight
 commands: those never sent yet come before the ones it repeats. Each command
 names the view context with its own axes, and equal contexts are written once. A
-held speed keeps the ordinary rate of one packet every second tick. In a ship
-battle the pilot record above carries each pilot command's stick.
+held speed keeps the ordinary rate of one packet every second tick, so a
+correction can cover the tick of a command that was never sent. The gunner's own
+view gives such a command no turning time. In a ship battle the pilot record
+above carries each pilot command's stick.
 
 A key change waiting for its receipt is repeated only in the seat it was made
 in. The server counts a stick off its centre as activity, as it does a held key.
@@ -1041,6 +1052,10 @@ map's animation groups in their order), then per group `state:u8` (0 stopped,
 clip time was zero; paused: the elapsed ticks at the pause; stopped: 0). A
 client derives every animated frigate and prop from the authority tick, with no
 per-frigate transforms. Sent whole on any change.
+
+**A gun's state in Space** comes in its own turret record, as on the ground
+(built, destroyed, health, team). The building summaries leave guns out, so a
+client must not read a missing summary as a gun that stands.
 
 **Space ordnance and bursts, `0x0214`** (kind 20, revision 1, required in Space
 matches). Two shared world fields:

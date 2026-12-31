@@ -140,10 +140,14 @@ impl CraftRig {
     /// pack holds `parts`, and the name its materials are registered under:
     /// those parts when there are any (a 2004 pack always has them), else the
     /// rig of that model the presentation read (a 2005 vehicle's pack has none).
-    pub fn drawn_parts<'a>(model: &str, parts: &'a [crate::models::Part], rigs: &'a [CraftRig]) -> (String, &'a [crate::models::Part]) {
+    /// Keep those parts' bind skeleton with them. A map can use a different
+    /// skeleton for a vehicle of the same name.
+    pub fn drawn_parts<'a>(
+        model: &str, parts: &'a [crate::models::Part], rigs: &'a [CraftRig],
+    ) -> (String, &'a [crate::models::Part], Option<&'a Value>) {
         match rigs.iter().find(|r| r.model.eq_ignore_ascii_case(model)).filter(|_| parts.is_empty()) {
-            Some(rig) => (Self::hull_name(&rig.model), &rig.parts),
-            None => (model.to_string(), parts),
+            Some(rig) => (Self::hull_name(&rig.model), &rig.parts, Some(&rig.bones)),
+            None => (model.to_string(), parts, None),
         }
     }
 
@@ -1035,14 +1039,17 @@ mod craft_rig_tests {
             parts: vec![part("hull"), part("turret")],
             takeoff: None,
         }];
-        let (name, drawn) = CraftRig::drawn_parts("Made_Up_Tank", &[], &rigs);
+        let (name, drawn, bind) = CraftRig::drawn_parts("Made_Up_Tank", &[], &rigs);
+        assert!(std::ptr::eq(bind.unwrap(), &rigs[0].bones));
         assert_eq!((name.as_str(), drawn.len()), ("hullrig:made_up_tank", 2));
         // A pack with its own parts (every 2004 vehicle) keeps them and its name.
         let own = vec![part("pack")];
-        let (name, drawn) = CraftRig::drawn_parts("made_up_tank", &own, &rigs);
+        let (name, drawn, bind) = CraftRig::drawn_parts("made_up_tank", &own, &rigs);
+        assert!(bind.is_none());
         assert_eq!((name.as_str(), drawn.len()), ("made_up_tank", 1));
         // No rig for the model: nothing new to draw.
-        let (name, drawn) = CraftRig::drawn_parts("made_up_walker", &[], &rigs);
+        let (name, drawn, bind) = CraftRig::drawn_parts("made_up_walker", &[], &rigs);
+        assert!(bind.is_none());
         assert_eq!((name.as_str(), drawn.len()), ("made_up_walker", 0));
     }
 }

@@ -776,6 +776,29 @@ mod thrown {
         for to in [130, 179, 180, 182, 183, 202] { spy.replay(&mut prediction, 119, to); }
     }
 
+    #[test]
+    fn a_zero_energy_bar_before_a_sprint_threshold_replays_free_rolls_and_jumps() {
+        use crate::movement::soldier::swbf2::{classes, words};
+
+        let record = bfe_content::json::parse(r#"{"properties":[
+            ["EnergyBar","0"],["EnergyRestore","0"],["EnergyRestoreIdle","0"],
+            ["EnergyDrainSprint","10"],["EnergyMinSprint","10"],["EnergyCostJump","0"],["EnergyCostRoll","0"],
+            ["ControlSpeed","stand 1 1 1"],["ControlSpeed","sprint 1 1 1"]
+        ]}"#).unwrap();
+        let class = classes::tuning(&record, 19, 1., 1.).unwrap();
+        assert_eq!((class.energy_capacity, class.energy_min_sprint), (10., 10.));
+
+        // Admission records the resolved class. Prediction reads the class from its own content.
+        let admitted = words::take(&words::put(&class)).unwrap();
+        let history = authority(&admitted, None, moving);
+        // Sprint is no faster than standing, so holding the button never starts a sprint.
+        assert!(history.iter().all(|t| t.state.sprint_time.is_none()));
+        assert!(history[82].state.roll.is_some() && history[208].state.roll.is_some());
+        assert_eq!(history[140].soldier.air, Some(crate::gen::Air::Jump));
+        assert!(history.iter().all(|t| t.state.energy == 10. && !t.state.exhausted));
+        compare(class, &history, moving, 0);
+    }
+
     // A soldier who walks, sprints, rolls, jumps and strafes turns by his class's row for each of those,
     // and the replay from a correction of any age reaches the authority's bits through all of them.
     #[test]

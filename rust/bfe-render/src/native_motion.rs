@@ -43,7 +43,12 @@ impl NativeMotion {
     /// had to be omitted because the motion record or bone bank was full.
     pub fn prepare<C:HasContext,D:MultiDraw>(&mut self,core:&Core<C,D>,motion:&mut M::MotionPass<C>,records:usize,valid:bool)->usize{
         self.count=0;self.lookup.clear();self.pending.clear();self.pending_bones.clear();
-        for(i,row)in self.rows.iter().enumerate(){if let Some(key)=key(row){self.lookup.insert(key,i);}}
+        for (i, row) in self.rows.iter().enumerate() {
+            // Two rows under one identity: neither pose is known to be this body's.
+            if let Some(key) = key(row) {
+                if self.lookup.insert(key, i).is_some() { self.lookup.insert(key, usize::MAX); }
+            }
+        }
         let input_limit = source_limit(motion.extended);
         let reserve = if motion.extended { VIEW_RESERVE } else { 0 };
         let scene_limit=motion.record_capacity().saturating_sub(reserve);
@@ -61,7 +66,7 @@ impl NativeMotion {
             let previous=if valid{
                 key(row)
                     .and_then(|k|self.lookup.get(&k))
-                    .map(|&idx|&self.rows[idx])
+                    .and_then(|&idx|self.rows.get(idx))
                     .filter(|p|p[I::REC_BONES]==row[I::REC_BONES])
             }else{None};
             let previous=previous.unwrap_or(row);

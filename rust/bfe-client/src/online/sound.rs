@@ -671,6 +671,10 @@ impl Sound {
         self.mail.clock.fetch_add(u64::from(frames), Ordering::Release);
     }
     #[cfg(test)]
+    pub(crate) fn test_voices(&self, sound: usize) -> impl Iterator<Item = &audio_control::engine::Voice> {
+        self.runtime.phase.engine.voices.iter().filter(move |v| !v.done && v.sound == sound)
+    }
+    #[cfg(test)]
     pub(crate) fn drain_test_mailbox(&self) {
         let write = self.mail.write.load(Ordering::Acquire);
         self.mail.read.store(write, Ordering::Release);
@@ -1485,6 +1489,26 @@ impl Sound {
                     });
                     self.events += 1;
                 }
+            }
+        }
+        // A stealth field switched on plays its weapon's fire sound at the soldier.
+        if let Some(prediction) = prediction.filter(|_| swbf2) {
+            let own = (receiver.own.id as u32, receiver.own.generation as u32);
+            let others = receiver.active().filter(|row| row[r::KIND] == k::SOLDIER as f64)
+                .map(|row| ((row[r::ID] as u32, row[r::GENERATION] as u32), row[r::CLASS_ID] as usize))
+                .filter(|&(id, _)| id != own);
+            for (id, class) in std::iter::once((own, receiver.own.class)).chain(others) {
+                let Some(device) = prediction.stealth_cue(receiver, id, class) else { continue };
+                if self.pending.len() == self.pending.capacity() { break; }
+                self.pending.push(Shot {
+                    owner_id: id.0,
+                    owner_generation: id.1,
+                    weapon_id: device.weapon,
+                    channel: device.channel,
+                    position: None,
+                    repair: false,
+                });
+                self.events += 1;
             }
         }
         for field in receiver.publications.iter() {
@@ -2583,7 +2607,7 @@ impl Sound {
             .unwrap_or(0);
         let runtime = &mut self.runtime;
 
-        let Some((frame, alpha)) = history.sample(shown) else {
+        let Some((frame, alpha, states)) = history.sample_with_guns(shown) else {
             return;
         };
 
@@ -2750,8 +2774,9 @@ impl Sound {
             t[turret::CLASS] = turret_class;
             t[turret::OWNER] = -1.;
             t[turret::X..turret::X + 3].copy_from_slice(&aim.position);
-            t[turret::HELD] = aim.held as u8 as f64;
-            t[turret::ALIVE] = aim.alive as u8 as f64;
+            let state = states.get(ti).filter(|s| s.building == aim.building).unwrap_or(aim);
+            t[turret::HELD] = state.held as u8 as f64;
+            t[turret::ALIVE] = state.alive as u8 as f64;
             let yaw_step = aim.current[0] - aim.previous[0];
             let pitch_step = aim.current[1] - aim.previous[1];
             t[turret::YAW] = aim.previous[0] + yaw_step.sin().atan2(yaw_step.cos()) * alpha;
@@ -2803,7 +2828,10 @@ impl Sound {
             }
             for (ti, aim) in frame.turrets.iter().enumerate().take(MAX_SPACE_TURRETS) {
                 let turret_id = space_turret_base + ti;
-                if turret_id >= runtime.phase.turrets.len() || !aim.alive || aim.weapon == 0 {
+                if turret_id >= runtime.phase.turrets.len()
+                    || runtime.phase.turrets[turret_id][turret::ALIVE] == 0.
+                    || aim.weapon == 0
+                {
                     continue;
                 }
                 let fired = turret_fired[ti];
@@ -3652,9 +3680,12 @@ impl TargetKind {
 // Both games play a launcher's charge sound to its own player from the moment
 // it has a target, through the lock and for as long as the lock holds, and
 // stop it on the shot, the reload or the loss of the target. The seconds so
-// far (up to `lock_time`) set its pitch.
+// far (up to `lock_time`) set its pitch. The tick its last round leaves, a
+// launcher without a ShotDelay is neither firing nor reloading yet and still
+// has its target: it is about to reload, not locking again.
 fn lock_tone(lock_time: f64, state: &bfe_sim::gen::Weapon) -> Option<f64> {
-    let locking = lock_time > 0. && state.lock_target_id >= 0. && state.reload_left <= 0. && state.wait <= 0. && !state.busy();
+    let about_to_reload = !state.can_shoot() && !state.empty();
+    let locking = lock_time > 0. && state.lock_target_id >= 0. && state.reload_left <= 0. && state.wait <= 0. && !state.busy() && !about_to_reload;
     locking.then_some(state.lock_elapsed)
 }
 
@@ -3681,7 +3712,9 @@ mod lock_tests {
         (gun.lock_elapsed, gun.lock_complete) = (1.5, true);
         assert_eq!(lock_tone(1.5, &gun), Some(1.5));
         for stop in [|g: &mut Weapon| g.firing = true, |g: &mut Weapon| g.wait = 0.2, |g: &mut Weapon| g.reload_left = 2.,
-            |g: &mut Weapon| g.lock_target_id = -1.]
+            |g: &mut Weapon| g.lock_target_id = -1.,
+            // The round has just left; the reload starts with the next tick.
+            |g: &mut Weapon| (g.per_shot, g.clip, g.reserve) = (1., 0., 5.)]
         {
             let mut other = gun.clone();
             stop(&mut other);
@@ -5430,6 +5463,57 @@ mod batch_tests {
         assert_eq!(sound.event_counts[event_kind::FIRE], 0);
         drop(sound);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_stealth_field_plays_its_devices_fire_sound_at_the_soldier_who_switched_it_on() {
+        use super::super::replay::{Replay, StealthDevice};
+        let dir = std::env::temp_dir().join(format!("bfe-client-stealth-sound-{}", std::process::id()));
+        let folder = bfe_family::GameFamily::Swbf2.content_dir(&dir);
+        super::super::replay::invented_content::invented_battle(&folder);
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let content = crate::scene::Scene::online_content_swbf2(&folder, "yard", "?map=yard&mode=duel&era=cw", textures, None).unwrap();
+        let mut replay = Replay::new(&content).unwrap();
+        let (mut sound, mut receiver, path) = hero_fixture(true, true, "stealth");
+        let engine = &mut sound.runtime.phase.engine;
+        engine.samples.push(audio_control::engine::Sample { render_id: 0, duration: 1., rate: 48000., scale: 1., available: true });
+        let cue = engine.sounds.len();
+        engine.sounds.push(audio_control::engine::Sound {
+            kind: 1, bus: usize::MAX, pitch: 1., pitch_dev: 0., gain: 0.8, gain_dev: 0., reverb: 0., looping: false, pan: 0.,
+            mode3d: true, doppler: false, bias: 1., priority: 1.,
+            curve: audio_control::engine::Curve { roll_in: 0., min: 15., mute: 80., max: 80., roll: 1. },
+            probability: 1., interval: 0., interval_dev: 0., random_position: false, cycle: -2, next: f64::NEG_INFINITY, stream: usize::MAX,
+            entries: vec![audio_control::engine::Entry { id: engine.samples.len() - 1, weight: 1., interval: 0., dev: 0., next: f64::NEG_INFINITY }],
+        });
+        // The first weapon's class has a fire sound, the second has no sounds.
+        sound.runtime.phase.classes[1][class::FIRE] = cue as f64;
+        sound.weapons = vec![1, usize::MAX];
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::SOLDIER as f64;
+        (row[r::ID], row[r::GENERATION], row[r::CLASS_ID], row[r::HEALTH]) = (20., 2., 1., 100.);
+        row[r::POSITION] = 4.;
+        receiver.set_test_row(0, row);
+        receiver.own.position = [-3., 0., 0.];
+        let mut heard = |weapon, own: bool, other: bool| {
+            for class in [1, 2] { replay.set_test_stealth(class, StealthDevice { def: 0, weapon, channel: 0 }, own); }
+            receiver.set_test_cloaks(0, if other { &[(20, 2, 0, 2)] } else { &[] });
+            let before = sound.runtime.phase.engine.voices.iter().map(|v| v.serial).max().unwrap_or(0);
+            step_with(&mut sound, &mut receiver, Some(&replay));
+            let mut at: Vec<_> = sound.runtime.phase.engine.voices.iter()
+                .filter(|v| !v.done && v.sound == cue && v.serial > before)
+                .map(|v| (v.emitter, sound.runtime.phase.emitters[v.emitter][emitter::X])).collect();
+            at.sort_by_key(|&(emitter, _)| emitter);
+            at
+        };
+        assert_eq!(heard(1, false, false), []);
+        assert_eq!(heard(1, false, true), [(1, 4.)], "another soldier's, where he stands");
+        assert_eq!(heard(1, false, false), [], "nothing as it goes off");
+        assert_eq!(heard(1, true, false), [(OWN, -3.)], "his own, once");
+        assert_eq!(heard(1, false, false), []);
+        assert_eq!(heard(2, true, true), [], "a device without a fire sound is silent");
+        drop(sound);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -196,11 +196,8 @@ pub(super) fn sync_ia(
     let ia = root.global::<IaModel>();
     let backdrop = shell.map_load_text();
     let loading = backdrop.is_some() || shell.loading_overlay.is_some();
-    let (label, credit) = match (&shell.session_note, shell.loading_mod_credit()) {
-        (_, Some(credit)) if loading => ("A MOD", credit),
-        (Some(note), None) if loading => ("YOUR MODS", note.clone()),
-        _ => ("A MOD", String::new()),
-    };
+    let (label, credit) = loading.then(|| shell.loading_notice()).flatten().unwrap_or(("A MOD", String::new()));
+    let label = super::text_language::caption(label);
     if ia.get_loading_credit().as_str() != credit {
         ia.set_loading_credit(credit.into());
     }
@@ -390,7 +387,7 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     };
     ia.set_setup_desc_title(browser_label(&title));
     let mut line = browser_label(&line).to_string();
-    if let Some(note) = super::shell::remade_note(app, maps.get(picker.map).filter(|_| !picker.all)) {
+    if let Some(note) = super::shell::map_note(app, maps.get(picker.map).filter(|_| !picker.all)) {
         line = format!("{note} {line}");
     }
     ia.set_setup_desc_line(line.trim_end().into());

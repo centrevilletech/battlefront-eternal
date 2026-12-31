@@ -182,6 +182,11 @@ craft, and each chair that works a ship's gun, holds one target
   lock for successive shots at the same craft. Once firing ends or the launcher
   reloads, it needs a fresh lock. A seat can also mark a ship's systems, but
   missiles lock on craft only.
+- The corners around a ship show which target the seat picked. The launcher's
+  mark closes and turns as it acquires that ship. Online it shows a full lock
+  when the display reaches the update that confirms it, even if the whole
+  acquisition fell between updates. Picking the same live ship again without
+  dropping the lock keeps its progress.
 - A missile speeds up from its own launch speed, reaches its full turn rate after
   a second and follows its target until one of them is gone. It steers at the
   middle of the craft. While the craft flips (a loop or an Immelmann) it steers
@@ -1344,9 +1349,10 @@ constructs its hulls as a 2004 battle does, after the 2005 props' bodies.
 - A map with no terrain (the mesh worlds such as Mygeeto and Utapau) still fields its hulls here. The flyers and
   gunships of such a map belong to the space battlefield below, as do those of every space map.
 - A vehicle's drawn parts are not part of the record (the simulation reads none): the preparation writes each
-  flyer's, hover's and walker's model as a rig beside its side's units (`sides/<side>/craftrigs.*`, every part
-  in the space of the bone it hangs from), and the client draws a hull from its model's rig on the hull's own
-  bones, through the same path as a 2004 vehicle: the turrets turn and the legs step with their bones. An army
+  flyer's, hover's and walker's model as a rig beside its side's units (`sides/<side>/craftrigs.*`). The client
+  places rigid parts with that rig and keeps skinned vertices in model space. The map can supply a different
+  skeleton under the same model name. The client matches each joint to the hull by name, following the nearest
+  matching parent or the hull itself if the map lacks that joint. Turrets turn and legs step with their bones. An army
   prepared before these rigs is prepared again by the next preparation. The client's scene gives its battle the
   same pads and classes as the world's admission (the admitted mission names each team's faction), so it has
   the vehicle templates its hulls are drawn from.

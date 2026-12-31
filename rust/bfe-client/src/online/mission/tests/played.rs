@@ -237,6 +237,8 @@ struct SteppedClient {
     up_batch_ms: f64,
     burst: Option<(f64, f64)>,
     states_lost_until: f64,
+    /// A planned link of his own in place of all the above (`poor_link`).
+    link: Option<poor_link::Link>,
     /// When kept: every message his receiver was given, in order.
     tape: Option<Tape>,
 }
@@ -291,7 +293,7 @@ impl SteppedBattle {
         let query = bfe_server::config::with_friendly_fire(&query, friendly_fire);
         let host = bfe_server::world_worker::NativeWorldHost::load_battle(
             root, bfe_server::config::rotation_family(entry), &query, 1, bfe_test_gate::OPEN,
-        ).unwrap();
+        ).unwrap_or_else(|why| panic!("test battle refused: {why}"));
         Self { host, now: 1000., clients: Vec::new(), taping: Default::default() }
     }
 
@@ -380,6 +382,7 @@ impl SteppedBattle {
             up_batch_ms: 0.,
             burst: None,
             states_lost_until: 0.,
+            link: None,
             tape,
         });
         self.clients.len() - 1
@@ -406,11 +409,21 @@ impl SteppedBattle {
         self.clients.push(SteppedClient {
             id: id.to_owned(), receiver, sender, replay: Replay::new(&kit.content).unwrap(), delay_ms, rough: false, states: 0,
             to_client: VecDeque::new(), to_server: VecDeque::new(), up_ms: 0., up_batch_ms: 0., burst: None, states_lost_until: 0.,
-            tape: None,
+            link: None, tape: None,
         });
     }
 
+    /// A message on a reliable lane to him.
+    fn enqueue_text(client: &mut SteppedClient, now: f64, bytes: Vec<u8>) {
+        let at = client.link.as_mut().map_or(now + client.delay_ms, |link| link.message(now, false));
+        client.to_client.push_back((at, true, bytes));
+    }
+
     fn enqueue_state(client: &mut SteppedClient, now: f64, bytes: &[u8]) {
+        if let Some(link) = &mut client.link {
+            if let Some(at) = link.packet(now, false) { client.to_client.push_back((at, false, bytes.to_vec())); }
+            return;
+        }
         if client.burst.is_some_and(|(from, to)| (from..to).contains(&now)) || now < client.states_lost_until { return; }
         let mut late = client.delay_ms;
         if client.rough {
@@ -435,6 +448,7 @@ impl SteppedBattle {
         let now = self.now;
         // 1. Server drains client inputs and edge ACKs due by `now`.
         for client in &mut self.clients {
+            if client.link.is_some() { client.to_server.make_contiguous().sort_by(|a, b| a.0.total_cmp(&b.0)); }
             while client.to_server.front().is_some_and(|(at, ..)| *at <= now) {
                 let (_, text, bytes) = client.to_server.pop_front().unwrap();
                 if !text {
@@ -461,13 +475,14 @@ impl SteppedBattle {
                 });
             }
         }
-        let publication = self.host.step(now, (1_700_000_000_000. + now) as _).unwrap();
+        let publication = self.host.step(now, (1_700_000_000_000. + now) as _)
+            .unwrap_or_else(|error| { println!("\ntest server refused tick {}: {error}", self.host.tick); panic!("{error}") });
         if let Some(pub_out) = publication {
             assert!(pub_out.faults.is_empty(), "{:?}", pub_out.faults);
             for ev in pub_out.events {
                 if let Some(client) = self.clients.iter_mut().find(|c| c.id == ev.peer_id) {
                     let bytes = serde_json::to_vec(&ev.message).unwrap();
-                    client.to_client.push_back((now + client.delay_ms, true, bytes));
+                    Self::enqueue_text(client, now, bytes);
                 }
             }
             for group in pub_out.shared {
@@ -488,7 +503,7 @@ impl SteppedBattle {
         let clients = &mut self.clients;
         self.host.send_notices(|peer, bytes| {
             if let Some(client) = clients.iter_mut().find(|c| c.id == peer) {
-                client.to_client.push_back((now + client.delay_ms, true, bytes.to_vec()));
+                Self::enqueue_text(client, now, bytes.to_vec());
             }
             true
         });
@@ -512,17 +527,21 @@ impl SteppedBattle {
             client.sender.feedback(&mut client.receiver);
             client.receiver.clock.advance(1. / 60.).unwrap();
             let (cmd, look) = command(i, &client.receiver);
-            let measured = rtt.unwrap_or(30. + client.delay_ms + client.up_ms);
+            let measured = client.link.as_mut().and_then(|link| link.round_trip(now))
+                .unwrap_or(rtt.unwrap_or(30. + client.delay_ms + client.up_ms));
             client.sender.tick(&cmd, &look, &ClientFlightCommand::default(), &client.receiver, measured, now);
             client.sender.spawn(&client.receiver);
-            let to_server = &mut client.to_server;
+            let (to_server, link) = (&mut client.to_server, &mut client.link);
             let lost = client.burst.is_some_and(|(from, to)| (from..to).contains(&now));
             let mut at = now + client.up_ms;
             if client.up_batch_ms > 0. {
                 at = (at / client.up_batch_ms).ceil() * client.up_batch_ms;
             }
             let send = |_lane, text: bool, bytes: &[u8]| {
-                if !(lost && !text) {
+                if let Some(link) = link.as_mut() {
+                    let at = if text { Some(link.message(now, true)) } else { link.packet(now, true) };
+                    if let Some(at) = at { to_server.push_back((at, text, bytes.to_vec())); }
+                } else if !(lost && !text) {
                     to_server.push_back((at, text, bytes.to_vec()));
                 }
                 Ok(true)
@@ -856,6 +875,105 @@ mod latency {
         tap(&mut battle, None, 1);
     }
 
+    /// What each player's HUD counts: the whole seconds and whether his side is about to lose.
+    fn counted(battle: &mut SteppedBattle, huds: &mut [crate::online::hud::Hud; 2]) -> [Option<(u32, bool)>; 2] {
+        step(battle, Default::default(), Default::default());
+        std::array::from_fn(|i| {
+            let (client, hud) = (&mut battle.clients[i], &mut huds[i]);
+            client.receiver.observe_mission(&Plain::default(), &client.replay);
+            for field in client.receiver.publications.iter().filter(|f| f.row[r::KIND] == f64::from(k::SUMMARY) && f.row[r::SCHEMA] == 1.) {
+                // The battle summary: a row of four numbers a team, five flags, the time since its end
+                // and two clocks that may be absent.
+                let bytes = &field.bytes[..field.length];
+                let number = |at: usize| f64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+                let flags = 1 + usize::from(bytes[0]) * 33;
+                for row in (1..flags).step_by(33) {
+                    hud.teams[usize::from(bytes[row])] = std::array::from_fn(|n| number(row + 1 + n * 8));
+                }
+                (hud.over, hud.losing) = (bytes[flags] != 0, bytes[flags + 3] != 0);
+                let shown = flags + 14 + if bytes[flags + 13] != 0 { 8 } else { 0 };
+                hud.countdown = if bytes[shown] != 0 { number(shown + 1) } else { f64::NAN };
+            }
+            hud.end_countdown(&client.receiver, client.receiver.own.team)
+        })
+    }
+
+    /// One side takes every post while an enemy lives, loses one, takes it back and holds to the end.
+    fn last_post(family: GameFamily, holder: usize) {
+        let mut battle = start(family, false);
+        let mut huds = std::array::from_fn(|_| {
+            let mut hud = crate::online::hud::heading_tests::empty_hud();
+            hud.countdown = f64::NAN;
+            hud
+        });
+        let team = |battle: &SteppedBattle, i: usize| f64::from(battle.clients[i].receiver.own.team);
+        let (own, foe) = (team(&battle, holder), team(&battle, 1 - holder));
+        assert_eq!(own + foe, 3.);
+        // Clear of every post: a player may deploy inside one. He is put back before he can land.
+        let away: [[f64; 3]; 2] = std::array::from_fn(|i| {
+            let [x, y, z] = battle.clients[i].receiver.own.position;
+            [x, y + 40., z]
+        });
+        let posts = |battle: &SteppedBattle| battle.host.context.owned(|w| {
+            let mut posts = Vec::new();
+            w.post_census(|name, team, at, active| if active && team <= 2. { posts.push((String::from_utf16_lossy(name), team, at)); });
+            posts
+        }).unwrap();
+        let take = |battle: &mut SteppedBattle, huds: &mut _, who: usize, name: &str, side: f64| {
+            for tick in 0..3600 {
+                let (_, held, [x, y, z]) = posts(battle).into_iter().find(|p| p.0 == name).unwrap();
+                if held == side { return; }
+                if tick % 15 == 0 {
+                    stand(battle, who, [x, y, z + 1.5], 0.);
+                    stand(battle, 1 - who, away[1 - who], 0.);
+                }
+                counted(battle, huds);
+            }
+            panic!("{name} was not taken by team {side}");
+        };
+        for (name, ..) in posts(&battle).into_iter().filter(|p| p.1 != own) {
+            assert_eq!(counted(&mut battle, &mut huds), [None; 2], "{name} is still to take");
+            take(&mut battle, &mut huds, holder, &name, own);
+        }
+        let last = posts(&battle)[0].0.clone();
+        // Both see the same second, each from his own side.
+        let hold = |battle: &mut SteppedBattle, huds: &mut _, ticks: usize| {
+            let mut seconds = Vec::new();
+            for tick in 0..ticks {
+                if tick % 15 == 0 { stand(battle, 1 - holder, away[1 - holder], 0.); }
+                let seen = counted(battle, huds);
+                let Some((left, _)) = seen[holder] else { if seconds.is_empty() { continue } else { break } };
+                let mut wanted = [Some((left, true)); 2];
+                wanted[holder] = Some((left, false));
+                assert_eq!(seen, wanted);
+                if seconds.last() != Some(&left) { seconds.push(left); }
+            }
+            seconds
+        };
+        let first = hold(&mut battle, &mut huds, 300);
+        println!("{family:?}, team {own} holds every post: {first:?}");
+        assert!(first.len() >= 4 && first.windows(2).all(|pair| pair[0] == pair[1] + 1), "{first:?}");
+        take(&mut battle, &mut huds, 1 - holder, &last, foe);
+        for _ in 0..30 { counted(&mut battle, &mut huds); }
+        assert_eq!(counted(&mut battle, &mut huds), [None; 2], "a post taken back ends the countdown");
+        take(&mut battle, &mut huds, holder, &last, own);
+        let again = hold(&mut battle, &mut huds, 2400);
+        println!("{family:?}, team {own} again: {again:?}");
+        assert_eq!(again.first(), first.first(), "taken again, it starts over");
+        assert_eq!(again.last(), Some(&0));
+        for _ in 0..30 { assert_eq!(counted(&mut battle, &mut huds), [None; 2], "the result takes the countdown off"); }
+        for (client, hud) in battle.clients.iter().zip(&huds) {
+            assert!(hud.over || client.receiver.mission_view.as_deref().is_some_and(|view| view.score.over), "the match ends with the countdown");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires BFE_CONTENT_DIR"]
+    fn swbf1_last_post_countdown_reaches_both_sides() { for holder in [0, 1] { last_post(GameFamily::Swbf1, holder); } }
+    #[test]
+    #[ignore = "requires BFE_SWBF2_PREPARED"]
+    fn swbf2_last_post_countdown_reaches_both_sides() { for holder in [0, 1] { last_post(GameFamily::Swbf2, holder); } }
+
     #[test]
     #[ignore = "requires BFE_CONTENT_DIR"]
     fn swbf1_mounted_fire_at_85ms() { mounted(GameFamily::Swbf1); }
@@ -979,12 +1097,9 @@ fn playing_clients_see_the_score_move_and_the_match_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// A real input stream and correction stream, with one state packet in eleven
-// lost, others delayed, and a burst lost both ways during a switch. Compare
-// the first prediction for each tick with what the server later spends.
-#[test]
-fn a_stealth_field_keeps_the_servers_stamina_through_packet_loss() {
-    let dir = std::env::temp_dir().join(format!("bfe-client-stealth-{}", std::process::id()));
+/// An invented battle whose soldiers carry a gun and a stealth field, his two primaries.
+fn stealth_content(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bfe-client-{name}-{}", std::process::id()));
     let root = common::minimal_content_dir(&dir);
     let content = GameFamily::Swbf2.content_dir(&root);
     common::invented_mission(&content, &["cw"]);
@@ -1002,6 +1117,15 @@ fn a_stealth_field_keeps_the_servers_stamina_through_packet_loss() {
         ]);
         std::fs::write(path, serde_json::to_vec(&data).unwrap()).unwrap();
     }
+    (dir, root)
+}
+
+// A real input stream and correction stream, with one state packet in eleven
+// lost, others delayed, and a burst lost both ways during a switch. Compare
+// the first prediction for each tick with what the server later spends.
+#[test]
+fn a_stealth_field_keeps_the_servers_stamina_through_packet_loss() {
+    let (dir, root) = stealth_content("stealth");
     let entry = "swbf2/yard:cw:eli";
     let mut battle = SteppedBattle::start(&root, entry, "off");
     battle.join(&root, entry, "off", "one", true, false, 50., true);
@@ -4215,6 +4339,9 @@ fn a_battle_with_scripted_players_for_the_bot_table() {
 mod flight;
 mod herospawn;
 mod modded;
+mod poor_link;
 mod repair;
 mod saber_trail;
+mod shipguns;
 mod spacesnap;
+mod stealth;

@@ -457,6 +457,177 @@ fn only_soldiers_who_count_in_a_post_crowd_it() {
     }
 }
 
+fn squad_press(arena: &mut Arena, sender: usize, target: usize) -> Option<u32> {
+    squad_action(arena, sender, target, "squadFollow").0
+}
+
+/// Aim at a body and deliver the shared local/network action as that player's connection:
+/// the line it showed and how many soldiers answered.
+fn squad_action(arena: &mut Arena, sender: usize, target: usize, action: &str) -> (Option<u32>, usize) {
+    use crate::players::{commands, owner::{Player, Players, Swbf2Names}};
+    let [x, _, z] = arena.unit_pos(target);
+    let unit = arena.units[sender];
+    let who = character(arena, sender);
+    let w = &mut arena.w;
+    let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(unit).unwrap().soldier else { unreachable!() };
+    body.aim_yaw = v8math::atan2(x - body.position[0], z - body.position[2]);
+    let mut players = Players::new();
+    players.activate(&mut w.sim.strings, arena.units.len());
+    players.names.as_mut().unwrap().swbf2 = Some(Swbf2Names::new(&mut w.sim.strings));
+    let character = f4_core::character_handle_in(&mut w.battle, who);
+    let key = players.admit(Player { character, ..Player::new(0, 0., 4) }).unwrap();
+    let code = w.sim.strings.intern_str(action);
+    let at = f64::from(arena.tick);
+    assert!(players.pool.get_mut(key).unwrap().controls.accept(at, at, at, &[], &[code]));
+    w.sim.events.clear();
+    commands::apply(w, &mut players, key, unit, &commands::Command::default(), &[], at, 1., at / 60.);
+    assert!(!players.pool.get_mut(key).unwrap().controls.take(code));
+    let words = w.sim.events.words();
+    let mut label = None;
+    let mut voices = Vec::new();
+    let mut pos = 1;
+    while pos + 1 < words.len() {
+        let len = words[pos + 1] as usize;
+        if words[pos] as u32 == EVENT_PLAYER_SQUAD {
+            let row = &words[pos + 2..pos + 2 + len];
+            let notice = PlayerSquad::take(row, &row[PlayerSquad::WORDS..]);
+            assert_eq!(notice.unit, unit.slot);
+            assert!(label.replace(notice.label).is_none());
+        } else if words[pos] as u32 == EVENT_AI_VOICE {
+            let row = &words[pos + 2..pos + 2 + len];
+            let notice = AiVoiceNotice::take(row, &row[AiVoiceNotice::WORDS..]);
+            voices.push(String::from_utf16_lossy(w.sim.strings.units(notice.property)));
+        }
+        pos += 2 + len;
+    }
+    match label {
+        Some(2) => assert_eq!(voices, ["SC_Follow", "SC_FollowResponse"]),
+        Some(0) => {
+            assert_eq!(voices[0], "SC_StopFollow");
+            assert!(voices.len() > 1 && voices[1..].iter().all(|voice| voice == "SC_StopFollowResponse"));
+        }
+        _ => assert!(voices.is_empty()),
+    }
+    (label, voices.len().saturating_sub(1))
+}
+
+/// Puts a player somewhere else at once.
+fn put(arena: &mut Arena, index: usize, [x, z]: [f64; 2]) {
+    let UnitBody::Soldier(body) = &mut arena.w.sim.store.unit.get_mut(arena.units[index]).unwrap().soldier else { unreachable!() };
+    (body.position[0], body.position[2]) = (x, z);
+    body.previous = body.position;
+    body.settled = body.position;
+}
+
+#[test]
+fn swbf2_squad_command_calls_one_defender_then_releases_him() {
+    for enhanced in [false, true] {
+        let bots = [player(1., -4., 0.), soldier(1., 4., 0.), player(1., 0., 0.), soldier(1., 0., 5.)];
+        let mut arena = battle(true, enhanced, &bots);
+        let home = add_post(&mut arena, 1., 0., 0., 10.);
+        add_post(&mut arena, 2., 50., 0., 10.);
+        for i in [1, 3] { send(&mut arena, i, home); }
+        arena.activate();
+        for _ in 0..12 { step_under_attack(&mut arena, home); }
+        assert_eq!(squad_press(&mut arena, 2, 3), Some(2));
+        for _ in 0..30 { step_under_attack(&mut arena, home); }
+        assert_eq!(arena.controller(3).fsm.state, state::FOLLOW);
+        assert!(!arena.controller(1).commands.under_order());
+        assert_eq!(squad_press(&mut arena, 0, 3), None, "another player cannot take the follower");
+        let UnitBody::Soldier(body) = &mut arena.w.sim.store.unit.get_mut(arena.units[2]).unwrap().soldier else { unreachable!() };
+        body.position[2] -= 12.;
+        body.previous = body.position;
+        body.settled = body.position;
+        let before = arena.distance(2, 3);
+        for _ in 0..240 { step_under_attack(&mut arena, home); }
+        let after = arena.distance(2, 3);
+        println!("Enhanced {enhanced}: follower closed from {before} to {after} m");
+        assert!(after < before - 4.);
+        assert_eq!(squad_press(&mut arena, 2, 3), Some(0));
+        assert!(!arena.controller(3).commands.under_order(), "dismiss the current order before the next interrupt");
+        arena.run(30);
+        assert_ne!(arena.controller(3).fsm.state, state::FOLLOW);
+        assert!(!arena.controller(3).commands.under_order());
+    }
+}
+
+#[test]
+fn swbf2_squad_command_replaces_the_followers_of_a_full_squad_one_at_a_time() {
+    use crate::battle::rules::awards::{MedalCareer, MEDALS};
+    let mut arena = battle(true, false, &[player(1., 0., 0.), soldier(1., 0., 5.), soldier(1., 5., 0.)]);
+    add_post(&mut arena, 2., 50., 0., 10.);
+    arena.w.event_rules_mut().unwrap().set_medal_career(MedalCareer::Career([0; MEDALS]));
+    arena.activate();
+    arena.run(12);
+    assert_eq!(squad_press(&mut arena, 0, 1), Some(2));
+    assert_eq!(squad_press(&mut arena, 0, 2), Some(2));
+    arena.run(30);
+    assert!(!arena.controller(1).commands.under_order());
+    assert_eq!(arena.controller(2).fsm.state, state::FOLLOW);
+}
+
+#[test]
+fn a_network_player_leads_two_swbf2_soldiers_and_a_held_button_releases_both() {
+    use crate::battle::rules::awards::MedalCareer;
+    let bots = [player(1., 0., 0.), soldier(1., 0., 5.), soldier(1., 5., 0.), soldier(1., 0., -5.), player(1., -4., 0.), soldier(1., -4., 5.)];
+    let mut arena = battle(true, false, &bots);
+    add_post(&mut arena, 2., 50., 0., 10.);
+    arena.w.event_rules_mut().unwrap().set_medal_career(MedalCareer::Network);
+    arena.activate();
+    arena.run(12);
+    assert_eq!(squad_action(&mut arena, 0, 1, "squadAtEase"), (None, 0), "nobody to release");
+    assert_eq!(squad_press(&mut arena, 0, 1), Some(2));
+    assert_eq!(squad_press(&mut arena, 0, 2), Some(2));
+    assert_eq!(squad_press(&mut arena, 4, 5), Some(2));
+    arena.run(30);
+    assert_eq!([1, 2, 5].map(|i| arena.controller(i).fsm.state), [state::FOLLOW; 3]);
+    // A third takes the place of the first.
+    assert_eq!(squad_press(&mut arena, 0, 3), Some(2));
+    assert_eq!([1, 2, 3].map(|i| arena.controller(i).commands.under_order()), [false, true, true]);
+    assert_eq!(squad_action(&mut arena, 0, 1, "squadAtEase"), (Some(0), 2));
+    assert_eq!([1, 2, 3, 5].map(|i| arena.controller(i).commands.under_order()), [false, false, false, true], "another player's soldier stays with him");
+}
+
+#[test]
+fn a_swbf2_follower_keeps_after_a_leader_who_gets_away() {
+    for enhanced in [false, true] {
+        let mut arena = battle(true, enhanced, &[player(1., 0., 0.), soldier(1., 0., 5.)]);
+        add_post(&mut arena, 2., 200., 0., 10.);
+        arena.activate();
+        arena.run(12);
+        assert_eq!(squad_press(&mut arena, 0, 1), Some(2));
+        arena.run(30);
+        put(&mut arena, 0, [0., -60.]);
+        arena.run(240);
+        assert_eq!(arena.controller(1).fsm.state, state::FOLLOW, "Enhanced {enhanced}");
+        assert!(arena.distance(0, 1) < 50., "Enhanced {enhanced}: {}", arena.distance(0, 1));
+    }
+}
+
+#[test]
+fn a_swbf2_soldier_is_called_from_afar_and_after_his_leader_died() {
+    let mut arena = battle(true, false, &[player(1., 0., 0.), soldier(1., 0., 80.), soldier(1., 12., 60.), player(1., 0., 70.)]);
+    add_post(&mut arena, 2., 200., 0., 10.);
+    arena.activate();
+    arena.run(12);
+    // The nearer soldier stands well off the line of aim.
+    assert_eq!(squad_press(&mut arena, 0, 1), Some(2));
+    assert_eq!([1, 2].map(|i| arena.controller(i).commands.under_order()), [true, false]);
+    assert_eq!(squad_press(&mut arena, 3, 1), None);
+    arena.w.sim.store.unit.get_mut(arena.units[0]).unwrap().alive = false;
+    assert_eq!(squad_press(&mut arena, 3, 1), Some(2), "a dead leader's order does not hold him");
+}
+
+#[test]
+fn swbf2_squad_command_without_a_recipient_stays_silent() {
+    let hero = BotSpec { hero: true, ..soldier(1., 0., 4.) };
+    let mut arena = battle(true, false, &[player(1., 0., 0.), player(1., 0., 2.), hero, soldier(1., 0., -3.)]);
+    arena.activate();
+    arena.run(6);
+    assert_eq!(squad_press(&mut arena, 0, 1), None);
+    assert!(!arena.controller(3).commands.under_order());
+}
+
 #[test]
 fn an_enhanced_squad_keeps_a_players_order_when_a_post_changes_hands() {
     // A leader takes two followers. Any number hold.
