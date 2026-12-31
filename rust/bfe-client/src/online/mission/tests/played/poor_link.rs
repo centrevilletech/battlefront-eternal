@@ -832,6 +832,59 @@ fn once_for_each_press(family: GameFamily, plan: Plan) {
     }
 }
 
+/// Until this tick a round he is shown may have been on its way to his screen before the first state after the gap arrived.
+const HEARS: u32 = GAP.1 + ROUND_TRIP + TOLD;
+
+/// He presses in the gap and holds on for a while after it. The server hears of that press too late, or takes it. If it has
+/// refused it, it is pressed again by itself. For that he need not hold on for longer after the gap than two round trips: one
+/// for the refusal and one for the new press. Either way it acts once, and he is shown no more than one act in the gap, before
+/// he can know, and the one that is fired.
+fn press_in_the_gap(family: GameFamily, plan: Plan) {
+    const HOLDS: [&[(u32, u32)]; 3] = [&[(GAP.0 + 1, 390)], &[(GAP.1 - 20, 390)], &[(GAP.1 - 20, GAP.1 + 2 * ROUND_TRIP)]];
+    for weapon in pressed(family) {
+        for hold in HOLDS {
+            let seen = holds(family, weapon, plan, hold);
+            let after: Vec<u32> = seen.shown.iter().copied().filter(|t| *t >= HEARS).collect();
+            assert_eq!(seen.fired.len(), 1, "{plan:?} {weapon:?} held over {hold:?}: one press fired at {:?}", seen.fired);
+            assert!(!seen.shown.is_empty() && after.len() <= 1 && seen.shown.len() - after.len() <= 1, "{plan:?} {weapon:?} held over {hold:?}: shown at {:?}", seen.shown);
+            assert!(after.iter().all(|t| seen.fired[0].abs_diff(*t) <= SAME_ROUND), "{plan:?} {weapon:?} held over {hold:?}: fired at {:?}, shown at {:?}", seen.fired, seen.shown);
+            if weapon == Arm::Pack { assert_eq!(seen.pack.last(), Some(&560), "{plan:?}: the pack went off by itself"); }
+        }
+    }
+}
+
+/// The rounds of the first list that have none of the second beside them.
+fn beside(a: &[u32], b: &[u32]) -> Vec<u32> { a.iter().filter(|a| !b.iter().any(|b| b.abs_diff(**a) <= SAME_ROUND)).copied().collect() }
+
+/// He takes the rifle's trigger just as the gap begins, or late in it, and holds on. He is shown its rounds at the pace of the
+/// weapon, each once. When only his own packets are lost the states tell him soon that he is not heard, and he is shown no
+/// more. Once the link is back he is shown what the server fires, no more and no less. Only a press the server takes late fires
+/// its first round after he has seen it. The press falls on each tick between two states.
+fn rounds_in_the_gap(family: GameFamily, plan: Plan) {
+    const PRESSES: [&[(u32, u32)]; 2 * TOLD as usize] = [&[(GAP.0 + 1, 390)], &[(GAP.0 + 2, 390)], &[(GAP.0 + 3, 390)],
+        &[(GAP.1 - 20, 390)], &[(GAP.1 - 19, 390)], &[(GAP.1 - 18, 390)]];
+    for press in PRESSES {
+        let seen = holds(family, Arm::Automatic, plan, press);
+        let within: Vec<u32> = seen.shown.iter().copied().filter(|t| *t < HEARS).collect();
+        let after = |rounds: Vec<u32>| rounds.into_iter().filter(|t| *t >= HEARS).collect::<Vec<_>>();
+        assert!(within.windows(2).all(|rounds| rounds[1] - rounds[0] >= 2 * SAME_ROUND), "{plan:?}: rounds shown more than once in the gap, at {within:?}");
+        assert!(plan != Plan::Unheard || within.iter().all(|t| *t < press[0].0 + LETS_GO + TOLD + ROUND_TRIP), "{plan:?}: rounds shown at {within:?}");
+        assert!(seen.fired.len() >= 3, "{plan:?}: fired at {:?}", seen.fired);
+        assert_eq!([after(beside(&seen.shown, &seen.fired)), after(beside(&seen.fired, &seen.shown))], [Vec::<u32>::new(), Vec::new()], "{plan:?}: shown and never fired, fired and never shown");
+    }
+}
+
+/// He holds the rifle's trigger from long before the gap until long after it. The server does not hear him for half a second
+/// and lets go for him. That is so too when only its replies are lost, for his commands end when their stamps may not go
+/// further past the last state. He is shown no more rounds as soon as he can know.
+fn rounds_of_an_old_hold(family: GameFamily, plan: Plan) {
+    let seen = holds(family, Arm::Automatic, plan, &[(160, 390)]);
+    let from = if plan == Plan::Unheard { GAP.0 + 2 * LETS_GO } else { HEARS };
+    let after = |rounds: &[u32]| rounds.iter().copied().filter(|t| *t >= from).collect::<Vec<_>>();
+    assert!(!seen.fired.is_empty(), "{plan:?}: he fired before the gap");
+    assert_eq!([after(&seen.fired), after(&seen.shown)], [Vec::<u32>::new(), Vec::new()], "{plan:?}: fired and shown after he can know");
+}
+
 /// He runs straight on through one gap of the given ticks. The largest correction and their sum, in metres, may be no more
 /// than given. The two agree again at the end.
 fn gaps(family: GameFamily, plan: Plan, rows: &[(u32, f64, f64)]) {
@@ -947,6 +1000,19 @@ fn a_2005_gap_from_the_server_to_him_moves_him_little() {
 fn a_2004_weapon_acts_once_for_each_press_around_a_gap() { for plan in [Plan::Clean, Plan::Silent, Plan::Unheard, Plan::Unseen] { once_for_each_press(GameFamily::Swbf1, plan); } }
 #[test]
 fn a_2005_weapon_acts_once_for_each_press_around_a_gap() { for plan in [Plan::Clean, Plan::Silent, Plan::Unheard, Plan::Unseen] { once_for_each_press(GameFamily::Swbf2, plan); } }
+
+#[test]
+fn a_2004_press_made_in_a_gap_acts_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { press_in_the_gap(GameFamily::Swbf1, plan); } }
+#[test]
+fn a_2005_press_made_in_a_gap_acts_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { press_in_the_gap(GameFamily::Swbf2, plan); } }
+#[test]
+fn a_2004_rifle_taken_in_a_gap_shows_each_round_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_in_the_gap(GameFamily::Swbf1, plan); } }
+#[test]
+fn a_2005_rifle_taken_in_a_gap_shows_each_round_once() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_in_the_gap(GameFamily::Swbf2, plan); } }
+#[test]
+fn a_2004_rifle_held_through_a_gap_shows_what_the_server_fires() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_of_an_old_hold(GameFamily::Swbf1, plan); } }
+#[test]
+fn a_2005_rifle_held_through_a_gap_shows_what_the_server_fires() { for plan in [Plan::Silent, Plan::Unheard, Plan::Unseen] { rounds_of_an_old_hold(GameFamily::Swbf2, plan); } }
 
 #[test]
 fn a_2004_soldier_on_a_clean_link_is_where_the_server_has_him() { poor(GameFamily::Swbf1, Plan::Clean); }

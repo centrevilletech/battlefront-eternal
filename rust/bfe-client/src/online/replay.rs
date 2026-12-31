@@ -2,7 +2,7 @@
 //! authoritative at the server. This host packs the generated frame once and
 //! lends the same prepared collision geometry to movement and display queries.
 use crate::local::space::SeatHeld;
-use super::{input::Sender, receiver::Receiver};
+use super::{input::{Sender, PRESS_LASTS, STATE_TICKS}, receiver::Receiver};
 use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
 use bfe_content_native::BattleContent;
 use bfe_sim::{
@@ -83,6 +83,12 @@ pub struct History {
     flights: [ClientFlightCommand; COMMANDS],
     seat_held: [SeatHeld; COMMANDS],
     space_sent: [bool; COMMANDS],
+    /// He walks on a server. It fires for him only by the presses it has had, whatever he holds (see [`History::lost_holds`]).
+    pub(super) on_foot: bool,
+    /// For each trigger, the acknowledged command whose press began the newest hold, and the newest command whose press the
+    /// server never had or has forgotten.
+    began: [f64; 2],
+    void: [f64; 2],
     swbf2_controls: [bfe_sim::units::infantry::Controls; COMMANDS],
     at: usize,
     count: usize,
@@ -114,6 +120,9 @@ impl Default for History {
             flights: std::array::from_fn(|_| ClientFlightCommand::default()),
             seat_held: [SeatHeld::default(); COMMANDS],
             space_sent: [false; COMMANDS],
+            on_foot: false,
+            began: [0.; 2],
+            void: [f64::NEG_INFINITY; 2],
             swbf2_controls: [bfe_sim::units::infantry::Controls::default(); COMMANDS],
             at: 0,
             count: 0,
@@ -130,8 +139,19 @@ impl Default for History {
         }
     }
 }
+/// Whether a command presses each trigger, the primary and the secondary one.
+fn presses(c: &ClientCommand) -> [bool; 2] {
+    use bfe_sim::gen::ClientAction::{FirePrimary, FireSecondary};
+    [(c.primary_count, FirePrimary), (c.secondary_count, FireSecondary)].map(|(count, action)| count != 0 || c.actions & (1 << action as u8) != 0)
+}
+/// The held bits of the given triggers.
+fn trigger_bits(which: [bool; 2]) -> u32 {
+    use bfe_sim::gen::ClientHeld::{Primary, Secondary};
+    u32::from(which[0]) << Primary as u8 | u32::from(which[1]) << Secondary as u8
+}
 impl History {
     pub fn clear(&mut self) {
+        (self.on_foot, self.began, self.void) = (false, [0.; 2], [f64::NEG_INFINITY; 2]);
         self.loose = Loose::default();
         self.corrected_tick = f64::NEG_INFINITY;
         self.at = 0;
@@ -148,6 +168,12 @@ impl History {
     }
     pub fn acknowledge(&mut self, sequence: f64) {
         while self.count != 0 && self.rows[self.at].sequence <= sequence {
+            // The state before this one was past the time in which the server takes a press, and did not have it.
+            let row = &self.rows[self.at];
+            for (trigger, _) in presses(row).into_iter().enumerate().filter(|(_, press)| *press) {
+                self.began[trigger] = row.sequence;
+                if row.tick + PRESS_LASTS < self.corrected_tick { self.void[trigger] = row.sequence; }
+            }
             self.held = self.rows[self.at].held;
             self.foot_axes = self.rows[self.at].foot_axes;
             if self.held_generation != self.rows[self.at].generation {
@@ -184,7 +210,7 @@ impl History {
     // The world keeps the last applied keys down until a newer command
     // replaces them. Another life starts with none.
     pub fn held(&self, generation: f64) -> u32 {
-        if self.held_generation == generation { self.held } else { 0 }
+        if self.held_generation == generation { self.held & !trigger_bits(self.lost_hold(0)) } else { 0 }
     }
     fn foot_axes(&self, generation: f64) -> [f64; 2] {
         if self.held_generation == generation { self.foot_axes } else { [0.; 2] }
@@ -235,11 +261,11 @@ impl History {
     }
     /// The primary trigger is down in the newest command of this life.
     pub fn firing(&self, generation: f64) -> bool {
-        self.firing && self.firing_generation == generation
+        self.firing && self.firing_generation == generation && !self.lost_hold(self.count)[0]
     }
     /// The secondary trigger is down in the newest command of this life.
     pub fn secondary_held(&self, generation: f64) -> bool {
-        self.secondary && self.firing_generation == generation
+        self.secondary && self.firing_generation == generation && !self.lost_hold(self.count)[1]
     }
     pub fn push(&mut self, c: &ClientCommand, look: &ClientLook, flight: &ClientFlightCommand, tick: f64, generation: f64, sequence: f64) {
         self.push_with_seat(c, look, flight, SeatHeld::default(), tick, generation, sequence);
@@ -299,18 +325,39 @@ impl History {
     }
     /// Held-only 2005 controls of the newest acknowledged command in `generation`.
     pub fn held_swbf2_controls(&self, generation: f64) -> bfe_sim::units::infantry::Controls {
-        if self.held_generation == generation {
-            self.held_swbf2_controls
-        } else {
-            bfe_sim::units::infantry::Controls::default()
-        }
+        let mut held = if self.held_generation == generation { self.held_swbf2_controls } else { Default::default() };
+        if self.lost_hold(0)[0] { held.melee_held &= !bfe_sim::combat::combo::ComboButton::Fire.bit(); }
+        held
     }
     pub(super) fn write_swbf2_controls(&self, out: &mut Vec<bfe_sim::units::infantry::Controls>) {
         out.clear();
-        for n in 0..self.count {
-            out.push(self.swbf2_controls[(self.at + n) % COMMANDS]);
+        for (n, lost) in self.lost_holds(STATE_TICKS).skip(1).enumerate() {
+            let mut controls = self.swbf2_controls[(self.at + n) % COMMANDS];
+            if lost[0] {
+                let fire = bfe_sim::combat::combo::ComboButton::Fire.bit();
+                (controls.melee_held, controls.melee_pressed) = (controls.melee_held & !fire, controls.melee_pressed & !fire);
+            }
+            controls.offhand_pressed &= !lost[1];
+            out.push(controls);
         }
     }
+    /// The press of command `sequence` counts for nothing at the server, nor does an older one, until he presses again.
+    pub(super) fn forget_press(&mut self, trigger: usize, sequence: f64) { self.void[trigger] = self.void[trigger].max(sequence); }
+    /// For the acknowledged commands and then for each waiting one: whether each trigger is up at the server although he
+    /// holds it, because it does not have the press that began the hold. Without this the replay would fire that hold from
+    /// every state again. A press counts as missing too once a state is `ticks` past it without it. If it still arrives, a
+    /// later state tells of it.
+    fn lost_holds(&self, ticks: f64) -> impl Iterator<Item = [bool; 2]> + '_ {
+        let mut lost = std::array::from_fn(|trigger| self.on_foot && self.began[trigger] <= self.void[trigger]);
+        std::iter::once(lost).chain((0..self.count).map(move |n| {
+            let row = &self.rows[(self.at + n) % COMMANDS];
+            for (trigger, _) in presses(row).into_iter().enumerate().filter(|(_, press)| *press) {
+                lost[trigger] = self.on_foot && (row.sequence <= self.void[trigger] || row.tick + ticks <= self.corrected_tick);
+            }
+            lost
+        }))
+    }
+    fn lost_hold(&self, waiting: usize) -> [bool; 2] { self.lost_holds(STATE_TICKS).nth(waiting).unwrap_or_default() }
     pub fn newest_sequence(&self) -> u32 { self.newest().0 }
     /// The newest waiting command (0: none waits) and its tick.
     fn newest(&self) -> (u32, f64) {
@@ -421,8 +468,14 @@ impl History {
             words.resize(at + ClientFlightCommand::WORDS, 0.);
             self.flights[(self.at + n) % COMMANDS].put(&mut words[at..], &mut empty);
         }
-        for n in 0..self.count {
+        for (n, lost) in self.lost_holds(STATE_TICKS).skip(1).enumerate() {
+            use bfe_sim::gen::ClientAction::{FirePrimary, FireSecondary};
             let mut c = self.rows[(self.at + n) % COMMANDS].clone();
+            c.held &= !trigger_bits(lost);
+            for (_, action, count) in [(lost[0], FirePrimary, &mut c.primary_count), (lost[1], FireSecondary, &mut c.secondary_count)].into_iter().filter(|(lost, ..)| *lost) {
+                c.actions &= !(1 << action as u8);
+                *count = 0;
+            }
             c.look_at = (looks + n * ClientLook::WORDS) as u32;
             c.look_count = 1;
             c.flight_at = (flights + n * ClientFlightCommand::WORDS) as u32;
@@ -707,6 +760,8 @@ pub struct Replay {
     mount_source: MountSource,
     /// The rounds this frame's replay fired for the first time.
     pub shots: Vec<Shot>,
+    /// The tick of the newest round shown for each trigger.
+    shown_rounds: [f64; 2],
     // Each weapon's ShotDelay in ticks, by its place in the weapon list, and
     // the tick a droideka's repeater may next be shown firing: a droideka's
     // weapons are not replayed here, so its bolts are drawn from the held
@@ -976,6 +1031,7 @@ impl Replay {
             weapon_at: 0,
             weapon_count: 0,
             shots: Vec::with_capacity(32),
+            shown_rounds: [0.; 2],
             shot_delays: defs.weapons.iter().map(|weapon| weapon.record.get("ShotDelay").and_then(bfe_content::Value::as_f64).unwrap_or(0.) * 60.).collect(),
             repair_facts: defs
                 .weapons
@@ -1661,6 +1717,7 @@ impl Replay {
                 let mut shots = std::mem::take(&mut self.shots);
                 let weapons: Vec<bfe_sim::store::DefId> = self.weapons().map(|w| w.def).collect();
                 push_infantry_shots(&mut shots, &self.owner.output, &result, &weapons, sender);
+                drop_repeated_rounds(&mut shots, &mut self.shown_rounds, sender.history.lost_holds(0.).last().unwrap_or_default());
                 self.shots = shots;
                 drop(collision);
                 self.note_predicted_stealth(r);
@@ -1935,6 +1992,54 @@ mod control_settings_tests {
         assert_eq!(history.held(1.), 0);
         history.acknowledge(7.);
         assert_eq!(history.write(&mut words).1, 0);
+    }
+
+    // He holds a trigger from one press and presses again a little later. The replay has it down only by a press the server
+    // has or can still have: not once a state is past the press without it, and not once the server has refused or forgotten it.
+    #[test]
+    fn replay_holds_a_trigger_only_by_a_press_the_server_has() {
+        use bfe_sim::{combat::combo::ComboButton::Fire, gen::{ClientAction, ClientHeld}, units::infantry::Controls};
+        const PRESSED: f64 = 10.;
+        const AGAIN: f64 = 14.;
+        const NEVER: f64 = f64::NEG_INFINITY;
+        for (trigger, held, action) in [(0, ClientHeld::Primary, ClientAction::FirePrimary), (1, ClientHeld::Secondary, ClientAction::FireSecondary)] {
+            let (held, action, first) = (1 << held as u8, 1 << action as u8, trigger == 0);
+            // The newest state, the newest command it reports, the press the server refused, and from when on the trigger is down.
+            for (state, taken, refused, down_from) in [
+                (NEVER, 0., NEVER, PRESSED), (PRESSED + 2., 0., NEVER, PRESSED), (PRESSED + 3., 0., NEVER, AGAIN), (AGAIN + 2., 0., NEVER, AGAIN), (AGAIN + 3., 0., NEVER, f64::INFINITY),
+                (PRESSED + 2., PRESSED + 1., NEVER, PRESSED), (PRESSED + 2., PRESSED + 1., PRESSED, AGAIN), (PRESSED + 2., 0., PRESSED, AGAIN), (AGAIN, AGAIN, PRESSED, PRESSED), (AGAIN, AGAIN, AGAIN, f64::INFINITY),
+            ] {
+                let mut history = History { on_foot: true, ..Default::default() };
+                for tick in 9..17 {
+                    let at = f64::from(tick);
+                    let mut c = ClientCommand { held: 1 | if at < PRESSED { 0 } else { held }, ..Default::default() };
+                    let press = at == PRESSED || at == AGAIN;
+                    if press { c.actions = action; *(if first { &mut c.primary_count } else { &mut c.secondary_count }) = 1; }
+                    history.push(&c, &ClientLook::default(), &ClientFlightCommand::default(), at, 1., at);
+                    let fire = if first && at >= PRESSED { Fire.bit() } else { 0 };
+                    history.set_swbf2_controls(at, Controls { melee_held: fire, melee_pressed: if press { fire } else { 0 }, offhand_pressed: press && !first, ..Default::default() });
+                }
+                history.acknowledge(taken);
+                history.corrected_tick = state;
+                history.forget_press(trigger, refused);
+                let case = format!("trigger {trigger}, state {state}, taken {taken}, refused {refused}");
+                let begins = if taken >= down_from { held } else { 0 };
+                assert_eq!((history.held(1.), history.held_swbf2_controls(1.).melee_held != 0), (u32::from(taken != 0.) | begins, first && begins != 0), "{case}");
+                assert_eq!(if first { history.firing(1.) } else { history.secondary_held(1.) }, down_from.is_finite(), "{case}");
+                let (mut words, mut controls) = (Vec::new(), Vec::new());
+                let (at, count) = history.write(&mut words);
+                history.write_swbf2_controls(&mut controls);
+                assert_eq!(controls.len(), count as usize);
+                let (rows, _) = words[at as usize..].as_chunks::<{ ClientCommand::WORDS }>();
+                for (row, controls) in rows[..count as usize].iter().zip(&controls) {
+                    let c = ClientCommand::take(row, &[]);
+                    let (down, press) = (c.tick >= down_from, c.tick >= down_from && (c.tick == PRESSED || c.tick == AGAIN));
+                    assert_eq!(c.held, 1 | if down { held } else { 0 }, "{case}, command of {}", c.tick);
+                    assert_eq!((c.actions, c.primary_count + c.secondary_count), (if press { action } else { 0 }, u32::from(press)), "{case}, command of {}", c.tick);
+                    assert_eq!((controls.melee_held != 0, controls.melee_pressed != 0, controls.offhand_pressed), (first && down, first && press, !first && press), "{case}, command of {}", c.tick);
+                }
+            }
+        }
     }
 
     #[test]
@@ -2424,6 +2529,16 @@ mod loose_tests {
     }
 }
 
+/// A press that is late is replayed after the newest state, a few ticks behind its own, and every round of that hold with it.
+/// So a round he has been shown comes once more, by less than the time between two states.
+fn drop_repeated_rounds(shots: &mut Vec<Shot>, shown: &mut [f64; 2], late: [bool; 2]) {
+    shots.retain(|shot| {
+        let trigger = usize::from(shot.button != 0);
+        let again = late[trigger] && shot.tick > shown[trigger] && shot.tick <= shown[trigger] + STATE_TICKS;
+        if !again { shown[trigger] = shot.tick; }
+        !again
+    });
+}
 fn push_infantry_shots(
     shots: &mut Vec<Shot>,
     words: &[f64],
