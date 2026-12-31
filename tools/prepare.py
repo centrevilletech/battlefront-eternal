@@ -66,6 +66,9 @@ as complete without them: the desktop app's PLAY NOW, once the core is done.
 The Enhanced sound is recorded as missing (extras), so a later run adds it.
 BFE_LOW_PRIORITY=1 runs the tools at a lower priority (below normal on
 Windows, niceness 10 elsewhere); the steps they start inherit it.
+BFE_CLIENT_PID=<process> ends the run, with every tool it started, soon after
+that program is gone: one that crashed or was ended cannot stop its tools, and
+they would keep the cores, the memory and the folder's lock (follow_client).
 BFE_KEEP_COMPLETE=1 (the menu's background run of the optional work) keeps a
 complete record complete while the run goes on, so a run stopped for a battle
 does not leave the game looking unfinished; the end of the run records as usual.
@@ -103,6 +106,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -1543,6 +1547,71 @@ def deferring_extras():
     return os.environ.get("BFE_DEFER_EXTRAS") == "1"
 
 
+def follow_client():
+    """BFE_CLIENT_PID: a thread ends this run and every tool it started once the program that asked for it
+    is gone. The program stops its tools itself when it closes; one that crashed or was ended cannot."""
+    try:
+        client = int(os.environ.pop("BFE_CLIENT_PID", ""))
+    except ValueError:
+        return
+    follow = follow_client_on_windows(client) if os.name == "nt" else follow_client_on_unix(client)
+    if follow:
+        threading.Thread(target=follow, daemon=True).start()
+
+
+def follow_client_on_unix(client):
+    """The parent changes when it ends. Started through another program, the process itself is looked for."""
+    child = os.getppid() == client
+
+    def there():
+        if child:
+            return os.getppid() == client
+        try:
+            os.kill(client, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            pass
+        return True
+
+    def follow():
+        while there():
+            time.sleep(0.5)
+        # As the program stops its tools: their process group, which it makes for them.
+        if os.getpgrp() == os.getpid():
+            os.killpg(os.getpid(), signal.SIGTERM)
+        os.kill(os.getpid(), signal.SIGKILL)
+    return follow
+
+
+def follow_client_on_windows(client):
+    """A job holds this process and every one it starts from now on, and ends them together."""
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle, number = ctypes.c_void_p, ctypes.c_uint32
+    for name, result, arguments in (("OpenProcess", handle, [number, ctypes.c_int, number]),
+                                    ("CreateJobObjectW", handle, [handle, ctypes.c_wchar_p]),
+                                    ("AssignProcessToJobObject", ctypes.c_int, [handle, handle]),
+                                    ("GetCurrentProcess", handle, []),
+                                    ("WaitForSingleObject", number, [handle, number]),
+                                    ("TerminateJobObject", ctypes.c_int, [handle, number])):
+        call = getattr(kernel, name)
+        call.restype, call.argtypes = result, arguments
+    process = kernel.OpenProcess(0x00100000, 0, client)  # SYNCHRONIZE
+    if not process and ctypes.get_last_error() != 87:  # ERROR_INVALID_PARAMETER: gone already
+        return None
+    job = kernel.CreateJobObjectW(None, None)
+    held = job and kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())
+
+    def follow():
+        if process and kernel.WaitForSingleObject(process, 0xFFFFFFFF) != 0:  # INFINITE; not WAIT_OBJECT_0: no answer
+            return
+        if held:
+            kernel.TerminateJobObject(job, 1)
+        os._exit(1)
+    return follow
+
+
 def lower_priority():
     """BFE_LOW_PRIORITY=1: this process and every tool it starts run below normal priority."""
     if os.environ.get("BFE_LOW_PRIORITY") != "1":
@@ -1619,6 +1688,7 @@ def main():
     # defaults before either game's tools, prewarm or sound service start.
     for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ.setdefault(name, "1")
+    follow_client()
     lower_priority()
     try:
         say(describe_computer())

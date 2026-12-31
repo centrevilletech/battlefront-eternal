@@ -732,6 +732,8 @@ the original sound.
 - A background run that fails is told once and tried again at the next
   launch. Another game's work goes on. A folder still in use by tools that
   are just closing is tried again for a minute.
+- The tools end within a second or two of the client, also when it crashed or
+  was ended by the system (`BFE_CLIENT_PID`, `prepare.py follow_client`).
 
 ### Managing prepared content (YOUR GAME CONTENT)
 

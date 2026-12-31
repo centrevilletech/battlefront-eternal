@@ -1524,6 +1524,9 @@ pub fn resolve_startup_content(
     })
 }
 
+/// Whom the tools end with: a program that crashed or was ended cannot stop them itself (`prepare.py follow_client`).
+pub(crate) const CLIENT_PID_ENV: &str = "BFE_CLIENT_PID";
+
 /// Options for spawning a live `prepare.py` subprocess via [`PrepareSession::start`].
 #[derive(Debug, Clone)]
 pub struct PrepareSpawnOptions {
@@ -1719,6 +1722,7 @@ impl PrepareSession {
         if !opts.include_add_ons {
             cmd.env("BFE_SKIP_ADDONS", "1");
         }
+        cmd.env(CLIENT_PID_ENV, std::process::id().to_string());
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(lock) = &held_lock {
             let handed = lock
@@ -2233,6 +2237,19 @@ mod child_protocol_tests {
                 return snap;
             }
         }
+    }
+
+    #[test]
+    fn the_tools_are_told_whom_to_end_with() {
+        let (root, options) = fixture();
+        fs::write(&options.toolchain.script, r#"import json, os
+print('@@' + json.dumps(dict(event="error", message=f'{os.environ["BFE_CLIENT_PID"]} {os.getppid()}')), flush=True)
+"#).unwrap();
+        let session = PrepareSession::start(options).unwrap();
+        let own = std::process::id();
+        assert_eq!(terminal(&session).error, Some(format!("{own} {own}")));
+        drop(session);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

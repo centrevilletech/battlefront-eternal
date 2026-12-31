@@ -547,6 +547,43 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual([entry[1] for entry in log], ["a", "b"])
         self.assertEqual(finished, [("a", True), ("b", True)])
 
+    def test_the_run_and_its_tools_end_soon_after_the_program_that_asked_for_it(self):
+        """A client that crashed left its tools at work, with the folder's lock held."""
+        worker = "import sys, time; print('working', flush=True); time.sleep(120)"
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / ".prepare.lock"
+            tool = ("import subprocess, sys, time\n"
+                    f"sys.path.insert(0, {str(prepare.TOOLS)!r})\n"
+                    "import prepare\n"
+                    "def work(jobs):\n"
+                    f"    held = prepare.hold_lock({str(lock)!r})\n"
+                    f"    subprocess.Popen([sys.executable, '-c', {worker!r}], stdout=sys.stdout)\n"
+                    "    time.sleep(120)\n"
+                    "prepare.check_install = work\n"
+                    "sys.argv = ['prepare.py', '--check']\n"
+                    "prepare.main()\n")
+            client = ("import os, subprocess, sys, time\n"
+                      f"subprocess.Popen([sys.executable, '-c', {tool!r}], stdout=sys.stdout, stdin=subprocess.DEVNULL,\n"
+                      "                 env=dict(os.environ, BFE_CLIENT_PID=str(os.getpid())),\n"
+                      "                 **({'process_group': 0} if sys.version_info >= (3, 11) else\n"
+                      "                    {'preexec_fn': os.setpgrp} if os.name == 'posix' else {}))\n"
+                      "time.sleep(120)\n")
+            program = subprocess.Popen([sys.executable, "-c", client], stdout=subprocess.PIPE, text=True)
+            try:
+                for line in program.stdout:
+                    if line.strip() == "working":
+                        break
+                self.assertIsNone(prepare.hold_lock(lock))
+                time.sleep(1.5)  # nothing ends while the program is there
+                self.assertIsNone(prepare.hold_lock(lock))
+            finally:
+                program.kill()
+            # The output ends when the last of the three does.
+            program.communicate(timeout=20)
+            held = prepare.hold_lock(lock)
+            self.assertIsNotNone(held)
+            held.close()
+
     def test_satisfied(self):
         self.assertTrue(prepare.satisfied("map:", {"side:a"}))
         self.assertFalse(prepare.satisfied("map:", {"map:a"}))

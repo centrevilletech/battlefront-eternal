@@ -416,6 +416,7 @@ pub(crate) fn run_tools(
     mut on_line: impl FnMut(&str),
 ) -> Result<(ExitStatus, Vec<String>), String> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.env(crate::prepare::CLIENT_PID_ENV, std::process::id().to_string());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
