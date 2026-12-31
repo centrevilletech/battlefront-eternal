@@ -625,6 +625,50 @@ class ExtractSwbf2Tests(unittest.TestCase):
                                   ("tangent", (1, 0, 0)), ("binormal", (0, 0, 1))):
                 self.assertEqual(struct.unpack_from(f"<{len(expected)}f", attrs, part["vertexStreams"][key]), expected)
 
+    def test_a_placed_object_whose_class_no_loaded_package_defines_is_not_made(self):
+        # A gun placed under a class only another map defines: its model is in
+        # the map (named for the class, as stock models are), but no loaded
+        # package defines the class, so nothing of it is baked or listed; the
+        # defined prop beside it, sharing the model, still is.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "SWBF2"
+            game = root / "GameData" / "data" / "_lvl_pc"
+            out = Path(tmp) / "out"
+            write(game / "core.lvl", locl_archive(english={}))
+            write(game / "common.lvl", ucfb())
+            write(game / "ingame.lvl", ucfb())
+            prop_cls = _make_entc("spa_prop", "prop", [("GeometryName", "ghost_gun")])
+            wrld = chunk(
+                b"wrld",
+                chunk(b"NAME", b"spa9\x00")
+                + chunk(b"TNAM", b"spa9\x00")
+                + _make_inst("spa_prop", "prop_1", (0.0, 0.0, 0.0))
+                + _make_inst("ghost_gun", "", (500.0, 0.0, 0.0), [("Team", "0")]),
+            )
+            map_lvl = ucfb(
+                _make_tex("hull_tex"),
+                _make_modl_swbf2("ghost_gun", "hull_tex"),
+                chunk(b"tern", chunk(b"NAME", b"spa9\x00")),
+                prop_cls,
+                wrld,
+            )
+            write(game / "spa" / "spa9.lvl", map_lvl)
+            import extract_swbf2
+            import extract as extract_mod
+            with mock.patch.dict(os.environ, {"BFE_FAMILY": "swbf2"}):
+                with mock.patch.object(extract_swbf2, "GAME", game), \
+                     mock.patch.object(extract_swbf2, "PUBLIC", out), \
+                     mock.patch.object(extract_mod, "GAME", game), \
+                     mock.patch.object(extract_mod, "PUBLIC", out):
+                    extract_swbf2.extract_map_swbf2("spa9", [])
+            mj = json.loads((out / "maps" / "spa9" / "map.json").read_text())
+            self.assertEqual([i["class"] for i in mj["instances"]], ["spa_prop"])
+            self.assertEqual(mj.get("missingClasses"), ["ghost_gun"])
+            self.assertLess(mj["bounds"]["max"][0], 100.0, "the undefined gun at x=500 left no mark on the world")
+            # One baked triangle (the prop's), not two.
+            baked = sum(m["indexCount"] for m in mj["meshes"] if m.get("texture") == "hull_tex")
+            self.assertEqual(baked, 3)
+
     def test_extract_map_loads_the_other_worlds_a_mods_missions_read_beside_its_own(self):
         """A mod's "qq12" fought in the game's QQQ\\qq8.lvl, its missions also reading their add-on's
         QQ9\\extra.lvl, whose layer shares a name with one of qq8's and whose other layer nobody asks for."""
