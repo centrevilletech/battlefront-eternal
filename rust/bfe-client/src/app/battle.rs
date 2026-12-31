@@ -636,6 +636,15 @@ impl OverlayRoute {
     }
 }
 
+/// Escape (the pause action, by key or pad) on a 2005 Instant Action battle's end
+/// table opens the pause menu, where RESTART MISSION plays the same battle again;
+/// coming back from it leaves the results and their DONE as they were. On its
+/// other pages the press first returns to the table, and online it keeps its own
+/// meaning (the results there are the server's, with NEXT and the vote).
+pub fn end_board_escape_opens_pause(state: BoardState, family: GameFamily, page: BoardPage, instant_action: bool) -> bool {
+    instant_action && family == GameFamily::Swbf2 && state == BoardState::End && page == BoardPage::Table
+}
+
 /// Whether only the count shows: the battle holds a chosen deployment that still waits for its wave, and the
 /// player has not brought the page back.
 pub fn waiting_hidden(due: Option<f64>, page_back: bool) -> bool {
@@ -819,6 +828,37 @@ mod spawn_wait_tests {
             let back = OverlayRoute { spawn_hidden: false, ..wait };
             assert!(back.spawn_visible() && back.pad_on_spawn_page());
         }
+    }
+
+    // The pause action on a 2005 Instant Action battle's end table reaches the pause
+    // menu (RESTART MISSION): on its other pages the press first returns to the table,
+    // and coming back from pause leaves the results and DONE working. The 2004 board,
+    // a board during play and every online board (NEXT and the vote) keep Escape.
+    #[test]
+    fn escape_opens_pause_only_on_the_2005_instant_action_end_table() {
+        use bfe_battle_ui::scoreboard::ScoreboardAction;
+        let opens = |state, family, page, instant_action| end_board_escape_opens_pause(state, family, page, instant_action);
+        assert!(opens(BoardState::End, GameFamily::Swbf2, BoardPage::Table, true));
+        assert!(!opens(BoardState::End, GameFamily::Swbf2, BoardPage::Table, false), "online keeps Escape");
+        assert!(!opens(BoardState::End, GameFamily::Swbf1, BoardPage::Table, true), "the 2004 board keeps Escape");
+        assert!(!opens(BoardState::Peek, GameFamily::Swbf2, BoardPage::Table, true), "during play Escape closes the board");
+        for page in [BoardPage::Details, BoardPage::Awards, BoardPage::Players] {
+            assert!(!opens(BoardState::End, GameFamily::Swbf2, page, true), "{page:?} first returns to the table");
+        }
+        // The board itself through one visit: details back to the table, then (with the
+        // pause menu opened and closed over it, which does not touch it) DONE still quits.
+        let (mut c, mut port, _surface) = board(GameFamily::Swbf2);
+        port.network = false;
+        port.can_restart = true;
+        port.characters = vec![CharacterStatsEntry { slot: 0, team: 1, name: "Aster".into(), human: true, local: true, ..CharacterStatsEntry::default() }];
+        c.model.open(BoardState::End, &port);
+        assert!(opens(c.model.state, c.model.family, c.model.page, true));
+        c.act(ScoreboardAction::Details, &mut port, 768.);
+        assert!(!opens(c.model.state, c.model.family, c.model.page, true));
+        c.back(&port, 768.);
+        assert_eq!((c.model.state, c.model.page, c.model.is_open()), (BoardState::End, BoardPage::Table, true));
+        assert!(c.quit(&mut port), "DONE still takes the next battle");
+        assert_eq!(port.restarted_count, 1);
     }
 
     // Only a chosen deployment that still waits hides the page; the player bringing it back shows it.
@@ -5721,7 +5761,18 @@ impl BattleController {
             }
             return;
         }
-        if !self.pause_menu.is_open && self.scoreboard_ctrl.model.is_open() && code == "Escape" {
+        // One board gives Escape to the pause menu instead: a 2005 Instant Action
+        // battle's end table, so RESTART MISSION is reachable from the results.
+        let end_pause = code == "Escape"
+            && down
+            && !repeat
+            && end_board_escape_opens_pause(
+                self.scoreboard_ctrl.model.state,
+                self.scoreboard_ctrl.model.family,
+                self.scoreboard_ctrl.model.page,
+                matches!(self.authority, BattleAuthority::InstantAction { .. }),
+            );
+        if !self.pause_menu.is_open && self.scoreboard_ctrl.model.is_open() && code == "Escape" && !end_pause {
             if down && !repeat {
                 self.scoreboard_ctrl
                     .back(&self.scoreboard_port, self.height);

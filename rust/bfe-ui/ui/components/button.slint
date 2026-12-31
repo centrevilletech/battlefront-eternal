@@ -169,9 +169,11 @@ export component PageButton inherits Interaction {
             font-family: natural.font-family;
             font-weight: natural.font-weight;
             property <length> spare: self.width - natural.preferred-width;
-            property <length> unspaced: max(1px, natural.preferred-width - natural.letter-spacing * self.text.character-count);
+            // The natural width at full size with its letter spacing counted in, so the
+            // shrink below measures the label as it is drawn, not narrower than it is.
+            property <length> unspaced: max(1px, natural.preferred-width + natural.letter-spacing * self.text.character-count);
             letter-spacing: max(0px, natural.letter-spacing + min(0px, self.spare) / max(1, self.text.character-count));
-            font-size: root.wrap-label ? root.size : min(root.size, max(12px, root.size * (self.width / self.unspaced)));
+            font-size: root.wrap-label ? root.size : min(root.size, max(7px, root.size * (self.width / self.unspaced)));
             wrap: root.wrap-label ? word-wrap : no-wrap;
             overflow: root.wrap-label ? clip : elide;
             color: root.lit ? Theme.bfe-accent-ink : Theme.bfe-text;

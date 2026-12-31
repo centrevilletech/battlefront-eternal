@@ -83,8 +83,12 @@ on one side, SELECTED MAPS on the other. Enter or a double click on an
 available map adds it (an era picker opens when the map has two eras to
 choose from) and on a selected one removes it; ADD and REMOVE do the same
 with the pointer, and Delete removes the selected entry. Maps that are not
-extracted stay in the list, dimmed, and cannot be added. The playlist holds
+extracted stay in the list, dimmed, and cannot be added. A map from an
+installed mod shows that mod's own name under its name in the map list and
+beside its playlist entries, so it can be told from the game's maps. The playlist holds
 64 entries at most. PLAY IN ORDER / RANDOM ORDER sets the order, and
+SHUFFLE (or S) mixes the entries already picked into a new order the player
+sees before starting; it keeps every entry and is unavailable under two.
 LAUNCH, unavailable while the playlist is empty, opens the playlist's first
 battle.
 
@@ -95,7 +99,10 @@ calls `ScriptCB_QuitFromStats`, which loads the next mission of the queue;
 Instant Action's queue always loops, so it never runs out, and in RANDOM
 ORDER it is shuffled again at every wrap. Here the scoreboard's DONE and
 timeout load the playlist's next entry (`BattleRequest::next`), or, for a
-battle opened without a playlist, the same battle again.
+battle opened without a playlist, the same battle again. On a Battlefront II
+Instant Action battle's results, the pause action opens the pause menu over
+the table, where RESTART MISSION plays the same battle again; closing it
+returns to the results. Online results keep their own NEXT and vote.
 
 The only way back to the front end is the pause menu's QUIT
 ([menus.md](menus.md)). The original goes back to the

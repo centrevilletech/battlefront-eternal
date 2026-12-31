@@ -37,6 +37,8 @@ pub struct PickMap {
     /// Each era the map has: code and name.
     pub eras: Vec<(String, String)>,
     pub modes: Vec<PickMode>,
+    /// The installed mod this map came from, by its record's own name; None for the game's maps.
+    pub mod_name: Option<String>,
     /// The map's picture (a file of the player's prepared game), if any.
     pub picture: Option<String>,
 }
@@ -133,6 +135,7 @@ fn swbf1_map(map: &ShellMap) -> Option<PickMap> {
             eras: eras.clone(),
             playable: eras,
         }],
+        mod_name: map.mod_name.clone(),
         picture: None,
     })
 }
@@ -212,7 +215,7 @@ fn swbf2_map(data: &ShellData, map: &ShellMap, hosted: bool) -> PickMap {
     PickMap {
         family: GameFamily::Swbf2, id: map.id.clone(), name: map.name.to_uppercase(),
         label_color,
-        title, line, eras, modes, picture: None,
+        title, line, eras, modes, mod_name: map.mod_name.clone(), picture: None,
     }
 }
 
@@ -477,6 +480,19 @@ mod tests {
         state.map = 1;
         assert!(state.era_ticked(&maps, "gcw"), "each map keeps its own ticks");
         assert!(state.battles(&maps).is_empty());
+    }
+
+    // A mod's map carries the mod's own name from its installed record, so the
+    // picker can tell it from a stock map (and from another mod's); a stock
+    // map a mod only extends keeps no name, as `add_mod_maps` leaves it.
+    #[test]
+    fn a_mod_map_carries_its_mods_own_name_and_a_stock_map_none() {
+        let mut data = data(None);
+        data.maps[0].mod_id = Some("pack".into());
+        data.maps[0].mod_name = Some("Invented Conversion Pack".into());
+        let maps = maps_of(&data, GameFamily::Swbf2);
+        assert_eq!(maps[0].mod_name.as_deref(), Some("Invented Conversion Pack"));
+        assert_eq!(maps[1].mod_name, None);
     }
 
     #[test]
