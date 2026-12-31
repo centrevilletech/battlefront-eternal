@@ -1,7 +1,7 @@
 //! The 2005 target panel after the reticle leaves its target: the game disables the panel and
 //! its pieces fade out over their fade-out time, keeping the last name and bar, the bar in the
 //! neutral colour. A new target replaces the panel at once.
-use bfe_battle_ui::battle2::{Caption, Gauge, Lock, Sample, Subject, Target};
+use bfe_battle_ui::battle2::{AimRelation, Caption, Gauge, Lock, Sample, Subject, Target};
 
 /// The target panel's fade-out time in the game's HUD definition (one second), in ticks.
 const FADE_TICKS: f32 = 60.;
@@ -10,6 +10,7 @@ const FADE_TICKS: f32 = 60.;
 struct Held {
     subject: Subject,
     team: u8,
+    relation: AimRelation,
     health: Option<Gauge>,
     lock: Lock,
     shielded: bool,
@@ -39,7 +40,7 @@ impl TargetMemory {
                 self.name.push_str(text);
             }
             let health = t.health.map(|g| Gauge { value: Sample::steady(g.value.current), maximum: g.maximum });
-            self.held = Some(Held { subject: t.subject, team: t.team, health, lock: t.lock, shielded: t.shielded, key, lost_at: None });
+            self.held = Some(Held { subject: t.subject, team: t.team, relation: t.relation, health, lock: t.lock, shielded: t.shielded, key, lost_at: None });
             return None;
         }
         if now.is_some() {
@@ -59,6 +60,7 @@ impl TargetMemory {
         Some(Target {
             subject: held.subject,
             team: held.team,
+            relation: held.relation,
             name: if held.key { Caption::Key(&self.name) } else { Caption::Literal(&self.name) },
             health: held.health,
             lock: held.lock,

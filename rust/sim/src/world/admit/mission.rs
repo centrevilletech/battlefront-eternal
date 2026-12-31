@@ -762,6 +762,22 @@ pub struct SceneSetup {
     pub factions: [Option<String>; 2],
     pub camera_shots: ContentValue,
     pub bird_flock: Option<ContentValue>,
+    /// Each team's name and how the teams regard each other, in the form of a composed mission.
+    pub team_sides: ContentValue,
+}
+
+fn team_relations(setup: &crate::battle::script::state::LoadSetup) -> ContentValue {
+    ContentValue::Array(Rc::new(setup.team_relations.iter().map(|&(team, other, value)| {
+        ContentValue::Array(Rc::new([team, other, i32::from(value)].map(|n| ContentValue::Number(n.into())).to_vec()))
+    }).collect()))
+}
+
+fn team_sides(setup: &crate::battle::script::state::LoadSetup) -> ContentValue {
+    let object = |rows| ContentValue::Object(Rc::new(Object::from_written(rows)));
+    let names = setup.teams.iter().filter_map(|(id, team)| {
+        Some((id.to_string().into(), object(vec![("name".into(), ContentValue::str(team.name.as_deref()?))])))
+    }).collect();
+    object(vec![("teams".into(), object(names)), ("relations".into(), team_relations(setup))])
 }
 
 fn army_reads(map: &Value, entry: &str, setup: &crate::battle::script::state::LoadSetup) -> Vec<String> {
@@ -893,6 +909,7 @@ pub fn scene_setup(files: &dyn Files, selection: &MissionSelection) -> Result<Sc
         factions: [1, 2].map(|team| setup.teams.get(&team).and_then(|t| t.name.clone())),
         camera_shots: camera_shots(&setup.camera_shots),
         bird_flock: bird_flock(&rules.host().birds),
+        team_sides: team_sides(setup),
     })
 }
 
@@ -1172,10 +1189,7 @@ pub(super) fn prepare<T>(
     }
     // How one team regards another as the script declared it ([team, other, 1 friend / -1 enemy / 0 neutral]).
     if !setup.team_relations.is_empty() {
-        let relations = setup.team_relations.iter().map(|&(team, other, value)| {
-            ContentValue::Array(Rc::new([team, other, i32::from(value)].map(|n| ContentValue::Number(n.into())).to_vec()))
-        }).collect();
-        mission.set("relations".into(), ContentValue::Array(Rc::new(relations)));
+        mission.set("relations".into(), team_relations(setup));
     }
     mission.set("era".into(), ContentValue::str(&selection.era));
     // The regions the script made deadly before the battle runs (AddDeathRegion in its setup).
@@ -1693,6 +1707,25 @@ mod tests {
         assert_eq!(team.classes[1].name, envoy);
         assert_eq!((team.unit_count, team.classes[0].target, team.classes[1].target), (0., 0., 0.));
         assert!(spawning.teams[2].classes.is_empty());
+    }
+
+    #[test]
+    fn the_scene_of_a_joined_battle_has_the_team_names_and_alliances_of_its_script() {
+        use crate::battle::script::state::{LoadSetup, TeamSetup};
+        let locals = TeamSetup { name: Some("locals".into()), ..TeamSetup::new(3) };
+        let setup = LoadSetup {
+            teams: [(3, locals), (4, TeamSetup::new(4))].into(),
+            team_relations: vec![(1, 3, 1), (2, 3, -1), (4, 1, 0)],
+            ..Default::default()
+        };
+        let calls = crate::world::admit::rows::ai::calls_from_map_mission(Some(&team_sides(&setup)));
+        let read: Vec<_> = calls.iter().map(|call| bfe_content::js::json_stringify(Some(call))).collect();
+        assert_eq!(read, [
+            r#"{"name":"SetTeamName","args":[3,"locals"]}"#,
+            r#"{"name":"SetTeamAsFriend","args":[1,3]}"#,
+            r#"{"name":"SetTeamAsEnemy","args":[2,3]}"#,
+            r#"{"name":"SetTeamAsNeutral","args":[4,1]}"#,
+        ]);
     }
 
     #[test]

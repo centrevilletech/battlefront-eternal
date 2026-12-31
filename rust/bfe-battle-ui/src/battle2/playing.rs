@@ -2095,15 +2095,36 @@ fn target_info(p: &mut Painter<'_>, t: &Target<'_>, team: u8, f: f32, opacity: f
         }
     }
     if let Some(health) = t.health {
-        let color = if t.fading.is_some() { NEUTRAL } else { side_color(t.team, team) };
+        let color = if t.fading.is_some() { NEUTRAL } else { target_color(t, team) };
         faded_gauge(p, "player1.weapon1.target.healthFraction", health, f, Some(color), opacity);
     }
     p.mark_instrument(first, Instrument::Target);
 }
 
 /// The other team's colour, the player's own, or the neutral one for a target of no team.
+/// A target that carries its alliance relation colours by it, so an allied locals team
+/// takes the friendly colour though its number is not the player's.
 fn side_color(of: u8, team: u8) -> Color {
     if of == 0 { NEUTRAL } else { team_color(of == team) }
+}
+
+fn target_color(t: &Target<'_>, team: u8) -> Color {
+    match t.relation {
+        super::AimRelation::Friendly => team_color(true),
+        super::AimRelation::Enemy => team_color(false),
+        super::AimRelation::Neutral => NEUTRAL,
+        super::AimRelation::None => side_color(t.team, team),
+    }
+}
+
+/// Whether a target's lock corners take the friendly tint: by its alliance relation
+/// where it carries one, else by team number.
+fn friendly_target(t: &Target<'_>, team: u8) -> bool {
+    match t.relation {
+        super::AimRelation::Friendly => true,
+        super::AimRelation::Enemy | super::AimRelation::Neutral => false,
+        super::AimRelation::None => t.team == team,
+    }
 }
 
 /// The lock-on group at the lower right, in a craft or at a ship's gun: what is locked, who flies
@@ -2122,7 +2143,7 @@ fn lock_panel(p: &mut Painter<'_>, t: &Target<'_>, team: u8, (tick, f): (u32, f3
             p.game_label(w, w.at, w.color, t.pilot);
         }
     }
-    let side = side_color(t.team, team);
+    let side = target_color(t, team);
     if let Some(health) = t.health {
         faded_gauge(p, "player1.lockOnHealthFraction", health, f, Some(side), 1.);
     }
@@ -2252,7 +2273,7 @@ fn lock_marks(p: &mut Painter<'_>, t: &Target<'_>, team: u8, (tick, f): (u32, f3
         (t0, b) = (y - h0 * stand - h, y + h0 * stand + h);
     }
     // The game tints the corners blue around a friendly target.
-    let tint = if t.team == team {
+    let tint = if friendly_target(t, team) {
         [0., 0., 1., art.color[3]]
     } else {
         art.color
@@ -2304,7 +2325,7 @@ fn lock_arrow(p: &mut Painter<'_>, [x, y]: [f64; 2], covered: bool, t: &Target<'
     // A little smaller for a far target.
     let scale = 1.6 - 0.2 * mark_distance(f64::from(t.range), t.person);
     let [hw, hh] = [art.rect[2], art.rect[3]].map(|v| v.abs() * scale / 2.);
-    let tint = if t.team == team { [0., 0., 1., art.color[3]] } else { art.color };
+    let tint = if friendly_target(t, team) { [0., 0., 1., art.color[3]] } else { art.color };
     let local = rotate_z(translate(p.matrix, px, py, 0.), x.atan2(-y));
     p.projected_image(local, [-hw, -hh, hw, hh], p.art(&art.bitmap), UV, tint, 0);
 }

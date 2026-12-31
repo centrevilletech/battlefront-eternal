@@ -12,6 +12,28 @@ use bfe_presentation::network_layout::{net_kind as k, net_record as r};
 use bfe_sim::wire::mission::NOTICE_TICKS;
 use smallvec::SmallVec;
 
+/// A reticle search relation code (1 friendly, 2 enemy, 0 neutral, 4 nothing) as the
+/// screens' relation: how the target's team stands to the player's by alliance.
+fn aim_relation(code: f64) -> AimRelation {
+    match code as u32 {
+        1 => AimRelation::Friendly,
+        2 | 3 => AimRelation::Enemy,
+        0 => AimRelation::Neutral,
+        _ => AimRelation::None,
+    }
+}
+
+/// A signed team relation (the mission's alliances) as the screens' relation.
+fn team_relation(relation: f64) -> AimRelation {
+    if relation > 0. {
+        AimRelation::Friendly
+    } else if relation < 0. {
+        AimRelation::Enemy
+    } else {
+        AimRelation::Neutral
+    }
+}
+
 pub(super) struct Names {
     profile: String,
     classes: std::collections::BTreeMap<u16, String>,
@@ -700,12 +722,16 @@ pub(super) fn observed<R>(
     let locked = hud.marked.filter(|_| phase == Phase::Playing && (body.is_some() || in_hull) && recon.is_none())
         .map(|m| {
             let h = m.target;
+            let shield = hud.target_shield(h);
             Target {
                 subject: Subject { id: h.key.0, generation: h.key.1 },
                 team: h.team,
+                relation: aim_relation(h.relation),
                 name: Caption::Literal(unit_label(h.kind, h.source)),
                 person: matches!(h.kind, k::SOLDIER | k::DROIDEKA),
-                health: m.max_health.map(|max| gauge(h.health as f32, h.health as f32, max as f32)),
+                health: shield.map(|(value, max)| gauge(value, value, max))
+                    .or_else(|| m.max_health.map(|max| gauge(h.health as f32, h.health as f32, max as f32))),
+                shielded: shield.is_some(),
                 ..held_target(camera, m.point, m.radius)
             }
         })
@@ -734,16 +760,23 @@ pub(super) fn observed<R>(
                 return None;
             }
             let label = unit_label(h.kind, h.source);
-            let health = hud.target_max_health(receiver, h)
-                .map(|max| gauge(h.health as f32, h.health as f32, max as f32));
+            // While a droideka's shield is up the panel gives the shield, as for a
+            // shielded building in Space; the health returns once it drops.
+            let shield = hud.target_shield(h);
+            let health = shield
+                .map(|(value, max)| gauge(value, value, max))
+                .or_else(|| hud.target_max_health(receiver, h)
+                    .map(|max| gauge(h.health as f32, h.health as f32, max as f32)));
             Some(Target {
                 subject: Subject {
                     id: h.key.0,
                     generation: h.key.1,
                 },
                 team: h.team,
+                relation: aim_relation(h.relation),
                 name: Caption::Literal(label),
                 health,
+                shielded: shield.is_some(),
                 lock: Lock::None,
                 ..Target::default()
             })
@@ -947,6 +980,7 @@ pub(super) fn space_target<'a>(
             Some(Target {
                 subject: Subject { id: bfe_sim::units::target_lock::CRAFT_ID + slot, generation },
                 team: hull.team,
+                relation: team_relation(hud.team_relation(receiver.own.team, usize::from(hull.team))),
                 name,
                 health: Some(gauge(hp, hp, max)),
                 ..Target::default()
@@ -962,6 +996,7 @@ pub(super) fn space_target<'a>(
             Some(Target {
                 subject: Subject { id: shown.id, generation: 0 },
                 team: shown.team,
+                relation: team_relation(hud.team_relation(receiver.own.team, usize::from(shown.team))),
                 name: Caption::Literal(label),
                 health: Some(gauge(shown.value, shown.value, shown.maximum)),
                 shielded: shown.shielded,
@@ -1459,6 +1494,17 @@ mod tests {
             100,
         );
         assert!(hot.overheated && hot.refire.is_some());
+        // The anti-air cannon (two rounds a clip, no heat, endless reserve): the
+        // ticks follow the clip round by round, full before the salvo's first
+        // round, half with one round left, and the refire ring counts its delay.
+        let aa_loadout = loadout(2.0, true);
+        let aa = |clip: f64, wait: f64| seat_slot(&aa_loadout, SeatWeapon { clip, wait, shot_delay: 4.0, ..base_weapon }, 100);
+        assert_eq!(aa(1.0, 0.0).clip.map(|g| g.value.current), Some(1.0), "full clip before the left round");
+        assert_eq!(aa(0.5, 0.0).clip.map(|g| g.value.current), Some(0.5), "half with one round left");
+        assert_eq!(aa(0.0, 4.0).clip.map(|g| g.value.current), Some(0.0), "spent clip");
+        assert_eq!(aa(1.0, 2.0).refire.map(|g| g.value.current), Some(0.5), "halfway through the four seconds");
+        assert!(aa(0.5, 0.0).heat.is_none(), "the cannon has no heat bar");
+        assert_eq!(aa(0.5, 0.0).rounds, None, "its endless reserve shows the unlimited disc");
     }
 
     #[test]
@@ -1595,6 +1641,8 @@ mod tests {
 
         let mut hud = Hud::empty_for_test();
         hud.set_map_icon_for_test(4, "turret_icon", 1.0);
+        // Under his reticle and marked: a local of a team of its own that the mission allies with his.
+        hud.set_shielded_ally_for_test(3);
         let names = Names {
             profile: "Pilot".into(),
             buildings: Vec::new(),
@@ -1740,6 +1788,10 @@ mod tests {
                     |_, _| false,
                     |view| {
                         assert_eq!((view.tick, view.health_tick), (43, Some(40)));
+                        for target in [view.target, view.locked].map(Option::unwrap) {
+                            assert_eq!((target.team, target.relation, target.shielded), (3, AimRelation::Friendly, true));
+                            assert_eq!(target.health.map(|h| h.fill(0.)), Some(0.5));
+                        }
                         let contact = view
                             .contacts
                             .iter()

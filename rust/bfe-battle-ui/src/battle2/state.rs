@@ -360,6 +360,11 @@ pub struct Target<'a> {
     /// The target's shield is up: the bar gives the shield, with the game's "Shield" line under it.
     #[serde(default)]
     pub shielded: bool,
+    /// How the target's team stands to the player's, by the mission's alliances: an allied
+    /// locals team is Friendly though its number differs. None where the producer does not
+    /// know it, and the bar then falls back to comparing team numbers.
+    #[serde(default)]
+    pub relation: AimRelation,
     /// None while the reticle holds the target; once it has left, the panel's opacity as it
     /// fades out (1 to 0).
     #[serde(default)]
@@ -385,6 +390,7 @@ impl Default for Target<'_> {
             above: None,
             flag: false,
             shielded: false,
+            relation: AimRelation::None,
             fading: None,
         }
     }

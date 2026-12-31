@@ -68,6 +68,8 @@ pub struct BattleContent {
     pub static_inspection: bool,
     pub mission_camera_shots: Option<Authored>,
     pub mission_bird_flock: Option<Authored>,
+    /// A joined battle's team names and alliances, which its script alone declares.
+    pub mission_team_sides: Option<Authored>,
     /// The fish this battle's 2004 mission puts in the water.
     pub fish: Vec<crate::placed::fish::Kind>,
     pub(crate) prop_attributes: Vec<u8>,
@@ -715,6 +717,7 @@ impl Loader {
             static_inspection,
             mission_camera_shots: None,
             mission_bird_flock: None,
+            mission_team_sides: None,
             fish,
             content,
             map: metadata,
@@ -1087,6 +1090,7 @@ impl Loader {
             static_inspection: false,
             mission_camera_shots,
             mission_bird_flock,
+            mission_team_sides: None,
             fish: Vec::new(),
             content,
             map: metadata,
