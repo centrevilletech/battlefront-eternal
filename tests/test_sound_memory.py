@@ -329,6 +329,12 @@ class MemoryFactsTests(unittest.TestCase):
                 windll.kernel32.GlobalMemoryStatusEx.side_effect = report
                 self.assertEqual(zero_memory._windows(), (64 * GB, min(available, commit) * GB))
 
+    def test_the_memory_installed_is_never_more_than_the_limit_the_app_runs_in(self):
+        for total, limit, expected in [(16 * GB, 4 * GB, 4 * GB), (4 * GB, 16 * GB, 4 * GB), (8 * GB, None, 8 * GB), (None, None, None)]:
+            with (mock.patch.object(sys, "platform", "linux"), mock.patch.object(zero_memory, "memory", return_value=(total, None)),
+                  mock.patch.object(zero_memory, "_cgroup_room", return_value=limit)):
+                self.assertEqual(zero_memory.installed(), expected)
+
     def test_the_tightest_cgroup_limit_counts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "cgroup"

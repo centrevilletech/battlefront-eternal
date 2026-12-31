@@ -327,6 +327,8 @@ pub struct Setup {
     /// The one game this screen is about (adding a game from the menu): its texts and store
     /// pages name that game alone.
     pub only: Option<bfe_family::GameFamily>,
+    /// This computer finishes everything before the menus ([`super::pace::finishes_first`]).
+    pub finish_first: bool,
     /// This computer's pace from its earlier preparations, for the time a preparation takes.
     pub book: super::pace::PaceBook,
     /// EXPORT CONTENT with both games prepared: the content folder whose games the player
@@ -353,6 +355,7 @@ impl Setup {
             show_details: false,
             logs: Vec::new(),
             enhanced_sound: true,
+            finish_first: super::pace::finishes_first(),
             failed_snapshot: None,
             two_games: bfe_family::GameFamily::Swbf2.is_available(),
             copies2: Vec::new(),
@@ -451,7 +454,7 @@ impl Setup {
             bfe_family::GameFamily::Swbf2 => self.check2.as_ref(),
         };
         let Some(check) = check.filter(|c| c["counts"].is_object()) else { return 0. };
-        if self.manage.is_some() {
+        if self.manage.is_some() || self.finish_first {
             return plan_seconds(family, check, self.enhanced_sound, &self.book);
         }
         let workers = check["workers"].as_f64().unwrap_or(1.).max(1.);
@@ -460,10 +463,12 @@ impl Setup {
     fn sound_option(&self, action: usize) -> SetupSound {
         let description = if self.resume {
             "Resample and sharpen the original sound for modern speakers. You can also add it later."
+        } else if self.enhanced_sound && self.finish_first {
+            "Resample and sharpen the original sound for modern speakers. PLAY NOW starts the game before it is finished."
         } else if self.enhanced_sound {
-            "Enhanced Sound finishes in the menus. You can play with Classic Sound until it is ready."
+            "Made while you are in the menus, and paused during battles. You hear the Classic sound until it is ready."
         } else {
-            "Use Classic Sound. You can add Enhanced Sound later from Your Game Content."
+            "The game plays the Classic sound. You can add Enhanced Sound later in YOUR GAME CONTENT."
         };
         SetupSound { action, checked: self.enhanced_sound, description: description.into() }
     }
@@ -543,6 +548,10 @@ impl Setup {
             if mgr.poll() && self.cursor == NO_ACTION {
                 self.cursor = 0;
             }
+        }
+        for check in [&self.check, &self.check2].into_iter().flatten() {
+            super::pace::note_memory(check);
+            self.finish_first = super::pace::finishes_first();
         }
         if let Some(session) = &self.check2_session {
             while let Ok(snap) = session.events.try_recv() {
@@ -956,7 +965,8 @@ impl Setup {
             if let Some(check) = &self.check {
                 if check["counts"].is_object() && !self.resume {
                     let seconds = self.expected_seconds(bfe_family::GameFamily::Swbf1);
-                    v.detail = format!("{} Optional files finish in the menus. Your installation stays unchanged.", time_to_play(seconds));
+                    v.detail = format!("{} Your installation stays unchanged.",
+                        if self.finish_first { whole_time(seconds) } else { format!("{} The rest is made while you are in the menus.", time_to_play(seconds)) });
                 }
             }
         }
@@ -1203,9 +1213,12 @@ impl Setup {
         } else {
             // A run that continues or updates does part of the work: a whole preparation's time
             // is not its time, so none is said.
-            let seconds = if self.resume { 0. } else { preparing.first().map_or(0., |(family, _)| self.expected_seconds(*family)) };
-            let time = if seconds > 0. { format!(" {}", time_to_play(seconds)) } else { String::new() };
-            let later = if plural { "The second game and optional files finish in the menus." } else { "Optional files finish in the menus." };
+            let counted = if self.resume { 0 } else if self.finish_first { preparing.len() } else { 1 };
+            let seconds: f64 = preparing.iter().take(counted).map(|(family, _)| self.expected_seconds(*family)).sum();
+            let time = if seconds <= 0. { String::new() } else if self.finish_first { format!(" {}", whole_time(seconds)) } else { format!(" {}", time_to_play(seconds)) };
+            let later = if self.finish_first {
+                "PLAY NOW appears as soon as the maps, armies and menus are ready."
+            } else if plural { "The second game and the rest are made while you are in the menus." } else { "The rest is made while you are in the menus." };
             let mut text = if update {
                 format!(
                     "This version of Battlefront Eternal prepares some of {} files anew. This happens once, now. The rest of your prepared files is kept, and nothing is changed in your game folder{}.",
@@ -1496,6 +1509,10 @@ pub struct PrepQueue {
     /// Fresh preparation runs the core with normal progress and cancellation. The menu
     /// takes any remaining games and optional work once this game's receipt is complete.
     pub core_first: bool,
+    /// This computer finishes everything before the menus ([`super::pace::finishes_first`]).
+    pub finish_first: bool,
+    /// Games of [`PrepQueue::next`] that follow on this screen instead of being left to the menu.
+    pub here: Vec<bfe_family::GameFamily>,
     /// This run only records the finished core as complete, the optional work left for later
     /// (`BFE_DEFER_EXTRAS`): the game starts when it ends.
     pub deferring: bool,
@@ -1839,15 +1856,18 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
                 progress.phases[4] = 3;
             }
         }
-        v.title = format!("PREPARING {}", game_name(queue.running).to_uppercase());
-        v.detail = if snapshot.enhanced_sound {
-            "The game opens as soon as the maps, armies and menus are ready. You can play with Classic Sound while Enhanced Sound finishes in the menus."
+        v.title = format!("{} {}", if queue.updating { "UPDATING" } else { "PREPARING" }, game_name(queue.running).to_uppercase());
+        v.detail = if queue.updating {
+            UPDATING_DETAIL
+        } else if snapshot.enhanced_sound {
+            "The game opens as soon as the maps, armies and menus are ready. The rest is made while you are in the menus. You hear the Classic sound until the Enhanced Sound is there."
         } else {
-            "The game opens as soon as the maps, armies and menus are ready. Optional files finish in the menus. Enhanced Sound is off."
+            "The game opens as soon as the maps, armies and menus are ready. The rest is made while you are in the menus. Enhanced Sound is off."
         }.into();
         v.facts.push(fact(queue.running, running_now, ""));
         for (family, _, _) in &queue.next {
-            v.facts.push(fact(*family, "Next in the background".into(), "busy"));
+            let when = if queue.here.contains(family) { "Next" } else { "Next, while you are in the menus" };
+            v.facts.push(fact(*family, when.into(), "busy"));
         }
         return v;
     }
@@ -2171,6 +2191,13 @@ fn phase(key: &str) -> &str {
     } else {
         key
     }
+}
+
+/// The time of the whole preparation, for a computer that finishes it before the menus.
+fn whole_time(seconds: f64) -> String {
+    let time = clock(seconds);
+    let about = if time == "under a minute" { "" } else { "about " };
+    format!("This happens once and takes {about}{time} on this computer.")
 }
 
 fn time_to_play(seconds: f64) -> String {
@@ -2727,6 +2754,7 @@ mod tests {
     fn the_first_estimate_is_time_to_play_even_with_both_games_and_enhanced_sound() {
         use bfe_family::GameFamily::{Swbf1, Swbf2};
         let mut setup = Setup::missing(false);
+        setup.finish_first = false;
         setup.two_games = true;
         setup.copies = vec![copy("one")];
         let mut second = copy("two");
@@ -2739,7 +2767,7 @@ mod tests {
         let view = setup.view();
         assert!(view.detail.contains(&time_to_play(first)), "{}", view.detail);
         assert!(view.detail.contains("second game"));
-        assert!(view.sound.unwrap().description.contains("Classic Sound"));
+        assert!(view.sound.unwrap().description.contains("paused during battles"));
         for family in [Swbf1, Swbf2] {
             setup.enhanced_sound = true;
             let core = setup.expected_seconds(family);
@@ -2748,6 +2776,13 @@ mod tests {
             assert_eq!(setup.expected_seconds(family), core);
             assert!(!setup.view().sound.unwrap().checked);
         }
+        // A small computer finishes everything first: the time of all of it, and nothing about the menus.
+        setup.finish_first = true;
+        setup.enhanced_sound = true;
+        let all = plan_seconds(Swbf1, &report, true, &setup.book) + plan_seconds(Swbf2, &report, true, &setup.book);
+        let view = setup.view();
+        assert!(view.detail.contains(&whole_time(all)) && view.detail.contains("PLAY NOW"), "{}", view.detail);
+        assert!(!view.detail.contains("in the menus") && !view.sound.unwrap().description.contains("in the menus"));
     }
 
     #[test]
@@ -3213,11 +3248,11 @@ mod tests {
             let view = preparing_view(&snap, &queue);
             assert!(view.title.starts_with("PREPARING"));
             assert_eq!(view.actions, ["CANCEL"]);
-            assert!(view.detail.contains("Classic Sound"));
+            assert!(view.detail.contains("Classic sound"));
             let progress = view.progress.unwrap();
             assert!(!progress.numbers.contains("in all"));
             assert_eq!(progress.phases[4..], [PHASE_LATER; 3]);
-            assert!(view.facts.last().unwrap().value.contains("background"));
+            assert!(view.facts.last().unwrap().value.contains("in the menus"));
             snap.enhanced_sound = false;
             let classic = preparing_view(&snap, &queue);
             assert!(classic.detail.contains("Enhanced Sound is off"));

@@ -34,6 +34,32 @@ pub fn computer() -> Computer {
     })
 }
 
+/// Computers with this many cores or fewer, or this much memory or less, finish the whole
+/// preparation before the menus, as every computer once did (PLAY NOW is offered as soon as the
+/// core is done): the tools beside the menus would leave neither enough. 6 GiB, so that an 8 GB
+/// laptop whose graphics take a share of it is still above.
+const SMALL_CORES: f64 = 2.;
+const SMALL_MEMORY: f64 = 6. * 1024. * 1024. * 1024.;
+
+/// The computer's memory as the tools' check reported it (they know a container's limit too).
+static MEMORY: OnceLock<f64> = OnceLock::new();
+
+/// Keeps the memory a check report names.
+pub fn note_memory(check: &Value) {
+    if let Some(bytes) = check["memory"].as_f64().filter(|bytes| *bytes > 0.) {
+        let _ = MEMORY.set(bytes);
+    }
+}
+
+fn small(cores: f64, memory: Option<f64>) -> bool {
+    cores <= SMALL_CORES || memory.is_none_or(|bytes| bytes <= SMALL_MEMORY)
+}
+
+/// Whether this computer finishes everything before the menus. One whose memory nothing told does.
+pub fn finishes_first() -> bool {
+    small(computer().cores, MEMORY.get().copied())
+}
+
 fn measure() -> Computer {
     const STEPS: u32 = 16_000_000;
     let start = Instant::now();
@@ -849,6 +875,21 @@ mod tests {
     }
 
     const PC: Computer = Computer { cores: 8., score: REFERENCE_SCORE };
+
+    #[test]
+    fn only_a_computer_with_room_to_spare_prepares_behind_the_menus() {
+        const GB: f64 = 1024. * 1024. * 1024.;
+        for (cores, memory, first) in [
+            (2., Some(8. * GB), true),
+            (8., Some(3.8 * GB), true),
+            (4., Some(5.8 * GB), true),
+            (4., Some(6.9 * GB), false),
+            (3., Some(16. * GB), false),
+            (16., None, true),
+        ] {
+            assert_eq!(small(cores, memory), first, "{cores} cores, {memory:?}");
+        }
+    }
 
     #[test]
     fn a_kind_measured_in_this_run_sets_its_own_pace_and_the_others_follow_its_ratio() {

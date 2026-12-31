@@ -362,6 +362,8 @@ class CheckTests(unittest.TestCase):
         self.assertEqual([entry["code"] for entry in events[0]["problems"]], ["program"])
         self.assertEqual(result.returncode, 1)
         self.assertGreaterEqual(events[0]["workers"], 1)
+        # The desktop app decides by it whether everything is finished before the menus.
+        self.assertEqual(events[0]["memory"], prepare.zero_memory.installed())
         self.assertEqual(events[0]["language"]["message"], "This copy's game files are in English.")
         self.assertFalse(out.exists(), "a check writes nothing")
 

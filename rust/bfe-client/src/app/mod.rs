@@ -1635,6 +1635,7 @@ impl StandaloneWindowApp {
                     expected: seconds(games[0].0),
                     book: pace::load_book(&self.settings.paths.user_data),
                     back: back.clone(),
+                    finish_first: pace::finishes_first(),
                     ..Default::default()
                 };
                 if let Err(error) = games::can_write(&target) {

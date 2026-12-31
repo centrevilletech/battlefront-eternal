@@ -1313,8 +1313,9 @@ def plan_counts(report):
 
 def check_install(jobs):
     """--check: the installation's check (tools/prepare_check.py), with the
-    size of the work (plan_counts) and the extractions that would run side
-    by side (extraction_workers)."""
+    size of the work (plan_counts), the extractions that would run side
+    by side (extraction_workers) and the computer's memory: the desktop app
+    finishes everything before the menus on a small one."""
     from prepare_check import check
     report = check(GAME)
     if report["ok"] and "counts" not in report:
@@ -1323,6 +1324,7 @@ def check_install(jobs):
         except Exception as error:  # noqa: BLE001 - the estimate is optional
             say(f"counting the work: {error}")
     report["workers"] = extraction_workers(jobs)
+    report["memory"] = zero_memory.installed()
     return report
 
 
