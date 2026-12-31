@@ -1252,10 +1252,25 @@ pub(crate) fn atomic_replace_bytes(path: &Path, bytes: &[u8]) -> Result<(), Stri
         .unwrap_or("file.json");
     let stamp = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = parent.join(format!(".{name}.{}.{stamp}.tmp", std::process::id()));
-    fs::write(&tmp, bytes).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    // The bytes reach the disk before the name does, so a power loss at the rename leaves
+    // the old file or the whole new one, never an empty one.
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("could not write {}: {e}", tmp.display()));
+    }
     if let Err(err) = busy::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("could not replace {}: {err}", path.display()));
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
     }
     Ok(())
 }

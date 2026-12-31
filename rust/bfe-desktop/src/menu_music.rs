@@ -143,6 +143,16 @@ pub fn restore_menu_music(content_root: &Path) -> Result<bool, String> {
     if raw == before {
         return Ok(false);
     }
+    // A start stopped mid-write left its temporary beside the menu file; it is never read.
+    if let Ok(entries) = fs::read_dir(path.parent().unwrap_or(content_root)) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(".shell.json.") && name.ends_with(".tmp") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
     atomic_replace_bytes(&path, &raw)?;
     Ok(true)
 }
@@ -245,6 +255,27 @@ mod tests {
         fs::remove_dir_all(root.join(SOUNDS)).unwrap();
         assert_eq!(restore_menu_music(&root), Ok(false));
         assert_eq!(fs::read_to_string(&path).unwrap(), LOST);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unwritable_library_keeps_its_menu_file_and_gains_no_temporary() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = library("readonly");
+        let path = root.join(MENU_FILE);
+        fs::write(&path, LOST).unwrap();
+        let dir = path.parent().unwrap().to_path_buf();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let said = restore_menu_music(&root);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(said.is_err(), "{said:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), LOST, "the menu file is as it was");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temporary is left");
+        // A temporary a stopped start left goes with the repair that finishes.
+        fs::write(dir.join(".shell.json.123.1.tmp"), b"part").unwrap();
+        assert_eq!(restore_menu_music(&root), Ok(true));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let _ = fs::remove_dir_all(root);
     }
 
