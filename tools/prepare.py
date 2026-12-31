@@ -327,7 +327,7 @@ def run_tool(script, *args, prefix="", env=None):
     child = subprocess.Popen(command, cwd=TOOLS.parent, env=env, stdin=subprocess.DEVNULL if client_lock_requested() else None,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=step_priority())
-    tail = deque(maxlen=12)
+    tail, full = deque(maxlen=12), []
     for line in child.stdout:
         part = progress_of(line) if item else None
         if part is not None:
@@ -336,8 +336,10 @@ def run_tool(script, *args, prefix="", env=None):
         say(prefix + line.rstrip("\n"))
         if line.strip():
             tail.append(line.strip())
+        if says_full(line):
+            full = [line.strip()]  # an encoder's own words, before its tool's long last ones
     returncode = child.wait()
-    return Ran(returncode == 0, tail, returncode)
+    return Ran(returncode == 0, [*full, *tail], returncode)
 
 
 def why(result):
@@ -359,10 +361,25 @@ COMPUTER_FAULTS = (*NO_SPACE, "permission denied", "errno 13", "access is denied
                    "memoryerror", "cannot allocate memory", "winerror 8]", "winerror 1455")
 
 
+# A step that failed with less than this free failed for want of room, whatever it said: the sound
+# library only says "System error".
+LEAST_ROOM = 32 * 1024 * 1024
+
+
+def says_full(line):
+    return any(mark in str(line).lower() for mark in NO_SPACE)
+
+
 def drive_full(result):
     """Whether a step failed because the drive is full."""
-    low = "\n".join(str(line) for line in (getattr(result, "tail", None) or [])).lower()
-    return not result and any(mark in low for mark in NO_SPACE)
+    if result:
+        return False
+    if any(says_full(line) for line in getattr(result, "tail", None) or ()):
+        return True
+    try:
+        return shutil.disk_usage(PUBLIC).free < LEAST_ROOM
+    except OSError:
+        return False
 
 
 def cause(result):
@@ -814,7 +831,7 @@ class SoundStage:
     def _read(self, service):
         """The service's output: each battle's progress and end to the step waiting for it, the rest
         to the log; when it ends, its end to every battle still in its hands."""
-        tail = deque(maxlen=12)
+        tail, full = deque(maxlen=12), []
         for line in service.stdout:
             event = None
             if line.startswith("@@"):
@@ -828,14 +845,16 @@ class SoundStage:
                 if owner is service:
                     if event.get("event") == "battle":
                         ok = bool(event.get("ok"))
-                        answers.put(("end", Ran(ok, event.get("tail") or [], 0 if ok else 1)))
+                        answers.put(("end", Ran(ok, [*full, *(event.get("tail") or [])], 0 if ok else 1)))
                     elif event.get("event") == "progress":
                         answers.put(("progress", event.get("progress")))
                 continue
             say(line.rstrip("\n"))
             if line.strip():
                 tail.append(line.strip())
-        ended = Ran(False, list(tail) or ["The Enhanced sound stopped."], service.wait())
+            if says_full(line):
+                full = [line.strip()]  # the encoder's words: its battle only says that it failed
+        ended = Ran(False, [*full, *tail] or ["The Enhanced sound stopped."], service.wait())
         with self.lock:
             self.finished.add(service)
             if self.service is service:

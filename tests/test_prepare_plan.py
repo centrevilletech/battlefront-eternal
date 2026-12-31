@@ -579,6 +579,18 @@ class SchedulerTests(unittest.TestCase):
         # What a step wrote did not fit when it was installed.
         self.assertEqual(run(True, told=full, stop_when_full=True)[0], ["a"])
         self.assertEqual(run(full), (["a", "b", "c"], None))
+        # Next to nothing is left and the step cannot say why it failed.
+        broken = prepare.Ran(False, ["soundfile.LibsndfileError: System error."])
+        with unittest.mock.patch.object(prepare.shutil, "disk_usage", return_value=unittest.mock.Mock(free=1024)):
+            self.assertEqual(run(broken, stop_when_full=True)[0], ["a"])
+            self.assertEqual(run(True, stop_when_full=True), (["a", "b", "c"], None))
+        # An encoder's words stay with the result, however much its tool says after them.
+        with tempfile.TemporaryDirectory() as directory, unittest.mock.patch.object(prepare, "TOOLS", Path(directory)), \
+                unittest.mock.patch.object(prepare, "say"):
+            (Path(directory) / "tool.py").write_text("print('No space left on device')\nfor n in range(30): print(n)\nraise SystemExit(1)\n")
+            result = prepare.run_tool("tool.py")
+        self.assertTrue(prepare.drive_full(result))
+        self.assertEqual(prepare.why(result), "29")
         self.assertEqual(run(prepare.Ran(False, ["ValueError: broken"]), stop_when_full=True), (["a", "b", "c"], None))
 
     def test_the_run_and_its_tools_end_soon_after_the_program_that_asked_for_it(self):

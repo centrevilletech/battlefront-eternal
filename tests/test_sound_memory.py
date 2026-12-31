@@ -530,6 +530,8 @@ for line in sys.stdin:
                                  "tail": ["concurrent.futures.process.BrokenProcessPool: terminated abruptly"]}), flush=True)
         sys.exit(1)
     ok = not battle.startswith("bad")
+    if battle == "bad2cw":
+        print("[out#0/opus] Error closing file: No space left on device", flush=True)
     print(f"[{battle}] wrote it", flush=True)
     print("@@" + json.dumps({"event": "battle", "battle": battle, "ok": ok, "tail": [] if ok else ["bad bank"]}), flush=True)
 '''
@@ -645,6 +647,12 @@ class SoundStageTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(result.tail, ["bad bank"])
         self.assertEqual(len(self.started), 1)
+
+    def test_a_battle_whose_encoder_found_the_drive_full_says_so(self):
+        """The encoder says why in the log. The battle's own end only says that the encoder failed."""
+        with mock.patch.object(self.prepare.shutil, "disk_usage", return_value=mock.Mock(free=GB)):
+            self.assertFalse(self.prepare.drive_full(self.stage.run("bad1cw")))
+            self.assertTrue(self.prepare.drive_full(self.stage.run("bad2cw")))
 
     def test_an_idle_service_ends_and_the_next_plans_again(self):
         self.stage.IDLE = 0.05
