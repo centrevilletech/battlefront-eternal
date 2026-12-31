@@ -96,6 +96,19 @@ fn seat_aim(row: &[f64], mount: &[f64], seat_no: usize) -> [f64; 2] {
         [0.; 2]
     }
 }
+/// An empty gun's recorded aim on the hull as it is drawn. Its record is older than the
+/// hull the player drives ahead of the server: left there, the gun would swing on every turn.
+/// Both poses are yaw, tilt and roll.
+fn empty_aim(aim: [f64; 2], recorded: [f64; 3], drawn: [f64; 3]) -> [f64; 2] {
+    let frame = |[yaw, tilt, roll]: [f64; 3]| {
+        let mut q = Quaternion::default();
+        q.set_from_euler(&three::Euler::new(-tilt, yaw, roll, three::EulerOrder::YXZ));
+        q
+    };
+    let mut turn = frame(drawn);
+    turn.multiply(frame(recorded).invert());
+    bfe_sim::vehicles::hull::turned_aim(aim, &turn)
+}
 fn array<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
     serde_json::from_value(v.clone()).map_err(|e| e.to_string())
 }
@@ -1292,6 +1305,7 @@ impl Hulls {
             x[e::OUTPUT] = output as f64;
             s.health = row[r::HEALTH];
             s.boosting = false;
+            let mut poses = None;
             // Only the currently piloted qualified hull may use the private
             // continuation. All other hulls borrow Session's delayed sample.
             // The local result carries the solver's gait and gear as facts;
@@ -1302,6 +1316,12 @@ impl Hulls {
                     // Vehicle.present draws the solver's last two tick states
                     // at the input clock's fraction, including its walk cycle.
                     x[e::ALPHA] = prediction.alpha;
+                    let from = |then: Option<f64>, now: f64| {
+                        let then = then.unwrap_or(now);
+                        then + bfe_sim::vehicles::hull::angle(now - then) * prediction.alpha
+                    };
+                    poses = Some(([x[e::YAW], x[e::TILT], x[e::ROLL]],
+                        [from(p.tick_from_yaw, p.yaw), from(p.tick_from_tilt, p.tilt), from(p.tick_from_roll, p.roll)]));
                     let offset = prediction.offset();
                     let shifted = |v: [f64; 3]| [v[0] + offset[0], v[1] + offset[1], v[2] + offset[2]];
                     x[e::TICK_FROM..e::TICK_FROM + 3].copy_from_slice(&shifted(p.tick_from.unwrap_or(p.position)));
@@ -1342,7 +1362,11 @@ impl Hulls {
                 x.fill(0.);
                 x[seat::HELD] = ((held >> seat_no) & 1) as f64;
                 x[seat::POSE] = f64::from(x[seat::HELD] != 0. || m.keep_guns && m.guns.get(seat_no).is_some_and(|g| !g.is_empty()));
-                [x[seat::AIM_YAW], x[seat::PITCH]] = seat_aim(row, mount, seat_no);
+                let mut aim = seat_aim(row, mount, seat_no);
+                if let Some((recorded, drawn)) = poses.filter(|_| m.keep_guns && x[seat::HELD] == 0.) {
+                    aim = empty_aim(aim, recorded, drawn);
+                }
+                [x[seat::AIM_YAW], x[seat::PITCH]] = aim;
             }
             if prediction.identity == Some((row[r::ID], row[r::GENERATION])) && m.seats > 0 {
                 let aim = match m.views.first() {
@@ -2142,6 +2166,24 @@ mod heading_tests {
         row[r::QUATERNION + 3] = (yaw * 0.5).cos();
         assert!((hull_heading(&row) - yaw).abs() < 1e-12);
         assert_eq!(row[r::YAW], 0.);
+    }
+
+    #[test]
+    fn an_empty_gun_stays_put_on_the_hull_its_driver_turns_ahead_of_the_server() {
+        use bfe_sim::vehicles::pose::aim_vector;
+        let local = |aim: [f64; 2], [yaw, tilt, roll]: [f64; 3]| {
+            let mut q = Quaternion::default();
+            q.set_from_euler(&three::Euler::new(-tilt, yaw, roll, three::EulerOrder::YXZ));
+            let mut dir = aim_vector(aim[0], aim[1]);
+            dir.apply_quaternion(q.invert());
+            dir
+        };
+        let (recorded, drawn, aim) = ([3.05, 0.1, -0.2], [-3.03, -0.05, 0.12], [2.4, 0.2]);
+        let shown = empty_aim(aim, recorded, drawn);
+        assert!(local(shown, drawn).distance_to_squared(&local(aim, recorded)) < 1e-18);
+        assert!(local(aim, drawn).distance_to_squared(&local(aim, recorded)) > 1e-3);
+        let still = empty_aim(aim, recorded, recorded);
+        assert!((still[0] - aim[0]).abs() < 1e-12 && (still[1] - aim[1]).abs() < 1e-12);
     }
 
     #[test]

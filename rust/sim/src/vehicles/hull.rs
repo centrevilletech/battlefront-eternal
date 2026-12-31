@@ -504,10 +504,7 @@ impl Hull {
         turn.multiply(previous.invert());
         for (i, seat) in self.seats.iter_mut().enumerate() {
             if seat.lease.is_some() || self.driver && i == self.seat_index { continue; }
-            let mut dir = super::pose::aim_vector(seat.aim_yaw, seat.pitch);
-            dir.apply_quaternion(&turn);
-            seat.aim_yaw = math::atan2(dir.x, dir.z);
-            seat.pitch = math::atan2(dir.y, v8math::hypot(dir.x, dir.z));
+            [seat.aim_yaw, seat.pitch] = turned_aim([seat.aim_yaw, seat.pitch], &turn);
         }
     }
 
@@ -798,6 +795,13 @@ impl Hull {
 pub(crate) fn pushed(input: &Input) -> bool {
     let (forward, right) = (or_zero(input.forward), or_zero(input.right));
     forward * forward + right * right > THRUST_SQUARED
+}
+
+/// A world aim (yaw, pitch) turned as a rigid part of a hull is.
+pub fn turned_aim([yaw, pitch]: [f64; 2], turn: &Quaternion) -> [f64; 2] {
+    let mut dir = super::pose::aim_vector(yaw, pitch);
+    dir.apply_quaternion(turn);
+    [math::atan2(dir.x, dir.z), math::atan2(dir.y, v8math::hypot(dir.x, dir.z))]
 }
 
 /// holdYaw: a yaw held inside a seat's limited arc, measured
