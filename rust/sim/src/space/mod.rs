@@ -14,6 +14,7 @@
 //! `building_index`, and owns indestructible interior proximity doors
 //! (`SpaceDoor`), starfighters, pads, hangar bounds, and space ordnance.
 
+mod abandoned;
 pub mod aim;
 pub mod bounds;
 mod digest;
@@ -44,6 +45,7 @@ use crate::combat::impacts::team_damage;
 use crate::gen::{Attacker, OrdnanceOwner, UnitBody};
 use crate::units::infantry::contact::BladeMark;
 use crate::units::{f3, f3_props};
+use crate::store::Ref;
 use crate::world::admit::rows::Cx;
 use crate::world::owner::World;
 use bfe_content::content::Content;
@@ -317,6 +319,8 @@ pub struct SpaceBattlefield {
     pub world_anims: SpaceWorldAnims,
     pub profiles: Vec<SpaceFlightProfile>,
     pub pads: Vec<SpaceVehiclePad>,
+    /// Each pad's post, whose control region its craft are at home in.
+    pad_homes: Vec<Option<Ref<crate::gen::Post>>>,
     pub fighters: Vec<SpaceFighter>,
     /// Space attachments aligned 1-to-1 with canonical `f3_props` buildings.
     pub buildings: Vec<SpaceBuildingAttachment>,
@@ -1326,6 +1330,7 @@ impl SpaceBattlefield {
             bounds,
             world_anims,
             profiles,
+            pad_homes: abandoned::pad_homes(world, &pads),
             pads,
             fighters,
             buildings,
@@ -1429,6 +1434,7 @@ impl SpaceBattlefield {
             bounds,
             world_anims,
             profiles,
+            pad_homes: Vec::new(),
             pads,
             fighters,
             buildings,
@@ -2620,7 +2626,7 @@ impl SpaceBattlefield {
                 self.show_hulls(&mut world.collision, HullMeets::Craft);
             }
             let airborne_from = (self.fighters[idx].state != SpaceFlightState::Landed).then_some(self.fighters[idx].position);
-            let notice = self.fighters[idx].step_tick_with_motion(
+            let mut notice = self.fighters[idx].step_tick_with_motion(
                 dt,
                 &self.profiles[profile_idx],
                 &self.pads[pad_idx],
@@ -2630,6 +2636,7 @@ impl SpaceBattlefield {
                 world.movement.flags_mut(),
                 &self.world_anims,
             );
+            notice.destroyed |= self.left_craft(world, idx, dt);
             if sweeps {
                 self.show_hulls(&mut world.collision, HullMeets::Shots);
             }

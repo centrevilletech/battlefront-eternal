@@ -159,7 +159,7 @@ impl<C:super::weapons::Changes+?Sized,M:super::arsenals::Mounted> super::rows::R
             }).collect();
             self.state.mounts.register(row_store!(self),&mut self.state.entities,row.hull,super::mounts::HullClass {
                 name:class.name,label:class.label,max_speed:row.max_speed,forward_speed:row.forward_speed,
-                slot_post:row.slot_post,decay_time:row.decay_time,seats,
+                seats,
             });
             let entry=self.state.mounts.stage_target(&self.state.entities,row.hull,super::mounts::Target {
                 member:row.member.unwrap_or_default(),kind:row.kind,category:row.category,policy:std::rc::Rc::new(class.policy),combat:class.combat,

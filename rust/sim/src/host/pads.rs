@@ -15,19 +15,7 @@ impl Owners {
     /// These links survive ownership changes; only the team is dynamic.
     pub(super) fn bind(context: &Context) -> Result<Self, String> {
         context
-            .world(|w| Self {
-                posts: crate::vehicles::module::f2::pad_post_names_in(&w.fleet)
-                    .map(|name| {
-                        let name = name?;
-                        w.sim.store.command_posts.posts.iter().copied().find(|r| {
-                            w.sim.store.post.get(*r).is_some_and(|p| {
-                                String::from_utf16_lossy(w.sim.strings.units(p.name)).to_lowercase()
-                                    == name
-                            })
-                        })
-                    })
-                    .collect(),
-            })
+            .owned(|w| Self { posts: crate::vehicles::module::f2::bind_pad_posts_in(w) })
             .map_err(|e| e.message().to_string())
     }
 
@@ -35,7 +23,7 @@ impl Owners {
         context
             .world(|w| {
                 for post in &self.posts {
-                    let team = post.and_then(|r| w.sim.store.post.get(r)).map(|p| p.team);
+                    let team = post.and_then(|r| w.sim.store.post.get(r)).map(|p| if p.active { p.team } else { 0.0 });
                     let pad = F2PadTeam {
                         has_team: team.is_some(),
                         team: team.unwrap_or(0.0),
@@ -62,6 +50,7 @@ mod tests {
                 let post = w.sim.store.post.insert(Post {
                     name,
                     team: 0.0,
+                    active: true,
                     ..Default::default()
                 });
                 w.sim.store.command_posts.posts.push(post);

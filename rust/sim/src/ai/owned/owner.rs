@@ -439,7 +439,7 @@ impl Battle {
         run(&mut self.runtime,&mut world)
     }
     /// The single AI phase boundary observes cameras once, then runs the
-    /// original decide/execute, mounted aim, decay and Enhanced tail order.
+    /// original decide/execute, mounted aim and Enhanced tail order.
     pub fn phase<C:super::weapons::Changes+?Sized,M:super::arsenals::Mounted,S:super::world::Services<C,M>>(
         &mut self,owners:Owners<'_,C,M>,services:&mut S,facts:&super::world::Facts,
         input:&crate::gen::AiPhaseFacts,cameras:&[crate::gen::AiPhaseCamera]) {

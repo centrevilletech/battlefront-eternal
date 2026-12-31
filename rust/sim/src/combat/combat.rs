@@ -72,7 +72,7 @@ pub struct CombatDefs {
 }
 
 #[derive(Clone, Debug, Default)]
-struct ClassFacts { add_health: f64, walkerdroid: bool, loadout:Vec<DefId>, awards:Vec<DefId>, cameras: Option<[Section; 6]>, sphere: Option<ModelSphere>,
+struct ClassFacts { add_health: f64, walkerdroid: bool, immune_to_mines: bool, loadout:Vec<DefId>, awards:Vec<DefId>, cameras: Option<[Section; 6]>, sphere: Option<ModelSphere>,
     /// The model's own bounding sphere as its file stores it (centre in the body's frame, radius): what a 2005
     /// blast measures a soldier to.
     stored_sphere: Option<ModelSphere> }
@@ -170,8 +170,10 @@ impl CombatDefs {
         let walkerdroid = obj.get("base").is_str("walkerdroid");
         let sphere = if walkerdroid { model_sphere(obj.get("bounds")) } else { None };
         let stored_sphere = stored_sphere(obj.get("sphere"));
+        // A soldier's class alone has the field; its text is read as a whole number, so "0.5" is off.
+        let immune_to_mines = obj.get("base").is_str("soldier") && obj.get("ImmuneToMines").num().abs() >= 1.0;
         self.facts[i] = ClassFacts {
-            add_health:obj.get("AddHealth").num(),walkerdroid,loadout,awards,cameras,sphere,stored_sphere,
+            add_health:obj.get("AddHealth").num(),walkerdroid,immune_to_mines,loadout,awards,cameras,sphere,stored_sphere,
         };
         self.classes[i] = Some(obj);
     }
@@ -252,6 +254,11 @@ impl CombatDefs {
     /// is prepared; None for any other class, or without a box.
     pub(crate) fn model_sphere(&self, id: DefId) -> Option<ModelSphere> {
         self.facts.get(id.0 as usize).and_then(|facts| facts.sphere)
+    }
+
+    /// Whether a soldier's class sets off no enemy's mine (`ImmuneToMines`, a 2005 field).
+    pub(crate) fn immune_to_mines(&self, id: DefId) -> bool {
+        self.facts.get(id.0 as usize).is_some_and(|facts| facts.immune_to_mines)
     }
 
     /// The body a living soldier exposes to a blast, for a shooter's safety check.

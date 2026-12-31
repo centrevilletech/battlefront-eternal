@@ -136,7 +136,6 @@
     "clippy::neg_cmp_op_on_partial_ord": 150,
     "clippy::neg_multiply": 1,
     "clippy::new_without_default": 12,
-    "clippy::option_as_ref_deref": 1,
     "clippy::option_map_or_none": 8,
     "clippy::possible_missing_else": 2,
     "clippy::precedence": 2,
