@@ -684,6 +684,32 @@ mod boost_tests {
     }
 
     #[test]
+    fn a_hover_that_names_no_roll_damping_still_stops_rocking() {
+        let class = crate::vehicles::class::HullClass::new(&bfe_content::json::parse(r#"{"base":"hover","settings":{
+            "GravityScale":"4","Traction":"20","LevelSpring":"2","LevelDamp":"1",
+            "VelocitySpring":"5","VelocityDamp":"2.5","OmegaXSpring":"3","OmegaXDamp":"3","OmegaZSpring":"5"
+        },"springs":[
+            {"at":[0,0.85,3],"radius":1.75,"length":1,"factors":[1,1,-1,1,0,1]},
+            {"at":[-1.3,0.85,2],"radius":1.75,"length":1,"factors":[1,1,-1,1,-1,1]},
+            {"at":[1.3,0.85,2],"radius":1.75,"length":1,"factors":[1,1,-1,1,1,1]},
+            {"at":[-0.75,0.85,-1],"radius":1.75,"length":1,"factors":[1,1,1,1,-1,1]},
+            {"at":[0.75,0.85,-1],"radius":1.75,"length":1,"factors":[1,1,1,1,1,1]},
+            {"at":[0,0.85,-1.25],"radius":1.75,"length":1,"factors":[1,1,2,1,0,1]}
+        ]}"#).unwrap(), 1.0).hover;
+        // Set down a little rolled on flat ground: how far it still rolls after three and before six seconds.
+        let mut v = Hull { alive: true, roll: 0.06, hover_class: Some(class), ..Hull::default() };
+        let mut flat = Place { floor: Some(0.0), ..Place::default() };
+        let mut late = 0.0_f64;
+        for tick in 0..360 {
+            super::hover_physics(&mut v, &mut flat, 1.0 / 60.0, 0.0, 0.0, false);
+            let (pressed, _) = super::hover_contacts(&mut v, &mut flat);
+            super::hover_springs(&mut v, &mut flat, 1.0 / 60.0, &pressed);
+            if tick >= 180 && v.roll.abs() > late { late = v.roll.abs(); }
+        }
+        assert!(late < 0.006, "still rolls {:.2} degrees after three seconds", late.to_degrees());
+    }
+
+    #[test]
     fn a_spring_that_stops_the_sinking_spares_the_rest_the_waters_drag() {
         let sunk = |floats: &str, sinking: f64| {
             let class = crate::vehicles::class::HullClass::new(&bfe_content::json::parse(&format!(r#"{{"base":"hover","settings":{{"FloatsOnWater":"{floats}","VelocitySpring":"15","VelocityDamp":"0"}},"springs":[

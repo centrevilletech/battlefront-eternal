@@ -1301,6 +1301,10 @@ with its supports.
 Grip depends on support and the hull's up vector. A fighter tank stalls and
 slides on steep ground instead of driving up at its level-ground speed.
 Without springs, the class uses its altitude lift spring and damping.
+A class that leaves one of the six spring keys out gets `VelocitySpring` 15,
+`VelocityDamp` 5, `OmegaXSpring` 3, `OmegaXDamp` 1, `OmegaZSpring` 3 and
+`OmegaZDamp` 1. The AAC-1 names no `OmegaZDamp`, so without its default the
+tank kept rolling from side to side.
 
 Water presses a spring as ground does. A spring sunk past its travel in a hull
 that is still sinking also halves the fall and takes a tenth of its speed and

@@ -122,6 +122,11 @@ either game lifts it before the next meets the water, so fewer of them slow it.
 `FloatsOnWater 0` takes a class out of the water's reach. The wire layout is
 unchanged.
 
+**Hover spring defaults after Preview 506.** In `bfe-sim-69`, a hover whose class
+leaves out one of the six spring settings gets the original game's value instead
+of 0. In the stock games that is the AAC-1's roll damping. The wire layout is
+unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire
