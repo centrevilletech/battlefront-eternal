@@ -1854,6 +1854,9 @@ impl Swbf2GotoWorld for World<'_> {
             // has that battle's state too, but no craft on pads.
             && self.w.space.as_ref().is_none_or(|space| space.pads.is_empty())
     }
+    fn keeps_off_ledges(&self, _unit: &NavUnit) -> bool {
+        crate::battle::f4_tail::enhanced(&self.w.battle)
+    }
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         crate::battle::f4_tail::enhanced(&self.w.battle)
     }

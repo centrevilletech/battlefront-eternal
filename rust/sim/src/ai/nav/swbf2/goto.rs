@@ -133,6 +133,15 @@ fn sidestep_drop(world: &mut dyn Swbf2GotoWorld, at: Vec3, (dx, dz): (f64, f64))
     world.drop_between(at, Vec3::new(at.x + DETOUR_LOOK * dx, at.y, at.z + DETOUR_LOOK * dz), false)
 }
 
+/// The floor samples of one [`sidestep_level`].
+const DETOUR_RAYS: u32 = 6;
+
+/// Whether the floor goes on along a sidestep without a ledge higher than a step, up or down. A platform's raised rim
+/// fails, and so does the slope below it.
+fn sidestep_level(world: &mut dyn Swbf2GotoWorld, at: Vec3, (dx, dz): (f64, f64)) -> bool {
+    floor_run(world, at, Vec3::new(at.x + DETOUR_LOOK * dx, at.y, at.z + DETOUR_LOOK * dz), f64::INFINITY, false).is_some()
+}
+
 /// How far a step round a wall's corner may go to either side of the way (tried in quarters of it), how far the way
 /// on from the step must be clear of walls (past the corner), and the room kept to either side of that way for the
 /// soldier's body.
@@ -467,6 +476,10 @@ pub trait Swbf2GotoWorld: GotoWorld {
     }
     /// In a battle for flags, the unit's routes leave out an open arc of the planning graph that barriers shut (`shut.rs`).
     fn avoids_shut_arcs(&self, _unit: &NavUnit) -> bool {
+        false
+    }
+    /// An Enhanced walker's step round a wall keeps off raised rims where it can.
+    fn keeps_off_ledges(&self, _unit: &NavUnit) -> bool {
         false
     }
     /// Enhanced soldiers can jump onto a low ledge after pressing against it.
@@ -1433,6 +1446,20 @@ impl super::super::route::MapNavigation {
                     return;
                 }
             },
+            DropCheck::Clear | DropCheck::Unseen if world.keeps_off_ledges(unit) => {
+                // Over a rim he would stand where no route leads on.
+                if !world.corner_room(DETOUR_RAYS) { return; }
+                if !sidestep_level(world, pos, toward(chosen)) {
+                    if !world.corner_room(DETOUR_RAYS) { return; }
+                    if sidestep_level(world, pos, toward(-chosen)) {
+                        match sidestep_drop(world, pos, toward(-chosen)) {
+                            DropCheck::Clear | DropCheck::Unseen => chosen = -chosen,
+                            DropCheck::Wait => return,
+                            DropCheck::Drop => {}
+                        }
+                    }
+                }
+            }
             DropCheck::Clear | DropCheck::Unseen => {}
         }
         let (dx, dz) = toward(chosen);

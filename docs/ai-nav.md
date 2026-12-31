@@ -694,6 +694,10 @@ onto it if the floor stays raised across the landing, or goes on from the
 ledge to his next point, as stairs do behind the parapet of a courtyard in
 Mos Eisley. If the jump gets nowhere he steps aside before trying again. In
 Classic these courtyards hold bots, as in the original game.
+In Enhanced, a step round a wall goes to the side whose floor runs on without a
+ledge higher than a step. On Kamino bots who pressed on a wall at a platform's
+edge stepped over its rim, onto a slope outside that no route leads from. With
+ledges or drops on the other side too, the step is taken as before.
 An authored jump must reach its landing floor. Under an overhang the survey
 can place an exposed touchdown beyond the landing hub and certify a walk back
 to it. Every distinct admitted soldier jump profile must complete the airborne

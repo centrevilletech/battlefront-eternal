@@ -57,6 +57,8 @@ pub(in crate::ai::nav) struct TestWorld {
     /// The soldier carries a flag.
     flag: bool,
     shut_arcs: bool,
+    /// Whether a rim too high to step onto stands to the north and to the south, for a walker who keeps off ledges.
+    rims: Option<[bool; 2]>,
     carrier: bool,
     landing: Option<f64>,
     pursuit: bool,
@@ -92,6 +94,7 @@ impl TestWorld {
             ledge: None,
             flag: false,
             shut_arcs: false,
+            rims: None,
             carrier: false,
             landing: None,
             pursuit: false,
@@ -231,6 +234,9 @@ impl Swbf2GotoWorld for TestWorld {
     fn avoids_shut_arcs(&self, _unit: &NavUnit) -> bool {
         self.shut_arcs
     }
+    fn keeps_off_ledges(&self, _unit: &NavUnit) -> bool {
+        self.rims.is_some()
+    }
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         self.carrier
     }
@@ -256,6 +262,9 @@ impl Swbf2GotoWorld for TestWorld {
         self.flag.then(|| crate::store::Ref::new(0, 0))
     }
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        if self.rims.is_some_and(|[north, south]| north && p.z > 1.5 || south && p.z < -1.5) {
+            return None;
+        }
         if let Some(height) = self.ledge {
             let down = if self.stairs { v8math::max(p.x - 2.5, 0.0) * 0.6 } else { 0.0 };
             return self.on_deck(p.x, p.z).then_some(Vec3::new(p.x, if p.x > 0.7 { height - down } else { 0.0 }, p.z));
@@ -4460,6 +4469,33 @@ fn a_sidestep_keeps_off_a_drop_and_the_walk_plans_again_after_it() {
     nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
     assert_eq!(h.replans, replans + 1, "the walk planned again");
     assert!(!h.failed && !nav.swbf2.as_ref().unwrap().wall_press[h.control].rejoin);
+}
+
+/// On Kamino soldiers who pressed on a wall by a platform's edge stepped over its rim, onto a slope no route leads from.
+#[test]
+fn an_enhanced_sidestep_keeps_off_a_raised_rim() {
+    let side = |rims, pits: Vec<[f64; 4]>| {
+        let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(71);
+        world.rims = rims;
+        world.pits = pits;
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Route);
+        (0..40).find_map(|_| {
+            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1., 0., 0.));
+            world.time += 1. / 60.;
+            nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world);
+            let target = nav.controls[h.control].request.steering_target;
+            (target.x < -0.5 && v8math::abs(target.z) > 1.).then(|| target.z.signum())
+        })
+    };
+    assert_eq!(side(None, vec![]), Some(1.), "Classic looks for drops only");
+    assert_eq!(side(Some([false, false]), vec![]), Some(1.));
+    assert_eq!(side(Some([true, false]), vec![]), Some(-1.), "a rim to the north: the step goes south");
+    assert_eq!(side(Some([true, true]), vec![]), Some(1.), "rims on both sides: a step is better than none");
+    assert_eq!(side(Some([true, false]), vec![[-10., -10., 10., -1.]]), Some(1.), "a rim is better than a drop");
 }
 
 /// A rule of ours: a fight's straight slide (a direct walk) that would take a soldier off a drop is not made; the
