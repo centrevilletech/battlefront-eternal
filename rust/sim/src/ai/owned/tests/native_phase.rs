@@ -190,7 +190,6 @@ impl AiWorld for Native {
 
 impl owned::runtime::World for Native {
  fn aim_controller(&mut self,_:usize,_:f64) {panic!("combat is unbound")}
- fn decay(&mut self,_:&mut ctl::Core,_:&mut bfe_sim::ai::phase::RandomState,_:f64) {panic!("vehicles are unbound")}
 }
 impl owned::lifecycle::Bindings for Native {
  fn character_index(&self,handle:&F4Handle)->Option<usize> {self.roster.index(&self.store,&self.commands,self.commands.resolve(&self.store,handle)?)}

@@ -755,13 +755,6 @@ impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> super::runtime::World for World
     fn aim_controller(&mut self,controller:usize,dt:f64) {
         let key=self.controller(controller);self.combat(|frame,combat|{combat.aim(frame,key,dt);});
     }
-    fn decay(&mut self,core:&mut ctl::Core,random:&mut RandomState,dt:f64) {
-        let binding=self.services.vehicle_binding();
-        let mut hooks=super::active::Active {core,services:self.services,facts:self.facts,settings:self.settings};
-        let mut frame=super::vehicle_frame::Frame {rows:self.rows,hooks:&mut hooks,random,combat:self.combat,
-            combat_settings:self.settings,settings:&binding.settings,time:self.facts.time,navigation:binding.navigation,population:binding.population};
-        binding.authority.update_decay(&mut frame,dt);
-    }
 }
 impl<C:Changes+?Sized,M:Mounted,S:Services<C,M>> super::lifecycle::Bindings for World<'_,'_,C,M,S> {
     fn character_index(&self,handle:&crate::gen::F4Handle)->Option<usize> {

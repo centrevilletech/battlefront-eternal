@@ -47,8 +47,8 @@ pub struct SlotDesc {
     pub team: Option<f64>,
     pub classes: Vec<(String, String)>,
     pub respawn_time: f64,
-    /// A 2005 pad's own times, in seconds (None where the content names none): how long a hull left empty away
-    /// from its pad stands in enemy ground and in the field before it decays, and how long its decay takes.
+    /// The pad's own times, in seconds (None where the content names none). Its `DecayTime` is how long a vehicle left
+    /// empty takes to break down; the two expiry times say nothing, as in the original (`vehicles::abandoned`).
     pub expire_enemy: Option<f64>,
     pub expire_field: Option<f64>,
     pub decay_time: Option<f64>,

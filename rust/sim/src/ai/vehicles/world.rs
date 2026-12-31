@@ -1,8 +1,8 @@
 //! What the vehicle AI reads of the battle and asks of it: the views of the
 //! objects it is handed or looks up (a control a bot drives, a hull, a
 //! turret, a seat's lease, a unit, a controller and its agent), the state
-//! of its own it keeps on them (a control's steering bag, a hull's decay,
-//! an attack pattern's vehicle state), and [`World`], every call it makes
+//! of its own it keeps on them (a control's steering bag, an
+//! attack pattern's vehicle state), and [`World`], every call it makes
 //! across its boundary.
 
 use three::Vector3;
@@ -163,10 +163,6 @@ pub struct HullView {
     pub occupied: bool,
     pub controlling_team: f64,
     pub tow_target: f64,
-    /// `v.slot?.desc?.post` is truthy.
-    pub slot_post: bool,
-    /// `v.slot?.desc?.decayTime`.
-    pub decay_time: Option<f64>,
     pub max_health: f64,
     /// `body.system === this.system` (a hull of the battle's own system).
     pub own_system: bool,
@@ -593,8 +589,6 @@ pub trait World: Draws {
     fn tow_weapon(&self,control:Obj)->Option<(usize,f64)>;
     /// `battle.reinforcements[team]`.
     fn reinforcements(&self, team: f64) -> Option<f64>;
-    /// The living human units (ai.humanUnits()), in roster order.
-    fn human_units(&mut self) -> List<Obj>;
     /// `world.nav?.planner` / `world.nav?.graph` are there.
     fn has_planner(&self) -> bool;
     fn has_graph(&self) -> bool;
@@ -606,11 +600,9 @@ pub trait World: Draws {
     /// A hint's `link` (the next of its ring).
     fn hint_link(&self, hint: Obj) -> Option<Obj>;
 
-    /// Scoped steering and decay edits finish before another owner callback.
+    /// Scoped steering edits finish before another owner callback.
     /// Vehicle intent fields write directly into F2's full intent row.
     fn edit_steer<R>(&mut self, control: Obj, f: impl FnOnce(&mut Option<Steer>) -> R) -> R;
-    fn read_decay(&mut self, hull: Obj) -> Option<super::service::Decay>;
-    fn write_decay(&mut self, hull: Obj, value: super::service::Decay);
     fn write_vehicle_intent(&mut self, control: Obj, value: SeatIntent);
 
     // ---- calls: collision, registry, line of sight

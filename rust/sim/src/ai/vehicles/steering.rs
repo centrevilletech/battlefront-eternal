@@ -752,7 +752,6 @@ mod ground_progress_tests {
 mod hover_recovery_tests {
     use super::*;
     use crate::ai::owned::scratch::List;
-    use crate::ai::vehicles::service::Decay;
     use crate::ai::vehicles::world::{
         Choice, ClassView, ControllerView, ExitOptions, HullView, LeaseView, Origin, PostView, QueryFilter, Ref,
         SeatIntent, Settings, Sphere, TurretView,
@@ -797,15 +796,12 @@ mod hover_recovery_tests {
         fn turrets(&self) -> List<Obj> { unimplemented!() }
         fn tow_weapon(&self, _: Obj) -> Option<(usize, f64)> { unimplemented!() }
         fn reinforcements(&self, _: f64) -> Option<f64> { unimplemented!() }
-        fn human_units(&mut self) -> List<Obj> { unimplemented!() }
         fn has_planner(&self) -> bool { unimplemented!() }
         fn has_graph(&self) -> bool { unimplemented!() }
         fn nav(&mut self) -> Option<&mut crate::ai::nav::Nav> { unimplemented!() }
         fn support_holds(&self, _: Obj) -> Option<f64> { unimplemented!() }
         fn hint_link(&self, _: Obj) -> Option<Obj> { unimplemented!() }
         fn edit_steer<R>(&mut self, _: Obj, f: impl FnOnce(&mut Option<Steer>) -> R) -> R { f(&mut self.steer) }
-        fn read_decay(&mut self, _: Obj) -> Option<Decay> { unimplemented!() }
-        fn write_decay(&mut self, _: Obj, _: Decay) { unimplemented!() }
         fn write_vehicle_intent(&mut self, _: Obj, _: SeatIntent) { unimplemented!() }
         fn cast(&mut self, origin: &Vector3, direction: &Vector3, far: f64, _: Option<BodyId>) -> Option<Hit> {
             let floor = if origin.z < -2.0 { self.behind } else if origin.z > 2.0 { self.ahead } else { Some(0.0) };

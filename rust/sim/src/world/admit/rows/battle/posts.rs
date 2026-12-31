@@ -55,21 +55,35 @@ fn built(region: &Value) -> Result<Built, AdmitError> {
     Ok(crate::battle::regions::from_content(&bfe_content::regions::build_region(region)))
 }
 
-/// postAI / attachPostAI: a post's AI record from the
-/// mission's record of the same name (an unnamed post's by its position),
-/// else the map's own facts: the spawn path the map resolved, the yaw of
-/// its placement, no ally path (a 2005 post: the ally path and count the map
-/// gives it, where a friend's locals spawn).
-fn post_ai(desc: &Value, index: usize, position: [f64; 3], records: &[Value], spawns: Option<&Value>, swbf2: bool) -> PostAi {
-    let name = desc.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("#{index}"));
-    let world_name = desc.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or(name.clone());
-    let record = records.iter().find(|r| r.get("name").and_then(Value::as_str).is_some_and(|n| n.to_lowercase() == world_name.to_lowercase()))
-        .or_else(|| if desc.get("name").and_then(Value::as_str).is_some() { None } else {
+/// The mission's record of a post: the one of its name, an unnamed post's by its position.
+fn record_of<'a>(desc: &Value, index: usize, position: [f64; 3], records: &'a [Value]) -> Option<&'a Value> {
+    let authored = desc.get("name").and_then(Value::as_str);
+    let name = authored.map_or_else(|| format!("#{index}"), str::to_string);
+    records.iter().find(|r| r.get("name").and_then(Value::as_str).is_some_and(|n| n.to_lowercase() == name.to_lowercase()))
+        .or_else(|| if authored.is_some() { None } else {
             records.iter().find(|r| r.get("name").and_then(Value::as_str).is_none() && r.get("position").and_then(Value::as_array).is_some_and(|p| {
                 let d = |i: usize| to_number(p.get(i)) - position[i];
                 v8math::hypot3(d(0), d(1), d(2)) < 0.01
             }))
-        });
+        })
+}
+
+/// The ground a post's vehicles are at home in: its `ControlRegion`, which the 2004 mission's record holds and the
+/// 2005 map's own post does. None where the map places none; a 2004 post without a record keeps its capture ground.
+fn control(desc: &Value, record: Option<&Value>, swbf2: bool) -> Result<Option<Built>, AdmitError> {
+    let region = match record {
+        _ if swbf2 => desc.get("control"),
+        Some(record) => record.get("controlRegion").filter(|r| r.get("present").is_some_and(Value::truthy)),
+        None => desc.get("capture"),
+    };
+    region.filter(|r| r.truthy()).map(built).transpose()
+}
+
+/// postAI / attachPostAI: a post's AI record from the mission's record of
+/// it, else the map's own facts: the spawn path the map resolved, the yaw
+/// of its placement, no ally path (a 2005 post: the ally path and count the map
+/// gives it, where a friend's locals spawn).
+fn post_ai(desc: &Value, record: Option<&Value>, spawns: Option<&Value>, swbf2: bool) -> PostAi {
     let points_of = |value: Option<&Value>| -> Vec<[f64; 4]> {
         value.and_then(Value::as_array).unwrap_or(&[]).iter().map(|p| { let p = p.as_array().unwrap_or(&[]); std::array::from_fn(|i| to_number(p.get(i))) }).collect()
     };
@@ -129,7 +143,9 @@ pub fn posts(cx: &mut Cx, interns: &mut Call) -> Result<Vec<Post>, AdmitError> {
                 Nullable::Value(RegionDesc { r#type: kind, matrix: list(region.get("matrix")), center: list(region.get("center")), size: list(region.get("size")).unwrap_or_default() })
             }
         };
-        let ai = post_ai(desc, index, position, &records, world.get("spawns"), cx.battle.family == bfe_family::GameFamily::Swbf2);
+        let swbf2 = cx.battle.family == bfe_family::GameFamily::Swbf2;
+        let record = record_of(desc, index, position, &records);
+        let ai = post_ai(desc, record, world.get("spawns"), swbf2);
         let (building, radius) = attached_building(cx, &name).unzip();
         let (neutralize_time, capture_time) = if cx.battle.family == bfe_family::GameFamily::Swbf2 {
             (desc.get("neutralizeTime").and_then(Value::as_f64).unwrap_or(neutralize_time),
@@ -141,6 +157,7 @@ pub fn posts(cx: &mut Cx, interns: &mut Call) -> Result<Vec<Post>, AdmitError> {
             neutralize_time, capture_time, position,
             switch_class_radius: if cx.battle.family == bfe_family::GameFamily::Swbf2 { desc.get("switchClassRadius").and_then(Value::as_f64).unwrap_or(0.0) } else { 0.0 },
             capture: desc.get("capture").filter(|v| v.truthy()).map(built).transpose()?,
+            control: control(desc, record, swbf2)?,
             value_bleed: desc.get("valueBleed").filter(|v| !matches!(v, Value::Null)).map(|v| to_number(Some(v))),
             kill_region, neutralize: 0.0, progress: 0.0, toward: 0.0, counts: NumMap::default(), contested: false, building, active: true, radius, ai: Some(ai) });
     }
@@ -207,4 +224,26 @@ pub fn construct(world: &mut World, cx: &mut Cx, calls: &mut Calls) -> Result<()
     let rows = vec![row_of(0, 0, Battle::IMPORT_STRIDE, &mut heap, |r, h| battle.put_import(r, h))];
     import(world, cx, calls, Stage::Ai, u32::from(KIND_BATTLE), Battle::IMPORT_STRIDE, &rows, &heap)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_post_s_home_ground_is_its_control_region() {
+        let json = |text: &str| bfe_content::json::parse(text).unwrap();
+        let box_at = |x: f64| format!(r#""type":"box","matrix":[1,0,0,0,0,1,0,0,0,0,1,0,{x},0,0,1],"size":[5,5,5]"#);
+        let desc = json(&format!(r#"{{"name":"cp1","capture":{{{}}},"control":{{{}}}}}"#, box_at(100.0), box_at(200.0)));
+        let records = [json(&format!(r#"{{"name":"CP1","controlRegion":{{"name":"r","present":true,{}}}}}"#, box_at(300.0))),
+            json(r#"{"name":"cp1","controlRegion":{"name":"r","present":false}}"#), json(r#"{"name":"cp1","controlRegion":null}"#)];
+        let home = |record: Option<&Value>, swbf2: bool| control(&desc, record, swbf2).unwrap().map(|region| {
+            [100.0, 200.0, 300.0].into_iter().find(|&x| crate::battle::regions::in_region(&region, &three::Vector3::new(x, 0.0, 0.0))).unwrap()
+        });
+        assert_eq!(home(Some(&records[0]), true), Some(200.0), "a 2005 map's own post names it");
+        assert_eq!(home(record_of(&desc, 0, [0.0; 3], &records), false), Some(300.0), "a 2004 mission's record");
+        assert_eq!([home(Some(&records[1]), false), home(Some(&records[2]), false)], [None; 2], "a region the mission does not place");
+        assert_eq!(home(None, false), Some(100.0), "a 2004 post without a record");
+        assert!(control(&json("{}"), None, true).unwrap().is_none());
+    }
 }

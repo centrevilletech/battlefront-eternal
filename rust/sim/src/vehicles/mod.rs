@@ -2,6 +2,7 @@
 //! tick on the ground, two 1/120 s substeps a world tick, as the JavaScript
 //! steps it, to the last bit.
 
+pub(crate) mod abandoned;
 pub mod build;
 pub mod class;
 pub mod damage;

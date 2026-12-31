@@ -4,20 +4,20 @@ use super::*;
 use crate::battle::rules::events::ObjectProperty;
 use crate::vehicles::module::f2::live_seats;
 
-struct Field {
-    w: Box<Root>,
-    hull: Ref<Vehicle>,
+pub(super) struct Field {
+    pub(super) w: Box<Root>,
+    pub(super) hull: Ref<Vehicle>,
     /// One of the pad's side and one of the other side, neither of whom ever boards.
-    owner: Ref<Unit>,
-    enemy: Ref<Unit>,
+    pub(super) owner: Ref<Unit>,
+    pub(super) enemy: Ref<Unit>,
     /// Those who board: a person of the pad's side and two of the other.
-    driver: Ref<Unit>,
-    thief: Ref<Unit>,
-    gunner: Ref<Unit>,
+    pub(super) driver: Ref<Unit>,
+    pub(super) thief: Ref<Unit>,
+    pub(super) gunner: Ref<Unit>,
 }
 
 /// Team 2's empty two-seat vehicle, team 1 and team 2 enemies.
-fn field(neutral_empty: bool, friendly_fire: bool) -> Field {
+pub(super) fn field(neutral_empty: bool, friendly_fire: bool) -> Field {
     let mut w = world();
     let [owner, enemy, driver, thief, gunner] = [2., 1., 2., 1., 1.].map(|team| soldier(&mut w, team).0);
     for person in [owner, enemy, driver, thief, gunner] {
@@ -51,8 +51,8 @@ impl Field {
             op, unit: Some(unit), unit_life, hull: Some(self.hull), hull_life, index, force: true, promote: Some(false), ..Default::default()
         }).accepted
     }
-    fn board(&mut self, unit: Ref<Unit>, seat: f64) { assert!(self.command(F2SeatOp::Board, unit, seat), "he boards"); }
-    fn leave(&mut self, unit: Ref<Unit>) { assert!(self.command(F2SeatOp::Unboard, unit, 0.), "he gets out"); }
+    pub(super) fn board(&mut self, unit: Ref<Unit>, seat: f64) { assert!(self.command(F2SeatOp::Board, unit, seat), "he boards"); }
+    pub(super) fn leave(&mut self, unit: Ref<Unit>) { assert!(self.command(F2SeatOp::Unboard, unit, 0.), "he gets out"); }
 
     /// What a round and a blast of each side's shooter take off it: the pad's side first.
     fn hurt(&mut self) -> [[bool; 2]; 2] {
