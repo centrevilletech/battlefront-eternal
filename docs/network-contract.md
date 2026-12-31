@@ -117,6 +117,11 @@ mission without flag gameplay kills a placed flag, it leaves play and the
 host stops publishing it. Flag games still send it home on capture.
 The wire layout is unchanged.
 
+**Battlefront (2004) turret bolts after Preview 506.** In `bfe-sim-69`,
+the host blends direct damage across a turret bolt's charge steps and
+uses the blast of the step reached on release. Reprepare the maps so
+both ends have the same round definitions. The wire layout is unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire

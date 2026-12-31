@@ -1000,8 +1000,8 @@ fn construct_prop_bodies(world: &mut World, cx: &mut Cx) -> Result<(), AdmitErro
     Ok(())
 }
 
-/// The flattened bolt has only the last damage value. Preserve the curve
-/// as pairs of (fraction of a full hold, damage), including its start at 0.
+/// Each step holds a fraction of a full hold, damage and an optional
+/// ordnance id. The 2005 property list shares one round across the curve.
 fn turret_charge_damage(def: &Value) -> Vec<f64> {
     let Some(bolt) = def.get("ordnance").filter(|o| o.get("base").and_then(Value::as_str) == Some("bolt")) else {
         return Vec::new();
@@ -1015,15 +1015,39 @@ fn turret_charge_damage(def: &Value) -> Vec<f64> {
             "NextCharge" => {
                 let next = string_to_number(&value);
                 if !damage.is_finite() || !next.is_finite() || next <= at { return Vec::new(); }
-                curve.extend([at, damage]);
+                curve.extend([at, damage, -1.]);
                 at = next;
             }
             _ => {}
         }
     }
     if curve.is_empty() || !damage.is_finite() { return Vec::new(); }
-    curve.extend([at, damage]);
+    curve.extend([at, damage, -1.]);
     curve
+}
+
+/// The 2004 bolt can name a different blast on each step. Register each
+/// complete round so the usual damage, hit effects and network ids agree.
+fn turret_charge_levels(cx: &mut Cx, def: &Value) -> Result<(Vec<f64>, super::rows::Calls), AdmitError> {
+    let Some(levels) = def.get("ordnance").and_then(|o| o.get("chargeLevels")).and_then(Value::as_array) else {
+        return Ok((turret_charge_damage(def), Vec::new()));
+    };
+    super::rows::combat::with_bindings(cx, Stage::Fleet, |bindings, strings| {
+        let mut curve = Vec::new();
+        let mut previous = -1.;
+        for level in levels {
+            let at = to_number(level.get("at"));
+            let damage = to_number(level.get("Damage"));
+            if !at.is_finite() || !damage.is_finite() || at <= previous || (curve.is_empty() && at != 0.)
+                || level.get("base").and_then(Value::as_str) != Some("bolt") {
+                return Err(error("invalid turret bolt charge level"));
+            }
+            let id = bindings.ordnance.definition(level, strings)?;
+            curve.extend([at, damage, f64::from(id.0)]);
+            previous = at;
+        }
+        Ok((curve, std::mem::take(&mut bindings.ordnance.calls)))
+    })
 }
 
 /// TurretSeats after attachF2: every armed building a
@@ -1064,8 +1088,10 @@ fn attach_turrets(world: &mut World, cx: &mut Cx, rows: &mut Rows) -> Result<(),
                 let ((def, weapon_id, ordnance_id), registration) = super::rows::combat::prepare_vehicle_weapon(cx, def, Stage::Fleet)?;
                 calls.extend(registration);
                 let limit = to_number(def.get("MaxPressedTime"));
-                if swbf2 && limit.is_finite() && limit > 0.0 {
-                    charges = turret_charge_damage(&def);
+                if limit.is_finite() && limit > 0.0 {
+                    let (levels, registration) = turret_charge_levels(cx, &def)?;
+                    charges = levels;
+                    calls.extend(registration);
                 }
                 (Some(weapon_state(&def, weapon_id)), ordnance_id, Some(def))
             }

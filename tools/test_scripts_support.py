@@ -393,6 +393,23 @@ class ModAssetToleranceTests(unittest.TestCase):
         self.assertEqual(list(polys["masks"]), [0x11])
         self.assertEqual(bounds, [[12, 1, -4], [12, 5, -2]])
 
+    def test_charged_bolt_preserves_each_impact_explosion(self):
+        import zero_weapons
+
+        archive = {
+            b"wpnc": {"gun": {"base": "cannon", "props": [("MaxPressedTime", "2"), ("OrdnanceName", "shot")]}},
+            b"ordc": {"shot": {"base": "bolt", "props": [
+                ("Damage", "10"), ("ExplosionName", "low"), ("NextCharge", "0.7"),
+                ("MaxDamage", "30"), ("ExplosionImpact", "high")]}},
+            b"expc": {name: {"base": "explosion", "props": [("Damage", damage)]}
+                      for name, damage in [("low", "5"), ("high", "12")]},
+        }
+        with mock.patch.object(zero_weapons, "classes", lambda data, tag: data[tag]):
+            self.assertNotIn("chargeLevels", zero_weapons.weapon_chain([archive], "gun")["ordnance"])
+            bolt = zero_weapons.weapon_chain([archive], "gun", turret=True)["ordnance"]
+        self.assertEqual([(v["at"], v["Damage"], v["ExplosionImpact"]["Damage"])
+                          for v in bolt.get("chargeLevels", [])], [(0, 10, 5), (0.7, 30, 12)])
+
     def test_pinched_collision_polygon_splits_into_valid_triangles(self):
         from zero_world import triangulate_polygon
         pts = [
