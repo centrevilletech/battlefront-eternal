@@ -1133,7 +1133,7 @@ mod tests {
     #[test]
     fn a_mods_root_takes_the_streams_the_librarys_banks_share_and_keeps_its_own() {
         let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
-            map_color: None, map_name_key: None, mode_description: None, era: "cw".into(), era_name: String::new(),
+            map_color: None, map_name_key: None, mode_description: None, missing: Vec::new(), era: "cw".into(), era_name: String::new(),
             mode: "con".into(), mode_name: String::new(), script: "qq1c_con".into(), singleplayer: true, online: true };
         let names = |stream: &str, keys: &[&str]| -> Value {
             keys.iter().map(|key| (key.to_string(), serde_json::json!({"files": {"1ch": format!("streams/{stream}/{key}.opus")}}))).collect::<serde_json::Map<_, _>>().into()
@@ -1188,7 +1188,7 @@ mod tests {
     #[test]
     fn an_add_ons_own_bank_gets_the_games_streams_it_names() {
         let mission = ModMission { id: "swbf2/zz9:cw:con".into(), map: "zz9".into(), map_name: "Annex".into(),
-            map_color: None, map_name_key: None, mode_description: None, era: "cw".into(), era_name: String::new(),
+            map_color: None, map_name_key: None, mode_description: None, missing: Vec::new(), era: "cw".into(), era_name: String::new(),
             mode: "con".into(), mode_name: String::new(), script: "zz9c_con".into(), singleplayer: true, online: true };
         for library_has_banks in [true, false] {
             let tmp = tempfile::tempdir().unwrap();
@@ -1333,7 +1333,7 @@ mod tests {
         put(&root, "audio/streams/vo.bin", "mine");
         put(&outside, "manifest.json", manifest);
         let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
-            map_color: None, map_name_key: None, mode_description: None, era: "cw".into(), era_name: String::new(),
+            map_color: None, map_name_key: None, mode_description: None, missing: Vec::new(), era: "cw".into(), era_name: String::new(),
             mode: "con".into(), mode_name: String::new(), script: "qq1c_con".into(), singleplayer: true, online: true };
         let fill = || fill_from_library(&root, &library, GameFamily::Swbf2, std::slice::from_ref(&mission), &CancelToken::new());
         fs::create_dir_all(root.join("audio/enhanced")).unwrap();
