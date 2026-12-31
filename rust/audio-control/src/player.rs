@@ -98,22 +98,22 @@ impl Phase {
     }
     /// Another soldier's step gives way to all but far quieter sounds: a crowd of them would
     /// otherwise take the voices of the shots and cries around it.
-    fn play_step(&mut self, sound: usize, owner: usize) -> u64 {
+    fn step_ask(&self, sound: usize, owner: usize) -> Ask {
         let mut ask = Ask::new(sound, FOLEY); ask.emitter = owner;
         ask.yields = owner != index(self.frame[f::OWN]);
-        self.play(ask)
+        ask
     }
     /// ports PlayerSounds.foley. Weapon movement uses its separate handle,
     /// and a failed replacement retains the previous movement voice.
     fn foley(&mut self, player: &Footsteps, class: usize, key: usize, weapon_key: usize) {
         if let Some(row) = self.foley.iter().find(|row| index(row[fx::CLASS]) == class && row[fx::MATERIAL] as usize == player.material) {
-            self.play_step(index(row[key]), player.owner);
+            let ask = self.step_ask(index(row[key]), player.owner); self.play(ask);
         }
         if weapon_key == NONE { return; }
         let own = player.owner == index(self.frame[f::OWN]);
         let weapon = if own { self.current_weapon(player.owner, 0) } else { self.primaries[player.owner] };
         if weapon == NONE { return; }
-        let class = index(self.weapons[weapon][w::CLASS]); let handle = self.play_step(self.sound(class, weapon_key), player.owner);
+        let class = index(self.weapons[weapon][w::CLASS]); let handle = self.play(self.step_ask(self.sound(class, weapon_key), player.owner));
         if handle != SILENT {
             let state = if own { &mut self.player_weapon_state[weapon] } else { &mut self.weapon_state[weapon] };
             state.v2 = handle;
@@ -121,7 +121,7 @@ impl Phase {
         }
     }
     fn flag_foot(&mut self, player: &mut Footsteps, class: usize, foot: usize) {
-        player.flags[foot] = true; self.play_step(self.sound(class, c::RUSTLE), player.owner);
+        player.flags[foot] = true; self.play(self.step_ask(self.sound(class, c::RUSTLE), player.owner));
     }
     fn step_foot(&mut self, player: &mut Footsteps, class: usize, foot: usize, row: &[f64; e::STRIDE], collision: &mut impl Collision) {
         player.flags[foot] = false; self.surface(player, row, collision);
