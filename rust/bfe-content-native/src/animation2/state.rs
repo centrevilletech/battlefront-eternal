@@ -282,7 +282,7 @@ fn active_combo_binding(w: &Value) -> Option<&Value> {
     bindings
         .iter()
         .find(|b| {
-            b.get("mode").and_then(Value::as_str) == Some("melee")
+            bfe_pose::character::melee_binding(b)
                 && !matches!(b.get("missingMachine"), Some(Value::Bool(true)))
         })
         .or_else(|| {
