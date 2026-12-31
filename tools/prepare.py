@@ -349,12 +349,20 @@ def why(result):
     return "It stopped with an error. The preparation log has the details."
 
 
+# What a system says when the drive is full.
+NO_SPACE = ("no space left", "errno 28", "winerror 112", "not enough space on the disk", "disk full", "disk quota",
+            "errno 122")
 # What a system says when it, not the game's files and not these tools, stopped a step: no room, no
 # permission, a file another program holds, no memory.
-COMPUTER_FAULTS = ("no space left", "errno 28", "winerror 112", "disk full", "disk quota", "errno 122",
-                   "permission denied", "errno 13", "access is denied", "winerror 5]", "being used by another process",
+COMPUTER_FAULTS = (*NO_SPACE, "permission denied", "errno 13", "access is denied", "winerror 5]", "being used by another process",
                    "winerror 32", "read-only file system", "errno 30", "write protected", "winerror 19]",
                    "memoryerror", "cannot allocate memory", "winerror 8]", "winerror 1455")
+
+
+def drive_full(result):
+    """Whether a step failed because the drive is full."""
+    low = "\n".join(str(line) for line in (getattr(result, "tail", None) or [])).lower()
+    return not result and any(mark in low for mark in NO_SPACE)
 
 
 def cause(result):
@@ -1055,19 +1063,23 @@ def in_step(item):
     return run
 
 
-def run_steps(steps, jobs, finish, workers=None, *, require_success=False):
+def run_steps(steps, jobs, finish, workers=None, *, require_success=False, stop_when_full=False):
     """Runs the steps as their needs and the cores allow: a step starts
     once every step it is after has finished (done or failed), while the
     cores it keeps busy fit in jobs, and never more extractions at once than
     memory allows (workers, by default extraction_workers). Ready steps start in
     plan order. finish(step, ok, started) is called for each as it ends.
     With require_success, failed prerequisites also fail their consumers
-    without invoking them. Other steps can still finish and be saved."""
+    without invoking them. Other steps can still finish and be saved.
+    With stop_when_full, no step starts once one failed for want of room on the
+    drive (every other one would fail too): the running ones end, then the run
+    stops with that error. finish may return the result it came to itself."""
     zero_memory.give_back()  # the planning's garbage, before the steps plan with what is free
     pending = list(steps)
     unfinished = {item[0] for item in pending}
     failed = set()
     running = {}
+    full = False
     with ThreadPoolExecutor(max_workers=max(2, jobs * 2)) as pool:
         while pending or running:
             used = sum(needs(item)["cores"] for item, _ in running.values())
@@ -1118,11 +1130,16 @@ def run_steps(steps, jobs, finish, workers=None, *, require_success=False):
                     ok = future.result()
                 except Exception as error:  # noqa: BLE001 - reported, the rest go on
                     say(f"[{item[0]}] {error}")
-                    ok = False
+                    ok = Ran(False, [str(error)])
                 unfinished.discard(item[0])
                 if not ok:
                     failed.add(item[0])
-                finish(item, ok, began)
+                told = finish(item, ok, began)
+                full = full or stop_when_full and (drive_full(ok) or isinstance(told, Ran) and drive_full(told))
+            if full:
+                pending.clear()
+    if full:
+        raise OSError(errno.ENOSPC, "No space left on device", str(PUBLIC))
 
 
 ANNOUNCED = []
@@ -2028,7 +2045,7 @@ def prepare_all(args, *, stream_session=None):
             if attempt:
                 announce_playable(state)
 
-        run_steps([item for item in steps if runnable(item)], args.jobs, finish_announcing)
+        run_steps([item for item in steps if runnable(item)], args.jobs, finish_announcing, stop_when_full=True)
         if attempt:
             announce_playable(state)
 

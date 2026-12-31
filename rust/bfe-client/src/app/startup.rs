@@ -1163,8 +1163,10 @@ impl StartupContentState {
         }
 
         // Only its Enhanced sound steps failed (the tools already tried them narrower): the game
-        // plays with the Classic sound for now, and the Enhanced sound can be added later.
-        if latest.status != "cancelled" && latest.enhanced_sound && super::sound_stage::only_sound_failed(&latest.steps) {
+        // plays with the Classic sound for now, and the Enhanced sound can be added later. A full
+        // drive is not the sound's fault: its own screen says so below.
+        let full = super::games::ran_out_of_space(&latest.logs, latest.error.as_deref());
+        if !full && latest.status != "cancelled" && latest.enhanced_sound && super::sound_stage::only_sound_failed(&latest.steps) {
             if let Some(game) = latest.game.as_ref().map(PathBuf::from) {
                 eprintln!("Enhanced sound left out for now: only its steps failed");
                 store.desktop.enhanced_sound = Some(false);
@@ -1194,7 +1196,7 @@ impl StartupContentState {
         let game = latest.game.as_ref().map(PathBuf::from);
         let mut retry: Vec<(bfe_family::GameFamily, PathBuf)> = game.iter().map(|g| (family, g.clone())).collect();
         retry.extend(queue.next.iter().map(|(f, g, _)| (*f, g.clone())));
-        let mut setup = if super::games::ran_out_of_space(&latest.logs, latest.error.as_deref()) {
+        let mut setup = if full {
             let mut setup = super::first_run::Setup::stopped_with(
                 super::first_run::StopKind::Space {
                     game: family,
@@ -1564,6 +1566,30 @@ print('@@{"event":"finished","complete":true,"playable":true}', flush=True)
         assert_eq!(optional_later::queued(data, &library), vec![(Swbf2, second)]);
         assert!(store.desktop.preparing_content_dir.is_none());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The Enhanced Sound step the full drive stopped was the only one that failed: it read as a
+    /// fault of the sound, which was then left out for good.
+    #[test]
+    fn a_full_drive_during_the_sound_says_so_and_keeps_the_choice_of_sound() {
+        use super::super::first_run::{PrepQueue, StopKind};
+        let (root, mut store, game) = preparing_fixture("full-drive", r#"
+print('@@{"event":"step","key":"audio:tat1","phase":"extra","status":"failed"}', flush=True)
+print('@@{"event":"error","message":"Preparation stopped while preparing the game: No space left on device."}', flush=True)
+raise SystemExit(1)
+"#);
+        store.desktop.enhanced_sound = Some(true);
+        let queue = PrepQueue { running: bfe_family::GameFamily::Swbf1, finish_first: true, ..Default::default() };
+        let mut state = StartupContentState::start_games(queue, &game, &root.join("library"), &mut store).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while matches!(state, StartupContentState::Preparing { .. }) {
+            assert!(state.poll(&mut store).is_none() && Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let StartupContentState::FirstRun(setup) = &state else { panic!("no stop screen") };
+        assert!(matches!(setup.stop, StopKind::Space { started: true, .. }));
+        assert_eq!(store.desktop.enhanced_sound, Some(true));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// An interrupted first start goes on in the frame its copy's check arrives in: what the check

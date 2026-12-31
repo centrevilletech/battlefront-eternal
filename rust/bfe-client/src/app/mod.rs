@@ -1328,7 +1328,7 @@ impl StandaloneWindowApp {
                     later.session.note(&format!("no progress reported for {quiet:.0} s: stopped; not started by itself again"));
                     eprintln!("optional work: {} reported nothing for {quiet:.0} s; stopped", later.family.as_str());
                     later.sound.slow(&later.latest.steps);
-                    self.later_session.fail(&later.content, later.family, later.whole);
+                    self.later_session.fail(&later.content, later.family, later.whole, None);
                     self.later = None;
                 }
                 return;
@@ -1370,7 +1370,7 @@ impl StandaloneWindowApp {
                 eprintln!("optional work: the folder of {} is in use; tried again in a moment", family.as_str());
             } else {
                 eprintln!("optional work: {} ended without finishing; tried again next start", family.as_str());
-                self.later_session.fail(&folder, family, whole);
+                self.later_session.fail(&folder, family, whole, Some(&later.latest));
             }
             self.later = None;
             return;
@@ -1425,7 +1425,7 @@ impl StandaloneWindowApp {
             }
             Err(error) => {
                 eprintln!("optional work: {} could not start: {error}", family.as_str());
-                self.later_session.fail(&content, family, whole);
+                self.later_session.fail(&content, family, whole, None);
             }
         }
     }

@@ -547,6 +547,40 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual([entry[1] for entry in log], ["a", "b"])
         self.assertEqual(finished, [("a", True), ("b", True)])
 
+    def test_a_full_drive_stops_the_run_at_the_first_step_that_says_so(self):
+        """Every later step failed on it too, one after the other for minutes. Another failure stops nothing."""
+        full = prepare.Ran(False, ["OSError: [Errno 28] No space left on device: 'x'"])
+
+        def run(first, *, told=None, **options):
+            ended = []
+
+            def finish(item, result, started):
+                ended.append(item[0])
+                return told if item[0] == "a" else None
+
+            def fails():
+                if isinstance(first, Exception):
+                    raise first
+                return first
+            plan = [prepare.step("a", "core", "a", 1, True, fails), prepare.step("b", "core", "b", 1, True, lambda: True),
+                    prepare.step("c", "core", "c", 1, True, lambda: True, after=("a",))]
+            with unittest.mock.patch.object(prepare, "emit"), unittest.mock.patch.object(prepare, "say"):
+                try:
+                    prepare.run_steps(plan, 1, finish, **options)
+                except OSError as error:
+                    return ended, prepare.plainly(error, "preparing the game")
+            return ended, None
+
+        for reason in (full, OSError(28, "No space left on device"), prepare.Ran(False, ["[WinError 112] There is not enough space on the disk"])):
+            ended, message = run(reason, stop_when_full=True)
+            self.assertEqual(ended, ["a"])
+            self.assertIn("No space left on device", message)
+            self.assertIn("Check that the drive has free space", message)
+        # What a step wrote did not fit when it was installed.
+        self.assertEqual(run(True, told=full, stop_when_full=True)[0], ["a"])
+        self.assertEqual(run(full), (["a", "b", "c"], None))
+        self.assertEqual(run(prepare.Ran(False, ["ValueError: broken"]), stop_when_full=True), (["a", "b", "c"], None))
+
     def test_the_run_and_its_tools_end_soon_after_the_program_that_asked_for_it(self):
         """A client that crashed left its tools at work, with the folder's lock held."""
         worker = "import sys, time; print('working', flush=True); time.sleep(120)"

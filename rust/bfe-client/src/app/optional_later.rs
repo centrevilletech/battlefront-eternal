@@ -586,10 +586,13 @@ impl Session {
         true
     }
 
-    pub fn fail(&mut self, content: &Path, family: GameFamily, whole: bool) {
+    pub fn fail(&mut self, content: &Path, family: GameFamily, whole: bool, last: Option<&PrepareSnapshot>) {
         self.rest(content, family);
         let name = super::games::game_name(family);
-        self.notices.push_back(caption(if whole {
+        let full = last.is_some_and(|last| super::games::ran_out_of_space(&last.logs, last.error.as_deref()));
+        self.notices.push_back(caption(if full {
+            "The drive that holds your prepared game content filled up while {game} was being prepared. The work done so far is kept, and what is ready still plays. Free some space on that drive (empty the trash, or remove files or programs you no longer need). Preparation continues the next time you start Battlefront Eternal."
+        } else if whole {
             "{game} could not be prepared. What is ready still plays. Check your game copy and the free disk space. It is tried again the next time you start Battlefront Eternal."
         } else {
             "The rest of {game} could not be prepared. Everything still plays. Check your game copy and the free disk space. It is tried again the next time you start Battlefront Eternal."
@@ -747,6 +750,27 @@ mod tests {
     }
 
     #[test]
+    fn a_full_drive_is_named_in_every_language() {
+        use bfe_desktop::prepare::{apply_event, create_snapshot};
+        let mut last = create_snapshot();
+        apply_event(&mut last, &serde_json::json!({"event":"error", "message":"Preparation stopped while preparing the game: broken."}), 1);
+        let mut session = Session::default();
+        let content = Path::new("game-data");
+        session.fail(content, GameFamily::Swbf1, false, Some(&last));
+        assert!(!session.notices.pop_front().unwrap().contains("filled up"));
+        apply_event(&mut last, &serde_json::json!({"event":"error", "message":"Preparation stopped while preparing the game: No space left on device."}), 2);
+        for whole in [false, true] {
+            session.fail(content, GameFamily::Swbf2, whole, Some(&last));
+            let notice = session.notices.pop_front().unwrap();
+            assert!(notice.contains("filled up while Battlefront II (2005) was being prepared") && notice.contains("Free some space on that drive"), "{notice}");
+            let words = notice.replace(super::super::games::game_name(GameFamily::Swbf2), "{game}");
+            for table in [include_str!("catalogue-fr.json"), include_str!("catalogue-de.json")] {
+                assert!(serde_json::from_str::<serde_json::Value>(table).unwrap()[&words].is_string(), "{words}");
+            }
+        }
+    }
+
+    #[test]
     fn menu_media_arrives_once_while_sound_is_still_running() {
         let mut snap = bfe_desktop::prepare::create_snapshot();
         let step = |key, status| serde_json::from_value(serde_json::json!({"key": key, "status": status})).unwrap();
@@ -824,7 +848,7 @@ mod tests {
         assert!(!queued_for(&dir, &dir.join("elsewhere"), GameFamily::Swbf2));
         let mut session = Session::default();
         assert_eq!(session.next(&dir, &content), Some((GameFamily::Swbf2, Some(copy.clone()))));
-        session.fail(&content, GameFamily::Swbf2, true);
+        session.fail(&content, GameFamily::Swbf2, true, None);
         let notice = session.notices.pop_front().unwrap();
         // A folder still in use is not a failure: nothing is said, and it is tried again later.
         let mut busy = Session::default();
