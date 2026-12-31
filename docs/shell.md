@@ -97,7 +97,10 @@ calls `ScriptCB_QuitFromStats`, which loads the next mission of the queue;
 Instant Action's queue always loops, so it never runs out, and in RANDOM
 ORDER it is shuffled again at every wrap. Here the scoreboard's DONE and
 timeout load the playlist's next entry (`BattleRequest::next`), or, for a
-battle opened without a playlist, the same battle again.
+battle opened without a playlist, the same battle again. On a Battlefront II
+Instant Action battle's results, the pause action opens the pause menu over
+the table, where RESTART MISSION plays the same battle again; closing it
+returns to the results. Online results keep their own NEXT and vote.
 
 The only way back to the front end is the pause menu's QUIT
 ([menus.md](menus.md)). The original goes back to the
