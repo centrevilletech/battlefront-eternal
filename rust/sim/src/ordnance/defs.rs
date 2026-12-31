@@ -261,7 +261,7 @@ pub struct ItemDef {
     pub explosion_expire: Field,
     pub trigger_radius: Field,
     pub suppress_radius: Field,
-    /// Whether an enemy touching the mine sets it off at once, still closing or not.
+    /// Whether an enemy touching the landed mine sets it off, still closing or not.
     pub trigger_contact: Field,
     /// A 2005 power-up's other gifts, by [`GIFT_FIELDS`]: energy, and the offense and defense buffs.
     pub gifts: [Field; 5],
