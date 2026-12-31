@@ -5909,14 +5909,14 @@ mod batch_tests {
             gain > 0.01 && gain < 0.15,
             "hero spawn at 50 m must be attenuated with no full-volume spike, got {gain}"
         );
-        let mut right_pan = sound.runtime.phase.engine.placements.chunks_exact(6).any(|p| p[1] > 0.9);
+        let mut right_pan = sound.runtime.phase.engine.placements.as_chunks::<6>().0.iter().any(|p| p[1] > 0.9);
         for _ in 0..3 {
             if right_pan {
                 break;
             }
             sound.runtime.phase.streams.invalidate_placement();
             step(&mut sound, &mut receiver);
-            right_pan = sound.runtime.phase.engine.placements.chunks_exact(6).any(|p| p[1] > 0.9);
+            right_pan = sound.runtime.phase.engine.placements.as_chunks::<6>().0.iter().any(|p| p[1] > 0.9);
         }
         assert!(right_pan, "hero spawn at +50 X must pan right");
 
@@ -5940,14 +5940,14 @@ mod batch_tests {
             defeat_gain > 0.02 && defeat_gain < 0.25,
             "hero defeat at 40 m must be attenuated with no full-volume spike, got {defeat_gain}"
         );
-        let mut left_pan = sound.runtime.phase.engine.placements.chunks_exact(6).any(|p| p[1] < -0.9);
+        let mut left_pan = sound.runtime.phase.engine.placements.as_chunks::<6>().0.iter().any(|p| p[1] < -0.9);
         for _ in 0..3 {
             if left_pan {
                 break;
             }
             sound.runtime.phase.streams.invalidate_placement();
             step(&mut sound, &mut receiver);
-            left_pan = sound.runtime.phase.engine.placements.chunks_exact(6).any(|p| p[1] < -0.9);
+            left_pan = sound.runtime.phase.engine.placements.as_chunks::<6>().0.iter().any(|p| p[1] < -0.9);
         }
         assert!(left_pan, "hero defeat at -40 X must pan left");
 

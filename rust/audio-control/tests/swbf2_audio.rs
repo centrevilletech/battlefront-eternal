@@ -1076,7 +1076,7 @@ fn swbf2_hero_vo_uses_3d_position_attenuation_panning_and_culls_beyond_mute_dist
     assert!(saw_spatial_bind, "3D hero VO stream must bind with spatial=1");
     assert!(max_gain > 0.01 && max_gain < 0.12, "expected attenuated gain at 50 m, got {max_gain}");
     assert!(
-        rt.phase.engine.placements.chunks_exact(6).any(|p| p[1] > 0.9),
+        rt.phase.engine.placements.as_chunks::<6>().0.iter().any(|p| p[1] > 0.9),
         "hero VO at +50 X must pan right on start: {:?}",
         rt.phase.engine.placements
     );
