@@ -153,13 +153,19 @@ impl Live {
         let mut map_asset = None;
         let mut flight = super::flight::FlightMap::default();
         if let Some(chart) = &scene.flight_chart {
-            let path = child(root, &format!("maps/{map}/{}", chart.path))?;
-            map_image.clone_from(&chart.path);
-            let mut picture = super::art::read_image(&path)?;
-            chart.orient(&mut picture.rgba);
-            let uploaded = upload_image(bridge, &picture)?;
-            map_asset = Some(uploaded.0);
-            art.insert(map_image.clone(), uploaded);
+            map_asset = Some(if let Some(file) = &chart.path {
+                let path = child(root, &format!("maps/{map}/{file}"))?;
+                map_image.clone_from(file);
+                let mut picture = super::art::read_image(&path)?;
+                chart.orient(&mut picture.rgba);
+                let uploaded = upload_image(bridge, &picture)?;
+                art.insert(map_image.clone(), uploaded);
+                uploaded.0
+            } else {
+                // The hologram needs a valid image handle to draw posts and
+                // selection rings. Let the plain background show through.
+                upload_rgba(bridge, 1, 1, &[0; 4])?
+            });
             flight.chart_extent = Some((chart.center, chart.half));
             flight.symbols = super::flight::radar_symbols(root, map, &chart.symbols, |key, path| {
                 art.insert(key.to_owned(), upload(bridge, path)?);

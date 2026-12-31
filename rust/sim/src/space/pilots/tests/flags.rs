@@ -301,6 +301,14 @@ fn a_placed_flag_does_not_send_space_pilots_off_in_other_modes() {
 }
 
 #[test]
+fn no_pilot_flies_for_a_flag_that_left_play() {
+    let (mut w, bots) = flag_battle(&[(1, [0.0; 3])], None, &[], true, ground(FLAG, AREAS));
+    assert_eq!(errands(&mut w)[0], Some(flies(bots[0].reference().slot as usize, FLAG)));
+    flags_mut(&mut w).flags[0].removed = true;
+    assert_eq!(errands(&mut w), [None; 2]);
+}
+
+#[test]
 fn a_pilot_follows_the_flag_where_it_drops_and_home_again() {
     let (mut w, bots) = flag_battle(&[(1, [0.0; 3])], None, &[], true, ground(FLAG, AREAS));
     let to = |w: &mut World| errands(w)[0].map(|e| e.to);

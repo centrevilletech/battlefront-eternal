@@ -1319,7 +1319,7 @@ def write_props(records, classes, live, models, skeletons, archives, out, locl=N
                                             "image": image if add_rig(image) else None}
         weapon = settings.get("WeaponName")
         if isinstance(weapon, str):
-            chain = weapon_chain(archives, weapon)
+            chain = weapon_chain(archives, weapon, turret=base == "armedbuilding")
             if chain:
                 entry["weapon"] = {"slot": 1, "weapon": weapon, "ammo": int(float(settings.get("WeaponAmmo", 0))),
                                    "channel": 0, **chain,

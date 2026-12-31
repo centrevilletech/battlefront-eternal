@@ -98,7 +98,7 @@ impl PilotBots {
         }
         // A pilot mending its craft or flying clear of guns is left to it.
         let mut nearest: Option<(Errand, f64)> = None;
-        let lying = ctf.flags.iter().zip(0u32..).filter(|(f, _)| f.carrier.is_none());
+        let lying = ctf.flags.iter().zip(0u32..).filter(|(f, _)| !f.removed && f.carrier.is_none());
         for (flag, index) in lying.filter(|(f, _)| f.team == 0.0 || f.team != f64::from(army) || f.allow_team_pickup) {
             for (slot, bot, at) in pilots() {
                 if bot.phase != PilotPhase::Fight || bot.mending || self.tick < bot.disengage_until {

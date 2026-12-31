@@ -1123,6 +1123,57 @@ fn prepared_kamino_campaign() {
     panic!("spawn {spawned:?}, objectives {:?}, diagnostics {:?}", host.objectives, host.diagnostics);
 }
 
+/// A script kills a placed flag at the start, with a soldier standing on it.
+fn kill_placed_flag(gameplay: crate::battle::ctf::Gameplay, home_region: Option<u32>) -> (Box<Root>, Ref<Character>) {
+    use crate::battle::ctf::{Ctf, FlagHome};
+    let ret = abc(27, 0, 1, 0);
+    let setup = chunk(&[abx(5, 0, 0), abx(1, 1, 1), abc(25, 0, 2, 1), ret],
+        &["KillObject", "banner"], &[], 0, &[]);
+    let script = chunk(&[abx(34, 0, 0), abx(7, 0, 0), ret], &["ScriptPostLoad"], &[], 0, &[setup]);
+    let mut w = synthetic_world();
+    let (unit, soldier) = spawn_soldier(&mut w, 1., true);
+    if let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(unit).unwrap().soldier {
+        body.position = [0.; 3];
+    }
+    let mut ctf = Ctf::new(vec![], vec![FlagHome { name: "banner".into(), team: 2., ..Default::default() }]);
+    ctf.gameplay = gameplay;
+    ctf.flags[0].home_region = home_region;
+    let objects = vec![NamedObject { object: ObjectHandle::Flag(0), name: Some("banner".into()), class: None }];
+    let params = ModeParameters { command_limit: DEFAULT_SCRIPT_COMMAND_LIMIT, timer_limit: DEFAULT_SCRIPT_TIMER_LIMIT,
+        score_limit: None, time_limit: None };
+    let mut rules = ScriptRules::with_goal_handles(probe_chain("remove", &script),
+        ScriptRulesConfig::strict(1), w.goal_handles()).unwrap();
+    apply_load_setup_to_world(&rules.run_load().unwrap().clone(), &mut w);
+    w.prepare_script_rules("con", params, rules).unwrap();
+    prepare_mission_tail(&mut w);
+    f4_tail::select_rules_with_ctf(&mut w, GameFamily::Swbf2, "con", params, objects, Some(Box::new(ctf))).unwrap();
+    tick_world(&mut w, 0.);
+    tick_world(&mut w, 0.5);
+    (w, soldier)
+}
+
+#[test]
+fn killing_a_flag_without_a_home_region_removes_it_in_every_mode() {
+    use crate::battle::ctf::Gameplay::{Campaign, None as NoFlags, OneFlag, TwoFlag};
+    for gameplay in [NoFlags, Campaign, OneFlag, TwoFlag] {
+        let (w, soldier) = kill_placed_flag(gameplay, None);
+        let mut sights = Vec::new();
+        w.flag_sights(&mut sights);
+        assert!(sights.is_empty(), "{gameplay:?}: {sights:?}");
+        assert_flags_on_the_wire(&w, &[]);
+        assert_eq!(w.event_rules().unwrap().ctf().unwrap().carried_by(soldier), None);
+    }
+}
+
+#[test]
+fn killing_a_flag_with_a_home_region_only_returns_it() {
+    use crate::battle::ctf::Gameplay::{None as NoFlags, OneFlag};
+    for gameplay in [NoFlags, OneFlag] {
+        let (w, soldier) = kill_placed_flag(gameplay, Some(0));
+        assert_eq!(w.event_rules().unwrap().ctf().unwrap().carried_by(soldier), Some(0), "{gameplay:?}");
+    }
+}
+
 /// The first team has no post to come out of. Its script leads its members in.
 #[test]
 fn a_script_leads_in_the_player_who_chose_his_class() {

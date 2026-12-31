@@ -161,6 +161,21 @@ allowance to find a way around an obstacle on the next leg. They wait
 in order for unfinished searches and check the detour for walls and drops.
 Classic, Battlefront (2004) and the wire layout are unchanged.
 
+**Battlefront II perimeter props after Preview 506.** In `bfe-sim-69`, the
+static collision shared by clients and the host includes the shapes of
+props placed along paths. Reprepare the maps on both ends. The authored
+collision masks apply. The wire layout is unchanged.
+
+**Mission flags after Preview 506.** In `bfe-sim-69`, when a Battlefront II
+script kills a flag that has no home region, it leaves play and the host
+stops publishing it, in every mode. A flag with a home region goes back
+there, as flag games do on capture. The wire layout is unchanged.
+
+**Battlefront (2004) turret bolts after Preview 506.** In `bfe-sim-69`,
+the host blends direct damage across a turret bolt's charge steps and
+uses the blast of the step reached on release. Reprepare the maps so
+both ends have the same round definitions. The wire layout is unchanged.
+
 **Enhanced attacks after Preview 506.** Revision `bfe-sim-69` also changes how
 Enhanced bots attack a command post, in both games:
 - When enemies stop soldiers on the usual way to a post, a small group goes
