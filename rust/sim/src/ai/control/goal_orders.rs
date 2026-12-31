@@ -1,5 +1,5 @@
 //! The operations the goal bots of the 2005 game's modes perform on this
-//! controller. Only the goal bots call them; a 2004 battle never does.
+//! controller. A 2004 battle never uses these operations.
 //!
 //! A goal bot carries a base order in its command queue. The goal bots steer
 //! a wait, send him to a command post or give a pilot one station to repair.
@@ -76,6 +76,34 @@ pub(crate) fn goal_waits(orders: &CommandQueue) -> bool {
 /// Whether a bot's orders leave him to serve a command post: no player's order runs or waits its turn, and no
 /// mission goal has him wait in place of a post.
 pub(crate) fn free_for_posts(orders: &CommandQueue) -> bool { !orders.under_order() && !goal_waits(orders) }
+
+/// The post the bot's own orders last sent him to. They outlive his body, and a new post drawn for his next life does
+/// not reach them.
+pub(crate) fn assigned_post(orders: &CommandQueue) -> Option<usize> {
+    std::iter::once(&orders.current).chain(orders.queue.iter()).find(|order| order.kind == goal::OBJECTIVE && order.post.is_some())?.post
+}
+
+/// A fight the controller started over an enemy. A step out of danger and a goal attack are none.
+fn is_fight(order: &SourceGoal) -> bool {
+    order.kind == goal::COMBAT && order.mode != super::controller::combat_mode::EVADE && !is_goal_attack(order)
+}
+
+/// Whether a bot can set out for his post at once: he is on his way or in a fight he may leave, and nothing else
+/// (a player's order, a goal attack, a repair, a vehicle, a step out of danger) runs or waits its turn.
+pub(crate) fn can_set_out(orders: &CommandQueue) -> bool {
+    let free = |order: &SourceGoal| (order.kind == goal::OBJECTIVE && station_target(order).is_none()) || is_fight(order);
+    (orders.current_done || orders.current.kind == goal::NONE || free(&orders.current)) && orders.queue.iter().all(free)
+}
+
+/// End the fight the bot is in, so that the objective published next runs at the next service. Every other order
+/// keeps its turn.
+pub(crate) fn leave_fight(orders: &mut CommandQueue) {
+    orders.queue.retain(|order| !is_fight(order));
+    if is_fight(&orders.current) {
+        orders.current = SourceGoal::new(goal::NONE);
+        orders.current_done = true;
+    }
+}
 
 /// Base orders that make the controller do the same thing.
 fn same_base(a: &SourceGoal, b: &SourceGoal) -> bool {
@@ -211,8 +239,14 @@ pub fn start_attack(queue: &mut CommandQueue, target: EntRef) -> Attack {
 /// over to the next queued order (the base order when nothing else waits)
 /// at the next service.
 pub fn cancel_attacks(queue: &mut CommandQueue) {
-    queue.queue.retain(|o| !is_goal_attack(o));
-    if is_goal_attack(&queue.current) {
+    cancel(queue, is_goal_attack);
+}
+
+/// Retire the active order as well as saved copies. An interrupt between
+/// dismissal and the next service must not save the old order again.
+pub(super) fn cancel(queue: &mut CommandQueue, matches: fn(&SourceGoal) -> bool) {
+    queue.queue.retain(|o| !matches(o));
+    if matches(&queue.current) {
         queue.current = SourceGoal::new(goal::NONE);
         queue.current_done = true;
         if queue.queue.is_empty() {

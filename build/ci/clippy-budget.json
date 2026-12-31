@@ -127,7 +127,7 @@
     "clippy::map_flatten": 1,
     "clippy::mem_replace_option_with_some": 2,
     "clippy::missing_const_for_thread_local": 1,
-    "clippy::needless_borrow": 42,
+    "clippy::needless_borrow": 41,
     "clippy::needless_late_init": 1,
     "clippy::needless_lifetimes": 1,
     "clippy::needless_range_loop": 16,

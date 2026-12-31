@@ -33,6 +33,7 @@ mod curtain;
 mod folder_dialog;
 mod gpu_probe;
 mod host_check;
+mod host_manage;
 mod host_watch;
 mod instance;
 mod content_manage;
@@ -65,6 +66,7 @@ mod slint_mp;
 mod slint_mods;
 mod mods_manager;
 mod moved;
+mod next_battle;
 mod renderer_restart;
 pub mod script;
 pub mod settings;
@@ -97,10 +99,10 @@ use crate::{
         cli::{parse_args, CliDispatch, StandaloneOptions},
         script::{GateDriver, GatePhase},
         settings::{current_desktop_paths, AppSettingsStore},
-        shell::{HeadlessAudio, ShellHost, ShellTransition},
+        shell::{ShellHost, ShellTransition},
         startup::{run_bounded_update_check, StartupContentState, UpdateCheckOutcome},
     },
-    audio::{AudioDevice, SharedAudioRouter, Status as AudioStatus},
+    audio::{follow::AudioFollower, SharedAudioRouter},
 };
 use bfe_desktop::host::{
     resolve_server_executable, ClosePrompt, HostController, HostControllerConfig, HostJoinInfo,
@@ -459,19 +461,8 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
 
     // 5. Initialize the shared audio router (`ShellAudioMixer` <-> live battle `Stream`),
     //    falling back to headless quantum pumping if no audio output device is available.
-    let audio_status = Arc::new(AudioStatus::default());
     let audio_router = SharedAudioRouter::new();
-    let audio_device = if with_audio && opts.audio {
-        match AudioDevice::open_dynamic(audio_router.clone(), 2) {
-            Ok(dev) => Some(dev),
-            Err(err) => {
-                eprintln!("audio device unavailable ({err}); pumping headless audio");
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let audio_output = AudioFollower::start(audio_router.clone(), with_audio && opts.audio);
 
     // 6. The `--script ia:<MAP>` driver, when asked for.
     let gate = opts
@@ -491,7 +482,6 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         .then(|| platform_smoke::Smoke::new(opts.shots_dir.clone()));
     // A scripted run and a measurement draw every frame they can.
     let unpaced = std::env::var_os("BFE_FRAME_UNPACED").is_some() || opts.script.is_some();
-    let headless_audio = audio_device.is_none().then(|| HeadlessAudio::start(audio_router.clone(), audio_status.clone()));
     let pad = gamepad::Pad::new(&settings.paths.user_data, &settings.player.profile_name);
     let mut app = StandaloneWindowApp {
         platform_smoke,
@@ -503,6 +493,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         settings,
         host_controller,
         host_watch: host_watch::HostWatch::default(),
+        host_manage: Default::default(),
         sound_session: None,
         additions: Default::default(),
         later: None,
@@ -513,15 +504,8 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         menu_after_add: false,
         updates,
         in_battle: false,
-        audio_status,
         audio_router,
-        headless_audio,
-        _audio_device: audio_device,
-        audio_channels_asked: 2,
-        #[cfg(target_os = "macos")]
-        audio_followed: Instant::now(),
-        #[cfg(target_os = "macos")]
-        audio_lost: false,
+        _audio_output: audio_output,
         window_size: winit::dpi::PhysicalSize::new(0, 0),
         state: AppState::StartupLoader(startup_content),
         shell: None,
@@ -690,6 +674,7 @@ struct StandaloneWindowApp {
     host_controller: Arc<Mutex<HostController>>,
     /// The hosted server's status as the Host Server screen last read it.
     host_watch: host_watch::HostWatch,
+    host_manage: host_manage::HostManage,
     sound_session: Option<bfe_desktop::prepare::PrepareSession>,
     /// Files added to prepared content since it was prepared, added in the menus.
     additions: content_additions::Additions,
@@ -711,24 +696,12 @@ struct StandaloneWindowApp {
     updates: updates::UpdateUi,
     /// A battle (or its loading, or a hosted start) has the window: no download starts.
     in_battle: bool,
-    /// Atomic audio callback health status.
-    audio_status: Arc<AudioStatus>,
     /// Shared audio router switching cleanly between `ShellAudioMixer` and battle `Stream`.
     audio_router: Arc<SharedAudioRouter>,
-    /// Active hardware `cpal` stream handle when audio output is enabled and available.
-    _audio_device: Option<AudioDevice>,
-    /// When the default output device was last looked at (macOS).
-    #[cfg(target_os = "macos")]
-    audio_followed: Instant,
-    /// The output device went away and none could be opened since (macOS).
-    #[cfg(target_os = "macos")]
-    audio_lost: bool,
-    // The channel count last asked of the device (crate::audio::wanted_channels).
-    audio_channels_asked: usize,
+    /// The sound output, on a thread of its own.
+    _audio_output: AudioFollower,
     /// The window's physical size from its last resize or scale event.
     window_size: winit::dpi::PhysicalSize<u32>,
-    /// The mix's own thread while no sound device is open.
-    headless_audio: Option<HeadlessAudio>,
     /// Active top-level state (`StartupLoader`, `Shell`, `HostStarting`, `BattleLoading`, `Battle`).
     state: AppState,
     /// Front-end shell and loading screen renderer (`bfe-shell` + `bfe-interface`).
@@ -3710,67 +3683,6 @@ impl StandaloneWindowApp {
             }
         }
 
-        // A macOS stream stays on the device it was opened on. Once a second: when the
-        // system's default output is another device now (headphones plugged in or taken
-        // off), or the stream's own device went away, the stream is opened again there.
-        #[cfg(target_os = "macos")]
-        if self.audio_followed.elapsed().as_secs_f64() >= 1. {
-            self.audio_followed = Instant::now();
-            let current = crate::audio::default_output_name();
-            let reopen = match &self._audio_device {
-                Some(open) => current.as_ref().is_some_and(|name| *name != open.name) || open.check().is_err(),
-                None => self.audio_lost && current.is_some(),
-            };
-            if reopen {
-                let channels = self._audio_device.take().map_or(2, |open| open.channels);
-                match AudioDevice::open_dynamic(self.audio_router.clone(), channels)
-                    .or_else(|_| AudioDevice::open_dynamic(self.audio_router.clone(), 2))
-                {
-                    Ok(device) => {
-                        eprintln!("audio device: now {}", device.name);
-                        self.headless_audio = None;
-                        self.audio_lost = false;
-                        self._audio_device = Some(device);
-                    }
-                    Err(err) => {
-                        if !self.audio_lost {
-                            eprintln!("audio device: none after a change ({err})");
-                        }
-                        self.audio_lost = true;
-                        if self.headless_audio.is_none() {
-                            self.headless_audio = Some(HeadlessAudio::start(self.audio_router.clone(), self.audio_status.clone()));
-                        }
-                    }
-                }
-            }
-        }
-        // A battle whose output layout wants another channel count (5.1,
-        // 7.1, 7.1.4, or back to stereo) reopens the device that wide, once
-        // per change; the battle's sounds keep playing through the router.
-        let wanted = crate::audio::wanted_channels().max(2);
-        if wanted != self.audio_channels_asked {
-            self.audio_channels_asked = wanted;
-            if self._audio_device.as_ref().is_some_and(|d| d.channels != wanted) {
-                self._audio_device = None;
-                match AudioDevice::open_dynamic(self.audio_router.clone(), wanted) {
-                    Ok(device) => self._audio_device = Some(device),
-                    Err(err) => {
-                        // Back to stereo, and that width is struck off: the battle
-                        // re-resolves its layout and AUDIO DETAILS says why.
-                        eprintln!("audio device: {wanted} channels not opened ({err}); back to stereo");
-                        crate::audio::strike_width(wanted);
-                        match AudioDevice::open_dynamic(self.audio_router.clone(), 2) {
-                            Ok(device) => self._audio_device = Some(device),
-                            Err(err) => {
-                                eprintln!("audio device: stereo not opened either ({err})");
-                                self.headless_audio = Some(HeadlessAudio::start(self.audio_router.clone(), self.audio_status.clone()));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         if let Some(result) = self
             .folder_dialog
             .as_ref()
@@ -4575,6 +4487,7 @@ impl StandaloneWindowApp {
                         &mut self.slint_ui,
                         &self.settings,
                     );
+                    self.host_manage.step(battle, self.shell.as_deref().map(|shell| &shell.app.data), &self.host_controller);
                     // SEND on the bug report sheet: what this program knows goes with the
                     // battle's moment to a thread that sends it; the frame only starts it.
                     if battle.take_bug_send() {
@@ -4772,6 +4685,7 @@ impl StandaloneWindowApp {
                             // The server's signed answer gave this join the sit-out role:
                             // the battle is sat out with the battle's own connection.
                             BattleTransition::SitOutOnline => {
+                                self.host_manage = Default::default();
                                 let handed = match &mut self.state {
                                     AppState::Battle(battle) => battle.hand_over_sit_out(),
                                     _ => None,
@@ -4803,6 +4717,7 @@ impl StandaloneWindowApp {
                                 self.state = AppState::SitOut { session: Box::new(session), launch };
                             }
                             BattleTransition::NextOnlineBattle { launch } => {
+                                self.host_manage = Default::default();
                                 if let Some(shell) = &mut self.shell {
                                     // The announced battle's own game's loading screen at once: a 2005
                                     // battle showed the 2004 planet screen (and its first sound) for a
@@ -4823,6 +4738,7 @@ impl StandaloneWindowApp {
                             // Restore front-end shell audio, return to `ScreenId::Multiplayer`, and
                             // display a `DISCONNECTED` notice popup if the session ended with a network fault.
                             BattleTransition::LeaveOnline { reason } => {
+                                let shut_down = self.host_manage.take_shut_down();
                                 if self.gate.is_some() {
                                     if let Some(message) = reason.as_ref() {
                                         return Err(format!(
@@ -4844,7 +4760,9 @@ impl StandaloneWindowApp {
                                 };
                                 if let Some(shell) = &mut self.shell {
                                     shell.app.return_to_battle_menu(ScreenId::Multiplayer);
-                                    if let Some(msg) = reason {
+                                    if shut_down {
+                                        shell.app.popup = Some(PopupState::Notice { message: "YOUR SERVER IS SHUT DOWN. YOU CAN HOST AGAIN AT ANY TIME.".into() });
+                                    } else if let Some(msg) = reason {
                                         // A server that refused the password (its answer comes once the
                                         // battle opens the connection): its prompt again, saying why.
                                         let asked = joined.as_ref().is_some_and(|launch| shell.app.password_refused(launch, &msg));

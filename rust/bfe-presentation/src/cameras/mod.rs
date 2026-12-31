@@ -18,7 +18,7 @@ use math::*;
 use serde::Deserialize;
 use three::{Matrix4, Quaternion, Vector3};
 
-/// 1/s: how fast the 2004 own soldier's chase camera climbs after him when he
+/// 1/s: how fast the 2004 own soldier's Enhanced chase camera climbs after him when he
 /// rises (`soldier::Input::rise`). Measured on the original game's standing
 /// jump: he climbs about half a metre up the screen within 0.15 s of take-off and
 /// is back on his place as he lands.
@@ -548,6 +548,7 @@ impl Phase {
                     crouch: 0.0,
                     follow: 0.0,
                     rise: 0.0,
+                    tension: 0.0,
                 },
                 def,
                 &motion::Motion::new(),
@@ -843,8 +844,9 @@ impl Phase {
                     crouch: if a[f::EYE_KIND] as u32 == eyes::DROIDEKA { a[f::EYE_ROLLED].clamp(0.0, 1.0) } else { 0.0 },
                     // The 2004 droideka's tracker: its sections' default tension, 30/s, times 0.9.
                     follow: if a[f::EYE_KIND] as u32 == eyes::DROIDEKA { 27.0 } else { 0.0 },
-                    // The 2004 soldier's camera height (2005 soldiers take their own trailing rule before this is read).
+                    // The 2004 soldier's camera, Enhanced and Classic (2005 soldiers take their own trailing rule before either is read).
                     rise: SOLDIER_RISE,
+                    tension: if flag(a, f::SOLDIER_CLASSIC) { soldier::SOLDIER_TENSION } else { 0.0 },
                 },
                 def,
                 &self.motion,

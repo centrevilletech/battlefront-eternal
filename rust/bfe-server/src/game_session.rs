@@ -43,6 +43,8 @@ pub enum SessionAction {
     EdgeAck(Value),
     /// Request a full snapshot baseline reset for this client (`resync` in `GameSession.message`).
     ResyncState,
+    /// Client pressed NEXT on the results, for the announced battle of this match token (`next-battle`).
+    NextBattle(String),
     /// Forward a validated, rate-limited `BNI1` or `BNA1` binary datagram to the world host (`WorldRouter.input`).
     ForwardInput(Vec<u8>),
 }
@@ -305,6 +307,12 @@ impl GameSessionState {
             }
             "resync" if self.started && self.allow_resync(now_ms) => vec![SessionAction::ResyncState],
             "edge-ack" | "entity-edge-ack" => vec![SessionAction::EdgeAck(msg)],
+            "next-battle" => match obj.get("match").and_then(Value::as_str) {
+                Some(token) if self.started && bfe_sim::wire::revisions::match_token(token) => {
+                    vec![SessionAction::NextBattle(token.to_owned())]
+                }
+                _ => Vec::new(),
+            },
             "record" => {
                 let Ok((kind, revision, body)) = bfe_sim::wire::revisions::read_record(&msg) else {
                     return Vec::new();
@@ -468,6 +476,22 @@ mod chat_tests {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+
+    #[test]
+    fn next_uses_a_started_sessions_control_budget_and_a_match_token() {
+        let mut session = GameSessionState::new("peer".into(), 0.);
+        let press = |token: &str| serde_json::to_vec(&json!({"type":"next-battle","match":token})).unwrap();
+        let valid = press(&"a".repeat(32));
+        assert!(session.on_events_message(&valid, 0.).is_empty());
+        session.started = true;
+        for token in ["", "short", &"g".repeat(32), &"a".repeat(60_000)] {
+            assert!(session.on_events_message(&press(token), 0.).is_empty());
+        }
+        assert!(matches!(&session.on_events_message(&valid, 0.)[..], [SessionAction::NextBattle(_)]));
+        for _ in 0..128 { session.on_events_message(&valid, 0.); }
+        assert!(session.on_events_message(&valid, 0.).is_empty());
+        assert!(matches!(&session.on_events_message(&valid, 1000.)[..], [SessionAction::NextBattle(_)]));
+    }
 
     #[test]
     fn retries_reply_once_per_call_but_start_the_world_only_once() {

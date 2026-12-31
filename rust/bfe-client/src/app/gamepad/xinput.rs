@@ -71,22 +71,6 @@ struct Sample {
     state: State,
 }
 
-/// An idle receiver or a stick drifting at rest must never decide which pad
-/// owns the seat. A first press, trigger pull or deliberate stick push can.
-fn deliberate(old: State, state: State) -> bool {
-    state.held & !old.held != 0
-        || state
-            .triggers
-            .into_iter()
-            .zip(old.triggers)
-            .any(|(v, prev)| v >= 0.5 && prev < 0.5)
-        || state
-            .sticks
-            .into_iter()
-            .zip(old.sticks)
-            .any(|(v, prev)| v.abs() > 0.55 && prev.abs() <= 0.55)
-}
-
 #[derive(Default)]
 struct Slots {
     current: [Option<Sample>; SLOTS],
@@ -136,7 +120,7 @@ impl Slots {
             return;
         }
         if self.candidate.is_none()
-            && deliberate(old.map(|p| p.state).unwrap_or_default(), pad.state)
+            && pad.state.deliberate(old.map(|p| p.state).unwrap_or_default())
         {
             self.candidate = Some((slot, now));
             self.reader = Reader::default();

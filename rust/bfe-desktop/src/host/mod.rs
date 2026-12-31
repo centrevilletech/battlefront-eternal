@@ -48,6 +48,10 @@ pub const DEFAULT_HTTP_TIMEOUT_MS: u64 = 3000;
 /// The longest `stop()` and `start()` wait for a stopping server's `/admin` to close (it closes last,
 /// after the server has unregistered from the online directory and closed its sessions).
 const STOP_WAIT: Duration = Duration::from_secs(20);
+/// A change of battle: the server reads the chosen one's content before it answers.
+const CHANGE_TIMEOUT: Duration = Duration::from_secs(30);
+/// No answer from the hosted server's operator endpoint.
+pub const CANNOT_MANAGE: &str = "Cannot manage the hosted server";
 /// How often that wait asks.
 const STOP_POLL: Duration = Duration::from_millis(100);
 
@@ -347,6 +351,9 @@ pub struct HostOptions {
     /// 60), with a `bot_hold` of `"countdown"`. Unset: the server's ten.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_hold_seconds: Option<u32>,
+    /// The host page's optional gameplay rules that are on, each its own key in `config.json`.
+    #[serde(default)]
+    pub gameplay_rules: bfe_online::gameplay_rules::Rules,
 }
 
 /// The Conquest, Capture the Flag, Space Assault and Hunt pages' values a host passes to its
@@ -455,6 +462,7 @@ impl Serialize for HostOptions {
             self.spawn_wave.is_some_and(|n| n <= 30 && n != 15),
             self.bot_hold.as_deref().is_some_and(|mode| matches!(mode, "firstPlayer" | "countdown")),
             self.bot_hold.as_deref() == Some("countdown") && self.bot_hold_seconds.is_some_and(|n| (1..=60).contains(&n) && n != 10),
+            !self.gameplay_rules.is_empty(),
         ];
         let mut out = serializer.serialize_struct("HostOptions", 6 + optional.iter().filter(|written| **written).count())?;
         out.serialize_field("name", &self.name)?;
@@ -494,6 +502,7 @@ impl Serialize for HostOptions {
         optional!(optional[18], "spawnWave", &self.spawn_wave);
         optional!(optional[19], "botHold", &self.bot_hold);
         optional!(optional[20], "botHoldSeconds", &self.bot_hold_seconds);
+        optional!(optional[21], "gameplayRules", &self.gameplay_rules);
         out.end()
     }
 }
@@ -532,6 +541,7 @@ impl Default for HostOptions {
             spawn_wave: None,
             bot_hold: None,
             bot_hold_seconds: None,
+            gameplay_rules: Default::default(),
         }
     }
 }
@@ -720,6 +730,9 @@ impl HostOptions {
                 }
             }
         }
+        for rule in &self.gameplay_rules {
+            obj.insert(rule.key().to_string(), Value::Bool(true));
+        }
 
         Value::Object(obj)
     }
@@ -794,6 +807,95 @@ impl HostedPlayer {
         let ipv6 = path.get("family").and_then(Value::as_str) == Some("IPv6");
         Some((relayed, ipv6))
     }
+
+    fn text(&self, name: &str) -> &str {
+        self.extra.get(name).and_then(Value::as_str).unwrap_or_default()
+    }
+
+    fn number(&self, name: &str) -> Option<i32> {
+        self.extra.get(name).and_then(Value::as_i64).and_then(|n| i32::try_from(n).ok())
+    }
+
+    /// The connection's number: never given twice while the server runs, so it names this player
+    /// on this connection only.
+    pub fn connection(&self) -> Option<u32> {
+        self.number("connectionNumber").and_then(|n| u32::try_from(n).ok())
+    }
+
+    /// The start of the player's key, as moderators see it.
+    pub fn key_prefix(&self) -> &str {
+        self.text("keyPrefix")
+    }
+
+    /// The name of his team in the battle, empty for a spectator.
+    pub fn team(&self) -> &str {
+        self.text("teamName")
+    }
+
+    /// Kills, deaths and points, once he plays.
+    pub fn score(&self) -> Option<(i32, i32, i32)> {
+        Some((self.number("kills")?, self.number("deaths")?, self.number("points")?))
+    }
+}
+
+/// The battle a hosted server plays and those around it (`/admin` `battle`), as rotation entries.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostBattle {
+    pub scenario: Option<bfe_online::scenario::Scenario>,
+    pub next_scenario: Option<bfe_online::scenario::Scenario>,
+    pub previous_scenario: Option<bfe_online::scenario::Scenario>,
+    pub resume_scenario: Option<bfe_online::scenario::Scenario>,
+    /// Names this run of the battle: a change asked for it is refused once it is over.
+    #[serde(rename = "match")]
+    pub seen: String,
+    pub entry: String,
+    pub next: String,
+    /// The battle played before this one, if any.
+    #[serde(default)]
+    pub previous: Option<String>,
+    /// Where the rotation goes on after a battle chosen once.
+    #[serde(default)]
+    pub resume: Option<String>,
+    /// The next battle has been announced and is on its way.
+    #[serde(default)]
+    pub pending: bool,
+}
+
+impl HostBattle {
+    fn scenarios(&mut self) -> impl Iterator<Item = &mut bfe_online::scenario::Scenario> {
+        [&mut self.scenario, &mut self.next_scenario, &mut self.previous_scenario, &mut self.resume_scenario].into_iter().flatten()
+    }
+
+    /// Older Manage Server clients reject extra fields inside a scenario. Send the
+    /// effective rules beside the scenarios, keyed by their stable playlist IDs.
+    pub fn into_status(mut self, once: bool) -> Value {
+        let mut rules = std::collections::BTreeMap::new();
+        for scenario in self.scenarios() {
+            if !scenario.gameplay_rules.is_empty() {
+                rules.insert(scenario.id, std::mem::take(&mut scenario.gameplay_rules));
+            }
+        }
+        let mut status = json!(self);
+        status["once"] = json!(once);
+        if !rules.is_empty() {
+            status["gameplayRules"] = json!(rules);
+        }
+        status
+    }
+
+    fn from_status(status: &Value) -> Option<Self> {
+        let mut battle: Self = serde_json::from_value(status.clone()).ok()?;
+        // A server predating optional rules sends only the scenarios.
+        if let Some(rules) = status.get("gameplayRules") {
+            for scenario in battle.scenarios() {
+                if let Some(values) = rules.get(scenario.id.to_string()) {
+                    scenario.gameplay_rules = serde_json::from_value(values.clone()).unwrap_or_default();
+                }
+            }
+        }
+        Some(battle)
+    }
 }
 
 /// Live status snapshot returned by [`HostController::status`], combining `/admin`
@@ -809,6 +911,12 @@ pub struct HostStatus {
     /// `"stopping"` from a stop request until its `/admin` closes; a stopping server is not `active`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// The server's public identity from `/info`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The battle it plays and those around it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battle: Option<HostBattle>,
     /// OS process identifier reported by `bfeserver` (`/admin` `pid`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -1336,37 +1444,50 @@ impl HostController {
     /// Returns `Err("Cannot manage the hosted server")` if the token file cannot be read, the
     /// loopback HTTP request fails, or the server responds with a non-2xx HTTP status.
     pub fn admin(&self, value: &Value) -> Result<Value, String> {
+        self.operator(value, self.config.http_timeout).map_err(|_| CANNOT_MANAGE.to_string())
+    }
+
+    /// As [`Self::admin`], with the server's own words when it refuses.
+    fn operator(&self, value: &Value, timeout: Duration) -> Result<Value, String> {
         // Read the 64-hex operator token generated by `bfeserver` in `<state_root>/operator-token`.
-        let token = bfe_content::files::read_text(&self.token_path(), 8192)
-            .map_err(|_| "Cannot manage the hosted server".to_string())?;
+        let token = bfe_content::files::read_text(&self.token_path(), 8192).map_err(|_| CANNOT_MANAGE.to_string())?;
         let token = token.trim();
         if token.is_empty() {
-            return Err("Cannot manage the hosted server".to_string());
+            return Err(CANNOT_MANAGE.to_string());
         }
         // Serialize the JSON command payload and send `POST /admin` with `Authorization: Bearer <token>`.
-        let body = serde_json::to_vec(value)
-            .map_err(|_| "Cannot manage the hosted server".to_string())?;
+        let body = serde_json::to_vec(value).map_err(|_| CANNOT_MANAGE.to_string())?;
         let auth = format!("Bearer {token}");
         let headers = [
             ("Content-Type", "application/json"),
             ("Authorization", auth.as_str()),
         ];
-        let (status, resp_body) = loopback_http_request(
-            self.config.admin_port,
-            "POST",
-            "/admin",
-            &headers,
-            Some(&body),
-            self.config.http_timeout,
-        )
-        .map_err(|_| "Cannot manage the hosted server".to_string())?;
-
-        // Any non-2xx status maps to `"Cannot manage the hosted server"` (`if (!response.ok) throw Error(...)`).
-        if !(200..300).contains(&status) {
-            return Err("Cannot manage the hosted server".to_string());
+        let (status, reply) = loopback_http_request(self.config.admin_port, "POST", "/admin", &headers, Some(&body), timeout)
+            .map_err(|_| CANNOT_MANAGE.to_string())?;
+        let reply = serde_json::from_slice::<Value>(&reply).map_err(|_| CANNOT_MANAGE.to_string())?;
+        if (200..300).contains(&status) {
+            return Ok(reply);
         }
-        serde_json::from_slice(&resp_body)
-            .map_err(|_| "Cannot manage the hosted server".to_string())
+        Err(reply.get("error").and_then(Value::as_str).unwrap_or(CANNOT_MANAGE).to_string())
+    }
+
+    /// Changes the hosted server's battle: `step` is `skip`, `restart`, `previous`, `play` or
+    /// `queue` (the last two with the rotation entry to play), of the battle `seen`
+    /// ([`HostBattle::seen`]). A refusal is in the server's words.
+    pub fn change_battle(&self, step: &str, entry: Option<&str>, seen: &str) -> Result<Value, String> {
+        // The server reads the chosen battle's content before it answers.
+        let command = json!({ "action": "change-battle", "step": step, "entry": entry, "match": seen });
+        self.operator(&command, CHANGE_TIMEOUT)
+    }
+
+    /// Kicks a player from the connection numbered `connection` and from no later one.
+    pub fn kick_connection(&self, id: &str, connection: u32, reason: &str, seen: &str) -> Result<Value, String> {
+        if !is_hex_64_lower(id) {
+            return Err("Invalid player identity".to_string());
+        }
+        let reason: String = reason.chars().take(240).collect();
+        let command = json!({ "action": "kick", "id": id, "connection": connection, "reason": reason, "match": seen });
+        self.operator(&command, self.config.http_timeout)
     }
 
     /// Queries the hosted server's live status by calling `/admin` (`{"action": "status"}`) and,
@@ -1417,6 +1538,7 @@ impl HostController {
             .cloned()
             .unwrap_or_default();
         let transport = admin_val.get("transport").cloned();
+        let battle = admin_val.get("battle").and_then(HostBattle::from_status);
         let network = admin_val
             .get("network")
             .filter(|value| value.is_object())
@@ -1429,6 +1551,7 @@ impl HostController {
             .as_millis() as u64;
         let mut uptime = started_at.map(|s| now_ms.saturating_sub(s) / 1000);
 
+        let mut id = None;
         let mut name = None;
         let mut map = None;
         let mut map_name = None;
@@ -1440,6 +1563,7 @@ impl HostController {
 
         // Enrich with `GET /info` from the game port (`name`, `query`, `maxPlayers`, `uptime`, `battle`).
         if let Ok(info_val) = self.fetch_info_raw() {
+            id = info_val.get("id").and_then(Value::as_str).map(String::from);
             name = info_val
                 .get("name")
                 .and_then(Value::as_str)
@@ -1484,6 +1608,8 @@ impl HostController {
             active: true,
             starting,
             status: status_str,
+            id,
+            battle,
             pid,
             tick,
             started_at,
@@ -1825,7 +1951,7 @@ impl HostController {
     ///
     /// Removes `<state_root>/attach.json` once the stop command is accepted.
     pub fn stop(&self) -> Result<Value, String> {
-        let resp = self.request_stop()?;
+        let resp = self.request_stop(None)?;
         // The server answers before it has stopped: it still unregisters from the online directory and
         // closes its sessions, its `/admin` last. Wait for that (bounded), so a `status()` or `start()`
         // right after sees no server, not one about to vanish.
@@ -1835,11 +1961,22 @@ impl HostController {
         Ok(resp)
     }
 
+    /// [`Self::stop`] for a player who waits for it: an error when the server still answers after
+    /// the wait, as its ports are not free then.
+    pub fn shut_down(&self, seen: &str) -> Result<(), String> {
+        self.request_stop(Some(seen))?;
+        if self.wait_until_gone() { Ok(()) } else { Err("The previous server is still stopping. Try again in a moment.".into()) }
+    }
+
     /// Asks the hosted server to stop and clears the local attach state, without waiting for it to go:
     /// for a client that exits right after (nothing will start on its ports from here).
-    fn request_stop(&self) -> Result<Value, String> {
+    fn request_stop(&self, seen: Option<&str>) -> Result<Value, String> {
         // Send `{"action": "stop"}` over loopback `/admin` and clear the local attach state.
-        let resp = self.admin(&json!({ "action": "stop" }))?;
+        let mut command = json!({ "action": "stop" });
+        if let Some(seen) = seen {
+            command["match"] = json!(seen);
+        }
+        let resp = self.admin(&command)?;
         let _ = fs::remove_file(self.attach_path());
         if let Ok(mut guard) = self.state.lock() {
             guard.attached = None;
@@ -1940,7 +2077,7 @@ impl HostController {
             CloseChoice::StopAndQuit => {
                 // Stop the server (`host('stop')` in the desktop host) and allow the client to exit: the
                 // client is going, so it does not wait for the server to wind down.
-                let _ = self.request_stop();
+                let _ = self.request_stop(None);
                 Ok(true)
             }
             CloseChoice::Cancel => {
@@ -2351,6 +2488,44 @@ mod tests {
                 assert!(!serialized.contains("botHold"), "{serialized}");
                 assert!(odd.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL).get("botHold").is_none());
             }
+        }
+    }
+
+    #[test]
+    fn manage_server_reads_old_status_and_applies_rules_by_scenario_id() {
+        use bfe_online::gameplay_rules::Rule;
+        let mut status = json!({
+            "match":"round", "entry":"yard", "next":"yard",
+            "scenario":{"id":1}, "nextScenario":{"id":2}, "resumeScenario":{"id":1}
+        });
+        assert!(HostBattle::from_status(&status).unwrap().scenario.unwrap().gameplay_rules.is_empty());
+        let rule = Rule::ControllerAimAssist;
+        status["gameplayRules"] = json!({"1":{rule.key():false}, "2":{rule.key():true}});
+        let battle = HostBattle::from_status(&status).unwrap();
+        let wire = battle.clone().into_status(true);
+        assert_eq!(wire["once"], true);
+        assert_eq!(HostBattle::from_status(&wire).as_ref(), Some(&battle));
+        assert_eq!(battle.scenario, battle.resume_scenario);
+        assert!(!battle.scenario.unwrap().gameplay_rules[&rule]);
+        assert!(battle.next_scenario.unwrap().gameplay_rules[&rule]);
+        assert!(battle.previous_scenario.is_none());
+    }
+
+    // A rule the host turned on is one key of the server's config; none is written while off, so
+    // the options and the file are the ones of a host without the rules.
+    #[test]
+    fn gameplay_rules_reach_the_servers_config_only_when_on() {
+        use bfe_online::gameplay_rules::{Rule, Rules};
+        let config = |opts: &HostOptions| opts.to_server_config_json(Path::new("/e"), Path::new("/c"), 18461, DEFAULT_MASTER_URL);
+        let off = HostOptions::default();
+        assert!(!serde_json::to_string(&off).unwrap().contains("gameplayRules"));
+        for rule in Rule::ALL {
+            let on = HostOptions { gameplay_rules: Rules::from([rule]), ..HostOptions::default() };
+            let mut written = config(&on);
+            assert_eq!(written[rule.key()], json!(true));
+            written.as_object_mut().unwrap().remove(rule.key());
+            assert_eq!(written, config(&off));
+            assert_eq!(serde_json::from_str::<HostOptions>(&serde_json::to_string(&on).unwrap()).unwrap(), on);
         }
     }
 
@@ -2814,6 +2989,18 @@ mod tests {
         assert!(second_controller.ban(&valid_id, "griefing").is_ok());
         assert!(second_controller.unban(&valid_id, "").is_ok());
         assert!(second_controller.restart().is_ok());
+
+        // The running battle, the player's connection, and a refusal in the server's own words.
+        let status = second_controller.status();
+        let battle = status.battle.expect("battle");
+        assert_eq!((battle.seen.as_str(), battle.previous.as_deref(), battle.pending), ("m1", Some("nab1:rep:conquest"), false));
+        assert_eq!(status.id, Some("c".repeat(64)));
+        let player = &status.players[0];
+        assert_eq!((player.connection(), player.team(), player.score()), (Some(7), "Republic", Some((3, 1, 12))));
+        assert!(second_controller.change_battle("skip", None, "m1").is_ok());
+        assert_eq!(second_controller.change_battle("skip", None, "old").unwrap_err(), "That battle is over.");
+        assert!(second_controller.kick_connection(&valid_id, 7, "", "m1").is_ok());
+        assert_eq!(second_controller.kick_connection(&valid_id, 6, "", "m1").unwrap_err(), "That player has already left.");
 
         // Stop the server via `POST /admin {"action": "stop"}` and verify `<state_root>/hosting.log`
         // records the graceful shutdown and unregistration output.

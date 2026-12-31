@@ -105,6 +105,8 @@ pub const INPUT_LEN: usize = RINGS + 128 * R::WORDS;
 pub const WHITE: Color = [1.; 4];
 pub const SHADOW: Color = [0., 0., 0., 207. / 255.];
 pub const GREEN: Color = [32. / 255., 223. / 255., 32. / 255., 1.];
+/// Battlefront II's friendly blue (allies, friendly command posts and selection rings).
+pub const BLUE: Color = [1. / 255., 86. / 255., 213. / 255., 1.];
 pub const RED: Color = [223. / 255., 32. / 255., 32. / 255., 1.];
 pub const GRAY: Color = [192. / 255., 192. / 255., 192. / 255., 1.];
 pub const YELLOW: Color = [223. / 255., 223. / 255., 32. / 255., 1.];
@@ -278,6 +280,8 @@ pub struct HudModel {
     pub in_cockpit: bool,
     /// The gameplayTips setting: whether the control hints show. A craft's warnings always do.
     pub tooltips: bool,
+    /// Battlefront II uses blue rather than green for friendly units, posts and map rings.
+    pub friendly_blue: bool,
     radar: Vec<RadarState>,
     radar_icons: Vec<radar::Icon>,
 }
@@ -337,10 +341,23 @@ impl HudModel {
             prompt_age: 0.,
             in_cockpit: false,
             tooltips: true,
+            friendly_blue: false,
             radar: vec![RadarState::default(); MAX_UNITS + 1],
             radar_icons: Vec::with_capacity(450),
             stats_line: Label::default(),
             reticle_look: ReticleLook::default(),
+        }
+    }
+    pub(super) fn friendly_color(&self) -> Color {
+        if self.friendly_blue { BLUE } else { GREEN }
+    }
+    pub(super) fn relation_color(&self, n: f64) -> Color {
+        match n as u32 {
+            1 => self.friendly_color(),
+            2 => RED,
+            3 => YELLOW,
+            4 => WHITE,
+            _ => GRAY,
         }
     }
     // Loading-only methods. Text uses UTF-16 because bitmap lookup in Fonts.draw

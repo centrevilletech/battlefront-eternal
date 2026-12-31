@@ -342,6 +342,25 @@ fn the_wheel_scrolls_over_the_rows_and_over_the_bar() {
 }
 
 #[test]
+fn scenario_rule_buttons_stay_out_of_the_map_preview() {
+    for (size, preview) in [([640, 360], 390.), ([1280, 720], 640.)] {
+        let menu = Menu::new("eternal", size, 1.);
+        menu.root.set_active_screen("host".into());
+        let mp = menu.root.global::<MpModel>();
+        mp.set_host_active(true);
+        mp.set_scenario_open(true);
+        mp.set_host_focus(19);
+        mp.set_scenario_gameplay_rules(list(1, |_| "AIDE À LA VISÉE MANETTE : DÉSACTIVÉE (HÔTE)".into()));
+        let hit = menu.hit();
+        mp.on_scenario_gameplay_step(move |row, _| hit(row));
+        menu.wait(500);
+        let y = (0..size[1]).step_by(5).map(|y| y as f32)
+            .find(|&y| menu.row_at(110., y) == Some(0)).expect("the rule can be selected");
+        assert!(menu.edge(110., y, 1., 0.) < preview, "{size:?}: rule overlaps preview");
+    }
+}
+
+#[test]
 fn the_server_list_drags_and_the_keys_bring_the_selected_row_back() {
     for look in LOOKS {
         let menu = Menu::new(look, [1280, 800], 1.25);

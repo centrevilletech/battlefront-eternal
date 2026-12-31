@@ -49,7 +49,7 @@ pub(crate) fn ai_world_begin_swbf2(w: &mut World, _sectors: Option<&bfe_content:
     let (words, heap) = w.sim.calls.args();
     let input = AiWorldSetup::take(words, heap);
     let navigation = super::load::Navigation::read_swbf2(&input.navigation)?;
-    let crate::ai::nav::route::MapNavigation { common: nav, mut swbf2 } = navigation;
+    let crate::ai::nav::route::MapNavigation { common: nav, mut swbf2, .. } = navigation;
     if let Some(state) = &mut swbf2 {
         state.clearance.prepare();
         if let Some((epoch, order, flags)) = super::live::collision_snapshot(w) {
@@ -71,6 +71,7 @@ pub(crate) fn ai_world_begin_swbf2(w: &mut World, _sectors: Option<&bfe_content:
     let battle = w.ai.begin_swbf2(nav, &input.settings, &mut w.sim.strings, teams);
     battle.scopes_for_map = &super::scopes::Entries::SWBF2;
     battle.state.navigation.set_swbf2(swbf2.unwrap(), capacity, external);
+    if input.settings.enhanced { battle.state.navigation.nav.prepare_lanes(); }
     battle.navigation_posts = input.navigation.posts.iter().map(|row| row.post).collect();
     Ok(1)
 }
@@ -251,6 +252,7 @@ pub fn ai_world_activate_in(w:&mut World)->u32 {
                 battle.state.prepare_hints(|index|posts.get(index as usize).copied().flatten());
                 crate::units::f3::bind_ai_stream_in(&mut w.units,battle.stream_a,battle.runtime.random.weapon_stream());
                 if battle.runtime.core.options.bind.random_b {crate::units::f3::bind_ai_stream_in(&mut w.units,battle.stream_b,battle.runtime.random.command_stream());}
+                if battle.runtime.core.options.swbf2 { battle.voices.prepare_swbf2(&mut w.sim.strings); }
                 battle.activate();
 
                 battle.attach_initial(w,services.recon,services.queries);

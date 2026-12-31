@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-68`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-69`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -62,10 +62,110 @@ limit still applies. The existing `heroes` and
 `limit` query fields carry the effective Battlefront II overrides. There
 is no change to the handshake, match token, simulation or player input.
 
+The [optional gameplay rules](native-server.md#optional-gameplay-rules) that
+are on travel in the same query, one `<name>=1` each, in `/info`, the LAN reply,
+the directory listing and the `match` event. None is written while off.
+`padAimAssist` changes how a client turns right stick movement into a look
+direction. The input format, prediction and server hit tests stay the same.
+Preview 506 already reads this key, but requires a different
+simulation revision. A 506 client and a 507 server, or the reverse, cannot
+play together, whether the rule is on or off.
+
+NEXT on the results adds one optional message each way on the reliable
+`events` lane. After the `match` event of a battle that ended, and whenever the
+count changes, the server sends each player
+`{"type":"next-battle","match":TOKEN,"ready":1,"players":2,"counted":true,"pressed":false,"delayMs":9000,"loading":false}`:
+how many of the players waited for are ready, whether this player is one of
+them and has pressed, and whether the wait is over with the battle still
+loading. A client offers NEXT only after it has had one. It answers
+`{"type":"next-battle","match":TOKEN}`; the server ignores a press for any
+other match, a repeated one, and one from a player it does not wait for. When
+everyone is ready the server sends the same `match` event again with
+`delayMs` 3000, which clients already take as a shorter wait. A client or
+server without these messages ignores them, and changes battles on `match`
+alone.
+
 ## Simulation revisions
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Orbital strike droids after Preview 506.** In `bfe-sim-69`, a Battlefront II
+droid's destruct weapon uses the rounds named by `StrikeOrdnanceName` when
+the battle defines them. Otherwise it still uses `OrdnanceName`. This can
+change a mod's deployed weapon numbering and battle results. The stock
+droids and the wire layout are unchanged.
+
+**Space flags in a hangar after Preview 506.** In `bfe-sim-69`, in a Battlefront II space
+battle, a flag carried or dropped inside a hangar's landing region goes home
+at once, as in the original game. Before, it stayed with its pilot or lay in
+the hangar until its timer ran out. Classic and Enhanced play share the rule.
+Campaign missions do not have it. The wire layout is unchanged.
+
+**Shot notices after Preview 506.** From `bfe-sim-69`, a dedicated Battlefront II
+server sends one notice for all pellets of an infantry blast, and a copy in a
+later packet when there is room. The record layout is unchanged.
+
+**Conquest reinforcements in Battlefront after Preview 506.** From `bfe-sim-69`,
+Conquest Reinforcements also scales what both armies of a Battlefront (2004)
+battle start with, in Instant Action and on a server. At 100 percent the battle
+is as before, and its query leaves `reinf` out. The server owns the counts and
+clients show what it sends. No layout changed.
+
+**The Battlefront II squad button after Preview 506.** In `bfe-sim-69`, the
+`squadFollow` action calls the one friendly soldier in the player's sights, or
+dismisses him if he already follows that player. `squadAtEase` dismisses all of
+that player's followers. The client sends it once the button has been held for
+a second. The host picks the soldier and allows each player two followers. It
+ignores `squadMoveOut` and `squadHold`. In a seat, `squadFollow` calls bots
+aboard or sends out a full crew. Before, these actions gave the area orders of
+Battlefront (2004), whose rules are unchanged. No action, record or packet
+layout changed.
+
+**Battlefront II follow orders after Preview 506.** In `bfe-sim-69`, a bot
+keeps its active walk when asked again to follow the same live target. It
+still checks the target's position every half second. Battlefront (2004)
+and the wire format are unchanged.
+
+**Battlefront II ground movement after Preview 506.** In `bfe-sim-69`, Enhanced
+soldiers heading for a distant command post can use the shared barrier search
+allowance to find a way around an obstacle on the next leg. They wait
+in order for unfinished searches and check the detour for walls and drops.
+Classic, Battlefront (2004) and the wire layout are unchanged.
+
+**Enhanced attacks after Preview 506.** Revision `bfe-sim-69` also changes how
+Enhanced bots attack a command post, in both games:
+- When enemies stop soldiers on the usual way to a post, a small group goes
+  round by another way if the map has a reachable one worth the walk. The others
+  stay in front.
+- With one way in, soldiers gather short of it and push in together.
+- A post taken past an enemy keeps a few soldiers for 25 seconds while the
+  others go on. A post nobody is seen to defend draws fewer of the team.
+
+Bots use only what soldiers of their own side saw. Classic play, mission
+rules on who takes posts, player orders and the wire layout are unchanged.
+
+**Mission setup errors after Preview 506.** From `bfe-sim-69`, a script error
+while a Battlefront II mission sets up ends that setup function only, and the
+mission goes on with what it had set up ([scripts.md](scripts.md)). Before, it
+ended in a draw. The wire layout is unchanged.
+
+**Players a script brings in after Preview 506.** From `bfe-sim-69`, a
+Battlefront II mission script can bring in a player who has chosen his class and
+waits, at a point of its own, as it could a bot. Before, it could not, and he
+waited forever where his team had no post. The wire layout is unchanged.
+
+**Captured posts in scripts after Preview 506.** From `bfe-sim-69`, a
+Battlefront II mission script learns of a captured or neutralized command post
+by the post's name, as in the original game, and can compare it with the post
+it chose. Before, it received an object, and a mission that made the comparison
+never counted a capture. The wire layout is unchanged.
+
+**Soldiers at damage regions after Preview 506.** From `bfe-sim-69`, a
+Battlefront II damage region tests a soldier as a sphere about the middle of his
+body, as in the original game: it reaches 0.46 m under the feet of a standing
+soldier. Before, the sphere was about his feet and reached 1.3 m under them,
+through the floor above a region. The wire layout is unchanged.
 
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
@@ -584,6 +684,8 @@ controls the Spy's energy use, concealment and visibility to bots. An
 optional snapshot field (`CLOAK`, kind 41, revision 1) carries each affected
 soldier's slot, life generation, fade level and active and hidden flags.
 An empty page clears stale entries when a soldier becomes visible again.
+The active flag is set from the press itself, so clients play the device's
+fire sound and clip for other soldiers when it goes from clear to set.
 Update clients and dedicated servers together.
 
 **Locking on.** Revision `bfe-sim-56` changes how both games find and keep a target.

@@ -150,6 +150,10 @@ pub(in crate::app::battle) fn phase(
     }
 }
 
+/// The shortest wait for an online server's next battle that leaves the statistics time enough
+/// after the game's own 8.6 s of result.
+const FULL_RESULT_WAIT_MS: f64 = 20_000.;
+
 /// The end display of a decided battle: the player's result and the seconds since the battle tick
 /// `decided` (the earliest one that showed the result) at `fraction` of the next tick.
 pub(in crate::app::battle) fn end_show(
@@ -169,7 +173,8 @@ pub(in crate::app::battle) fn end_show(
     };
     let fraction = if fraction.is_finite() { fraction.clamp(0., 1.) } else { 0. };
     let age = (observed.tick.saturating_sub(decided) as f32 + fraction) / 60.;
-    Some(EndShow { won, age })
+    let short = receiver.next_match.as_ref().is_some_and(|next| next.wait < FULL_RESULT_WAIT_MS);
+    Some(EndShow { won, age, short })
 }
 
 fn audience(team: Option<i32>) -> Audience {
@@ -484,6 +489,7 @@ pub(super) fn observed<R>(
             Some(Contact {
                 yaw: Some(sample(b.before.yaw, b.now.yaw)),
                 post_number: None,
+                post_attacker: None,
                 subject: subject(b),
                 team: b.team,
                 map: point(projection, b.before.position, b.now.position),
@@ -499,6 +505,7 @@ pub(super) fn observed<R>(
             Contact {
                 yaw: Some(Sample::steady(crate::online::hulls::hull_heading(row) as f32)),
                 post_number: None,
+                post_attacker: None,
                 subject: Subject { id, generation },
                 team,
                 map: point(projection, at, at),
@@ -508,14 +515,14 @@ pub(super) fn observed<R>(
         }))
         // The mission's command posts ride the same list, under their own icon name.
         .chain(
-            hud.post_meta
-                .iter()
-                .filter(|m| m.active && m.mapped && !hide_map && !observed.posts_hidden)
-                .map(|m| {
+            hud.map_posts()
+                .filter(|(m, _)| m.active && m.mapped && !hide_map && !observed.posts_hidden)
+                .map(|(m, post_attacker)| {
                     let at = [m.position[0] as f32, m.position[2] as f32];
                     Contact {
                         yaw: None,
                         post_number: m.map_number,
+                        post_attacker,
                         icon_scale: 1.,
                         subject: Subject { id: m.id as u32, generation: 0 },
                         team: m.team,
@@ -851,6 +858,7 @@ pub(super) fn observed<R>(
         teams,
         // The seated soldier's own instruments give way to the hull's.
         body: if vehicle.is_some() { None } else { body },
+        health_tick: (receiver.mission.is_some() && recon.is_none()).then_some(receiver.own.tick as u32),
         hurt_at: observed.hurt_at.filter(|_| recon.is_none()),
         vehicle,
         aim,
@@ -862,6 +870,7 @@ pub(super) fn observed<R>(
         systems: &systems,
         objectives: &objectives,
         timers: timer.as_slice(),
+        end_timer: observed.end_timer.map(|t| EndTimer { victory: t.wins(team), due: t.due.unwrap_or(observed.tick.saturating_add(t.left)) }),
         events: &events,
         scores: &scores,
         leaving: observed.leaving,
@@ -1632,6 +1641,11 @@ mod tests {
             crew[r::SEAT_VEHICLE_ID] = 7.;
             crew[r::SEAT_VEHICLE_GENERATION] = 3.;
             receiver.insert_fact(k::SOLDIER, crew);
+            // A network battle: his health is of his newest correction, not of the battle's clock.
+            receiver.own.tick = 40.;
+            let team = |name: &str| bfe_sim::wire::mission::Team { name: name.into(), icons: Vec::new(), classes: Vec::new() };
+            let roster = bfe_sim::wire::mission::Roster { teams: [team("rep"), team("cis")] };
+            receiver.mission = Some(Box::new(crate::online::mission::Mission::new(&roster, |_| None)));
 
             for (large, viewer_yaw, expected_forward) in [
                 (true, FRAC_PI_2, large_forward),
@@ -1643,7 +1657,7 @@ mod tests {
                 }
                 let obs = Observation {
                     admission: std::sync::Arc::new(mission::Admission { teams: Default::default() }),
-                    tick: 1,
+                    tick: 43,
                     score: bfe_sim::battle::script::MissionScore {
                         script_tick: 1,
                         teams: [0, 0],
@@ -1665,6 +1679,7 @@ mod tests {
                     class_room: Default::default(),
                     specialists: Default::default(),
                     timer: None,
+                    end_timer: None,
                     bodies: vec![mission::Body {
                         life: bfe_sim::units::infantry::contact::LifeId { slot: 1, slab: 0, generation: 1 },
                         team: 1,
@@ -1722,6 +1737,7 @@ mod tests {
                     0.,
                     |_, _| false,
                     |view| {
+                        assert_eq!((view.tick, view.health_tick), (43, Some(40)));
                         let contact = view
                             .contacts
                             .iter()

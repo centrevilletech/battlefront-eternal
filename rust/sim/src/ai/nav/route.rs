@@ -1,5 +1,7 @@
 //! Navigation assets held for the admitted battle.
 use super::{
+    lanes::{Graph, Lane, Lanes, Survey},
+    math::Vec3,
     swbf2::{self, Swbf2Nav},
     Nav, PlannerOptions,
 };
@@ -49,6 +51,8 @@ impl RouteQuery {
 pub struct MapNavigation {
     pub common: Nav,
     pub swbf2: Option<Box<Swbf2Nav>>,
+    /// The Enhanced AI's ways to a post, in a battle that has it.
+    lanes: Option<Box<Lanes>>,
 }
 
 impl From<Nav> for MapNavigation {
@@ -56,6 +60,7 @@ impl From<Nav> for MapNavigation {
         Self {
             common,
             swbf2: None,
+            lanes: None,
         }
     }
 }
@@ -104,8 +109,47 @@ impl MapNavigation {
         Ok(Self {
             common,
             swbf2: Some(Box::new(state)),
+            lanes: None,
         })
     }
+    fn planning_graph(&self) -> Option<Graph<'_>> {
+        match &self.swbf2 {
+            Some(state) => state.graph.as_ref().map(Graph::Swbf2),
+            None => self.common.graph.as_ref().map(Graph::Swbf1),
+        }
+    }
+
+    /// Reserve the lane search for this map's graph, before the battle starts.
+    pub fn prepare_lanes(&mut self) {
+        self.lanes = self.planning_graph().map(|graph| Box::new(Lanes::new(graph)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_lanes(&mut self) { self.lanes = None; }
+
+    /// Search the ways to `goal` that keep clear of `places`. False without a graph that knows the goal.
+    pub fn survey(&mut self, goal: Vec3, places: &[Vec3], friends: &[Vec3]) -> bool {
+        let Some(mut lanes) = self.lanes.take() else { return false };
+        let found = self.planning_graph().is_some_and(|graph| lanes.survey(graph, &Survey { goal, places, friends, mask: 1 }));
+        self.lanes = Some(lanes);
+        found
+    }
+
+    /// The last survey's way from a point ([`Lanes::lane`]).
+    pub fn lane(&self, from: Vec3) -> Option<Lane> {
+        self.lanes.as_ref()?.lane(self.planning_graph()?, from)
+    }
+
+    /// The height the planning graph gives the floor a point is on ([`Graph::floor`]).
+    pub fn floor(&self, point: Vec3) -> f64 {
+        self.planning_graph().map_or(point.y, |graph| graph.floor(point))
+    }
+
+    /// The last survey's place to gather, for a soldier at `from` ([`Lanes::rally`]).
+    pub fn rally(&self, from: Vec3, back: f64) -> Option<Vec3> {
+        self.lanes.as_ref()?.rally(self.planning_graph()?, from, back)
+    }
+
     // ----- 2005 navigation controls -----
 
     pub fn prepare_owned(&mut self) {
@@ -113,6 +157,7 @@ impl MapNavigation {
         let barriers_len = self.common.barriers.list.len();
         if let Some(state) = self.swbf2.as_mut() {
             state.barrier_search.reserve_local(barriers_len);
+            state.exits.reserve_local(barriers_len);
             if let Some(graph) = state.graph.as_mut() {
                 graph.prepare_scratch();
             }
@@ -129,6 +174,7 @@ impl MapNavigation {
 
     pub(super) fn clear_order_path(&mut self, control: usize) {
         if let Some(state) = &mut self.swbf2 {
+            state.exits.forget(control);
             if let Some(slot) = state.orders.get_mut(control) {
                 if let Some((path, _)) = slot.take() {
                     self.common.store.release(path);

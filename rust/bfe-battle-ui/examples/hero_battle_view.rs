@@ -77,6 +77,7 @@ fn main() {
     let contacts = [Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject {
             id: 27,
@@ -137,6 +138,7 @@ fn main() {
         contacts: &contacts,
         objectives: &objectives,
         timers: &timers,
+        end_timer: None,
         events: &events,
         scores: &scores,
         leaving: false,

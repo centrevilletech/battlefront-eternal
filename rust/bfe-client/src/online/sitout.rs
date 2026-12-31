@@ -141,9 +141,11 @@ impl SitOut {
             if let Err(error)=record.board(board){eprintln!("Score recording stopped: {error}");self.recording=None;}
         }
         let now = self.client.endpoint.now();
-        if self.probe.is_none() {
-            if let Some(next) = &self.client.lobby.next {
-                if now >= next.ready_at {
+        // Once a changed server is being asked for its current battle, that answer is waited for.
+        if self.changed_at.is_none() {
+            if let Some(next) = &mut self.client.lobby.next {
+                // Asked anew when the server announces another battle in this one's place.
+                if next.ask(now) {
                     self.probe = Some(Probe::start(self.target.clone(), next.query.clone()));
                 }
             } else if self.client.changed() {

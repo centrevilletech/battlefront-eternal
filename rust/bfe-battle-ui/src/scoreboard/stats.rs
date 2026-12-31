@@ -696,6 +696,22 @@ pub trait ScoreboardPort {
     fn restart(&mut self) -> bool {
         true
     }
+
+    /// What an online battle's results say of the next one; none in a battle of one's own.
+    /// `DONE` is then `NEXT`, and only the player presses it: the idle timer does not.
+    fn next(&self) -> Option<&NextFoot> {
+        None
+    }
+}
+
+/// The foot of an online battle's results.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NextFoot {
+    /// The button's word, shown while `press`.
+    pub label: String,
+    /// Who is ready, how long it takes, or what is loading.
+    pub text: String,
+    pub press: bool,
 }
 
 /// Self-contained implementation of `ScoreboardPort` backed by a slice of `CharacterStatsEntry`
@@ -709,6 +725,8 @@ pub struct WorldScoreboardPort {
     pub human_team: i32,
     pub state: MatchStateFlags,
     pub can_restart: bool,
+    /// The foot of an online battle's results ([`ScoreboardPort::next`]).
+    pub next: Option<NextFoot>,
     pub restarted_count: usize,
     pub class_labels: BTreeMap<String, String>,
     pub weapon_labels: BTreeMap<String, String>,
@@ -739,6 +757,7 @@ impl WorldScoreboardPort {
             human_team: 1,
             state: MatchStateFlags::default(),
             can_restart: true,
+            next: None,
             restarted_count: 0,
             class_labels: BTreeMap::new(),
             weapon_labels: BTreeMap::new(),
@@ -843,12 +862,16 @@ impl ScoreboardPort for WorldScoreboardPort {
         self.state
     }
 
+    fn next(&self) -> Option<&NextFoot> {
+        self.next.as_ref()
+    }
+
     fn can_restart(&self) -> bool {
-        self.can_restart
+        self.next.as_ref().map_or(self.can_restart, |next| next.press)
     }
 
     fn restart(&mut self) -> bool {
-        if !self.can_restart {
+        if !self.can_restart() {
             return false;
         }
         self.restarted_count += 1;

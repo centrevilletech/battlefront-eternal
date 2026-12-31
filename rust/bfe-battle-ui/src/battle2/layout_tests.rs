@@ -43,6 +43,43 @@ fn radar() -> (Screens, OwnedUiSurface, BattleView<'static>) {
 }
 
 #[test]
+fn hero_drain_between_health_corrections_does_not_refresh_the_damage_rim() {
+    let (mut screens, mut surface, mut view) = radar();
+    surface.textures.insert("scope".into(), 907);
+    view.aim.visible = false;
+    view.aim.scope = Some("scope");
+    // Online the hero can have the trooper role. Acknowledgements advance the
+    // battle every tick, health arrives every third tick, and one packet is lost.
+    let mut draw = |tick: u32, hit, loss| {
+        let correction = match tick / 3 * 3 {
+            6 => 3,
+            at => at,
+        };
+        view.tick = tick;
+        view.health_tick = Some(correction);
+        view.hurt_at = hit;
+        let health = &mut view.body.as_mut().unwrap().health;
+        health.maximum = 1200.;
+        health.value = Sample::steady(1200. - correction as f32 / 6. - loss);
+        surface.batch.begin();
+        screens.draw(&mut surface, &view, [1920., 1080.], 0.);
+        let rim = &surface.batch.draws[1];
+        if rim.texture != surface.solid || rim.mask != 0 {
+            return 0.;
+        }
+        surface.batch.tint[(rim.first / 6 + 1) * 16 + 3]
+    };
+    for tick in 0..=12 {
+        assert_eq!(draw(tick, None, 0.), 0., "tick {tick}");
+    }
+    // A confirmed hit can precede the next correction, even when a kill heals the loss.
+    assert_eq!(draw(13, Some(13), 0.), 0.38);
+    assert_eq!(draw(32, Some(13), 0.), 0.19);
+    assert_eq!(draw(43, Some(13), 0.), 0.);
+    assert_eq!(draw(45, None, 1100.), 0.38, "unreported damage at low health");
+}
+
+#[test]
 fn incoming_hits_hold_one_fading_rim_above_the_scope_and_below_instruments() {
     let (mut screens, mut surface, mut view) = radar();
     surface.textures.insert("scope".into(), 907);
@@ -86,6 +123,7 @@ fn neutral_fighter_icons_stay_grey_on_the_radar_and_chart() {
     let (mut screens, mut surface, base) = radar();
     let contacts = [Contact {
         yaw: Some(Sample::steady(0.)), post_number: None, subject: Subject::default(),
+        post_attacker: None,
         team: 0, map: [Sample::steady(0.51); 2], icon: "contact", icon_scale: 1.,
     }];
     let view = BattleView { contacts: &contacts, ..base };
@@ -105,6 +143,7 @@ fn radar_preserves_class_icon_size_with_bounded_fallbacks() {
         let contacts = [Contact {
             yaw: None,
             post_number: None, subject: Subject::default(), team: base.team,
+            post_attacker: None,
             map: [Sample::steady(0.51); 2], icon: "contact", icon_scale,
         }];
         let view = BattleView { contacts: &contacts, ..base };
@@ -122,6 +161,7 @@ fn the_contact_limit_applies_inside_the_visible_circle() {
     let near = Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: 12,
@@ -184,6 +224,7 @@ fn the_map_contacts_and_north_turn_under_the_upright_cone() {
     let contact = Contact {
         yaw: Some(Sample::steady(FRAC_PI_2)),
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: 12,
@@ -277,6 +318,7 @@ fn moving_ally_turns_through_north_on_the_radar_and_chart() {
     let contact = Contact {
         yaw: Some(Sample { previous: 3. * FRAC_PI_4, current: -3. * FRAC_PI_4 }),
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: view.team,
@@ -307,6 +349,7 @@ fn the_cone_stays_inside_the_radar_and_contacts_keep_their_color() {
     let contacts = [Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: 12,
@@ -1449,6 +1492,7 @@ fn command_posts_show_on_the_small_map_and_far_ones_rest_on_its_rim() {
     let post = |team, x| Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team,
@@ -1483,6 +1527,35 @@ fn command_posts_show_on_the_small_map_and_far_ones_rest_on_its_rim() {
     assert_eq!(tint(marks[1]), other[..3]);
     // Nobody holds the third.
     assert_eq!(tint(marks[2]), [1., 1., 1.]);
+
+    // The same warning on the local and expanded maps. The first post is
+    // being neutralised, the second is quiet, the third is being captured.
+    let changing = [
+        Contact { post_attacker: Some(12), ..points[0] },
+        points[1],
+        Contact { post_attacker: Some(7), ..points[2] },
+    ];
+    for large in [false, true] {
+        if large { screens.toggle_map(); }
+        for (tick, fraction, contacts, peak) in [
+            (60, 0., &changing, false),
+            (67, 0.5, &changing, true),
+            (75, 0., &changing, false),
+            (127, 0.5, &points, false),
+        ] {
+            view.tick = tick;
+            view.contacts = contacts;
+            surface.batch.begin();
+            screens.draw(&mut surface, &view, [1024., 768.], fraction);
+            let colours: Vec<_> = surface.batch.draws.iter().filter(|d| d.texture == 971)
+                .flat_map(|d| d.first / 6..(d.first + d.count) / 6)
+                .map(|q| &surface.batch.tint[q * 16..q * 16 + 3]).collect();
+            assert_eq!(colours.len(), 3);
+            assert_eq!(colours[0], if peak { &other[..3] } else { &own[..3] });
+            assert_eq!(colours[1], &other[..3]);
+            assert_eq!(colours[2], if peak { &own[..3] } else { &[1., 1., 1.] });
+        }
+    }
 }
 
 #[test]
@@ -2129,6 +2202,52 @@ fn the_hero_offer_shows_the_games_two_lines_and_its_seconds() {
         screens.draw(&mut surface, &view, [1024., 768.], 0.);
         assert_eq!(glyphs(&surface) - without, "You may weave as Linden".len() + "Press [W] or [X]".len() + "27".len());
     }
+}
+
+// The game's end timer groups: the words beside the clock, the group of the player's own side only,
+// whole seconds rounded down.
+#[test]
+fn the_end_timer_shows_the_words_and_clock_of_the_players_side() {
+    let glyphs = |s: &OwnedUiSurface| s.batch.draws.iter().filter(|d| d.texture == 1).map(|d| d.count / 6).sum::<usize>();
+    let group = |name: &str, words: &str, color: &str| format!(r#"{{"name":"group","values":["{name}Group"],"children":[
+        {{"name":"position","values":[580,90]}},
+        {{"name":"text","values":["{name}words"],"children":[{{"name":"text","values":["{words}"]}},{{"name":"EventEnable","values":["{name}"]}}]}},
+        {{"name":"text","values":["{name}"],"children":[{{"name":"EventNumber","values":["{name}"]}},{{"name":"EventEnable","values":["{name}"]}},
+            {{"name":"position","values":[0,20]}},{{"name":"color","values":[{color}]}}]}}]}}"#);
+    let hud = format!(r#"{{"file":"1playerhud","entries":[{},{},{}]}}"#, group("victorytimer", "loom.winning", "0,0,255"), group("defeattimer", "loom.losing", "255,0,0"),
+        group("objectivetimer", "", "255,255,255"));
+    let mut catalog = Catalog::default();
+    catalog.layout = Layout::read(hud.as_bytes(), br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+    catalog.push_language([("loom.winning", "Woven in"), ("loom.losing", "Unravels in")]);
+    let (mut screens, mut surface) = (Screens::new(catalog), OwnedUiSurface::default());
+    let base = super::screens_tests::view();
+    let mut draw = |end_timer| {
+        surface.batch.begin();
+        screens.draw(&mut surface, &BattleView { end_timer, ..base }, [1024., 768.], 0.);
+        let last = surface.batch.count.saturating_sub(1) * 16;
+        (glyphs(&surface), [surface.batch.tint[last], surface.batch.tint[last + 2]])
+    };
+    let (without, _) = draw(None);
+    let letters = |words: &str| words.chars().filter(|c| *c != ' ').count();
+    for (victory, words, color) in [(true, "Woven in", [0., 1.]), (false, "Unravels in", [1., 0.])] {
+        for (left, clock) in [(1_199, "0:19"), (30, "0:00"), (0, "0:00")] {
+            let (drawn, tint) = draw(Some(EndTimer { victory, due: base.tick + left }));
+            let more = drawn - without;
+            assert!(more == words.len() + clock.len() || more == letters(words) + clock.len(), "{words} {clock}: {more} glyphs");
+            assert_eq!(tint, color, "{words}: the clock in its group's colour");
+        }
+    }
+
+    // A second clock at the same location needs its own row, but only for its audience.
+    let at = |screens: &mut Screens, surface: &mut OwnedUiSurface, audience| {
+        let timers = [Timer { audience, name: Caption::Literal("Time"), due: 600 }];
+        let view = BattleView { timers: &timers, end_timer: Some(EndTimer { victory: true, due: 300 }), ..base };
+        surface.batch.begin();
+        screens.draw(surface, &view, [1024., 768.], 0.);
+        plane_corner(surface, surface.batch.count - 1, 0)[1]
+    };
+    let alone = at(&mut screens, &mut surface, Audience::Team(2));
+    assert!(at(&mut screens, &mut surface, Audience::All) > alone);
 }
 
 // Show Player Names: a player's name over the player's soldier, with the game's
@@ -3320,6 +3439,7 @@ fn headset_radar_marks_the_disc_and_contacts_without_changing_the_mission_batch(
         let contact = Contact {
             yaw: None,
             post_number: None,
+            post_attacker: None,
             icon_scale: 1.,
             subject: Subject::default(),
             team: 12,
@@ -3355,6 +3475,7 @@ fn tactical_map_toggles_in_ground_and_space_battles_without_rotating_or_zooming_
         let contact = Contact {
             yaw: None,
             post_number: None,
+            post_attacker: None,
             icon_scale: 1.,
             subject: Subject::default(), team: base.team,
             map: [0.9, 0.5].map(Sample::steady), icon: "contact",

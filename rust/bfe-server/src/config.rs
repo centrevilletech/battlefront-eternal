@@ -5,6 +5,7 @@ use bfe_content::files::DirFiles;
 use bfe_content::layout::{family_dir, is_swbf2_marked_dir};
 use bfe_content_native::fingerprint;
 use bfe_family::{swbf2, GameFamily};
+use bfe_online::gameplay_rules::{self, Rule};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -341,8 +342,9 @@ pub struct ServerConfig {
     pub distance_pilot: bool,
     /// Resolved by the operator when loading this configuration.
     pub replay_directory: Option<PathBuf>,
-    /// Allow optional controller reticle slowdown for this server's matches.
-    pub pad_aim_assist: bool,
+    /// The optional gameplay rules turned on for this server's battles, each a switch of its
+    /// own name in `config.json`; a playlist entry may choose differently.
+    pub gameplay_rules: gameplay_rules::Rules,
     /// UDP game port and `/info` HTTP port (`config.gamePort ?? 18451`).
     pub game_port: Option<u16>,
     /// Optional bind address for the UDP game port and `/info` HTTP listener (`config.bind ?? null`).
@@ -436,7 +438,7 @@ impl Default for ServerConfig {
             enforce_view_limits: false,
             distance_pilot: false,
             replay_directory: None,
-            pad_aim_assist: false,
+            gameplay_rules: Default::default(),
             game_port: None,
             bind: None,
             discovery: true,
@@ -698,9 +700,7 @@ impl ServerConfig {
         if let Some(b) = flag("showNames", &mut bad) {
             cfg.show_names = b;
         }
-        if let Some(b) = flag("padAimAssist", &mut bad) {
-            cfg.pad_aim_assist = b;
-        }
+        cfg.gameplay_rules = Rule::ALL.into_iter().filter(|rule| flag(rule.key(), &mut bad) == Some(true)).collect();
         cfg.ai_difficulty = match text("aiDifficulty", &mut bad) {
             Some(tier) if matches!(tier.as_str(), "easy" | "medium" | "hard") => Some(tier),
             Some(tier) => {
@@ -792,7 +792,6 @@ impl ServerConfig {
             "enforceViewLimits",
             "distancePilot",
             "showNames",
-            "padAimAssist",
             "aiDifficulty",
             "aiUnitsPerTeam",
             "password",
@@ -812,6 +811,7 @@ impl ServerConfig {
             "allowClientMods",
         ]
         .into_iter()
+        .chain(Rule::ALL.map(Rule::key))
         .collect();
         for (k, v) in obj {
             if !known.contains(k.as_str()) && !crate::trust::SETTINGS.contains(&k.as_str()) {
@@ -977,8 +977,8 @@ impl ServerConfig {
         if !self.show_names {
             map.insert("showNames".to_string(), Value::Bool(false));
         }
-        if self.pad_aim_assist {
-            map.insert("padAimAssist".to_string(), Value::Bool(true));
+        for rule in &self.gameplay_rules {
+            map.insert(rule.key().to_string(), Value::Bool(true));
         }
         if let Some(tier) = &self.ai_difficulty {
             map.insert("aiDifficulty".to_string(), Value::String(tier.clone()));
@@ -1227,7 +1227,9 @@ pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
         }
     }
     let mut out = query.to_string();
-    if config.pad_aim_assist { out.push_str("&padAimAssist=1"); }
+    for rule in gameplay_rules::effective(&config.gameplay_rules, config.active_scenario().map(|own| &own.gameplay_rules)) {
+        out.push_str(&format!("&{}=1", rule.key()));
+    }
     // A Battlefront II battle's spawn wave seconds, when not the game's 15.
     if mode.is_some() && config.spawn_wave != DEFAULT_SPAWN_WAVE { out.push_str(&format!("&wave={}", config.spawn_wave)); }
     // Spawn protection in whole seconds, for a battle of either game; left out while off.
@@ -1247,6 +1249,7 @@ pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
     }
     let (time, limit, reinforcements) = match mode {
         Some("con" | "conquest") => (rules.conquest_timer, None, rules.conquest_reinforcements.filter(|pct| *pct != 100)),
+        None => (None, None, rules.conquest_reinforcements.filter(|pct| *pct != 100)),
         Some("ctf" | "1flag") => (rules.ctf_timer, rules.ctf_score, None),
         Some("eli") => (None, rules.hero_assault_score, None),
         Some("xl") => (None, rules.xl_score, None),
@@ -1703,6 +1706,25 @@ impl ServerConfig {
         check_content_held(&self.data, &self.mods_path(), &self.rotation, &self.ai, self.gate)
     }
 
+    /// [`Self::check_held`] of the first battle alone: a later entry that broke is found when its
+    /// own turn comes, and does not keep this one from being played.
+    pub fn check_first_held(&self) -> Result<(CheckedContent, Option<bfe_content::mods::OverlayHold>), String> {
+        let first = self.rotation.iter().take(1).cloned().collect();
+        let alone = Self { rotation: first, scenarios: Default::default(), ..self.clone() };
+        let (mut checked, hold) = alone.check_held()?;
+        checked.rotation = self.rotation.iter().map(|entry| played_entry(&self.data, entry)).collect();
+        Ok((checked, hold))
+    }
+
+    /// Whether this server can play `entry` now, checked as the start of its battle checks it.
+    pub fn check_entry(&self, entry: &str) -> Result<(), String> {
+        if !valid_playlist_entry(entry) {
+            return Err("That is not a battle this server knows.".into());
+        }
+        let alone = Self { rotation: vec![entry.to_string()], scenarios: Default::default(), ..self.clone() };
+        crate::local_server::check_world(alone)
+    }
+
     /// A dedicated server must not silently host the stock game in place of the
     /// configured mods. Check for an incompatible stack before rotation_mods
     /// filters it out, then check for pending updates to individual mods.
@@ -2008,13 +2030,14 @@ mod tests {
         }})).unwrap();
         assert_eq!(ServerConfig::from_json_value(&config.to_json_value()).unwrap().mode_rules, config.mode_rules);
         let q = |query: &str| with_ai_settings(query, &config);
-        assert_eq!(q("?map=nab2&side=rep&ai=enhanced&seed=1"), "?map=nab2&side=rep&ai=enhanced&seed=1&bots=12");
+        assert_eq!(q("?map=nab2&side=rep&ai=enhanced&seed=1"), "?map=nab2&side=rep&ai=enhanced&seed=1&bots=12&reinf=150");
         assert_eq!(q("?map=swbf2/kas2&side=rep&ai=enhanced&seed=1&mode=con"), "?map=swbf2/kas2&side=rep&ai=enhanced&seed=1&mode=con&bots=20&time=15&reinf=150");
         assert_eq!(q("?map=swbf2/spa6&side=rep&ai=enhanced&seed=1&mode=ass"), "?map=swbf2/spa6&side=rep&ai=enhanced&seed=1&mode=ass&bots=12&limit=250");
         assert_eq!(q("?map=swbf2/geo1&side=rep&ai=enhanced&seed=1&mode=hunt"), "?map=swbf2/geo1&side=rep&ai=enhanced&seed=1&mode=hunt&bots=12&time=5&limit=40");
         assert_eq!(q("?map=swbf2/tat2&side=all&ai=enhanced&seed=1&mode=eli"), "?map=swbf2/tat2&side=all&ai=enhanced&seed=1&mode=eli&bots=12");
-        // The battle's own count (100 %) writes nothing; a bad value is refused.
+        // The battle's own count (100 %) writes nothing in either game; a bad value is refused.
         let own = ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"conquestReinforcements": 100}})).unwrap();
+        assert_eq!(with_ai_settings("?map=nab2&side=rep&ai=enhanced&seed=1", &own), "?map=nab2&side=rep&ai=enhanced&seed=1");
         assert_eq!(with_ai_settings("?map=swbf2/kas2&mode=con", &own), "?map=swbf2/kas2&mode=con");
         assert!(ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"huntScore": 0}})).is_err());
         assert!(ServerConfig::from_json_value(&serde_json::json!({"modeRules": 3})).is_err());
@@ -2031,6 +2054,52 @@ mod tests {
         for query in ["?map=nab2", "?map=swbf2/kas2&mode=con"] {
             assert_eq!(with_ai_settings(query, &on), format!("{query}&padAimAssist=1"));
             assert_eq!(with_ai_settings(query, &ServerConfig::default()), query);
+        }
+    }
+
+    // Off writes nothing: the file and the battle query are the ones of a server without the
+    // rules. On is one key in each, whatever bots the server fields, and a playlist entry's
+    // own choice is for its battle only.
+    #[test]
+    fn gameplay_rules_are_off_unless_set_and_do_not_depend_on_the_bots() {
+        for rule in Rule::ALL {
+            let key = rule.key();
+            for ai in ["classic", "enhanced", "off"] {
+                let read = |on: Value| ServerConfig::from_json_value(&json!({"ai": ai, key: on})).unwrap();
+                let absent = ServerConfig::from_json_value(&json!({"ai": ai})).unwrap();
+                let (off, on) = (read(json!(false)), read(json!(true)));
+                assert_eq!(off.to_json_value().to_string(), absent.to_json_value().to_string());
+                assert!(absent.to_json_value().get(key).is_none());
+                assert!(on.unknown_settings().is_empty());
+                assert_eq!(ServerConfig::from_json_value(&on.to_json_value()).unwrap().gameplay_rules, on.gameplay_rules);
+                for query in ["?map=nab2&match=1", "?map=swbf2/kas2&mode=con&match=1"] {
+                    assert_eq!(with_ai_settings(query, &off), with_ai_settings(query, &absent));
+                    assert_eq!(with_ai_settings(query, &on), format!("{query}&{key}=1"));
+                }
+            }
+            let mut config = ServerConfig::from_json_value(&json!({
+                key: true, "rotation": ["swbf2/yard:cw:con", "swbf2/yard:cw:con", "swbf1/hill:rep:conquest"],
+                "rotationScenarios": {
+                    "swbf2/yard:cw:con": [{"id": 1, "gameplayRules": {key: false}}, null],
+                    "swbf1/hill:rep:conquest": [{"id": 2, "gameplayRules": {key: true}}]
+                }
+            })).unwrap();
+            for host in [true, false] {
+                if !host { config.gameplay_rules.clear(); }
+                let mut config = ServerConfig::from_json_value(&config.to_json_value()).unwrap();
+                for on in [false, host, true, false] {
+                    assert_eq!(with_ai_settings("?map=yard", &config).contains(key), on);
+                    config.rotate_to(1);
+                }
+            }
+            // The LAN reply carries the query's first 128 characters: a rule is within them on the
+            // longest map name with every other setting on.
+            let full = ServerConfig::from_json_value(&json!({key: true, "friendlyFire": false, "spawnWave": 30, "spawnProtection": 10})).unwrap();
+            let query = query_for_rotation(&format!("swbf2/{}:gcw:1flag", "m".repeat(32)), "enhanced").unwrap();
+            let query = with_ai_settings(&with_friendly_fire(&query, false), &full);
+            assert!(gameplay_rules::in_query(&query[..query.len().min(128)]).contains(&rule), "{query}");
+            assert!(ServerConfig::from_json_value(&json!({"rotation": ["swbf1/hill:rep:conquest"],
+                "rotationScenarios": {"swbf1/hill:rep:conquest": [{"id": 2, "gameplayRules": {"unknownRule": true}}]}})).is_err());
         }
     }
 
@@ -2673,7 +2742,7 @@ mod tests {
         let mission = ModMission {
             id: entry.into(), map: "nab2".into(), map_name: "Naboo".into(), era: "cw".into(), era_name: String::new(),
             map_color: None,
-            map_name_key: None, mode_description: None,
+            map_name_key: None, mode_description: None, missing: Vec::new(),
             mode: "conquest".into(), mode_name: String::new(), script: "nab2c".into(), singleplayer: true, online: true,
         };
         let record = ModRecord {

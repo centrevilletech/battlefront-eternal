@@ -23,6 +23,7 @@ pub mod identity;
 pub mod lan;
 pub mod logo;
 pub mod text;
+pub mod gameplay_rules;
 pub mod scenario;
 pub mod master;
 pub mod mods;

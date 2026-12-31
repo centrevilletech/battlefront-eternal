@@ -32,7 +32,7 @@ fn a_slow_first_draw_waits_for_both_authentication_and_the_welcome_or_rotation()
     r.welcomed = false;
     r.next_match = Some(super::rotation::NextMatch {
         query: String::new(), family: bfe_family::GameFamily::Swbf1, map: "kas2".into(),
-        side: "rep".into(), era: "cw".into(), ready_at: 1000., scenario: None,
+        side: "rep".into(), era: "cw".into(), ready_at: 1000., wait: 1000., scenario: None, tally: Default::default(), asked: false,
     });
     assert!(!admitted(false, &r));
     assert!(admitted(true, &r));
@@ -171,7 +171,7 @@ impl Client {
             rotation_mismatch: None,
             rotation_ready: false,
             target,
-            pad_aim_assist: bfe_content::mission::Query::parse(&query).get("padAimAssist") == "1",
+            pad_aim_assist: bfe_online::gameplay_rules::in_query(&query).contains(&bfe_online::gameplay_rules::Rule::ControllerAimAssist),
             query,
             rejoin: None,
             dt: 0.,
@@ -351,7 +351,15 @@ impl Client {
         }
         // A server closes the old transport while loading its next world.
         // Preserve the end table and wait for the readiness probe in that gap.
-        if receiver.next_match.is_some() { return Ok(()); }
+        if receiver.next_match.is_some() {
+            // Answer it as long as it is there: the results can outlast the server's patience
+            // with a silent player.
+            while let Some(bytes) = receiver.pong() {
+                if !self.endpoint.send(Lane::Events, true, bytes).unwrap_or(false) { break; }
+                receiver.pong_sent();
+            }
+            return Ok(());
+        }
         while let Some(bytes) = receiver.pong() {
             if !self.endpoint.send(Lane::Events, true, bytes).map_err(|e| self.endpoint.failure(e))? {
                 break;
@@ -454,17 +462,32 @@ impl Client {
     // A queued input and its durable edges share one transport flush.
     // The sender advances delivery accounting only after queue admission.
     pub fn send(&mut self) -> Result<(), String> {
-        if self.receiver.next_match.is_some() { return Ok(()); }
+        if self.receiver.next_match.is_some() {
+            // The old connection may be closed already; the next battle is what matters now.
+            let _ = self.endpoint.flush();
+            return Ok(());
+        }
         self.sender.spawn(&self.receiver);
         self.sender.send(&mut self.endpoint, &mut self.receiver)?;
         self.endpoint.flush().map_err(|e| e.to_string())
+    }
+    /// Tells the server this player is ready for the announced battle (NEXT on the results).
+    pub fn ready_for_next(&mut self) {
+        let Some(next) = self.receiver.next_match.as_mut().filter(|next| next.tally.counted && !next.tally.pressed) else { return };
+        let message = serde_json::json!({"type": "next-battle", "match": next.token()}).to_string();
+        if self.endpoint.send(Lane::Events, true, message.as_bytes()).unwrap_or(false) {
+            // The server's next tally says the same.
+            next.tally.pressed = true;
+            next.tally.ready = next.tally.ready.saturating_add(1).min(next.tally.players);
+        }
     }
     // NetworkSession.scheduleRotation waits out the advertised delay before
     // probing. Starting one worker is a cold match-boundary operation.
     pub fn poll_rotation(&mut self) {
         if self.rotation_ready { return; }
-        if let Some(next) = &self.receiver.next_match {
-            if self.rotation_probe.is_none() && self.endpoint.now() >= next.ready_at {
+        if let Some(next) = &mut self.receiver.next_match {
+            // Asked anew when the server announces another battle in this one's place.
+            if next.ask(self.endpoint.now()) {
                 self.rotation_probe = Some(super::rotation::Probe::start(self.target.clone(), next.query.clone()));
             }
         }
@@ -491,7 +514,7 @@ impl World for Client {
         if !self.receiver.own.alive && c.actions & 1 != 0 {
             self.sender.spawned = false;
         }
-        let rtt = self.endpoint.connection.as_ref().map_or(100., |c| c.rtt);
+        let rtt = self.endpoint.connection.as_ref().map_or(100., |c| c.input_rtt);
         self.sender.tick(c, look, flight, &self.receiver, rtt, self.endpoint.now());
         Ok(())
     }

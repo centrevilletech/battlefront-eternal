@@ -35,6 +35,9 @@ pub struct Publications {
     // Schema 8 is a staggered delta. A gunner may enter after the last
     // attachment changed, long after that frame's journal was consumed.
     attached_tows: Vec<(u32, u32)>,
+    // Soldiers (slot, life) whose stealth field was switched on since the
+    // journal was last consumed.
+    stealth_on: Vec<(u32, u32)>,
     rows: Vec<Field>,
     at: usize,
     count: usize,
@@ -43,12 +46,22 @@ pub struct Publications {
 impl Default for Publications {
     fn default() -> Self {
         Self { recent: Default::default(), attached_tows: Vec::with_capacity(l::SLOTS),
+            stealth_on: Vec::with_capacity(l::SLOTS),
             rows: vec![Field::default(); CAPACITY], at: 0, count: 0, refused: 0 }
     }
 }
 impl Publications {
     pub(super) fn tow_attached(&self, id: u32, generation: u32) -> bool {
         self.attached_tows.contains(&(id, generation))
+    }
+
+    pub(super) fn push_stealth_on(&mut self, id: (u32, u32)) {
+        if self.stealth_on.len() < l::SLOTS && !self.stealth_on.contains(&id) {
+            self.stealth_on.push(id);
+        }
+    }
+    pub(super) fn stealth_on(&self) -> &[(u32, u32)] {
+        &self.stealth_on
     }
 
     fn observe_tow(&mut self, row: &[f64], bytes: &[u8]) {
@@ -110,6 +123,7 @@ impl Publications {
     pub fn clear(&mut self) {
         self.at = 0;
         self.count = 0;
+        self.stealth_on.clear();
     }
 }
 
@@ -175,6 +189,26 @@ impl Recent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server sends the cue of a blast twice. It must flash and sound once.
+    #[test]
+    fn the_second_copy_of_a_cue_is_dropped_even_in_a_later_frame() {
+        let mut fields = Publications::default();
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = f64::from(k::COMBAT);
+        row[r::SCHEMA] = 8.;
+        (row[r::ID], row[r::GENERATION], row[r::TICK]) = (40., 1., 100.);
+        let cue = br#"{"kind":"shot","ownerId":9,"weaponId":1}"#;
+        fields.push(&row, cue);
+        assert_eq!(fields.iter().count(), 1);
+        fields.clear();
+        fields.push(&row, cue);
+        assert_eq!(fields.iter().count(), 0);
+        // IDs may skip: the pellets of a blast use up theirs.
+        row[r::ID] = 48.;
+        fields.push(&row, cue);
+        assert_eq!(fields.iter().count(), 1);
+    }
 
     #[test]
     fn tow_flags_belong_to_the_source_life_and_end_at_retirement_or_epoch_change() {

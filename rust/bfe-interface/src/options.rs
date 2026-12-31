@@ -250,7 +250,7 @@ const CHOICES_EMPTY: [ChoiceItem; 0] = [];
 ///
 /// Used by visual effect options (`environmentEffects`, `oceanEffects`, `rainEffects`,
 /// `boltEffects`, `arcCasterEffects`, `sniperEffects`, `jetpackEffects`, `droidekaEffects`,
-/// `destructionEffects`, `deathCamera`).
+/// `destructionEffects`, `footCamera`, `deathCamera`).
 const CHOICES_CLASSIC: [ChoiceItem; 2] = [
     // 2004 Battlefront visual representation.
     ChoiceItem::s("classic", "CLASSIC"),
@@ -800,7 +800,7 @@ const CHOICES_CHAT_DURATION: [ChoiceItem; 2] = [
 ];
 
 /// Option specifications in menu order.
-pub static OPTIONS: [OptionSpec; 86] = [
+pub static OPTIONS: [OptionSpec; 87] = [
     // 1..6: Starfighter & key bindings
     // 1. `flightFirstPerson`: starfighter cockpit camera preference (`game` page, live toggle).
     // Default: `false` (3rd-person chase camera); toggles cockpit view in starfighters.
@@ -1481,6 +1481,18 @@ pub static OPTIONS: [OptionSpec; 86] = [
         None,
         &CHOICES_CLASSIC,
     ),
+    // `footCamera`: the third-person camera on foot in 2004 battles (`classic` vs. `enhanced`).
+    // Classic trails the soldier as the original does; Enhanced keeps up with him at once.
+    // Default `"enhanced"`; not part of `PRESET_KEYS`. Not shown in 2005 battles.
+    OptionSpec::choice(
+        "footCamera",
+        "video",
+        "ON-FOOT CAMERA",
+        None,
+        ApplyMode::Live,
+        None,
+        &CHOICES_CLASSIC,
+    ),
     // 44. `deathCamera`: post-death camera framing (`classic` vs. `enhanced` kill-shot replay).
     // Default: `"enhanced"`; switches post-death camera between 2004 framing and kill-shot replay.
     // Part of `PRESET_KEYS` and applies immediately (`ApplyMode::Live`).
@@ -1730,7 +1742,7 @@ pub static OPTIONS: [OptionSpec; 86] = [
 ];
 
 /// Keys in [`OPTIONS`] (`OPTION_KEYS`), in exact table order.
-pub const OPTION_KEYS: [&str; 86] = [
+pub const OPTION_KEYS: [&str; 87] = [
     // 1..6: Starfighter camera, key binding maps, and flight controls.
     "flightFirstPerson",
     "keyBindings",
@@ -1800,6 +1812,7 @@ pub const OPTION_KEYS: [&str; 86] = [
     "saberEffects",
     "droidekaEffects",
     "destructionEffects",
+    "footCamera",
     "deathCamera",
     "reticleEffects",
     "spawnCountEffects",
@@ -1935,6 +1948,9 @@ pub fn option_note(
         "brightness" => "LIGHTEN OR DARKEN THE GAME WORLD. 100% RESTORES THE ORIGINAL BRIGHTNESS".to_string(),
         "contrast" => "ADJUST THE DIFFERENCE BETWEEN LIGHT AND DARK. 100% RESTORES THE ORIGINAL CONTRAST".to_string(),
         "fieldOfView" => "DEGREES ACROSS A 16:9 SCREEN. 81 IS THE GAME VIEW, WIDER ON WIDE SCREENS".to_string(),
+        "footCamera" if settings.get_string(key) == "classic" =>
+            "2004 ONLY. TRAILS YOUR SOLDIER LIKE THE ORIGINAL. SHOTS LAND BESIDE THE RETICLE IN FAST TURNS".to_string(),
+        "footCamera" => "2004 ONLY. KEEPS UP WITH YOUR SOLDIER AT ONCE. SHOTS LAND ON THE RETICLE".to_string(),
         "monitor" => "THE SCREEN THE GAME FILLS IN FULLSCREEN".to_string(),
         "interfaceScale" => {
             // Keep showing the saved step when the current screen cannot fit it.
@@ -2122,7 +2138,7 @@ mod tests {
 
     #[test]
     fn every_settings_key_is_present_with_default_and_page() {
-        assert_eq!(DEFAULTS.len(), 88);
+        assert_eq!(DEFAULTS.len(), 89);
         for def in DEFAULTS {
             assert!(
                 default_for(def.key).is_some(),

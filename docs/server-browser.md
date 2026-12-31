@@ -23,7 +23,7 @@ seconds after the last one.
 | `spawnProtection` | Seconds a player's soldier takes no damage after it enters (0: none), or null | `config.json` |
 | `spawnWave` | Seconds between the spawn waves of its Battlefront II battles (0: at once), or null; only a server whose playlist has one | `config.json` |
 | `uptime` | Seconds since the service started (it restarts for each update), or null | The service |
-| `query` | The battle parameters needed to load and join (map, side, bots, seed, match token only). A Battlefront II (2005) battle names its map first, as `swbf2/<map>`, and adds `mode` when it is not conquest | The battle |
+| `query` | The battle parameters needed to load and join (map, side, bots, seed, match token and the [optional gameplay rules](native-server.md#optional-gameplay-rules) that are on, which GAME INFO names). A Battlefront II (2005) battle names its map first, as `swbf2/<map>`, and adds `mode` when it is not conquest | The battle |
 | `mods`, `allowClientMods` | Active mods required by the server's rotation (omitted on unmodded servers), and whether client cosmetic mods are permitted ([MODS.md](MODS.md)) | `config.json` `modsDir` and `allowClientMods` |
 | `simulation`, `protocol`, `content` | The release it runs and its game data fingerprint | The engine |
 | `relayPolicy`, `endpoints` | `never` lists the game port at each address it heartbeats from (IPv4, IPv6); others list none | The master |

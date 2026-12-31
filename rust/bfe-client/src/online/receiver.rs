@@ -354,7 +354,9 @@ fn install_buffs(rows: &mut Vec<(u32, u8)>, id: u32, payload: &[u8]) -> Result<(
     }
     Ok(())
 }
-fn install_cloak(rows: &mut Vec<(u32, u8, u8)>, id: u32, payload: &[u8]) -> Result<(), &'static str> {
+/// `switched_on` hears each life whose field this page shows on and the page
+/// before it did not. A hit or a fade changes the level of a field that stays on.
+fn install_cloak(rows: &mut Vec<(u32, u8, u8)>, id: u32, payload: &[u8], mut switched_on: impl FnMut((u32, u32))) -> Result<(), &'static str> {
     if id as usize >= cloak::PAGES {
         return Err("invalid Battlefront II cloak page");
     }
@@ -368,8 +370,14 @@ fn install_cloak(rows: &mut Vec<(u32, u8, u8)>, id: u32, payload: &[u8]) -> Resu
     let active = cloak::read(id, payload)?;
     rows.resize(cloak::PAGES * cloak::PAGE, (0, 0, 0));
     let page = &mut rows[start..start + cloak::PAGE];
+    let mut before = [(0, 0, 0); cloak::PAGE];
+    before.copy_from_slice(page);
     page.fill((0, 0, 0));
     for (slot, life, level, flags) in active {
+        let (known, _, held) = before[slot];
+        if flags & 2 != 0 && (known != life || held & 2 == 0) {
+            switched_on(((start + slot) as u32, life));
+        }
         page[slot] = (life, level, flags);
     }
     Ok(())
@@ -463,12 +471,16 @@ pub struct Receiver {
     swbf2_buffs: Vec<(u32, u8)>,
     /// (Life, quantized invisibility 0..=255, flags) by unit slot.
     swbf2_cloak: Vec<(u32, u8, u8)>,
+    /// A full shared snapshot has established the battle's initial cloak state.
+    cloak_ready: bool,
     /// Latest `0x0205` hero combat display (`MeleePose`, `choked`, `tumble`) by unit slot.
     swbf2_combat_displays: std::collections::HashMap<u32, (u32, bfe_sim::wire::melee::Display)>,
     /// Tick of each combat change (including removals) published before
     /// the other parts arrived, and the latest whole world checked.
     combat_changed: Vec<u32>,
     combat_complete: Option<u32>,
+    /// Newest completed snapshot tick whose entity table was reconciled into `facts`.
+    facts_complete: Option<u32>,
     /// Latest `0x0206` thrown lightsaber state by unit slot.
     swbf2_throws: std::collections::HashMap<u32, (u32, bfe_sim::wire::thrown::Throw)>,
     /// Newest shared snapshot (`BNS1`) tick processed in this epoch.
@@ -616,9 +628,11 @@ impl Receiver {
             swbf2_displays: std::collections::HashMap::with_capacity(64),
             swbf2_buffs: Vec::new(),
             swbf2_cloak: Vec::new(),
+            cloak_ready: false,
             swbf2_combat_displays: std::collections::HashMap::with_capacity(l::SLOTS),
             combat_changed: vec![0; l::SLOTS],
             combat_complete: None,
+            facts_complete: None,
             swbf2_throws: std::collections::HashMap::with_capacity(64),
             swbf2_summary_tick: 0.,
             roster: Default::default(),
@@ -753,6 +767,7 @@ impl Receiver {
             self.free.clear();
             self.free.extend((0..l::SLOTS).rev());
             self.facts.fill([0.; r::STRIDE]);
+            self.facts_complete = None;
             self.complete = false;
             self.estimator.reset();
             self.clock.reset();
@@ -1076,6 +1091,59 @@ impl Receiver {
                 }
             }
         }
+        drop(owner);
+        self.reconcile_completed_facts();
+    }
+    /// Reconciles soldier and droideka life/death state in `indices`/`facts`
+    /// against the newest completed snapshot. Under packet loss, a keyframe
+    /// emits no tombstones for vanished bodies, and a late part completing an
+    /// earlier baseline skips gameplay emission; reconciling clears vanished
+    /// bodies and applies missed death or generation transitions without
+    /// overwriting newer partial-tick rows or vehicle/seat state.
+    fn reconcile_completed_facts(&mut self) {
+        let network = self.network.clone();
+        let owner = network.borrow();
+        let Some(world) = owner.recorded_snapshot() else { return };
+        let at = world.tick();
+        if f64::from(world.epoch()) != self.epoch || self.facts_complete.is_some_and(|checked| at <= checked) {
+            return;
+        }
+        self.facts_complete = Some(at);
+        let world_tick = f64::from(at);
+        let mut seen = [false; l::SLOTS];
+        for row in world.body_rows(&self.bounds) {
+            let Some(&index) = self.indices.get(&(row[r::KIND] as u32, row[r::ID] as u32)) else {
+                continue;
+            };
+            seen[index] = true;
+            let existing = &mut self.facts[index];
+            if existing[r::TICK] >= world_tick {
+                continue;
+            }
+            let life_ended = existing[r::GENERATION] != row[r::GENERATION]
+                || (crate::online::mission::snapshot_body_alive(existing)
+                    && !crate::online::mission::snapshot_body_alive(&row));
+            if life_ended {
+                existing.copy_from_slice(&row);
+            }
+        }
+        let mut stale = Vec::new();
+        for &index in self.indices.values() {
+            let kind = self.facts[index][r::KIND] as u32;
+            if matches!(kind, k::SOLDIER | k::DROIDEKA)
+                && !seen[index]
+                && self.facts[index][r::TICK] > 0.
+                && self.facts[index][r::TICK] <= world_tick
+            {
+                stale.push((kind, self.facts[index][r::ID] as u32));
+            }
+        }
+        for key in stale {
+            if let Some(index) = self.indices.remove(&key) {
+                self.facts[index].fill(0.);
+                self.free.push(index);
+            }
+        }
     }
     /// Whether the server names the world animation record: then a map
     /// without terrain's props are placed from it, not from the Space record.
@@ -1109,9 +1177,11 @@ impl Receiver {
             self.swbf2_displays.clear();
             self.swbf2_buffs.clear();
             self.swbf2_cloak.clear();
+            self.cloak_ready = false;
             self.swbf2_combat_displays.clear();
             self.combat_changed.fill(0);
             self.combat_complete = None;
+            self.facts_complete = None;
             self.swbf2_throws.clear();
             self.own.turret_ask = None;
             self.own.hero_combo = None;
@@ -1154,6 +1224,12 @@ impl Receiver {
             self.fault = Some(error);
             return;
         }
+        // Seed the field state from the first shared world. Spectators and
+        // recordings can receive it without ever getting an own correction.
+        let listening = self.cloak_ready;
+        if !listening && shared_snapshot {
+            self.cloak_ready = owner.recorded_snapshot().is_some();
+        }
         self.complete |= owner.header[h::COMPLETE] != 0.;
         self.ack = self.ack.max(owner.header[h::ACK_INPUT]);
         // Whether this datagram carried his correction.
@@ -1188,7 +1264,9 @@ impl Receiver {
                         }
                     }
                     if kind == k::SUMMARY && row[r::SCHEMA] == f64::from(cloak::SCHEMA) {
-                        if let Err(error) = install_cloak(&mut self.swbf2_cloak, id, bytes) {
+                        let journal = &mut self.publications;
+                        let heard = |id| if listening { journal.push_stealth_on(id) };
+                        if let Err(error) = install_cloak(&mut self.swbf2_cloak, id, bytes, heard) {
                             self.fault = Some(error);
                             return;
                         }
@@ -1600,6 +1678,11 @@ impl Receiver {
                 }
                 continue;
             }
+            if kind == k::TURRET {
+                if let Some(space) = self.space_online.as_mut() {
+                    space.receive_gun(row[r::BUILDING] as usize, row[r::STATE], row[r::TEAM], row[r::HEALTH]);
+                }
+            }
             if kind > k::REMOTE {
                 continue;
             }
@@ -1683,7 +1766,10 @@ impl Receiver {
                 }
             }
         }
-        if owner.header[h::COMPLETE] != 0. {
+        let complete = owner.header[h::COMPLETE] != 0.;
+        drop(owner);
+        self.reconcile_completed_facts();
+        if complete {
             if let (Some(space), Some(history)) = (self.space_online.as_mut(), self.space.as_mut()) {
                 space.publish_snapshot(tick as u32, self.own.team, self.mission.as_deref(), history);
             }
@@ -1806,6 +1892,9 @@ impl Receiver {
             "match" => {
                 // A refused announcement also ends the one it replaces: nothing pending stays.
                 self.announce_match(bytes, m.query.unwrap_or_default(), m.delay_ms, now);
+            }
+            "next-battle" => {
+                if let Some(next) = &mut self.next_match { next.read_tally(bytes); }
             }
             "ping" => {
                 // A paused receiver retains a bounded heartbeat batch. A full
@@ -1973,6 +2062,9 @@ impl Receiver {
             }
             "match" => {
                 self.announce_match(bytes, m.query.unwrap_or_default(), m.delay_ms, now);
+            }
+            "next-battle" => {
+                if let Some(next) = &mut self.next_match { next.read_tally(bytes); }
             }
             "ping" => {
                 if self.pong_count == self.pongs.len() {
@@ -2153,7 +2245,8 @@ impl Receiver {
             payload.push(level);
             payload.push(flags);
         }
-        install_cloak(&mut self.swbf2_cloak, page, &payload).unwrap();
+        let journal = &mut self.publications;
+        install_cloak(&mut self.swbf2_cloak, page, &payload, |id| journal.push_stealth_on(id)).unwrap();
     }
 
     /// Replicated stealth-field state for `(slot, life)`: `(level 0..=1, stealthed, active)`.
@@ -2250,6 +2343,14 @@ impl Receiver {
         let &index = self.indices.get(&(kind, id as u32))?;
         let row = &self.facts[index];
         (row[r::GENERATION] == generation).then_some(row)
+    }
+    /// Ticks since the last word from the server came in, whatever it was. Measured from its arrival and not by the
+    /// estimate of the server's clock: a server that stalls gives up ticks, and the estimate is then ahead for seconds.
+    pub(super) fn silent_ticks(&self, now: f64) -> f64 {
+        let clock = &self.estimator;
+        if clock.count == 0. { return 0.; }
+        let newest = (clock.at + clock.window - 1.) % clock.window;
+        clock.offsets[newest as usize] + now / 1000. * clock.hz - self.latest
     }
     /// Remote slots advance monotonically within an epoch. A missing or
     /// older snapshot cannot confirm whether a newly announced life exists.
@@ -2981,6 +3082,49 @@ mod tests {
         }
     }
 
+    // A press is heard once. A hit and a fade change the level of a field
+    // that stays on; a new battle's first snapshot shows one that already was.
+    #[test]
+    fn a_stealth_field_is_heard_as_it_is_switched_on_and_at_no_other_change() {
+        use bfe_sim::gen::{WireField, WireSnapshot};
+        use bfe_sim::wire::buffered::Encoder;
+
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.registry, receiver.welcomed) = (true, true);
+        receiver.spectator = true;
+        const ON: u8 = 2;
+        const HIDDEN: u8 = 1;
+        let id = ((cloak::PAGE + 7) as u32, 2);
+        for (tick, epoch, state, heard, what) in [
+            (3., 1., Some((2, 9, ON | HIDDEN)), false, "already on at the join"),
+            (6., 1., None, false, "off just after joining"),
+            (9., 1., Some((2, 0, ON)), true, "a spectator hears a press in the first second"),
+            (63., 1., None, false, "off"),
+            (72., 1., Some((2, 0, ON)), true, "the press, before anything fades"),
+            (69., 1., None, false, "an older packet"),
+            (75., 1., Some((2, 200, ON | HIDDEN)), false, "it takes hold"),
+            (78., 1., Some((2, 0, ON)), false, "a hit"),
+            (81., 1., Some((2, 90, HIDDEN)), false, "off, still fading"),
+            (84., 1., Some((2, 60, ON | HIDDEN)), true, "on again from the fade"),
+            (87., 1., Some((3, 0, ON)), true, "his next life"),
+            (3., 2., Some((3, 0, ON)), false, "on as the next battle is joined"),
+        ] {
+            let mut payload = cloak::REVISION.to_le_bytes().to_vec();
+            if let Some((life, level, flags)) = state { payload.extend([7, life, 0, 0, 0, level, flags]); }
+            let field = WireField { id: 1., schema: f64::from(cloak::SCHEMA), generation: epoch, payload };
+            let snapshot = WireSnapshot { tick, epoch, slots: vec![], world: vec![field] };
+            for part in Encoder::new(8).encode(&snapshot, None, 3., PositionBounds::LEGACY.width()).unwrap() {
+                receiver.message(false, part, receiver.packets as f64 * 50.);
+            }
+            assert_eq!(receiver.fault, None);
+            let life = state.map_or(id.1, |(life, ..)| u32::from(life));
+            let expected = if heard { vec![(id.0, life)] } else { vec![] };
+            assert_eq!(receiver.publications.stealth_on(), expected, "{what}");
+            receiver.publications.clear();
+        }
+    }
+
     #[test]
     fn cloak_pages_update_and_distinguish_friendly_from_opponent_fade() {
         let mut receiver = Receiver::new(serde_json::Value::Null);
@@ -2996,7 +3140,7 @@ mod tests {
         let opp_partial = receiver.swbf2_cloak_fade((slot, 3), false);
         assert!(opp_partial > 0.45 && opp_partial < 0.55);
         // Empty page clears cloak cleanly.
-        install_cloak(&mut receiver.swbf2_cloak, 0, &cloak::REVISION.to_le_bytes()).unwrap();
+        install_cloak(&mut receiver.swbf2_cloak, 0, &cloak::REVISION.to_le_bytes(), |_| ()).unwrap();
         assert_eq!(receiver.swbf2_cloak((slot, 3)), None);
         assert_eq!(receiver.swbf2_cloak_fade((slot, 3), false), 0.0);
     }
@@ -3154,6 +3298,42 @@ mod tests {
                 assert_eq!(row.map(|f| &f.bytes[..f.length]), expected);
                 assert_eq!(receiver.building_looks[5], Some(0), "visibility must leave the built collision look in place");
             }
+        }
+    }
+
+    // A gun's death comes only in its own record: the server's building
+    // summaries leave guns out. Before, the Space frame kept such a gun alive,
+    // and it stayed on the screen where its destroyed frigate had been.
+    #[test]
+    fn a_space_gun_stands_and_falls_with_its_own_record() {
+        use bfe_sim::gen::{WireClass, WireEntry, WireSlot, WireSnapshot};
+        use bfe_sim::wire::{codec::{own_datagram_into, OwnParts, Writer}, revisions as rev};
+        let (meta, _) = crate::online::space_receiver::tests::test_meta();
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.control_family = bfe_family::GameFamily::Swbf2;
+        (receiver.registry, receiver.welcomed) = (true, true);
+        receiver.network.borrow_mut().admit_swbf2();
+        receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(rev::WRITES_SPACE), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+        receiver.space = Some(crate::local::space::History::new(meta.counts));
+        receiver.space_online = Some(Box::new(crate::online::space_receiver::OnlineSpace::new(meta, PositionBounds::default())));
+        let mut base: Option<WireSnapshot> = None;
+        // Its state (1 built, 2 destroyed), its health and what the frame shows.
+        for (tick, state, health) in [(3., 1., 2500.), (6., 2., 0.), (9., 2., 0.), (12., 1., 2500.)] {
+            let entry = WireEntry { cls: WireClass::Turret, entity_id: 40., generation: 1., class_id: 7., team: 1., seat_slot: -1.,
+                health, state, ..Default::default() };
+            let now = WireSnapshot { tick, epoch: 1., slots: vec![WireSlot { slot: 4., entry }], world: vec![] };
+            let mut encoder = bfe_sim::wire::buffered::Encoder::new(8);
+            for part in encoder.encode(&now, base.as_ref(), 3., PositionBounds::LEGACY.width()).unwrap() {
+                receiver.message(false, part, tick * 50.);
+            }
+            let mut own = Writer::default();
+            own_datagram_into(&mut own, OwnParts { epoch: 1., tick, interval: 3., baseline: base.as_ref().map_or(0., |b| b.tick),
+                ack: 0., second: false, count: 1., correction: None, summaries: None, cosmetics: None }).unwrap();
+            receiver.message(false, &own.0, tick * 50.);
+            assert_eq!(receiver.fault, None);
+            let gun = receiver.space.as_ref().unwrap().latest().unwrap().turrets[0];
+            assert_eq!((gun.building, gun.alive, gun.health), (7, state == 1., Some(health as f32)), "tick {tick}");
+            base = Some(now);
         }
     }
 
@@ -3319,6 +3499,150 @@ mod tests {
         assert_eq!(receiver.combat_complete, Some(3));
         assert_eq!(receiver.swbf2_combat_display(8, 2), Some(down));
         assert_eq!(receiver.swbf2_combat_display(7, 2), None);
+    }
+
+    #[test]
+    fn packet_loss_keyframe_and_late_baseline_clear_dead_and_removed_soldiers_in_both_games() {
+        use bfe_sim::gen::{WireClass, WireEntry, WireSlot, WireSnapshot};
+        use bfe_sim::wire::{buffered::Encoder, codec::{own_datagram_into, OwnParts, Writer}, revisions as rev};
+
+        let soldier = |slot: f64, entity_id: f64, generation: f64, team: f64, state: f64, x: f64| WireSlot {
+            slot,
+            entry: WireEntry {
+                cls: WireClass::Soldier,
+                entity_id,
+                generation,
+                team,
+                class_id: 1.,
+                pos: PositionBounds::LEGACY.encode([x, 0., 0.]),
+                state,
+                health: if state == 7. { 0. } else { 100. },
+                seat_slot: -1.,
+                ..Default::default()
+            },
+        };
+        let own = |tick: f64, baseline: f64, epoch: f64| {
+            let mut out = Writer::default();
+            own_datagram_into(&mut out, OwnParts {
+                epoch, tick, interval: 3., baseline, ack: 0., second: false, count: 1.,
+                correction: None, summaries: None, cosmetics: None,
+            }).unwrap();
+            out.0
+        };
+        // Padding soldiers push multi-part splits so high-numbered slots land in the last part.
+        let padding = |x: f64| (1..75).map(move |i| soldier(i as f64, 100. + i as f64, 1., 1., 0., x + i as f64));
+
+        for swbf2 in [false, true] {
+            let mut receiver = Receiver::new(serde_json::Value::Null);
+            (receiver.registry, receiver.welcomed) = (true, true);
+            if swbf2 {
+                receiver.control_family = bfe_family::GameFamily::Swbf2;
+                receiver.network.borrow_mut().admit_swbf2();
+                receiver.swbf2_plan = Some(rev::plan(&rev::Table::of(rev::WRITES), &rev::Supports::of(rev::SUPPORTS)).unwrap());
+            }
+            let mut encoder = Encoder::new(8);
+            let mut send = |s: &WireSnapshot, base: Option<&WireSnapshot>| -> Vec<Vec<u8>> {
+                encoder.encode(s, base, 3., PositionBounds::LEGACY.width()).unwrap().to_vec()
+            };
+
+            // 1. Keyframe after packet loss omits a teammate (id 7) and enemy (id 8) who died
+            // and vanished: both must disappear from receiver.indices without tombstones.
+            let initial = WireSnapshot {
+                tick: 3., epoch: 1., world: vec![],
+                slots: vec![soldier(0., 7., 1., 1., 0., 10.), soldier(1., 8., 1., 2., 0., 20.)],
+            };
+            for part in send(&initial, None) {
+                receiver.message(false, &part, 50.);
+            }
+            receiver.message(false, &own(3., 0., 1.), 50.);
+            assert!(receiver.record(k::SOLDIER, 7., 1.).is_some());
+            assert!(receiver.record(k::SOLDIER, 8., 1.).is_some());
+
+            let keyframe = WireSnapshot {
+                tick: 12., epoch: 1., world: vec![],
+                slots: vec![soldier(80., 9., 1., 1., 0., 30.)],
+            };
+            for part in send(&keyframe, None) {
+                receiver.message(false, &part, 200.);
+            }
+            receiver.message(false, &own(12., 0., 1.), 200.);
+            assert_eq!(receiver.fault, None, "swbf2={swbf2}");
+            assert_eq!(receiver.record(k::SOLDIER, 7., 1.), None, "vanished ally cleared by keyframe swbf2={swbf2}");
+            assert_eq!(receiver.record(k::SOLDIER, 8., 1.), None, "vanished enemy cleared by keyframe swbf2={swbf2}");
+            assert!(receiver.record(k::SOLDIER, 9., 1.).is_some());
+
+            // 2. Late last part completes tick 18 where ally 9 (slot 80) dies (state=7) and
+            // enemy 10 (slot 81) vanishes, after partial tick 21 already updated soldier 11 (slot 0).
+            let base = WireSnapshot {
+                tick: 15., epoch: 1., world: vec![],
+                slots: vec![
+                    soldier(0., 11., 1., 1., 0., 50.),
+                    soldier(80., 9., 1., 1., 0., 30.),
+                    soldier(81., 10., 1., 2., 0., 40.),
+                ],
+            };
+            for part in send(&base, Some(&keyframe)) {
+                receiver.message(false, &part, 250.);
+            }
+            receiver.message(false, &own(15., 12., 1.), 250.);
+
+            let mut delayed_slots = vec![soldier(0., 11., 1., 1., 0., 50.)];
+            delayed_slots.extend(padding(100.));
+            delayed_slots.push(soldier(80., 9., 1., 1., 7., 30.));
+            let delayed_snap = WireSnapshot { tick: 18., epoch: 1., world: vec![], slots: delayed_slots };
+            let delayed_parts = send(&delayed_snap, Some(&base));
+            assert!(delayed_parts.len() > 1);
+            for part in &delayed_parts[..delayed_parts.len() - 1] {
+                receiver.message(false, part, 300.);
+            }
+            // Before the late last part arrives, ally 9 is still seen alive and enemy 10 still present.
+            assert_eq!(receiver.record(k::SOLDIER, 9., 1.).unwrap()[r::STATE], 0., "slot 80 must be in last part");
+            assert!(receiver.record(k::SOLDIER, 10., 1.).is_some(), "slot 81 removal must be in last part");
+
+            let mut newer_slots = vec![soldier(0., 11., 1., 1., 0., 80.)];
+            newer_slots.extend(padding(200.));
+            newer_slots.push(soldier(80., 9., 1., 1., 0., 30.));
+            newer_slots.push(soldier(81., 10., 1., 2., 0., 40.));
+            let newer_snap = WireSnapshot { tick: 21., epoch: 1., world: vec![], slots: newer_slots };
+            let newer_parts = send(&newer_snap, Some(&base));
+            assert!(newer_parts.len() > 1);
+            receiver.message(false, &newer_parts[0], 350.);
+
+            // Deliver the late last part of tick 18: gameplay emission is skipped,
+            // so reconciliation must mark ally 9 dead, remove enemy 10, and preserve
+            // soldier 11's newer tick-21 position.
+            receiver.message(false, delayed_parts.last().unwrap(), 351.);
+            receiver.message(false, &own(18., 15., 1.), 352.);
+            assert_eq!(receiver.fault, None, "swbf2={swbf2}");
+            let ally = receiver.record(k::SOLDIER, 9., 1.).expect("dying corpse row retained");
+            assert_eq!(ally[r::STATE], 7., "late part death reconciled swbf2={swbf2}");
+            assert!(!crate::online::mission::snapshot_body_alive(ally), "dead ally cannot hold a tag swbf2={swbf2}");
+            assert_eq!(receiver.record(k::SOLDIER, 10., 1.), None, "late part removal reconciled swbf2={swbf2}");
+            let untouched = receiver.record(k::SOLDIER, 11., 1.).expect("newer partial soldier kept");
+            assert!(untouched[r::POSITION] > 70., "newer partial tick preserved swbf2={swbf2}");
+
+            // 3. The late last part of the tick soldier 11 died in arrives after he is back in
+            // a new life: the old death must not touch the new life.
+            let mut died = vec![soldier(0., 11., 1., 1., 7., 80.)];
+            died.extend(padding(300.));
+            died.push(soldier(80., 9., 1., 1., 7., 31.));
+            let died = send(&WireSnapshot { tick: 27., epoch: 1., world: vec![], slots: died }, Some(&base));
+            let mut back = vec![soldier(0., 11., 2., 1., 0., 120.)];
+            back.extend(padding(400.));
+            let back = send(&WireSnapshot { tick: 30., epoch: 1., world: vec![], slots: back }, Some(&base));
+            assert!(died.len() > 1 && back.len() > 1);
+            for part in &died[..died.len() - 1] {
+                receiver.message(false, part, 400.);
+            }
+            assert_eq!(receiver.record(k::SOLDIER, 11., 1.).unwrap()[r::STATE], 7.);
+            receiver.message(false, &back[0], 450.);
+            receiver.message(false, died.last().unwrap(), 451.);
+            receiver.message(false, &own(27., 15., 1.), 452.);
+            assert_eq!(receiver.fault, None, "swbf2={swbf2}");
+            assert_eq!(receiver.facts_complete, Some(27), "swbf2={swbf2}");
+            let reborn = receiver.record(k::SOLDIER, 11., 2.).expect("the new life stays");
+            assert!(crate::online::mission::snapshot_body_alive(reborn), "swbf2={swbf2}");
+        }
     }
 
     #[test]

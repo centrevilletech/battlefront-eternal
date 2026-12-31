@@ -879,7 +879,7 @@ impl ClassicScoreboardView {
         // During in-battle `Peek`, the bottom-left button reads `"BACK"` and is always shown.
         let end = model.state == BoardState::End;
         let small_h = surface.line_height(FONT_NAME_SMALL);
-        let done = self.button_box("done", layout, model, surface);
+        let done = self.button_box("done", layout, model, surface, port.next());
         if !end || port.can_restart() {
             surface.draw_text(
                 batch,
@@ -893,8 +893,13 @@ impl ClassicScoreboardView {
                 1.0,
             );
         }
+        if let Some(next) = port.next().filter(|_| end) {
+            // Who is ready and how long it takes, after NEXT or in its place.
+            let x = if next.press { done.x0 + done.width + 3.0 * crate::STRING_PAD } else { done.x0 };
+            surface.draw_text(batch, m, x, layout.done[1] - small_h / 2.0, &next.text, FONT_NAME_SMALL, WHITE, 0, 1.0);
+        }
         if end {
-            let awards = self.button_box("awards", layout, model, surface);
+            let awards = self.button_box("awards", layout, model, surface, None);
             surface.draw_text(
                 batch,
                 m,
@@ -910,7 +915,7 @@ impl ClassicScoreboardView {
         // Draw the 3-piece `"DETAILS"` tab bar (`backbutton_left`, `backbutton_mid`, `backbutton_right`)
         // centered under the main window's bottom edge: the bar extends 22 units left of the label
         // and 20 units right of it, with square end pieces of width `small_h`.
-        let details = self.button_box("details", layout, model, surface);
+        let details = self.button_box("details", layout, model, surface, None);
         let x0 = details.x0 - 22.0;
         let x1 = details.x0 + details.width + 20.0;
         let y0 = details.top;
@@ -962,7 +967,7 @@ impl ClassicScoreboardView {
         layout: &TeamStatsLayout,
         model: &ScoreboardModel,
     ) {
-        let back = self.button_box("back", layout, model, surface);
+        let back = self.button_box("back", layout, model, surface, None);
         surface.draw_text(
             batch,
             m,

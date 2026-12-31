@@ -397,6 +397,9 @@ pub struct Contact<'a> {
     pub yaw: Option<Sample>,
     #[serde(default)]
     pub post_number: Option<u32>,
+    /// Team currently taking this post, while its icon pulses toward their colour.
+    #[serde(default)]
+    pub post_attacker: Option<u8>,
     #[serde(default = "contact_scale")]
     pub icon_scale: f32,
     pub subject: Subject,
@@ -447,6 +450,14 @@ pub struct Objective<'a> {
 pub struct Timer<'a> {
     pub name: Caption<'a>,
     pub audience: Audience,
+    pub due: u32,
+}
+
+/// The countdown to the end of a match one side is about to win, as the player's side sees it.
+#[derive(serde::Deserialize, Clone, Copy, Debug)]
+pub struct EndTimer {
+    /// Whether the player's side is the one about to win.
+    pub victory: bool,
     pub due: u32,
 }
 
@@ -669,6 +680,8 @@ pub struct BattleView<'a> {
     pub map_image: &'a str,
     pub teams: [Team<'a>; 2],
     pub body: Option<Body<'a>>,
+    /// Tick of the soldier's health sample when it can lag behind the battle clock.
+    pub health_tick: Option<u32>,
     /// Tick of the latest confirmed damage to this soldier life, independent of the aim reticle.
     pub hurt_at: Option<u32>,
     pub vehicle: Option<Vehicle<'a>>,
@@ -686,6 +699,7 @@ pub struct BattleView<'a> {
     pub systems: &'a [System<'a>],
     pub objectives: &'a [Objective<'a>],
     pub timers: &'a [Timer<'a>],
+    pub end_timer: Option<EndTimer>,
     pub events: &'a [Event<'a>],
     pub scores: &'a [ScoreRow<'a>],
     /// What the player controls is outside the battlefield: his leaving countdown runs.

@@ -35,6 +35,10 @@ pub(in crate::ai::nav) struct TestWorld {
     min_clear_above_y: f64,
     /// Every walk goes into the soldier's own objective area.
     objective: bool,
+    enhanced_post_walk: bool,
+    exit_rays: Option<u32>,
+    exit_ramp: bool,
+    upper_exit: bool,
     /// The drop check finds no rays left in the tick (it cannot tell unless forced); the forced checks made.
     no_drop_rays: bool,
     forced_drops: usize,
@@ -55,6 +59,8 @@ pub(in crate::ai::nav) struct TestWorld {
     pursuit: bool,
     /// Stairs lead down from behind the ledge.
     stairs: bool,
+    /// Optional unit returned by `GotoWorld::resolve`.
+    resolved: Option<Resolved>,
 }
 
 impl TestWorld {
@@ -69,6 +75,10 @@ impl TestWorld {
             no_work: Vec::new(),
             min_clear_above_y: f64::NEG_INFINITY,
             objective: false,
+            enhanced_post_walk: false,
+            exit_rays: None,
+            exit_ramp: false,
+            upper_exit: false,
             no_drop_rays: false,
             forced_drops: 0,
             forced_left: usize::MAX,
@@ -81,6 +91,7 @@ impl TestWorld {
             landing: None,
             pursuit: false,
             stairs: false,
+            resolved: None,
         }
     }
 
@@ -146,8 +157,8 @@ impl GotoWorld for TestWorld {
     fn random_b(&mut self) -> &mut dyn Random {
         &mut self.rb
     }
-    fn resolve(&mut self, _r: UnitRef) -> Option<Resolved> {
-        None
+    fn resolve(&mut self, r: UnitRef) -> Option<Resolved> {
+        self.resolved.filter(|a| a.id == r.unit)
     }
     fn leader(&mut self, _r: UnitRef) -> Option<NavUnit> {
         None
@@ -164,6 +175,9 @@ impl GotoWorld for TestWorld {
 }
 
 impl Swbf2GotoWorld for TestWorld {
+    fn enhanced_post_walk(&self, _unit: &NavUnit, _point: Vec3) -> bool {
+        self.enhanced_post_walk
+    }
     fn objective_area(&self, _unit: &NavUnit, _point: Vec3) -> bool {
         self.objective
     }
@@ -211,6 +225,24 @@ impl Swbf2GotoWorld for TestWorld {
     }
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         self.carrier
+    }
+    fn corner_room(&mut self, rays: u32) -> bool {
+        self.exit_rays.is_none_or(|left| left >= rays)
+    }
+    fn leg_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        if let Some(left) = &mut self.exit_rays { *left -= 1; }
+        if self.upper_exit && p.y + 0.5 >= 1.2 {
+            return Some(Vec3::new(p.x, 1.2, p.z));
+        }
+        if self.exit_ramp {
+            let height = ((p.z + 5.) * 0.95).clamp(0., 1.8);
+            return (height <= p.y + 0.5).then_some(Vec3::new(p.x, height, p.z));
+        }
+        self.corner_floor_below(p)
+    }
+    fn corner_wall(&mut self, from: Vec3, to: Vec3, within: f64) -> bool {
+        if let Some(left) = &mut self.exit_rays { *left -= 1; }
+        self.wall_between(from, to, within)
     }
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
         if let Some(height) = self.ledge {
@@ -1742,6 +1774,78 @@ fn soldiers_share_the_exit_allowance_until_the_next_tick() {
     assert_eq!(state.exit_work.count, 0.);
     state.barrier_search.step(barriers, &mut state.exit_work);
     assert!(state.barrier_search.finished && state.barrier_search.success);
+}
+
+#[path = "../../../../tests/support/walled_room.rs"]
+mod walled_room;
+#[path = "streamed_exit_tests.rs"]
+mod streamed_exit_tests;
+
+#[test]
+fn a_queued_post_walk_needs_both_eligibility_and_exit_work() {
+    let parsed = json::parse_bytes(&walled_room::streamed_route()).unwrap();
+    for (eligible, spent) in [(false, false), (true, true), (true, false)] {
+        let mut nav = MapNavigation::new_swbf2(&parsed, None, None, Default::default()).unwrap();
+        nav.prepare_owned();
+        nav.store.reserve_paths(8);
+        let mut world = TestWorld::new(7);
+        world.enhanced_post_walk = eligible;
+        let mut unit = make_soldier(1, Vec3::new(0., 0., -5.), false);
+        let mut walk = Swbf2GroundGoto::new(nav.new_control());
+        let state = nav.swbf2.as_mut().unwrap();
+        state.begin_tick(1);
+        if spent {
+            state.exit_work.count = state.exit_work.cap;
+        }
+        let before = state.exit_work.count;
+        let goal = Vec3::new(0., 0., 60.);
+        nav.swbf2_ground_goto(&mut walk, &mut unit, &mut world, goal, GotoMode::Route);
+        let state = nav.swbf2.as_ref().unwrap();
+        assert_eq!(state.legs[walk.control].unwrap().queued_arc, Some(1));
+        if eligible {
+            if spent {
+                assert_eq!(state.exit_work.count, before);
+                assert_eq!(nav.controls[walk.control].segments, 1);
+                assert!(!nav.controls[walk.control].request.valid);
+                nav.swbf2.as_mut().unwrap().begin_tick(2);
+                nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, 1. / 60.);
+                assert_eq!(nav.swbf2.as_ref().unwrap().route_starts[2], 1);
+            } else {
+                assert!(state.exit_work.count > before);
+            }
+            let state = nav.swbf2.as_ref().unwrap();
+            assert!(state.barrier_search.finished && state.barrier_search.success);
+            // Follow the path actually handed to the soldier, including the
+            // join and the final turn outside the room.
+            let common = &mut nav.common;
+            let exec = common.controls[walk.control].executor.as_ref().unwrap();
+            let mut from = exec.prev;
+            for node in &common.store.paths[exec.path].nodes[exec.index..] {
+                let to = Vec3::new(node.x, node.y, node.z);
+                assert!(!common.barriers.segment_blocked(from, to, 0.5, 1, None),
+                    "installed segment crosses a wall {from:?} -> {to:?}");
+                from = to;
+            }
+            assert_eq!(from, goal);
+            continue;
+        }
+        assert_eq!(state.exit_work.count, before);
+        assert!(!state.barrier_search.finished);
+        // The original line stays queued. Live lookahead must stop it and
+        // request another route as the soldier approaches the front wall.
+        let dt = 1. / 60.;
+        for step in 0..=90 {
+            unit.position.z = -5. + f64::from(step) * 0.1;
+            nav.swbf2_control_update(walk.control, dt, &mut unit, &mut world);
+            if nav.swbf2.as_ref().unwrap().legs[walk.control].unwrap().barrier_blocked {
+                break;
+            }
+        }
+        assert!(nav.swbf2.as_ref().unwrap().legs[walk.control].unwrap().barrier_blocked);
+        nav.swbf2.as_mut().unwrap().begin_tick(2);
+        nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
+        assert_eq!(nav.swbf2.as_ref().unwrap().route_starts[2], 2);
+    }
 }
 
 #[test]
@@ -4337,6 +4441,39 @@ fn a_direct_walk_stalled_against_a_parapet_fails_instead_of_pressing_forever() {
         }
     }
     assert!(h.failed, "stalled GotoMode::Direct walk must fail rather than press forever");
+}
+
+#[test]
+fn reissuing_follow_for_the_same_live_target_preserves_the_walk_and_stall_clock() {
+    let data = json::parse_bytes(br#"{"schema":2,"plan":{
+        "hubs":[{"position":[0,0,0],"radius":2},{"position":[20,0,0],"radius":2}],
+        "arcs":[{"start":0,"end":1,"filterFlags":1}]
+    }}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(73);
+    let target = UnitRef { unit: 99, generation: None };
+    world.resolved = Some(Resolved {
+        id: 99,
+        position: Vec3::new(20.0, 0.0, 0.0),
+        velocity: None,
+    });
+    let mut unit = make_soldier(1, Vec3::new(0.0, 0.0, 0.0), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_follow(&mut h, &mut unit, &mut world, Some(target), 0.0, false);
+    assert!(!h.failed && nav.control_following(h.control));
+    // Reissue follow every 0.25 s (like repair_approach) while the unit is unable to advance.
+    for step in 1..=240 {
+        world.time += 1.0 / 60.0;
+        nav.swbf2_ground_tick(&mut h, &mut unit, &mut world, 1.0 / 60.0);
+        if h.failed {
+            break;
+        }
+        if step % 15 == 0 {
+            nav.swbf2_ground_follow(&mut h, &mut unit, &mut world, Some(target), 0.0, false);
+        }
+    }
+    assert!(h.failed, "repeated follow for the same live target must not reset the stall clock");
+    assert_eq!(nav.control_status(h.control, Some(&unit)), 1.0);
 }
 
 #[test]

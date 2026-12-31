@@ -55,6 +55,8 @@ pub struct Cameras {
     death_hfov: f64,
     /// The deathCamera setting: Classic draws the original's rules, else Enhanced.
     pub death_classic: bool,
+    /// The footCamera setting: Classic trails the 2004 soldier as the original does, else Enhanced.
+    pub foot_classic: bool,
     /// The player's lens (the field of view settings): how every camera's
     /// horizontal angle becomes the drawn picture.
     pub lens: Lens,
@@ -221,6 +223,7 @@ impl Cameras {
             death_serial: 0,
             death_hfov: 0.837758,
             death_classic: false,
+            foot_classic: false,
             lens: Lens::player(1.0, 1.0, 1.0),
             weapon_scales: false,
             arms_scale: 1.0,
@@ -476,6 +479,7 @@ impl Cameras {
             && self.remote_life.is_some() && receiver.own.remote.is_none();
         x[f::SOLDIER_RESET] = (self.body != Some(body) || self.life != lease || returning) as u8 as f64;
         x[f::RESPONSIVE] = 1.;
+        x[f::SOLDIER_CLASSIC] = self.foot_classic as u8 as f64;
         x[f::HAS_EYE] = 1.;
         // The displayed view can still be a mounted chase/cockpit pose on
         // exit. Infantry eyes come from the current body, not that old view.
@@ -1019,6 +1023,7 @@ mod mounted_tests {
             death_serial: 0,
             death_hfov: 0.837758,
             death_classic: false,
+            foot_classic: false,
             lens: Lens::player(1.0, 1.0, 1.0),
             weapon_scales: false,
             arms_scale: 1.0,

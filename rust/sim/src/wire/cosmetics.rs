@@ -41,6 +41,8 @@ pub struct View {
     pub owner: Owner,
     pub speed: f64,
     pub life: f64,
+    /// Send this unconfirmed cue a second time when there is room.
+    pub repeat: bool,
 }
 
 pub fn cosmetic_priority(
@@ -737,6 +739,7 @@ impl Input<'_> {
             owner: self.owner()?,
             speed: self.number()?,
             life: self.number()?,
+            repeat: false,
         })
     }
     fn compact(&mut self) -> Result<Compact> {
@@ -1076,6 +1079,7 @@ mod tests {
                 owner: Owner::number(9.0),
                 speed: 100.0,
                 life: 1.0,
+                repeat: false,
                 direction: Some([1.0, 0.0, 0.0]),
             },
             bytes: vec![id as u8; 4],

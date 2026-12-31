@@ -140,8 +140,7 @@ pub fn post_change_line(strings: &HashMap<String, String>, change: &PostChange, 
 
 #[derive(Clone, Debug)]
 pub struct HudPostMeta {
-    /// The large chart prints the authored HUD index, or the zero-based
-    /// mission order when the post opts in without assigning a number.
+    /// The number the large chart prints (`post_names`).
     pub map_number: Option<u32>,
     /// A hidden control zone can still be active and have a spawn path.
     pub mapped: bool,
@@ -378,6 +377,23 @@ struct Post{id:usize,row:[f64;P::WORDS],label:String,
     mobile: Option<(usize, Vec<MobileClass>)>,
 }
 impl Post {
+    // Neutral capture can retain partial progress after everyone leaves or
+    // while two teams contest it. Only a team moving the gauge gets a pulse.
+    fn map_attacker(&self) -> Option<u8> {
+        let owner = self.row[P::TEAM];
+        let changing = if owner == 0. {
+            self.row[P::PROGRESS] > 0. && self.row[P::CONTESTED] == 0.
+        } else {
+            self.row[P::NEUTRALIZE] > 0.
+        };
+        if !changing || self.row[P::ACTIVE] == 0. {
+            return None;
+        }
+        self.counts[..self.count].iter()
+            .find(|c| c[PC::COUNT] > 0. && c[PC::TEAM] != owner && c[PC::TEAM] > 0.)
+            .map(|c| c[PC::TEAM] as u8)
+    }
+
     // The capture region holds this point, while the post is in the battle
     // (at(): a destroyed post has no capture gauge).
     fn holds(&self,at:[f64;3])->bool {
@@ -521,6 +537,8 @@ pub struct Prepared {
     no_enter: Vec<bool>,
     /// The clamped textures of the 2004 scope pictures, by content image (see `scope_images`).
     scope_textures: BTreeMap<usize, u32>,
+    /// Battlefront II uses blue rather than green for friendly map markers and posts.
+    friendly_blue: bool,
 }
 #[derive(Clone, Copy)]
 pub struct Aim {
@@ -903,6 +921,7 @@ impl Prepared {
             infantry_weapons: defs.weapons.len(),
             no_enter: vec![false; defs.registry.classes.len() + 1],
             scope_textures: BTreeMap::new(),
+            friendly_blue: content.content.battle.family == bfe_family::GameFamily::Swbf2,
             // Battle.names: each mission team's label, else
             // its name; a team the mission does not list has none.
             team_names: std::array::from_fn(|team| {
@@ -1215,7 +1234,11 @@ impl Prepared {
             .unwrap_or("Command Post")
             .to_string();
         let map_name = content.content.battle.world.get("name").and_then(bfe_content::Value::as_str).unwrap_or("");
-        let facts = descs.iter().map(super::post_names::facts).collect::<Vec<_>>();
+        let mut facts = descs.iter().map(super::post_names::facts).collect::<Vec<_>>();
+        if family == bfe_family::GameFamily::Swbf2 {
+            let world = content.map["world"].as_str().unwrap_or("");
+            super::post_names::localize_2005(&mut facts, map_name, world, &result.strings);
+        }
         let post_names = super::post_names::post_names(family, map_name, &facts, &word);
         let ai_mission = bfe_content::mission::select_ai_mission(
             content.content.battle.ai_mission.as_ref(),
@@ -1299,7 +1322,7 @@ impl Prepared {
             let label = named.title;
             let y = d["matrix"][13].as_f64().unwrap_or(0.);
             let position = [row[P::X], y, row[P::Z]];
-            let map_number = facts[index].show_index.then_some(facts[index].index.unwrap_or(index as u32));
+            let map_number = named.number;
             result.post_meta.push(HudPostMeta {
                 map_number, mapped, id, name: name.clone(), display_name: label.clone(), position,
                 team: row[P::TEAM] as u8, active: true,
@@ -1482,6 +1505,7 @@ impl Prepared {
         self.scope_textures.insert(image, texture);
     }
     pub fn admit(self, bridge: &mut Bridge, textures: &[u32], solid: u32, size: [i32; 2]) -> Result<Hud, String> {
+        bridge.hud_model.friendly_blue = self.friendly_blue;
         let scopes = scope_assets(&self.weapons);
         // Both map and mask entries in HudPass are sampler handles. Asset
         // zero and solid artwork share the same white pixel.
@@ -1615,6 +1639,12 @@ impl Prepared {
             bridge.hud_model_text("VICTORY", false),
             bridge.hud_model_text("DEFEAT", false),
         ];
+        let mut feed = super::hud_feed::Feed::new(self.feed);
+        for (line, key) in feed.squad_lines.iter_mut().zip(["731fd493", "0e0280e5", "f00699ad", "7e3c4096"]) {
+            if let Some(value) = strings.get(key).filter(|value| !value.trim().is_empty()) {
+                line.clone_from(value);
+            }
+        }
         let mut hud = Hud {
             loadouts: self.loadouts,
             sharp: self.sharp,
@@ -1659,7 +1689,7 @@ impl Prepared {
             lock_target: None,
             marked: None,
             aimed_space: None,
-            feed: super::hud_feed::Feed::new(self.feed),
+            feed,
             team_names: self.team_names,
             post_changes: Vec::new(),
             targets: super::hud_target::Targets::new(self.target_classes, self.turrets),
@@ -1730,6 +1760,26 @@ fn seat_pips(feed: &super::hud_feed::Feed, receiver: &Receiver, mount: Option<&[
     pips
 }
 impl Hud {
+    /// Whether the countdown runs against `team`, the player's own. The record's flag speaks for one
+    /// side of the server's, the same for every player, so the side is found by its clock: the
+    /// countdown is the clock of the side that holds no post, and the other's stands full.
+    pub(crate) fn losing(&self, team: u8) -> bool {
+        let clock = |team: usize| self.teams.get(team).map(|row| row[2]);
+        let (own, foe) = (clock(team.into()), clock(3usize.saturating_sub(team.into())));
+        if own == foe { self.losing } else { own == Some(self.countdown) }
+    }
+
+    /// The whole seconds before the side that holds every post wins, and whether the player's side is
+    /// the one about to lose: Battlefront's own clock, or the timer a Battlefront II mission shows.
+    /// On the spawn page the selected side can change before the next player record arrives.
+    pub(crate) fn end_countdown(&self, receiver: &Receiver, team: u8) -> Option<(u32, bool)> {
+        if !matches!(team, 1 | 2) { return None; }
+        if let Some((timer, tick)) = receiver.mission_view.as_deref().and_then(|o| Some((o.end_timer?, o.tick))) {
+            return Some((timer.due.map_or(timer.left, |due| due.saturating_sub(tick)) / 60, !timer.wins(team)));
+        }
+        self.countdown.is_finite().then(|| (self.countdown.floor().max(0.) as u32, self.losing(team)))
+    }
+
     /// The centre and radius of a placed turret, in the same world space as the reticle.
     pub(crate) fn turret_bounds(&self, building: usize) -> Option<([f64; 3], f64)> {
         self.targets.turrets().iter().find(|t| t.0 == building).map(|t| (t.1, t.2))
@@ -1986,6 +2036,11 @@ impl Hud {
     pub(crate) fn class_scale(&self, class: usize) -> f64 {
         self.targets.class(class).scale
     }
+    /// The displayed post and the team currently changing its ownership.
+    pub(crate) fn map_posts(&self) -> impl Iterator<Item = (&HudPostMeta, Option<u8>)> {
+        self.post_meta.iter().zip(self.posts.iter().map(Post::map_attacker))
+    }
+
     /// Placed map posts followed by command vehicles in pad order. A pad
     /// stays in the HUD even while its vehicle is awaiting a respawn.
     pub(crate) fn ground_posts(&self) -> (&[HudPostMeta], &[HudPostMeta]) {
@@ -2085,6 +2140,9 @@ impl Hud {
     }
     pub(crate) fn team_relation(&self, viewer: u8, team: usize) -> f64 {
         self.radar.relation(viewer, team)
+    }
+    pub(crate) fn color_relation(&self, viewer: u8, team: usize) -> f64 {
+        self.radar.color_relation(viewer, team)
     }
     pub fn team_look(&self, viewer: u8, team: usize) -> usize {
         self.radar.color_relation(viewer, team) as usize
@@ -2250,7 +2308,7 @@ impl Hud {
                                 && std::env::var_os("BFE_MENU_INPUT_TRACE").is_some()
                             {
                                 eprintln!("battle countdown: seconds={} losing={}",
-                                    self.countdown.floor().max(0.), self.losing);
+                                    self.countdown.floor().max(0.), self.losing(receiver.own.team));
                             }
                         }
                     }
@@ -2418,7 +2476,7 @@ impl Hud {
             receiver.opening_spawn,
             server_protected,
         );
-        x[H::COUNTDOWN] = self.countdown;x[H::LOSING]=self.losing as u8 as f64;x[H::GAME_OVER]=self.game_over as u8 as f64;
+        x[H::COUNTDOWN] = self.countdown;x[H::LOSING]=self.losing(receiver.own.team) as u8 as f64;x[H::GAME_OVER]=self.game_over as u8 as f64;
         // The 2004 game starts its end display (the VICTORY or DEFEAT picture), the end music and
         // the seven-second end sequence together, at game over (two seconds after the battle is
         // decided): the banner showed from the decision, two seconds ahead of its music. It stays
@@ -3993,7 +4051,7 @@ fn seat_position_key(record: &bfe_content::Value) -> &str {
 mod occupancy_tests;
 
 #[cfg(test)]
-mod heading_tests {
+pub(super) mod heading_tests {
     use super::heading;
     use crate::online::receiver::Own;
 
@@ -4127,6 +4185,36 @@ mod heading_tests {
     }
 
     #[test]
+    fn a_post_warns_only_while_an_attacking_team_is_present() {
+        use super::{Post, P, PC};
+        let mut post = Post { id: 1, row: [0.; P::WORDS], label: String::new(), map: String::new(),
+            region: None, counts: [[0.; PC::WORDS]; 8], count: 2, building: false, seen: None, mobile: None };
+        post.row[P::ACTIVE] = 1.;
+        post.row[P::TEAM] = 1.;
+        post.counts[0][PC::TEAM] = 1.;
+        post.counts[1][PC::TEAM] = 2.;
+        post.counts[1][PC::COUNT] = 1.;
+        assert_eq!(post.map_attacker(), None);
+        post.row[P::NEUTRALIZE] = 0.2;
+        assert_eq!(post.map_attacker(), Some(2));
+        post.row[P::TEAM] = 0.;
+        post.row[P::NEUTRALIZE] = 0.;
+        post.row[P::TOWARD] = 2.;
+        post.row[P::PROGRESS] = 0.4;
+        assert_eq!(post.map_attacker(), Some(2));
+        post.counts[1][PC::COUNT] = 0.;
+        assert_eq!(post.map_attacker(), None, "progress can remain when everyone leaves");
+        post.counts[0][PC::COUNT] = 1.;
+        assert_eq!(post.map_attacker(), Some(1), "reversing the previous team's progress");
+        post.row[P::CONTESTED] = 1.;
+        post.counts[1][PC::COUNT] = 1.;
+        assert_eq!(post.map_attacker(), None, "neutral capture paused");
+        post.row[P::TEAM] = 1.;
+        post.row[P::PROGRESS] = 0.;
+        assert_eq!(post.map_attacker(), None);
+    }
+
+    #[test]
     fn the_capture_icon_shows_the_post_the_soldier_stands_in_while_his_team_does_not_hold_it() {
         use super::{Post, P, PC};
         let mut hud = empty_hud();
@@ -4211,6 +4299,28 @@ mod heading_tests {
         }
     }
 
+    // The server's flag speaks for its own side and reaches every player as it is. Each player's label
+    // follows the clock of his own side, whichever side the server's is.
+    #[test]
+    fn the_post_countdown_reads_victory_or_defeat_from_the_players_own_side() {
+        let mut hud = empty_hud();
+        let mut receiver = super::Receiver::new(serde_json::Value::Null);
+        receiver.own.team = 1;
+        for stranded in [1usize, 2] {
+            for servers in [1usize, 2] {
+                hud.teams[1][2] = 20.;
+                hud.teams[2][2] = 20.;
+                hud.teams[stranded][2] = 12.25;
+                (hud.countdown, hud.losing) = (12.25, stranded == servers);
+                assert_eq!(hud.end_countdown(&receiver, 0), None, "no team selected");
+                for team in [1u8, 2] {
+                    assert_eq!(hud.end_countdown(&receiver, team), Some((12, usize::from(team) == stranded)));
+                    assert_eq!(hud.losing(team), usize::from(team) == stranded, "team {team}, {stranded} without a post, server's side {servers}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_visible_system_uses_its_current_owner_and_mission_health() {
         use crate::local::space::{Frame, System};
@@ -4234,7 +4344,7 @@ mod heading_tests {
         assert!(hud.building_target(&frame, 0, None).is_none());
     }
 
-    pub(super) fn empty_hud() -> super::Hud {
+    pub(in crate::online) fn empty_hud() -> super::Hud {
         super::Hud {
             loadouts: Vec::new(),
             weapons: Vec::new(),

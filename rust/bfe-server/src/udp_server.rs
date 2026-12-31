@@ -76,6 +76,8 @@ pub struct ConnectedPeer {
     /// `"content-mismatch"`): it has chat and the lobby scoreboard, no world.
     pub watching: bool,
     pub sitting_out: Option<&'static str>,
+    /// Its team (number and name) and score, while the operator looks ([`UdpGameServer::standings_wanted`]).
+    pub(crate) standing: Option<(u8, String, crate::players::Tally)>,
 }
 
 /// Reliable bytes pending for a player above which superseding messages wait (see
@@ -731,6 +733,10 @@ pub struct UdpGameServer {
     /// the new battle). `/info` may still name it as the next one; a player who joins is
     /// welcomed to it.
     pub announced_running: bool,
+    /// Who the ended battle's results wait for (`next_battle`); None while a battle runs.
+    pub next_battle: Option<crate::next_battle::Tally>,
+    /// When the operator last asked who plays: the score table is read for him only then.
+    stats_asked: Option<f64>,
     /// Sessions the transport closed during a flush or an explicit close (see `SendOnlySink`).
     closed_outside_poll: Vec<u32>,
     /// Monotonic start instant for `now_ms()` (`performance.now()`).
@@ -810,6 +816,8 @@ impl UdpGameServer {
             descriptor: None,
             pending_match: None,
             announced_running: false,
+            next_battle: None,
+            stats_asked: None,
             closed_outside_poll: Vec::new(),
             start_instant: Instant::now(),
             recv_buf: [0u8; MAX_PACKET],
@@ -1037,6 +1045,19 @@ impl UdpGameServer {
         self.removed_by_policy.push(peer_id.to_string());
         let now_ms = self.now_ms();
         self.close_peer(peer_id, close_code::KICKED as u16, reason, now_ms);
+    }
+
+    /// [`Self::kick`] of the connection numbered `number` only, never of a later one that took its
+    /// place. Whether it was there.
+    pub fn kick_connection(&mut self, peer_id: &str, number: u32, reason: &str) -> bool {
+        if self.peers.get(peer_id).is_none_or(|peer| peer.session.review.code != number) { return false; }
+        self.kick(peer_id, reason);
+        true
+    }
+
+    /// Whether the operator asked for the players within the last few seconds.
+    pub(crate) fn standings_wanted(&self) -> bool {
+        self.stats_asked.is_some_and(|at| self.now_ms() - at < 5_000.)
     }
 
     /// Drains pending UDP datagrams from the non-blocking socket, advances `ServerEndpoint`
@@ -1269,6 +1290,7 @@ impl UdpGameServer {
                     superseded: 0,
                     watching: client.hello.get("spectate").is_some(),
                     sitting_out,
+                    standing: None,
                 },
             );
             if let Some(reason) = sitting_out {
@@ -1443,6 +1465,11 @@ impl UdpGameServer {
                                 });
                             }
                             SessionAction::ForwardInput(_) | SessionAction::ClientRecord { .. } if connected.watching => {}
+                            SessionAction::NextBattle(token) => {
+                                if let Some(tally) = &mut self.next_battle {
+                                    tally.press(&peer_id, sid, &token);
+                                }
+                            }
                             SessionAction::EdgeAck(_)
                             | SessionAction::ResyncState
                             | SessionAction::ForwardInput(_)
@@ -1561,6 +1588,7 @@ impl UdpGameServer {
         }
 
         crate::local_moderation::expire(self, now_ms);
+        self.tell_next_battle(now_ms);
         self.flush();
         self.polls = self.polls.saturating_add(1);
         events
@@ -1694,6 +1722,43 @@ impl UdpGameServer {
             return None;
         }
         self.pending_match_event()
+    }
+
+    /// Opens the wait for NEXT on the results of the ended battle: for each player who was in it.
+    /// Spectators and players sitting it out are told the tally but not waited for.
+    pub fn await_next_battle(&mut self, token: &str) {
+        if let Some(tally) = &mut self.next_battle {
+            tally.instead(token);
+            return;
+        }
+        let played = self.peers.iter()
+            .filter(|(_, p)| p.session.started && !p.watching && p.sitting_out.is_none())
+            .map(|(id, p)| (id.clone(), p.peer.session_id));
+        self.next_battle = Some(crate::next_battle::Tally::new(token, played));
+    }
+
+    /// Brings the announced battle forward to `delay_ms` from now, and tells everyone.
+    pub fn hasten_match(&mut self, delay_ms: f64) {
+        let now = self.now_ms();
+        let Some((_, deadline, _)) = &mut self.pending_match else { return };
+        *deadline = deadline.min(now + delay_ms);
+        if let Some(event) = self.match_event_at(now) {
+            self.broadcast_events(&event);
+        }
+        self.flush();
+    }
+
+    /// Drops players who left from the wait and tells everyone a tally that changed.
+    fn tell_next_battle(&mut self, now_ms: f64) {
+        let Some(mut tally) = self.next_battle.take() else { return };
+        tally.keep(|id, session| self.peers.get(id).is_some_and(|p| p.peer.session_id == session));
+        if let Some((_, deadline, _)) = self.pending_match.as_ref().filter(|_| tally.tell(now_ms)) {
+            let left = deadline - now_ms;
+            for id in self.peers.keys().cloned().collect::<Vec<_>>() {
+                self.send_events(&id, &tally.message(&id, left));
+            }
+        }
+        self.next_battle = Some(tally);
     }
 
     pub fn broadcast_events(&mut self, payload: &Value) {
@@ -1866,6 +1931,7 @@ impl UdpGameServer {
     /// (`diagnostics`).
     pub fn stats(&mut self) -> Vec<Value> {
         let now_ms = self.now_ms();
+        self.stats_asked = Some(now_ms);
         let mut out = Vec::with_capacity(self.peers.len());
         for (id, connected) in &mut self.peers {
             let sid = connected.peer.session_id;
@@ -1879,6 +1945,12 @@ impl UdpGameServer {
                     "localModerator": self.room.rules.admin(id),
                     "address": connected.peer.address,
                     "rtt": connected.session.rtt,
+                    "team": connected.standing.as_ref().map(|(team, ..)| team),
+                    "teamName": connected.standing.as_ref().map(|(_, name, _)| name),
+                    "kills": connected.standing.as_ref().map(|(.., tally)| tally.kills),
+                    "deaths": connected.standing.as_ref().map(|(.., tally)| tally.deaths),
+                    "points": connected.standing.as_ref().map(|(.., tally)| tally.points),
+                    "watching": connected.watching || connected.sitting_out.is_some(),
                     "droppedInputs": connected.session.dropped_inputs,
                     "droppedControls": connected.session.dropped_controls,
                     "droppedStateText": connected.session.dropped_state_text,

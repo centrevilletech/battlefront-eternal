@@ -26,6 +26,7 @@ pub(super) fn view() -> BattleView<'static> {
         map_image: "paper",
         teams: [team(7), team(12)],
         body: None,
+        health_tick: None,
         hurt_at: None,
         vehicle: None,
         aim: Aim::default(),
@@ -37,6 +38,7 @@ pub(super) fn view() -> BattleView<'static> {
         systems: &[],
         objectives: &[],
         timers: &[],
+        end_timer: None,
         events: &[],
         scores: &[],
         leaving: false,
@@ -282,6 +284,7 @@ fn the_radar_samples_its_authored_window_about_the_player() {
     let c = Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: 7,
@@ -479,6 +482,7 @@ fn a_full_battle_observation_keeps_the_reticle_and_target_in_the_batch() {
     let contacts = [Contact {
         yaw: None,
         post_number: None,
+        post_attacker: None,
         icon_scale: 1.,
         subject: Subject::default(),
         team: 7,
@@ -594,6 +598,84 @@ fn an_equipment_mesh_uses_its_projected_art_ahead_of_its_diffuse_bitmap() {
     assert!(near(ys[0].min(ys[1]), 530. - 0.5 * k), "{ys:?}");
     assert!(near(ys[0].max(ys[1]), 530. + 0.25 * k), "{ys:?}");
     assert!(!surface.batch.draws.iter().any(|d| d.texture == 721));
+}
+
+#[test]
+fn a_backdrop_across_the_screen_from_its_weapon_row_keeps_to_its_own_edge() {
+    // The old v1.3 patch's HUD: the weapon row's group at the bottom left holds a panel for the
+    // corner and one for the middle of the top edge.
+    let panel = r#"{"file":"1playerhud","entries":[
+        {"name":"group","values":["rack"],"children":[{"name":"position","values":[0,1,0,"Viewport"]},
+            {"name":"Model3D","values":["player1weapon1backdrop"],"children":[{"name":"Mesh","values":["tray"]},{"name":"position","values":[0.1,-0.1,0,"Viewport"]}]},
+            {"name":"Model3D","values":["player1weapon2backdrop"],"children":[{"name":"Mesh","values":["lid"]},{"name":"EventEnable","values":["player1.spawn"]},{"name":"position","values":[0.5,-1,0,"Viewport"]}]}]}]}"#;
+    let layout = |view: &str| Layout::read(view.as_bytes(),
+        br#"{"file":"hudtransforms","entries":[]}"#.as_slice()).unwrap();
+    let mut cat = Catalog::default();
+    cat.layout = layout(panel);
+    for name in ["tray", "lid"] {
+        cat.bounds.insert(name.into(), [-0.2, -0.2, 0.2, 0.2]);
+    }
+    let mut s = Screens::new(cat);
+    let mut surface = OwnedUiSurface::default();
+    surface.textures.extend([("tray".into(), 720), ("lid".into(), 721)]);
+    surface.assets.resize(722, Default::default());
+    let slot = Slot {
+        changed_at: None,
+        kind: SlotKind::Weapon,
+        name: Caption::Literal("Nib"),
+        icon: "Quill",
+        rounds: Some(5),
+        reserve: None,
+        charge: None,
+        ready_at: None,
+        clip: None,
+        heat: None,
+        overheated: false,
+        refire: None,
+    };
+    let mut v = view();
+    v.body = Some(Body {
+        subject: Subject::default(),
+        role: Role::Trooper,
+        health: Gauge::default(),
+        stamina: Gauge::default(),
+        exhausted: false,
+        blocking: false,
+        map: [Sample::default(); 2],
+        yaw: Sample::default(),
+        slots: [Some(slot), Some(slot)],
+        reticle: "",
+    });
+    for width in [1024., 768. * 16. / 9., 768. * 21. / 9., 768. * 32. / 9.] {
+        for secondary in [Some(slot), None] {
+            surface.batch.begin();
+            v.body.as_mut().unwrap().slots[1] = secondary;
+            s.draw(&mut surface, &v, [width, 768.], 0.);
+            let centre = |texture: u32| {
+                let first = surface.batch.draws.iter().find(|d| d.texture == texture).unwrap().first / 6 * 12;
+                let quad = &surface.batch.position[first..first + 12];
+                // The surface is 1024 units wide whatever the window.
+                [((quad[0] + quad[6]) * 0.5 + 512.) * width as f32 / 1024., 384. - (quad[1] + quad[4]) * 0.5]
+            };
+            let near = |a: [f32; 2], b: [f32; 2]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.1);
+            assert!(near(centre(720), [102.4, 691.2]), "{:?}", centre(720));
+            assert!(near(centre(721), [width as f32 / 2., 0.]), "{:?}", centre(721));
+        }
+    }
+    // A weapon-bound backdrop in another layout still follows its group and its slot.
+    s.catalog.layout = layout(&panel.replace("player1.spawn", "player1.weapon2.mesh"));
+    for secondary in [Some(slot), None] {
+        surface.batch.begin();
+        v.body.as_mut().unwrap().slots[1] = secondary;
+        s.draw(&mut surface, &v, [2048., 768.], 0.);
+        let lid = surface.batch.draws.iter().find(|d| d.texture == 721);
+        assert_eq!(lid.is_some(), secondary.is_some());
+        if let Some(d) = lid {
+            let first = d.first / 6 * 12;
+            let x = &surface.batch.position[first..first + 12];
+            assert!(((x[0] + x[6]) * 0.5 + 256.).abs() < 0.1);
+        }
+    }
 }
 
 #[test]
@@ -1627,10 +1709,10 @@ fn a_draw_says_how_dark_the_end_fade_was() {
     assert!(screens.messages_drawn && screens.end_darkness == 0.);
     // The result shows, then the fade darkens everything drawn: what draws over the battle
     // afterwards (the shared chat box) must darken with it.
-    screens.end = Some(super::EndShow { won: Some(true), age: 1. });
+    screens.end = Some(super::EndShow { won: Some(true), age: 1., short: false });
     draws(&mut screens, &v, 0.);
     assert!(screens.end_darkness == 0.);
-    screens.end = Some(super::EndShow { won: Some(true), age: super::end::SHOWN + 0.5 });
+    screens.end = Some(super::EndShow { won: Some(true), age: super::end::SHOWN + 0.5, short: false });
     draws(&mut screens, &v, 0.);
     assert!((screens.end_darkness - 0.5).abs() < 1e-5);
     // The spawn launcher's frames darken too.
@@ -1639,7 +1721,7 @@ fn a_draw_says_how_dark_the_end_fade_was() {
     assert!((screens.end_darkness - 0.5).abs() < 1e-5);
     // The statistics come up on black, drawn over the fade.
     v.phase = Phase::Ended(Outcome::Draw);
-    screens.end = Some(super::EndShow { won: Some(true), age: 9. });
+    screens.end = Some(super::EndShow { won: Some(true), age: 9., short: false });
     draws(&mut screens, &v, 0.);
     assert!(!screens.messages_drawn && screens.end_darkness == 0.);
 }

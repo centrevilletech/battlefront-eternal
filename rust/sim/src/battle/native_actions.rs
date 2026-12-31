@@ -87,6 +87,15 @@ impl<F:Lifecycle,H:HumanDriver> Services for Actions<'_, '_,F,H> {
             out.push((character, at, radius));
         }
     }
+    fn in_landing_region(&self, s: &Store, who: Ref<Character>, at: [f64; 3]) -> bool {
+        let Some(space) = self.w.space() else { return false };
+        // A craft may land wherever its own point is inside: ask for that point, not its sphere's middle.
+        let craft = space.fighters.iter().find(|f| {
+            f.alive && f.pilot.and_then(|p| s.owner_snapshot.get(p.owner)).and_then(|o| o.character) == Some(who)
+        });
+        let point = craft.map_or(at, |f| f.position);
+        space.bounds.landing_zones.iter().any(|zone| zone.strictly_contains(point))
+    }
     fn flag_carriers(&mut self, s: &Store, carriers: &[Ref<Character>]) {
         let Some(infantry) = self.w.units.infantry.as_deref_mut() else { return };
         infantry.set_flag_carriers(carriers.iter().filter_map(|&c| s.character.get(c)?.unit).map(|u| u.slot));

@@ -2,7 +2,7 @@
 use super::receiver::Receiver;
 use crate::render_bridge::Bridge;
 use bfe_content::{odf::num, Value};
-use bfe_content_native::BattleContent;
+use bfe_content_native::{placed::PosedBounds, BattleContent};
 use bfe_pose::rig::hull::HullRig;
 use bfe_presentation::{
     layout::{prop_frame as f, prop_input as p, prop_limits as lim, prop_output as o, trap_input as t},
@@ -16,8 +16,36 @@ struct View {
     inverses: Vec<Matrix4>,
     skin: Vec<f32>,
     rows: Vec<[f64; draw::REC_STRIDE]>,
+    culled: Vec<PosedBounds>,
     bone: usize,
     death_camera: bool,
+}
+impl View {
+    /// Take this view's pose from the owner's bone records.
+    fn pose(&mut self, bones: &[f64]) {
+        for (i, id) in self.rig.bones.iter().enumerate() {
+            let row = &bones[(self.bone + i) * 7..];
+            let n = self.rig.tree.node_mut(*id);
+            n.quaternion.set(row[0], row[1], row[2], row[3]);
+            n.position.set(row[4], row[5], row[6]);
+        }
+        self.rig.tree.update_matrix_world(self.rig.root, true);
+        for (i, id) in self.rig.bones.iter().chain(std::iter::once(&self.rig.static_bone)).enumerate() {
+            let mut m = self.rig.tree.node(*id).matrix_world;
+            m.multiply(&self.inverses[i]);
+            for j in 0..16 {
+                self.skin[i * 16 + j] = m.elements[j] as f32;
+            }
+        }
+    }
+    /// The rows to draw, each with its bounds where the pose carries the part.
+    fn drawn(&self) -> impl Iterator<Item = [f64; draw::REC_STRIDE]> + '_ {
+        self.rows.iter().zip(&self.culled).map(|(recipe, culled)| {
+            let mut row = *recipe;
+            culled.place(&self.skin, &mut row);
+            row
+        })
+    }
 }
 struct TrapView {
     building: usize,
@@ -41,7 +69,7 @@ pub struct Animated {
     riders: Vec<Option<Rider>>,
     rider_clips: std::collections::BTreeMap<usize, Vec<(String, usize, u32)>>,
 }
-struct Swbf2PropSpec {
+pub(super) struct Swbf2PropSpec {
     bank: String,
     clips: Vec<String>,
     triggers: Vec<(String, String, f64, bool)>,
@@ -155,7 +183,7 @@ fn collect_swbf2_prop_pairs(content: &BattleContent, desc: &Value) -> Vec<(Strin
     pairs
 }
 
-fn load_swbf2_prop_clips(
+pub(super) fn load_swbf2_prop_clips(
     content: &BattleContent,
     desc: &Value,
     model_name: &str,
@@ -457,6 +485,7 @@ impl Animated {
                 rig,
                 inverses,
                 rows: admission.records,
+                culled: admission.bounds,
                 bone: owner.bone_start(false, index),
             });
             }
@@ -494,7 +523,7 @@ impl Animated {
                 bfe_content_native::placed::admit_trap_pad(content,source)?,bridge.shadow_cascades())?;
             let building = bfe_sim::world::admit::rows::props::live_sources(&content.content.battle).iter().position(|id|*id==source).ok_or("trap has no building id")?;
             traps.push(TrapView { building, view: View { death_camera: false, skin: vec![0.; inverses.len()*16], rig, inverses,
-                rows: admission.records, bone: owner.bone_start(true,index) }, pad_rows: pad.records, pad_bones: pad.bones,
+                rows: admission.records, culled: admission.bounds, bone: owner.bone_start(true,index) }, pad_rows: pad.records, pad_bones: pad.bones,
                 phase: 0, started: 0. });
         }
         }
@@ -592,26 +621,7 @@ impl Animated {
         }
         self.owner.frame();
         for view in self.views.iter_mut().chain(self.traps.iter_mut().map(|t| &mut t.view)) {
-            for (i, id) in view.rig.bones.iter().enumerate() {
-                let row = &self.owner.bones[(view.bone + i) * 7..];
-                let n = view.rig.tree.node_mut(*id);
-                n.quaternion.set(row[0], row[1], row[2], row[3]);
-                n.position.set(row[4], row[5], row[6]);
-            }
-            view.rig.tree.update_matrix_world(view.rig.root, true);
-            for (i, id) in view
-                .rig
-                .bones
-                .iter()
-                .chain(std::iter::once(&view.rig.static_bone))
-                .enumerate()
-            {
-                let mut m = view.rig.tree.node(*id).matrix_world;
-                m.multiply(&view.inverses[i]);
-                for j in 0..16 {
-                    view.skin[i * 16 + j] = m.elements[j] as f32;
-                }
-            }
+            view.pose(&self.owner.bones);
         }
     }
     pub fn held(&self, id: u32, generation: u32) -> Option<([f64;16],f64,usize)> {
@@ -657,7 +667,7 @@ impl Animated {
         mut bones: usize,
     ) -> (usize, usize) {
         for view in self.views.iter().chain(self.traps.iter().map(|t| &t.view)) {
-            for recipe in &view.rows {
+            for mut row in view.drawn() {
                 let count = view.inverses.len();
                 if records >= draw::MAX_RECORDS {
                     bridge.r.instances.overflow.note_record_drop(1);
@@ -667,7 +677,6 @@ impl Animated {
                     bridge.r.instances.overflow.note_bone_drop(1);
                     continue;
                 }
-                let mut row = *recipe;
                 row[draw::REC_BONES] = count as f64;
                 row[draw::REC_BONE_AT] = bones as f64;
                 bridge.r.core.bones[bones * 16..(bones + count) * 16].copy_from_slice(&view.skin);
@@ -723,5 +732,90 @@ mod tests {
         assert_eq!(spec.clips, vec!["idle", "grab"]);
         assert_eq!(spec.triggers, vec![("grab".to_owned(), "hp_hotspot".to_owned(), 3.0, false)]);
         assert!((spec.idle_delay - 1.5).abs() < 1e-12);
+    }
+
+    /// A creature on a turned placement whose arm reaches out and back: one part hung on the root
+    /// over the arm and its hand, and one of the arm alone.
+    #[test]
+    fn a_reaching_creature_is_culled_where_its_clip_carries_it() {
+        use bfe_render::math::sphere_to_world;
+        let model = bfe_content::json::parse(r#"{"bones":[
+            {"name":"dummyroot","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]},
+            {"name":"arm","parent":0,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,1,0,1]},
+            {"name":"hand","parent":1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,2,0,1]}]}"#).unwrap();
+        let mut rig = HullRig::try_new(&bfe_pose::rig::content::hull_records(&Value::Null, &model, &[], vec![], false)).unwrap();
+        let inverses: Vec<_> = rig.bones.iter().chain([&rig.static_bone]).map(|id| {
+            let mut m = rig.tree.node(*id).matrix_world;
+            m.invert();
+            m
+        }).collect();
+        let mut world = Matrix4::default();
+        world.make_rotation_y(0.7).set_position(30., 4., -90.);
+        let root = rig.tree.node_mut(rig.root);
+        root.matrix_auto_update = false;
+        root.matrix = world;
+        // The arm slides 6 m out and turns over, and the hand follows with 2 m of its own.
+        let (turned, rest) = ([1_f32, 0., 0., 0.], [0_f32, 0., 0., 1.]);
+        let key = |q: [f32; 4], p: [f32; 3]| [q[0], q[1], q[2], q[3], p[0], p[1], p[2]];
+        let data = [
+            key(rest, [0., 1., 0.]), key(turned, [6., 1., 0.]), key(rest, [0., 1., 0.]),
+            key(rest, [0., 2., 0.]), key(rest, [0., 4., 0.]), key(rest, [0., 2., 0.]),
+        ].concat();
+        let initial = vec![0., 0., 0., 1., 0., 0., 0., 0., 0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0., 2., 0.];
+        let mut owner = Props::new();
+        let clip = owner.load_clip(3, 2., false, vec![1, 2], data);
+        owner.add_prop(PropInput {
+            scene: Default::default(), root: 0, initial: initial.clone(), bind: initial, door: false, door_clip: None,
+            door_duration: 0., slots: vec![Some(clip)], open_slots: vec![false], triggers: vec![], opens: false,
+            body: false, idle_delay: 0., grabs: false, grab_nodes: vec![], time: 0.,
+        });
+        let mut inverse = world;
+        inverse.invert();
+        let part = |joints: [u16; 3]| bfe_content_native::placed::Part {
+            instance: 0, attachment: None, model: String::new(), source: 0, geometry_key: String::new(), colours: None,
+            matrix: world.elements, positions: vec![0., 1., 0., 0.3, 2., 0., 0., 3.5, 0.3], normals: vec![], uv: vec![], index: vec![],
+            joints: joints.iter().flat_map(|&j| [j, 0, 0, 0]).collect(), weights: [1., 0., 0., 0.].repeat(3),
+            bones: vec![0.; 64], bind_inverse: inverse.elements, center: [0.1, 2.2, 0.1], radius: 1.8,
+        };
+        let parts = [part([1, 1, 2]), part([1, 1, 1])];
+        let rows = parts.iter().map(|p| {
+            let mut row = [0.; draw::REC_STRIDE];
+            row[draw::REC_WORLD..][..16].copy_from_slice(&p.matrix);
+            row[draw::REC_BIND_INVERSE..][..16].copy_from_slice(&p.bind_inverse);
+            row[draw::REC_SPHERE..][..3].copy_from_slice(&p.center);
+            row[draw::REC_SPHERE + 3] = p.radius;
+            row
+        }).collect();
+        let mut view = View {
+            skin: vec![0.; 64], rig, inverses, rows, culled: parts.iter().map(PosedBounds::new).collect(),
+            bone: owner.bone_start(false, 0), death_camera: false,
+        };
+        owner.input[f::VERSION] = bfe_presentation::layout::VERSION as f64;
+        owner.input[f::DT] = 1. / 60.;
+        let mut reached = 0.0_f64;
+        for tick in 0..240 {
+            owner.input[f::TICK] = f64::from(tick);
+            owner.frame();
+            let (drawn, allocations) = bfe_test_alloc::measure_thread(|| {
+                view.pose(&owner.bones);
+                let mut rows = view.drawn();
+                [rows.next().unwrap(), rows.next().unwrap()]
+            });
+            assert_eq!(allocations, 0);
+            for (part, row) in parts.iter().zip(drawn) {
+                let sphere = |at: [f64; 3], radius| sphere_to_world(&world.elements, &at, radius);
+                let (center, radius) = sphere(std::array::from_fn(|k| row[draw::REC_SPHERE + k]), row[draw::REC_SPHERE + 3]);
+                let (still, _) = sphere(part.center, part.radius);
+                for (v, at) in part.positions.as_chunks::<3>().0.iter().enumerate() {
+                    let skin = std::array::from_fn(|k| f64::from(view.skin[usize::from(part.joints[v * 4]) * 16 + k]));
+                    let (p, _) = sphere_to_world(&skin, &at.map(f64::from), 0.);
+                    let away = |c: &[f64; 3]| (0..3).map(|k| (p[k] - c[k]).powi(2)).sum::<f64>().sqrt();
+                    reached = reached.max(away(&still) - part.radius);
+                    assert!(away(&center) < radius + 1e-4, "tick {tick}: vertex {v} is {} from a sphere of {radius}", away(&center));
+                }
+                assert!(radius < 4., "tick {tick}: {radius}");
+            }
+        }
+        assert!(reached > 3., "the arm leaves its resting bounds, by {reached}");
     }
 }

@@ -212,6 +212,9 @@ pub struct Sender {
     // pass before lateness may raise the margin again, and on-time ticks in a row.
     lead_cooldown: f64,
     lead_calm: f64,
+    /// The first command after those made while he was cut off. Those run late because of the gap, not because the lead is
+    /// too short, so they do not raise it.
+    lead_from: f64,
     /// Commands the server ran after the tick they were stamped for, and by how many ticks in all.
     pub late: u64,
     pub late_ticks: f64,
@@ -320,6 +323,13 @@ impl PendingInfantry {
         HeldInfantry { forward, right, controls }
     }
 }
+/// The player is alive and moves by himself (walking, rolling or on a jetpack): not in a vehicle, turret or ship,
+/// and not steering a remote droid or rocket.
+fn on_foot(receiver: &Receiver) -> bool {
+    let own = &receiver.own;
+    own.alive && !own.removed && own.vehicle == 0. && own.mount.is_none() && own.remote.is_none()
+        && own.flight.is_none() && own.body_schema != bfe_sim::wire::space::OWN_BODY_SCHEMA && !receiver.space_mounted()
+}
 fn wrap_delta(delta: f64) -> f64 {
     delta.sin().atan2(delta.cos())
 }
@@ -332,6 +342,14 @@ pub(crate) fn local_on_foot(receiver: &Receiver) -> bool {
 }
 /// The furthest ahead of the server an online command may be stamped (the client's 24 ticks).
 const ONLINE_MAX_LEAD: f64 = 24.;
+/// A soldier stands still once nothing has come from the server for this many ticks, a little over three quarters of a
+/// second. The server releases his keys half a second after his last command. A gap of 600 ms must not reach this: what he
+/// walks in it is mostly right, and stopping would move him more than it saves.
+const CUT_OFF_TICKS: f64 = 46.;
+/// The keys that move a soldier, and the presses that do.
+const CUT_OFF_HOLDS: u32 = 1 << ClientHeld::Forward as u32 | 1 << ClientHeld::Backward as u32 | 1 << ClientHeld::Right as u32
+    | 1 << ClientHeld::Left as u32 | 1 << ClientHeld::Space as u32 | 1 << ClientHeld::Sprint as u32;
+const CUT_OFF_PRESSES: u32 = 1 << crate::generated_input::ClientAction::Jump as u32 | 1 << ROLL as u32;
 // ClientCommand.held bit order, then a pilot's boost and roll lock (the
 // world's own keys for them), which only a craft's command carries. A 2005
 // soldier's sprint on foot uses the boost code; his own levels
@@ -426,6 +444,7 @@ impl Sender {
             acked_server_tick: 0.,
             lead_cooldown: 0.,
             lead_calm: 0.,
+            lead_from: 0.,
             late: 0,
             late_ticks: 0.,
             per_count: 0.,
@@ -513,7 +532,7 @@ impl Sender {
             self.late += 1;
             self.late_ticks += late;
             self.lead_calm = 0.;
-            if self.lead_cooldown == 0. {
+            if self.lead_cooldown == 0. && self.acked >= self.lead_from {
                 self.extra = (self.extra + late).min(ONLINE_MAX_LEAD);
                 self.lead_cooldown = 30.;
             }
@@ -712,6 +731,7 @@ impl Sender {
         let mut ignored = [0.; 2];
         let _ = self.owner.run(op::OUTBOUND_ACK, &mut Words::new(&[receiver.ack]), &mut Output { values: &mut ignored, at: 0 });
         self.history.acknowledge(receiver.corrected_sequence);
+        self.history.corrected_tick = receiver.own.tick;
         while self.pointer_count != 0 && self.pointers[self.pointer_at].sequence <= receiver.corrected_sequence {
             self.pointer_at = (self.pointer_at + 1) % 128;
             self.pointer_count -= 1;
@@ -766,10 +786,22 @@ impl Sender {
         rtt: f64,
         now: f64,
     ) {
+        // Without a word from the server for so long, his commands are probably lost as well. He stands, on screen and in
+        // what is sent, so both agree on where he is whichever way the link is broken.
+        let cut_off = !self.local && on_foot(receiver) && receiver.silent_ticks(now) > CUT_OFF_TICKS;
+        let stands;
+        let c = if cut_off {
+            self.soldier.roll = false;
+            stands = ClientCommand { held: c.held & !CUT_OFF_HOLDS, actions: c.actions & !CUT_OFF_PRESSES, foot_axes: [0.; 2], ..c.clone() };
+            &stands
+        } else {
+            c
+        };
         match self.inputs.family {
             bfe_family::GameFamily::Swbf1 => self.released_tick(c, look, flight, infantry, receiver, rtt, now),
             bfe_family::GameFamily::Swbf2 => self.swbf2_tick(c, look, flight, receiver, rtt, now),
         }
+        if cut_off { self.lead_from = f64::from(self.sequence) + 1.; }
     }
     #[allow(clippy::too_many_arguments)]
     fn released_tick(
@@ -3981,6 +4013,69 @@ mod tests {
         assert_eq!(sent(new, &receiver), (vec![0.], vec!["KeyW"]));
     }
 
+    #[test]
+    fn swbf2_squad_command_reaches_local_and_joined_play_once_per_press() {
+        use crate::{input::{controller::PadKey, BattleInput}, local::commands::{Commands, Names}};
+        use bfe_family::GameFamily::Swbf2;
+        use bfe_interface::{hotkeys::ControlContext::Infantry, Settings};
+        use winit::keyboard::KeyCode;
+
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        receiver.welcomed = true;
+        receiver.complete = true;
+        receiver.corrections = 1;
+        receiver.own.generation = 1.;
+        let inputs = WireInputs::new(Swbf2);
+        let action = inputs.action_id("squadFollow").unwrap();
+        let context = bfe_sim::abi::context::Context::new();
+        let names = Names::new(&context, inputs).unwrap();
+        let code = names.actions[action];
+        let ease_code = names.actions[inputs.action_id("squadAtEase").unwrap()];
+        let mut local = Commands::new(names);
+        let mut sender = Sender::for_inputs(inputs);
+        let mut tick = 0;
+        for key in [Some(KeyCode::F4), Some(KeyCode::Numpad4), None, Some(KeyCode::KeyJ)] {
+            let mut input = BattleInput::default();
+            let mut settings = Settings::new();
+            if key == Some(KeyCode::KeyJ) {
+                Infantry.rebind(&mut settings, "presses.squadCommand", Some("KeyJ"));
+            }
+            input.set_profile(Swbf2, &settings);
+            input.controller.occupy(Swbf2, Infantry);
+            for (down, pressed) in [(true, true), (true, false), (false, false), (true, true)] {
+                match key {
+                    Some(key) => input.key(key, down),
+                    None => input.pad_button(PadKey::Up, down),
+                }
+                tick += 1;
+                let ((mut cmd, look, flight, _), extra) = input.sample_battle(tick, 1, true, 1., 1., false);
+                local.capture(&cmd, &look, &flight, 1., 1., tick.into(), false, 1., None, false).unwrap();
+                extra.put(&mut cmd);
+                let start = sender.edge_count;
+                sender.tick(&cmd, &look, &flight, &receiver, 0., 0.);
+                let online = sender.edges[start..sender.edge_count].iter().filter(|row| row[e::ACTION] == action as f64).count();
+                let offline = local.actions.actions.iter().filter(|&&id| id == code).count();
+                assert_eq!([offline, online], [usize::from(pressed); 2], "{key:?} tick {tick}");
+            }
+            // The button is down since the last press. A second of holding it releases the squad once.
+            let ease = inputs.action_id("squadAtEase").unwrap();
+            for held in 2..=150 {
+                tick += 1;
+                let ((mut cmd, look, flight, _), extra) = input.sample_battle(tick, 1, true, 1., 1., false);
+                local.capture(&cmd, &look, &flight, 1., 1., tick.into(), false, 1., None, false).unwrap();
+                extra.put(&mut cmd);
+                let start = sender.edge_count;
+                sender.tick(&cmd, &look, &flight, &receiver, 0., 0.);
+                let online: Vec<_> = sender.edges[start..sender.edge_count].iter().map(|row| row[e::ACTION]).collect();
+                let offline = local.actions.actions.iter().filter(|&&id| id == ease_code).count();
+                let due = held == 60;
+                assert_eq!(online, vec![ease as f64; usize::from(due)], "{key:?} held {held}");
+                assert_eq!(offline, usize::from(due), "{key:?} held {held}");
+            }
+        }
+        context.dispose().unwrap();
+    }
+
     // The roll button held for ten seconds puts its level in the held codes of
     // every command and sends one press edge, as a tap does: never an edge a
     // tick. The command after the release no longer carries the level.
@@ -5009,5 +5104,97 @@ mod tests {
         assert_eq!(sender.fire_aim_for(110., 0), Some([0.55, -0.02]), "offset within 30-tick window must pick nearest entry");
         assert_eq!(sender.fire_aim_for(105., 1), None);
         assert_eq!(sender.fire_aim_for(150., 0), None, "past 30-tick claim window must return None");
+    }
+
+    // After three quarters of a second without anything from the server a soldier stands still, in the commands sent and on
+    // screen. Nothing else he does changes: his triggers are sent as he holds them. Nothing changes in a
+    // vehicle, turret or ship, for a remote, for a dead player or in a local battle.
+    #[test]
+    fn a_soldier_who_may_be_cut_off_stands_in_what_he_sends_and_in_what_he_is_shown() {
+        use crate::generated_input::ClientAction::{FirePrimary, Jump, Roll};
+        const FORWARD: u32 = 1 << ClientHeld::Forward as u32;
+        const PRIMARY: u32 = 1 << ClientHeld::Primary as u32;
+        let shown = |sender: &Sender| {
+            let mut words = Vec::new();
+            let (at, count) = sender.history.write(&mut words);
+            let newest = ClientCommand::take(&words[at as usize + (count as usize - 1) * ClientCommand::WORDS..], &[]);
+            (newest.held, newest.actions, newest.primary_count, newest.foot_axes)
+        };
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            for place in ["foot", "craft", "gun", "ship", "remote", "dead", "local"] {
+                let mut r = Receiver::new(serde_json::Value::Null);
+                (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+                (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 100., 100.);
+                r.estimator.arrive(100., 0., 0.);
+                let mut sender = Sender::for_inputs(WireInputs::new(family));
+                match place {
+                    "craft" => r.own.vehicle = 4.,
+                    "gun" => r.own.mount = Some((4, 1, 1)),
+                    "ship" => r.own.body_schema = bfe_sim::wire::space::OWN_BODY_SCHEMA,
+                    "remote" => r.own.remote = Some((4, 1, 1)),
+                    "dead" => r.own.alive = false,
+                    "local" => sender.local_lateness(0),
+                    _ => {}
+                }
+                sender.feedback(&mut r);
+                // By key and by stick.
+                let run = ClientCommand { held: FORWARD, foot_axes: [0.5, 0.], ..Default::default() };
+                let burst = ClientCommand {
+                    held: FORWARD | PRIMARY,
+                    foot_axes: [0.5, 0.],
+                    actions: 1 << FirePrimary as u32 | 1 << Jump as u32 | 1 << Roll as u32,
+                    primary_count: 1,
+                    ..Default::default()
+                };
+                // In ms after the last state: 45 ticks, and more than 46.
+                for (now, does) in [(750., &run), (800., &run), (817., &burst)] {
+                    sender.tick(does, &Default::default(), &Default::default(), &r, 100., now);
+                    let stands = place == "foot" && now > 767.;
+                    let (sent, seen) = if stands { ((does.held & PRIMARY, [0.; 2]), (does.held & PRIMARY, does.actions & 1 << FirePrimary as u32, does.primary_count, [0.; 2])) } else { ((does.held, does.foot_axes), (does.held, does.actions, does.primary_count, does.foot_axes)) };
+                    let latest = sender.latest.unwrap();
+                    assert_eq!((latest.held, latest.foot_axes), sent, "{family:?} {place} sent at {now}");
+                    assert_eq!(shown(&sender), seen, "{family:?} {place} shown at {now}");
+                }
+                // The server had received every command, and he walks on.
+                (r.own.tick, r.latest, r.corrected_sequence) = (220., 220., 3.);
+                r.estimator.arrive(220., 2., 0.);
+                sender.feedback(&mut r);
+                sender.tick(&run, &Default::default(), &Default::default(), &r, 100., 2010.);
+                assert_eq!((sender.latest.unwrap().held, shown(&sender)), (FORWARD, (FORWARD, 0, 0, run.foot_axes)), "{family:?} {place} afterwards");
+            }
+        }
+    }
+
+    // A server that stalls for a second gives up the ticks it missed. Its states then come as before, each with a tick
+    // sixty lower than the clock says. He stands while nothing comes and walks from the first state on.
+    #[test]
+    fn a_soldier_walks_on_as_soon_as_a_stalled_server_is_back() {
+        const FORWARD: u32 = 1 << ClientHeld::Forward as u32;
+        const TICK_MS: f64 = 1000. / 60.;
+        const STALL: u32 = 60;
+        for family in [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2] {
+            let mut r = Receiver::new(serde_json::Value::Null);
+            (r.welcomed, r.complete, r.corrections, r.epoch) = (true, true, 1, 1.);
+            (r.own.generation, r.own.alive, r.own.tick, r.latest) = (1., true, 99., 99.);
+            let mut sender = Sender::for_inputs(WireInputs::new(family));
+            let run = ClientCommand { held: FORWARD, ..Default::default() };
+            let mut stood = Vec::new();
+            for tick in 100_u32..500 {
+                let now = f64::from(tick) * TICK_MS;
+                let stalled = (200..200 + STALL).contains(&tick);
+                if tick % 3 == 0 && !stalled {
+                    let state = f64::from(if tick < 200 { tick } else { tick - STALL });
+                    let applied = sender.stamps.iter().filter(|(_, at)| *at != 0. && *at <= state).map(|(sequence, _)| *sequence).max();
+                    r.corrected_sequence = r.corrected_sequence.max(applied.map_or(0., f64::from));
+                    (r.own.tick, r.latest) = (state, state);
+                    r.estimator.arrive(state, now / 1000., 0.);
+                }
+                sender.feedback(&mut r);
+                sender.tick(&run, &Default::default(), &Default::default(), &r, 100., now);
+                if sender.latest.unwrap().held == 0 { stood.push(tick); }
+            }
+            assert!(stood.first().is_some_and(|tick| (240..250).contains(tick)), "{family:?}: he stands from {:?} on", stood.first());
+            assert!(stood.last().is_some_and(|tick| *tick < 200 + STALL + 3), "{family:?}: he still stands at {:?}", stood.last());
+        }
     }
 }

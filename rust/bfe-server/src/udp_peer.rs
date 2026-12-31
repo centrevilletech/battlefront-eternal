@@ -392,6 +392,8 @@ mod tests {
         peer.measurement = Some(80.);
         assert_eq!(peer.timing_sample(501.), (true, Some(80.)));
         assert_eq!(peer.timing_sample(502.), (false, None));
+        // A high smoothed RTT must not extend the authority's rewind window.
+        peer.last_rtt = Some(320.);
         peer.measurement = Some(310.);
         assert_eq!(peer.timing_sample(2500.), (false, None));
     }

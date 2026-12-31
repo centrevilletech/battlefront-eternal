@@ -24,6 +24,7 @@ pub struct Stage<'a> {
     map_image: &'a str,
     teams: [Team<'a>; 2],
     body: Option<Body<'a>>,
+    health_tick: Option<u32>,
     hurt_at: Option<u32>,
     vehicle: Option<Vehicle<'a>>,
     target: Option<Target<'a>>,
@@ -33,6 +34,8 @@ pub struct Stage<'a> {
     systems: Vec<System<'a>>,
     objectives: Vec<Objective<'a>>,
     timers: Vec<Timer<'a>>,
+    #[serde(default)]
+    end_timer: Option<EndTimer>,
     events: Vec<Event<'a>>,
     scores: Vec<ScoreRow<'a>>,
     #[serde(default)]
@@ -51,6 +54,7 @@ impl Stage<'_> {
             map_image: self.map_image,
             teams: self.teams,
             body: self.body,
+            health_tick: self.health_tick,
             hurt_at: self.hurt_at,
             vehicle: self.vehicle,
             target: self.target.filter(|t| t.lock == Lock::None),
@@ -62,6 +66,7 @@ impl Stage<'_> {
             systems: &self.systems,
             objectives: &self.objectives,
             timers: &self.timers,
+            end_timer: self.end_timer,
             events: &self.events,
             scores: &self.scores,
             leaving: self.leaving,

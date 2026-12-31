@@ -9,6 +9,7 @@
 //! drives them all in the JavaScript's order, quirks included.
 
 pub mod agents;
+pub mod assault;
 pub mod classes;
 pub mod controller;
 pub mod difficulty;
@@ -185,6 +186,9 @@ impl Core {
         self.objectives.recruit_at.reserve(posts.saturating_mul(7));
         self.objectives.support_at.reserve(posts.saturating_mul(7));
         self.objectives.last_owner.reserve(posts);
+        if self.objectives.enhanced {
+            self.objectives.attacks.reserve(posts);
+        }
         self.repair.reservations.reserve(self.character_count);
         self.repair.futile.reserve(repair_jobs);
         self.human_order.reserve(targets.saturating_sub(self.human_order.len()));
@@ -354,6 +358,7 @@ impl Core {
         if self.controllers[ci].unit.is_none() {
             return;
         }
+        self.attack_leaves(w, ci);
         self.remove_live(ci);
         self.unbind(w, d, ci);
     }
@@ -1566,7 +1571,9 @@ impl Core {
             // with a post in practice; keep the guard narrow.
             return;
         };
-        let _ = post_i;
+        if self.march_from(w, ci) {
+            return;
+        }
         let post = post.unwrap();
         let population = self.options.bind.population;
         let center = patrol::cp_center(&post, population);
@@ -1978,7 +1985,8 @@ impl Core {
                 self.request_state(Owner::Agent(ci), fsm::DONE);
                 return;
             };
-            if self.count_followers(w, Some(leader)) > 3.0 {
+            // The 2005 game admits each follower against the player's rank.
+            if !self.options.swbf2 && self.count_followers(w, Some(leader)) > 3.0 {
                 self.request_state(Owner::Agent(ci), fsm::DONE);
             }
             let vehicle = if self.options.bind.vehicles { w.vehicles_boarded_vehicle_of(leader) } else { None };
@@ -1994,7 +2002,8 @@ impl Core {
                 return;
             }
             if let Some(unit) = unit {
-                if v::distance_sq(w.unit_scalars(leader).position, w.unit_scalars(unit).position) > 400.0 {
+                // A 2004 follower gives up on a leader who gets away. A 2005 one keeps after him.
+                if !self.options.swbf2 && v::distance_sq(w.unit_scalars(leader).position, w.unit_scalars(unit).position) > 400.0 {
                     let countdown = match &mut self.controllers[ci].agent.as_mut().unwrap().kind {
                         AgentKind::Follow { countdown, .. } => {
                             *countdown = v8math::fround(*countdown - 0.05);
@@ -2142,6 +2151,7 @@ impl Core {
                     self.aim(w, ci, stance, if look { Some(look_point) } else { None });
                 }
             }
+            3.0 if self.marching(ci) => self.march_on(w, d, ci),
             3.0 => {
                 let offset = self.objective(ci).map(|o| o.offset);
                 let arrived = self.arrived(w, ci, offset);
@@ -2230,6 +2240,7 @@ impl Core {
                 };
                 self.aim(w, ci, stance, if look { Some(look_point) } else { None });
             }
+            3.0 if self.marching(ci) => self.march_on(w, d, ci),
             3.0 => {
                 let offset = self.objective(ci).map(|o| o.offset);
                 let helper_arrived = self.controllers[ci].agent.as_ref().is_some_and(|a| a.helper_arrived());
@@ -2305,6 +2316,7 @@ impl Core {
             self.update_combat_target(w, ci);
         }
         match state {
+            2.0 if self.marching(ci) => self.march_on(w, d, ci),
             2.0 => {
                 if self.job_check(w, d, ci) {
                     self.request_state(Owner::Agent(ci), 3.0);
@@ -4031,7 +4043,10 @@ impl Core {
         self.controllers[ci].commands.remove_kind(goal::FOLLOW);
         self.controllers[ci].commands.remove_kind(goal::HOLD);
         if let Some(unit) = self.controllers[ci].unit {
-            w.emit_vo(unit, "tac_yes", "AISCResponseYessirSound", command.kind, None, None, None);
+            let reply = if self.options.swbf2 && command.source.is_some_and(|source| w.character(source).human) {
+                squads::swbf2_voice(command.kind)[1]
+            } else { "AISCResponseYessirSound" };
+            w.emit_vo(unit, "tac_yes", reply, command.kind, None, None, None);
         }
         let mut accepted: Option<SourceGoal> = None;
         match command.kind {
@@ -4220,7 +4235,8 @@ impl Core {
         if human {
             self.squad_label = Some(squads::menu_label(command.kind, context));
         }
-        w.emit_vo(sender, entry.suffix, &entry.property, command.kind, Some(context), Some(!human), Some(human));
+        let property = if self.options.swbf2 && human { squads::swbf2_voice(command.kind)[0] } else { entry.property };
+        w.emit_vo(sender, entry.suffix, property, command.kind, Some(context), Some(!human), Some(human));
     }
 
     /// sendCommand.
@@ -4264,9 +4280,11 @@ impl Core {
         if boarded.is_some() {
             context = if self.options.bind.vehicles && w.vehicles_is_mounted_turret(sender) { 3.0 } else { 1.0 };
         }
-        self.command_vo(w, command, context);
         // secondaryNetworkWorld() is false.
         let human = w.character(source).human;
+        // A 2005 player says and reads nothing when nobody hears the order.
+        let quiet = self.options.swbf2 && human;
+        if !quiet { self.command_vo(w, command, context); }
         if !human && (command.kind < squads::command::BOARD || command.kind > squads::command::UNBOARD) {
             return w.index_buffer();
         }
@@ -4315,6 +4333,7 @@ impl Core {
                     delivered.push(ci);
                 }
             }
+            if quiet && !delivered.is_empty() { self.command_vo(w, command, context); }
             return delivered;
         }
         if let (Some(boarded), true) = (boarded, self.options.bind.vehicles) {
@@ -4323,16 +4342,33 @@ impl Core {
                 delivered.push(ci);
             }
         }
+        if quiet && !delivered.is_empty() { self.command_vo(w, command, context); }
         delivered
     }
 
     /// playerCommand.
-    pub fn player_command<W:AiWorld+?Sized>(&mut self, w: &mut W, character: usize, kind: f64) -> crate::ai::owned::scratch::List<usize> {
+    pub fn player_command<W:AiWorld+?Sized>(&mut self, w: &mut W, character: usize, mut kind: f64) -> crate::ai::owned::scratch::List<usize> {
         self.squad_label = None;
         if character >= self.character_count {
             return w.index_buffer();
         }
         let Some(unit) = w.character(character).unit else { return w.index_buffer() };
+        if self.options.swbf2 && kind == squads::command::FOLLOW {
+            let mut delivered = w.index_buffer();
+            if let Some(ci) = self.order_soldier(w, character, unit) { delivered.push(ci); }
+            return delivered;
+        }
+        if self.options.swbf2 && kind == squads::command::AT_EASE {
+            return self.release_squad(w, character, unit);
+        }
+        if self.options.swbf2 && kind == squads::command::BOARD {
+            if let Some(vehicle) = w.vehicles_boarded_vehicle_of_character(character) {
+                // Free seats are filled first, so a full crew alone gets out.
+                if w.vehicles_seats_full(vehicle) && !w.vehicles_crew_controllers(vehicle, character).is_empty() {
+                    kind = squads::command::UNBOARD;
+                }
+            }
+        }
         let target = if kind == squads::command::FOLLOW {
             Some(EntRef { unit, generation: w.unit_scalars(unit).generation })
         } else if kind == squads::command::BOARD && self.options.bind.vehicles {
@@ -4786,6 +4822,10 @@ impl Core {
     fn objectives_reassign<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws, post: usize, team: f64) {
         for ch in 0..self.character_count {
             if w.character(ch).team == team && !w.character(ch).human && w.character(ch).objective == Some(post) {
+                // Those who cover the post they just took stay there.
+                if self.enhanced_holds(&*w, ch, post) {
+                    continue;
+                }
                 let waits = self.enhanced_goal_wait(&*w, ch);
                 self.objectives_request(w, d, ch, false, None);
                 if let Some(ci) = waits {
@@ -4892,6 +4932,9 @@ impl Core {
             return;
         }
         let enhanced = self.objectives.enhanced;
+        if enhanced {
+            self.attack_ends(w, post, new_owner);
+        }
         let mut lost = false;
         for team in 1..8 {
             let team = team as f64;
@@ -4985,17 +5028,23 @@ impl Core {
         if self.options.swbf2 { (120.0, 6.0) } else { (80.0, 4.0) }
     }
 
-    /// Whether a soldier at a friendly post under attack is one of the defenders it needs, whichever team of its side
-    /// they are on: the nearest of them, as many as `enhanced_defend` calls. Those farther off are free to go for
-    /// another post. A defender in the post never leaves it to others who are still on their way.
+    /// Whether a soldier at a friendly post under attack, or one just taken past an enemy, is one of the defenders it
+    /// needs, whichever team of its side they are on: the nearest of them, as many as `enhanced_defend` calls. Those
+    /// farther off are free to go for another post. A defender in the post never leaves it to others who are still on
+    /// their way.
     fn enhanced_holds<W:AiWorld+?Sized>(&self, w: &W, character: usize, post: usize) -> bool {
         let team = w.character(character).team;
         let owner = goals::owner_of(&w.post(post));
-        if !self.objectives.enhanced || !self.enhanced_threatened(w, post, team)
-            || !same_side(w, team, owner) || !self.enhanced_serves(w, character, post) {
+        if !self.objectives.enhanced || !same_side(w, team, owner) || !self.enhanced_serves(w, character, post) {
             return false;
         }
-        let needed = self.enhanced_defense().1;
+        let needed = if self.enhanced_threatened(w, post, team) {
+            self.enhanced_defense().1
+        } else if let Some(cover) = self.covers(w, post, team) {
+            cover
+        } else {
+            return false;
+        };
         let position = w.post(post).position;
         let away = |i: usize| w.character(i).unit.map(|u| v::distance_sq(w.unit_scalars(u).position, position));
         let Some(own) = away(character) else { return false };
@@ -5009,11 +5058,13 @@ impl Core {
         nearer < needed
     }
 
-    /// Whether the bot stands in the post he was sent to take, or defends another one of his own side's under attack.
+    /// Whether the bot stands in the post he was sent to take, goes round to it with others, or defends another one of
+    /// his own side's under attack.
     fn enhanced_engaged<W:AiWorld+?Sized>(&self, w: &W, character: usize, at: Vec3, post: usize) -> bool {
         let c = w.character(character);
         c.objective.is_some_and(|taking| {
-            taking != post && (goals::post_contains(&w.post(taking), at) || self.enhanced_threatened(w, taking, c.team))
+            taking != post && (goals::post_contains(&w.post(taking), at) || self.enhanced_threatened(w, taking, c.team)
+                || self.marches_for(character, taking))
         })
     }
 
@@ -5103,7 +5154,9 @@ impl Core {
                 weight *= 2.0;
             }
             let crowd = self.enhanced_crowding(w, i, team, character);
-            if crowd > 6.0 {
+            if !defend {
+                weight *= self.attack_weight(&*w, i, team, crowd);
+            } else if crowd > 6.0 {
                 weight /= 1.0 + (crowd - 6.0) / 6.0;
             }
             list.push(i);
@@ -5172,7 +5225,7 @@ impl Core {
     }
 
     /// EnhancedObjectives.tick (called by the AI wrapper each step).
-    pub fn enhanced_objectives_tick<W:AiWorld+?Sized>(&mut self, w: &mut W, _d: &mut dyn Draws) {
+    pub fn enhanced_objectives_tick<W:AiWorld+?Sized>(&mut self, w: &mut W, d: &mut dyn Draws) {
         if !self.objectives.enhanced {
             return;
         }
@@ -5206,6 +5259,7 @@ impl Core {
             }
             self.enhanced_defend(w, post, owner, now);
         }
+        self.attacks_tick(w, d, now);
     }
 
     /// Calls the owner's friends to its post under attack: up to the number that defends it in all, whichever team

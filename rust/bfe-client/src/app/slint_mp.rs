@@ -172,6 +172,7 @@ use super::{
     slint_ui::{BrowserRowItem, FactItem, HostLine, ListEntry, MpModel, PickTick, SettingRow, SlintHost, UiAction},
 };
 use crate::audio::SharedAudioRouter;
+use bfe_online::gameplay_rules::Rule;
 use bfe_online::{default_consent_path, write_online_consent, ONLINE_NOTICE_VERSION};
 use bfe_online::browser::{
     add_game_label, compatible, country_of, current_game, era_label, games_badge, join_for, join_sentence, join_tag, mode_label, ping_quality,
@@ -190,6 +191,7 @@ pub(super) struct MpModels {
     pub(super) map_options: Rc<VecModel<SharedString>>,
     pub(super) server_rows: Rc<VecModel<BrowserRowItem>>,
     pub(super) info_chips: Rc<VecModel<SharedString>>,
+    scenario_gameplay_rules: Rc<VecModel<SharedString>>,
     pub(super) info_facts: Rc<VecModel<FactItem>>,
     pub(super) host_network: Rc<VecModel<SharedString>>,
     pub(super) host_relay: Rc<VecModel<SharedString>>,
@@ -268,6 +270,7 @@ impl MpModels {
             map_options: Rc::new(VecModel::default()),
             server_rows: Rc::new(VecModel::default()),
             info_chips: Rc::new(VecModel::default()),
+            scenario_gameplay_rules: Rc::new(VecModel::default()),
             info_facts: Rc::new(VecModel::default()),
             host_network: Rc::new(VecModel::default()),
             host_relay: Rc::new(VecModel::default()),
@@ -292,6 +295,7 @@ impl MpModels {
         mp.set_map_options(ModelRc::from(models.map_options.clone()));
         mp.set_server_rows(ModelRc::from(models.server_rows.clone()));
         mp.set_info_chips(ModelRc::from(models.info_chips.clone()));
+        mp.set_scenario_gameplay_rules(ModelRc::from(models.scenario_gameplay_rules.clone()));
         mp.set_info_facts(ModelRc::from(models.info_facts.clone()));
         mp.set_host_network_options(ModelRc::from(models.host_network.clone()));
         mp.set_host_relay_options(ModelRc::from(models.host_relay.clone()));
@@ -754,6 +758,7 @@ impl SlintHost {
         host_callback!(on_scenario_name_edited, |name| MpAction::HostScenario(HostControl::ScenarioName(name.into())));
         host_callback!(on_scenario_label_edited, |label| MpAction::HostScenario(HostControl::ScenarioLabel(label.into())));
         host_callback!(on_scenario_step, |delta| MpAction::HostScenario(HostControl::ScenarioRule(delta)));
+        host_callback!(on_scenario_gameplay_step, |index, delta| MpAction::HostScenario(HostControl::ScenarioGameplayRule(index as usize, delta)));
         host_callback!(on_scenario_save, |copy| MpAction::HostScenario(HostControl::SaveScenario { copy }));
         host_callback!(on_host_field_focused, |idx| MpAction::HostFieldFocused(idx));
         host_callback!(on_host_network_selected, |idx| MpAction::HostNetworkSelected(idx));
@@ -1566,7 +1571,7 @@ impl SlintHost {
         };
         mp.set_host_desc_title(browser_label(&title));
         let mut line = browser_label(&line).to_string();
-        if let Some(note) = super::shell::remade_note(app, maps.get(picker.map).filter(|_| !picker.all)) {
+        if let Some(note) = super::shell::map_note(app, maps.get(picker.map).filter(|_| !picker.all)) {
             line = format!("{note} {line}");
         }
         mp.set_host_desc_line(line.trim_end().into());
@@ -1594,6 +1599,16 @@ impl SlintHost {
                 }
             }
             mp.set_scenario_rule(rule.into());
+            let on = host::effective_gameplay_rules(draft, &config.settings);
+            let rules: Vec<SharedString> = Rule::ALL.into_iter().map(|rule| {
+                let mut shown = super::text_language::gameplay_rules([(rule, on.contains(&rule))]);
+                if !draft.gameplay_rules.contains_key(&rule) {
+                    shown.push(' ');
+                    shown.push_str(caption("(host)"));
+                }
+                shown.into()
+            }).collect();
+            sync_rows(&self.mp_models.scenario_gameplay_rules, &rules);
             let picture = picker::host_maps_of(&app.data, entry.family).into_iter().find(|map| map.id == entry.map).and_then(|m| m.picture);
             (picture, host::game_name(entry.family))
         } else {
@@ -1649,7 +1664,12 @@ impl SlintHost {
                 let variant = scenario.for_display();
                 let title = if variant.display_name.is_empty() { &row[1] } else { &variant.display_name };
                 let rule = super::text_language::scenario_rule(variant.heroes, variant.ctf_score);
-                row[1] = [rule.as_str(), &variant.label, title].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                let own = super::text_language::gameplay_rules(variant.gameplay_rules);
+                row[1] = playlist_scenario_cell(title, rule.as_str(), &variant.label);
+                if !own.is_empty() {
+                    row[1].push_str(" · ");
+                    row[1].push_str(&own);
+                }
             }
         }
         sync_cells(&self.mp_models.host_playlist, &self.mp_models.host_playlist_shown, rows);
@@ -2001,4 +2021,32 @@ fn swbf2_mode_name(data: &bfe_shell::data::ShellData, map: &str, era: &str, mode
 fn shown_name(name: &str) -> String {
     let shown = bfe_online::text::display_text(name, 80);
     if shown.is_empty() { "UNNAMED SERVER".to_string() } else { shown }
+}
+
+/// Format a named playlist entry's title cell so its display name always leads
+/// (never pushed to the elided tail by a rule or scenario label).
+pub(super) fn playlist_scenario_cell(title: &str, rule: &str, label: &str) -> String {
+    [title, rule, label]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::playlist_scenario_cell;
+
+    #[test]
+    fn named_playlist_entry_places_display_name_first() {
+        assert_eq!(
+            playlist_scenario_cell("Night Assault", "Heroes off", "Evening"),
+            "Night Assault · Heroes off · Evening"
+        );
+        assert_eq!(
+            playlist_scenario_cell("Night Assault", "", "Evening"),
+            "Night Assault · Evening"
+        );
+        assert_eq!(playlist_scenario_cell("Night Assault", "", ""), "Night Assault");
+    }
 }
