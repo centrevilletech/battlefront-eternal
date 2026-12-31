@@ -1062,6 +1062,7 @@ impl Sender {
                 edge[e::VIEW_TICK] = view;
                 edge[e::AIM_YAW] = yaw;
                 edge[e::AIM_PITCH] = pitch;
+                if fire.pressed { self.history.sent_press(fire.button, self.edge_id); }
                 self.record_fire_aim(tick, fire.button as u32, [yaw, pitch]);
                 self.fire_edges += 1;
             }
@@ -1456,6 +1457,7 @@ impl Sender {
                     edge[e::VIEW_TICK] = view;
                     edge[e::AIM_YAW] = yaw;
                     edge[e::AIM_PITCH] = pitch;
+                    if fire.pressed { self.history.sent_press(fire.button, self.edge_id); }
                     self.record_fire_aim(tick, fire.button as u32, [yaw, pitch]);
                     self.fire_edges += 1;
                 }

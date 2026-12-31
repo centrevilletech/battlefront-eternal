@@ -577,6 +577,18 @@ fn projected_reticle_moves_with_aim_colors_by_relation_and_shows_hit_and_scope()
     assert_eq!(&surface.batch.tint[start..start + 3], &super::playing::team_color(true).map(|x| x as f32)[..3]);
     assert!(!surface.batch.draws.iter().any(|d| d.texture == 901));
     assert!(!surface.batch.draws.iter().any(|d| d.texture == 903));
+
+    // A picture the game does not have leaves the plain scope, and without that one the reticle.
+    view.aim.scope = Some("absent_sight");
+    surface.textures.insert(super::PLAIN_SCOPE.into(), 908);
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1280., 720.], 0.);
+    assert_eq!(surface.batch.draws.iter().filter(|d| d.texture == 908).map(|d| d.count / 6).sum::<usize>(), 6);
+    assert!(!surface.batch.draws.iter().any(|d| d.texture == 901));
+    surface.textures.remove(super::PLAIN_SCOPE);
+    surface.batch.begin();
+    screens.draw(&mut surface, &view, [1280., 720.], 0.);
+    assert!(surface.batch.draws.iter().any(|d| d.texture == 901));
 }
 
 // The Enhanced reticle asks for each piece's sharp picture at the piece's own screen size and draws

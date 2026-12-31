@@ -319,7 +319,6 @@ struct Weapon {
     channel: usize,
     scope: u32,
     scope_name: String,
-    sniper_scope: bool,
     zoom_first_person: bool,
 }
 /// A weapon's lock as this frame draws it.
@@ -1423,7 +1422,6 @@ impl Prepared {
                 channel: fields.channel,
                 scope,
                 scope_name: fields.scope_name,
-                sniper_scope: fields.sniper_scope,
                 zoom_first_person: fields.zoom_first_person,
             });
         }
@@ -1464,7 +1462,6 @@ impl Prepared {
                         channel: slot,
                         scope,
                         scope_name: fields.scope_name,
-                        sniper_scope: fields.sniper_scope,
                         zoom_first_person: fields.zoom_first_person,
                     });
                     rem_weapons[slot] = Some(index);
@@ -2926,7 +2923,7 @@ impl Hud {
     }
 
     pub(crate) fn scope_names(&self) -> impl Iterator<Item = &str> {
-        self.weapons.iter().filter_map(|w| resolve_scope_texture(&w.scope_name, w.sniper_scope))
+        self.weapons.iter().map(|w| w.scope_name.as_str()).filter(|name| !name.is_empty())
     }
 
     pub fn active_scope(&self) -> Option<&str> {
@@ -2942,7 +2939,7 @@ impl Hud {
             return None;
         }
         let weapon = self.weapons.get(self.scope_weapon?)?;
-        resolve_scope_texture(&weapon.scope_name, weapon.sniper_scope)
+        Some(weapon.scope_name.as_str()).filter(|name| !name.is_empty())
     }
 
     /// Refresh the panel every draw. Craft can cross the sight between corrections.
@@ -3144,16 +3141,6 @@ fn separate_scope_assets(weapons: &mut [Weapon], assets: &mut Vec<Asset>) {
 /// The HUD assets the weapons name as their scope (0: none).
 fn scope_assets(weapons: &[Weapon]) -> BTreeSet<u32> {
     weapons.iter().map(|weapon| weapon.scope).filter(|&id| id != 0).collect()
-}
-
-fn resolve_scope_texture(scope_name: &str, sniper_scope: bool) -> Option<&str> {
-    if !scope_name.is_empty() {
-        Some(scope_name)
-    } else if sniper_scope {
-        Some("weapon_scope2")
-    } else {
-        None
-    }
 }
 
 // setSecondBar's look for a jetpack (PlayerCombat.updateHud): 0 normal, 1
@@ -3633,20 +3620,19 @@ mod tests {
             let meta = hud.class_meta.iter().find(|m| m.class_name == class).unwrap();
             &hud.weapons[(meta.weapon_ids[0] - 1) as usize]
         };
-        // A rifleman's blaster has no sight picture at all; zooming it in
-        // either view can only narrow the field of view.
+        // A rifleman's blaster names no picture: the plain scope is its sight.
         let rifle = first_weapon("all_inf_rifleman_jungle");
-        assert_eq!(resolve_scope_texture(&rifle.scope_name, rifle.sniper_scope), None);
+        assert_eq!(rifle.scope_name, "weapon_scope");
         assert!(!rifle.zoom_first_person);
         // A rocket launcher carries a sight picture its zoom does not force
         // into first person; it is the first-person sight.
         let launcher = first_weapon("all_inf_rocketeer_jungle");
-        assert_eq!(resolve_scope_texture(&launcher.scope_name, launcher.sniper_scope), Some("weapon_scope2"));
+        assert_eq!(launcher.scope_name, "weapon_scope2");
         assert!(!launcher.zoom_first_person);
         // A sniper rifle forces the eye view and carries the sniper sight.
         let sniper = first_weapon("all_inf_sniper_jungle");
-        assert_eq!(resolve_scope_texture(&sniper.scope_name, sniper.sniper_scope), Some("weapon_scope3"));
-        assert!(sniper.zoom_first_person && sniper.sniper_scope);
+        assert_eq!(sniper.scope_name, "weapon_scope3");
+        assert!(sniper.zoom_first_person);
     }
 
     #[test]
@@ -3828,7 +3814,7 @@ mod tests {
             let mut row = [0.; W::WORDS];
             row[W::ICON] = 1.;
             row[W::RETICLE] = 1.;
-            super::Weapon { row, channel: 0, scope, scope_name: String::new(), sniper_scope: false, zoom_first_person: false }
+            super::Weapon { row, channel: 0, scope, scope_name: String::new(), zoom_first_person: false }
         });
         super::separate_scope_assets(&mut weapons, &mut assets);
         assert_eq!(assets.len(), 3);
@@ -3841,7 +3827,7 @@ mod tests {
     #[test]
     fn only_the_pictures_weapons_name_as_scopes_are_clamped() {
         let weapon = |scope| super::Weapon {
-            row: [0.; W::WORDS], channel: 0, scope, scope_name: String::new(), sniper_scope: false, zoom_first_person: false,
+            row: [0.; W::WORDS], channel: 0, scope, scope_name: String::new(), zoom_first_person: false,
         };
         let weapons = [weapon(0), weapon(7), weapon(4), weapon(7)];
         assert_eq!(super::scope_assets(&weapons).into_iter().collect::<Vec<_>>(), [4, 7]);
@@ -4098,7 +4084,6 @@ mod tests {
 struct HudWeaponFields {
     scope_asset: String,
     scope_name: String,
-    sniper_scope: bool,
     zoom_first_person: bool,
     stats: [(usize, f64); 10],
     channel: usize,
@@ -4134,7 +4119,6 @@ fn read_hud_weapon_fields_released(d: &serde_json::Value, mounted_channel: Optio
     HudWeaponFields {
         scope_asset,
         scope_name: String::new(),
-        sniper_scope: false,
         zoom_first_person,
         stats,
         channel,
@@ -4146,8 +4130,9 @@ fn read_hud_weapon_fields_released(d: &serde_json::Value, mounted_channel: Optio
 const HAND_LOCK_ANGLE: f64 = 25.841_932_763_167_126;
 
 fn read_hud_weapon_fields_swbf2(d: &serde_json::Value, mounted_channel: Option<usize>) -> HudWeaponFields {
-    let scope_name = d["ScopeTexture"].as_str().unwrap_or("").to_ascii_lowercase();
-    let sniper_scope = json_num(&d["SniperScope"]) != 0.;
+    let scope_asset = d["ScopeTexture"].as_str().unwrap_or("").to_ascii_lowercase();
+    // Every 2005 weapon has a sight picture: its own, or the game's plain scope.
+    let scope_name = if scope_asset.is_empty() { bfe_battle_ui::battle2::PLAIN_SCOPE.into() } else { scope_asset.clone() };
     let zoom_first_person = json_num(&d["ZoomFirstPerson"]) != 0.;
     let mut stats = HUD_WEAPON_STAT_KEYS.map(|(at, key)| (at, json_num(&d[key])));
     // A soldier's 2005 launcher keeps its lock inside one fixed cone; the
@@ -4163,9 +4148,8 @@ fn read_hud_weapon_fields_swbf2(d: &serde_json::Value, mounted_channel: Option<u
         .unwrap_or_else(|| json_num(&d["channel"]).max(0.) as usize)
         .min(1);
     HudWeaponFields {
-        scope_asset: scope_name.clone(),
+        scope_asset,
         scope_name,
-        sniper_scope,
         zoom_first_person,
         stats,
         channel,
@@ -4271,7 +4255,7 @@ pub(super) mod heading_tests {
         let mut hud = empty_hud();
         hud.weapons.push(super::Weapon {
             row: [0.; super::W::WORDS], channel: 0, scope: 0,
-            scope_name: "weapon_scope2".into(), sniper_scope: false, zoom_first_person: false,
+            scope_name: "weapon_scope2".into(), zoom_first_person: false,
         });
         hud.scope_weapon = Some(0);
         // Unzoomed, and zoomed from the chase camera: no sight.
@@ -4295,12 +4279,22 @@ pub(super) mod heading_tests {
     }
 
     #[test]
-    fn sniper_scope_falls_back_to_default_texture_when_scope_texture_omitted() {
-        use super::resolve_scope_texture;
-        assert_eq!(resolve_scope_texture("weapon_scope3", true), Some("weapon_scope3"));
-        assert_eq!(resolve_scope_texture("weapon_scope4", false), Some("weapon_scope4"));
-        assert_eq!(resolve_scope_texture("", true), Some("weapon_scope2"));
-        assert_eq!(resolve_scope_texture("", false), None);
+    fn a_weapon_without_a_scope_picture_shows_the_plain_scope() {
+        let sight = |record: serde_json::Value| {
+            let fields = super::read_hud_weapon_fields_swbf2(&record, None);
+            let mut hud = empty_hud();
+            hud.weapons.push(super::Weapon {
+                row: [0.; super::W::WORDS], channel: 0, scope: 0,
+                scope_name: fields.scope_name, zoom_first_person: fields.zoom_first_person,
+            });
+            hud.scope_weapon = Some(0);
+            (hud.scoped, hud.scope_view) = (true, true);
+            hud.active_scope().map(str::to_owned)
+        };
+        assert_eq!(sight(serde_json::json!({"ScopeTexture": "Weapon_Scope3", "SniperScope": "1"})).as_deref(), Some("weapon_scope3"));
+        for plain in [serde_json::json!({}), serde_json::json!({"ScopeTexture": ""}), serde_json::json!({"SniperScope": "1"})] {
+            assert_eq!(sight(plain).as_deref(), Some("weapon_scope"));
+        }
     }
 
     #[test]
@@ -4316,14 +4310,12 @@ pub(super) mod heading_tests {
         let swbf1 = read_hud_weapon_fields_for_family(bfe_family::GameFamily::Swbf1, &odd, None);
         assert_eq!(swbf1.scope_asset, "Scope_Upper");
         assert!(!swbf1.zoom_first_person);
-        assert!(!swbf1.sniper_scope);
         assert_eq!(swbf1.stats[5].1, 0.);
         assert_eq!(swbf1.channel, 0);
 
         let swbf2 = read_hud_weapon_fields_for_family(bfe_family::GameFamily::Swbf2, &odd, None);
         assert_eq!(swbf2.scope_asset, "scope_upper");
         assert!(swbf2.zoom_first_person);
-        assert!(swbf2.sniper_scope);
         assert_eq!(swbf2.stats[5].1, 0.75);
         assert_eq!(swbf2.channel, 1);
         // Only a soldier's launcher locks inside the fixed cone.
@@ -4679,10 +4671,10 @@ pub(super) mod heading_tests {
         use super::{k, r, Receiver, W};
         let mut hud = empty_hud();
         hud.infantry_weapons = 1;
-        hud.weapons.push(super::Weapon { row: [0.; W::WORDS], channel: 0, scope: 0, scope_name: String::new(), sniper_scope: false, zoom_first_person: false });
+        hud.weapons.push(super::Weapon { row: [0.; W::WORDS], channel: 0, scope: 0, scope_name: String::new(), zoom_first_person: false });
         let mut turret_row = [0.; W::WORDS];
         turret_row[W::SHOT_DELAY] = 1.5;
-        hud.weapons.push(super::Weapon { row: turret_row, channel: 0, scope: 0, scope_name: String::new(), sniper_scope: false, zoom_first_person: false });
+        hud.weapons.push(super::Weapon { row: turret_row, channel: 0, scope: 0, scope_name: String::new(), zoom_first_person: false });
         hud.targets = super::super::hud_target::Targets::new(Vec::new(), vec![(0, [99., 0., 99.], 4.), (3, [10., 2., -40.], 4.)]);
         hud.mounts.push(super::MountHud { kind: k::TURRET as f64, source: 0, health: 500., icon: 0, target_icon: 0, seats: vec![], seat_keys: vec![],
             has_energy: false, energy_bar: 0. });
