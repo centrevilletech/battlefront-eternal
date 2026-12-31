@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import importlib.util
 import multiprocessing
@@ -607,55 +608,90 @@ class EnhancedStreamsTests(unittest.TestCase):
             self.assertFalse(earlier.exists())
             self.assertEqual(health.load(root), {**record, "more": 1})
 
+    NEW = {"version": health.VERSION, "streams": {"a": [1, 2, "ok"]}, "retryEnhanced": {"after": 1, "free": 2, "reason": "its own"}}
+    BLANK = {"version": health.VERSION}
+
     @contextlib.contextmanager
-    def moved(self, record, saved, replaced=True):
+    def moved(self, record, place=health.NOTES[0]):
         """A rebuilt library the client stopped after moving into place: its folder, and the path of the record made
-        for it, `record` (None: only what an encoder left), with the replaced library's under its own name."""
-        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory}):
+        for it, `record` (None: only what an encoder left). The replaced library has a record and what an encoder
+        left under the folder's own name."""
+        with (tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": directory}),
+              contextlib.redirect_stdout(io.StringIO())):
             root = Path(directory) / "library"
-            (root / ".locks").mkdir(parents=True)
+            (root / place).parent.mkdir(parents=True)
+            own = health.record_path(root)
+            theirs = own.with_name("ab" * 32 + ".json")
             old = {"version": health.VERSION, "retryEnhanced": {"after": 9e12, "free": 9e18, "reason": "the replaced library's"}}
-            if replaced:
-                health.write_record(health.record_path(root), old)
-            theirs = health.record_path(root).with_name("ab" * 32 + ".json")
-            if record is not None:
-                health.write_record(theirs, record)
-            health.write_record(theirs.with_name(theirs.stem + ".1.fresh.json"),
-                                {"version": health.VERSION, "streams": {"streams/s/1.opus": [1, 2]}})
-            (root / ".locks/sound-record.json").write_text(json.dumps({"record": theirs.stem, "saved": saved}))
+            for path, data, stream in ((own, old, "old"), (theirs, record, "new")):
+                if data is not None:
+                    health.write_record(path, data)
+                health.write_record(path.with_name(path.stem + ".1.fresh.json"),
+                                    {"version": health.VERSION, "streams": {f"streams/s/{stream}.opus": [1, 2]}})
+            (root / place).write_text(json.dumps({"record": theirs.stem, "id": "cd" * 32}))
             yield root, theirs
 
     def test_a_record_the_client_had_no_time_to_move_is_the_library_s_and_is_moved(self):
-        new = {"version": health.VERSION, "streams": {"a": [1, 2, "ok"]}, "retryEnhanced": {"after": 1, "free": 2, "reason": "its own"}}
-        blank = {"version": health.VERSION}
-        for record, saved in ((new, True), (None, False)):
-            for replaced in (True, False):
-                with self.subTest(record=record, replaced=replaced), self.moved(record, saved, replaced) as (root, theirs):
-                    self.assertEqual(health.load(root), record or blank)
-                    self.assertEqual(list(health.remembered_encodes(root)[0]), ["streams/s/1.opus"])
-                    # A record that cannot be written leaves everything to be read the same way again.
-                    with mock.patch.object(health, "atomic_write", side_effect=OSError("held")), contextlib.redirect_stdout(io.StringIO()):
-                        self.assertFalse(health.save(root, blank))
-                    self.assertEqual(health.load(root), record or blank)
-                    self.assertTrue(health.save(root, {**(record or blank), "manifests": {}}))
-                    self.assertEqual(health.load(root), {**(record or blank), "manifests": {}})
-                    self.assertIsNone(health.handoff(root))
-                    self.assertFalse((root / ".locks/sound-record.json").exists())
-                    found, files = health.remembered_encodes(root)
-                    self.assertEqual(found, {"streams/s/1.opus": [[1, 2]]})
-                    self.assertEqual(sorted(p for p in theirs.parent.iterdir()), sorted([health.record_path(root), *files]))
+        for record, place in itertools.product((self.NEW, None), health.NOTES):
+            with self.subTest(record=record, place=place), self.moved(record, place) as (root, theirs):
+                self.assertEqual(health.load(root), record or self.BLANK)
+                found, files = health.remembered_encodes(root)
+                self.assertEqual(found, {"streams/s/new.opus": [[1, 2]]}, "never the replaced library's")
+                # A record that cannot be written leaves everything to be read the same way again.
+                with mock.patch.object(health, "atomic_write", side_effect=OSError("held")):
+                    self.assertFalse(health.save(root, self.BLANK, files))
+                self.assertEqual((health.load(root), health.remembered_encodes(root)), (record or self.BLANK, (found, files)))
+                # One written before what the encoders left is taken in: that waits, and so does the note.
+                saved = {**(record or self.BLANK), "manifests": {}}
+                self.assertTrue(health.save(root, saved))
+                self.assertEqual((health.load(root), health.remembered_encodes(root)), (saved, (found, files)))
+                self.assertTrue((root / place).exists())
+                health.remember_encodes(root, {"streams/s/newer.opus": [3, 4]})
+                found, files = health.remembered_encodes(root)
+                self.assertEqual(sorted(found), ["streams/s/new.opus", "streams/s/newer.opus"])
+                self.assertTrue(health.save(root, saved, files))
+                self.assertEqual((health.load(root), health.remembered_encodes(root)), (saved, ({}, [])))
+                self.assertFalse((root / place).exists())
+                self.assertEqual(list(theirs.parent.iterdir()), [health.record_path(root)])
 
-    def test_a_note_left_after_the_record_was_moved_or_that_names_nothing_changes_nothing(self):
-        with self.moved(None, True) as (root, theirs):
-            # Moved already, stopped before the note went: the record under the folder's own name is its own.
+    def test_what_was_saved_is_what_is_loaded_whatever_could_not_be_removed(self):
+        """Another program can hold any of the files: the record written last is the library's all the same."""
+        unlink = health.unlink
+        held_parts = ("ab" * 32 + ".json", ".1.fresh.json", health.NOTE, "")
+        for record, held in itertools.product((self.NEW, None), held_parts):
+            with self.subTest(record=record, held=held), self.moved(record) as (root, theirs):
+                def refuse(path, **options):
+                    if held in Path(path).name:
+                        raise PermissionError(13, "held", str(path))
+                    unlink(path, **options)
+
+                for number in range(2):
+                    saved = {**self.BLANK, "retryEnhanced": {"after": number, "free": 1, "reason": "newer"}}
+                    with mock.patch.object(health, "unlink", refuse):
+                        self.assertTrue(health.save(root, saved, health.remembered_encodes(root)[1]))
+                    self.assertEqual(health.load(root), saved)
+                    self.assertNotIn("streams/s/old.opus", health.remembered_encodes(root)[0])
+                self.assertTrue(health.save(root, saved, health.remembered_encodes(root)[1]))
+                self.assertEqual((health.load(root), health.remembered_encodes(root)), (saved, ({}, [])))
+                self.assertEqual(list(theirs.parent.iterdir()), [health.record_path(root)])
+                self.assertIsNone(health.handoff(root))
+
+    def test_a_note_that_names_nothing_changes_nothing(self):
+        with self.moved(None) as (root, theirs):
             own = json.loads(health.record_path(root).read_bytes())
-            self.assertEqual(health.load(root), own)
-            note = root / ".locks/sound-record.json"
-            for text in ("{", "[]", '{"record":"../../other","saved":false}', '{"record":5,"saved":false}',
-                         json.dumps({"record": theirs.stem}), json.dumps({"record": health.record_path(root).stem, "saved": False})):
-                note.write_text(text)
+            name, ident = theirs.stem, "cd" * 32
+            for text in ("{", "[]", json.dumps({"record": "../../other", "id": ident}), json.dumps({"record": 5, "id": ident}),
+                         json.dumps({"record": name}), json.dumps({"record": name, "id": "x"}),
+                         json.dumps({"record": health.record_path(root).stem, "id": ident})):
+                (root / health.NOTES[0]).write_text(text)
                 self.assertIsNone(health.handoff(root), text)
                 self.assertEqual(health.load(root), own, text)
+
+    def test_the_note_is_no_change_to_the_sound(self):
+        with self.moved(self.NEW) as (root, _):
+            with_note = health.inputs(root / "audio", enhanced=True)
+            (root / health.NOTES[0]).unlink()
+            self.assertEqual(health.inputs(root / "audio", enhanced=True), with_note)
 
     def test_progress_is_said_by_length_when_asked(self):
         """Progress counts the sound made against the whole by length; sound

@@ -5,11 +5,16 @@
 //! gives it another path: its record has to follow, or the next start reads every stream again and
 //! goes by what the replaced library had left to try again.
 //!
-//! Before the swap the staged folder is given a note naming its record ([`offer`]). The note is in
-//! `.locks`, which moves with the folder, so from the moment the new library is in its place it says
-//! whose record is its own, wherever the program stops. [`accept`] then moves the record and removes
-//! the note. While the note is there the tools read the record it names and never the one of the
-//! library that was replaced, and they finish the move themselves (`zero_sound_health.settle`).
+//! Before the swap the staged folder is given a note naming its record ([`offer`]). The note is with
+//! the Enhanced sound the record is about, so the two move into place in one step, and from then on
+//! the note says whose record is the library's own, wherever the program stops. [`accept`] then
+//! writes the record under the library's own name, in one step and with the note's id in it
+//! (`adopted`): that id is what tells it from the record of the library that was replaced. The tools
+//! go by the same rule (`zero_sound_health.handoff`) and finish what is left here.
+//!
+//! What encoders left for the next verification stays beside the record they left it for, and the
+//! note with it, until the tools have taken it in. So while there is a note, what is beside the
+//! library's own record is the replaced library's.
 //!
 //! Moving the record vouches for nothing by itself. Every verdict in it holds only while the file
 //! has the size and time it was verified at, which a rename keeps and a change does not, and what
@@ -18,22 +23,27 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::{archive::hex_encode, busy};
 
-/// The note, in a prepared folder.
-const HANDOFF: &str = ".locks/sound-record.json";
+/// The note, in a prepared folder: with its Enhanced sound, or where there is none in the folder that
+/// is moved before the rest of the sound (`reprepare::SWBF1_ENTRIES`).
+const NOTES: [&str; 2] = [SOUND_NOTE, ".locks/.sound-record.json"];
+/// No export has it: it names a record of this computer.
+pub(crate) const SOUND_NOTE: &str = "audio/enhanced/.sound-record.json";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Handoff {
     /// The name (without its ending) of the record made for this folder where it was prepared.
     pub record: String,
-    /// Whether there was a record. When not, there can still be what encoders left for the next
-    /// verification, and the record under the folder's own name is the replaced library's.
-    pub saved: bool,
+    /// This move's own id, which no other has.
+    pub id: String,
 }
 
 /// The folder of the records: the one `zero_sound_health.record_path` uses.
@@ -72,98 +82,131 @@ fn record_file(records: &Path, key: &str) -> PathBuf {
 }
 
 /// What encoders left beside the record named `key` for the next verification
-/// (`<key>.<id>.fresh.json`): each file with the part of its name after the key.
-fn fresh(records: &Path, key: &str) -> Vec<(String, PathBuf)> {
+/// (`<key>.<id>.fresh.json`).
+fn fresh(records: &Path, key: &str) -> Vec<PathBuf> {
     fs::read_dir(records)
         .into_iter()
         .flatten()
         .flatten()
-        .filter_map(|entry| {
-            let rest = entry.file_name().to_str()?.strip_prefix(key)?.to_string();
-            (rest.starts_with('.') && rest.ends_with(".fresh.json")).then(|| (rest, entry.path()))
+        .filter(|entry| {
+            entry.file_name().to_str().and_then(|name| name.strip_prefix(key)).is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".fresh.json"))
         })
+        .map(|entry| entry.path())
         .collect()
+}
+
+/// The record at `path`. Empty when there is none or it does not read as one, an error when it is
+/// there and cannot be read now.
+fn read(path: &Path) -> io::Result<Map<String, Value>> {
+    match busy::retry(|| fs::read(path)) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Puts `value` at `path` in one step. One stopped half way leaves a `.part` that the tools remove.
+fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".handover.part");
+    let part = PathBuf::from(part);
+    let mut file = fs::File::create(&part)?;
+    let written = serde_json::to_vec(value).map_err(io::Error::other).and_then(|bytes| {
+        file.write_all(&bytes)?;
+        file.sync_all()
+    });
+    drop(file);
+    written.and_then(|()| busy::rename(&part, path)).inspect_err(|_| drop(fs::remove_file(&part)))
 }
 
 /// The note in the prepared folder `root`, when it reads as one.
 pub(crate) fn offered(root: &Path) -> Option<Handoff> {
-    let note: Handoff = serde_json::from_slice(&fs::read(root.join(HANDOFF)).ok()?).ok()?;
-    let name = note.record.len() == 64 && note.record.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    name.then_some(note)
+    let hash = |text: &str| text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    NOTES.iter().find_map(|place| {
+        let note: Handoff = serde_json::from_slice(&fs::read(root.join(place)).ok()?).ok()?;
+        (hash(&note.record) && hash(&note.id)).then_some(note)
+    })
 }
 
 fn write_note(root: &Path, note: &Handoff) -> io::Result<()> {
-    let path = root.join(HANDOFF);
+    let sound = fs::symlink_metadata(root.join("audio/enhanced")).is_ok_and(|there| there.is_dir());
+    let path = root.join(NOTES[usize::from(!sound)]);
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    let part = path.with_extension("part");
-    let mut file = fs::File::create(&part)?;
-    file.write_all(&serde_json::to_vec(note).map_err(io::Error::other)?)?;
-    file.sync_all()?;
-    drop(file);
-    busy::rename(&part, &path)
+    write(&path, note)
 }
 
 /// Before the swap: notes in the staged folder `root` which record in `records` is its own. None
 /// when that cannot be told. A note that cannot be written costs what an interruption would leave.
-pub(crate) fn offer(records: &Path, root: &Path) -> Option<Handoff> {
+pub(crate) fn offer(root: &Path) -> Option<Handoff> {
+    static MOVES: AtomicU32 = AtomicU32::new(0);
     let record = key(root)?;
-    let note = Handoff { saved: record_file(records, &record).is_file(), record };
+    let this = format!("{record} {:?} {} {}", SystemTime::now(), std::process::id(), MOVES.fetch_add(1, Ordering::Relaxed));
+    let note = Handoff { record, id: hex_encode(&Sha256::digest(this)) };
     if let Err(error) = write_note(root, &note) {
         eprintln!("game content: could not note the rebuilt library's sound record ({error})");
     }
     Some(note)
 }
 
-/// After the swap: gives the folder `root` the record `note` names. The one it has is of the library
-/// that is gone and goes. When the record cannot be moved now, the note stays (or is written) for
-/// the tools; never an error, for the library is in its place and at worst its sound is read again.
+/// After the swap: gives the folder `root` the record `note` names, or an empty one when none was
+/// made for it. The one it has is of the library that is gone and goes. What cannot be done now is
+/// left to the tools with the note; never an error, for the library is in its place and at worst its
+/// sound is read again.
 pub(crate) fn accept(records: &Path, root: &Path, note: &Handoff) {
     let Some(own) = key(root).filter(|own| *own != note.record) else { return };
+    let there = offered(root);
+    let note = there.as_ref().filter(|there| there.record == note.record).unwrap_or(note);
     let (staged, live) = (record_file(records, &note.record), record_file(records, &own));
-    let left = fresh(records, &note.record);
-    if note.saved && left.is_empty() && !staged.is_file() {
-        // Moved before, by the tools or by a start that stopped here.
-        return remove(&root.join(HANDOFF));
-    }
-    let moved = if staged.is_file() {
-        busy::rename(&staged, &live)
-    } else if !note.saved && live.symlink_metadata().is_ok() {
-        // An empty record, not none: the tools would look for one under an earlier spelling.
-        busy::retry(|| fs::write(&live, "{}"))
+    if read(&live).is_ok_and(|record| record.get("adopted").and_then(Value::as_str) == Some(note.id.as_str())) {
+        if there.is_none() {
+            return; // All of it was done before.
+        }
     } else {
-        Ok(())
-    };
-    if let Err(error) = moved {
-        eprintln!("game content: the rebuilt library's sound record could not be moved yet ({error})");
-        if offered(root).as_ref() != Some(note) && write_note(root, note).is_err() {
-            // Nothing can say that the record is the old library's: neither is left.
-            forget(records, &own);
-            forget(records, &note.record);
+        // Written also when it is empty: without a record under the name used now, the tools would
+        // look for one of the replaced library's under an earlier spelling of the name.
+        let given = read(&staged).and_then(|mut record| {
+            record.insert("adopted".into(), note.id.clone().into());
+            write(&live, &record)
+        });
+        if let Err(error) = given {
+            eprintln!("game content: the rebuilt library's sound record could not be moved yet ({error})");
+            if offered(root).is_none() && write_note(root, note).is_err() {
+                // Nothing can say that the record is the old library's: neither is left.
+                forget(records, &own);
+                forget(records, &note.record);
+            }
+            return;
         }
-        return;
     }
-    fresh(records, &own).iter().for_each(|(_, path)| remove(path));
-    for (rest, path) in left {
-        if busy::rename(&path, &records.join(format!("{own}{rest}"))).is_err() {
-            remove(&path);
-        }
+    let replaced = fresh(records, &own);
+    let gone = replaced.iter().chain([&staged]).filter(|path| !remove(path)).count() == 0;
+    if gone && fresh(records, &note.record).is_empty() {
+        NOTES.iter().for_each(|place| {
+            remove(&root.join(place));
+        });
+    } else if offered(root).is_none() {
+        let _ = write_note(root, note);
     }
-    remove(&root.join(HANDOFF));
 }
 
 /// Removes the record named `key` and what is beside it: its folder is gone.
 pub(crate) fn forget(records: &Path, key: &str) {
     remove(&record_file(records, key));
-    fresh(records, key).iter().for_each(|(_, path)| remove(path));
+    for path in fresh(records, key) {
+        remove(&path);
+    }
 }
 
-fn remove(path: &Path) {
-    if let Err(error) = busy::remove_file(path) {
-        if error.kind() != io::ErrorKind::NotFound {
+/// Whether the file `path` is gone.
+fn remove(path: &Path) -> bool {
+    match busy::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
             eprintln!("game content: could not remove {} ({error})", path.display());
+            false
         }
+        _ => true,
     }
 }
 
@@ -171,23 +214,28 @@ fn remove(path: &Path) {
 pub(crate) mod tests {
     use super::*;
 
-    /// What the tools themselves find for the prepared folder `root`: the name of its record, the
-    /// record they load, and the streams remembered for its next verification.
-    pub(crate) fn tools_find(records: &Path, root: &Path) -> (String, serde_json::Value, Vec<String>) {
-        let script = "import json, pathlib, sys; sys.path.insert(0, sys.argv[1]); import zero_sound_health as h\n\
-                      root = pathlib.Path(sys.argv[2])\n\
-                      print(json.dumps([h.record_path(root).stem, h.load(root), sorted(h.remembered_encodes(root)[0])]))";
+    /// Runs `script` with the tools' folder and then `args`, the records being in `records`.
+    fn run_tools(records: &Path, script: &str, args: &[&str]) -> String {
         let output = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
             .args(["-c", script])
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools"))
-            .arg(root)
+            .args(args)
             .env("XDG_CACHE_HOME", records.parent().unwrap().parent().unwrap())
             .env("PYTHONUTF8", "1")
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        serde_json::from_slice(&output.stdout).unwrap()
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// What the tools themselves find for the prepared folder `root`: the name of its record, the
+    /// record they load, and the streams remembered for its next verification.
+    pub(crate) fn tools_find(records: &Path, root: &Path) -> (String, Value, Vec<String>) {
+        let script = "import json, pathlib, sys; sys.path.insert(0, sys.argv[1]); import zero_sound_health as h\n\
+                      root = pathlib.Path(sys.argv[2])\n\
+                      print(json.dumps([h.record_path(root).stem, h.load(root), sorted(h.remembered_encodes(root)[0])]))";
+        serde_json::from_str(&run_tools(records, script, &[root.to_str().unwrap()])).unwrap()
     }
 
     /// The records' folder as the tools have it in the cache folder `cache`.
@@ -256,6 +304,7 @@ pub(crate) mod tests {
         _tmp: tempfile::TempDir,
         records: PathBuf,
         live: PathBuf,
+        from: String,
         to: String,
     }
 
@@ -263,70 +312,122 @@ pub(crate) mod tests {
         /// `staged` and `replaced`: the texts of the records, and whether encoders left something.
         /// The rebuilt folder is in the library's place, its record not yet handed over.
         fn new(staged: (Option<&str>, bool), replaced: (Option<&str>, bool)) -> (Self, Handoff) {
+            Self::at("live", staged, replaced)
+        }
+
+        fn at(name: &str, staged: (Option<&str>, bool), replaced: (Option<&str>, bool)) -> (Self, Handoff) {
             let tmp = tempfile::tempdir().unwrap();
             let records = records_in(&tmp.path().join("cache"));
-            let (stage, live) = (tmp.path().join("stage"), tmp.path().join("live"));
+            let (stage, live) = (tmp.path().join("stage"), tmp.path().join(name));
             let mut keys = Vec::new();
-            for (root, (record, left)) in [(&stage, staged), (&live, replaced)] {
-                fs::create_dir_all(root).unwrap();
+            for (which, root, (record, left)) in [("stage", &stage, staged), ("live", &live, replaced)] {
+                fs::create_dir_all(root.join("audio/enhanced")).unwrap();
                 let key = key(root).unwrap();
                 if let Some(record) = record {
                     fs::write(record_file(&records, &key), record).unwrap();
                 }
                 if left {
-                    let name = root.file_name().unwrap().to_str().unwrap();
-                    fs::write(records.join(format!("{key}.{name}.fresh.json")), format!(r#"{{"version":2,"streams":{{"{name}":[1,2]}}}}"#)).unwrap();
+                    fs::write(records.join(format!("{key}.{which}.fresh.json")), format!(r#"{{"version":2,"streams":{{"{which}":[1,2]}}}}"#)).unwrap();
                 }
                 keys.push(key);
             }
-            let note = offer(&records, &stage).unwrap();
+            let note = offer(&stage).unwrap();
             assert_eq!(offered(&stage).as_ref(), Some(&note));
             fs::remove_dir_all(&live).unwrap();
             fs::rename(&stage, &live).unwrap();
             let to = keys.pop().unwrap();
-            (Swap { _tmp: tmp, records, live, to }, note)
+            (Swap { _tmp: tmp, records, live, from: keys.pop().unwrap(), to }, note)
         }
 
-        fn finds(&self) -> (serde_json::Value, Vec<String>) {
+        fn finds(&self) -> (Value, Vec<String>) {
             let (name, record, fresh) = tools_find(&self.records, &self.live);
             assert_eq!(name, self.to);
             (record, fresh)
+        }
+
+        /// The tools read the library's record, change it and write it back, having taken in what
+        /// encoders left when `taken`.
+        fn tools_save(&self, taken: bool) {
+            let script = "import pathlib, sys; sys.path.insert(0, sys.argv[1]); import zero_sound_health as h\n\
+                          root = pathlib.Path(sys.argv[2])\n\
+                          assert h.save(root, {**h.load(root), 'saved': True}, h.remembered_encodes(root)[1] if sys.argv[3] == 'True' else ())";
+            run_tools(&self.records, script, &[self.live.to_str().unwrap(), if taken { "True" } else { "False" }]);
         }
     }
 
     const STAGED: &str = r#"{"version":2,"streams":{"a":[1,2,"ok"]},"retryEnhanced":{"after":5,"free":6,"reason":"new"}}"#;
     const REPLACED: &str = r#"{"version":2,"streams":{"b":[3,4,"damaged"]},"retryEnhanced":{"after":7,"free":8,"reason":"old"}}"#;
 
-    fn parsed(text: &str) -> serde_json::Value {
+    fn parsed(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
+    }
+
+    fn blank() -> Value {
+        serde_json::json!({"version": 2})
+    }
+
+    fn with_saved(mut record: Value) -> Value {
+        record["saved"] = true.into();
+        record
     }
 
     /// Every way the two folders can have a record and what encoders left. The tools find the same
     /// before the move (the program stopped between the swap and it) and after: only the staged
-    /// folder's, and nothing the replaced library had left to try again.
+    /// folder's, and nothing of the replaced library's.
     #[test]
     fn a_library_has_its_own_record_from_the_moment_it_is_in_its_place() {
-        let blank = serde_json::json!({"version": 2});
         for record in [Some(STAGED), None] {
             for left in [true, false] {
                 for replaced in [(Some(REPLACED), true), (Some(REPLACED), false), (None, false)] {
                     let case = format!("record {}, left {left}, replaced {replaced:?}", record.is_some());
                     let (swap, note) = Swap::new((record, left), replaced);
-                    let expected = record.map_or(blank.clone(), parsed);
-                    let fresh = |found: Vec<String>| found.contains(&"stage".to_string());
-                    let (found, streams) = swap.finds();
-                    assert_eq!((found, fresh(streams)), (expected.clone(), left), "stopped before the move: {case}");
+                    let expected = (record.map_or(blank(), parsed), if left { vec!["stage".to_string()] } else { vec![] });
+                    assert_eq!(swap.finds(), expected, "stopped before the move: {case}");
                     accept(&swap.records, &swap.live, &note);
-                    let (found, streams) = swap.finds();
-                    assert_eq!((found, streams), (expected, if left { vec!["stage".to_string()] } else { vec![] }), "{case}");
-                    assert_eq!(offered(&swap.live), None, "{case}");
-                    assert!(named(&swap.records).iter().all(|(name, _)| name.starts_with(&swap.to)), "{case}");
+                    assert_eq!(swap.finds(), expected, "{case}");
+                    assert_eq!(offered(&swap.live).is_some(), left, "the note stays with what is not taken in yet: {case}");
                     // Once more changes nothing.
                     let before = named(&swap.records);
-                    accept(&swap.records, &swap.live, &Handoff { saved: true, ..note });
+                    accept(&swap.records, &swap.live, &note);
                     assert_eq!(named(&swap.records), before, "{case}");
+                    swap.tools_save(true);
+                    assert_eq!(swap.finds(), (with_saved(expected.0), vec![]), "{case}");
+                    assert_eq!(offered(&swap.live), None, "{case}");
+                    assert_eq!(named(&swap.records).len(), 1, "{case}");
                 }
             }
+        }
+    }
+
+    /// The replaced library's record has the name an earlier version gave it (its folder has a
+    /// capital beyond A to Z), and the rebuilt one has no record, only what encoders left.
+    #[test]
+    fn a_record_under_an_earlier_name_does_not_come_back_after_the_swap() {
+        for left in [true, false] {
+            let (swap, note) = Swap::at("\u{c4}rger", (None, left), (None, false));
+            let script = "import pathlib, sys; sys.path.insert(0, sys.argv[1]); import zero_sound_health as h\n\
+                          print(h.earlier_path(pathlib.Path(sys.argv[2])).name)";
+            let earlier = swap.records.join(run_tools(&swap.records, script, &[swap.live.to_str().unwrap()]).trim());
+            assert_eq!(earlier != record_file(&swap.records, &swap.to), cfg!(windows));
+            fs::write(&earlier, REPLACED).unwrap();
+            let expected = (blank(), if left { vec!["stage".to_string()] } else { vec![] });
+            assert_eq!(swap.finds(), expected, "stopped before the move");
+            // The empty record cannot be written: the note stays, and says the same.
+            let live = record_file(&swap.records, &swap.to);
+            if cfg!(windows) {
+                fs::create_dir_all(live.join("held")).unwrap();
+                accept(&swap.records, &swap.live, &note);
+                assert_eq!(offered(&swap.live).as_ref(), Some(&note));
+                assert_eq!(swap.finds(), expected);
+                fs::remove_dir_all(&live).unwrap();
+            }
+            accept(&swap.records, &swap.live, &note);
+            assert!(live.is_file());
+            assert_eq!(offered(&swap.live).is_some(), left);
+            assert_eq!(swap.finds(), expected);
+            swap.tools_save(true);
+            assert_eq!(swap.finds(), (with_saved(blank()), vec![]));
+            assert!(!cfg!(windows) || !earlier.exists());
         }
     }
 
@@ -338,36 +439,80 @@ pub(crate) mod tests {
             let live = record_file(&swap.records, &swap.to);
             fs::remove_file(&live).unwrap();
             fs::create_dir_all(live.join("held")).unwrap();
-            let expected = (record.map_or(serde_json::json!({"version": 2}), parsed), vec!["stage".to_string()]);
+            let expected = (record.map_or(blank(), parsed), vec!["stage".to_string()]);
             accept(&swap.records, &swap.live, &note);
             assert_eq!(offered(&swap.live).as_ref(), Some(&note), "left for the tools");
             assert_eq!(swap.finds(), expected);
             // The note was lost on the way: it is written again.
-            fs::remove_file(swap.live.join(HANDOFF)).unwrap();
+            fs::remove_file(swap.live.join(NOTES[0])).unwrap();
             accept(&swap.records, &swap.live, &note);
             assert_eq!(swap.finds(), expected);
             fs::remove_dir_all(&live).unwrap();
             accept(&swap.records, &swap.live, &note);
             assert_eq!(swap.finds(), expected);
+            swap.tools_save(true);
+            assert_eq!(swap.finds(), (with_saved(expected.0), vec![]));
             assert_eq!(offered(&swap.live), None);
+        }
+    }
+
+    /// Something the replaced library's encoders left, or the staged record itself, cannot be
+    /// removed. It is told apart by the note, and what the tools then save is what they load.
+    #[test]
+    fn what_cannot_be_removed_is_never_taken_for_the_librarys_own() {
+        for staged_held in [true, false] {
+            let (swap, note) = Swap::new((Some(STAGED), true), (Some(REPLACED), true));
+            if staged_held {
+                // Read, and then not removed: put back once the tools have the record.
+                accept(&swap.records, &swap.live, &note);
+                fs::write(record_file(&swap.records, &swap.from), REPLACED).unwrap();
+            } else {
+                fs::create_dir_all(swap.records.join(format!("{}.held.fresh.json", swap.to)).join("held")).unwrap();
+                accept(&swap.records, &swap.live, &note);
+            }
+            assert_eq!(offered(&swap.live).as_ref(), Some(&note));
+            assert_eq!(swap.finds(), (parsed(STAGED), vec!["stage".to_string()]));
+            assert_eq!(fresh(&swap.records, &swap.from).len(), 1, "kept until it is taken in");
+            swap.tools_save(false);
+            assert_eq!(swap.finds(), (with_saved(parsed(STAGED)), vec!["stage".to_string()]));
+            swap.tools_save(true);
+            assert_eq!(swap.finds(), (with_saved(parsed(STAGED)), vec![]));
+            assert_eq!(offered(&swap.live).is_some(), !staged_held, "the note stays with what is still there");
         }
     }
 
     #[test]
     fn a_note_that_names_no_record_is_none() {
         let tmp = tempfile::tempdir().unwrap();
-        fs::create_dir_all(tmp.path().join(".locks")).unwrap();
         let long = "a".repeat(64);
-        for (text, good) in [
-            (format!(r#"{{"record":"{long}","saved":true}}"#), true),
-            (r#"{"record":"../../other","saved":true}"#.to_string(), false),
-            (format!(r#"{{"record":"{}","saved":true}}"#, "A".repeat(64)), false),
-            (format!(r#"{{"record":"{long}"}}"#), false),
-            ("{".to_string(), false),
-        ] {
-            fs::write(tmp.path().join(HANDOFF), &text).unwrap();
-            assert_eq!(offered(tmp.path()).is_some(), good, "{text}");
+        for place in NOTES {
+            fs::create_dir_all(tmp.path().join(place).parent().unwrap()).unwrap();
+            for (text, good) in [
+                (format!(r#"{{"record":"{long}","id":"{long}"}}"#), true),
+                (format!(r#"{{"record":"../../other","id":"{long}"}}"#), false),
+                (format!(r#"{{"record":"{long}","id":""}}"#), false),
+                (format!(r#"{{"record":"{}","id":"{long}"}}"#, "A".repeat(64)), false),
+                (format!(r#"{{"record":"{long}"}}"#), false),
+                ("{".to_string(), false),
+            ] {
+                fs::write(tmp.path().join(place), &text).unwrap();
+                assert_eq!(offered(tmp.path()).is_some(), good, "{text}");
+            }
         }
+    }
+
+    /// Two moves of one folder are told apart, and a folder without Enhanced sound has a note too.
+    #[test]
+    fn each_move_has_its_own_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = [offer(tmp.path()).unwrap(), offer(tmp.path()).unwrap()];
+        assert_ne!(notes[0].id, notes[1].id);
+        assert_eq!(offered(tmp.path()).as_ref(), Some(&notes[1]));
+        assert!(tmp.path().join(NOTES[1]).is_file() && !tmp.path().join("audio").exists());
+        fs::create_dir_all(tmp.path().join("audio/enhanced")).unwrap();
+        let with_sound = offer(tmp.path()).unwrap();
+        assert_eq!(offered(tmp.path()), Some(with_sound));
+        assert_eq!(fs::read_dir(tmp.path().join("audio/enhanced")).unwrap().count(), 1);
     }
 
     #[test]

@@ -1469,13 +1469,22 @@ struct Version<'a> {
 }
 
 impl Version<'_> {
-    /// The file `rel` (relative to the bank's folder) this version plays: its own, else the library's.
-    /// Each looks for a stream in the bank's folder and then among those its banks share.
-    fn file(&self, rel: &str, allow_library: bool) -> Option<PathBuf> {
+    /// The file of the sample its manifest names `rel`: its own, else the library's.
+    fn sample(&self, rel: &str) -> Option<PathBuf> {
         let (own, bank) = &self.own;
-        own.file(bank, rel).or_else(|| {
+        own.sample(bank, rel).or_else(|| {
+            let (library, bank) = self.library.as_ref()?;
+            library.sample(bank, rel)
+        })
+    }
+
+    /// The file of the stream its manifest names `rel`: its own, else the library's, each in the
+    /// bank's folder or among those the banks share.
+    fn stream_file(&self, rel: &str, allow_library: bool) -> Option<PathBuf> {
+        let (own, bank) = &self.own;
+        own.stream(bank, rel).or_else(|| {
             let (library, bank) = self.library.as_ref().filter(|_| allow_library)?;
-            library.file(bank, rel)
+            library.stream(bank, rel)
         })
     }
 
@@ -1587,7 +1596,7 @@ impl Sound<'_> {
                 if !is_enhanced_stream(rel) || dest.join(rel).is_file() || enhanced.join(rel).is_file() {
                     continue;
                 }
-                let Some(source) = version.file(rel, false) else { continue };
+                let Some(source) = version.stream_file(rel, false) else { continue };
                 next_file()?;
                 let target = links
                     .target(&format!("audio/enhanced/{rel}"))
@@ -1604,14 +1613,14 @@ impl Sound<'_> {
 
     fn library_version(&self, bank: &str) -> Option<Version<'_>> {
         let name = self.library_folders.get(bank)?;
-        let manifest = read_object(&self.library.bank(name).join("manifest.json"))?;
+        let manifest = read_object(&self.library.manifest(name)?)?;
         Some(Version { own: (&self.library, name.clone()), library: None, manifest })
     }
 
     fn layer_version(&self, index: usize, bank: &str) -> Option<Version<'_>> {
         let source = self.sources.get(index)?;
         let name = source.enhanced.get(bank)?;
-        let manifest = read_object(&source.sound.bank(name).join("manifest.json"))?;
+        let manifest = read_object(&source.sound.manifest(name)?)?;
         // The library's streams are every bank's, one that only the layer has too.
         let library = (&self.library, self.library_folders.get(bank).unwrap_or(name).clone());
         Some(Version { own: (&source.sound, name.clone()), library: Some(library), manifest })
@@ -1647,7 +1656,7 @@ impl Sound<'_> {
             let segments = entry.as_object_mut()?;
             segments.retain(|_, segment| {
                 segment.get("files").and_then(Value::as_object).into_iter().flat_map(Map::values).filter_map(Value::as_str).all(|rel| {
-                    own.file(folder, rel).is_none_or(|mine| library.file(library_folder, rel).is_some_and(|theirs| same_bytes(&mine, &theirs)))
+                    own.stream(folder, rel).is_none_or(|mine| library.stream(library_folder, rel).is_some_and(|theirs| same_bytes(&mine, &theirs)))
                 })
             });
             if segments.is_empty() {
@@ -1674,7 +1683,7 @@ impl Sound<'_> {
                 match entry.get("file").and_then(Value::as_str) {
                     Some(rel) => {
                         // A sample whose file is missing plays as it is.
-                        if let Some(path) = version.file(rel, true) {
+                        if let Some(path) = version.sample(rel) {
                             links.insert(rel.to_string(), path);
                             samples.insert(sid.clone(), entry.clone());
                         }
@@ -1714,7 +1723,7 @@ impl Sound<'_> {
                         // A missing encode may only borrow the library file for
                         // a byte- and layout-identical Classic recording.
                         let shared = self.shared.get(lower).is_some_and(|set| set.contains(key));
-                        match version.file(rel, shared) {
+                        match version.stream_file(rel, shared) {
                             Some(path) => found.push((rel.to_string(), path)),
                             None => return false,
                         }
@@ -1754,7 +1763,10 @@ impl Sound<'_> {
             }
         }
         let encoded = serde_json::to_vec(&Value::Object(out)).map_err(|e| format!("Failed encoding the Enhanced sound of {bank}: {e}"))?;
-        write_new_file(&dest.join("manifest.json"), &encoded)
+        let manifest = place
+            .target(&format!("audio/enhanced/{folder}/manifest.json"))
+            .map_err(|e| format!("Failed creating the Enhanced sound of {bank}: {e}"))?;
+        write_new_file(&manifest, &encoded)
     }
 }
 

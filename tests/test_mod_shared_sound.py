@@ -457,6 +457,26 @@ class EnhancedTests(SharedSoundCase):
                          [("streams/era/b.opus", b"as it was")])
         self.assertFalse((made / "annex/streams").exists())
 
+    def test_a_manifest_like_the_library_s_stays_with_a_stream_the_mod_changed(self):
+        """A new encode can leave every name and setting as it was, and the stream is not in the bank's folder."""
+        report = lambda key: {key: {"files": {"1ch": f"streams/era/{key}.opus"}, "playback_db": 1.5}}
+        for prune in (zero_mod2.drop_library_copies, zero_mod_options._drop_identical):
+            with tempfile.TemporaryDirectory(dir=self.tmp) as folder:
+                work, library, root = (Path(folder) / name for name in ("work", "library", "root"))
+                made, ready = work / "audio/enhanced", root / "audio/enhanced"
+                for base in (made, library / "audio/enhanced"):
+                    for name, key in (("changed", "a"), ("kept", "b")):
+                        touch(base / name / "manifest.json", json.dumps({"samples": {}, "streams": {"era": report(key)}}).encode())
+                    touch(base / "streams/era/a.opus", b"the mod's" if base == made else b"the game's")
+                    touch(base / "streams/era/b.opus", b"as it was")
+                zero_mod_sound.place_streams(made, library / "audio/enhanced", ["changed", "kept"], ready)
+                for bank in ("changed", "kept"):
+                    shutil.move(made / bank, ready / bank)
+                prune(root, library)
+                self.assertEqual(sorted(contents(root)), ["audio/enhanced/changed/manifest.json", "audio/enhanced/streams/era/a.opus"])
+        for text in (b"{", b"[]", b'{"streams":5}', b'{"streams":{"a":[],"b":{"c":4,"d":{"files":[]},"e":{"files":{"f":7}}}}}'):
+            self.assertEqual(list(zero_mod_sound.shared_files(touch(self.tmp / "odd/manifest.json", text))), [])
+
     def test_two_banks_copies_of_one_size_and_time_are_each_compared(self):
         """An old library can hold copies, not links: one battle's can differ from another's with the same size
         and time. What the mod keeps does not depend on which bank is looked at first."""

@@ -1603,7 +1603,7 @@ fn swbf2_enhanced_upscaled_proof() {
                     continue;
                 }
                 if let Some(rel) = entry["files"]["4ch"].as_str() {
-                    let path = bfe_content::enhanced::EnhancedSound::at(content.textures.root()).file(&level, rel).unwrap();
+                    let path = bfe_content::enhanced::EnhancedSound::at(content.textures.root()).stream(&level, rel).unwrap();
                     let bytes = std::fs::read(&path).unwrap();
                     let (sample, frames, channels, _) =
                         decode_stream_chunked(&bytes, entry["playback_db"].as_f64().unwrap_or(0.0)).unwrap();
@@ -1961,7 +1961,7 @@ fn target_enhanced_stream_files(
                 continue;
             }
             for rel in entry["files"].as_object().into_iter().flatten().filter_map(|(_, v)| v.as_str()) {
-                paths.extend(sound.file(&level, rel));
+                paths.extend(sound.stream(&level, rel));
             }
         }
     }

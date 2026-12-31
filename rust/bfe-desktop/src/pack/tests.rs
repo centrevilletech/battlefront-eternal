@@ -228,13 +228,16 @@ fn enhanced_streams_come_back_whether_the_battles_share_them_or_have_links() {
             }
         }
         let pack = tmp.path().join("both.bfepack");
+        let notes = [GameFamily::Swbf1, GameFamily::Swbf2].map(|family| family_dir(&root, family).join(crate::sound_health::SOUND_NOTE));
+        notes.iter().for_each(|note| fs::write(note, "{}").unwrap());
         export_pack_with_progress(&root, &GameFamily::ALL, &pack, Some(&tools), nothing).unwrap();
+        notes.iter().for_each(|note| fs::remove_file(note).unwrap()); // The copy is without it.
         let dest = import_pack_with_progress(&pack, &tmp.path().join("imports"), None, Some(&tools), nothing).unwrap().content_dir;
         for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
             let (before, after) = (family_dir(&root, family).join("audio/enhanced"), family_dir(&dest, family).join("audio/enhanced"));
             assert_eq!(snapshot(&after), snapshot(&before), "{family:?}, linked {linked}");
             for battle in ["zz1", "zz2"] {
-                let played = EnhancedSound::at(&family_dir(&dest, family)).file(battle, file).unwrap();
+                let played = EnhancedSound::at(&family_dir(&dest, family)).stream(battle, file).unwrap();
                 assert_eq!(played, if linked { after.join(battle).join(file) } else { after.join(file) });
                 assert_eq!(fs::read_to_string(&played).unwrap(), family.as_str().repeat(9000));
                 assert_eq!(key(&played).is_some(), linked);

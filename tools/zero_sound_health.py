@@ -1,5 +1,6 @@
 """Per-user verification records for prepared sound. No audio dependencies."""
 
+from collections import namedtuple
 import errno
 import hashlib
 import json
@@ -13,7 +14,7 @@ import time
 from uuid import uuid4
 
 from zero_paths import atomic_write, plain
-from zero_retry import replace, unlink
+from zero_retry import unlink
 
 VERSION = 2
 TEMPORARY_FAILURE = 75
@@ -68,39 +69,53 @@ def earlier_path(root):
     return record_path(root).with_name(key + ".json")
 
 
+# The client's note in a rebuilt folder (rust/bfe-desktop/src/sound_health.rs): with the Enhanced sound it is
+# about, so both move into place in one step, or where there is none in .locks.
+NOTE = ".sound-record.json"
+NOTES = (f"audio/enhanced/{NOTE}", f".locks/{NOTE}")
+Handoff = namedtuple("Handoff", "path id")
+
+
 def handoff(root):
-    """What the client noted in a rebuilt folder before moving it into place (rust/bfe-desktop/src/sound_health.rs):
-    (the path of the record made for it where it was prepared, whether there was one). None without a note, and
-    where the folder is still in that place. While the note is there, the record under the folder's own name is
-    of the library that was replaced, unless the client moved the other there and had no time to remove the note."""
-    try:
-        note = json.loads((root / ".locks" / "sound-record.json").read_bytes())
-        name, saved = note["record"], note["saved"]
-        if not re.fullmatch(r"[0-9a-f]{64}", name) or not isinstance(saved, bool):
-            return None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+    """What the client noted in a rebuilt folder before moving it into place: the path of the record made for it
+    where it was prepared, and the move's own id. None without a note, and where the folder is still in that place.
+
+    While the note is there, the record under the folder's own name is the folder's only if it has "adopted" with
+    that id: a record is written with it in one step, so there is no moment when it is unclear whose it is.
+    Otherwise it is of the library that was replaced, and so is always what encoders left beside it: this
+    folder's encoders go on leaving theirs beside the record the note names."""
     path = record_path(root)
-    return None if name == path.stem else (path.with_name(name + ".json"), saved)
+    for place in NOTES:
+        try:
+            note = json.loads((root / place).read_bytes())
+            name, ident = note["record"], note["id"]
+            if not (re.fullmatch(r"[0-9a-f]{64}", name) and re.fullmatch(r"[0-9a-f]{64}", ident)):
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        return None if name == path.stem else Handoff(path.with_name(name + ".json"), ident)
+    return None
+
+
+def read_record(path):
+    try:
+        record = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
 
 
 def load(root):
     path = record_path(root)
     given = handoff(root)
+    record = read_record(path)
     if given:
-        if given[0].exists():
-            path = given[0]
-        elif not given[1]:
-            return {"version": VERSION}
+        if record.get("adopted") != given.id:
+            record = read_record(given.path)
     elif not path.exists():
-        path = earlier_path(root)
-    try:
-        record = json.loads(path.read_bytes())
-        if isinstance(record, dict) and record.get("version") == VERSION:
-            return record
-    except (OSError, ValueError):
-        pass
-    return {"version": VERSION}
+        record = read_record(earlier_path(root))
+    record.pop("adopted", None)
+    return record if record.get("version") == VERSION else {"version": VERSION}
 
 
 def can_record(root):
@@ -132,32 +147,27 @@ def retry_later(audio, reason):
     return {"after": time.time() + 300, "free": shutil.disk_usage(audio).free, "reason": str(reason)}
 
 
-def save(root, record):
-    """Whether the record was written."""
+def save(root, record, taken=()):
+    """Whether the record was written: the next load gives it, whatever else is still to be done. `taken`: what
+    encoders left (remembered_encodes) that the record now has."""
     path = record_path(root)
-    if not write_record(path, record):
+    given = handoff(root)
+    if not write_record(path, {**record, "adopted": given.id} if given else record):
         return False
-    settle(root)
+    forget_encodes(taken)
+    if given:
+        settle(root, given)
     if (earlier := earlier_path(root)) != path:
         forget_encodes([earlier])
     return True
 
 
-def settle(root):
-    """Finish what the client could not after moving a rebuilt folder into place, once the folder's own record
-    is written: what encoders left for the next verification takes the folder's name, and the note and the
-    record it names go. The note goes first: without the record it names it would be taken for having none."""
-    given = handoff(root)
-    if not given:
-        return
-    path = record_path(root)
-    try:
-        for part in fresh_files(given[0]):
-            replace(part, part.with_name(path.stem + part.name.removeprefix(given[0].stem)))
-        unlink(root / ".locks" / "sound-record.json", missing_ok=True)
-        unlink(given[0], missing_ok=True)
-    except OSError as error:
-        print(f"Could not finish moving the sound record: {error}")
+def settle(root, given):
+    """Once the folder's own record is written, remove what the replaced library left beside it, the record it
+    was made from, and last the note. Whatever cannot be removed keeps the note, by which it is told apart, and
+    so does what encoders left for a verification still to come. The next save tries again."""
+    if forget_encodes([given.path, *fresh_files(record_path(root))]) and not fresh_files(given.path):
+        forget_encodes([root / place for place in NOTES])
 
 
 def write_record(path, record):
@@ -176,8 +186,14 @@ def remember_encodes(root, verified):
     file of its own beside the record: no writer reads or replaces another's, and none needs a lock."""
     if not verified:
         return True
-    path = record_path(root)
+    path = fresh_owner(root)
     return write_record(path.with_name(f"{path.stem}.{uuid4().hex}.fresh.json"), {"version": VERSION, "streams": verified})
+
+
+def fresh_owner(root):
+    """The record that what this folder's encoders leave is beside (handoff)."""
+    given = handoff(root)
+    return given.path if given else record_path(root)
 
 
 def fresh_files(path):
@@ -189,8 +205,7 @@ def remembered_encodes(root):
     """({file: [[size, time], ...]}, the files read): what remember_encodes kept and no verification has taken
     into the record yet."""
     found, read = {}, []
-    given = handoff(root)
-    for part in fresh_files(record_path(root)) + (fresh_files(given[0]) if given else []):
+    for part in fresh_files(fresh_owner(root)):
         try:
             data = json.loads(part.read_bytes())
             rows = data["streams"].items() if data["version"] == VERSION else ()
@@ -203,11 +218,15 @@ def remembered_encodes(root):
 
 
 def forget_encodes(paths):
+    """Remove the files; whether all of them are gone."""
+    gone = True
     for path in paths:
         try:
             unlink(path, missing_ok=True)
         except OSError as error:
             print(f"Could not remove {path.name}: {error}")
+            gone = False
+    return gone
 
 
 def stamp(path):
@@ -312,7 +331,8 @@ def inputs(audio, enhanced=False, digests=True):
         result["@sampleTreatments"] = 2
         folders = []
         for name, value in listing(audio / "enhanced", folders).items():
-            result["enhanced/" + name] = value
+            if name != NOTE:  # It comes and goes without a change to the sound.
+                result["enhanced/" + name] = value
         for prefix in folders:
             if not os.access(audio / "enhanced" / prefix, os.W_OK):
                 result[f"enhanced/{prefix}@writable"] = False

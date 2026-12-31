@@ -265,10 +265,23 @@ def keep_audio_pairs(root, base, same):
             temp = index.with_suffix(".json.tmp")
             temp.write_text(json.dumps(source), encoding="utf-8")
             replace(temp, index)
-    # File names and processing settings can remain identical after a new encode.
+    # File names and processing settings can remain identical after a new encode, whether the bank has the
+    # files itself or shares them.
     for manifest in (audio / "enhanced").glob("*/manifest.json"):
-        if manifest in same and any(p.is_file() and p not in same for p in manifest.parent.rglob("*")):
+        if manifest in same and (any(p.is_file() and p not in same for p in manifest.parent.rglob("*"))
+                                 or any(p.is_file() and p not in same for p in shared_files(manifest))):
             same.remove(manifest)
+
+
+def shared_files(manifest):
+    """The places of the streams an Enhanced manifest names among those its folder's banks share."""
+    streams = (_read_json(manifest) or {}).get("streams")
+    for segments in streams.values() if isinstance(streams, dict) else ():
+        for report in segments.values() if isinstance(segments, dict) else ():
+            files = report.get("files") if isinstance(report, dict) else None
+            for file in files.values() if isinstance(files, dict) else ():
+                if isinstance(file, str):
+                    yield manifest.parent.parent / file
 
 
 def replaced_streams(public, base):

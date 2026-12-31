@@ -1789,8 +1789,7 @@ def repair_streams(progress=None, *, record=None):
         record["retryEnhanced"] = health.retry_later(OUT, "stream encoder or filesystem error")
     else:
         record.pop("retryEnhanced", None)
-    if health.save(root, record):
-        health.forget_encodes(remembered)
+    health.save(root, record, remembered)
     return encoded, linked
 
 

@@ -322,6 +322,7 @@ pub fn list_content_files(root: &Path) -> Result<Vec<ContentFileRecord>, String>
             out.push((".prepare.json".to_string(), prep, meta.len(), key));
         }
     }
+    out.retain(|file| file.0 != crate::sound_health::SOUND_NOTE);
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }

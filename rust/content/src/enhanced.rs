@@ -47,18 +47,24 @@ impl EnhancedSound {
         Self { folder: family_root.join("audio/enhanced"), root: fs::canonicalize(family_root).ok(), inside: RefCell::default() }
     }
 
-    /// The folder of `bank`.
-    pub fn bank(&self, bank: &str) -> PathBuf {
-        self.folder.join(bank)
+    /// The manifest of `bank`.
+    pub fn manifest(&self, bank: &str) -> Option<PathBuf> {
+        is_plain_name(bank).then(|| self.contained(self.folder.join(bank).join("manifest.json")))?
     }
 
-    /// The file that the manifest of `bank` names `file`: the bank's own, else for a stream the one
-    /// the banks share.
-    pub fn file(&self, bank: &str, file: &str) -> Option<PathBuf> {
-        if !is_plain_name(bank) || !file.split('/').all(is_plain_name) {
+    /// The stream that the manifest of `bank` names `file`: the bank's own, else the one the banks
+    /// share.
+    pub fn stream(&self, bank: &str, file: &str) -> Option<PathBuf> {
+        if !is_plain_name(bank) || !is_enhanced_stream(file) {
             return None;
         }
         self.contained(self.folder.join(bank).join(file)).or_else(|| self.shared(file))
+    }
+
+    /// The sample that the manifest of `bank` names `file` (`samples/<id>.flac`), in the bank's folder.
+    pub fn sample(&self, bank: &str, file: &str) -> Option<PathBuf> {
+        let name = file.strip_prefix("samples/")?;
+        (is_plain_name(bank) && is_plain_name(name)).then(|| self.contained(self.folder.join(bank).join(file)))?
     }
 
     /// The stream `file` that the banks share.
@@ -102,14 +108,45 @@ impl LinkFolder {
         Ok(Self { folder: folder.to_path_buf(), root: fs::canonicalize(folder)?, ready: BTreeSet::new() })
     }
 
+    fn refused(rel: &str) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidInput, format!("{rel} is not inside the folder"))
+    }
+
+    fn place(&self, rel: &str) -> io::Result<PathBuf> {
+        let plain = !rel.is_empty() && !rel.contains('\0') && Path::new(rel).components().all(|part| matches!(part, Component::Normal(_)));
+        plain.then(|| self.folder.join(rel)).ok_or_else(|| Self::refused(rel))
+    }
+
+    /// The file `rel` that is here now, None without one. An error when it is a link or one on the
+    /// way to it leads out of this folder. Looked up at each call, for a file about to be read or
+    /// written over.
+    pub fn existing(&self, rel: &str) -> io::Result<Option<PathBuf>> {
+        let path = self.place(rel)?;
+        let kind = match fs::symlink_metadata(&path) {
+            Ok(there) => there.file_type(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !kind.is_file() || !fs::canonicalize(&path)?.starts_with(&self.root) {
+            return Err(Self::refused(rel));
+        }
+        Ok(Some(path))
+    }
+
+    /// Puts `bytes` in the place of the file `rel` ([`Self::existing`]), which can be a hard link: the
+    /// other names of the old file keep it.
+    pub fn replace(&self, rel: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = self.existing(rel)?.ok_or(io::ErrorKind::NotFound)?;
+        let part = path.with_extension(format!("{}.part", std::process::id()));
+        fs::write(&part, bytes)?;
+        fs::rename(&part, &path).inspect_err(|_| drop(fs::remove_file(&part)))
+    }
+
     /// The place for a new file `rel`, its folder made. An error when a link on the way leads out of
     /// this folder: nothing is made there.
     pub fn target(&mut self, rel: &str) -> io::Result<PathBuf> {
-        let refused = || io::Error::new(io::ErrorKind::InvalidInput, format!("{rel} is not inside the folder"));
-        if rel.is_empty() || rel.contains('\0') || !Path::new(rel).components().all(|part| matches!(part, Component::Normal(_))) {
-            return Err(refused());
-        }
-        let target = self.folder.join(rel);
+        let refused = || Self::refused(rel);
+        let target = self.place(rel)?;
         let parent = target.parent().ok_or_else(refused)?;
         if !self.ready.contains(parent) {
             // What is there of the way to it, before anything is made below that.
@@ -160,15 +197,16 @@ mod tests {
         put(&shared);
         put(&dir.join("audio/enhanced/qq1cw/samples/1.flac"));
         put(&dir.join("audio/enhanced/samples/2.flac"));
-        let find = |bank: &str, file: &str| EnhancedSound::at(&dir).file(bank, file);
+        let find = |bank: &str, file: &str| EnhancedSound::at(&dir).stream(bank, file);
         assert_eq!(find("qq1cw", "streams/vo/1.opus"), Some(own.clone()));
         assert_eq!(find("no-such-bank", "streams/vo/1.opus"), Some(shared.clone()));
         fs::remove_file(own).unwrap();
         assert_eq!(find("qq1cw", "streams/vo/1.opus"), Some(shared));
         assert_eq!(find("qq1cw", "streams/vo/2.opus"), None);
-        assert!(find("qq1cw", "samples/1.flac").is_some());
-        assert_eq!(find("qq1cw", "samples/2.flac"), None, "only streams are played from the shared folder");
-        assert_eq!(EnhancedSound::at(&dir.join("absent")).file("qq1cw", "streams/vo/1.opus"), None);
+        let sound = EnhancedSound::at(&dir);
+        assert!(sound.sample("qq1cw", "samples/1.flac").is_some());
+        assert_eq!(sound.sample("qq1cw", "samples/2.flac"), None, "only streams are played from the shared folder");
+        assert_eq!(EnhancedSound::at(&dir.join("absent")).stream("qq1cw", "streams/vo/1.opus"), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -179,6 +217,17 @@ mod tests {
         put(&dir.join("audio/enhanced/streams/vo/1.opus"));
         put(&dir.join("audio/enhanced/streams/vo/1.json"));
         let sound = EnhancedSound::at(&dir);
+        // Files that are there, in the bank's folder and beside it: only their names are wrong.
+        let there = ["loose.opus", "streams/1.opus", "streams/vo/1.json", "streams/vo/a/1.opus", "streams/vo/1", "samples/1.opus", "samples/a/1.flac"];
+        for name in there {
+            put(&dir.join("audio/enhanced").join(name));
+            put(&dir.join("audio/enhanced/qq1cw").join(name));
+            assert_eq!(sound.stream("qq1cw", name), None, "{name}");
+            assert_eq!(sound.shared(name), None, "{name}");
+            assert_eq!(sound.sample("qq1cw", name).is_some(), name == "samples/1.opus", "{name}");
+        }
+        put(&dir.join("audio/enhanced/qq1cw/streams/vo/1.opus"));
+        assert_eq!(sound.sample("qq1cw", "streams/vo/1.opus"), None);
         for good in ["streams/vo/1.opus", "streams/cw_tac_vo/0x1f2e.5.1.opus"] {
             assert!(is_enhanced_stream(good), "{good}");
         }
@@ -189,10 +238,12 @@ mod tests {
                     "streams/vo/a/1.opus", "Streams/vo/1.opus"] {
             assert!(!is_enhanced_stream(bad), "{bad:?}");
             assert_eq!(sound.shared(bad), None, "{bad:?}");
-            assert_eq!(sound.file("vo", bad), None, "{bad:?}");
+            assert_eq!(sound.stream("qq1cw", bad), None, "{bad:?}");
+            assert_eq!(sound.sample("qq1cw", bad), None, "{bad:?}");
         }
         for bank in ["", "..", ".", "a/b", "a\\b", "c:", "a\0"] {
-            assert_eq!(sound.file(bank, "streams/vo/1.opus"), None, "{bank:?}");
+            assert_eq!(sound.stream(bank, "streams/vo/1.opus"), None, "{bank:?}");
+            assert_eq!(sound.manifest(bank), None, "{bank:?}");
         }
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -204,6 +255,8 @@ mod tests {
         put(&outside.join("1.opus"));
         put(&outside.join("vo/1.opus"));
         put(&outside.join("streams/vo/1.opus"));
+        put(&outside.join("samples/1.flac"));
+        put(&outside.join("manifest.json"));
         put(&root.join("audio/enhanced/kept/1.opus"));
         fs::create_dir_all(root.join("audio/enhanced/streams")).unwrap();
         fs::create_dir_all(root.join("audio/enhanced/qq1cw")).unwrap();
@@ -215,9 +268,11 @@ mod tests {
         let sound = EnhancedSound::at(&root);
         assert!(root.join("audio/enhanced/qq1cw/streams/vo/1.opus").is_file(), "the links do lead there");
         for bank in ["qq1cw", "qq1gcw", "other"] {
-            assert_eq!(sound.file(bank, "streams/vo/1.opus"), None, "{bank}");
+            assert_eq!(sound.stream(bank, "streams/vo/1.opus"), None, "{bank}");
         }
         assert_eq!(sound.shared("streams/vo/1.opus"), None);
+        assert!(root.join("audio/enhanced/qq1gcw/manifest.json").is_file());
+        assert_eq!((sound.manifest("qq1gcw"), sound.sample("qq1gcw", "samples/1.flac")), (None, None));
         assert!(sound.shared("streams/within/1.opus").is_some());
         // The prepared folder itself may be reached through a link.
         link_folder(&root, &dir.join("moved"));
@@ -247,6 +302,31 @@ mod tests {
             assert!(links.target(bad).is_err(), "{bad:?}");
         }
         assert!(LinkFolder::at(&dir.join("absent")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_only_written_over_inside_the_folder_and_only_under_its_own_name() {
+        let dir = temp_dir("replace");
+        let (root, outside) = (dir.join("root"), dir.join("outside"));
+        put(&outside.join("manifest.json"));
+        put(&root.join("bank/manifest.json"));
+        fs::hard_link(root.join("bank/manifest.json"), dir.join("library.json")).unwrap();
+        let links = LinkFolder::at(&root).unwrap();
+        links.replace("bank/manifest.json", b"new").unwrap();
+        assert_eq!(fs::read_to_string(root.join("bank/manifest.json")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(dir.join("library.json")).unwrap(), "x", "the library's name of the file keeps it");
+        assert_eq!(fs::read_dir(root.join("bank")).unwrap().count(), 1);
+        assert_eq!(links.existing("bank/other.json").unwrap(), None);
+        assert!(links.replace("bank/other.json", b"new").is_err());
+        assert!(links.existing("../outside/manifest.json").is_err() && links.existing("bank").is_err());
+        // The folder becomes a link after it was looked at before.
+        fs::remove_dir_all(root.join("bank")).unwrap();
+        link_folder(&outside, &root.join("bank"));
+        assert!(links.existing("bank/manifest.json").is_err());
+        assert!(links.replace("bank/manifest.json", b"new").is_err());
+        assert_eq!(fs::read_to_string(outside.join("manifest.json")).unwrap(), "x");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

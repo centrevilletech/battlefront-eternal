@@ -2890,7 +2890,7 @@ mod tests {
                 let named = json(&dir.join("audio/enhanced/qq1cw/manifest.json"));
                 let (stream, key) = file.split_once('/').unwrap();
                 named["streams"][stream].get(key)?;
-                EnhancedSound::at(dir).file("qq1cw", &format!("streams/{file}.opus")).map(|path| fs::read_to_string(path).unwrap())
+                EnhancedSound::at(dir).stream("qq1cw", &format!("streams/{file}.opus")).map(|path| fs::read_to_string(path).unwrap())
             };
 
             // A mod that leaves the sound alone: the library's bank as it is, with the streams it names.
@@ -2909,12 +2909,17 @@ mod tests {
             own.replaces = vec![ModReplacement { kind: ModKind::Sound, target: "sound/qq1.lvl".into() }];
             let mut named = vo.clone();
             named["escape"] = serde_json::json!({"files": {"1ch": "streams/../../secret.opus"}});
+            named["loose"] = serde_json::json!({"files": {"1ch": "loose.opus"}});
+            named["sample"] = serde_json::json!({"files": {"1ch": "samples/1.flac"}});
             put(&mods_dir.join("own/prepared/14/swbf2/.content"), &[
                 ("audio/streams/vo.bin", "MOD"),
                 ("audio/streams/vo.json", r#"{"librarySegments":["same"]}"#),
                 ("audio/enhanced/qq1cw/manifest.json", &serde_json::json!({"samples": {}, "streams": {"vo": named}}).to_string()),
                 (&format!("audio/enhanced/{mod_at}/vo/changed.opus"), "MOD changed"),
                 ("audio/secret.opus", "secret"),
+                // Both there, in the bank's folder, and neither the name of a stream.
+                ("audio/enhanced/qq1cw/loose.opus", "loose"),
+                ("audio/enhanced/qq1cw/samples/1.flac", "sample"),
             ]);
             fs::write(mods_dir.join("own").join(MOD_RECORD_FILE), serde_json::to_vec(&own).unwrap()).unwrap();
             let dir = compose(&["plain", "own"]);
@@ -2922,7 +2927,7 @@ mod tests {
             assert_eq!(played(&dir, "vo/same").as_deref(), Some("LIB same"), "{case}");
             assert_eq!(played(&dir, "music/1").as_deref(), Some("LIB music"), "{case}");
             let left = json(&dir.join("audio/enhanced/qq1cw/manifest.json"))["streams"]["vo"].as_object().unwrap().len();
-            assert_eq!(left, 2, "{case}: neither the lost line nor the one naming a file elsewhere");
+            assert_eq!(left, 2, "{case}: neither the lost line nor those naming what is no stream");
             assert_eq!(fs::read_to_string(lib2.join(library_file("vo/changed"))).unwrap(), "LIB changed", "{case}");
             let _ = fs::remove_dir_all(&root);
         }
@@ -2974,7 +2979,7 @@ mod tests {
             let vo = json(&dir.join("audio/enhanced/qq1own/manifest.json"))["streams"]["vo"].clone();
             let plays = |key: &str| {
                 vo.get(key)?;
-                EnhancedSound::at(&dir).file("qq1own", &format!("streams/vo/{key}.opus")).map(|path| fs::read_to_string(path).unwrap())
+                EnhancedSound::at(&dir).stream("qq1own", &format!("streams/vo/{key}.opus")).map(|path| fs::read_to_string(path).unwrap())
             };
             assert_eq!(plays("1").as_deref(), Some("LIB 1"), "{case}");
             assert_eq!(plays("2").as_deref(), (!option).then_some("LIB 2"), "{case}");
@@ -3966,12 +3971,12 @@ mod tests {
         let mods = root.join("mods");
         invented_library(&base);
         let manifest = r#"{"samples":{"s":{"file":"samples/s.flac"}},"streams":{"unit_vo":{
-            "changed":{"files":{"mono":"streams/voice.opus"}},
-            "same":{"files":{"mono":"streams/same.opus"}},
-            "lost":{"files":{"mono":"streams/lost.opus"}}
+            "changed":{"files":{"mono":"streams/unit_vo/voice.opus"}},
+            "same":{"files":{"mono":"streams/unit_vo/same.opus"}},
+            "lost":{"files":{"mono":"streams/unit_vo/lost.opus"}}
         }}}"#;
         let bank = "audio/enhanced/qq1cw";
-        let opus = "audio/enhanced/qq1cw/streams/voice.opus";
+        let opus = "audio/enhanced/qq1cw/streams/unit_vo/voice.opus";
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/audio-codecs");
         let stock_vo = fs::read(fixtures.join("opus-hybrid.opus")).unwrap();
         let mod_vo = fs::read(fixtures.join("opus-1ch.opus")).unwrap();
@@ -3984,8 +3989,8 @@ mod tests {
             ("audio/voices/fr/unit_vo.json", r#"{"segments":{"changed":[],"same":[]}}"#),
             ("audio/enhanced/qq1cw/manifest.json", manifest),
             ("audio/enhanced/qq1cw/samples/s.flac", "stock"),
-            ("audio/enhanced/qq1cw/streams/same.opus", "same"),
-            ("audio/enhanced/qq1cw/streams/lost.opus", "other recording"),
+            ("audio/enhanced/qq1cw/streams/unit_vo/same.opus", "same"),
+            ("audio/enhanced/qq1cw/streams/unit_vo/lost.opus", "other recording"),
         ]);
         fs::write(base.join(opus), &stock_vo).unwrap();
         let mut record = invented_record("audio-pack", GameFamily::Swbf2, vec![ModKind::Sound]);
@@ -4026,8 +4031,8 @@ mod tests {
                 assert_eq!(text_of(&dir, "audio/streams/unit_vo.bin"), expected_voice);
                 let expected = if voice == "original" { &stock_vo } else { &mod_vo };
                 assert!(fs::read(dir.join(opus)).unwrap() == *expected, "effects={effects}, voice={voice}");
-                assert_eq!(text_of(&dir.join(bank), "streams/same.opus"), "same");
-                assert_eq!(dir.join(bank).join("streams/lost.opus").is_file(), voice == "original");
+                assert_eq!(text_of(&dir.join(bank), "streams/unit_vo/same.opus"), "same");
+                assert_eq!(dir.join(bank).join("streams/unit_vo/lost.opus").is_file(), voice == "original");
                 assert_eq!(text_of(&dir, "audio/streams/cw_music.bin"), "music");
                 let dub = json(&dir.join("audio/voices/fr/unit_vo.json"));
                 assert!(dub["segments"].get("same").is_some());
@@ -4037,18 +4042,18 @@ mod tests {
         let dir = compose(&["audio-pack"], "mod", "alternate");
         assert_eq!(text_of(&dir, "audio/streams/unit_vo.bin"), "alternate");
         assert_eq!(text_of(&dir.join(bank), "samples/s.flac"), "mod");
-        assert!(!dir.join(bank).join("streams/voice.opus").exists());
+        assert!(!dir.join(bank).join("streams/unit_vo/voice.opus").exists());
         let mut first = invented_record("first", GameFamily::Swbf2, vec![ModKind::Sound]);
         first.replaces.push(ModReplacement { kind: ModKind::Sound, target: "sound/global.lvl".into() });
         add_delta_mod(&mods, &first, &[
             ("audio/streams/unit_vo.bin", "first"),
             ("audio/streams/unit_vo.json", "{}"),
             ("audio/enhanced/qq1cw/manifest.json", manifest),
-            ("audio/enhanced/qq1cw/streams/voice.opus", "first"),
+            ("audio/enhanced/qq1cw/streams/unit_vo/voice.opus", "first"),
         ]);
         let dir = compose(&["first", "audio-pack"], "mod", "original");
         assert_eq!(text_of(&dir, "audio/streams/unit_vo.bin"), "first");
-        assert_eq!(text_of(&dir.join(bank), "streams/voice.opus"), "first");
+        assert_eq!(text_of(&dir.join(bank), "streams/unit_vo/voice.opus"), "first");
         assert!(!dir.join("audio/voices/fr/unit_vo.bin").exists());
         let _ = fs::remove_dir_all(&root);
     }

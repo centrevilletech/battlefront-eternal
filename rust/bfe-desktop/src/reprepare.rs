@@ -1757,7 +1757,7 @@ fn commit_staged_with_record(
 ) -> Result<(), String> {
     let live = family_dir(content_root, family);
     // Noted in the staged folder, so it holds from the moment that is the library.
-    let note = records.and_then(|records| sound_health::offer(records, &family_dir(stage_dir, family)));
+    let note = records.and_then(|_| sound_health::offer(&family_dir(stage_dir, family)));
     // A record the library now replaced was itself still to be given.
     let unfinished = sound_health::offered(&live);
     match family {
@@ -1771,6 +1771,18 @@ fn commit_staged_with_record(
         }
     }
     Ok(())
+}
+
+/// Every 2004 top-level entry (`swbf2/` is never touched), in the order a rebuild's are moved into
+/// place; the old ones are moved aside in the opposite one. The sound comes after `.locks`, which has
+/// the note naming its record when there is no Enhanced sound to have it (`sound_health::NOTES`), and
+/// goes before it, so a folder's sound is never there without its note. The receipt comes after what
+/// it lists.
+const SWBF1_ENTRIES: &[&str] = &[".locks", "maps", "sides", "common", "audio", ".prepare.json", ".prepare.lock"];
+
+/// The order the old entries are moved aside in.
+fn swbf1_aside() -> impl Iterator<Item = &'static &'static str> {
+    SWBF1_ENTRIES.iter().rev()
 }
 
 fn commit_staged_swbf1(
@@ -1808,19 +1820,8 @@ fn commit_staged_swbf1(
     fs::create_dir_all(&backup_dir)
         .map_err(|e| format!("Could not prepare backup folder: {e}"))?;
 
-    // Every 2004 top-level entry; `swbf2/` is never touched.
-    const SWBF1_ENTRIES: &[&str] = &[
-        "maps",
-        "sides",
-        "common",
-        "audio",
-        ".prepare.json",
-        ".locks",
-        ".prepare.lock",
-    ];
-
     let mut backed_up: Vec<&str> = Vec::new();
-    for entry in SWBF1_ENTRIES {
+    for entry in swbf1_aside() {
         let live = content_root.join(entry);
         if live.exists() {
             let saved = backup_dir.join(entry);
@@ -2346,7 +2347,12 @@ mod tests {
             let body = r#"{"version":2,"streams":{"streams/s/1.opus":[1,2,"ok"]},"retryEnhanced":{"after":5,"free":6,"reason":"x"}}"#;
             fs::write(&of_stage, body).unwrap();
             commit(&stage, family).unwrap();
-            assert_eq!(fs::read_to_string(&of_live).unwrap(), body);
+            let given = |path: &Path| {
+                let mut record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+                assert!(record.as_object_mut().unwrap().remove("adopted").is_some());
+                record.to_string()
+            };
+            assert_eq!(given(&of_live), serde_json::from_str::<Value>(body).unwrap().to_string());
             assert!(!of_stage.exists());
             assert_eq!(fs::read_to_string(record(&live, other)).unwrap(), "the other game's");
 
@@ -2370,13 +2376,48 @@ mod tests {
             let note = sound_health::offered(&family_dir(&live, family)).unwrap();
             assert_eq!(waiting.file_stem().unwrap().to_str(), Some(note.record.as_str()));
             fs::remove_dir_all(&of_live).unwrap();
-            let (stage, _) = rebuilt("the newest rebuild's");
+            let (stage, _) = rebuilt(r#"{"version":2,"newest":true}"#);
             commit(&stage, family).unwrap();
-            assert_eq!(fs::read_to_string(&of_live).unwrap(), "the newest rebuild's");
+            assert_eq!(given(&of_live), r#"{"newest":true,"version":2}"#);
             assert!(!waiting.exists(), "the record of a library that is gone");
             assert_eq!(sound_health::offered(&family_dir(&live, family)), None);
         }
         let _ = fs::remove_dir_all(&outer);
+    }
+
+    /// The 2004 swap moves one folder at a time. Wherever it stops, the sound that is in the
+    /// library's place has its own note there: the old library's or the rebuilt one's.
+    #[test]
+    fn a_2004_library_s_sound_is_never_in_place_without_its_note() {
+        for enhanced in [true, false] {
+            let outer = temp_root("note-order");
+            let (live, stage, aside) = (outer.join("live"), outer.join("stage"), outer.join("aside"));
+            let ver = checkout_content_version().unwrap();
+            fs::create_dir_all(&aside).unwrap();
+            let mut notes = Vec::new();
+            for (root, name) in [(&live, "old"), (&stage, "new")] {
+                write_invented_swbf1(root, &ver, enhanced);
+                fs::create_dir_all(root.join("audio")).unwrap();
+                fs::write(root.join("audio/whose"), name).unwrap();
+                notes.push((name.to_string(), sound_health::offer(root).unwrap()));
+            }
+            let check = |step: &str| {
+                let Ok(whose) = fs::read_to_string(live.join("audio/whose")) else { return false };
+                let own = notes.iter().find(|(name, _)| *name == whose).map(|(_, note)| note.clone());
+                assert_eq!(sound_health::offered(&live), own, "enhanced {enhanced}, {whose} sound, after {step}");
+                true
+            };
+            let mut seen = 0;
+            for (from, to, order) in [(&live, &aside, swbf1_aside().collect::<Vec<_>>()), (&stage, &live, SWBF1_ENTRIES.iter().collect())] {
+                for entry in order.into_iter().filter(|entry| from.join(entry).exists()) {
+                    fs::rename(from.join(entry), to.join(entry)).unwrap();
+                    seen += usize::from(check(entry));
+                }
+            }
+            assert!(seen >= 3, "{seen}");
+            assert!(check("the swap") && sound_health::offered(&live).as_ref() == Some(&notes[1].1));
+            let _ = fs::remove_dir_all(&outer);
+        }
     }
 
     /// Power lost in the middle of a swap: the old library moved aside into the staging folder,
