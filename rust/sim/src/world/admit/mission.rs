@@ -435,7 +435,7 @@ impl MissionSelection {
 /// Budget the placed objects and equipment before assigning class quotas.
 /// Session admission still checks the constructed world's full census and keyframe.
 fn roster_limit(
-    battle: &Battle, mode: &str, buildings: &[usize], teams: &ContentValue, scale: f64, ceiling: u32,
+    battle: &Battle, mode: &str, buildings: &[usize], teams: &ContentValue, scale: f64, ceiling: u32, network: bool,
 ) -> Result<u32, AdmitError> {
     let hulls = match &battle.vehicle_def {
         Some(data) => super::rows::fleet::hulls(data, &battle.world)?.len(),
@@ -458,10 +458,8 @@ fn roster_limit(
     for side in &battle.sides {
         let Some(units) = side.units.as_object() else { continue };
         for unit in units.values() {
-            let mut count = 0;
             for key in ["weapons", "awardWeapons"] {
                 let list = unit.get(key).and_then(ContentValue::as_array).unwrap_or(&[]);
-                count += list.len();
                 for weapon in list {
                     remotes |= super::rows::recon::droid_of(weapon).is_some();
                     portable |= weapon.get("item").and_then(|item| item.get("base"))
@@ -469,7 +467,7 @@ fn roster_limit(
                 }
             }
             if unit.get("base").and_then(ContentValue::as_str) == Some("soldier") {
-                weapons = weapons.max(count.min(12));
+                weapons = weapons.max(super::session::largest_arsenal(unit));
             }
         }
     }
@@ -482,6 +480,7 @@ fn roster_limit(
     let map = battle.swbf2.as_ref().map(|data| &data.map_admission);
     let counts = super::session::FieldCounts {
         weapons,
+        both_sides: super::session::both_sides(!network),
         props: buildings.len(),
         asteroids: crate::wire::world_anim::asteroids::count(battle),
         animations: instances.iter().filter(|v| matches!(v.get("base").and_then(ContentValue::as_str),
@@ -1138,7 +1137,7 @@ pub(super) fn prepare<T>(
     let (mut teams, mut notes) = team_rows(&rules, &battle, ceiling, bots, reason)?;
     let scale = options.bots.unit_scale();
     if options.bots.fielded {
-        let limit = roster_limit(&battle, mode, &building_sources, &teams, scale, ceiling)?;
+        let limit = roster_limit(&battle, mode, &building_sources, &teams, scale, ceiling, network)?;
         if limit < ceiling {
             (teams, notes) = team_rows(&rules, &battle, limit, bots, "protocol capacity")?;
         }
@@ -2153,7 +2152,7 @@ mod tests {
             PositionBounds,
         };
 
-        let check_for = |army_units: usize, props: usize| {
+        let check_with = |army_units: usize, props: usize, both_sides: usize| {
             let places = 2 * army_units;
             let bodies = 2 * places;
             let remotes = bodies;
@@ -2174,7 +2173,7 @@ mod tests {
                 },
                 Producer { schema: 8, count: hulls, largest: json_field_largest(8, 0, &[64], 0) + 4 },
             ];
-            producers.extend(summaries(posts, places));
+            producers.extend(summaries(posts, places, both_sides));
             let fields: usize = producers.iter().map(|p| p.count).sum();
             let census = Census {
                 bodies,
@@ -2191,6 +2190,7 @@ mod tests {
             (slots, keyframe)
         };
 
+        let check_for = |army_units: usize, props: usize| check_with(army_units, props, usize::MAX);
         let (slots_ok, keyframe_ok) = check_for(CONQUEST_MAX_ARMY_UNITS as usize, 16);
         assert!(slots_ok.is_ok(), "36 units per army must fit protocol slots: {slots_ok:?}");
         let kf = keyframe_ok.expect("36 units per army must fit 256-part keyframe budget");
@@ -2208,5 +2208,8 @@ mod tests {
             keyframe_over.is_err(),
             "37 units per army must exceed 256-part keyframe budget: got {keyframe_over:?} (36 had {kf:?})"
         );
+        // On this machine only the one player can hold a record for both armies.
+        let (slots, keyframe) = check_with(CONQUEST_MAX_ARMY_UNITS as usize + 4, 16, crate::world::admit::session::both_sides(true));
+        assert!(slots.is_ok() && keyframe.is_ok(), "{keyframe:?}");
     }
 }

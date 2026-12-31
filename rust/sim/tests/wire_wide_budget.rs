@@ -230,7 +230,7 @@ fn a_mission_at_its_fullest_fits_beside_a_crowded_battle() {
         assert!(written.0 <= bound.bytes && written.1 <= bound.parts, "{written:?} {bound:?}");
         (written, bound.parts)
     };
-    let unscripted = [&battle[..], &summaries(8, 64)].concat();
+    let unscripted = [&battle[..], &summaries(8, 64, 64)].concat();
     let scripted = [&unscripted[..], &records].concat();
     let sizes = [keyframe(&unscripted), keyframe(&scripted)];
     println!("largest keyframes of the crowded battle without and with a mission, as written and bounded: {sizes:?}");

@@ -217,6 +217,14 @@ Before, a banked craft low over the deck could put him under it, onto the
 ship's lower hull. Host and prediction use the same test. A landed craft and
 the wire layout are unchanged.
 
+**Crowded battles after Preview 508.** The size check that lowers a crowded
+Battlefront II mission's armies no longer counts a soldier's award weapons
+beside the weapons they replace. In a battle on the player's own machine it also
+no longer counts every bot's record as if he had fought for both armies. XL
+missions and other crowded battles field more of the soldiers their scripts ask
+for. The limits themselves (512 entities, 1,024 world fields and 256 parts a
+snapshot) and every packet are unchanged.
+
 **Battlefront II droideka bots after Preview 507.** From `bfe-sim-70`, a
 Battlefront II droideka bot sets out rolled up, as in the original game. Before,
 it walked deployed until its first fight was over. Battlefront (2004) and the
