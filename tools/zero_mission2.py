@@ -842,10 +842,12 @@ def prepare_opening(args, *, initializing=False):
         index = None
         # Each recording is a program of its own that reads one mission: several at once, their results and the
         # first failure taken in the list's order.
+        planned = prepared_missions(listed)
+        recordings = {}
         recorder = ThreadPoolExecutor(max(1, min(args.jobs, RECORDERS)))
-        recordings = {map_id: [recorder.submit(opening_manifest, map_id, script) for script in scripts]
-                      for map_id, scripts in prepared_missions(listed).items()}
         try:
+            for map_id, scripts in planned.items():
+                recordings[map_id] = [recorder.submit(opening_manifest, map_id, script) for script in scripts]
             for map_id, recorded in recordings.items():
                 manifests = [recording.result() for recording in recorded]
                 manifests_by_map[map_id] = manifests

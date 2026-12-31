@@ -956,6 +956,36 @@ class RecordingTests(TwoMapPreparation):
             self.assertIn("loom cannot be recorded", receipt["failures"][0]["error"])
 
 
+    def test_a_recording_that_cannot_start_ends_those_that_did(self):
+        import zero_mission2
+        pools = []
+
+        class Pool(zero_mission2.ThreadPoolExecutor):
+            def __init__(self, *args):
+                super().__init__(*args)
+                self.started, self.ended = 0, None
+                pools.append(self)
+
+            def submit(self, *args, **options):
+                self.started += 1
+                if self.started == 2:
+                    raise RuntimeError("can't start new thread")
+                return super().submit(*args, **options)
+
+            def shutdown(self, *args, **options):
+                self.ended = options
+                super().shutdown(*args, **options)
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            put_file(game, "mission.lvl", ucfb(script("loomc_spin", body("loom")),
+                                                script("spoolc_spin", body("loom")), archive()))
+            with mock.patch.object(zero_mission2, "ThreadPoolExecutor", Pool):
+                self.prepare(game, game / "content", expect=1)
+            receipt = json.loads((game / "content/.prepare-swbf2.json").read_bytes())
+        self.assertEqual(pools[0].ended, {"cancel_futures": True})
+        self.assertEqual(receipt["failed"], ["map:spool"])
+
+
 class MapWriterOrderTests(TwoMapPreparation):
     def test_an_update_and_a_fresh_preparation_choose_the_same_bytes_in_opposite_map_orders(self):
         from zero_mission2 import run_order
