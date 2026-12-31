@@ -42,10 +42,6 @@ fn a_mission_goes_on_with_what_it_set_up_before_a_script_error() {
         let (since, _) = rules.host.stalled_since.expect("watched");
         assert!(since < 10, "{since}");
         let rules = crate::battle::f4_tail::event_rules_mut(&mut w).unwrap().mission_mut().unwrap();
-        rules.host.tick = since + 36_010;
-        rules.host.ctf_capture_limit = Some(5);
-        assert!(!rules.host.stalled(), "it can still be won by its own target");
-        rules.host.ctf_capture_limit = None;
         rules.host.tick = since + 35_997;
         flat_step(&mut w, admitted.units, &mut clock, 241);
         assert_eq!((w.mission_state().unwrap().0.host.outcome.clone(), decided(&w)), (None, 0));
@@ -57,11 +53,50 @@ fn a_mission_goes_on_with_what_it_set_up_before_a_script_error() {
 }
 
 #[test]
+fn a_slow_mission_keeps_its_own_ways_to_finish_after_a_setup_error() {
+    let (mut w, _) = admit("28_setup_errors", 5).unwrap();
+    let host = &mut crate::battle::f4_tail::event_rules_mut(&mut w).unwrap().mission_mut().unwrap().host;
+    host.setup_stopped = true;
+    host.cached_reinforcements[1..=2].fill(-1);
+    host.cached_score_limit = Some(5);
+    for case in 0..5 {
+        assert!(!host.stalled());
+        host.tick += 36_001;
+        match case {
+            0 => host.team_points_visible[1] = true,
+            1 => host.ctf_capture_limit = Some(5),
+            2 => host.cached_reinforcements[2] = 1,
+            3 => host.config.is_campaign = true,
+            _ => {
+                let id = host.create_timer(b"decision".to_vec()).unwrap();
+                let timer = host.timer_mut(id).unwrap();
+                timer.running = true;
+                timer.remaining = 30.;
+            }
+        }
+        assert!(!host.stalled(), "case {case}");
+        assert!(host.stalled_since.is_none());
+        host.team_points_visible[1] = false;
+        host.ctf_capture_limit = None;
+        host.cached_reinforcements[2] = -1;
+        host.config.is_campaign = false;
+    }
+}
+
+#[test]
 fn a_mission_without_an_army_or_an_end_to_its_setup_is_refused() {
     for case in [2, 3] {
         let refused = admit("28_setup_errors", case).err().expect("refused");
         assert!(matches!(&refused, AdmitError::MissionSetup(text) if text.ends_with(TITLE)), "case {case}: {refused}");
     }
+}
+
+#[test]
+fn exhausting_the_call_depth_limit_still_ends_setup() {
+    let config = ScriptRulesConfig { max_call_depth: 2, ..Default::default() };
+    let mut rules = ScriptRules::new(probe_chain("arena", FIXTURE_ARENA_MATCH), config).unwrap();
+    assert!(matches!(rules.run_load(), Err(ScriptHostError::Execution { error: ScriptError::StackOverflow { .. }, .. })));
+    assert!(rules.setup_failure().is_some());
 }
 
 #[test]

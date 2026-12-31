@@ -111,7 +111,7 @@ fn call_setup(ctx: &mut ScriptCallCtx<'_, HostState>, func: ScriptValue) -> Resu
     let message = match ctx.pcall_into(func, &[], &mut Vec::new()) {
         Ok(Ok(())) => return Ok(()),
         Ok(Err(value)) => raised_message(ctx, value)?,
-        Err(error @ (ScriptError::Runtime(_) | ScriptError::StackOverflow { .. })) => error.to_string(),
+        Err(error @ ScriptError::Runtime(_)) => error.to_string(),
         Err(error) => return Err(error),
     };
     let site = ctx.host().resolve_site(ctx.vm().failure_site());
@@ -598,11 +598,17 @@ impl HostState {
         }
     }
 
-    /// A mission whose setup stopped early may have lost what would end it. It is due for a
-    /// decision once ten minutes pass without a change of any team's points or tickets.
-    /// One that got as far as naming the score it plays to can still be won.
+    /// Give a mission its own ways to finish, even after a setup error. A campaign
+    /// may wait for the player, a battle for a timer, score target or last ticket.
     pub(super) fn stalled(&mut self) -> bool {
-        if !self.setup_stopped || self.score_target(None).is_some() { return false; }
+        if !self.setup_stopped { return false; }
+        if self.config.is_campaign || self.score_target(self.cached_score_limit).is_some()
+            || [self.config.own_team, self.config.foe_team].into_iter()
+                .any(|team| self.cached_reinforcements.get(team as usize).is_some_and(|&n| n > 0))
+            || self.timers.iter().any(|t| t.alive && t.running && t.rate > 0.) {
+            self.stalled_since = None;
+            return false;
+        }
         let standing = (self.cached_scores, self.cached_reinforcements);
         match self.stalled_since {
             Some((since, then)) if then == standing => {
