@@ -29,11 +29,14 @@ class WeatherExportTests(unittest.TestCase):
     def test_lightning_is_exported_with_or_without_rain(self):
         flash=['Effect',['Lightning'],[['Enable',[1],[]],['SkyDomeDarkenFactor',[.4],[]],['TimeBetweenFlashesMinMax',[3,5],[]],['SoundCrack',['thunder'],[]]]]
         rain=['Effect',['Precipitation'],[['Enable',[1],[]],['Type',['Streaks'],[]]]]
-        both=parse_weather([[rain,flash]])
+        self.assertIsNone(parse_weather([[flash]]))
+        self.assertEqual(parse_weather([[rain,flash]]),parse_weather([[rain]]))
+        both=parse_weather([[rain,flash]],swbf2=True)
         self.assertEqual(both['lightning'],{'SkyDomeDarkenFactor':[.4],'TimeBetweenFlashesMinMax':[3,5],'SoundCrack':['thunder']})
-        self.assertNotIn('lightning',parse_weather([[rain]]))
-        self.assertNotIn('lightning',parse_weather([[rain,['Effect',['Lightning'],[['Enable',[0],[]]]]]]))
-        dry=parse_weather([[flash]])
+        self.assertNotIn('lightning',parse_weather([[rain]],swbf2=True))
+        disabled=['Effect',['Lightning'],[['Enable',[0],[]]]]
+        self.assertNotIn('lightning',parse_weather([[rain,disabled]],swbf2=True))
+        dry=parse_weather([[flash]],swbf2=True)
         self.assertNotIn('precipitation',dry)
         self.assertEqual(weather_textures(dry),set())
         for name in ['SunlightFadeFactor','TimeBetweenSubFlashesMinMax','NumSubFlashesMinMax','SoundSubCrack']:

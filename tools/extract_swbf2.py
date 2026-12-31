@@ -1649,7 +1649,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
 
     if terrain is not None and not value(dome_info, "TerrainEnable", [1])[0]:
         terrain = None
-    weather = parse_weather(configs(data, b"fx__"))
+    weather = parse_weather(configs(data, b"fx__"), swbf2=True)
 
     # Base world records, regions, lights, paths, portals
     world_name = base_sec["worlds"][0][0] if base_sec["worlds"] else name
