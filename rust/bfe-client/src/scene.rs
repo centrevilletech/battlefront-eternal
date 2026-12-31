@@ -21,6 +21,7 @@ use std::path::Path;
 use three::{CoordinateSystem, Matrix4, Vector3};
 
 mod chart;
+mod far_ground;
 mod infantry;
 mod targets;
 mod terrain;
@@ -1586,6 +1587,9 @@ impl Scene {
             let detail = terrain::detail_path(&layers, mesh.material.record["detail"].as_str(),
                 is_swbf2 && mesh.material.kind == MaterialKind::Terrain)?;
             details.push(detail.map(|path| content.textures.load(path)).transpose()?);
+        }
+        if is_swbf2 {
+            far_ground::paint(&mut content.textures, &mut content.world, &layer_ids);
         }
         let mut sun = Vector3::new(0., -1., 0.);
         if let Ok(v) =
