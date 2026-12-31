@@ -547,6 +547,23 @@ impl Session {
         !self.failed.iter().any(|(root, f)| root == content && *f == family)
     }
 
+    /// A successful manual preparation makes this game's extras eligible again.
+    pub fn prepared(&mut self, content: &Path, family: GameFamily) {
+        self.failed.retain(|(root, f)| root != content || *f != family);
+    }
+
+    /// KEEP_COMPLETE can finish successfully even when individual sound banks failed.
+    /// Leave retries to YOUR GAME CONTENT so a bad bank cannot loop at every launch.
+    pub fn finish_extras(&mut self, user_data: &Path, content: &Path, family: GameFamily, snapshot: &PrepareSnapshot) {
+        forget(user_data, content, family);
+        if snapshot.steps.iter().any(|step| step.id.starts_with("audio:") && step.status == "failed") {
+            let name = super::games::game_name(family);
+            self.notices.push_back(format!(
+                "Some {name} battles use Classic sound because Enhanced Sound could not be prepared. Choose ADD ENHANCED SOUND in YOUR GAME CONTENT to try again."
+            ));
+        }
+    }
+
     pub fn fail(&mut self, content: &Path, family: GameFamily, whole: bool) {
         self.failed.push((content.to_path_buf(), family));
         let name = super::games::game_name(family);
@@ -677,6 +694,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn completed_extras_report_failed_sound_once_and_leave_retries_to_the_player() {
+        use bfe_desktop::prepare::{apply_event, create_snapshot};
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("bfe-optional-sound-failure-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let content = dir.join("game-data");
+        let mut session = Session::default();
+        for (family, sound) in [(GameFamily::Swbf1, "failed"), (GameFamily::Swbf2, "done")] {
+            remember(&dir, &content, family);
+            let mut snapshot = create_snapshot();
+            for (key, status) in [("textures", "failed"), ("audio:geo1cw", sound), ("audio:tat1", sound)] {
+                apply_event(&mut snapshot, &json!({"event":"step", "key":key, "status":status}), 1);
+            }
+            apply_event(&mut snapshot, &json!({"event":"finished", "complete":true, "failed":[]}), 2);
+            assert!(snapshot.complete && snapshot.status == "done");
+            session.finish_extras(&dir, &content, family, &snapshot);
+            assert!(!pending_for(&dir, &content, family));
+        }
+        assert_eq!(session.notices.len(), 1);
+        let message = &session.notices[0];
+        assert!(message.contains("2004") && message.contains("Classic sound"));
+        assert!(message.contains("ADD ENHANCED SOUND") && message.contains("YOUR GAME CONTENT"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn menu_media_arrives_once_while_sound_is_still_running() {
         let mut snap = bfe_desktop::prepare::create_snapshot();
         let step = |key, status| serde_json::from_value(serde_json::json!({"key": key, "status": status})).unwrap();
@@ -766,6 +810,8 @@ mod tests {
         // Its core is in: off the queue, its own optional work next.
         unqueue(&dir, &content, GameFamily::Swbf2);
         remember(&dir, &content, GameFamily::Swbf2);
+        session.prepared(&content, GameFamily::Swbf2);
+        assert_eq!(session.next(&dir, &content), Some((GameFamily::Swbf2, None)));
         assert!(queued(&dir, &content).is_empty() && pending_for(&dir, &content, GameFamily::Swbf2));
         forget(&dir, &content, GameFamily::Swbf2);
         assert!(!anything_left(&dir, &content) && !dir.join(FILE).exists());

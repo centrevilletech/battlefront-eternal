@@ -1324,7 +1324,6 @@ impl StandaloneWindowApp {
                 return;
             };
             let (family, folder, whole) = (later.family, later.content.clone(), later.whole);
-            self.later = None;
             if finished && whole {
                 // The queued game's core is in: it joins the menu (reloaded once, at the main
                 // menu), and its optional work follows in the background like the first game's.
@@ -1334,7 +1333,7 @@ impl StandaloneWindowApp {
                 self.later_reload = Some(folder);
             } else if finished {
                 eprintln!("optional work: {} finished in the background", family.as_str());
-                optional_later::forget(&self.settings.paths.user_data, &folder, family);
+                self.later_session.finish_extras(&self.settings.paths.user_data, &folder, family, &later.latest);
                 if family == bfe_family::GameFamily::Swbf2 {
                     // Sides and maps it could not build optional packs for are not asked for again at every start.
                     let generation = optional_later::tools_generation(&self.settings.paths.project_root);
@@ -1361,6 +1360,7 @@ impl StandaloneWindowApp {
                 eprintln!("optional work: {} ended without finishing; tried again next start", family.as_str());
                 self.later_session.fail(&folder, family, whole);
             }
+            self.later = None;
             return;
         }
         let Some(content) = content else {
@@ -3884,7 +3884,14 @@ impl StandaloneWindowApp {
                     // and the game restarts into it; meanwhile the loader starts no step.
                     let update_view = self.updates.startup_view();
                     if update_view.is_none() {
-                        loader_state.poll(&mut self.settings);
+                        // PLAY NOW can return to an earlier game without completing this one.
+                        let preparing = match loader_state {
+                            StartupContentState::Preparing { queue, .. } if !queue.play_now => Some(queue.running),
+                            _ => None,
+                        };
+                        if let (Some(family), Some(folder)) = (preparing, loader_state.poll(&mut self.settings)) {
+                            self.later_session.prepared(&folder, family);
+                        }
                     } else {
                         startup::window_up();
                     }
