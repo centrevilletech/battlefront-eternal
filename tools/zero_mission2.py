@@ -592,6 +592,28 @@ def interface_current(root):
             and catalog.get("equipmentArt") == EQUIPMENT_ART)
 
 
+def side_current(directory, version):
+    """Whether an army prepared at `version` needs no second run. Missing track names count only on a
+    step to another generation: a library already complete at this one plays as it is, with its tracks
+    still, and no background run in the menu may take that away."""
+    from zero_normalize2 import side_products_current
+    return side_products_current(directory) and (version == PREPARED_VERSION or not tracks_unnamed(directory))
+
+
+def tracks_unnamed(directory):
+    """Whether an army prepared before track materials kept their names has vehicles that move one."""
+    from zero_hash import fnv1a
+    try:
+        units = json.loads((directory / "units.json").read_bytes())["units"]
+        moves = any(key.lower() in ("wheeltexture", f"{fnv1a('WheelTexture'):08x}")
+                    for unit in units.values() for key, _ in unit.get("properties") or ())
+        return moves and not any(part.get("materialName") for model in
+                                 json.loads((directory / "craftrigs.json").read_bytes())["models"].values()
+                                 for part in model["parts"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def map_products_current(directory):
     from zero_class_art2 import catalog_current
     from zero_vehicle2 import pack_current
@@ -796,7 +818,6 @@ def prepare_opening(args, *, initializing=False):
     # receipt that lists them, and a library that has them unlisted, both keep their shared step.
     prior = {key: products.listed(rows) for key, rows in prior.items()}
     actual, prior = normalized_in_place(PUBLIC, actual, prior)
-    import zero_normalize2  # Its check of an army's records, below.
     outputs = {}
     errors = []
     optional_failures = []  # optional steps that failed in a run keeping the receipt complete
@@ -870,7 +891,7 @@ def prepare_opening(args, *, initializing=False):
             return cannot_start(f"map:{map_id}", error, f"reading what the battles of {map_id} need (mission.lvl)")
         for side, names in sides.items():
             side_key = f"side:{side}"
-            if state.done(side_key) and not zero_normalize2.side_products_current(PUBLIC / "sides" / side):
+            if state.done(side_key) and not side_current(PUBLIC / "sides" / side, version):
                 state.data["done"].remove(side_key)
             args_for_side = [v for name in dict.fromkeys(names) for v in ("--unit", name)]
             steps.append(step(side_key, "core", side, 3, True,

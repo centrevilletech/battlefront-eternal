@@ -14,10 +14,13 @@ assets.
 
 In Battlefront II an armed ground seat keeps its own aim when its occupant
 leaves. An empty gun rides with the hull as it turns, pitches and banks.
-The next occupant takes that direction. Steering and pending mouse input
-still end with the old driver. Each viewer poses an empty gun directly
-from the seat angles, within each barrel's limits. Target convergence
-and turn lag apply while the gun is manned.
+The next occupant takes that direction. A hull steers to its driver's
+heading, so a new driver keeps the gun's elevation and starts along the
+hull. Steering and pending mouse input still end with the old driver. Each
+viewer poses an empty gun directly from the seat angles, within each
+barrel's limits. On the hull a player drives, those angles turn with the
+hull as it is drawn. Target convergence and turn lag apply while the gun
+is manned.
 
 ## Hover fins
 
@@ -31,10 +34,12 @@ nodes to the seat controls.
 ## Moving tracks
 
 Battlefront II vehicle rigs keep the material names used by `WheelTexture`.
-Two tracks can use the same image and move independently. Each wheel section
-scales signed travel along the hull and its change in heading into texture
-offsets. Each drawn vehicle keeps its own offsets when stopped. Prepare the
-vehicle's side again to restore names missing from older rigs.
+Two tracks can use the same image and move independently. No other material
+name is written, so only a side whose vehicles have wheel sections
+changes. Each wheel section scales signed travel along the hull and its
+change in heading into texture offsets. Each drawn vehicle keeps its own offsets when stopped. An army
+prepared before the names were kept draws its tracks still. The next step
+of the preparation's generation repeats just those armies.
 
 ## Flight model
 
