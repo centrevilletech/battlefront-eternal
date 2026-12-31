@@ -10,6 +10,7 @@ from unittest.mock import patch
 import struct
 import subprocess
 import sys
+import threading
 import unittest
 import zlib
 
@@ -149,6 +150,32 @@ class SharedCopies(unittest.TestCase):
             stamp = (folder / "ktx2.json").stat().st_mtime_ns
             os.utime(folder / "t2.png", ns=(stamp + 1, stamp + 1))
             self.assertEqual(self.run_encoder([folder], None), [folder / "t2.png"])
+
+    def test_folders_are_surveyed_side_by_side_and_end_in_the_order_they_were_given(self):
+        with TemporaryDirectory() as tmp:
+            folders = [Path(tmp) / pack / "textures" for pack in ("gamma", "alpha", "beta")]
+            for number, folder in enumerate(folders):
+                folder.mkdir(parents=True)
+                (folder / "own.png").write_bytes(png(number))
+            self.run_encoder(folders, None)
+            before = [(folder / "ktx2.json").read_bytes() for folder in folders]
+            real, started, ended = ktx2.survey, threading.Barrier(2), []
+            last = threading.Event()
+
+            def survey(path, *options):
+                if path in folders[:2]:
+                    started.wait(10)
+                if path == folders[0]:
+                    self.assertTrue(last.wait(10), "the first folder does not hold up the others")
+                found = real(path, *options)
+                if path == folders[2]:
+                    last.set()
+                return found
+            encoder = ktx2.Encoder("ktx", "v4.4.2")
+            with patch.object(ktx2, "find_encoder", return_value=(encoder, None)), patch.object(ktx2, "survey", survey):
+                ktx2.encode(folders, jobs=2, log=lambda line: None, finished=ended.append)
+            self.assertEqual(ended, folders)
+            self.assertEqual([(folder / "ktx2.json").read_bytes() for folder in folders], before)
 
     def test_the_core_steps_leave_their_textures_to_the_textures_step(self):
         with TemporaryDirectory() as tmp:

@@ -420,6 +420,34 @@ class TexturesStepTests(harness.TwoMapPreparation):
         self.assertEqual(seen, [True])
         self.check_whole()
 
+    def test_the_working_folder_is_linked_several_files_at_once(self):
+        self.prepare(defer=True)
+        outputs = products.inventory(self.root)
+        real, together, linked = textures.link_or_copy, threading.Barrier(2), []
+
+        def link(source, target):
+            together.wait(10)
+            real(source, target)
+
+        def encode(folders, **_):
+            linked.extend(path for folder in folders for path in sorted(folder.iterdir()))
+            work = folders[0].parents[2]
+            for path in linked:
+                self.assertEqual(path.read_bytes(), (self.root / path.relative_to(work)).read_bytes())
+            return {}
+
+        def write(link):
+            with mock.patch.object(textures, "link_or_copy", link), mock.patch.object(ktx2, "encode", encode):
+                return textures.write(self.root, outputs, 2, threading.Lock(), self.fail)
+        before = products.inventory(self.root)
+        self.assertTrue(write(link))
+        self.assertEqual([path.name for path in linked], ["moss.png", "odd.png", "silk.png", "wool.png"])
+        # One that fails stops the step, and leaves the library and no working folder.
+        with self.assertRaisesRegex(OSError, "full"):
+            write(mock.Mock(side_effect=[None, OSError("full"), None, None]))
+        self.assertEqual((outputs, products.inventory(self.root)), (before, before))
+        self.assertEqual(list((self.root / ".locks").glob("products-*")), [])
+
     def test_the_encoder_is_not_looked_for_where_no_texture_is_encoded(self):
         with mock.patch.object(textures, "available", side_effect=AssertionError("looked for")):
             self.prepare(defer=True)

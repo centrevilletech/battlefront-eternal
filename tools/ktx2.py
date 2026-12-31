@@ -495,7 +495,9 @@ def encode(paths=None, force=False, jobs=None, log=print, finished=None):
     for path in missing:
         log(f"ktx2: warning: {path}: no such directory")
     jobs = max(1, jobs or os.cpu_count() or 1)
-    folders = [survey(directory, encoder, force) for directory in directories]
+    # Opening a file costs more than hashing it, most of all on Windows, so folders are surveyed side by side.
+    with ThreadPoolExecutor(jobs) as pool:
+        folders = list(pool.map(lambda directory: survey(directory, encoder, force), directories))
     # Largest first, so no big texture is left running alone at the end.
     order = {folder: at for at, folder in enumerate(folders)} if finished else {}
     work = sorted((job for folder in folders for job in folder.jobs),

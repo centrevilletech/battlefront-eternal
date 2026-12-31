@@ -10,6 +10,7 @@ Each folder is encoded in a working folder on links to its PNGs and then install
 playing from the library meanwhile sees a folder's copies only once all of them are there.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import PurePosixPath
 import time
 
@@ -21,6 +22,8 @@ from zero_stream_cache import link_or_copy
 STEP = "textures"
 # Seconds between two saves of the receipt while folders end: it is large, and a stop loses only the rows.
 SAVE_EVERY = 10
+# Links made at once: more of them only wait for each other in the file system.
+LINKERS = 4
 
 
 def available():
@@ -101,10 +104,14 @@ def write(root, outputs, jobs, guard, save, progress=lambda share: None):
     ended = []
     saved = time.monotonic()
     try:
+        files = []
         for folder, (_, names) in waiting.items():
             (work / folder).mkdir(parents=True)
-            for name in names | earlier[folder]:
-                link_or_copy(root / folder / name, work / folder / name)
+            files += [f"{folder}/{name}" for name in sorted(names | earlier[folder])]
+        # A link takes milliseconds on Windows, and a library has thousands.
+        with ThreadPoolExecutor(max(1, min(jobs, LINKERS))) as pool:
+            for _ in pool.map(lambda rel: link_or_copy(root / rel, work / rel), files):
+                pass
 
         def finished(path):
             nonlocal saved
