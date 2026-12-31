@@ -154,6 +154,9 @@ pub struct PaceBook {
     /// before they changed).
     #[serde(default)]
     pub sound_tools: u32,
+    /// Older 2005 map, army and shared steps also timed the texture encoders.
+    #[serde(default)]
+    pub separate_textures_2005: bool,
 }
 
 /// The Enhanced sound tools of 30 Nov 2026 (music in stereo only): a book's sound paces measured with
@@ -175,6 +178,11 @@ pub fn load_book(user_data: &Path) -> PaceBook {
             }
             if book.sound_tools < SOUND_TOOLS {
                 book.kinds.retain(|kind, _| !kind.ends_with(":sound"));
+            }
+            if !book.separate_textures_2005 {
+                for kind in ["swbf2:map", "swbf2:side", "swbf2:common"] {
+                    book.kinds.remove(kind);
+                }
             }
             book
         })
@@ -794,6 +802,10 @@ fn plan_steps(family: GameFamily, counts: &Value, enhanced_sound: bool, core_fir
 /// the most of it that ran at once.
 pub fn learn(book: &mut PaceBook, snapshot: &PrepareSnapshot, family: GameFamily) {
     book.sound_tools = SOUND_TOOLS;
+    book.separate_textures_2005 = true;
+    // Updating a few maps can reuse almost all of the old library's compressed copies.
+    // A fast scan of those folders says little about the time to encode a whole game.
+    let partial_textures = family == GameFamily::Swbf2 && snapshot.steps.iter().any(|s| s.cached && s.id.starts_with("map:"));
     let heavy = heavy_sound(snapshot, family);
     let mut runs: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
     let mut spans: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
@@ -806,6 +818,9 @@ pub fn learn(book: &mut PaceBook, snapshot: &PrepareSnapshot, family: GameFamily
         .min()
         .map(|at| at as f64);
     for step in snapshot.steps.iter().filter(|s| s.status == "done") {
+        if partial_textures && step.id == "textures" {
+            continue;
+        }
         if let (Some(seconds), Some(at)) = (step.seconds.filter(|s| *s > 0.), step.started_at) {
             let at = at as f64;
             // A kind slowed by another is written down by its time alone.
@@ -974,6 +989,7 @@ mod tests {
         let book = |tools: u32| PaceBook {
             kinds: ["swbf2:sound", "swbf2:audio", "swbf2:map"].iter().map(|kind| (kind.to_string(), pace)).collect(),
             sound_tools: tools,
+            separate_textures_2005: true,
         };
         let kinds = |tools: u32| {
             std::fs::write(folder.join(BOOK_FILE), serde_json::to_vec(&book(tools)).unwrap()).unwrap();
@@ -982,6 +998,29 @@ mod tests {
         assert_eq!(kinds(0), ["swbf2:map"]);
         assert_eq!(kinds(1), ["swbf2:audio", "swbf2:map"]);
         assert_eq!(kinds(SOUND_TOOLS), ["swbf2:audio", "swbf2:map", "swbf2:sound"]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_508_book_only_forgets_steps_that_included_the_2005_texture_encoders() {
+        let folder = std::env::temp_dir().join(format!("bfe-pace-textures-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut old = serde_json::json!({"sound_tools": SOUND_TOOLS, "kinds": {}});
+        for kind in ["swbf1:map", "swbf2:audio", "swbf2:effects", "swbf2:map", "swbf2:side", "swbf2:common"] {
+            old["kinds"][kind] = serde_json::json!({"seconds": 60., "together": 1., "first": 0., "mid": 0.});
+        }
+        std::fs::write(folder.join(BOOK_FILE), old.to_string()).unwrap();
+        let mut book = load_book(&folder);
+        assert_eq!(book.kinds.keys().map(String::as_str).collect::<Vec<_>>(), ["swbf1:map", "swbf2:audio", "swbf2:effects"]);
+        let mut snap = create_snapshot();
+        snap.steps = vec![step("map:kam1", "done", Some(0), Some(20.)), step("textures", "done", Some(20_000), Some(80.))];
+        learn(&mut book, &snap, GameFamily::Swbf2);
+        save_book(&folder, &book);
+        assert_eq!(load_book(&folder), book);
+        snap.steps[0].cached = true;
+        snap.steps[1].seconds = Some(1.);
+        learn(&mut book, &snap, GameFamily::Swbf2);
+        assert_eq!(book.kinds["swbf2:textures"].seconds, 80.);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
