@@ -2151,15 +2151,26 @@ def _loadout_swbf2(props, soldier=False):
     Soldier classes default an omitted WeaponChannel to 0 (primary trigger) and
     clamp channels greater than 1 back to 0. Vehicles, turrets, and walker
     droids default each WeaponSection to its section index.
+
+    A soldier's WeaponSection numbers one of his slots, the same ones WeaponName1..N
+    fill: a class that names a slot again takes its parent's weapon out of it.
     """
     slots = []
     # Numbered WeaponName / WeaponName1..N (soldiers & heroes)
     numbered = {}
     sections = []
     cur_sec = None
+    soldier_slot = 0
     for k, v in props:
         k = k.lower()
-        if k == "weaponsection":
+        if soldier and k == "weaponsection":
+            soldier_slot = int(v) if v.strip().isdigit() else 0
+        elif soldier and soldier_slot and k in ("weaponname", "weaponammo", "weaponchannel"):
+            row = numbered.setdefault(soldier_slot, {})
+            row[k.removeprefix("weapon").replace("name", "weapon")] = v
+            if k == "weaponname":
+                row["section"] = v and str(soldier_slot)
+        elif k == "weaponsection":
             cur_sec = {"section": v, "weapons": []}
             sections.append(cur_sec)
         elif k.startswith("weaponname"):
@@ -2169,6 +2180,7 @@ def _loadout_swbf2(props, soldier=False):
             else:
                 idx = int(suffix) if suffix.isdigit() else 0
                 numbered.setdefault(idx, {})["weapon"] = v
+                numbered[idx].pop("section", None)
         elif k.startswith("weaponammo"):
             suffix = k[len("WeaponAmmo"):]
             if cur_sec is not None and not suffix and cur_sec["weapons"]:
@@ -2192,14 +2204,15 @@ def _loadout_swbf2(props, soldier=False):
 
     for idx in sorted(numbered):
         if numbered[idx].get("weapon"):
+            section = numbered[idx].get("section")
             slots.append({
                 "slot": idx,
+                **({"weaponSection": section} if section else {}),
                 "weapon": numbered[idx]["weapon"],
                 "ammo": int(float(numbered[idx].get("ammo", 0))) if numbered[idx].get("ammo") else 0,
                 "channel": _channel(numbered[idx].get("channel"), 0),
             })
     for sidx, sec in enumerate(sections):
-        default_ch = 0 if soldier else sidx
         for w in sec["weapons"]:
             if w.get("weapon"):
                 slots.append({
@@ -2207,7 +2220,7 @@ def _loadout_swbf2(props, soldier=False):
                     "weaponSection": sec["section"],
                     "weapon": w["weapon"],
                     "ammo": int(float(w.get("ammo", 0))) if w.get("ammo") else 0,
-                    "channel": _channel(w.get("channel"), default_ch),
+                    "channel": _channel(w.get("channel"), sidx),
                 })
     return slots
 

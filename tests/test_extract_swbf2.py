@@ -780,6 +780,22 @@ class ExtractSwbf2Tests(unittest.TestCase):
             self.assertEqual(set(names), {"reed_pack", "reed_scout", "reed_elder"})
             self.assertEqual(packages, {"reed_scout": "reed_pack", "reed_elder": "reed_pack"})
 
+    def test_a_soldier_class_that_names_a_slot_again_replaces_its_parents_weapon(self):
+        from extract_swbf2 import _loadout_swbf2
+
+        parent = [("WeaponSection", "1"), ("WeaponName", "inv_carbine"), ("WeaponAmmo", "4"),
+                  ("WeaponSection", "2"), ("WeaponName", "inv_satchel"), ("WeaponAmmo", "2"), ("WeaponChannel", "1"),
+                  ("WeaponSection", "3"), ("WeaponName", "inv_mortar")]
+        slots = lambda own: [(s["slot"], s["weapon"], s["ammo"], s["channel"])  # noqa: E731
+                             for s in _loadout_swbf2(parent + own, soldier=True)]
+        # The slot keeps what the class does not name again: its rounds and its trigger.
+        self.assertEqual(slots([("WeaponSection", "1"), ("WeaponName", "inv_wristgun"), ("WeaponSection", "2"),
+                                ("WeaponName", "inv_flare"), ("WeaponSection", "4"), ("WeaponName", "inv_tool")]),
+                         [(1, "inv_wristgun", 4, 0), (2, "inv_flare", 2, 1), (3, "inv_mortar", 0, 0), (4, "inv_tool", 0, 0)])
+        # The numbered names fill the same slots, and an empty name empties one.
+        self.assertEqual(slots([("WeaponName1", "inv_blade"), ("WeaponAmmo1", "0"), ("WeaponSection", "3"), ("WeaponName", "")]),
+                         [(1, "inv_blade", 0, 0), (2, "inv_satchel", 2, 1)])
+
     def test_soldier_loadout_channels_default_to_primary_and_clamp_above_one(self):
         from extract_swbf2 import _loadout_swbf2
 
