@@ -649,6 +649,15 @@ def tool_budget(jobs, free=None, total=None):
     return min(zero_memory.budget(free, total), ceiling(jobs))
 
 
+def sound_ceiling(jobs, budget):
+    """Only sound can borrow half the room above 14 GiB *after* the desktop reserve.
+    Even an idle 16 GiB computer (or cgroup) has at most that much, and an unknown
+    budget is only 4 GiB. Cap the increase at 512 MiB per core and 12 GiB in all."""
+    usual = ceiling(jobs)
+    extra = max(0, budget - 14 * zero_memory.GB) // 2
+    return max(usual, min(usual + extra, 512 * jobs * zero_memory.MB, 12 * zero_memory.GB))
+
+
 # The sound process's own memory beside its items (its interpreter and libraries, the battles in hand).
 SOUND_SERVICE_MB = 160
 
@@ -667,7 +676,8 @@ def sound_plan(jobs, free=None, total=None, width=None, held=None):
     # the free memory only the service still to start does (counting it twice there planned a 12-core
     # computer with 2.6 GB free at 256 MB, one item at a time).
     service = min(held, SOUND_SERVICE_MB * zero_memory.MB)
-    room = min(zero_memory.budget(free, total) - service, ceiling(jobs) - held)
+    budget = zero_memory.budget(free, total)
+    room = min(budget - service, sound_ceiling(jobs, budget) - held)
     room = max(256 * zero_memory.MB, int(room * width))
     workers = max(1, round(jobs * width))
     if jobs <= SOUND_SPARE_BELOW:
@@ -681,12 +691,30 @@ SOUND_SPARE_BELOW = 4
 
 
 def sound_most(jobs, width=None, held=None):
-    """The most the sound service's memory may widen to as memory frees up after it started (other
-    steps beside it ending): sound_plan's share of the ceiling, as if all of that were free."""
+    """A tight start can grow to the usual ceiling as other steps finish. Only a larger
+    measured starting plan may exceed this (SoundStage takes the greater of the two)."""
     width = zero_memory.width() if width is None else width
     if held is None:
         held = zero_memory.own_private() + SOUND_SERVICE_MB * zero_memory.MB
     return max(256 * zero_memory.MB, int((ceiling(jobs) - held) * width))
+
+
+def prewarm_sound():
+    """Populate this run's bytecode cache once before workers import their libraries together.
+    A forked pool already imports in its parent. Keep the libraries (and any import failure)
+    out of the long-lived preparation process."""
+    if not os.environ.get("PYTHONPYCACHEPREFIX"):
+        return
+    import multiprocessing
+    if multiprocessing.get_all_start_methods()[0] == "fork":
+        return
+    load = "import sys; sys.path.insert(0, sys.argv[1]); import enhance_audio; enhance_audio.load_libraries()"
+    try:
+        subprocess.run([sys.executable, "-c", load, str(TOOLS)], cwd=TOOLS.parent,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=60, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        say(f"Could not prewarm Enhanced sound imports; continuing with normal startup: {error}")
 
 
 class SoundStage:
@@ -724,8 +752,11 @@ class SoundStage:
     def plan_streams(self):
         """enhance_audio.py --plan-streams, once: so the battles may start in any order."""
         with self.planned:
-            if not self.streams_planned and self.session and self.battles:
+            if self.streams_planned:
+                return
+            if self.session and self.battles:
                 run_tool("enhance_audio.py", "--plan-streams", *self.battles, "--stream-session", self.session)
+            prewarm_sound()
             self.streams_planned = True
 
     def at_once(self):
