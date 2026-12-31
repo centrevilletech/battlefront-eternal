@@ -149,6 +149,20 @@ export class Egg {
     return stdout.trim();
   }
 
+  async discover(pair, retail) {
+    try {
+      return { retail, families: await this.tool(pair, "families", retail) };
+    } catch (error) {
+      // A dot still gives root installations priority. Only retry a clean
+      // miss, never an ambiguous installation or a tool or permission error.
+      const nested = path.join(retail, "retail");
+      if (this.env.BFE_RETAIL_DIR !== "." || error.code !== 1 ||
+          error.stderr?.trim() !== `No installation with GameData under ${fs.realpathSync(retail)}` ||
+          !fs.lstatSync(nested, { throwIfNoEntry: false })?.isDirectory()) throw error;
+      return { retail: nested, families: await this.tool(pair, "families", nested) };
+    }
+  }
+
   async validate(pair) {
     const { server, env } = this.files(pair);
     await exec(server, ["--check-content"], { env, signal: this.signal });
@@ -232,13 +246,21 @@ export class Egg {
     const pair = { version, library: current?.library ?? "legacy" };
     let retail = this.retail;
     let families = current?.families ?? preparedFamilies(this.legacy);
-    if (!fs.existsSync(retail)) retail = null;
-    if (retail) {
-      try { families = await this.tool(pair, "families", retail); }
+    const hint = "Set Retail Directory (BFE_RETAIL_DIR) to the folder holding GameData or both installations, e.g. BFE_RETAIL_DIR=retail.";
+    if (!fs.existsSync(retail)) {
+      if (this.env.BFE_RETAIL_DIR || !families) {
+        const message = `No retail folder at ${retail}. ${hint}`;
+        if (!families) throw Error(message);
+        log(message);
+      }
+      retail = null;
+    } else {
+      try { ({ families, retail } = await this.discover(pair, retail)); }
       catch (error) {
         // A mount point can exist before the host has mounted the game.
-        if (error.code !== 1 || !families) throw error;
-        log(`Checking prepared data without the retail source: ${error.message}`);
+        if (error.code !== 1) throw error;
+        if (!families) throw Error(`${error.message} ${hint}`, { cause: error });
+        log(`Checking prepared data without the retail source: ${error.message} ${hint}`);
         retail = null;
       }
     }
