@@ -19,7 +19,7 @@ world. Its readiness state carries the validated contract to the LAN listener,
 master listing, transport hello and game session. Health checks (`/healthz`)
 inspect the advertised contract as well as process liveness.
 
-The current engine requires `bfe-sim-69`, adapter ABI 4, and own-player
+The current engine requires `bfe-sim-70`, adapter ABI 4, and own-player
 correction schema 11. The server sends the verified entity registry followed by
 a `snapshot-delta-v1` welcome and starts the shared snapshot publisher directly.
 Local and remote worlds use the same records and the same snapshot codec
@@ -144,7 +144,7 @@ at once, as in the original game. Before, it stayed with its pilot or lay in
 the hangar until its timer ran out. Classic and Enhanced play share the rule.
 Campaign missions do not have it. The wire layout is unchanged.
 
-**Open decks in Battlefront II after Preview 506.** In `bfe-sim-69`, a pilot
+**Open decks in Battlefront II after Preview 507.** In `bfe-sim-70`, a pilot
 can start landing anywhere when the mission has no landing regions. The
 existing landing indicator follows this rule. The aircraft needs a surface
 under it to touch down. The wire layout is unchanged.
@@ -174,12 +174,12 @@ keeps its active walk when asked again to follow the same live target. It
 still checks the target's position every half second. Battlefront (2004)
 and the wire format are unchanged.
 
-**Battlefront II bots without a goal after Preview 506.** From `bfe-sim-69`,
+**Battlefront II bots without a goal after Preview 507.** From `bfe-sim-70`,
 bots of a Battlefront II team whose mission gives them no goal they can use go
 looking for the enemy, as in the original game. Before, they stayed where they
 appeared. Battlefront (2004) and the wire layout are unchanged.
 
-**Battlefront II droideka bots after Preview 506.** From `bfe-sim-69`, a
+**Battlefront II droideka bots after Preview 507.** From `bfe-sim-70`, a
 Battlefront II droideka bot sets out rolled up, as in the original game. Before,
 it walked deployed until its first fight was over. Battlefront (2004) and the
 wire layout are unchanged.
@@ -190,17 +190,17 @@ allowance to find a way around an obstacle on the next leg. They wait
 in order for unfinished searches and check the detour for walls and drops.
 Classic, Battlefront (2004) and the wire layout are unchanged.
 
-**Battlefront II perimeter props after Preview 506.** In `bfe-sim-69`, the
+**Battlefront II perimeter props after Preview 507.** In `bfe-sim-70`, the
 static collision shared by clients and the host includes the shapes of
 props placed along paths. Reprepare the maps on both ends. The authored
 collision masks apply. The wire layout is unchanged.
 
-**Mission flags after Preview 506.** In `bfe-sim-69`, when a Battlefront II
+**Mission flags after Preview 507.** In `bfe-sim-70`, when a Battlefront II
 script kills a flag that has no home region, it leaves play and the host
 stops publishing it, in every mode. A flag with a home region goes back
 there, as flag games do on capture. The wire layout is unchanged.
 
-**Battlefront (2004) turret bolts after Preview 506.** In `bfe-sim-69`,
+**Battlefront (2004) turret bolts after Preview 507.** In `bfe-sim-70`,
 the host blends direct damage across a turret bolt's charge steps and
 uses the blast of the step reached on release. Reprepare the maps so
 both ends have the same round definitions. The wire layout is unchanged.
