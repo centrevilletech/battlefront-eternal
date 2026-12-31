@@ -1688,8 +1688,10 @@ holds it.
 Inside a landing region MinSpeed falls to a fifth of itself and at most 10,
 MidSpeed to at most 20 and MaxSpeed to at most 60, and the craft slows three
 times faster than it speeds up; with the throttle at rest it flies at MidSpeed
-there too, so it never stops in the air. A landing may start anywhere inside a
-landing region, at any speed; outside every region the key does nothing.
+there too, so it never stops in the air. When a mission registers landing
+regions, a pilot can start landing at any speed inside one. With no regions
+the pilot can start a descent anywhere. Over open air the craft keeps
+descending until it finds a surface under the gear.
 
 Both triggers on a 2005 craft, including those in its gunner seats, work
 only in flight with the craft's model sphere clear of every box the mission
