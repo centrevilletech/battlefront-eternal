@@ -195,9 +195,11 @@ when there are unseen choices. If it wins, everyone gets a fresh clock and
 an empty tally. Unseen battles come first, then earlier cards fill any
 spare places. There can be at most two refreshes.
 
-Every connected human can vote, including spectators and players sitting
-out. You can change or withdraw your vote. Disconnecting withdraws it.
-Rejoining gives a fresh ballot for the remaining time. Bots never vote.
+Every human who was there at the end can vote, including spectators and
+players sitting out. You can change or withdraw your vote. Disconnecting
+withdraws it.
+Someone who joins or comes back during a vote waits for its winner and goes
+straight there; only players sitting out get the cards. Bots never vote.
 Press **V** or the left face button (**X** on Xbox, **Square** on
 PlayStation) to switch between the ballot and the results. The top face
 button still opens Details on the Battlefront (2004) results table.
