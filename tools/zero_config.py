@@ -31,6 +31,8 @@ Type Range ParticleDensity ParticleSize VelocityRange StreakLength AlphaMinMax
 GroundEffect GroundEffectSpread GroundEffectsPerSec
 Rotation RotationRange ParticleDensityRange CameraCrossVelocityScale CameraAxialVelocityScale VelocityChangeRate
 Offset MovementScale
+SunlightFadeFactor SkyDomeDarkenFactor BrightnessMin FadeTime TimeBetweenFlashesMinMax TimeBetweenSubFlashesMinMax
+NumSubFlashesMinMax HorizonAngleMinMax SoundCrack SoundSubCrack
 """.split()}
 
 

@@ -8,7 +8,7 @@
 //! release, the overheat when it ends, the fire loop when the firing stops,
 //! and a FireSound marked FireSoundStop when the next starts.
 use crate::{Collision, Point};
-use crate::engine::{Ask, Engine, Shape, NONE, SILENT, CAPACITY, EFFECTS, FOLEY, WEAPONS, EXPLOSIONS, INTERFACE, VOICE};
+use crate::engine::{Ask, Engine, Shape, NONE, SILENT, CAPACITY, EFFECTS, FOLEY, WEAPONS, EXPLOSIONS, INTERFACE, VOICE, AMBIENCE};
 use crate::layers::{Layers, GROUPS};
 use crate::acoustics::{Acoustics, Room};
 use crate::layout::{class as c, emitter as e, event as ev, frame as f, weapon as w};
@@ -388,7 +388,8 @@ impl Phase {
             k::TURRET_FIRE => { self.play_class(class, c::FIRE, WEAPONS, NONE, position, None); }
             k::INTERFACE => {
                 let key = row[ev::SOUND] as u32; let sound = self.effects.iter().find(|(k, _)| *k == key).map_or_else(|| self.named(key), |(_, id)| *id);
-                self.play(Ask::new(sound, INTERFACE));
+                // A value of one: a sound of the map's sky, at the ambience volume.
+                self.play(Ask::new(sound, if row[ev::VALUE] == 1. { AMBIENCE } else { INTERFACE }));
             }
             k::BUS_FADE => {
                 let key = row[ev::SOUND] as u32; let bus = self.bus_names.iter().find(|(k, _)| *k == key).map_or(NONE, |(_, id)| *id);

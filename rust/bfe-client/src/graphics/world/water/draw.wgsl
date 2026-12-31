@@ -2,7 +2,8 @@
 // per eye, including the projection that produced a held reflection.
 struct WaterDraw {
     reflected: mat4x4f,
-    // Quality (0 Low, 1 High, 2 Ultra), valid mirror, underside, live phase.
+    // Quality (0 Low, 1 High, 2 Ultra), valid mirror, underside, live phase
+    // (2 where the near water is fogged as well, in a 2005 battle).
     flags: vec4f,
     // Main camera near/far, distant water start/end.
     span: vec4f,

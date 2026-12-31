@@ -61,11 +61,13 @@ float luminance( const in vec3 rgb ) {
   uniform vec2 depthResolution, cameraRange;
   in vec2 vUv;
   in vec3 vWorld;
-  in float vAlpha, vDepth;
+  in float vAlpha, vDepth, vStreak;
   void main() {
     vec2 cell = mod(floor(vWorld.xz / coverCell), coverSize);
     if (vWorld.y < texture(cover, (cell + 0.5) / coverSize).r) discard;
     vec4 color = texture(map, vUv) * vec4(tint.rgb, tint.a * vAlpha);
+    // Soft edges and ends, or a thin streak breaks into dots.
+    if (vStreak > 0.5) color.a *= (1.0 - abs(vUv.x * 2.0 - 1.0)) * sin(vUv.y * 3.14159265);
     if (softParticles > 0.5) {
       float depth = texture(sceneDepth, gl_FragCoord.xy / depthResolution).x;
       float surface = cameraRange.x * cameraRange.y / (cameraRange.y - depth * (cameraRange.y - cameraRange.x));

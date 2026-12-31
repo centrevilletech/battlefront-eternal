@@ -525,13 +525,14 @@ pub fn vr_hud_scale(value: f64) -> f64 {
 
 /// Settings a complete record writes only when changed, so an untouched
 /// profile keeps the released build's bytes.
-pub const UNWRITTEN_AT_DEFAULT: [&str; 26] = [
+pub const UNWRITTEN_AT_DEFAULT: [&str; 27] = [
     "utilityBindings",
     "monitor",
     "enhanceModAudio",
     "serverBrowserPrivacy",
     "alwaysUseRelay",
     "bloomSwbf2",
+    "lightningFlashes",
     "footCamera",
     "reticleEffects",
     "spawnCountEffects",
@@ -596,7 +597,7 @@ pub const PRESET_FOLLOWERS: [&str; 2] = ["exhaustEffects", "rocketEffects"];
 /// The field of view settings, which a profile writes only once the player changes them.
 pub const FIELD_OF_VIEW_KEYS: [&str; 4] = ["fieldOfView", "vehicleFieldOfView", "flightFieldOfView", "weaponFieldOfView"];
 
-pub const DEFAULTS: [SettingDefault; 89] = [
+pub const DEFAULTS: [SettingDefault; 90] = [
     SettingDefault::b("enhanceModAudio", false),
     SettingDefault::s("serverBrowserPrivacy", "standard"),
     SettingDefault::b("alwaysUseRelay", false),
@@ -664,6 +665,8 @@ pub const DEFAULTS: [SettingDefault; 89] = [
     SettingDefault::s("environmentEffects", "enhanced"),
     // 24. Weather rain streaks and surface ripples (`"classic"` vs. `"enhanced"`).
     SettingDefault::s("rainEffects", "enhanced"),
+    // Lightning lights the map, as in both games; off for players whom flashes harm.
+    SettingDefault::b("lightningFlashes", true),
     // 25. Ocean wave and sky horizon shaders (`"classic"` vs. `"enhanced"`).
     SettingDefault::s("oceanEffects", "enhanced"),
     // 26. Blaster bolt rendering (`"classic"` strips vs. `"enhanced"` lit plasma).
@@ -1826,6 +1829,21 @@ mod tests {
     }
 
     #[test]
+    fn lightning_flashes_start_on_and_only_the_player_changes_them() {
+        assert!(Settings::new().get_bool("lightningFlashes"));
+        assert!(Settings::from_json_str(r#"{"complete":true,"values":{"bloom":false}}"#).get_bool("lightningFlashes"));
+        assert!(!Settings::new().to_desktop_snapshot().values.contains_key("lightningFlashes"));
+        let mut store = Settings::new();
+        store.set("lightningFlashes", false);
+        for preset in ["minimum", "performance", "balanced", "quality"] {
+            store.set("performancePreset", preset);
+            assert!(!store.get_bool("lightningFlashes"), "{preset}");
+        }
+        assert_eq!(store.to_desktop_snapshot().values.get("lightningFlashes"), Some(&serde_json::Value::Bool(false)));
+        assert!(!Settings::from_json_str(r#"{"complete":true,"values":{"lightningFlashes":false}}"#).get_bool("lightningFlashes"));
+    }
+
+    #[test]
     fn light_bloom_starts_on_and_no_quality_preset_turns_it_off() {
         // The 2005 game starts with Light Bloom on on every computer that runs it.
         assert!(Settings::new().get_bool("bloomSwbf2"));
@@ -1999,7 +2017,7 @@ mod tests {
     // Verifies all 59 DEFAULTS keys, preset cascading, `physicsRate` lock, `mouseScale`, and `adoptHardwareDefaults`.
     #[test]
     fn settings_defaults_presets_and_hardware_rules_match_js() {
-        assert_eq!(DEFAULTS.len(), 89);
+        assert_eq!(DEFAULTS.len(), 90);
         let mut s = Settings::new();
         assert!(s.fresh);
         assert_eq!(s.get_string("physicsRate"), "60");

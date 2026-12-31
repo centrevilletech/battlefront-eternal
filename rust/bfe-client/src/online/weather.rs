@@ -2,12 +2,13 @@
 //! shared Weather state of bfe-environment: falling drops placed by the
 //! vertex shader from fixed seeds and the rain's clock, cut off under roofs
 //! by a small cache of cover heights. rainEffects picks the look: Classic is
-//! the map's own density and range; Enhanced is denser and wider, with a
+//! a single batch in 2004 and a repeated field of drops in 2005. Enhanced
+//! covers a wider area, with a
 //! ground mist, splashes where drops land and streak sheets in the middle
 //! distance.
 use super::replay::Collision;
 use crate::render_bridge::Bridge;
-use bfe_content_native::BattleContent;
+use bfe_content_native::{BattleContent, GameFamily};
 use bfe_environment::common::{Camera, Eye, Frustum, Stereo};
 use bfe_environment::weather::{self as rain, Impact, Weather};
 use bfe_render::{effect_layout as layout, effects as render};
@@ -22,7 +23,7 @@ const SHEETS_SIZE: usize = 256;
 // The map's precipitation (world.weather): what both looks start from.
 struct Data {
     range: f64,
-    count: usize,
+    classic_count: Option<usize>,
     capacity: usize,
     wind: [f64; 2],
     velocity: f64,
@@ -67,6 +68,23 @@ fn number(v: &serde_json::Value, key: &str, fallback: f64) -> f64 {
     v[key][0].as_f64().or_else(|| v[key].as_f64()).unwrap_or(fallback)
 }
 
+fn uses_flake_field(family: GameFamily, precipitation: &serde_json::Value) -> bool {
+    precipitation.is_object()
+        && (family == GameFamily::Swbf2 || precipitation["Type"][0].as_str().is_some_and(|t| t.eq_ignore_ascii_case("quads")))
+}
+
+#[test]
+fn only_battlefront_two_adds_rain_to_the_snow_field() {
+    let rain = serde_json::json!({"Type": ["Streaks"]});
+    let snow = serde_json::json!({"Type": ["Quads"]});
+    assert!(!uses_flake_field(GameFamily::Swbf1, &rain));
+    assert!(uses_flake_field(GameFamily::Swbf2, &rain));
+    for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+        assert!(uses_flake_field(family, &snow));
+        assert!(!uses_flake_field(family, &serde_json::Value::Null));
+    }
+}
+
 impl Rain {
     /// Published batch identities in drawing order and the current collision
     /// heights. A second view can read these without advancing Weather.
@@ -91,7 +109,7 @@ impl Rain {
         let capacity = (count * 32).min(8192);
         let data = Data {
             range,
-            count,
+            classic_count: (!uses_flake_field(content.family, p)).then_some(count),
             capacity,
             wind: [weather["wind"][0].as_f64().unwrap_or(0.), weather["wind"][1].as_f64().unwrap_or(0.)],
             velocity: number(p, "Velocity", 9.),
@@ -184,12 +202,53 @@ impl Rain {
         }
     }
 
+    fn splash(&mut self, dt: f64, eye: [f64; 3]) {
+        let (collision, world, water) = (&self.collision, self.world, &self.water);
+        let down = |x: f64, y: f64, z: f64| {
+            let ray = bfe_sim::collision::Ray { ox: x, oy: y, oz: z, dx: 0., dy: -1., dz: 0. };
+            collision.borrow_mut().ray_hit(world, ray, 512., -1).map(|(_, h)| h)
+        };
+        let over = |x: f64, z: f64| water.as_ref().filter(|w| w.over(x, z)).map(|w| w.level());
+        // The map's rain ground effect, Classic only (Enhanced draws its own
+        // splashes): GroundEffectsPerSec of them, each at a random point
+        // within GroundEffectSpread of the camera, on ground open to the sky.
+        if let Some((_, rate, spread)) = self.ground.as_ref().filter(|g| g.1 > 0. && g.2 > 0.) {
+            self.ground_clock = (self.ground_clock + dt * rate).min(8.);
+            let mut random = || {
+                self.ground_state = self.ground_state.wrapping_mul(1664525).wrapping_add(1013904223);
+                f64::from(self.ground_state) / 4294967296.
+            };
+            while self.ground_clock >= 1. {
+                self.ground_clock -= 1.;
+                let (r, a) = (spread * random().sqrt(), random() * std::f64::consts::TAU);
+                let (x, z) = (eye[0] + r * a.cos(), eye[2] + r * a.sin());
+                let Some(floor) = down(x, eye[1] + 30., z) else { continue };
+                let up = bfe_sim::collision::Ray { ox: x, oy: floor.py + 0.1, oz: z, dx: 0., dy: 1., dz: 0. };
+                if collision.borrow_mut().ray_hit(world, up, 200., -1).is_none() {
+                    self.splashes.push([x, over(x, z).map_or(floor.py, |level| floor.py.max(level)), z]);
+                }
+            }
+        }
+    }
+
     /// Weather.update once the camera is posed, and its draws.
     /// `camera`: the frame's projection then view matrix (unused beyond
     /// the eye today), `eye` the camera's position.
     pub fn frame(&mut self, dt: f64, eye: [f64; 3], gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
+        self.splashes.clear();
+        let count = if self.enhanced {
+            self.data.capacity
+        } else {
+            self.splash(dt, eye);
+            // The 2005 field draws the drops and maintains its own cover.
+            let Some(count) = self.data.classic_count else {
+                self.cover_size = 0;
+                return;
+            };
+            count
+        };
         let size = if self.enhanced { 32 } else { 16 };
-        if size != self.cover_size || (self.state.cover.size != size) {
+        if size != self.cover_size || self.state.cover.size != size {
             self.cover_size = size;
             self.state.set_mode(self.enhanced, self.range(), size);
         }
@@ -218,27 +277,6 @@ impl Rain {
             Impact { y, normal, water }
         };
         self.state.update(&frame, &mut height, &mut cast, &mut result);
-        // The map's rain ground effect, Classic only (Enhanced draws its own
-        // splashes): GroundEffectsPerSec of them, each at a random point
-        // within GroundEffectSpread of the camera, on ground open to the sky.
-        self.splashes.clear();
-        if let Some((_, rate, spread)) = self.ground.as_ref().filter(|g| !self.enhanced && g.1 > 0. && g.2 > 0.) {
-            self.ground_clock = (self.ground_clock + dt * rate).min(8.);
-            let mut random = || {
-                self.ground_state = self.ground_state.wrapping_mul(1664525).wrapping_add(1013904223);
-                f64::from(self.ground_state) / 4294967296.
-            };
-            while self.ground_clock >= 1. {
-                self.ground_clock -= 1.;
-                let (r, a) = (spread * random().sqrt(), random() * std::f64::consts::TAU);
-                let (x, z) = (eye[0] + r * a.cos(), eye[2] + r * a.sin());
-                let Some(floor) = down(x, eye[1] + 30., z) else { continue };
-                let up = bfe_sim::collision::Ray { ox: x, oy: floor.py + 0.1, oz: z, dx: 0., dy: 1., dz: 0. };
-                if collision.borrow_mut().ray_hit(world, up, 200., -1).is_none() {
-                    self.splashes.push([x, over(x, z).map_or(floor.py, |level| floor.py.max(level)), z]);
-                }
-            }
-        }
         use bfe_environment::layout::weather_result as wr;
         if result[wr::CHANGED] != 0. {
             let cells = self.cover_size * self.cover_size;
@@ -257,7 +295,6 @@ impl Rain {
         }
         self.frames += 1;
         let (enhanced, range) = (self.enhanced, self.range());
-        let count = if enhanced { self.data.capacity } else { self.data.count.min(self.data.capacity) };
         let cell = self.state.cover.cell;
         let d = &self.data;
         let values = |effect: f64| -> [f32; 23] {
@@ -387,6 +424,7 @@ pub(super) fn tracked_views(views: &[crate::scene::View; 2]) -> Stereo {
 /// box repeated through every grid cell in view, each flake's position and
 /// turn in a small float texture, the cells in another, cut off under
 /// roofs by the same kind of cover cache as the rain. Snow has one look.
+/// Battlefront II Classic rain is the same field, each drop a streak along its motion.
 pub struct Snow {
     phase: bfe_environment::SnowPhase,
     count: usize,
@@ -402,6 +440,8 @@ pub struct Snow {
     cover: (u32, u32, u32),
     // A tracked draw reads CPU heights. Keep any change until GL needs them.
     cover_dirty: bool,
+    /// Off while the Enhanced rain draws in its place.
+    pub shown: bool,
     at: usize,
     collision: Collision,
     world: u32,
@@ -444,7 +484,7 @@ impl Snow {
         })
     }
 
-    /// None on a map without snow (precipitation of Type Quads).
+    /// Both games use the field for snow. Only Battlefront II uses it for rain.
     pub fn new(
         content: &mut BattleContent,
         bridge: &mut Bridge,
@@ -456,22 +496,35 @@ impl Snow {
     ) -> Result<Option<Self>, String> {
         let weather = content.map["weather"].clone();
         let p = &weather["precipitation"];
-        if !p["Type"][0].as_str().is_some_and(|t| t.eq_ignore_ascii_case("quads")) {
+        if !uses_flake_field(content.family, p) {
             return Ok(None);
         }
-        let (phase, recipe) = bfe_environment::admission::snow(&weather);
+        let (mut phase, recipe) = bfe_environment::admission::snow(&weather);
         use bfe_environment::layout::snow_config as sc;
         let count = phase.config[sc::COUNT] as usize;
         let box_limit = phase.config[sc::BOX_LIMIT] as usize;
         let _ = recipe;
+        if !p["Type"][0].as_str().is_some_and(|t| t.eq_ignore_ascii_case("quads")) {
+            if let Some(field) = phase.snow.as_mut() {
+                // StreakLength counts frames of the original's thirty a second.
+                field.rain(number(p, "StreakLength", 1.) / 30., number(p, "CameraCrossVelocityScale", 1.), number(p, "CameraAxialVelocityScale", 1.));
+            }
+        }
         let color = p["Color"].as_array().map_or([192., 192., 192., 160.], |c| std::array::from_fn(|i| c.get(i).and_then(|v| v.as_f64()).unwrap_or(255.)));
         // Its flake texture, from the map's textures; none draws plain quads.
         let image = p["Texture"][0]
             .as_str()
             .and_then(|name| content.texture_paths.get(&name.to_lowercase()).cloned())
             .and_then(|path| content.textures.load(&path).ok());
-        let map = image.and_then(|image| textures.get(image).copied())
-            .map_or(-1, |t| t as i32);
+        let map = match image.and_then(|image| textures.get(image).copied()) {
+            Some(texture) => texture,
+            // Without a picture of its own it is plain, not in whichever one was bound last.
+            None => {
+                let white = floats(gpu, bridge, &rgba_desc(1, 1), 16)?;
+                refresh(gpu, bridge, white, &[1.; 4]);
+                white.2
+            }
+        } as i32;
         let shadows = bridge.shadow_cascades() > 0;
         let flakes = floats(gpu, bridge, &rgba_desc(count, 2), count * 2 * 16)?;
         let boxes = floats(gpu, bridge, &rgba_desc(box_limit, 1), box_limit * 16)?;
@@ -490,6 +543,7 @@ impl Snow {
             boxes,
             cover,
             cover_dirty: false,
+            shown: true,
             at,
             collision,
             world,
@@ -505,7 +559,11 @@ impl Snow {
     /// Advance the single flake field and cover cache even on a skipped draw.
     pub(super) fn advance(&mut self, dt: f64, eye: [f64; 3], values: &[f64]) {
         use bfe_environment::layout::snow_result as sr;
+        if !self.shown {
+            return;
+        }
         camera(&mut self.phase.camera, dt, eye, values);
+        let forward = self.phase.camera.world.elements;
         let (collision, world_id, water) = (&self.collision, self.world, &self.water);
         let mut height = |x: f64, y: f64, z: f64| {
             let ray = bfe_sim::collision::Ray { ox: x, oy: y, oz: z, dx: 0., dy: -1., dz: 0. };
@@ -513,12 +571,16 @@ impl Snow {
             water.as_ref().filter(|w| w.over(x, z)).map_or(floor, |w| floor.max(w.level()))
         };
         let Some(snow) = self.phase.snow.as_mut() else { return };
+        snow.forward = [-forward[8], -forward[9], -forward[10]];
         snow.advance(dt, eye, &mut height, &mut self.phase.result);
         self.cover_dirty |= self.phase.result[sr::CHANGED] != 0.;
     }
 
     pub(super) fn gather(&mut self, views: Option<&Stereo>, first: bool, gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
         use bfe_environment::layout::snow_result as sr;
+        if !self.shown {
+            return;
+        }
         let Some(snow) = self.phase.snow.as_mut() else { return };
         snow.gather(&self.phase.camera, views, &mut self.phase.result);
         let result = &self.phase.result;

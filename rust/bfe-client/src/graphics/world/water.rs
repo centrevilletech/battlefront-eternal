@@ -62,7 +62,7 @@ impl Draw {
             },
             0.,
             0.,
-            1.,
+            if water.source.near_fog { 2. } else { 1. },
         ];
         self.ground = water.source.ground;
         self.underwater = water.source.tint;

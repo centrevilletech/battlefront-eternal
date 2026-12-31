@@ -96,8 +96,11 @@ fn overview_color(v: Interpolated, dx: vec2f, dy: vec2f) -> vec3f {
             // tiles. Keep the same limits as the original ground material.
             value *= clamp(surface.baked.rgb / max(mean, vec3f(.004)), vec3f(.5), vec3f(3.));
         }
-        light = v.color.rgb + camera.sunlight.rgb * max(-camera.sun.y, 0.);
-        light /= max(1., peak(light));
+        // The near ground's light without cast shadows.
+        let lit = ground_light(v, normalize(v.normal));
+        let total = lit.still + lit.sun;
+        light = total / max(1., peak(total));
+        if lit.moving { light *= min(total, vec3f(1.)); }
     } else if surface.baked.w > .5 && camera.top.w > .5 {
         let slope = dot(normalize(v.normal), -camera.sun.xyz) / max(-camera.sun.y, .25);
         light *= .5 + .5 * clamp(1. + (slope - 1.) * 2.2, 0., 1.3);
@@ -105,6 +108,22 @@ fn overview_color(v: Interpolated, dx: vec2f, dy: vec2f) -> vec3f {
     let fog = camera.fog_range_lights.xy;
     let factor = select(0., clamp((v.current.w - fog.x) / max(.0001, fog.y - fog.x), 0., 1.), fog.y > fog.x);
     return mix(value * light, camera.fog.rgb, factor);
+}
+
+// The 2005 ground's light before shadows. Its vertex colours hold every static
+// light; only a light the map leaves out of them is added.
+struct GroundLight { still: vec3f, sun: vec3f, moving: bool }
+
+fn ground_light(v: Interpolated, n: vec3f) -> GroundLight {
+    let flags = map_lights.terrain_light;
+    let sun_dynamic = flags.x > .5;
+    let back_dynamic = flags.z > .5 && map_lights.back_direction.w > .5;
+    let sun = select(vec3f(0.), camera.sunlight.rgb * max(0., dot(n, -camera.sun.xyz)), sun_dynamic);
+    var still = v.color.rgb;
+    if back_dynamic {
+        still += map_lights.back_color.rgb * max(0., dot(n, -map_lights.back_direction.xyz));
+    }
+    return GroundLight(still, sun, sun_dynamic || back_dynamic);
 }
 
 fn terrain_lighting(v: Interpolated, n: vec3f, texel: vec3f, facet: vec3f) -> vec3f {
@@ -127,27 +146,21 @@ fn terrain_lighting(v: Interpolated, n: vec3f, texel: vec3f, facet: vec3f) -> ve
     // The 2005 diffuse pass caps each channel. Its detail pass multiplies
     // by the normalized unshadowed light only for dynamic directional lights.
     let flags = map_lights.terrain_light;
-    let sun_dynamic = flags.x > .5;
-    let back_dynamic = flags.z > .5 && map_lights.back_direction.w > .5;
-    let sun = select(vec3f(0.), camera.sunlight.rgb * max(0., incidence), sun_dynamic);
-    var indirect = v.color.rgb;
-    if back_dynamic {
-        indirect += map_lights.back_color.rgb * max(0., dot(n, -map_lights.back_direction.xyz));
-    }
-    let total = indirect + sun;
+    let lit = ground_light(v, n);
+    let total = lit.still + lit.sun;
     let normalized = total / max(1., peak(total));
-    if !sun_dynamic && !back_dynamic {
+    if !lit.moving {
         return normalized * unit_shade(v.world);
     }
     var visibility = 1.;
     if flags.y > .5 {
-        if sun_dynamic { visibility = sunlight_at(v.world, facet); }
+        if flags.x > .5 { visibility = sunlight_at(v.world, facet); }
         else { visibility = unit_visibility(v.world); }
     }
     if flags.w >= 0. {
         return min(total, vec3f(1.)) * normalized * mix(flags.w, 1., visibility);
     }
-    return min(indirect + sun * visibility, vec3f(1.)) * normalized;
+    return min(lit.still + lit.sun * visibility, vec3f(1.)) * normalized;
 }
 
 // Reconstruct the tangent frame from the posed world surface, including
