@@ -5177,6 +5177,37 @@ mod tests {
     }
 
     #[test]
+    fn measuring_rechecks_a_repaired_receipt_and_a_changed_record() {
+        use crate::mods_overlay::CHECKS;
+        let root = temp_dir("measure-recheck");
+        let (library, mods) = one_replacement(&root);
+        let game = GameFamily::Swbf2;
+        let active = enabled_records(&mods, game, None);
+        let prepared = active[0].prepared_dir(&mods, active[0].prepared_generation.unwrap());
+        let receipt = family(prepared).join(".prepare-mod.json");
+        assert!(!receipt.exists(), "the loose fixture carries no receipt yet");
+        let measure = MeasureOverlays::new(&mods);
+        let once = |records: &[ModRecord]| {
+            measure_battle_root(&measure, &mods, &library, game, "qq1", None, records, &BTreeMap::new()).unwrap().0
+        };
+        CHECKS.set(0);
+        fs::write(&receipt, "{} broken").unwrap();
+        assert_eq!(once(&active), library, "a damaged receipt drops the layer");
+        assert_eq!(CHECKS.get(), 1);
+        fs::remove_file(&receipt).unwrap();
+        assert!(plays_the_replacement(&once(&active)), "the failed check was not kept");
+        assert_eq!(CHECKS.get(), 2);
+        assert!(plays_the_replacement(&once(&active)));
+        assert_eq!(CHECKS.get(), 2, "the successful check is shared in this operation");
+        let mut changed = active[0].clone();
+        changed.name.push_str(" again");
+        assert!(plays_the_replacement(&once(std::slice::from_ref(&changed))));
+        assert_eq!(CHECKS.get(), 3, "a changed record is checked again");
+        drop(measure);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn joining_with_the_servers_mod_enabled_checks_its_receipt_once_per_lookup() {
         use crate::mods_overlay::CHECKS;
         let root = temp_dir("join-check");
