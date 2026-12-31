@@ -146,6 +146,8 @@ impl HotPoseDriver {
 pub(in crate::online::first_person2) fn admitted() -> Views {
     let f = HotPoseDriver::synthetic();
     let rig = RigGpu {
+        ends: Vec::new(),
+        closes: false,
         bones: f.bones,
         root: Some(0),
         hand: 1,

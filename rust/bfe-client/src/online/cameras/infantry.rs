@@ -45,6 +45,7 @@ impl Cameras {
             );
         }
         let class_fov = views.class_fov(receiver.own.class);
+        self.arms_close = views.arms_close(receiver.own.class);
         let eligible = class_fov.is_some();
         let zoom = replay.display_zoom(&receiver.own);
         let scoped = eligible && drawn.held_camera.is_none() && zoom > 1. && self.checkpoint_scope(receiver, weapons);

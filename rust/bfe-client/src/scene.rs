@@ -15,6 +15,7 @@ use bfe_content_native::{
     loader::{Blend, MaterialKind},
     Loader,
 };
+use bfe_presentation::cameras::lens::Arms;
 use bfe_render::{shader, static_layout as L};
 use glow::HasContext;
 use std::path::Path;
@@ -3616,6 +3617,7 @@ impl Scene {
                     .killer()
                     .and_then(|(id, generation)| resources.drawn_feet(id, generation)),
             };
+            resources.cameras.arms_close = resources.first_person.arms_close(receiver.own.class);
             let cue = resources.cameras.frame(
                 receiver,
                 replay,
@@ -3691,7 +3693,7 @@ impl Scene {
             resources.first_person.select_cockpit(seat, &world, 1. / camera.snapshot().values[0], camera_dt, body);
             if resources.first_person.cockpit_active() {
                 // The vehicle around the eye is not drawn behind its own cockpit, whether its crew shows or not.
-                resources.cameras.arms_scale = 1.;
+                resources.cameras.arms = Arms::OWN;
                 let [hull, turret] = resources.cameras.mounted;
                 resources.hulls.hidden = hull;
                 resources.turrets.hidden = turret;
@@ -4059,7 +4061,7 @@ impl Scene {
                 self.lamps.instances(&mut bridge.r.core, count, true, &mut |from, to| online.lamp_visible(from, to));
             }
             bridge.actors.cockpit = self.infantry.cockpit_active(online);
-            bridge.actors.append_view(&bridge.r.core.input, &bridge.r.core.bones, count, online.cameras.arms_scale);
+            bridge.actors.append_view(&bridge.r.core.input, &bridge.r.core.bones, count, online.cameras.arms);
             bridge.actors.append_view_effects(&bridge.r.view.input, &bridge.r.effects.data, &bridge.r.effects.matrices);
         }
         bridge.actors.set_views(None);
@@ -4425,15 +4427,17 @@ impl Scene {
                 // arms narrow with the first-person lens instead of keeping 60 degrees.
                 // The player's on-foot field of view widens the scene only: the arms
                 // keep the class's own angle unless the player chose to scale them too.
+                // A setting of his own also brings the near plane to the eye (`Arms::whole`).
                 let mut projection = Matrix4::default();
-                let arms = online.cameras.arms_scale;
-                let top = 0.3 / (view.values[5] * arms);
-                let right = 0.3 / (view.values[0] * arms);
+                let arms = online.cameras.arms;
+                let near = arms.near();
+                let top = near / (view.values[5] * arms.scale);
+                let right = near / (view.values[0] * arms.scale);
                 if self.infantry.cockpit_active(online) {
                     // Hull windows and wings can extend well beyond the arms' far plane.
                     projection.elements.copy_from_slice(&view.values[..16]);
                 } else {
-                    projection.make_perspective(-right, right, top, -top, 0.3, 10., CoordinateSystem::WebGL);
+                    projection.make_perspective(-right, right, top, -top, near, 10., CoordinateSystem::WebGL);
                     projection.elements[8]=view.values[8];projection.elements[9]=view.values[9];
                 }
                 let source=&self.online;self.lamps.instances(&mut self.bridge.r.core,view_records,true,&mut |from,to|source.as_ref().is_none_or(|online|online.lamp_visible(from,to)));

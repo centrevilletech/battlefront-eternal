@@ -71,7 +71,7 @@ fn blended_mask_tracks_the_visible_sprite_across_eyes_looks_and_foreground() {
         if hand {
             record[draw::REC_WORLD + 14] = -5.;
             let bones = [IDENTITY.map(|v| v as f32); 2];
-            actors.append_view(&input(&[record]), bones.as_flattened(), 1, 5.);
+            actors.append_view(&input(&[record]), bones.as_flattened(), 1, Arms { scale: 5., ..Arms::OWN });
         }
         let resident = world.prepare(&device, &queue, &pipe, &mut actors).unwrap();
         let (encoder, _) = pipe.encode(

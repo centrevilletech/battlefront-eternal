@@ -2,6 +2,7 @@
 //! clip selection and held model; the renderer's view phase owns the depth
 //! clear and separate lens. No native animation controller is introduced.
 use super::{models::Model, receiver::Receiver, replay::Replay, seat_cockpit::{Body, Cockpits, Seat}};
+use crate::graphics::actors::{sleeve::{self, ArmEnd, Cuff}, Surface};
 use crate::render_bridge::Bridge;
 use bfe_content::Value;
 use bfe_content_native::{loader::authored_json, BattleContent};
@@ -11,6 +12,7 @@ use bfe_presentation::{
     unit_content::FirstPersonInput,
     units::Units,
 };
+use bfe_render::instances as draw;
 
 mod admission;
 pub mod cockpits;
@@ -35,6 +37,9 @@ struct View {
     hand: usize,
     wrist: Option<usize>,
     parts: Vec<(usize, Model)>,
+    /// What continues the open arm ends in a view wider than the game's own.
+    ends: Vec<ArmEnd>,
+    closes: bool,
     classes: Vec<usize>,
 }
 pub struct Views {
@@ -126,6 +131,8 @@ impl Prepared {
             let id = units.view(bfe_content_native::units::copy_first_person(&resource.input));
             let hand = resource.input.bones.iter().position(|b| b.name.eq_ignore_ascii_case("hp_weapons")).map_or(0, |i| i + 1);
             let mut parts = Vec::new();
+            let mut ends = Vec::<ArmEnd>::new();
+            let mut arms = Vec::new();
             for (index, mesh) in
                 content.models.iter().enumerate().filter(|(_, m)| m.name.rsplit_once('/').is_some_and(|(model, _)| model == resource.model))
             {
@@ -135,13 +142,24 @@ impl Prepared {
                 for row in &part.rows {
                     bridge.actors.admit_arm(bone, row);
                 }
+                let end = part.rows.first().zip(Cuff::admit(&mesh.geometry, bone));
+                arms.push((bone, end.is_some()));
+                if let Some((row, (cuff, sleeve))) = end {
+                    let key = bridge.r.core.program_key(row[draw::REC_PROGRAM] as usize).ok_or("missing arm program")?.to_string();
+                    let geometry = sleeve.register(&mut bridge.r, &key)?;
+                    bridge.actors.admit(geometry, &sleeve, Surface::single_pass(&mesh.material));
+                    let mut row = *row;
+                    row[draw::REC_GEOMETRY] = geometry as f64;
+                    ends.push(ArmEnd::new(cuff, node, row, false));
+                }
                 parts.push((node, part));
             }
             let wrist = resource.input.bones.iter().position(|bone| {
                 let name = bone.name.to_ascii_lowercase();
                 name.contains("l_wrist") || name.contains("l_hand")
             }).map(|i| i + 1);
-            views.push(View { id, hand, wrist, parts, classes: resource.classes });
+            let closes = sleeve::closes(arms.into_iter());
+            views.push(View { id, hand, wrist, parts, ends, closes, classes: resource.classes });
         }
         let cockpits = cockpits::admit_or_none(self.cockpits, content, bridge, textures).await;
         let defs = content.defs()?;
@@ -205,6 +223,10 @@ impl Views {
     /// The definition of a registry weapon in the grenade bank.
     fn grenade_bank(&self, registry: usize) -> Option<usize> {
         self.by_id.get(registry).copied().flatten().filter(|&index| self.banks.get(index).is_some_and(|bank| bank == "grenade"))
+    }
+    /// Whether the class's arms can be drawn wider than the game's own picture shows them.
+    pub(crate) fn arms_close(&self, class: usize) -> bool {
+        self.views.iter().any(|view| view.closes && view.classes.contains(&class))
     }
     /// Where the view's hand (hp_weapons) is in the units' node bank, while
     /// a class with a view is played.
@@ -403,7 +425,8 @@ impl Views {
     // Their matrices are already in the units node bank, so submission only
     // copies prepared model rows. They cannot consume the world pass's live
     // hull budget or overwrite a later transparent effect's instance data.
-    pub fn append(&self, units: &Units, bridge: &mut Bridge) -> (usize, usize) {
+    // `whole`: the view is not the game's own, so the arms' open ends are closed.
+    pub fn append(&self, units: &Units, bridge: &mut Bridge, whole: bool) -> (usize, usize) {
         if let Some(drawn) = cockpits::append(&self.cockpits, bridge, self.look) {
             return drawn;
         }
@@ -429,6 +452,23 @@ impl Views {
             let at = (start + view.hand) * n::STRIDE + n::WORLD;
             let matrix: [f64; 16] = units.nodes[at..at + 16].try_into().unwrap();
             (records, bones) = model.append_look(bridge, &matrix, records, bones, Some(self.look));
+        }
+        // A headset closes the ends itself, from its own tracked shoulders.
+        if whole && !bridge.actors.stereo() {
+            for end in &view.ends {
+                if records == draw::MAX_RECORDS || bones + Cuff::JOINTS > draw::MAX_BONES {
+                    bridge.r.instances.overflow.note_record_drop(1);
+                    break;
+                }
+                let at = (start + end.at) * n::STRIDE + n::WORLD;
+                let matrix: [f64; 16] = units.nodes[at..at + 16].try_into().unwrap();
+                let mut row = end.place(&matrix, &bridge.r.core.input, &mut bridge.r.core.bones, bones);
+                row[draw::REC_LOOK..draw::REC_LOOK + 4].copy_from_slice(&self.look);
+                let at = draw::IN_RECORDS + records * draw::REC_STRIDE;
+                bridge.r.core.input[at..at + draw::REC_STRIDE].copy_from_slice(&row);
+                records += 1;
+                bones += Cuff::JOINTS;
+            }
         }
         (records, bones)
     }

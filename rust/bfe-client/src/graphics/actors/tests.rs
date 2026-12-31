@@ -316,7 +316,7 @@ fn switching_single_frame_and_temporal_modes_discards_unrelated_poses() {
         let bank = input(&[record]);
         actors.track_motion(active);
         actors.pose(&bank, &[], 0..1);
-        actors.append_view(&bank, &[], 1, 1.);
+        actors.append_view(&bank, &[], 1, Arms::OWN);
         assert_eq!(actors.vertices.len(), 6);
         if active {
             assert_eq!(actors.previous.len(), 6);
@@ -359,7 +359,7 @@ fn motion_follows_entity_part_geometry_and_view_across_compaction() {
     ]);
     let view = input(&[pose(1, 0, 4, 3.)]);
     actors.pose(&bank, &[], 0..4);
-    actors.append_view(&view, &[], 1, 1.);
+    actors.append_view(&view, &[], 1, Arms::OWN);
     let mut next = input(&[
         pose(1, 0, 5, 0.1),
         pose(1, 1, 4, 0.2),
@@ -369,7 +369,7 @@ fn motion_follows_entity_part_geometry_and_view_across_compaction() {
     let view = input(&[pose(1, 0, 4, 0.5)]);
     let (_, allocations) = bfe_test_alloc::measure_thread(|| {
         actors.pose(&next, &[], 0..4);
-        actors.append_view(&view, &[], 1, 1.);
+        actors.append_view(&view, &[], 1, Arms::OWN);
     });
     assert_eq!(allocations, 0);
     assert_eq!(actors.previous.len(), actors.vertices.len());
@@ -486,18 +486,18 @@ fn the_view_bank_reuses_offset_zero_without_reusing_the_world_pose() {
     let bank = input(&[record]);
     actors.pose(&bank, bones.as_flattened(), 0..1);
     bones[0][12] = 1.;
-    actors.append_view(&bank, bones.as_flattened(), 1, 1.25);
+    actors.append_view(&bank, bones.as_flattened(), 1, Arms { scale: 1.25, ..Arms::OWN });
     assert_eq!(actors.vertices[0].position, [0., 0., -1.]);
     assert_eq!(actors.vertices[3].position, [0.75, 0., -1.]);
     assert_eq!(actors.draws.len(), 2);
     assert!(!actors.draws[0].view);
     assert!(actors.draws[1].view);
     assert_eq!(actors.draws[1].indices, 3..6);
-    assert_eq!(actors.arms_scale, 1.25);
+    assert_eq!(actors.arms.scale, 1.25);
     actors.pose(&bank, bones.as_flattened(), 0..1);
-    actors.append_view(&bank, &[], 0, 1.25);
+    actors.append_view(&bank, &[], 0, Arms { scale: 1.25, ..Arms::OWN });
     assert_eq!(actors.draws.len(), 1);
-    assert_eq!(actors.arms_scale, 1.);
+    assert_eq!(actors.arms, Arms::OWN);
 }
 
 #[test]
@@ -506,7 +506,7 @@ fn the_arms_lens_preserves_eye_offsets_and_maps_its_own_depth_interval() {
     projection[0] = 0.75;
     projection[8] = -0.17;
     projection[9] = 0.23;
-    let arms = ViewLens::Desktop(1.5).projection(&projection);
+    let arms = ViewLens::Desktop(Arms { scale: 1.5, ..Arms::OWN }).projection(&projection);
     assert_eq!(arms[0], 1.125);
     assert_eq!(arms[5], 1.5);
     assert_eq!(arms[8..10], projection[8..10]);
@@ -530,8 +530,8 @@ fn headset_forearms_stay_visible_inside_the_desktop_near_plane() {
     }
 
     let eyes = [pose::Lens::read(&bank), pose::Lens::read(&bank)];
-    let headset = pose::Culling::new(&bank, Some(3.), Some(&eyes), None);
-    let desktop = pose::Culling::new(&bank, Some(3.), None, None);
+    let headset = pose::Culling::new(&bank, Some(Arms { scale: 3., ..Arms::OWN }), Some(&eyes), None);
+    let desktop = pose::Culling::new(&bank, Some(Arms { scale: 3., ..Arms::OWN }), None, None);
     for depth in [0.04, 0.12, 0.24] {
         let center = [0., 0., -depth];
         assert_eq!(desktop.depth(center, 0.001), None);
@@ -597,7 +597,7 @@ fn character_batches_preserve_material_order_and_empty_slots() {
 
     // An unfaded view row can reuse slot zero without inheriting the mask.
     body[draw::REC_FADE] = 0.;
-    actors.append_view(&input(&[body]), &[], 1, 1.);
+    actors.append_view(&input(&[body]), &[], 1, Arms::OWN);
     assert_eq!(actors.draws.len(), 4);
     for draw in &actors.draws[2..] {
         assert!(draw.view);

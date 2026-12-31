@@ -8,6 +8,7 @@ use crate::{
     },
     scene::View,
 };
+use bfe_presentation::cameras::lens::Arms;
 use wgpu::*;
 mod ambient;
 mod atmosphere;
@@ -341,7 +342,7 @@ fn a_textured_actor_moves_with_the_palette_and_can_be_viewed_from_either_side() 
     view.values[frame::VIEW + 12] = 0.;
     record[draw::REC_WORLD + 14] = -5.;
     actors.pose(&bank, &[], 0..0);
-    actors.append_view(&input(&[record]), [identity; 2].as_flattened(), 1, 5.);
+    actors.append_view(&input(&[record]), [identity; 2].as_flattened(), 1, Arms { scale: 5., ..Arms::OWN });
     let resident = world
         .prepare(&device, &queue, &pipeline, &mut actors)
         .unwrap();
@@ -373,7 +374,7 @@ fn a_textured_actor_moves_with_the_palette_and_can_be_viewed_from_either_side() 
     // positions must see it, with the original desktop crop unchanged.
     record[draw::REC_WORLD + 14] = -0.15;
     actors.pose(&bank, &[], 0..0);
-    actors.append_view(&input(&[record]), [identity; 2].as_flattened(), 1, 1.);
+    actors.append_view(&input(&[record]), [identity; 2].as_flattened(), 1, Arms::OWN);
     let resident = world
         .prepare(&device, &queue, &pipeline, &mut actors)
         .unwrap();

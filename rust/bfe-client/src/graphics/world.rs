@@ -44,6 +44,7 @@ use super::{
     materials::{self, Key, Materials, COLOR},
 };
 use crate::scene::View;
+use bfe_presentation::cameras::lens::Arms;
 use std::ops::Range;
 use wgpu::{util::DeviceExt, *};
 
@@ -581,7 +582,7 @@ pub(super) struct Resident {
     vertices: Buffer,
     indices: Buffer,
     previous: Buffer,
-    arms_scale: f64,
+    arms: Arms,
     cockpit: bool,
     actor_fade: Option<[f32; 2]>,
     actors: [DrawList; 2],
@@ -777,7 +778,7 @@ impl Resident {
                 &[0; 4],
                 BufferUsages::VERTEX | BufferUsages::COPY_DST,
             ),
-            arms_scale: 1.,
+            arms: Arms::OWN,
             cockpit: false,
             actor_fade: None,
             actors: Default::default(),
@@ -804,7 +805,7 @@ impl Resident {
         self.casters.clear();
         self.opaque_casters.clear();
         self.models.clear();
-        self.arms_scale = actors.arms_scale;
+        self.arms = actors.arms;
         self.cockpit = actors.cockpit;
         self.actor_fade = actors.fade.map(|range| range.map(|v| v as f32));
         // The shared vertex layout requires a full-length previous-position

@@ -272,7 +272,7 @@ fn turning_locks_arm_motion_and_only_stamps_the_covered_depth_for_reconstruction
         target.post_view.output = [SIZE; 2];
         actors.pose(&bank, &[], 0..0);
         if visible {
-            actors.append_view(&bank, bones.as_flattened(), 1, 1.);
+            actors.append_view(&bank, bones.as_flattened(), 1, Arms::OWN);
         }
         let resident = world
             .prepare(&device, &queue, &pipeline, &mut actors)
