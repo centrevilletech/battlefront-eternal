@@ -565,10 +565,6 @@ impl Setup {
                 self.cursor = 0;
             }
         }
-        for check in [&self.check, &self.check2].into_iter().flatten() {
-            super::pace::note_memory(check);
-            self.finish_first = super::pace::finishes_first();
-        }
         if let Some(session) = &self.check2_session {
             while let Ok(snap) = session.events.try_recv() {
                 if let Some(check) = snap.check_report {
@@ -612,6 +608,11 @@ impl Setup {
             if self.check.is_some() {
                 self.check_session = None;
             }
+        }
+        // After the reports are in: an interrupted preparation goes on in the same frame ([`Self::resume_now`]).
+        for check in [&self.check, &self.check2].into_iter().flatten() {
+            super::pace::note_memory(check);
+            self.finish_first = super::pace::finishes_first();
         }
     }
     /// An interrupted preparation continues by itself once its copies are checked and one passed.

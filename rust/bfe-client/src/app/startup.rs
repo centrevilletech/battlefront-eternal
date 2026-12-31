@@ -1566,6 +1566,28 @@ print('@@{"event":"finished","complete":true,"playable":true}', flush=True)
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// An interrupted first start goes on in the frame its copy's check arrives in: what the check
+    /// says of the computer counts by then.
+    #[test]
+    fn a_resumed_preparation_knows_the_computer_before_it_goes_on() {
+        use super::super::{first_run::Setup, pace};
+        let (root, store, game) = preparing_fixture("resume-memory", r#"
+print('@@{"event":"check","ok":true,"counts":{"sides":8,"maps":16,"sublevels":30},"workers":4,"memory":68719476736}', flush=True)
+"#);
+        let copy = bfe_desktop::discover::GameInstall { dir: game, family: bfe_family::GameFamily::Swbf1, source: "chosen".into(), how: String::new(), chosen: true };
+        let mut setup = Setup::confirm(vec![copy], &store);
+        setup.resume = true;
+        setup.finish_first = true;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !setup.resume_now() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+            setup.poll();
+        }
+        assert_eq!(setup.finish_first, pace::computer().cores <= 2.);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Found while its optional work was still to do, a library of an earlier version read
     /// "the game starts in a moment" for the whole update, and a second game that already
     /// played left the menu until its own update ended behind it.
