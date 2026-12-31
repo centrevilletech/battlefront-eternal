@@ -253,8 +253,13 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 /// in its own cache, which `fsync` on macOS leaves to the drive.
 #[cfg(target_os = "macos")]
 fn make_durable_one(path: &Path, full: bool) -> std::io::Result<()> {
+    sync_handle(&fs::File::open(path)?, full)
+}
+
+/// Also used with open download handles while staging an update.
+#[cfg(target_os = "macos")]
+pub(super) fn sync_handle(file: &fs::File, full: bool) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
-    let file = fs::File::open(path)?;
     // SAFETY: the descriptor is open for the duration of the call.
     let result = unsafe {
         if full {

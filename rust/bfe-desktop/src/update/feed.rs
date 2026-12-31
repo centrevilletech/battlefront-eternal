@@ -721,16 +721,23 @@ pub fn open_range(url: &str, offset: u32, stall_ms: u32) -> Result<RangeReply, S
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err(format!("Unsupported update URL protocol: {url}"));
     }
+    // Workers and retries share the connection pool. The stall limit belongs to each
+    // request so the first installation cannot set the timeout for later ones.
+    static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
+        let config = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .max_redirects(5)
+            .http_status_as_error(false)
+            .build();
+        bfe_online::http::agent(config)
+    });
     let stall = Duration::from_millis(stall_ms.max(1000).into());
-    let config = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(20)))
+    let mut request = AGENT.get(url)
+        .config()
         .timeout_recv_response(Some(stall))
         .timeout_per_read(Some(stall))
-        .max_redirects(5)
-        .http_status_as_error(false)
-        .build();
-    let agent = bfe_online::http::agent(config);
-    let mut request = agent.get(url).header("User-Agent", "BattlefrontEternal-Updater/1");
+        .build()
+        .header("User-Agent", "BattlefrontEternal-Updater/1");
     if offset > 0 {
         request = request.header("Range", format!("bytes={offset}-"));
     }
