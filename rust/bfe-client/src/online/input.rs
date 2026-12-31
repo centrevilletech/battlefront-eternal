@@ -206,6 +206,9 @@ pub struct Sender {
     // Online: the tick each recent command was stamped for (by sequence), to read how late
     // the server ran it from its input-ack.
     stamps: Box<[(u32, f64); 256]>,
+    /// The tick on which each of them was meant to be there. Its stamp may be earlier: none goes more than half a second
+    /// past the last state.
+    meant: Box<[(u32, f64); 256]>,
     acked: f64,
     acked_server_tick: f64,
     // Online lead feedback (the client's InputLead with recover): acknowledgements still to
@@ -215,6 +218,10 @@ pub struct Sender {
     /// The first command after those made while he was cut off. Those run late because of the gap, not because the lead is
     /// too short, so they do not raise it.
     lead_from: f64,
+    /// The press that began the hold of each trigger, the primary and the secondary one.
+    pressed: [Press; 2],
+    /// The newest command the server has taken, and the tick of the first state that said so.
+    heard: (f64, f64),
     /// Commands the server ran after the tick they were stamped for, and by how many ticks in all.
     pub late: u64,
     pub late_ticks: f64,
@@ -350,6 +357,19 @@ const CUT_OFF_TICKS: f64 = 46.;
 const CUT_OFF_HOLDS: u32 = 1 << ClientHeld::Forward as u32 | 1 << ClientHeld::Backward as u32 | 1 << ClientHeld::Right as u32
     | 1 << ClientHeld::Left as u32 | 1 << ClientHeld::Space as u32 | 1 << ClientHeld::Sprint as u32;
 const CUT_OFF_PRESSES: u32 = 1 << crate::generated_input::ClientAction::Jump as u32 | 1 << ROLL as u32;
+/// The server sends a player his own state every third tick.
+pub(super) const STATE_TICKS: f64 = 3.;
+/// The server takes a press for this many ticks after its stamp, and forgets the triggers of a player from whom it has had
+/// nothing for as long.
+pub(super) const PRESS_LASTS: f64 = 30.;
+/// Let replay pass the ticks already displayed before retrying an expired press.
+const RETRY_DELAY: u32 = 3;
+#[derive(Clone, Copy, Default)]
+struct Press {
+    edge: u32,
+    sequence: u32,
+    retry_in: Option<u32>,
+}
 // ClientCommand.held bit order, then a pilot's boost and roll lock (the
 // world's own keys for them), which only a craft's command carries. A 2005
 // soldier's sprint on foot uses the boost code; his own levels
@@ -440,11 +460,14 @@ impl Sender {
             calm: 0,
             late_seen: 0,
             stamps: Box::new([(0, 0.); 256]),
+            meant: Box::new([(0, 0.); 256]),
             acked: 0.,
             acked_server_tick: 0.,
             lead_cooldown: 0.,
             lead_calm: 0.,
             lead_from: 0.,
+            pressed: Default::default(),
+            heard: (-1., 0.),
             late: 0,
             late_ticks: 0.,
             per_count: 0.,
@@ -676,6 +699,7 @@ impl Sender {
         let life = [receiver.epoch, receiver.own.generation];
         if self.life != life {
             self.history.clear();
+            (self.pressed, self.heard) = (Default::default(), (-1., 0.));
             self.life = life;
             self.edge_count = 0;
             self.edge_id = 0;
@@ -732,9 +756,62 @@ impl Sender {
         let _ = self.owner.run(op::OUTBOUND_ACK, &mut Words::new(&[receiver.ack]), &mut Output { values: &mut ignored, at: 0 });
         self.history.acknowledge(receiver.corrected_sequence);
         self.history.corrected_tick = receiver.own.tick;
+        self.hear(receiver);
         while self.pointer_count != 0 && self.pointers[self.pointer_at].sequence <= receiver.corrected_sequence {
             self.pointer_at = (self.pointer_at + 1) % 128;
             self.pointer_count -= 1;
+        }
+    }
+    fn note_press(&mut self, trigger: usize, tick: f64, target: f64) {
+        if !self.history.on_foot { return; }
+        self.pressed[trigger] = Press { edge: self.edge_id, sequence: self.sequence, retry_in: None };
+        // A long gap can cap the stamp so far behind the intended tick that
+        // replay would invent a burst or a charge while waiting for a reply.
+        // This estimate affects display only. The server decides expiry.
+        if tick + PRESS_LASTS + STATE_TICKS + self.extra < target.floor() {
+            self.history.forget_press(trigger, f64::from(self.sequence));
+        }
+    }
+    /// A command acknowledgement and a fire receipt are independent. Only an
+    /// explicit expiry proves the server did not act on the original press.
+    fn hear(&mut self, receiver: &mut Receiver) {
+        let (sequence, state) = (receiver.corrected_sequence, receiver.own.tick);
+        if sequence != self.heard.0 || state < self.heard.1 { self.heard = (sequence, state); }
+        let (known, meant) = self.meant[sequence as usize % 256];
+        let came = if f64::from(known) == sequence { self.heard.1.min(meant) } else { f64::NEG_INFINITY };
+        let forgotten = state > came + PRESS_LASTS + STATE_TICKS + self.extra;
+        self.history.on_foot = !self.local && on_foot(receiver);
+        let refused = std::mem::take(&mut receiver.expired);
+        for (trigger, press) in self.pressed.iter_mut().enumerate() {
+            if !self.history.on_foot { *press = Press::default(); }
+            if forgotten { self.history.forget_press(trigger, sequence); }
+            if refused.values[..refused.count].contains(&press.edge) {
+                self.history.forget_press(trigger, f64::from(press.sequence));
+                *press = Press { retry_in: Some(RETRY_DELAY), ..Default::default() };
+            }
+        }
+    }
+
+    /// Keep the physical trigger down throughout the wait. Faking a release
+    /// here would turn a cancelled retry into a press on the next weapon.
+    fn retry_fire(&mut self, c: &ClientCommand, fires: &mut [bfe_presentation::network::outbound::Fire]) {
+        use crate::generated_input::ClientAction as A;
+        for (trigger, (held, count, change)) in [
+            (ClientHeld::Primary, c.primary_count, 1 << A::FirePrimary as u32 | 1 << A::NextPrimary as u32 | 1 << A::PreviousPrimary as u32),
+            (ClientHeld::Secondary, c.secondary_count, 1 << A::FireSecondary as u32 | 1 << A::NextSecondary as u32),
+        ].into_iter().enumerate() {
+            let press = &mut self.pressed[trigger];
+            if c.held & (1 << held as u32) == 0 || count != 0 || c.actions & (change | 1 << A::Use as u32) != 0 {
+                *press = Press::default();
+            }
+            if let Some(wait) = press.retry_in {
+                press.retry_in = wait.checked_sub(1);
+                if wait == 0 {
+                    for fire in fires.iter_mut().filter(|f| usize::from(f.button) == trigger && f.held) {
+                        fire.held = false;
+                    }
+                }
+            }
         }
     }
     // A 2004 battle: the newest command acknowledged by a snapshot or an
@@ -875,6 +952,7 @@ impl Sender {
         }
         self.last_tick = tick;
         self.stamps[self.sequence as usize % 256] = (self.sequence, tick);
+        self.meant[self.sequence as usize % 256] = (self.sequence, target.floor());
         self.history.push(c, look, flight, tick, receiver.own.generation, self.sequence as f64);
         // Instant Action sends these beside the command. Replay the same sprint and roll.
         if let Some(controls) = infantry {
@@ -969,7 +1047,10 @@ impl Sender {
         let mut fires = [bfe_presentation::network::outbound::Fire::default(); 128];
         let fc = self.owner.fires().len().min(128);
         fires[..fc].copy_from_slice(&self.owner.fires()[..fc]);
-        if !self.local { self.history.pressed(&fires[..fc]); }
+        if !self.local {
+            self.retry_fire(c, &mut fires[..fc]);
+            self.history.pressed(&fires[..fc]);
+        }
         let zoom = self.look_zoom(&receiver.own);
         self.counted += look.x * self.mouse_scale / zoom;
         if look.x != 0. || look.y != 0. {
@@ -1064,6 +1145,7 @@ impl Sender {
                 edge[e::AIM_PITCH] = pitch;
                 self.record_fire_aim(tick, fire.button as u32, [yaw, pitch]);
                 self.fire_edges += 1;
+                if fire.pressed { self.note_press(fire.button as usize, tick, target); }
             }
         }
     }
@@ -1204,6 +1286,7 @@ impl Sender {
         }
         self.last_tick = tick;
         self.stamps[self.sequence as usize % 256] = (self.sequence, tick);
+        self.meant[self.sequence as usize % 256] = (self.sequence, target.floor());
         self.history.push_with_seat(c, look, flight, seat_held, tick, receiver.own.generation, self.sequence as f64);
         let mut x = [0.; 512];
         let mut at = 0;
@@ -1343,7 +1426,10 @@ impl Sender {
         let mut fires = [bfe_presentation::network::outbound::Fire::default(); 128];
         let fc = self.owner.fires().len().min(128);
         fires[..fc].copy_from_slice(&self.owner.fires()[..fc]);
-        if !self.local { self.history.pressed(&fires[..fc]); }
+        if !self.local {
+            self.retry_fire(c, &mut fires[..fc]);
+            self.history.pressed(&fires[..fc]);
+        }
         let mut melee_held = 0u8;
         let mut melee_pressed = 0u8;
         let mut offhand_pressed = false;
@@ -1458,6 +1544,7 @@ impl Sender {
                     edge[e::AIM_PITCH] = pitch;
                     self.record_fire_aim(tick, fire.button as u32, [yaw, pitch]);
                     self.fire_edges += 1;
+                    if fire.pressed { self.note_press(fire.button as usize, tick, target); }
                 }
             }
         }
@@ -1831,7 +1918,9 @@ impl Sender {
     // A player can commit just before receive drains a backlog from the
     // first draw. Stamp unreceipted team, spawn and cancel requests together
     // at send time. Their IDs keep the order and let the server deduplicate
-    // retries. Combat inputs still expire at their original ticks.
+    // retries. Combat inputs still expire at their original ticks. Only the press of
+    // a trigger he still holds is offered until the server has taken a command made
+    // after it, so that it answers (`hear`).
     fn prepare_edges(&mut self, receiver: &Receiver, tick: f64) {
         let mut count = 0;
         for at in 0..self.edge_count {
@@ -1841,7 +1930,9 @@ impl Sender {
                     continue;
                 }
                 edge[e::TICK] = tick.max(receiver.latest + 1.);
-            } else if edge[e::TICK] < tick - 30. {
+            } else if edge[e::TICK] < tick - PRESS_LASTS && !self.pressed.iter().any(|press| {
+                f64::from(press.edge) == edge[e::ID] && receiver.corrected_sequence < f64::from(press.sequence)
+            }) {
                 continue;
             }
             self.edges[count] = edge;

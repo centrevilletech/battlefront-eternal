@@ -538,6 +538,8 @@ pub struct Receiver {
 
     pub received: Ids,
     pub outcomes: Ids,
+    /// The requests of the player that the server refused because they came too late.
+    pub expired: Ids,
     early: Vec<Early>,
     early_at: usize,
     early_count: usize,
@@ -684,6 +686,7 @@ impl Receiver {
             pong_bytes: [0; 96],
             received: Ids::default(),
             outcomes: Ids::default(),
+            expired: Ids::default(),
             early: (0..256).map(|_| Early { bytes: [0; l::PAYLOAD], length: 0, now: 0. }).collect(),
             early_at: 0,
             early_count: 0,
@@ -1885,7 +1888,7 @@ impl Receiver {
             }
             "entity-edge-results" => {
                 if m.epoch == Some(self.epoch) && m.generation == Some(self.own.generation) {
-                    m.results.record(&mut self.received, &mut self.outcomes);
+                    m.results.record(&mut self.received, &mut self.outcomes, &mut self.expired);
                     for &id in &m.received.values[..m.received.count] {
                         self.received.add(id);
                     }
@@ -2036,7 +2039,7 @@ impl Receiver {
             }
             "entity-edge-results" => {
                 if m.epoch == Some(self.epoch) && m.generation == Some(self.own.generation) {
-                    m.results.record(&mut self.received, &mut self.outcomes);
+                    m.results.record(&mut self.received, &mut self.outcomes, &mut self.expired);
                     for &id in &m.received.values[..m.received.count] {
                         self.received.add(id);
                     }
