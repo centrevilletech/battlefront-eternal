@@ -735,6 +735,8 @@ pub struct UdpGameServer {
     pub announced_running: bool,
     /// Who the ended battle's results wait for (`next_battle`); None while a battle runs.
     pub next_battle: Option<crate::next_battle::Tally>,
+    /// The players of the ended battle are voting for the next one (`crate::vote`).
+    pub voting: bool,
     /// When the operator last asked who plays: the score table is read for him only then.
     stats_asked: Option<f64>,
     /// Sessions the transport closed during a flush or an explicit close (see `SendOnlySink`).
@@ -817,6 +819,7 @@ impl UdpGameServer {
             pending_match: None,
             announced_running: false,
             next_battle: None,
+            voting: false,
             stats_asked: None,
             closed_outside_poll: Vec::new(),
             start_instant: Instant::now(),

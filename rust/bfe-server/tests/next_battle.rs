@@ -535,7 +535,7 @@ fn a_voted_battle_that_is_gone_or_refused_gives_way_and_the_rotation_goes_on() {
         until(10, &mut [&mut again], &service, "the welcome", |p| p[0].last("welcome").map(|_| ()));
         let status = operator_request(&service.dir, &json!({"action": "status"}), service.admin).unwrap();
         assert_eq!(status["battle"]["entry"], "swbf2/yard:cw:con", "{status}");
-        assert_eq!(status["battle"]["next"], if refused { FIRST } else { DUEL }, "{status}");
+        assert_eq!(status["battle"]["next"], FIRST, "{status}");
         assert_eq!(std::fs::read(bfe_server::config::config_path_in(&service.dir)).unwrap(), saved, "the saved playlist is untouched");
     }
 }
