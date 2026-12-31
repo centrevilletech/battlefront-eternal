@@ -449,6 +449,11 @@ pub struct Sound {
     wire_throws: std::collections::HashMap<(u32, u32), (bfe_sim::wire::thrown::Throw, Option<bfe_sim::wire::thrown::Replay>)>,
     wire_active_throws: Vec<(u32, u32)>,
 }
+/// Whether a craft carries this soldier, a pilot who shows in it included.
+fn crews_craft(receiver: &Receiver, id: (u32, u32)) -> bool {
+    receiver.aboard_craft(id)
+        || receiver.space.as_ref().and_then(|h| h.latest()).is_some_and(|f| f.hulls.iter().any(|hull| hull.pilot_unit == Some(id.0)))
+}
 impl Sound {
     pub fn new(prepared: Prepared, collision: Collision, world: u32) -> Self {
         let phase = &prepared.runtime.phase;
@@ -1233,7 +1238,7 @@ impl Sound {
                 continue;
             }
             let id = (row[r::ID] as u32, row[r::GENERATION] as u32);
-            if id != own && (0..3).all(|i| (row[r::POSITION + i] - listener[i]).abs() <= self.step_range) {
+            if id != own && !crews_craft(receiver, id) && (0..3).all(|i| (row[r::POSITION + i] - listener[i]).abs() <= self.step_range) {
                 if let Some(feet) = self.other_feet.get_mut(slot) {
                     *feet = chars.foot_heights(id).unwrap_or([f64::NAN; 2]);
                 }
@@ -1998,13 +2003,14 @@ impl Sound {
             e[emitter::GENERATION] = row[r::GENERATION];
             e[emitter::AIR] = row[r::STATE];
             e[emitter::POSTURE] = row[r::POSTURE];
+            let unit = (row[r::ID] as u32, row[r::GENERATION] as u32);
             if let Some(heights) = self.other_feet.get(slot) {
-                e[emitter::MOUNTED] = row[r::SEAT_PRESENT];
+                // A craft's crew names no seat in its records, and moves at the craft's speed.
+                e[emitter::MOUNTED] = (row[r::SEAT_PRESENT] != 0. || crews_craft(receiver, unit)) as u8 as f64;
                 e[emitter::GROUNDED] = (row[r::STATE] == 0.) as u8 as f64;
                 e[emitter::FOOT0] = e[emitter::Y] + heights[0];
                 e[emitter::FOOT1] = e[emitter::Y] + heights[1];
             }
-            let unit = (row[r::ID] as u32, row[r::GENERATION] as u32);
             // Its turret seats (VehicleSounds.updateTurrets), the hull's class
             // sounding them; PitchRate is taken as the default 1 rad/s.
             for &(_, turret_id, held, yaw, pitch, top, point) in self.turret_seats.iter().filter(|t| t.0 == unit) {
@@ -5470,6 +5476,48 @@ mod batch_tests {
         sound.frame_for_test(receiver, &listener, 1.0 / 60.0, prediction, ([100.; 4], false, 0));
         receiver.publications.clear();
         sound.drain_test_mailbox();
+    }
+
+    #[test]
+    fn a_craft_s_crew_makes_no_footsteps() {
+        use crate::local::space::{Counts, Frame, History, Hull};
+        let (mut sound, mut receiver, path) = hero_fixture(false, false, "crew_steps");
+        let phase = &mut sound.runtime.phase;
+        phase.engine.samples.push(audio_control::engine::Sample { render_id: 0, duration: 0.4, rate: 48000., scale: 1., available: true });
+        phase.engine.enhanced_samples.push(None);
+        let step_sound = phase.engine.sounds.len();
+        let mut plain = [f64::NAN; audio_control::layout::sound::STRIDE];
+        plain[audio_control::layout::sound::KIND] = 1.;
+        plain[audio_control::layout::sound::BUS] = -1.;
+        plain[audio_control::layout::sound::MODE3D] = 1.;
+        plain[audio_control::layout::sound::MUTE_DISTANCE] = 50.;
+        plain[audio_control::layout::sound::MAX_DISTANCE] = 50.;
+        let entry = audio_control::engine::Entry { id: 0, weight: 1., interval: 0., dev: 0., next: f64::NEG_INFINITY };
+        phase.engine.sounds.push(audio_control::engine::Sound::load(&plain, vec![entry]));
+        let mut fx = [-1.; foley::STRIDE];
+        (fx[foley::CLASS], fx[foley::MATERIAL]) = (0., 0.);
+        (fx[foley::LEFT], fx[foley::RIGHT]) = (step_sound as f64, step_sound as f64);
+        phase.foley.push(fx);
+        // The soldier's record carries the craft's speed and no seat.
+        let mut row = [0.; r::STRIDE];
+        row[r::KIND] = k::SOLDIER as f64;
+        (row[r::ID], row[r::GENERATION], row[r::CLASS_ID]) = (20., 2., 1.);
+        (row[r::POSITION], row[r::VELOCITY], row[r::HEALTH]) = (4., 90., 100.);
+        receiver.set_test_row(0, row);
+        let mut history = History::new(Counts::default());
+        // Hidden in it, showing in it, and on foot again.
+        let shown = Hull { pilot_unit: Some(20), ..Hull::default() };
+        for (tick, hidden_crew, hulls) in [(1, vec![(20, 2)], Vec::new()), (2, Vec::new(), vec![shown]), (3, Vec::new(), Vec::new())] {
+            let aboard = tick != 3;
+            history.publish(&mut Frame { tick, hidden_crew, hulls, ..Frame::default() });
+            receiver.space = Some(std::mem::replace(&mut history, History::new(Counts::default())));
+            for _ in 0..12 {
+                step(&mut sound, &mut receiver);
+            }
+            let steps = sound.runtime.phase.engine.voices.iter().filter(|v| !v.done && v.sound == step_sound).count();
+            assert_eq!(steps == 0, aboard, "aboard {aboard}: {steps} steps");
+        }
+        let _ = std::fs::remove_file(path);
     }
 
     fn vo_active_or_queued(sound: &Sound, id: usize) -> bool {

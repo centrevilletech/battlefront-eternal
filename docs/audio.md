@@ -910,7 +910,8 @@ The 2004 control path, mixer, and movie muting are unchanged.
 - **Footsteps.** The player, other players and bots use the heights of the
   two feet on their animated bodies, including the player's hidden body in
   first person. Each soldier keeps a separate stride and surface. A missing
-  pose or a rig without both feet falls back to distance travelled. Steps
+  pose or a rig without both feet falls back to distance travelled. A
+  craft's crew makes no steps. Steps
   follow the soldier's position and the sound's own distance limit.
 - **Stealth field.** Switching on a stealth field plays its weapon's
   `FireSound` at the soldier, together with the weapon's fire clip on his
