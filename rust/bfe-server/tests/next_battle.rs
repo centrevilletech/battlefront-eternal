@@ -43,7 +43,10 @@ impl Service {
 
     /// `binary` serving `rotation` from the prepared `root`, with the rules of `config`.
     fn run(dir: PathBuf, root: &std::path::Path, rotation: &[&str], config: ServerConfig, binary: &std::ffi::OsStr) -> Self {
-        let game = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap();
+        // The service takes its game port for both protocols, so it has to be free in both.
+        let game = std::iter::repeat_with(|| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap())
+            .find(|address| TcpListener::bind(address).is_ok())
+            .unwrap();
         let admin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
         ServerConfig {
             data: root.to_string_lossy().into_owned(),

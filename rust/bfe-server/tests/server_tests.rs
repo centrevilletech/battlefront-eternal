@@ -3893,10 +3893,10 @@ impl StartupService {
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(100))
             .map_err(|e| e.to_string())?;
         stream
-            .set_read_timeout(Some(Duration::from_millis(100)))
+            .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         stream
-            .set_write_timeout(Some(Duration::from_millis(100)))
+            .set_write_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         let body = r#"{"action":"status"}"#;
         write!(stream, "POST /admin HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", token.trim(), body.len(), body)
