@@ -428,6 +428,7 @@ fn dying_walker_poses_death_clip_from_dying_clock_and_blends_from_last_alive_pos
             duration: FRAMES as f64 / 30.0,
         }),
         takeoff: None,
+        fins: None,
         gear_root: -1,
         flight: None,
         legs: None,

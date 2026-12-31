@@ -307,12 +307,7 @@ impl Hull {
         if dt > 0.0 {
             self.aim_seats(w, dt);
         }
-        self.pose_seat(self.seat_index, dt);
-        for i in 0..self.seats.len() {
-            if i != self.seat_index && self.crewed(i) {
-                self.pose_seat(i, dt);
-            }
-        }
+        self.pose_guns(dt);
         self.recoil_barrels(w);
         let p = self.pose_mut();
         let root = p.rig.root;
@@ -346,12 +341,7 @@ impl Hull {
         self.feel_legs(w, dt);
         self.apply_pose();
         self.pose_flight_gear();
-        self.pose_seat(self.seat_index, 0.0);
-        for i in 0..self.seats.len() {
-            if i != self.seat_index && self.crewed(i) {
-                self.pose_seat(i, 0.0);
-            }
-        }
+        self.pose_guns(0.0);
         self.recoil_barrels(w);
         let p = self.pose_mut();
         let root = p.rig.root;
@@ -367,12 +357,7 @@ impl Hull {
         self.place_root(1.0);
         self.apply_pose();
         self.pose_flight_gear();
-        self.pose_seat(self.seat_index, 0.0);
-        for i in 0..self.seats.len() {
-            if i != self.seat_index && self.crewed(i) {
-                self.pose_seat(i, 0.0);
-            }
-        }
+        self.pose_guns(0.0);
         self.recoil_barrels_at(now);
         let p = self.pose_mut();
         let root = p.rig.root;
@@ -559,15 +544,33 @@ impl Hull {
         }
     }
 
+    fn empty_gun(&self, i: usize) -> bool {
+        self.keep_guns && self.seats[i].lease.is_none() && !(self.driver && i == self.seat_index)
+    }
+
+    fn pose_guns(&mut self, dt: f64) {
+        if self.keep_guns {
+            for i in 0..self.seats.len() {
+                if self.empty_gun(i) { self.pose_seat(i, 0.0); }
+            }
+        }
+        if !self.empty_gun(self.seat_index) { self.pose_seat(self.seat_index, dt); }
+        for i in 0..self.seats.len() {
+            if i != self.seat_index && self.crewed(i) { self.pose_seat(i, dt); }
+        }
+    }
+
     /// poseSeat: a seat's turret node swung to its aim, and its
     /// aimers turned toward its target (a turn only with time, dt > 0).
     fn pose_seat(&mut self, i: usize, dt: f64) {
         let (aim_yaw, pitch) = (self.seats[i].aim_yaw, self.seats[i].pitch);
+        let empty = self.empty_gun(i);
         let human = self.is_human_seat(i);
         let seats = &self.seats; let driver = self.driver; let seat_index = self.seat_index;
         let p = self.pose.as_mut().unwrap();
         let root = p.rig.root;
         let turret = p.seats[i].turret;
+        if empty { p.seats[i].target = None; }
         let target = p.seats[i].target;
         if let Some(turret) = turret {
             let root_q = p.rig.tree.node(root).quaternion;
@@ -648,7 +651,7 @@ impl Hull {
                     a.yaw = 0.0;
                     a.pitch = clamp(math::atan2(v.y, hypot(v.x, v.z)), lo, hi);
                     a.in_limits = Some(true);
-                } else if dt > 0.0 {
+                } else if empty || dt > 0.0 {
                     let mut v;
                     let mut q = Quaternion::default();
                     if let Some(target) = target {
@@ -666,7 +669,8 @@ impl Hull {
                     }
                     let ([y0, y1], [p0, p1]) = (a.yaw_limits, a.pitch_limits);
                     let step = a.yaw_rate * dt;
-                    let mut yaw = a.yaw + clamp(angle(math::atan2(v.x, v.z) - a.yaw), -step, step);
+                    let want_yaw = math::atan2(v.x, v.z);
+                    let mut yaw = if empty { want_yaw } else { a.yaw + clamp(angle(want_yaw - a.yaw), -step, step) };
                     if a.wrap_yaw && yaw < 0.0 {
                         yaw += 2.0 * std::f64::consts::PI;
                     }
@@ -675,7 +679,7 @@ impl Hull {
                     } else {
                         math::atan2(v.y, hypot(v.x, v.z))
                     };
-                    let pitch = approach(a.pitch, want_pitch, a.pitch_rate * dt);
+                    let pitch = if empty { want_pitch } else { approach(a.pitch, want_pitch, a.pitch_rate * dt) };
                     a.in_limits = Some((y0 == y1 || (yaw >= y0 && yaw <= y1)) && (p0 == p1 || (pitch >= p0 && pitch <= p1)));
                     a.yaw = clamp(yaw, y0, y1);
                     a.pitch = clamp(pitch, p0, p1);

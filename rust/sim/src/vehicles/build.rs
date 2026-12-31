@@ -532,6 +532,7 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
         max_health,
         water_rule,
         water_depth,
+        keep_guns: src.swbf2 && !flying,
         hover_class: Some(class.hover.clone()),
         legs: if creature { None } else { class.legs.clone() },
         turn_speeds: class.turn_speeds,

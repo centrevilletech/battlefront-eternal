@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use bfe_sim::units::shapes::{arr, v3};
 use three::{Matrix4, Quaternion, Vector3};
 mod tethers;
+mod treads;
 const POOL: usize = 64;
 
 fn touches_triangles(positions: &[f32], indices: &[u32], point: [f64; 3], reach: f64) -> bool {
@@ -95,6 +96,25 @@ fn seat_aim(row: &[f64], mount: &[f64], seat_no: usize) -> [f64; 2] {
         [0.; 2]
     }
 }
+/// An empty gun's recorded aim on the hull as it is drawn. Its record is older than the
+/// hull the player drives ahead of the server: left there, the gun would swing on every turn.
+/// Both poses are yaw, tilt and roll.
+fn empty_aim(aim: [f64; 2], recorded: [f64; 3], drawn: [f64; 3]) -> [f64; 2] {
+    let frame = |[yaw, tilt, roll]: [f64; 3]| {
+        let mut q = Quaternion::default();
+        q.set_from_euler(&three::Euler::new(-tilt, yaw, roll, three::EulerOrder::YXZ));
+        q
+    };
+    let mut turn = frame(drawn);
+    turn.multiply(frame(recorded).invert());
+    bfe_sim::vehicles::hull::turned_aim(aim, &turn)
+}
+
+/// Every clip keeps its own frame count: the samples lie one track after another.
+fn load_clip(owner: &mut Vehicles, c: &bfe_content::clips::Clip, root_motion: bool) -> u32 {
+    owner.load_clip(c.frames_f64() as usize, c.fps, root_motion, c.tracks.iter().map(|n| *n as i32).collect(), c.data().to_vec())
+}
+
 fn array<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
     serde_json::from_value(v.clone()).map_err(|e| e.to_string())
 }
@@ -416,6 +436,7 @@ fn aimed_round(
 // Separating them avoids both object construction and class lookup on draw.
 struct Model {
     class_hash: u32,
+    belts: Vec<(usize, treads::Rates)>,
     // Each seat's turret node (its sounds' place) and top turn rate, rad/s.
     turret_seats: Vec<(Option<usize>, f64)>,
     guns: Vec<Vec<SeatGun>>,
@@ -429,6 +450,7 @@ struct Model {
     bounds: [f64; 6],
     contact: Option<(std::rc::Rc<[f32]>, Box<[u32]>)>,
     flying: bool,
+    keep_guns: bool,
     walking: bool,
     bike: bool,
     max_speed: f64,
@@ -480,12 +502,14 @@ struct Slot {
     // phase and blend as drawn.
     feet: Option<usize>,
     foot_generation: u32,
+    travel: treads::Travel,
     walk: [f64; 2],
     cable: Option<tethers::Cable>,
 }
 impl Slot {
     fn bind(&mut self, identity: (u32, u32)) {
         self.identity = Some(identity);
+        self.travel = Default::default();
         self.dying = false;
         self.kicks.fill(f64::NAN);
         self.pending_kicks.clear();
@@ -564,9 +588,9 @@ impl Hulls {
             let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
             let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
             let mut class_json = authored_json(&class.record);
-            if let Some(pairs) = swbf2_unit_pairs(content, defs.names.text(class.name)) {
-                overlay_swbf2_walker_cameras(&pairs, &mut class_json);
-            }
+            let pairs = swbf2_unit_pairs(content, defs.names.text(class.name)).unwrap_or_default();
+            overlay_swbf2_walker_cameras(&pairs, &mut class_json);
+            let wheels = treads::sections(&pairs);
             let records = rig_records(t, class, class_json)?;
             let nodes = records["nodes"].as_array().ok_or("invalid vehicle node records")?;
             let bones:Vec<_>=nodes[1..1+bone_count].iter().map(|node|{let p=node["pose"].as_array().unwrap();json!({"parent":node["parent"].as_i64().unwrap_or(-1)-1,"position":&p[..3],"quaternion":&p[3..7],"scale":&p[7..10],"bind":[p[3],p[4],p[5],p[6],p[0],p[1],p[2]]})}).collect();
@@ -601,7 +625,23 @@ impl Hulls {
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }
-            let admission = crate::static_scene::moving_props(bridge, content, textures, placements, shadow_cascades)?;
+            // Admission skips missing meshes and otherwise keeps part order.
+            let mut belts = Vec::new();
+            let mut programs = Vec::new();
+            if !wheels.is_empty() {
+                let released = crate::static_scene::keeps_released(content, &placements, shadow_cascades).is_some();
+                let meshes = placements.parts.iter().filter_map(|p| content.placed_mesh(&p.model, p.source));
+                for (i, mesh) in meshes.enumerate() {
+                    if let Some((rates, key)) = treads::bind(&mesh.material, &wheels, shadow_cascades, released) {
+                        belts.push((i, rates));
+                        programs.push(bridge.add_owned_program(&key)?);
+                    }
+                }
+            }
+            let mut admission = crate::static_scene::moving_props(bridge, content, textures, placements, shadow_cascades)?;
+            for (&(i, _), program) in belts.iter().zip(programs) {
+                admission.records[i][draw::REC_PROGRAM] = program as f64;
+            }
             if crate::loading_work::checkpoint().await {
                 bridge.r.core.state.reset();
             }
@@ -713,17 +753,18 @@ impl Hulls {
                 ("takeoff", "takeoff"),
             ] {
                 descriptor[key] = if let Some(c) = clips.as_ref().and_then(|c| c.get(name)) {
-                    let handle = owner.load_clip(
-                        c.frames_f64() as usize,
-                        c.fps,
-                        c.root_motion,
-                        c.tracks.iter().map(|n| *n as i32).collect(),
-                        c.data().to_vec(),
-                    );
+                    let handle = load_clip(&mut owner, c, c.root_motion);
                     json!({"handle":handle,"duration":c.duration})
                 } else {
                     Value::Null
                 };
+            }
+            if base == "hover" && content.family == bfe_family::GameFamily::Swbf2 {
+                if let Some(c) = bfe_content::vehicle_swbf2::hover_fins(&content.content.battle, defs.names.text(class.name), &t.rig) {
+                    let handle = load_clip(&mut owner, &c, false);
+                    descriptor["fins"] = json!({"handle":handle, "forward":motion.speed, "reverse":motion.reverse_speed,
+                        "strafe":motion.strafe_speed, "turn":motion.turn_rate});
+                }
             }
             let hover = if walking {
                 if animal {
@@ -770,6 +811,7 @@ impl Hulls {
             let weapon_count = guns.iter().map(Vec::len).sum();
             descriptors.push(descriptor);
             models.push(Model {
+                belts,
                 class_hash: audio_control::swbf2::zero_hash(defs.names.text(class.name)),
                 guns,
                 kick_count: kick_cursor,
@@ -788,6 +830,7 @@ impl Hulls {
                 contact: (!(walking && animal)).then(|| (t.shape.positions.clone(), t.shape.indices.clone().into_boxed_slice())),
                 flying,
                 walking,
+                keep_guns: !flying && content.family == bfe_family::GameFamily::Swbf2,
                 bike: defs.names.text(class.name).contains("speederbike"),
                 max_speed: motion.speed,
                 camera_blend: if flying && content.family == bfe_family::GameFamily::Swbf2 {
@@ -842,7 +885,7 @@ impl Hulls {
                     next_barrels: vec![0; m.weapon_count],
                     posed: false,
                     feet: foot,
-                    foot_generation: 0,
+                    foot_generation: 0, travel: Default::default(),
                     walk: [0.; 2],
                     cable: if m.has_tow {
                         Some(tethers::Cable::new(bridge, tow_program.unwrap())?)
@@ -1114,6 +1157,7 @@ impl Hulls {
                 slot.next_barrels.fill(0);
                 slot.posed = false;
                 slot.foot_generation = slot.foot_generation.wrapping_add(1);
+                slot.travel = Default::default();
                 if let Some(cable) = &mut slot.cable { cable.state = None; }
             }
             self.epoch = receiver.epoch;
@@ -1262,6 +1306,7 @@ impl Hulls {
             x[e::OUTPUT] = output as f64;
             s.health = row[r::HEALTH];
             s.boosting = false;
+            let mut poses = None;
             // Only the currently piloted qualified hull may use the private
             // continuation. All other hulls borrow Session's delayed sample.
             // The local result carries the solver's gait and gear as facts;
@@ -1272,6 +1317,12 @@ impl Hulls {
                     // Vehicle.present draws the solver's last two tick states
                     // at the input clock's fraction, including its walk cycle.
                     x[e::ALPHA] = prediction.alpha;
+                    let from = |then: Option<f64>, now: f64| {
+                        let then = then.unwrap_or(now);
+                        then + bfe_sim::vehicles::hull::angle(now - then) * prediction.alpha
+                    };
+                    poses = Some(([x[e::YAW], x[e::TILT], x[e::ROLL]],
+                        [from(p.tick_from_yaw, p.yaw), from(p.tick_from_tilt, p.tilt), from(p.tick_from_roll, p.roll)]));
                     let offset = prediction.offset();
                     let shifted = |v: [f64; 3]| [v[0] + offset[0], v[1] + offset[1], v[2] + offset[2]];
                     x[e::TICK_FROM..e::TICK_FROM + 3].copy_from_slice(&shifted(p.tick_from.unwrap_or(p.position)));
@@ -1301,6 +1352,9 @@ impl Hulls {
             // Retain the same presented motion facts for VehicleCamera.
             // The camera must not infer velocity from its own eased pose.
             s.velocity.copy_from_slice(&x[e::VELOCITY..e::VELOCITY + 3]);
+            if !m.belts.is_empty() && !s.dying {
+                s.travel.advance(s.velocity, x[e::YAW], x[e::TILT], dt);
+            }
             s.flight_frame.copy_from_slice(&x[e::QUATERNION..e::QUATERNION + 4]);
             let start = self.owner.slot_seats(s.rig, 0);
             let held = receiver.vehicle_seats(key.0, key.1);
@@ -1308,8 +1362,12 @@ impl Hulls {
                 let x = &mut self.owner.stream_in[start + seat_no * seat::STRIDE..][..seat::STRIDE];
                 x.fill(0.);
                 x[seat::HELD] = ((held >> seat_no) & 1) as f64;
-                x[seat::POSE] = x[seat::HELD];
-                [x[seat::AIM_YAW], x[seat::PITCH]] = seat_aim(row, mount, seat_no);
+                x[seat::POSE] = f64::from(x[seat::HELD] != 0. || m.keep_guns && m.guns.get(seat_no).is_some_and(|g| !g.is_empty()));
+                let mut aim = seat_aim(row, mount, seat_no);
+                if let Some((recorded, drawn)) = poses.filter(|_| m.keep_guns && x[seat::HELD] == 0.) {
+                    aim = empty_aim(aim, recorded, drawn);
+                }
+                [x[seat::AIM_YAW], x[seat::PITCH]] = aim;
             }
             if prediction.identity == Some((row[r::ID], row[r::GENERATION])) && m.seats > 0 {
                 let aim = match m.views.first() {
@@ -1763,6 +1821,10 @@ impl Hulls {
                     continue;
                 }
                 let mut row = *template;
+                if let Some((_, rates)) = m.belts.iter().find(|(i, _)| *i == part) {
+                    let time = bridge.r.core.input[bfe_render::cameras::layout::shader_frame::TIME];
+                    s.travel.apply(*rates, time, &mut row);
+                }
                 let(id,generation)=s.identity.unwrap_or((0,0));row[draw::REC_MOTION_ID]=12884901888.+id as f64;row[draw::REC_MOTION_GENERATION]=generation as f64;row[draw::REC_MOTION_PART]=part as f64;
                 row[draw::REC_WORLD..draw::REC_WORLD + 16].copy_from_slice(root);
                 let mut inverse = Matrix4::default();
@@ -1904,6 +1966,19 @@ fn walker_feet(
 #[cfg(test)]
 mod heading_tests {
     use super::*;
+
+    #[test]
+    fn a_clip_goes_to_the_pose_owner_with_its_own_frame_count() {
+        // The owner refuses samples that do not fill the frames of every track.
+        for frames in [9, 10] {
+            let clip = bfe_content::clips::Clip {
+                name: "fins".into(), fps: 30., frames: bfe_content::Value::Number(frames as f64), tracks: vec![1., 2.],
+                floats: vec![0.; 2 * frames * 7].into(), start: 0, end: 2 * frames * 7,
+                duration: 1., root_motion: false, stride: 0., speed: 0.,
+            };
+            load_clip(&mut Vehicles::new(), &clip, false);
+        }
+    }
 
     #[test]
     fn other_pilots_gear_follows_the_replicated_flight_state() {
@@ -2108,6 +2183,24 @@ mod heading_tests {
     }
 
     #[test]
+    fn an_empty_gun_stays_put_on_the_hull_its_driver_turns_ahead_of_the_server() {
+        use bfe_sim::vehicles::pose::aim_vector;
+        let local = |aim: [f64; 2], [yaw, tilt, roll]: [f64; 3]| {
+            let mut q = Quaternion::default();
+            q.set_from_euler(&three::Euler::new(-tilt, yaw, roll, three::EulerOrder::YXZ));
+            let mut dir = aim_vector(aim[0], aim[1]);
+            dir.apply_quaternion(q.invert());
+            dir
+        };
+        let (recorded, drawn, aim) = ([3.05, 0.1, -0.2], [-3.03, -0.05, 0.12], [2.4, 0.2]);
+        let shown = empty_aim(aim, recorded, drawn);
+        assert!(local(shown, drawn).distance_to_squared(&local(aim, recorded)) < 1e-18);
+        assert!(local(aim, drawn).distance_to_squared(&local(aim, recorded)) > 1e-3);
+        let still = empty_aim(aim, recorded, recorded);
+        assert!((still[0] - aim[0]).abs() < 1e-12 && (still[1] - aim[1]).abs() < 1e-12);
+    }
+
+    #[test]
     fn a_hull_without_a_mount_sample_leans_by_its_decoded_codes() {
         // A parked Kashyyyk tank's record: tilt code -1617 is about 9 degrees nose down, not -1617 radians
         // (about 93 degrees once wrapped, which stood it on its tail).
@@ -2157,7 +2250,7 @@ mod heading_tests {
             rig: 0, model: 0, identity: None, active: true, skin: Vec::new(), dying: false,
             velocity: [0.; 3], flight_frame: [0., 0., 0., 1.], health: 1., boosting: false,
             kicks: Vec::new(), pending_kicks: Vec::new(), next_barrels: Vec::new(), posed: false,
-            feet: Some(0), foot_generation: 0, walk: [0.; 2], cable: None,
+            feet: Some(0), foot_generation: 0, travel: Default::default(), walk: [0.; 2], cable: None,
         }
     }
 
@@ -2538,7 +2631,7 @@ pub(super) mod recoil_tests {
             }],
         ];
         let model = Model {
-            class_hash: 1,
+            class_hash: 1, belts: Vec::new(),
             turret_seats: vec![(None, 2.), (Some(4), 2.)],
             guns,
             kick_count: 3,
@@ -2551,6 +2644,7 @@ pub(super) mod recoil_tests {
             bounds: [-2., 0., -2., 2., 3., 2.],
             contact: None,
             flying: false,
+            keep_guns: false,
             walking: false,
             bike: false,
             max_speed: 10.,
@@ -2572,7 +2666,7 @@ pub(super) mod recoil_tests {
                 rig, model: 0, identity: None, active: false, skin: vec![0.; 5 * 16], dying: false,
                 velocity: [0.; 3], flight_frame: [0., 0., 0., 1.], health: 100., boosting: false,
                 kicks: vec![f64::NAN; 3], pending_kicks: Vec::with_capacity(PENDING_KICKS),
-                next_barrels: vec![0; 2], posed: false, feet: None, foot_generation: 0, walk: [0.; 2], cable: None,
+                next_barrels: vec![0; 2], posed: false, feet: None, foot_generation: 0, travel: Default::default(), walk: [0.; 2], cable: None,
             });
         }
         let hulls = Hulls {
@@ -2932,11 +3026,11 @@ pub(super) mod recoil_tests {
             let mut owner = Box::new(Vehicles::new());
             let rig = owner.add_rig(array(&descriptor).unwrap());
             let model = Model {
-                class_hash: 1, turret_seats: vec![(None, 2.); seats.len()], guns, kick_count: kick_cursor,
+                class_hash: 1, belts: Vec::new(), turret_seats: vec![(None, 2.); seats.len()], guns, kick_count: kick_cursor,
                 weapon_count, rows: Vec::new(), culled: Vec::new(),
                 inverses: inverses.into_iter().map(|elements| Matrix4 { elements }).collect(),
                 walk_length: 0., views: Vec::new(), bounds: [-2., 0., -2., 2., 3., 2.], contact: None,
-                flying: false, walking: false, bike: false, max_speed: 10., camera_blend: 0.,
+                flying: false, keep_guns: false, walking: false, bike: false, max_speed: 10., camera_blend: 0.,
                 seats: seats.len(), tow_node: None, has_tow: false, rider: Vec::new(), hover: 0.,
                 death_span: 0., fx: None, feet: None, walker_body: None,
             };
@@ -2948,7 +3042,7 @@ pub(super) mod recoil_tests {
                     rig, model: 0, identity: None, active: false, skin: vec![0.; inv_count * 16], dying: false,
                     velocity: [0.; 3], flight_frame: [0., 0., 0., 1.], health: 100., boosting: false,
                     kicks: vec![f64::NAN; kick_cursor], pending_kicks: Vec::with_capacity(PENDING_KICKS),
-                    next_barrels: vec![0; weapon_count], posed: false, feet: None, foot_generation: 0,
+                    next_barrels: vec![0; weapon_count], posed: false, feet: None, foot_generation: 0, travel: Default::default(),
                     walk: [0.; 2], cable: None,
                 }],
                 bound: Index::new(8), visible: 0, refused: 0, census: false, census_tick: 0,

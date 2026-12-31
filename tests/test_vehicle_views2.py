@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 from extract import rig_parts
-from extract_swbf2 import _craft_rig_models
+from extract_swbf2 import _craft_rig_models, name_only_tracks
 from zero_hash import crc
 from xform import IDENTITY
 import zero_fp2 as fp
@@ -40,6 +40,39 @@ class VehicleViews(unittest.TestCase):
         previous = output.getvalue()
         self.assertEqual(_craft_rig_models(units, models, {"sled": hull()}, banks), ["sled"])
         self.assertEqual(output.getvalue(), previous)
+
+    def test_only_materials_a_wheel_section_moves_keep_their_names(self):
+        units = {"tank": {"model": "Sled", "properties": [["WheelSection", "1"], ["WheelTexture", "Belt "]]},
+                 "twin": {"model": "sled", "properties": [["80841697", "belt_b"]]},
+                 "bike": {"model": "bike", "properties": [["MaxSpeed", "1"]]}, "bare": {}}
+        rigs = {"sled": [{"materialName": n} for n in ("belt", "belt_b", "paint")] + [{"texture": "belt"}],
+                "bike": [{"materialName": "belt"}]}
+        name_only_tracks(units, rigs)
+        self.assertEqual(rigs, {"sled": [{"materialName": "belt"}, {"materialName": "belt_b"}, {}, {"texture": "belt"}],
+                                "bike": [{}]})
+
+    def test_a_generation_step_repeats_only_armies_with_unnamed_tracks(self):
+        from zero_mission2 import PREPARED_VERSION, side_current, tracks_unnamed
+        with tempfile.TemporaryDirectory() as folder:
+            side = Path(folder)
+
+            def prepared(key, part):
+                (side / "units.json").write_text(json.dumps({"units": {"tank": {"properties": [[key, "belt"]]}, "man": {}}}))
+                (side / "craftrigs.json").write_text(json.dumps({"models": {"sled": {"bones": [], "parts": [part]}}}))
+                return tracks_unnamed(side)
+
+            self.assertTrue(prepared("WheelTexture", {"texture": "belt"}))
+            self.assertTrue(prepared("80841697", {"texture": "belt"}))
+            with patch("zero_normalize2.side_products_current", return_value=True) as products:
+                self.assertFalse(side_current(side, PREPARED_VERSION - 1))
+                self.assertTrue(side_current(side, PREPARED_VERSION), "a complete library stays playable")
+                self.assertFalse(prepared("WheelTexture", {"texture": "belt", "materialName": "belt"}))
+                self.assertTrue(side_current(side, PREPARED_VERSION - 1))
+                products.return_value = False
+                self.assertFalse(side_current(side, PREPARED_VERSION))
+            self.assertFalse(prepared("MaxSpeed", {"texture": "belt"}))
+            (side / "craftrigs.json").unlink()
+            self.assertFalse(tracks_unnamed(side), "an army with no rigs has nothing to name")
 
     def test_shared_vertices_stay_on_their_own_joint(self):
         part = {"positions": [(i, 0, 0) for i in range(4)], "normals": [(0, 1, 0)] * 4,

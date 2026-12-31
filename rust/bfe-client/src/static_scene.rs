@@ -552,22 +552,28 @@ pub(crate) fn moving_props(
     if !swbf2_moving_parts(content.family) {
         return props(bridge, content, textures, placed, cascades, false);
     }
-    // A model takes the 2005 drawing whole or keeps the released one whole. A part whose
-    // material was resolved without a 2005 surface, or for whose surface the catalog has no
-    // 2005 program, has only the released drawing: no battle is refused for one.
-    let unfit = placed.parts.iter().find_map(|part| {
+    if let Some((model, reason)) = keeps_released(content, &placed, cascades) {
+        note_released(model, &reason);
+        return props(bridge, content, textures, placed, cascades, false);
+    }
+    props_swbf2(bridge, content, textures, placed, cascades, false, &Default::default())
+}
+
+/// The first model of a 2005 battle's `placed` that keeps the released drawing, and why.
+/// A model takes the 2005 drawing whole or keeps the released one whole. A part whose
+/// material was resolved without a 2005 surface, or for whose surface the catalog has no
+/// 2005 program, has only the released drawing: no battle is refused for one.
+pub(crate) fn keeps_released<'a>(
+    content: &BattleContent, placed: &'a bfe_content_native::placed::Placements, cascades: usize,
+) -> Option<(&'a str, String)> {
+    placed.parts.iter().find_map(|part| {
         let mesh = placed_part(content, &part.model, part.source)?;
         if mesh.material.extended.is_none() {
             return Some((part.model.as_str(), "its material has no 2005 surface".to_string()));
         }
         let baked = part.colours.as_deref().is_some_and(|colours| !colours.light.is_empty());
         prop_key_extended(&mesh.material, cascades, true, false, baked).err().map(|reason| (part.model.as_str(), reason))
-    });
-    if let Some((model, reason)) = unfit {
-        note_released(model, &reason);
-        return props(bridge, content, textures, placed, cascades, false);
-    }
-    props_swbf2(bridge, content, textures, placed, cascades, false, &Default::default())
+    })
 }
 
 /// Says once which model of a 2005 battle keeps the released drawing, and why (a rig's parts

@@ -10,6 +10,37 @@ by class. Manual roll and roll lock are available only in Battlefront II.
 Imported meshes, seats, hardpoints, weapons and collision geometry remain
 assets.
 
+## Changing ground vehicle seats
+
+In Battlefront II an armed ground seat keeps its own aim when its occupant
+leaves. An empty gun rides with the hull as it turns, pitches and banks.
+The next occupant takes that direction. A hull steers to its driver's
+heading, so a new driver keeps the gun's elevation and starts along the
+hull. Steering and pending mouse input still end with the old driver. Each
+viewer poses an empty gun directly from the seat angles, within each
+barrel's limits. On the hull a player drives, those angles turn with the
+hull as it is drawn. Target convergence and turn lag apply while the gun
+is manned.
+
+## Hover fins
+
+A Battlefront II hover with a `FinAnimation` of nine poses uses the clip in
+its side's animation bank. A clip can hold its last pose twice. Its forward and reverse motion selects a row
+either side of neutral. Strafing and turning blend the poses across the
+row. The client estimates both inputs from motion so passengers and
+observers can see the same response. The fin clip leaves gun and barrel
+nodes to the seat controls.
+
+## Moving tracks
+
+Battlefront II vehicle rigs keep the material names used by `WheelTexture`.
+Two tracks can use the same image and move independently. No other material
+name is written, so only a side whose vehicles have wheel sections
+changes. Each wheel section scales signed travel along the hull and its
+change in heading into texture offsets. Each drawn vehicle keeps its own offsets when stopped. An army
+prepared before the names were kept draws its tracks still. The next step
+of the preparation's generation repeats just those armies.
+
 ## Flight model
 
 Aircraft integrate at 60 Hz and render interpolated position and quaternion;
@@ -1379,7 +1410,8 @@ constructs its hulls as a 2004 battle does, after the 2005 props' bodies.
   the same rules the 2004 import follows (the earliest value of a setting wins, a seat's camera and aim keys are
   replaced by later ones). A hover's springs come from its `AddSpringBody` keys. A walker's leg pairs, the
   bottom of each foot, its dying (the death clip's length and the effects played over it) and its final blast
-  come from its keys and its model's primitives; its clips come from its side's animation bank.
+  come from its keys and its model's primitives. Each side's animation bank supplies its walkers' clips
+  and the `takeoff` clip that moves a terrain flyer's landing gear and S-foils.
 - A `CHUNKSECTION` only says which piece of debris the `Chunk*` keys after it describe. A hover's or walker's
   other keys count wherever they stand: a class may name its speed, camera, legs and weapons after its debris.
 - A map with no terrain (the mesh worlds such as Mygeeto and Utapau) still fields its hulls here. The flyers and

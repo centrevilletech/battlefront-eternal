@@ -70,6 +70,21 @@ class Swbf2ReaderTests(unittest.TestCase):
         self.assertEqual(rig([b"hand", b"Arm", b"arm"], b"Arm"), (3., 1))
         self.assertEqual(rig([b"hand", b"Arm", b"arm"], b"ARM"), (1., -1))
 
+    def test_rig_keeps_distinct_moving_materials_on_a_shared_texture(self):
+        from extract import write_meshes
+
+        def belt(name):
+            data = (chunk(b"MNAM", name + b"\0") + chunk(b"TNAM", bytes(4) + b"shared\0")
+                    + chunk(b"IBUF", struct.pack("<I3H", 3, 0, 1, 2))
+                    + chunk(b"VBUF", struct.pack("<III", 3, 12, zero_model.POS) + bytes(36)))
+            part = zero_model.parse_segment(data, 0, len(data), None, swbf2=True)
+            return dict(part, local_positions=part["positions"], local_normals=part["normals"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            rows = write_meshes({"rig": [belt(b"left"), belt(b"right")]}, ["rig"], Path(directory),
+                                "craftrigs", local=True, swbf2=True)["rig"]
+        self.assertEqual([(r["texture"], r.get("materialName")) for r in rows], [("shared", "left"), ("shared", "right")])
+
     def test_actor_override_channels_follow_material_names_in_part_order(self):
         from extract import write_actor
 

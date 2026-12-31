@@ -2616,6 +2616,19 @@ def selected_side_classes(data, sections, requests, catalog, *, whole=False):
     return selected, via_package
 
 
+def name_only_tracks(defs, rigs):
+    """Keep a rig part's material name only where a wheel section of its class moves that material."""
+    moving = {}
+    for unit in defs.values():
+        for key, value in unit.get("properties") or ():
+            if key.lower() in ("wheeltexture", f"{fnv1a('WheelTexture'):08x}"):
+                moving.setdefault((unit.get("model") or "").lower(), set()).add(value.strip().lower())
+    for model, parts in rigs.items():
+        for part in parts:
+            if part.get("materialName") not in moving.get(model, ()):
+                part.pop("materialName", None)
+
+
 def _craft_rig_models(defs, models, skeletons, animation_banks):
     """Only bind named model skeletons. A bank name or a root node is not a model alias."""
     banks = {k.lower(): v for k, v in animation_banks.items()}
@@ -2870,6 +2883,7 @@ def extract_side_swbf2(side, units, shared, manifest=None, *, whole=False):
         rigged = {m: rig_parts(folded_models[m], folded_skeletons[m], keep_hard_skin=True)
                   for m in craft_models}
         rig_records = write_meshes(rigged, craft_models, out, "craftrigs", local=True, swbf2=True)
+        name_only_tracks(defs, rig_records)
         for m, parts in rigged.items():
             for part, record in zip(parts, rig_records.get(m, [])):
                 if part.get("bone") is None and part.get("joints"):
