@@ -28,7 +28,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::files::read_file;
-use crate::layout::family_dir;
+use crate::layout::{enhanced_stream, family_dir, is_enhanced_stream};
 use crate::mods::{ModFileAction, ModKind, ModOptionScope, ModRecord, SHADER_PATCH_LOOK_FILE};
 use crate::mods_changes::{ModChanges, CHANGES_FILE};
 use crate::value::{Object as JsObject, Value as JsValue};
@@ -1083,6 +1083,7 @@ fn build_overlay(
         .cloned()
         .collect();
     link_base(base_family, &work_family, family, map, menus, &library_enhanced, &stream_owner)?;
+    sound.link_library_streams(&work_family, &library_enhanced)?;
     sound.link_shared_voices(&work_family)?;
 
     // On a map of the library the last layer making the map over plays its world: its manifests of
@@ -1466,19 +1467,24 @@ struct Version {
 
 impl Version {
     /// The file `rel` (relative to the bank's folder) this version plays: its own, else the library's.
+    /// Each looks for a stream in the bank's folder and then among those its banks share.
     fn file(&self, rel: &str, allow_library: bool) -> Option<PathBuf> {
         if !is_safe_rel_path(rel) {
             return None;
         }
-        let own = self.folder.join(rel);
-        if own.is_file() {
-            return Some(own);
-        }
-        if !allow_library {
-            return None;
-        }
-        let library = self.library.as_ref()?.join(rel);
-        library.is_file().then_some(library)
+        let find = |folder: &Path| Some(folder.join(rel)).filter(|path| path.is_file()).or_else(|| enhanced_stream(folder, rel));
+        find(&self.folder).or_else(|| find(self.library.as_deref().filter(|_| allow_library)?))
+    }
+
+    /// The files of its streams' segments, as the manifest names them.
+    fn stream_files(&self) -> impl Iterator<Item = &str> {
+        let streams = self.manifest.get("streams").and_then(Value::as_object).into_iter().flatten();
+        streams
+            .filter_map(|(_, segments)| segments.as_object())
+            .flat_map(Map::values)
+            .filter_map(|segment| segment.get("files")?.as_object())
+            .flat_map(Map::values)
+            .filter_map(Value::as_str)
     }
 
     /// The streams the version names, lower case.
@@ -1554,6 +1560,37 @@ impl Sound<'_> {
                 {
                     let encoded = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
                     write_new_file(&work.join(format!("{rel}.json")), &encoded)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The shared streams of the banks that stay as the library has them. (A bank put together item
+    /// by item has its streams in its own folder, taken before these.)
+    fn link_library_streams(&self, work_family: &Path, banks: &BTreeSet<String>) -> Result<(), String> {
+        let enhanced = work_family.join("audio/enhanced");
+        for bank in banks {
+            let Some(name) = self.library_folders.get(bank) else { continue };
+            let dest = enhanced.join(name);
+            if !dest.join("manifest.json").is_file() {
+                continue;
+            }
+            let Some(version) = self.library_version(bank) else { continue };
+            for rel in version.stream_files() {
+                if !is_enhanced_stream(rel) || dest.join(rel).is_file() || enhanced.join(rel).is_file() {
+                    continue;
+                }
+                let Some(source) = version.file(rel, false) else { continue };
+                next_file()?;
+                let target = enhanced.join(rel);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+                }
+                if fs::hard_link(source, &target).is_err() {
+                    // Never copied across drives: the bank's Classic sound plays instead.
+                    let _ = fs::remove_dir_all(&dest);
+                    break;
                 }
             }
         }

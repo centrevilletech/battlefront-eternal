@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::archive::hardlink_key;
 use crate::busy;
 use crate::prepare::PREPARED_OUTPUTS;
+use crate::sound_health;
 use crate::swbf2_tree::{self, Swbf2Record};
 
 /// Prefix for sibling staging folders created beside a content root during a
@@ -1674,7 +1675,17 @@ pub fn discard_staging(stage_dir: &Path) -> bool {
         eprintln!("game content: kept {} (its core is done; the next start finishes it)", stage_dir.display());
         return false;
     }
-    busy::remove_dir_all(stage_dir).is_ok()
+    discard_with_records(stage_dir, sound_health::records_dir().as_deref())
+}
+
+/// Removes `stage_dir` and the tools' records in `records` of the sound verified in it.
+fn discard_with_records(stage_dir: &Path, records: Option<&Path>) -> bool {
+    let keys = [GameFamily::Swbf1, GameFamily::Swbf2].map(|family| sound_health::key(&family_dir(stage_dir, family)));
+    let removed = busy::remove_dir_all(stage_dir).is_ok();
+    if let Some(records) = records.filter(|_| removed) {
+        keys.iter().flatten().for_each(|key| sound_health::forget(records, key));
+    }
+    removed
 }
 
 fn staging_in_use(path: &Path) -> bool {
@@ -1732,10 +1743,28 @@ pub fn commit_staged_family(
     family: GameFamily,
     tools_dir: Option<&Path>,
 ) -> Result<(), String> {
+    commit_staged_with_record(stage_dir, content_root, family, tools_dir, sound_health::records_dir().as_deref())
+}
+
+/// [`commit_staged_family`], the tools' records of verified sound being in `records`: the staged
+/// folder's becomes the library's once the swap is done, and only then.
+fn commit_staged_with_record(
+    stage_dir: &Path,
+    content_root: &Path,
+    family: GameFamily,
+    tools_dir: Option<&Path>,
+    records: Option<&Path>,
+) -> Result<(), String> {
+    // Named by the folder's path, which the swap ends.
+    let staged = sound_health::key(&family_dir(stage_dir, family));
     match family {
         GameFamily::Swbf1 => commit_staged_swbf1(stage_dir, content_root, tools_dir),
         GameFamily::Swbf2 => commit_staged_swbf2(stage_dir, content_root, tools_dir),
+    }?;
+    if let (Some(records), Some(staged), Some(live)) = (records, staged, sound_health::key(&family_dir(content_root, family))) {
+        sound_health::hand_over(records, &staged, &live);
     }
+    Ok(())
 }
 
 fn commit_staged_swbf1(
@@ -2267,6 +2296,54 @@ mod tests {
         cleanup_stale_staging(&live);
         assert!(!leftover.exists());
 
+        let _ = fs::remove_dir_all(&outer);
+    }
+
+    /// The tools' record of verified sound is named by the folder's path: it follows a rebuilt
+    /// library into place, whole, and only when the library does.
+    #[test]
+    fn the_record_of_verified_sound_follows_a_library_that_is_swapped_in() {
+        let ver = checkout_content_version().unwrap();
+        let tools = swbf2_tree::swbf2_tools(None).unwrap();
+        let outer = temp_root("health");
+        let live = outer.join("game-data");
+        let records = outer.join("records");
+        fs::create_dir_all(&records).unwrap();
+        write_invented_swbf1(&live, &ver, true);
+        write_invented_swbf2(&live, &tools, tools.generation, true);
+        let record = |root: &Path, family| records.join(format!("{}.json", sound_health::key(&family_dir(root, family)).unwrap()));
+        let commit = |stage: &Path, family| commit_staged_with_record(stage, &live, family, None, Some(&records));
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let other = if family == GameFamily::Swbf1 { GameFamily::Swbf2 } else { GameFamily::Swbf1 };
+            let of_live = record(&live, family);
+            fs::write(&of_live, "the old library's").unwrap();
+            fs::write(record(&live, other), "the other game's").unwrap();
+
+            // A rebuild that is refused leaves both records, until it is thrown away.
+            let refused = create_staging_dir(&live, family).unwrap();
+            fs::create_dir_all(family_dir(&refused, family)).unwrap();
+            let of_refused = record(&refused, family);
+            fs::write(&of_refused, "a refused rebuild's").unwrap();
+            assert!(commit(&refused, family).is_err());
+            assert_eq!(fs::read_to_string(&of_live).unwrap(), "the old library's");
+            assert!(of_refused.is_file());
+            assert!(discard_with_records(&refused, Some(&records)));
+            assert!(!of_refused.exists() && of_live.is_file());
+
+            let stage = create_staging_dir(&live, family).unwrap();
+            match family {
+                GameFamily::Swbf1 => write_invented_swbf1(&stage, &ver, true),
+                GameFamily::Swbf2 => write_invented_swbf2(&stage, &tools, tools.generation, true),
+            }
+            let of_stage = record(&stage, family);
+            // Verdicts and what is to be tried again later, as the tools wrote them.
+            let body = r#"{"version":2,"streams":{"streams/s/1.opus":[1,2,"ok"]},"retryEnhanced":{"after":5,"free":6,"reason":"x"}}"#;
+            fs::write(&of_stage, body).unwrap();
+            commit(&stage, family).unwrap();
+            assert_eq!(fs::read_to_string(&of_live).unwrap(), body);
+            assert!(!of_stage.exists());
+            assert_eq!(fs::read_to_string(record(&live, other)).unwrap(), "the other game's");
+        }
         let _ = fs::remove_dir_all(&outer);
     }
 

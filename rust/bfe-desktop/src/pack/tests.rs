@@ -203,6 +203,47 @@ fn both_games_go_in_one_pack_and_come_back_with_their_links() {
     assert_eq!(before, after);
 }
 
+/// Enhanced sound whose battles share each stream, and a library made before with a link of it for
+/// each battle: a pack brings back either as it was, links and all, and each battle its stream.
+#[test]
+fn enhanced_streams_come_back_whether_the_battles_share_them_or_have_links() {
+    use bfe_content::layout::enhanced_stream;
+    let key = |path: &Path| crate::archive::hardlink_key(path, &fs::metadata(path).unwrap());
+    let file = "streams/era_vo/0xa1.opus";
+    for linked in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = tools_dir(&tmp.path().join("tools"), 8);
+        let root = tmp.path().join("content");
+        both_games(&root);
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let enhanced = family_dir(&root, family).join("audio/enhanced");
+            fs::create_dir_all(enhanced.join("streams/era_vo")).unwrap();
+            fs::write(enhanced.join(file), family.as_str().repeat(9000)).unwrap();
+            for battle in ["zz1", "zz2"] {
+                fs::create_dir_all(enhanced.join(battle).join("streams/era_vo")).unwrap();
+                fs::write(enhanced.join(battle).join("manifest.json"), json!({"streams": {"era_vo": {"0xa1": {"files": {"1ch": file}}}}}).to_string()).unwrap();
+                if linked {
+                    fs::hard_link(enhanced.join(file), enhanced.join(battle).join(file)).unwrap();
+                }
+            }
+        }
+        let pack = tmp.path().join("both.bfepack");
+        export_pack_with_progress(&root, &GameFamily::ALL, &pack, Some(&tools), nothing).unwrap();
+        let dest = import_pack_with_progress(&pack, &tmp.path().join("imports"), None, Some(&tools), nothing).unwrap().content_dir;
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let (before, after) = (family_dir(&root, family).join("audio/enhanced"), family_dir(&dest, family).join("audio/enhanced"));
+            assert_eq!(snapshot(&after), snapshot(&before), "{family:?}, linked {linked}");
+            for battle in ["zz1", "zz2"] {
+                let played = enhanced_stream(&after.join(battle), file).unwrap();
+                assert_eq!(played, if linked { after.join(battle).join(file) } else { after.join(file) });
+                assert_eq!(fs::read_to_string(&played).unwrap(), family.as_str().repeat(9000));
+                assert_eq!(key(&played).is_some(), linked);
+                assert_eq!(key(&played), key(&after.join(file)), "one file on the disk");
+            }
+        }
+    }
+}
+
 #[test]
 fn released_importers_decline_a_pack_of_both_games_and_write_nothing() {
     let tmp = tempfile::tempdir().unwrap();

@@ -38,6 +38,24 @@ pub fn family_dir(root: &Path, family: GameFamily) -> PathBuf {
     }
 }
 
+/// Whether `file`, as an Enhanced sound manifest names it, is a stream's: `streams/<stream>/<file>`
+/// and nothing that leads out of the folder it is looked up in.
+pub fn is_enhanced_stream(file: &str) -> bool {
+    let plain = |part: Option<&str>| part.is_some_and(|name| !matches!(name, "" | "." | "..") && !name.contains(['\\', ':']));
+    let mut parts = file.split('/');
+    parts.next() == Some("streams") && plain(parts.next()) && plain(parts.next()) && parts.next().is_none()
+}
+
+/// The stream `file` that the manifest of an Enhanced bank (`audio/enhanced/<bank>`) names: the
+/// bank's own, as preparations linked one into each bank's folder, else the one all the banks of
+/// `audio/enhanced` share. None when neither is there.
+pub fn enhanced_stream(bank: &Path, file: &str) -> Option<PathBuf> {
+    if !is_enhanced_stream(file) {
+        return None;
+    }
+    [Some(bank), bank.parent()].into_iter().flatten().map(|folder| folder.join(file)).find(|path| path.is_file())
+}
+
 /// Formats [`family_dir`] for the target platform's path conventions (`BFE_CONTENT_DIR`).
 ///
 /// For `GameFamily::Swbf1`, returns `root` unchanged. For `GameFamily::Swbf2` on
@@ -187,5 +205,25 @@ mod tests {
         fs::write(flat.join(".prepare.json"), "{\"family\":\"swbf2\"}").unwrap();
         assert!(!is_swbf2_marked_dir(&flat));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_enhanced_stream_is_the_banks_own_before_the_shared_one_and_never_outside() {
+        let dir = std::env::temp_dir().join(format!("bfe-layout-stream-{}", std::process::id()));
+        let bank = dir.join("enhanced/qq1cw");
+        let (own, shared) = (bank.join("streams/vo/1.opus"), dir.join("enhanced/streams/vo/1.opus"));
+        for path in [&own, &shared, &dir.join("enhanced/secret.opus")] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        assert_eq!(enhanced_stream(&bank, "streams/vo/1.opus"), Some(own.clone()));
+        fs::remove_file(own).unwrap();
+        assert_eq!(enhanced_stream(&bank, "streams/vo/1.opus"), Some(shared));
+        assert_eq!(enhanced_stream(&bank, "streams/vo/2.opus"), None);
+        for bad in ["", "streams", "streams/1.opus", "streams//1.opus", "streams/../secret.opus", "streams/vo/..", "../secret.opus",
+                    "streams/vo/../../secret.opus", "/streams/vo/1.opus", "streams\\vo/1.opus", "streams/c:/1.opus", "samples/vo/1.opus"] {
+            assert!(!is_enhanced_stream(bad) && enhanced_stream(&bank, bad).is_none(), "{bad}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

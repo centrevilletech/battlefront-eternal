@@ -18,6 +18,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bfe_content::layout::{enhanced_stream, is_enhanced_stream};
 use bfe_content::mods::{ModMission, ModRecord};
 use bfe_family::GameFamily;
 use serde::Deserialize;
@@ -573,6 +574,12 @@ pub(crate) fn fill_from_library(dir: &Path, base: &Path, family: GameFamily, mis
             strip_streams(&dir.join("audio/enhanced").join(bank).join("manifest.json"), &sound.streams)?;
         }
     }
+    for bank in &sound.enhanced {
+        if cancel.is_cancelled() {
+            return Err(CANCELLED_MSG.to_string());
+        }
+        counts.0 += link_shared_streams(&dir.join("audio/enhanced"), &base.join("audio/enhanced"), bank)?;
+    }
     bfe_content::mods_changes::ModChanges::compute(dir, base, &own).write(dir)?;
     Ok(counts)
 }
@@ -589,6 +596,8 @@ struct OwnSound {
     manifests: BTreeSet<String>,
     /// Streams the mod has its own version of.
     streams: BTreeSet<String>,
+    /// The Enhanced streams of the mod's own that its banks share (`streams/<stream>/<file>`).
+    shared: BTreeSet<String>,
 }
 
 impl OwnSound {
@@ -603,7 +612,9 @@ impl OwnSound {
                     }
                 }
             } else if let Some(rest) = lower.strip_prefix("audio/enhanced/") {
-                if let Some((bank, file)) = rest.split_once('/') {
+                if is_enhanced_stream(rest) {
+                    sound.shared.insert(rest.to_string());
+                } else if let Some((bank, file)) = rest.split_once('/') {
                     if file == "manifest.json" {
                         sound.manifests.insert(bank.to_string());
                     }
@@ -671,7 +682,9 @@ impl OwnSound {
         let (bank, file) = path.split_once('/').unwrap_or((path, ""));
         match bank {
             "streams" if !file.is_empty() => file.rsplit_once('.').is_some_and(|(name, _)| self.required_streams.contains(&name.to_ascii_lowercase())),
-            "streams" | "enhanced" | "voices" | "hrtf" | "index.json" => true,
+            // The library's link of a stream for one bank would play before the mod's shared one.
+            "enhanced" => file.split_once('/').is_none_or(|(_, stream)| !self.shared.contains(&stream.to_ascii_lowercase())),
+            "streams" | "voices" | "hrtf" | "index.json" => true,
             _ => self.selected.contains(&bank.to_ascii_lowercase()),
         }
     }
@@ -692,6 +705,28 @@ fn library_enhanced(rel: &str, banks: &BTreeSet<String>) -> bool {
     rel.strip_prefix("audio/enhanced/")
         .and_then(|rest| rest.split('/').next())
         .is_some_and(|bank| banks.contains(bank))
+}
+
+/// Links into the mod's Enhanced sound `ours` the streams its manifest of `bank` names and only the
+/// library's banks share (`theirs`). The mod's own, and those the library has for the bank itself,
+/// are there already. Returns how many were linked; as all Enhanced sound, none is ever copied.
+fn link_shared_streams(ours: &Path, theirs: &Path, bank: &str) -> Result<u32, String> {
+    let Ok(bytes) = fs::read(ours.join(bank).join("manifest.json")) else { return Ok(0) };
+    let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else { return Ok(0) };
+    let segments = manifest["streams"].as_object().into_iter().flatten().filter_map(|(_, segments)| segments.as_object());
+    let files = segments.flatten().filter_map(|(_, segment)| segment["files"].as_object()).flatten();
+    let mut linked = 0;
+    for file in files.filter_map(|(_, file)| file.as_str()).filter(|file| is_enhanced_stream(file)) {
+        let (source, target) = (theirs.join(file), ours.join(file));
+        if enhanced_stream(&ours.join(bank), file).is_some() || !source.is_file() {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+        }
+        linked += u32::from(fs::hard_link(source, target).is_ok());
+    }
+    Ok(linked)
 }
 
 /// Drops `streams` from the Enhanced manifest at `path` (a new file, never the library's): they
@@ -1075,6 +1110,7 @@ mod tests {
         assert_eq!(read(&root, "audio/enhanced/cc/samples/1.flac"), "cc", "the library's files the mod left out");
         assert!(!root.join("audio/voices").exists(), "local language packs stay out of the mod digest");
         assert!(!root.join("audio/enhanced/samples").exists(), "never the tools' caches");
+        assert!(!root.join("audio/enhanced/streams").exists(), "no manifest names a stream's file");
         let changes = bfe_content::mods_changes::ModChanges::read(&root);
         assert!(changes.class("ordc", "zz_bolt") && !changes.class("ordc", "zz_rocket"), "the class the mod changed, and only it");
         assert!(!changes.file("audio/streams/s1.bin"), "sound is not a look the Enhanced effects step aside for");
@@ -1084,6 +1120,61 @@ mod tests {
         assert_eq!(read(&root, "audio/streams/extra.bin"), "appended");
         assert_eq!(read(&library, "audio/enhanced/aa/samples/1.flac"), "aa");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    /// A library whose banks share their streams, one with a link for each bank, and the same for
+    /// the mod's own Enhanced sound: each bank plays the mod's, then the library's.
+    #[test]
+    fn a_mods_root_takes_the_streams_the_librarys_banks_share_and_keeps_its_own() {
+        let mission = ModMission { id: "swbf2/qq1:cw:con".into(), map: "qq1".into(), map_name: "Quarry".into(),
+            map_color: None, map_name_key: None, mode_description: None, era: "cw".into(), era_name: String::new(),
+            mode: "con".into(), mode_name: String::new(), script: "qq1c_con".into(), singleplayer: true, online: true };
+        let names = |stream: &str, keys: &[&str]| -> Value {
+            keys.iter().map(|key| (key.to_string(), serde_json::json!({"files": {"1ch": format!("streams/{stream}/{key}.opus")}}))).collect::<serde_json::Map<_, _>>().into()
+        };
+        for library_links in [false, true] {
+            for mod_shares in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let (library, root) = (tmp.path().join("library"), tmp.path().join("root"));
+                let put = |at: &Path, rel: &str, text: &str| {
+                    fs::create_dir_all(at.join(rel).parent().unwrap()).unwrap();
+                    fs::write(at.join(rel), text).unwrap();
+                };
+                put(&library, ".prepare-swbf2.json", "{}");
+                let manifest = serde_json::json!({"streams": {"s1": names("s1", &["a", "b"]), "s2": names("s2", &["a"])}}).to_string();
+                for bank in ["aa", "cc"] {
+                    put(&library, &format!("audio/{bank}/sound.json"), r#"{"streams":["s1","s2"]}"#);
+                    put(&library, &format!("audio/enhanced/{bank}/manifest.json"), &manifest);
+                }
+                for file in ["s1/a", "s1/b", "s2/a", "unused/a"] {
+                    put(&library, &format!("audio/enhanced/streams/{file}.opus"), file);
+                    for bank in ["aa", "cc"].iter().filter(|_| library_links && file != "unused/a") {
+                        fs::create_dir_all(library.join(format!("audio/enhanced/{bank}/streams/{file}")).parent().unwrap()).unwrap();
+                        fs::hard_link(library.join(format!("audio/enhanced/streams/{file}.opus")),
+                                      library.join(format!("audio/enhanced/{bank}/streams/{file}.opus"))).unwrap();
+                    }
+                }
+                // The mod replaced s1, where line b is the library's, and has its own sound of cc.
+                put(&root, "audio/index.json", r#"{"missions":{"qq1c_con":"aa"}}"#);
+                put(&root, "audio/streams/s1.bin", "mine");
+                put(&root, "audio/cc/sound.json", "{}");
+                put(&root, "audio/enhanced/cc/manifest.json", &manifest);
+                put(&root, &format!("audio/enhanced/{}streams/s1/a.opus", if mod_shares { "" } else { "cc/" }), "mine");
+                fill_from_library(&root, &library, GameFamily::Swbf2, std::slice::from_ref(&mission), &CancelToken::new()).unwrap();
+                let plays = |bank: &str, file: &str| {
+                    enhanced_stream(&root.join("audio/enhanced").join(bank), &format!("streams/{file}.opus")).map(|path| fs::read_to_string(path).unwrap())
+                };
+                let case = format!("library links {library_links}, mod shares {mod_shares}");
+                assert_eq!(plays("cc", "s1/a").as_deref(), Some("mine"), "{case}");
+                assert_eq!(plays("cc", "s1/b").as_deref(), Some("s1/b"), "{case}");
+                assert_eq!(plays("cc", "s2/a").as_deref(), Some("s2/a"), "{case}");
+                assert_eq!(plays("aa", "s2/a").as_deref(), Some("s2/a"), "{case}");
+                let stripped: Value = serde_json::from_slice(&fs::read(root.join("audio/enhanced/aa/manifest.json")).unwrap()).unwrap();
+                assert_eq!(stripped["streams"], serde_json::json!({"s2": names("s2", &["a"])}), "{case}");
+                assert_eq!(plays("aa", "unused/a"), None, "{case}: no bank names it");
+                assert_eq!(fs::read_to_string(library.join("audio/enhanced/streams/s1/a.opus")).unwrap(), "s1/a");
+            }
+        }
     }
 
     #[test]

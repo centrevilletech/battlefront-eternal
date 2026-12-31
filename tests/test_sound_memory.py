@@ -636,7 +636,8 @@ class SameSoundTests(unittest.TestCase):
 
             def wait(self):
                 return 0
-        with tempfile.TemporaryDirectory() as directory, mock.patch("subprocess.Popen", Encoder):
+        with tempfile.TemporaryDirectory() as directory, mock.patch("subprocess.Popen", Encoder), \
+                mock.patch.object(self.audio, "complete_opus", return_value=True):
             self.audio.write_opus(Path(directory) / "pulse.opus", y)
             self.assertEqual((Path(directory) / "pulse.opus").read_bytes(), b"opus")
         whole = self.np.clip(self.np.asarray(y, dtype=self.np.float32), -1, 1).T.tobytes()

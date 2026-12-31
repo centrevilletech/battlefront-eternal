@@ -2844,6 +2844,89 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// A battle's streams as the client reads them from the composed root, over a library and a mod
+    /// that each have a stream for the bank itself or shared by its banks: the mod's own are looked
+    /// for in both places before the library's, and nothing outside either is ever taken.
+    #[test]
+    fn a_mods_enhanced_streams_play_over_the_librarys_wherever_each_keeps_them() {
+        use crate::layout::{enhanced_stream, family_dir};
+        let segments = |stream: &str, keys: &[&str]| -> serde_json::Value {
+            keys.iter()
+                .map(|key| (key.to_string(), serde_json::json!({"files": {"1ch": format!("streams/{stream}/{key}.opus")}})))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        };
+        for (library_at, mod_at) in [("streams", "streams"), ("streams", "qq1cw/streams"), ("qq1cw/streams", "streams"), ("qq1cw/streams", "qq1cw/streams")] {
+            let case = format!("library {library_at}, mod {mod_at}");
+            let root = temp_dir("shared-streams");
+            let (mods_dir, library) = (root.join("mods"), root.join("library"));
+            let lib2 = family_dir(&library, GameFamily::Swbf2);
+            let vo = segments("vo", &["changed", "same", "lost"]);
+            let bank = serde_json::json!({"samples": {}, "streams": {"vo": vo, "music": segments("music", &["1"])}}).to_string();
+            let library_file = |name: &str| format!("audio/enhanced/{library_at}/{name}.opus");
+            put(&lib2, &[
+                (".prepare-swbf2.json", r#"{"complete":true}"#),
+                ("maps/qq1/map.json", r#"{"name":"qq1"}"#),
+                ("audio/index.json", r#"{"maps":{"qq1":"qq1cw"},"missions":{"qq1c_con":"qq1cw","qq1g_con":"qq1gcw"}}"#),
+                ("audio/qq1cw/sound.json", r#"{"map":"qq1"}"#),
+                ("audio/qq1gcw/sound.json", r#"{"map":"qq1"}"#),
+                ("audio/streams/vo.bin", "LIB"),
+                ("audio/enhanced/qq1cw/manifest.json", &bank),
+                ("audio/enhanced/streams/unnamed/1.opus", "no bank names it"),
+                (&library_file("vo/changed"), "LIB changed"),
+                (&library_file("vo/same"), "LIB same"),
+                (&library_file("vo/lost"), "LIB lost"),
+                (&library_file("music/1"), "LIB music"),
+            ]);
+            let compose = |enabled: &[&str]| {
+                let mut state = ModState::default();
+                state.default.enabled = enabled.iter().map(|id| id.to_string()).collect();
+                fs::create_dir_all(&mods_dir).unwrap();
+                fs::write(mods_dir.join(MOD_STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
+                family_dir(&battle_content_root(&mods_dir, &library, GameFamily::Swbf2, "qq1", None), GameFamily::Swbf2)
+            };
+            let played = |dir: &Path, file: &str| {
+                let named = json(&dir.join("audio/enhanced/qq1cw/manifest.json"));
+                let (stream, key) = file.split_once('/').unwrap();
+                named["streams"][stream].get(key)?;
+                enhanced_stream(&dir.join("audio/enhanced/qq1cw"), &format!("streams/{file}.opus")).map(|path| fs::read_to_string(path).unwrap())
+            };
+
+            // A mod that leaves the sound alone: the library's bank as it is, with the streams it names.
+            let mut plain = invented_record("plain", GameFamily::Swbf2, vec![ModKind::Side]);
+            plain.replaces = vec![ModReplacement { kind: ModKind::Side, target: "side/aaa.lvl".into() }];
+            put(&mods_dir.join("plain/prepared/14/swbf2/.content"), &[("sides/aaa/units.json", "{}")]);
+            fs::write(mods_dir.join("plain").join(MOD_RECORD_FILE), serde_json::to_vec(&plain).unwrap()).unwrap();
+            let dir = compose(&["plain"]);
+            assert_eq!(played(&dir, "vo/changed").as_deref(), Some("LIB changed"), "{case}");
+            assert_eq!(played(&dir, "music/1").as_deref(), Some("LIB music"), "{case}");
+            assert!(!dir.join("audio/enhanced/streams/unnamed").exists(), "{case}");
+
+            // A mod's own version of the stream: its lines, the library's for one it left as it was,
+            // and none for a changed line whose file is gone.
+            let mut own = invented_record("own", GameFamily::Swbf2, vec![ModKind::Sound]);
+            own.replaces = vec![ModReplacement { kind: ModKind::Sound, target: "sound/qq1.lvl".into() }];
+            let mut named = vo.clone();
+            named["escape"] = serde_json::json!({"files": {"1ch": "streams/../../secret.opus"}});
+            put(&mods_dir.join("own/prepared/14/swbf2/.content"), &[
+                ("audio/streams/vo.bin", "MOD"),
+                ("audio/streams/vo.json", r#"{"librarySegments":["same"]}"#),
+                ("audio/enhanced/qq1cw/manifest.json", &serde_json::json!({"samples": {}, "streams": {"vo": named}}).to_string()),
+                (&format!("audio/enhanced/{mod_at}/vo/changed.opus"), "MOD changed"),
+                ("audio/secret.opus", "secret"),
+            ]);
+            fs::write(mods_dir.join("own").join(MOD_RECORD_FILE), serde_json::to_vec(&own).unwrap()).unwrap();
+            let dir = compose(&["plain", "own"]);
+            assert_eq!(played(&dir, "vo/changed").as_deref(), Some("MOD changed"), "{case}");
+            assert_eq!(played(&dir, "vo/same").as_deref(), Some("LIB same"), "{case}");
+            assert_eq!(played(&dir, "music/1").as_deref(), Some("LIB music"), "{case}");
+            let left = json(&dir.join("audio/enhanced/qq1cw/manifest.json"))["streams"]["vo"].as_object().unwrap().len();
+            assert_eq!(left, 2, "{case}: neither the lost line nor the one naming a file elsewhere");
+            assert_eq!(fs::read_to_string(lib2.join(library_file("vo/changed"))).unwrap(), "LIB changed", "{case}");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
     #[test]
     fn a_root_is_put_together_again_when_a_mods_enhanced_sound_comes_or_its_options_change_meaning() {
         let root = temp_dir("key-inputs");

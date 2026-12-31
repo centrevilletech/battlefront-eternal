@@ -758,7 +758,9 @@ root its own menu catalog listing the mod's maps.
   they were). If that mod has no Enhanced version, its original sample plays. Each stream comes from
   the last mod that has that stream, the same way. What no mod replaced keeps
   the library's, and a mod's Enhanced version made with the library's sound
-  never brings back a sample or stream another mod replaced. The files are
+  never brings back a sample or stream another mod replaced. A stream's file is
+  looked for in the bank's folder and then in the shared `audio/enhanced/streams/`,
+  in the mod first and then in the library. The files are
   hard links only: a bank whose files cannot be linked plays its Classic
   sound. The base library is never modified.
 - Opening Mods checks the installed files in the background. The list,
@@ -988,8 +990,8 @@ between 100 Hz and 4 kHz):
   own band;
 - under 40 kHz: the chain as for the game's own sound.
 
-Only `audio/enhanced/<bank>/` is kept, less the files the library has byte for
-byte. A mod prepared before this step has no Enhanced sound of its own until
+Only `audio/enhanced/<bank>/` is kept, with the streams the library does not
+play the same, less the files the library has byte for byte. A mod prepared before this step has no Enhanced sound of its own until
 it is prepared again.
 
 ### Configurable mod options

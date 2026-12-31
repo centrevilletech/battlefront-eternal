@@ -10,8 +10,10 @@ import tempfile
 import shutil
 import sys
 import time
+from uuid import uuid4
 
 from zero_paths import atomic_write, plain
+from zero_retry import unlink
 
 VERSION = 2
 TEMPORARY_FAILURE = 75
@@ -41,6 +43,9 @@ def extraction_status(main):
 
 
 def record_path(root):
+    """The record of the prepared folder `root`: its name is the SHA-256 of the folder's resolved path. The
+    client finds it the same way when it moves a finished rebuild into place, so that the record follows the
+    folder (rust/bfe-desktop/src/sound_health.rs): the two change together."""
     cache = Path(os.environ.get("XDG_CACHE_HOME") or os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
     key = hashlib.sha256(os.fsencode(os.path.normcase(plain(root.resolve())))).hexdigest()
     return cache / "battlefront-eternal" / "sound" / (key + ".json")
@@ -86,12 +91,53 @@ def retry_later(audio, reason):
 
 
 def save(root, record):
-    path = record_path(root)
+    """Whether the record was written."""
+    return write_record(record_path(root), record)
+
+
+def write_record(path, record):
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(path, json.dumps(record, separators=(",", ":")).encode(), "verdict", sync=True)
+        return True
     except OSError as error:
         print(f"Could not remember sound verification: {error}")
+        return False
+
+
+def remember_encodes(root, verified):
+    """Keep the size and time of streams checked whole before they were published ({file: [size, time]}), for the
+    verification that ends the preparation. Battles are made by several processes at once, so each call writes a
+    file of its own beside the record: no writer reads or replaces another's, and none needs a lock."""
+    if not verified:
+        return True
+    path = record_path(root)
+    return write_record(path.with_name(f"{path.stem}.{uuid4().hex}.fresh.json"), {"version": VERSION, "streams": verified})
+
+
+def remembered_encodes(root):
+    """({file: [[size, time], ...]}, the files read): what remember_encodes kept and no verification has taken
+    into the record yet."""
+    path = record_path(root)
+    found, read = {}, []
+    for part in sorted(path.parent.glob(path.stem + ".*.fresh.json")):
+        try:
+            data = json.loads(part.read_bytes())
+            rows = data["streams"].items() if data["version"] == VERSION else ()
+            for name, value in rows:
+                found.setdefault(name, []).append(value)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass  # Its streams are read again.
+        read.append(part)
+    return found, read
+
+
+def forget_encodes(paths):
+    for path in paths:
+        try:
+            unlink(path, missing_ok=True)
+        except OSError as error:
+            print(f"Could not remove {path.name}: {error}")
 
 
 def stamp(path):
