@@ -247,6 +247,15 @@ class PlacedAttachments(unittest.TestCase):
         # Without its bank it stays the drawing that the attached pack holds.
         creatures, placed = live([chunk(b"ucfb", b"")])
         self.assertEqual((placed, list(creatures.floats)), ([], []))
+        # A bank of its name that does not read (no BIN_, or a torn BIN_) leaves it
+        # that drawing too, instead of stopping the map's preparation.
+        torn = chunk(b"ucfb", chunk(b"zaa_", chunk(b"NAME", b"beast_bank\0") + chunk(b"BIN_", b"bank")))
+        headless = chunk(b"ucfb", chunk(b"zaa_", chunk(b"NAME", b"beast_bank\0")))
+        for archives in ([torn], [headless]):
+            creatures = extract_swbf2._Creatures(classes, skeletons, {"beast_msh": [{}]}, archives)
+            placed = [{"name": "post", "class": "bed"}]
+            creatures.add(self.records, placed)
+            self.assertEqual(placed[1:], [])
 
 
 if __name__ == "__main__":

@@ -254,22 +254,28 @@ def _creature_clips(archives, cls, model, animation, skeleton, floats):
                 if not name or cstr_at(data, *name).lower() != wanted:
                     continue
                 body = child(data, b, e, b"BIN_")
+                if body is None:
+                    continue
                 clips = {}
-                parsed, curves = zero_anim.parse_bank(data[body[0]:body[1]])
-                for name_crc, flags, frames, bones in parsed:
-                    clip = names.get(name_crc)
-                    if clip is None or clip in clips:
-                        continue
-                    # A bank can record a bone twice; the last record is the one that moves.
-                    tracks = dict(zero_anim.decode_clip(bones, frames, curves, bone_index))
-                    travel = [0.0, 0.0, 0.0]
-                    if flags & zero_anim.ROOT_MOTION and root in tracks:
-                        last = (frames - 1) * 7
-                        travel = [tracks[root][last + 4 + k] - tracks[root][4 + k] for k in range(3)]
-                    clips[clip] = {"frames": frames, "flags": flags, "offset": len(floats),
-                                   "tracks": list(tracks), "travel": travel}
-                    for samples in tracks.values():
-                        floats.extend(samples)
+                try:
+                    parsed, curves = zero_anim.parse_bank(data[body[0]:body[1]])
+                    for name_crc, flags, frames, bones in parsed:
+                        clip = names.get(name_crc)
+                        if clip is None or clip in clips:
+                            continue
+                        # A bank can record a bone twice; the last record is the one that moves.
+                        tracks = dict(zero_anim.decode_clip(bones, frames, curves, bone_index))
+                        travel = [0.0, 0.0, 0.0]
+                        if flags & zero_anim.ROOT_MOTION and root in tracks:
+                            last = (frames - 1) * 7
+                            travel = [tracks[root][last + 4 + k] - tracks[root][4 + k] for k in range(3)]
+                        clips[clip] = {"frames": frames, "flags": flags, "offset": len(floats),
+                                       "tracks": list(tracks), "travel": travel}
+                        for samples in tracks.values():
+                            floats.extend(samples)
+                except (struct.error, KeyError, IndexError, ValueError):
+                    # A bank that does not read leaves the creature the drawing it was.
+                    return None
                 if animation["clips"][0] not in clips:
                     return None
                 return {"fps": zero_anim.FPS, "bones": skeleton["names"], "clips": clips}
