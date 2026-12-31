@@ -209,7 +209,7 @@ fn corners(t: &[Vector3; 3]) -> ([f64; 3], [f64; 3], [f64; 3]) {
 
 /// `hoverContacts`: each spring against the terrain, then against the
 /// polygons near it (the nearest it overlaps first, each once, three at
-/// most; other hulls meet the wall spheres instead), then the water.
+/// most; other hulls meet the wall spheres instead).
 /// Returns the springs' compressions (the module's `s.compression`) and the
 /// damage of the contacts past a spring's travel.
 pub fn hover_contacts<W: VehicleWorld>(v: &mut Hull, w: &mut W) -> ([f64; SPRINGS], f64) {
@@ -285,20 +285,6 @@ pub fn hover_contacts<W: VehicleWorld>(v: &mut Hull, w: &mut W) -> ([f64; SPRING
             (compression, stopped) = spring_contact(v, spring, compression, &up, &normal, r - best);
             damage += h.contact_damage(stopped, &normal, &up, &forward);
             center = spring_center(spring, &q, &v.position);
-        }
-        if w.water_over(center.x, center.z) {
-            let wet = (w.water_level() - (center.y - r)) / spring.length;
-            if wet > 0.0 {
-                compression = max(compression, min(wet, 1.0));
-                if wet > 1.0 && v.velocity.y < 0.0 {
-                    v.velocity.y *= 0.5;
-                    v.velocity.x *= 0.9;
-                    v.velocity.z *= 0.9;
-                    v.tilt_rate *= 0.9;
-                    v.roll_rate *= 0.9;
-                    v.yaw_rate *= 0.9;
-                }
-            }
         }
         compressions[i] = compression;
     }
@@ -420,15 +406,30 @@ fn nearest_wall<W: VehicleWorld>(hull: usize, w: &mut W, spring: usize, center: 
 
 /// `hoverSprings`: each pressed spring lifts the hull and turns it about
 /// its pitch and roll axes, and puts it on the ground; then the ground
-/// factor loses a second's worth.
-pub fn hover_springs(v: &mut Hull, dt: f64, compressions: &[f64; SPRINGS]) {
+/// factor loses a second's worth. Water presses a spring too, and one sunk
+/// past its travel slows a hull that is still sinking. Each spring lifts before
+/// the next meets the water, so one that stops the sinking spares the rest.
+pub fn hover_springs<W: VehicleWorld>(v: &mut Hull, w: &mut W, dt: f64, compressions: &[f64; SPRINGS]) {
     let h = v.hover_class.take().expect("a hover's class");
     let mut q = Quaternion::default();
     v.hull_quaternion(&mut q);
     let mut up = Vector3::new(0.0, 1.0, 0.0);
     up.apply_quaternion(&q);
     for (i, spring) in h.springs.iter().enumerate() {
-        let compression = compressions[i];
+        let mut compression = compressions[i];
+        let center = spring_center(spring, &q, &v.position);
+        if h.floats && w.water_over(center.x, center.z) {
+            let wet = (w.water_level() - (center.y - spring.radius)) / spring.length;
+            compression = max(compression, min(wet, 1.0));
+            if wet > 1.0 && v.velocity.y < 0.0 {
+                v.velocity.y *= 0.5;
+                v.velocity.x *= 0.9;
+                v.velocity.z *= 0.9;
+                v.tilt_rate *= 0.9;
+                v.roll_rate *= 0.9;
+                v.yaw_rate *= 0.9;
+            }
+        }
         if !(compression > 0.0) {
             continue;
         }
@@ -472,6 +473,8 @@ pub fn rest_height(h: &HoverClass) -> f64 {
 
 #[cfg(test)]
 mod boost_tests {
+    use crate::vehicles::{BodyId, Ground, Hit, SpringPolygons, VehicleWorld};
+    use three::{Matrix4, Quaternion};
     use super::{drive, Hull, HoverClass};
     use crate::vehicles::hull::Boost;
     use three::Vector3;
@@ -508,11 +511,9 @@ mod boost_tests {
         use crate::vehicles::{
             hull::{Spring, DOWN},
             native::Collision as VehicleCollision,
-            BodyId, Ground, Hit, SpringPolygons, VehicleWorld,
         };
         use bfe_content::bvh::{build as build_bvh, Positions};
         use bfe_content::install::CollisionKernel;
-        use three::{Matrix4, Quaternion};
 
         // 1. Hover with springs (and wheeled hover): hovers over a moving prop
         //    (prop = true), but skips a moving vehicle hull (prop = false).
@@ -583,10 +584,10 @@ mod boost_tests {
                 hull_w.polys = make_deck(y, false);
                 hover_physics(&mut on_prop, &mut prop_w, 1.0 / 60.0, 0.0, 0.0, false);
                 let (c, _) = hover_contacts(&mut on_prop, &mut prop_w);
-                hover_springs(&mut on_prop, 1.0 / 60.0, &c);
+                hover_springs(&mut on_prop, &mut prop_w, 1.0 / 60.0, &c);
                 hover_physics(&mut on_hull, &mut hull_w, 1.0 / 60.0, 0.0, 0.0, false);
                 let (c2, _) = hover_contacts(&mut on_hull, &mut hull_w);
-                hover_springs(&mut on_hull, 1.0 / 60.0, &c2);
+                hover_springs(&mut on_hull, &mut hull_w, 1.0 / 60.0, &c2);
             }
             assert!(on_prop.position.y > 2.8, "wheeled={wheeled} carried up by moving prop: y={}", on_prop.position.y);
             assert!(on_hull.position.y < 0.0, "wheeled={wheeled} still skips moving vehicle hull: y={}", on_hull.position.y);
@@ -657,36 +658,57 @@ mod boost_tests {
         assert!((pushed_hull.position[2] - 0.4).abs() < 1e-9, "standing walker still yields 0 to another hull: {:?}", pushed_hull.position);
     }
 
+    /// Invented ground: polygons, a flat floor, a sheet of water.
+    #[derive(Default)]
+    struct Place { polys: Vec<crate::collision::spheres::Polygon>, floor: Option<f64>, water: Option<f64> }
+    impl VehicleWorld for Place {
+        fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<BodyId>) -> Option<Hit> { None }
+        fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool) -> bool { false }
+        fn ground(&mut self, _: f64, _: f64, _: f64) -> Option<Ground> { self.floor.map(|height| Ground { height, normal: super::UP }) }
+        fn spring_polygons<'a>(&'a mut self, _: usize, _: usize, _: &Vector3, _: f64, _: &'a mut Vec<crate::vehicles::Polygon>) -> SpringPolygons<'a> { SpringPolygons::Native(&self.polys) }
+        fn move_body(&mut self, _: BodyId, _: &Matrix4) {}
+        fn enable_body(&mut self, _: BodyId, _: bool) {}
+        fn body_enabled(&mut self, _: BodyId) -> bool { true }
+        fn water_over(&mut self, _: f64, _: f64) -> bool { self.water.is_some() }
+        fn water_level(&mut self) -> f64 { self.water.unwrap_or(0.0) }
+        fn has_water(&mut self) -> bool { self.water.is_some() }
+        fn in_death_region(&mut self, _: &Vector3) -> bool { false }
+        fn damaged(&mut self, _: usize, _: f64, _: &crate::gen::OrdnanceOwner) {}
+        fn destroyed_crew(&mut self, _: usize) {}
+        fn destroyed(&mut self, _: usize) {}
+        fn explosion(&mut self, _: usize, _: bool, _: &Vector3) {}
+        fn effect(&mut self, _: &str, _: &Vector3) {}
+        fn raycast_units(&mut self, _: &Vector3, _: &Vector3, _: f64) -> Option<f64> { None }
+        fn clock(&mut self) -> f64 { 0.0 }
+        fn tow_released(&mut self, _: usize, _: &str) {}
+    }
+
+    #[test]
+    fn a_spring_that_stops_the_sinking_spares_the_rest_the_waters_drag() {
+        let sunk = |floats: &str, sinking: f64| {
+            let class = crate::vehicles::class::HullClass::new(&bfe_content::json::parse(&format!(r#"{{"base":"hover","settings":{{"FloatsOnWater":"{floats}","VelocitySpring":"15","VelocityDamp":"0"}},"springs":[
+                {{"at":[-1,1,1],"radius":1,"length":0.5,"factors":[1,1,0,0,0,0]}},
+                {{"at":[1,1,1],"radius":1,"length":0.5,"factors":[1,1,0,0,0,0]}},
+                {{"at":[0,1,-1],"radius":1,"length":0.5,"factors":[1,1,0,0,0,0]}}
+            ]}}"#)).unwrap(), 1.0).hover;
+            let mut v = Hull { alive: true, velocity: Vector3::new(0.0, -sinking, 12.0), hover_class: Some(class), ..Hull::default() };
+            super::hover_springs(&mut v, &mut Place { water: Some(1.0), ..Place::default() }, 1.0 / 60.0, &[0.0; super::SPRINGS]);
+            v.velocity
+        };
+        // The first spring lifts it: one drag. Falling fast, every spring drags.
+        let gentle = sunk("1", 0.02);
+        assert!(gentle.y > 0.0 && (gentle.z - 12.0 * 0.9).abs() < 1e-9, "{gentle:?}");
+        assert!((sunk("1", 40.0).z - 12.0 * 0.9 * 0.9 * 0.9).abs() < 1e-9);
+        // A class that does not float takes no notice of the water.
+        assert_eq!(sunk("0", 0.02), Vector3::new(0.0, -0.02, 12.0));
+    }
+
     #[test]
     fn a_hover_is_hurt_where_its_springs_would_bottom_out() {
         use super::{hover_contacts, wall_damage};
         use crate::collision::spheres::{Polygon, Tri};
-        use crate::vehicles::{class::HullClass, hull::Spring, BodyId, Ground, Hit, SpringPolygons, VehicleWorld};
-        use three::{Matrix4, Quaternion};
+        use crate::vehicles::{class::HullClass, hull::Spring};
 
-        #[derive(Default)]
-        struct Place { polys: Vec<Polygon>, floor: Option<f64> }
-        impl VehicleWorld for Place {
-            fn cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: Option<BodyId>) -> Option<Hit> { None }
-            fn push_walls(&mut self, _: usize, _: &[Vector3], _: f64, _: &Quaternion, _: Option<&Quaternion>, _: &Vector3, _: &mut Vector3, _: &mut Vector3, _: bool) -> bool { false }
-            fn ground(&mut self, _: f64, _: f64, _: f64) -> Option<Ground> { self.floor.map(|height| Ground { height, normal: super::UP }) }
-            fn spring_polygons<'a>(&'a mut self, _: usize, _: usize, _: &Vector3, _: f64, _: &'a mut Vec<crate::vehicles::Polygon>) -> SpringPolygons<'a> { SpringPolygons::Native(&self.polys) }
-            fn move_body(&mut self, _: BodyId, _: &Matrix4) {}
-            fn enable_body(&mut self, _: BodyId, _: bool) {}
-            fn body_enabled(&mut self, _: BodyId) -> bool { true }
-            fn water_over(&mut self, _: f64, _: f64) -> bool { false }
-            fn water_level(&mut self) -> f64 { 0.0 }
-            fn has_water(&mut self) -> bool { false }
-            fn in_death_region(&mut self, _: &Vector3) -> bool { false }
-            fn damaged(&mut self, _: usize, _: f64, _: &crate::gen::OrdnanceOwner) {}
-            fn destroyed_crew(&mut self, _: usize) {}
-            fn destroyed(&mut self, _: usize) {}
-            fn explosion(&mut self, _: usize, _: bool, _: &Vector3) {}
-            fn effect(&mut self, _: &str, _: &Vector3) {}
-            fn raycast_units(&mut self, _: &Vector3, _: &Vector3, _: f64) -> Option<f64> { None }
-            fn clock(&mut self) -> f64 { 0.0 }
-            fn tow_released(&mut self, _: usize, _: &str) {}
-        }
         let class = |json: &str| HullClass::new(&bfe_content::json::parse(json).unwrap(), 1.0).hover;
         // Nothing set, one number (the first of three) and all three.
         let plain = class(r#"{"base":"hover","settings":{}}"#);
@@ -712,7 +734,7 @@ mod boost_tests {
                 Tri { a: [x, -1.0, 0.0], b: [x, top, 0.0], c: [9.0, top, 0.0], set: u32::MAX, index: 0 },
                 Tri { a: [x, -1.0, 0.0], b: [9.0, top, 0.0], c: [9.0, -1.0, 0.0], set: u32::MAX, index: 1 },
             ],
-        }], floor: None };
+        }], ..Place::default() };
         let hit = |class: &HoverClass, speed: f64, turned: f64, w: &mut Place| {
             let mut v = hull(class, speed);
             let mut q = Quaternion::default();

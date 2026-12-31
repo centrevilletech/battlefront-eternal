@@ -1302,6 +1302,12 @@ Grip depends on support and the hull's up vector. A fighter tank stalls and
 slides on steep ground instead of driving up at its level-ground speed.
 Without springs, the class uses its altitude lift spring and damping.
 
+Water presses a spring as ground does. A spring sunk past its travel in a hull
+that is still sinking also halves the fall and takes a tenth of its speed and
+turns. The springs take their turns: each lifts before the next meets the
+water, so one that stops the sinking spares the rest the drag. A class with
+`FloatsOnWater 0` takes no notice of water.
+
 A hover that hits something is hurt the same way in both games.
 `CollisionThreshold` (default 7.5 2.5 0) and `CollisionScale` (default 1 0 0)
 are read over those defaults, so one number sets only the first. For a contact

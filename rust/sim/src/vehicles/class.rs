@@ -109,6 +109,7 @@ impl HullClass {
             omega_z_damp: n("OmegaZDamp", 0.0),
             collision_threshold: crate::units::class::triple(class_setting(Some(def), "CollisionThreshold"), HOVER_COLLISION_THRESHOLD),
             collision_scale: crate::units::class::triple(class_setting(Some(def), "CollisionScale"), HOVER_COLLISION_SCALE),
+            floats: n("FloatsOnWater", 1.0) != 0.0,
             springs: springs
                 .iter()
                 .take(super::hover::SPRINGS)

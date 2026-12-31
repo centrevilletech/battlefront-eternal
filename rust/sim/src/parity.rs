@@ -535,6 +535,7 @@ fn vehicles(world: &mut World, out: &mut Vec<LiveValue>) {
                     ("OmegaXDamp", h.omega_x_damp, "x ?? 0"),
                     ("OmegaZSpring", h.omega_z_spring, "x ?? 0"),
                     ("OmegaZDamp", h.omega_z_damp, "x ?? 0"),
+                    ("FloatsOnWater", f64::from(u8::from(h.floats)), "x ?? 1"),
                     ("SpringCount", h.springs.len() as f64, "AddSpringBody count (max 6)"),
                 ] {
                     push(out, "vehicle", &name, key, value, rule);
@@ -547,7 +548,6 @@ fn vehicles(world: &mut World, out: &mut Vec<LiveValue>) {
                 "MaxTerrainAngle",
                 "ReverseBackwardSteering",
                 "MovingTurnOnly",
-                "FloatsOnWater",
             ] {
                 push(out, "vehicle", &name, unread, f64::NAN, UNREAD);
             }
