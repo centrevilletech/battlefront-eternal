@@ -347,7 +347,7 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
     } else {
         num(s("SetAltitude"), 0.5)
     };
-    let class = HullClass::new(def, motion.turn_rate);
+    let class = HullClass::for_game(def, motion.turn_rate, src.swbf2);
     let wheeled = src.name.contains("hailfire");
     let repulsor = !walking && !wheeled;
     let rest = if src.swbf2 && repulsor && !flying { super::hover::rest_height(&class.hover) } else { 0.0 };

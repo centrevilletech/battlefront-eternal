@@ -274,7 +274,6 @@ struct Model {
     choke_default: Option<usize>,
     bone_l_hand: Option<usize>,
     bone_ribcage: Option<usize>,
-    pelvis: Option<usize>,
     head: Option<usize>,
     aim_bones: [Option<usize>; 5],
     /// Ends with one skinned rest-shape row per cloth piece.
@@ -320,8 +319,6 @@ pub(crate) struct AimBones {
 #[derive(Clone, Copy)]
 struct SeatPlacement {
     frame: Matrix4,
-    animal: bool,
-    quaternion: Quaternion,
 }
 struct Slot {
     actor: Player,
@@ -431,9 +428,6 @@ impl Slot {
     }
     fn place(&mut self, model: &Model, shown: f64, pose: &mut bfe_content_native::animation2::player::Pose<'_>) -> Matrix4 {
         match self.seat {
-            Some(seat) if seat.animal => {
-                self.actor.place_on_animal(&model.class, shown, seat.frame, seat.quaternion, model.pelvis, pose)
-            }
             Some(seat) => self.actor.place_on(&model.class, shown, seat.frame, pose),
             None => self.actor.place_at(&model.class, shown, false, pose),
         }
@@ -731,12 +725,6 @@ impl Characters {
                 .position(|c| c.crc == default_choke_crc);
             let bone_l_hand = m.class.animation.rig.joint("bone_l_hand");
             let bone_ribcage = m.class.animation.rig.joint("bone_ribcage");
-            let pelvis = m
-                .class
-                .animation
-                .rig
-                .joint("bone_pelvis")
-                .or_else(|| m.class.animation.rig.joint("bone_root"));
             let head = m.class.animation.rig.joint("bone_head");
             let aim_bones = [
                 "bone_a_spine",
@@ -754,7 +742,6 @@ impl Characters {
                 choke_default,
                 bone_l_hand,
                 bone_ribcage,
-                pelvis,
                 head,
                 aim_bones,
                 body,
@@ -779,7 +766,6 @@ impl Characters {
         for m in data.models {
             let rig = &m.class.animation.rig;
             let (bone_l_hand, bone_ribcage, head) = (rig.joint("bone_l_hand"), rig.joint("bone_ribcage"), rig.joint("bone_head"));
-            let pelvis = rig.joint("bone_pelvis").or_else(|| rig.joint("bone_root"));
             let aim_bones = ["bone_a_spine", "bone_b_spine", "bone_ribcage", "bone_neck", "bone_head"].map(|n| rig.joint(n));
             let default_choke_crc = bfe_content::zero_hash::crc("human_choking");
             let choke_default = m.class.animation.clips.iter().position(|c| c.crc == default_choke_crc);
@@ -808,7 +794,6 @@ impl Characters {
                 choke_default,
                 bone_l_hand,
                 bone_ribcage,
-                pelvis,
                 head,
                 aim_bones,
                 body: Vec::new(),
@@ -1653,16 +1638,12 @@ impl Characters {
                 .and_then(|id| rider::seat(resources?, id))
                 .map(|s| SeatPlacement {
                     frame: s.source.frame,
-                    animal: s.source.animal,
-                    quaternion: s.source.quaternion,
                 })
                 .or_else(|| {
                     displayed.seat.is_none().then_some(())?;
                     displayed.seat_clip?;
                     chairs.iter().find(|r| Some(r.0) == slot.id).map(|r| SeatPlacement {
                         frame: r.1,
-                        animal: false,
-                        quaternion: Quaternion::default(),
                     })
                 });
         }
@@ -3095,7 +3076,7 @@ mod thrown_tests {
         let i = *chars.leases.get(&unit).unwrap();
         let mut frame = Matrix4::default();
         frame.make_translation(25., 4., -7.);
-        chars.slots[i].seat = Some(SeatPlacement { frame, animal: false, quaternion: Quaternion::default() });
+        chars.slots[i].seat = Some(SeatPlacement { frame });
         assert_eq!(chars.feet_world(unit), Some([25., 4., -7.]));
         assert!(chars.weapon_fire_point_world(unit, 11, None).is_none());
         chars.slots[i].seat = None;

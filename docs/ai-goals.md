@@ -69,6 +69,12 @@ Implemented, following the 2005 game:
   Defend and the flag kinds while the subject cannot be found. A resumed
   goal takes newly free bots and no bot from another goal.
 
+In Battlefront II a bot left without a goal fights as on a Deathmatch goal, as
+in the original: its team has none, every goal of its team is suspended, or the goals
+name things the map does not have (a flag offense without its area). Bots of
+the neutral team stand where they are, and so does a 2004 bot without a goal
+(what the 2004 game does with one is not settled).
+
 Engine choices: the table starts empty and goals come only from the
 mission (the 2005 game's initial seeding is not settled); a bot's goal is
 freed when it dies.

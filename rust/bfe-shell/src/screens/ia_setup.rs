@@ -73,6 +73,7 @@ pub enum IaControl {
     Entry(usize),
     Remove,
     RemoveAll,
+    Shuffle,
     Move(isize),
     /// The n-th ready-made list (`host::ReadyMade::ALL`).
     Ready(usize),
@@ -269,6 +270,9 @@ impl ShellApp {
                 self.ia_entries.clear();
                 self.ia_setup.picker.entry = 0;
             }
+            IaControl::Shuffle => {
+                self.shuffle_ia(moment_random());
+            }
             IaControl::Move(delta) => {
                 self.ia_setup.picker.entry = host::move_entry(&mut self.ia_entries, self.ia_setup.picker.entry, delta);
             }
@@ -318,25 +322,31 @@ impl ShellApp {
                     return;
                 }
                 // RANDOM ORDER shuffles with a seed of this moment.
-                let mut seed = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0x1234_5678, |since| since.subsec_nanos());
-                self.ia_launch(|| {
-                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    f64::from(seed >> 8) / 16_777_216.0
-                });
+                self.ia_launch(moment_random());
             }
         }
     }
 
+    /// SHUFFLE beside the playlist: the same entries, repeats included, in a
+    /// new order the player sees before LAUNCH. Fewer than two entries have
+    /// no other order, so nothing happens then.
+    pub(crate) fn shuffle_ia(&mut self, random: impl FnMut() -> f64) {
+        if self.ia_entries.len() < 2 {
+            return;
+        }
+        self.ia_entries = crate::launch::shuffle(&self.ia_entries, random);
+        self.sound_queue.push("shell_select_change");
+    }
+
     /// A key on the Instant Action screen: Escape goes back (a settings page
-    /// to the picker first), Enter launches, the arrows walk the maps and
-    /// Space adds the highlighted map's ticked battles.
+    /// to the picker first), Enter launches, the arrows walk the maps, Space
+    /// adds the highlighted map's ticked battles and S shuffles the playlist.
     pub fn ia_setup_key(&mut self, key: &str) {
         match key {
             "Escape" => self.ia_control(IaControl::Back),
             "Enter" => self.ia_control(IaControl::Launch),
             " " => self.ia_control(IaControl::AddMaps),
+            "s" | "S" if self.ia_setup.page.is_none() => self.ia_control(IaControl::Shuffle),
             "ArrowUp" | "ArrowDown" => {
                 let last = self.ia_maps().len().saturating_sub(1);
                 let map = self.ia_setup.picker.map;
@@ -348,5 +358,16 @@ impl ShellApp {
             }
             _ => {}
         }
+    }
+}
+
+/// A `[0, 1)` random source seeded by this moment, as LAUNCH in random order uses.
+fn moment_random() -> impl FnMut() -> f64 {
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0x1234_5678, |since| since.subsec_nanos());
+    move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f64::from(seed >> 8) / 16_777_216.0
     }
 }

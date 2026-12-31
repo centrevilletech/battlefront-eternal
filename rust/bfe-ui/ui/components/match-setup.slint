@@ -202,6 +202,8 @@ export component MatchSetup inherits Rectangle {
     in property <[ListEntry]> playlist;
     in-out property <int> playlist-index: 0;
     in property <string> playlist-note;
+    // SHUFFLE beside the playlist (Instant Action only; hosting keeps its order controls).
+    in property <bool> show-shuffle: false;
     in property <[string]> ready-options;
     in-out property <int> ready-index: 0;
     // The left column: SESSION, then each settings page; -1 = the session.
@@ -241,6 +243,7 @@ export component MatchSetup inherits Rectangle {
     callback entry-selected(int);
     callback remove();
     callback remove-all();
+    callback shuffle();
     callback move(int);
     callback ready-selected(int);
     callback page-chosen(int);
@@ -274,7 +277,10 @@ export component MatchSetup inherits Rectangle {
     property <length> desc-h: min(max(92px, 15 * Theme.vh), root.height * 0.24);
     property <length> btn-h: Theme.button-small-height;
     property <length> panels-h: max(0px, root.height - root.desc-h - root.btn-h - 2 * root.v-gap);
-    property <length> map-w: (root.area-w - 2 * root.gap) * 0.245;
+    // At small windows the map column takes a little of the mode and playlist
+    // columns' width, so a mod's name fits under a map (the playlist stacks
+    // its rows there and keeps its names).
+    property <length> map-w: (root.area-w - 2 * root.gap) * (root.width < 900px ? 0.285 : 0.245);
     property <length> mode-w: (root.area-w - 2 * root.gap) * 0.215;
     property <length> list-w: root.area-w - 2 * root.gap - root.map-w - root.mode-w;
     property <length> field-gap: 0.8 * Theme.vh;
@@ -348,6 +354,7 @@ export component MatchSetup inherits Rectangle {
             height: max(0px, root.panels-h - self.y);
             entries: root.maps;
             columns: [2.0, 1];
+            badge-line: true;
             panel-surface: true;
             model-focus: true;
             disabled: root.disabled || picker-box.leaving;
@@ -475,6 +482,7 @@ export component MatchSetup inherits Rectangle {
             entries: root.playlist;
             columns: [0.44, 2.86, 1.28, 0.42];
             stack-narrow: true;
+            badge-line: true;
             panel-surface: true;
             model-focus: true;
             disabled: root.disabled || picker-box.leaving;
@@ -483,28 +491,40 @@ export component MatchSetup inherits Rectangle {
             row-selected(index) => { root.entry-selected(index); }
         }
         property <length> b-gap: max(4px, min(8px, 0.5 * Theme.vw));
-        property <length> b-w: max(0px, (self.width - 2 * root.btn-h - 3 * self.b-gap) / 2);
+        // In a small window the arrows are narrower than tall, so the word buttons keep
+        // every letter of their longest words (German). With SHUFFLE the same row is
+        // split three ways by those words' lengths.
+        property <length> arrow-w: root.width < 900px ? max(20px, 0.6 * root.btn-h) : root.btn-h;
+        property <length> b-w: max(0px, (self.width - 2 * self.arrow-w - 3 * self.b-gap) / 2);
+        property <length> b-unit: root.show-shuffle ? max(0px, 2 * self.b-w - self.b-gap) / 2.92 : self.b-w;
         PageButton {
-            x: 0px; y: root.panels-h + root.v-gap; width: parent.b-w * 0.82;
+            x: 0px; y: root.panels-h + root.v-gap; width: parent.b-unit * 0.82;
             min-btn-width: 0px;
             variant: ButtonVariant.small; label: "REMOVE"; focus-on-hover: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.remove(); }
         }
         PageButton {
-            x: parent.b-w * 0.82 + parent.b-gap; y: root.panels-h + root.v-gap; width: parent.b-w * 1.18;
+            x: parent.b-unit * 0.82 + parent.b-gap; y: root.panels-h + root.v-gap; width: parent.b-unit * 1.18;
             min-btn-width: 0px;
             variant: ButtonVariant.small; label: "REMOVE ALL"; focus-on-hover: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.remove-all(); }
         }
+        if root.show-shuffle: PageButton {
+            x: parent.b-unit * 2.0 + 2 * parent.b-gap; y: root.panels-h + root.v-gap; width: parent.b-unit * 0.92;
+            min-btn-width: 0px;
+            variant: ButtonVariant.small; label: "SHUFFLE"; focus-on-hover: false;
+            disabled: root.disabled || picker-box.leaving || root.playlist.length < 2;
+            activated => { root.shuffle(); }
+        }
         ArrowButton {
-            x: parent.width - 2 * root.btn-h - parent.b-gap; y: root.panels-h + root.v-gap;
-            width: root.btn-h; height: root.btn-h;
+            x: parent.width - 2 * parent.arrow-w - parent.b-gap; y: root.panels-h + root.v-gap;
+            width: parent.arrow-w; height: root.btn-h;
             up: true; disabled: root.disabled || picker-box.leaving;
             activated => { root.move(-1); }
         }
         ArrowButton {
-            x: parent.width - root.btn-h; y: root.panels-h + root.v-gap;
-            width: root.btn-h; height: root.btn-h;
+            x: parent.width - parent.arrow-w; y: root.panels-h + root.v-gap;
+            width: parent.arrow-w; height: root.btn-h;
             up: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.move(1); }
         }

@@ -325,6 +325,11 @@ either way, so three circuits take 12.6 s.
 
 ## Camera
 
+On Battlefront II terrain maps a debris declaration leaves the pilot's
+control section active. Every later key of the class except the debris's own
+still counts: cockpit eye, chase camera, speeds, acceleration, turning, energy,
+guns and gunner seats. A gunner's section keeps its own settings.
+
 The pilot's chase camera is the 2004 game's, on his section
 (`rust/sim` (`flight`); the original's flyer camera, through its camera
 section). It looks along the craft's nose with the craft's
@@ -1320,6 +1325,16 @@ with its supports.
 Grip depends on support and the hull's up vector. A fighter tank stalls and
 slides on steep ground instead of driving up at its level-ground speed.
 Without springs, the class uses its altitude lift spring and damping.
+A class that leaves one of the six spring keys out gets `VelocitySpring` 15,
+`VelocityDamp` 5, `OmegaXSpring` 3, `OmegaXDamp` 1, `OmegaZSpring` 3 and
+`OmegaZDamp` 1. The AAC-1 names no `OmegaZDamp`, so without its default the
+tank kept rolling from side to side.
+
+Water presses a spring as ground does. A spring sunk past its travel in a hull
+that is still sinking also halves the fall and takes a tenth of its speed and
+turns. The springs take their turns: each lifts before the next meets the
+water, so one that stops the sinking spares the rest the drag. Only Battlefront II
+lets a class disable this response with `FloatsOnWater 0`.
 
 A hover that hits something is hurt the same way in both games.
 `CollisionThreshold` (default 7.5 2.5 0) and `CollisionScale` (default 1 0 0)
@@ -1365,6 +1380,8 @@ constructs its hulls as a 2004 battle does, after the 2005 props' bodies.
   replaced by later ones). A hover's springs come from its `AddSpringBody` keys. A walker's leg pairs, the
   bottom of each foot, its dying (the death clip's length and the effects played over it) and its final blast
   come from its keys and its model's primitives; its clips come from its side's animation bank.
+- A `CHUNKSECTION` only says which piece of debris the `Chunk*` keys after it describe. A hover's or walker's
+  other keys count wherever they stand: a class may name its speed, camera, legs and weapons after its debris.
 - A map with no terrain (the mesh worlds such as Mygeeto and Utapau) still fields its hulls here. The flyers and
   gunships of such a map belong to the space battlefield below, as do those of every space map.
 - A vehicle's drawn parts are not part of the record (the simulation reads none): the preparation writes each
@@ -1707,8 +1724,10 @@ holds it.
 Inside a landing region MinSpeed falls to a fifth of itself and at most 10,
 MidSpeed to at most 20 and MaxSpeed to at most 60, and the craft slows three
 times faster than it speeds up; with the throttle at rest it flies at MidSpeed
-there too, so it never stops in the air. A landing may start anywhere inside a
-landing region, at any speed; outside every region the key does nothing.
+there too, so it never stops in the air. When a mission registers landing
+regions, a pilot can start landing at any speed inside one. With no regions
+the pilot can start a descent anywhere. Over open air the craft keeps
+descending until it finds a surface under the gear.
 
 Both triggers on a 2005 craft, including those in its gunner seats, work
 only in flight with the craft's model sphere clear of every box the mission
@@ -1809,6 +1828,16 @@ tick's flight step consumes them. Nothing else of a craft is written.
   left of its shield or hull; a
   craft that carries building-only ordnance (a bomber) prefers objects and
   counts a craft as four times farther.
+- **Open platforms (Enhanced only).** With no hangar exits, landing regions
+  or ship systems to patrol, a pilot without a target turns back toward the
+  middle of the battlefield at the current height when more than 150 m away.
+  An altitude warning alone leaves pursuit intact. Pilots turn back when
+  outside the horizontal boundary or about to cross it within the room
+  needed for a turn. Craft that hover at neutral throttle use at least half
+  forward throttle in patrol and pursuit. A descending craft looks ahead
+  by the time it takes to pitch one radian. If the projected path reaches
+  a region that can hurt the pilot, it slows down and pulls up. Avoidance
+  of nearby craft and solid obstacles still takes priority.
 - **Attack runs.** A run on an object is laid out for the weapon that hurts it
   most: from far out on the first of six sides (above, below and the four
   level ways, nearest first) whose line toward the object's centre meets the
