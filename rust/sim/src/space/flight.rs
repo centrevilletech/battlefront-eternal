@@ -2340,9 +2340,11 @@ impl SpaceFighter {
     /// and that has a floor within [`EXIT_DECK_ABOVE`] over and
     /// [`EXIT_DECK_BELOW`] under the deck the craft rests on (the person stands
     /// on that floor). A craft in the air (`landed` false: the eject hold in a
-    /// hangar) needs no floor there: the person falls from the deck height.
-    /// None when no side is clear: the person stays aboard (or the caller puts
-    /// him on the hull's top).
+    /// hangar) needs the hangar's floor ([`Self::hangar_deck_below`]) anywhere
+    /// under that place: the person stands on it, or falls to it from the height
+    /// the craft would rest at, never under it (a banked craft low over the deck
+    /// has that height below the deck). None when no side is clear: the person
+    /// stays aboard (or the caller puts him on the hull's top).
     pub fn dismount_on_deck(
         &self,
         profile: &SpaceFlightProfile,
@@ -2368,8 +2370,15 @@ impl SpaceFighter {
         let (lo, hi) = (profile.contact_bounds_min, profile.contact_bounds_max);
         let side = v8math::max(PROVISIONAL_DISMOUNT_MIN_OFFSET, v8math::max(-lo[0], hi[0]) + PROVISIONAL_DISMOUNT_WING_PAD);
         let end = v8math::max(PROVISIONAL_DISMOUNT_MIN_OFFSET, v8math::max(-lo[2], hi[2]) + PROVISIONAL_DISMOUNT_WING_PAD);
-        let deck = self.position[1] - profile.rest_height();
         let ignore = self.kernel_body.map_or(-1, |k| k as i32);
+        let rest = self.position[1] - profile.rest_height();
+        let (deck, below) = if landed {
+            (rest, EXIT_DECK_BELOW)
+        } else {
+            let (floor, lowest) = self.hangar_deck_below(bounds, collision, collision_world)?;
+            let deck = v8math::max(rest, floor);
+            (deck, deck - lowest)
+        };
         // Each way with how far the hull itself reaches that way: what stands
         // under or round the craft inside its own outline (a raised pad's
         // frame) is climbed over, only what lies past the hull counts.
@@ -2392,20 +2401,36 @@ impl SpaceFighter {
             }
             let at = [self.position[0] + dir[0] * reach, deck, self.position[2] + dir[2] * reach];
             let down = Ray { ox: at[0], oy: deck + EXIT_DECK_ABOVE, oz: at[2], dx: 0.0, dy: -1.0, dz: 0.0 };
-            let floor = collision.ray_hit(collision_world as u32, down, EXIT_DECK_ABOVE + EXIT_DECK_BELOW, ignore)
+            let Some(floor) = collision.ray_hit(collision_world as u32, down, EXIT_DECK_ABOVE + below, ignore)
                 .filter(|(code, h)| *code != MISS && h.py.is_finite())
-                .map(|(_, h)| h.py);
-            let at = match floor {
-                Some(y) => [at[0], y, at[2]],
-                None if !landed => at,
-                None => continue,
+                .map(|(_, h)| h.py)
+            else {
+                continue;
             };
+            let at = [at[0], if floor < deck - EXIT_DECK_BELOW { deck } else { floor }, at[2]];
             if free(&collision.state, at) {
                 return Some(at);
             }
         }
         None
     }
+
+    /// The floor straight under a craft in a landing region, and the lowest a
+    /// floor of that hangar can lie: [`EXIT_DECK_BELOW`] under the region or its
+    /// deck. None outside every region, and where the first thing under the craft
+    /// lies lower than that: the craft is beside or under the hangar, not in it.
+    fn hangar_deck_below(&self, bounds: &SpaceBounds, collision: &mut CollisionOwner, collision_world: usize) -> Option<(f64, f64)> {
+        let zone = bounds.landing_zone_at(self.position)?;
+        let bottom = zone.lowest_y();
+        let lowest = zone.floor_y.map_or(bottom, |y| v8math::min(y, bottom)) - EXIT_DECK_BELOW;
+        let [ox, oy, oz] = self.position;
+        let down = Ray { ox, oy, oz, dx: 0.0, dy: -1.0, dz: 0.0 };
+        let ignore = self.kernel_body.map_or(-1, |k| k as i32);
+        collision.ray_hit(collision_world as u32, down, oy - lowest, ignore)
+            .filter(|(code, h)| *code != MISS && h.py.is_finite())
+            .map(|(_, h)| (h.py, lowest))
+    }
+
     pub fn occupant(&self, seat: u8) -> Option<SpacePilotId> {
         if seat == 0 { self.pilot } else { self.gunners.get(seat as usize - 1).copied().flatten() }
     }
@@ -3058,9 +3083,12 @@ impl SpaceFighter {
                     notice.dismounted_pilot = Some(pilot);
                 } else {
                     self.eject_timer += dt;
-                    // Exterior holds keep the rider aboard. Longer holds
-                    // extrapolate the observed 3.2 seconds of open flight.
-                    if self.eject_timer >= profile.time_required_to_eject && bounds.landing_zone_at(self.position).is_some() {
+                    // Exterior holds keep the rider aboard, under and beside a
+                    // hangar too. Longer holds extrapolate the observed
+                    // 3.2 seconds of open flight.
+                    if self.eject_timer >= profile.time_required_to_eject
+                        && self.hangar_deck_below(bounds, collision, collision_world).is_some()
+                    {
                         self.pilot = None;
                         self.eject_timer = 0.0;
                         notice.dismounted_pilot = Some(pilot);
@@ -5805,6 +5833,44 @@ mod tests {
         let exit = exit_in(&craft, &[floor(-20.0, 20.0), wall], false).expect("a clear side");
         assert!((v8math::hypot(exit[0], exit[2]) - 4.5).abs() < 1e-6, "{exit:?}");
         assert!((craft.dismount_position(&profile)[0] - 4.5).abs() < 1e-6, "level right whatever the bank");
+        assert!((exit[1] - 5.3).abs() < 1e-6, "falls from the craft's height: {exit:?}");
+        // Banked low over the deck, its rest height is under the deck: the person stands on the deck.
+        // Under the deck there is no way out.
+        let sheet = |y: f32| [[-20.0, y, -20.0], [20.0, y, -20.0], [20.0, y, 20.0], [-20.0, y, 20.0]];
+        let mut tall = profile.clone();
+        tall.landed_height = Some(2.0);
+        for (deck, way_out) in [(5.7, true), (6.3, false)] {
+            let (mut coll, world) = rect_world(&[sheet(deck), sheet(-40.0)]);
+            let exit = craft.dismount_on_deck(&tall, &bounds, &mut coll, world, false);
+            assert_eq!(exit.map(|at| (at[1] - f64::from(deck)).abs() < 1e-6), way_out.then_some(true), "deck {deck}: {exit:?}");
+        }
+        // The deck ends beside the craft: not off its edge.
+        let exit = exit_in(&craft, &[floor(-20.0, 1.0), sheet(-40.0)], false).expect("a clear side");
+        assert!((exit[0] + 4.5).abs() < 1e-6 && (exit[1] - 5.3).abs() < 1e-6, "{exit:?}");
+    }
+
+    // Holding the exit in flight puts the pilot out over a hangar's deck only: a
+    // craft under that deck, still in the landing region, keeps him.
+    #[test]
+    fn a_pilot_leaves_in_flight_only_over_the_hangar_deck() {
+        let (bounds, mut flags) = { let (_, _, bounds, flags) = synthetic_world(); (bounds, flags) };
+        let profile = synthetic_fighter_profile();
+        let pad = SpaceVehiclePad {
+            name: "pad".into(), team: 1, profile_index: 0, control_zone: String::new(), position: [0.0, 0.0, 0.0],
+            yaw: 0.0, matrix: Matrix4::default().elements, spawn_count: 1, spawn_time: 5.0, expire_time_enemy: 15.0,
+            expire_time_field: 30.0, decay_time: 8.0, respawn_timer: 5.0, floor_y: 0.0,
+        };
+        let sheet = |y: f32| [[-60.0, y, -60.0], [60.0, y, -60.0], [60.0, y, 60.0], [-60.0, y, 60.0]];
+        for (y, leaves) in [(8.0, true), (-12.0, false)] {
+            let (mut coll, world) = rect_world(&[sheet(0.0), sheet(-60.0)]);
+            let mut craft = SpaceFighter::spawned_on_pad(0, 1, 0, &pad, 0, &profile, 0.0, Some(0), None);
+            craft.pilot = Some(SpacePilotId { owner: crate::store::Ref::new(1, 1), team: 1, is_human: true, repair_capable: false });
+            (craft.state, craft.position) = (SpaceFlightState::Flying, [0.0, y, 0.0]);
+            craft.eject_timer = profile.time_required_to_eject;
+            craft.pending_input = SpacePilotInput { eject_held: true, ..Default::default() };
+            let notice = craft.step_tick(1.0 / 60.0, &profile, &pad, &bounds, &mut coll, world, &mut flags);
+            assert_eq!((notice.dismounted_pilot.is_some(), craft.pilot.is_none()), (leaves, leaves), "at {y}");
+        }
     }
 
     // An empty craft parked off its own pad (its hull may reach over the next

@@ -133,6 +133,8 @@ requests a limit on living bots for armies with reserves. `SetUberMode(1)`
 lets the two main armies field more than 32 soldiers from the admitted roster.
 It can run in setup or in `ScriptPostLoad`, including in Conquest. Explicit
 bot settings, class limits, battle size and the map's capacity still apply.
+A script that asks for more soldiers than one snapshot can describe at its
+largest gets the most that fit, about 40 a side in the original XL missions.
 The switch leaves score targets and local factions unchanged.
 A roster, score or ticket write for a team outside the playable
 range of 1 through 7 returns false and records the operation. Spawns use
