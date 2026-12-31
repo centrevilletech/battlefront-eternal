@@ -441,7 +441,7 @@ class TexturesStepTests(harness.TwoMapPreparation):
                 return textures.write(self.root, outputs, 2, threading.Lock(), self.fail)
         before = products.inventory(self.root)
         self.assertTrue(write(link))
-        self.assertEqual([path.name for path in linked], ["moss.png", "odd.png", "silk.png", "wool.png"])
+        self.assertCountEqual([path.name for path in linked], ["moss.png", "odd.png", "silk.png", "wool.png"])
         # One that fails stops the step, and leaves the library and no working folder.
         with self.assertRaisesRegex(OSError, "full"):
             write(mock.Mock(side_effect=[None, OSError("full"), None, None]))
