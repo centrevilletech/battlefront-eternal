@@ -466,9 +466,7 @@ fn roster_limit(
                         .and_then(ContentValue::as_str) == Some("portableturret");
                 }
             }
-            if unit.get("base").and_then(ContentValue::as_str) == Some("soldier") {
-                weapons = weapons.max(super::session::largest_arsenal(unit));
-            }
+            weapons = weapons.max(super::session::largest_arsenal(unit));
         }
     }
     let pool = if portable { crate::items::TURRET_POOL as usize } else { 0 };

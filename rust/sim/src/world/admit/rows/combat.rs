@@ -286,6 +286,8 @@ mod tests {
     // award weapon beside the one it stands in for.
     #[test]
     fn the_counted_arsenal_covers_every_set_of_medals() {
+        let walker = bfe_content::json::parse(r#"{"base":"walkerdroid","weapons":[{},{}]}"#).unwrap();
+        assert_eq!(crate::world::admit::session::largest_arsenal(&walker), 2);
         let name = |m: &str| m.replace('"', "text");
         let lock = |c: u8, m: &str| format!(r#"{{"base":"cannon","class":"own{c}{}","channel":{c},"RoundsPerClip":0,"ammo":0,"MedalsTypeToLock":{m}}}"#, name(m));
         let award = |c: u8, m: &str, by: &str| format!(r#"{{"base":"cannon","class":"award{c}{}{by}","channel":{c},"RoundsPerClip":0,"ammo":0,"MedalsTypeToUnlock":{m},"MedalsTypeToLock":{by}}}"#, name(m));

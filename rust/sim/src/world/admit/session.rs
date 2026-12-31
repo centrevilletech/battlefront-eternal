@@ -241,8 +241,7 @@ fn census(world: &World, cx: &Cx, values: &DefinitionValues) -> crate::wire::bou
 /// payloads: a unit field and a soldier display per body, a field per prop,
 /// animated prop, trap and hull, the common summaries and a mission's state.
 fn producers(world: &World, cx: &Cx, bodies: usize, hulls: usize) -> Vec<crate::wire::bounds::Producer> {
-    let weapons = cx.defs.classes.iter().filter(|c| c.record.get("base").and_then(ContentValue::as_str) == Some("soldier"))
-        .map(|c| largest_arsenal(&c.record)).max().unwrap_or(0);
+    let weapons = cx.defs.classes.iter().map(|c| largest_arsenal(&c.record)).max().unwrap_or(0);
     let (animations, traps) = crate::battle::f4_live::census_counts_in(&world.battle);
     let props = crate::units::f3_props::census_count_in(&world.units);
     let store = &world.sim.store;
@@ -269,10 +268,14 @@ pub(super) fn both_sides(local_mission: bool) -> usize {
     if local_mission { 2 } else { usize::MAX }
 }
 
-/// The most weapons a soldier of a class carries at once: its own, with its
+/// The most weapons a unit carries at once: its own, with its
 /// award weapons standing in for the ones their medals lock
 /// ([`crate::combat::combat::CombatDefs::arsenal`]), whichever medals he holds.
 pub(super) fn largest_arsenal(class: &ContentValue) -> usize {
+    // Both kinds of body publish a unit field, including after death.
+    if !matches!(class.get("base").and_then(ContentValue::as_str), Some("soldier" | "walkerdroid")) {
+        return 0;
+    }
     fn medal(weapon: &ContentValue, key: &str) -> Option<usize> {
         let n = match weapon.get(key)? {
             ContentValue::Number(n) => *n,
