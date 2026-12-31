@@ -94,9 +94,9 @@ colours are (32,223,32), (223,32,32), (192,192,192), (223,223,32).
 
 In a 2004 battle a vehicle's icon follows its crew. It takes the relation of
 its first occupied seat's team, both for its colour and for whether it shows,
-so a hull taken from the other side reads as its new crew's. With nobody
-aboard it is neutral, and the team it spawned for still decides whether it
-shows: an empty enemy vehicle needs a sensor, as a crewed one does. Each man's
+so a hull taken from the other side reads as its new crew's. An empty
+ordinary vehicle is neutral and shows on the map even outside sensor range,
+whichever side's pad it stands on. Each man's
 seat is read from his live record or the newest tick that has arrived whole,
 whichever is newer (`Receiver::leases`): a part overtaken by the next tick's is
 never shown live, and the server does not send it again. The same reading takes
@@ -104,7 +104,7 @@ his own icon off the map while he sits in something.
 
 A hull is discovered anew whenever someone boards it empty or it changes hands,
 and so is every hull when the player changes sides. One whose crew gets out is
-still the hull he found, and fades on. Its fade and earlier flashes belong to
+neutral again unless it is a command vehicle. Its earlier flashes belong to
 the crew that held it, so an enemy who takes our empty vehicle unseen is not on
 the map until a sensor, a shot, Easy or few tickets shows it. A shot's record
 may come up to 120 ticks late. It flashes the hull only if the shooter's team
@@ -122,23 +122,22 @@ A command vehicle is a post, crewed or not. It belongs to the last team to
 board it, and to the team it spawned for before that, until another hull
 replaces it (`refresh_pad` in `sim/src/battle/mobile.rs`). Its icon, its pin on
 the spawn map and the message for its loss follow that owner. The hull's
-record keeps only the team it spawned for, so the client remembers the owner
-from the crews it sees. The server's list of the posts the player may spawn at
+record names that owner too. The client still reads him from the crews it sees,
+as their records may be newer. The server's list of the posts the player may spawn at
 corrects it while the vehicle is empty: a listed one is the player's, and one
 left out is the other army's. The list and the vehicle are read together from
 the newest whole tick it was alive in, so a list sent once and not again still
 counts, and a vehicle destroyed since is still the loss of whoever held it: of
 its last crew in a whole tick, if one came after the crew last drawn. A
 list is up to five ticks older than its tick, so the vehicle must have been
-empty for longer. A player who joins late therefore sees an empty captured one
-under the team it spawned for during his first six ticks or so. The list cannot
+empty for longer. The list cannot
 settle a command vehicle class without spawn points, and it is empty once the
-battle is decided. In those two cases an owner from before the player joined
-stays unknown until someone boards.
+battle is decided. In those two cases the record alone tells a player who joins
+late whose it is.
 
 The health panel shows who is aboard in any vehicle seat, armed or not.
 
-Visibility checks friendship, reinforcements no greater than live non-hero
+Visibility checks team zero, friendship, reinforcements no greater than live non-hero
 soldiers, then Easy difficulty. Otherwise a sensor or a shot reveals the
 unit, with alpha falling by 32/255 per second. Sensors require strictly
 inside a scan circle; a same-team transmitter must reach the controlled

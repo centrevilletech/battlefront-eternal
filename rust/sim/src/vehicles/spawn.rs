@@ -186,7 +186,8 @@ impl Hull {
     // The owned fleet resolves it at construction; replay callers can still
     // supply their captured definition through spawn above.
     pub fn spawn_prepared<W: VehicleWorld>(&mut self, w: &mut W, team: f64, matrix: &[f64; 16], class: crate::flight::FlightClass, config: crate::flight::Config) {
-        self.flight.team = Some(team);
+        self.pad_team = Some(team);
+        self.flight.team = super::hull::left_team(self.neutral_empty, self.pad_team);
         self.position = Vector3::new(matrix[12], matrix[13], matrix[14]);
         self.yaw = math::atan2(matrix[8], matrix[10]);
         // The player's seat's aim (aimYaw, pitch, lookYaw, lookPitch are

@@ -394,6 +394,22 @@ fn a_hull_on_the_map_shows_by_whoever_holds_it() {
     }
 }
 
+/// Team zero stays visible on the map even outside sensor range. Boarding restores the crew's visibility rules.
+#[test]
+fn neutral_vehicles_show_even_outside_sensor_range() {
+    for local in [true, false] {
+        let (mut hud, mut model) = (hud(), screen());
+        let (mut world, mut receiver) = (Authority::default(), client(local));
+        let mut look = |team: f64, seat: Option<(u32, usize)>, x: f64, expected: &[Color], what: &str| {
+            world.tick(&mut receiver, local, &[rider(OWN, 1., None), rider(2, 1., seat), hull(20, 1, TANK, team, x, 2)]);
+            same(&draw(&mut hud, &mut model, &receiver), 0, &[], expected, &format!("{what} (local: {local})"));
+        };
+        look(0., None, 100., &[GRAY], "far away");
+        look(1., Some((20, 0)), 100., &[GREEN], "a friend drives it");
+        look(0., None, 100., &[GRAY], "left out of sensor range");
+    }
+}
+
 #[test]
 fn an_enemy_who_takes_our_hull_out_of_sensor_range_is_not_given_away() {
     for (local, class) in [(true, TANK), (false, TANK), (false, WALKER)] {

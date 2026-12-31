@@ -171,8 +171,8 @@ struct Hull {
     key: (u32, u32),
     class: usize,
     // A command vehicle is a post: empty, it stays its last crew's until
-    // another hull replaces it, as MobilePost keeps it. Any other goes back to
-    // the team it spawned for.
+    // another hull replaces it, as MobilePost keeps it. Any other is
+    // nobody's, as its record (`spawned`) says.
     command: bool,
     spawned: u8,
     // The seats taken, one bit each, the first of them with its rider's team
@@ -449,8 +449,8 @@ impl Feed {
 
     /// Reads who is aboard each vehicle, once a frame and before anything asks.
     /// The first occupied seat's team holds a hull, as the simulation counts it
-    /// (`bfe_sim::seats::boarding::controlling_team`); its record keeps the
-    /// team it spawned for.
+    /// (`bfe_sim::seats::hulls::lease_views`). Its record gives the same side, but
+    /// not when the crew changed.
     pub fn follow(&mut self, receiver: &Receiver) {
         self.sync_epoch(receiver.epoch);
         self.by_crew = receiver.control_family == bfe_family::GameFamily::Swbf1;

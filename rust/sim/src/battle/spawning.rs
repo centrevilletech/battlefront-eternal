@@ -697,7 +697,7 @@ fn idle_vehicle_by_spawn(s: &Store, list: &Scratch, team: f64) -> Option<[f64; 3
     let mut best: Option<([f64; 3], f64)> = None;
     for (_, v) in s.vehicle.iter() {
         if !v.alive || v.driver.is_some() || v.seats.is_empty() || v.seats.iter().any(|seat| seat.lease.is_some()) { continue; }
-        if v.team.is_some_and(|owner| owner > 0.0 && owner != team) { continue; }
+        if crate::seats::boarding::offered_team(v).is_some_and(|owner| owner > 0.0 && owner != team) { continue; }
         let at = [v.matrix[12], v.matrix[13], v.matrix[14]];
         let near_spawn = list.views.iter().filter(|p| friendly_spawn(&s.spawning, p, team))
             .map(|p| v8math::hypot(p.position[0] - at[0], p.position[2] - at[2]))

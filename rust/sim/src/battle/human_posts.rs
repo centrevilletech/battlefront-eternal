@@ -56,7 +56,7 @@ impl Choices {
         }
         for &r in &s.vehicles.vehicles {
             let v=s.vehicle.get(r).expect("human transport hull");
-            let team=v.team.unwrap_or(0.0);
+            let team=crate::seats::boarding::offered_team(v).unwrap_or(0.0);
             if !v.alive || v.flight_class!=Some(FlightClass::Transport) || v.flight_state!=Some(FlightState::Landed) || team==0.0 || team.is_nan() {continue;}
             let mut at=Vector3::new(v.bounds_max[0]+2.0,1.0,0.0);
             let [x,y,z,w]=v.quaternion; at.apply_quaternion(&Quaternion::new(x,y,z,w));

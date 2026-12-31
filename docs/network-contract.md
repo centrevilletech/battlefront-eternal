@@ -184,10 +184,22 @@ bots of a Battlefront II team whose mission gives them no goal they can use go
 looking for the enemy, as in the original game. Before, they stayed where they
 appeared. Battlefront (2004) and the wire layout are unchanged.
 
+**Whose an empty vehicle is after Preview 508.** In both games an empty
+vehicle belongs to nobody, except a mobile command post, and
+takes the side of whoever boards. The vehicle's public record and the driver's own
+record carry that side: 0 for an empty one, the crew's while
+anyone is aboard. Before, both kept the side of the pad. Damage, friendly
+fire, repair, the hit marker, medals and scripts go by the same value, so
+results change and both ends need the same simulation revision. No record or
+packet layout changed.
+
 **Battlefront II droideka bots after Preview 507.** From `bfe-sim-70`, a
 Battlefront II droideka bot sets out rolled up, as in the original game. Before,
 it walked deployed until its first fight was over. Battlefront (2004) and the
 wire layout are unchanged.
+
+**Battlefront (2004) droideka bots after Preview 508.** They set out rolled up
+as well, as in the original game. The wire layout is unchanged.
 
 **Battlefront II ground movement after Preview 506.** In `bfe-sim-69`, Enhanced
 soldiers heading for a distant command post can use the shared barrier search
