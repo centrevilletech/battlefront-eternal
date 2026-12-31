@@ -4340,6 +4340,7 @@ mod flight;
 mod herospawn;
 mod modded;
 mod poor_link;
+mod poses;
 mod repair;
 mod saber_trail;
 mod shipguns;
