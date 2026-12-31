@@ -721,6 +721,7 @@ The game draws in gamma space with Direct3D 9 shaders: textures aren't decoded f
   3. **Soft focus:** a quarter-size copy of the frame blended over it at `ConstantBlend` (0.3).
 - **Shadows:** the original drew stencil shadow volumes and a drop shadow under soldiers. The port uses cascaded shadow maps of the sun instead.
 - **Fog:** only the far scene is fogged, by the sky's `DomeInfo` `LowResTerrain` (`SkyInfo`'s `FogColor` and `FogRange` are never read).
+  - Battlefront II works the other way: it never reads the `LowResTerrain` fog, and draws both the near and the far scene in `SkyInfo`'s `FogColor` and `FogRange` (on when the start lies before the end, which may be behind the eye). The far ground, objects and water go on in the near scene's fog, with no step where one scene gives way to the other. The sky's models and clouds take none.
   - It is linear in view depth z, clear at `FogNear` and the colour at `FogFar`: the fog factor is (FogFar − z) / (FogFar − FogNear), with range fog off.
   - `FogColor` goes to Direct3D's fog colour with its alpha forced to 255. A fourth value a stretches FogFar to FogNear + (FogFar − FogNear) × 255 / a, unless a is 0 or 255.
   - The far pass sets the colour and range and asks for fog, but the setters switch Direct3D's fog on only when 0 ≤ FogNear < FogFar, and the shaders' factor is 1 (clear) when FogFar ≤ FogNear. Kashyyyk: Islands' sky sets FogNear 9000 and FogFar 8000 (alpha 0), so its far scene is drawn without fog.

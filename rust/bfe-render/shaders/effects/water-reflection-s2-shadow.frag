@@ -60,13 +60,13 @@ float luminance( const in vec3 rgb ) {
   
   #ifdef FAR_WATER
     uniform vec2 surfaceRange;
-    uniform vec3 fogColor;
-    uniform vec2 fogRange;
-    // The far scene's linear fog (materials.js FAR), 0 where there is none.
-    float farFog(float depth) {
-      return clamp((depth - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0);
-    }
   #endif
+  uniform vec3 fogColor;
+  uniform vec2 fogRange;
+  // The scene's linear fog, 0 where there is none (as in a 2004 near scene).
+  float sceneFog(float depth) {
+    return clamp((depth - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0);
+  }
 
   
   uniform vec4 waders[8];
@@ -174,7 +174,7 @@ float luminance( const in vec3 rgb ) {
     {
       // Past the near scene there is nothing near to reflect or meet.
       vec3 glint = quality > 0.5 ? sunColor * spec : vec3(spec);
-      pc_fragColor = vec4(mix(mirrored * reflectAmount + glint, fogColor, farFog(vSurfaceDepth)), F);
+      pc_fragColor = vec4(mix(mirrored * reflectAmount + glint, fogColor, sceneFog(vSurfaceDepth)), F);
     }
     #else
     // The rest is the near water's alone. It is compiled out of the far water, not left behind its
@@ -218,6 +218,6 @@ float luminance( const in vec3 rgb ) {
       F *= meet;
       highlight *= meet;
     }
-    pc_fragColor = vec4(mirrored * reflectAmount + highlight, F);
+    pc_fragColor = vec4(mix(mirrored * reflectAmount + highlight, fogColor, sceneFog(vSurfaceDepth)), F);
     #endif
   }

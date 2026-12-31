@@ -72,6 +72,8 @@ pub(super) struct Source {
     pub far: f64,
     pub water_far: f64,
     pub ground: [f32; 4],
+    /// Whether its near water takes the scene's fog (a 2005 battle).
+    pub near_fog: bool,
     pub tint: [f32; 4],
     pub policy: RefCell<Policy>,
 }
@@ -91,6 +93,7 @@ impl Source {
         };
         Self {
             state: state.clone(),
+            near_fog: look["nearFog"].as_bool().unwrap_or(false),
             far,
             water_far: look["FarSceneRange"][0].as_f64().unwrap_or(0.),
             ground,

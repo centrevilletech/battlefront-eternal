@@ -948,7 +948,9 @@ impl WaterHost {
             d[draw::SCENE..draw::SCENE + 2].copy_from_slice(&scene);
             d[draw::REFLECTION] = f64::from(self.mirror.texture);
             d[draw::FOG_COLOR..draw::FOG_COLOR + 3].copy_from_slice(&view[fog..fog + 3]);
-            d[draw::FOG_RANGE..draw::FOG_RANGE + 2].copy_from_slice(&view[fog_range..fog_range + 2]);
+            // The 2004 near scene has no fog, its water neither. The 2005 game fogs both scenes alike.
+            let band = if far || self.swbf2 { [view[fog_range], view[fog_range + 1]] } else { [1e9, 2e9] };
+            d[draw::FOG_RANGE..draw::FOG_RANGE + 2].copy_from_slice(&band);
             d[draw::EYE_Y] = view[eye + 1];
             d[draw::FAR] = self.far_reach;
             for k in 0..3 {
