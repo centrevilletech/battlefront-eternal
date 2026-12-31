@@ -76,6 +76,14 @@ struct Objective {
     effects: Option<ClassFx>,
     body: Body,
 }
+/// The pieces a destructible building (a Space battle's frigate) comes apart in.
+struct Pieces {
+    effects: ClassFx,
+    body: Body,
+    // The server has said how the building stands: one already gone when the
+    // player joins throws nothing.
+    heard: bool,
+}
 fn clip(source: &bfe_content::clips::Clip) -> bfe_pose::Clip {
     bfe_pose::Clip { frames: source.frames_f64() as usize, fps: source.fps,
         root_motion: source.root_motion, tracks: source.tracks.iter().map(|n| *n as i32).collect(), data: source.data().to_vec() }
@@ -110,6 +118,7 @@ struct Building {
     seed: u32,
     station_bounds: [[f64; 3]; 2],
     objective: Option<Objective>,
+    pieces: Option<Pieces>,
 }
 impl Building {
     fn place_moving(&mut self, placement: Matrix4) {
@@ -148,6 +157,7 @@ impl Building {
             }
             o.seen = true;
         }
+        if let Some(pieces) = self.pieces.as_mut() { pieces.heard = true; }
         self.state = state;
     }
 }
@@ -574,6 +584,9 @@ impl Buildings {
                         body: Body::default() }
                 })
             } else { None };
+            let pieces = looks[0].as_ref().filter(|_| base == "destructablebuilding")
+                .and_then(|look| ClassFx::pieces(class_base + source, desc, look.names.clone()))
+                .map(|effects| Pieces { effects, body: Body::default(), heard: false });
             let bounds_model = desc.get("destroyed").and_then(|d| d.get("model"))
                 .or_else(|| desc.get("model")).and_then(bfe_content::Value::as_str)
                 .and_then(|name| data.get("models").and_then(|m| m.get(name)));
@@ -615,6 +628,7 @@ impl Buildings {
                 seed: (id as u32 + 1) * 7919,
                 station_bounds,
                 objective,
+                pieces,
             });
         }
         let mut buildings = Self::from_parts(rows, asteroids, shared);
@@ -626,6 +640,8 @@ impl Buildings {
             for b in &mut self.rows {
                 if self.epoch != receiver.epoch && b.script_visible.is_some() { b.script_visible = Some(false); }
                 b.motion.reset();
+                // Another battle or an earlier moment of a replay: it stands again until the server says otherwise.
+                if let Some(pieces) = &mut b.pieces { (pieces.body, pieces.heard) = (Body::default(), false); }
             }
             for a in &mut self.asteroids {
                 a.motion.reset();
@@ -748,6 +764,8 @@ impl Buildings {
             }
         }
         for b in &mut self.rows {
+            // The effects' name for the building.
+            let key = (1 << 48) | b.id as u64;
             if let (Some(objective), Some(look)) = (b.objective.as_mut(), b.looks[0].as_mut()) {
                 let dying = objective.left > 0.;
                 if dying || b.state == 0 {
@@ -777,7 +795,7 @@ impl Buildings {
                 look.refresh();
                 if let Some(fx) = objective.effects.as_ref() {
                     effects.hull(fx, &mut objective.body, Frame {
-                        key: (1 << 48) | b.id as u64,
+                        key,
                         generation: 0,
                         state: if b.state == 0 { 0 } else if objective.left > 0. { 1 } else { 2 },
                         dying: objective.span - objective.left,
@@ -785,6 +803,16 @@ impl Buildings {
                         nodes: Some((&look.nodes, 16, 0)),
                     }, dt);
                 }
+            }
+            if let (Some(pieces), Some(look)) = (b.pieces.as_mut().filter(|p| p.heard), b.looks[0].as_mut()) {
+                look.refresh();
+                effects.hull(&pieces.effects, &mut pieces.body, Frame {
+                    key,
+                    generation: 0,
+                    state: if b.state == 0 { 0 } else { 2 },
+                    dying: 0., health: b.health, thrusting: false, velocity: [0.; 3], water: None,
+                    nodes: Some((&look.nodes, 16, 0)),
+                }, dt);
             }
             if b.station && b.state == 0 {
                 let speed = b.settings.rotate_speed;
@@ -1167,6 +1195,7 @@ mod tests {
             seed: 1,
             station_bounds: [[0.; 3]; 2],
             objective: None,
+            pieces: None,
         }
     }
 
@@ -1471,6 +1500,52 @@ mod tests {
             }), None, None],
             ..test_turret(0, 0, [0., 0., -200.])
         }
+    }
+
+    #[test]
+    fn a_destroyed_frigate_throws_its_pieces_once_from_where_it_was_drawn() {
+        let record = bfe_content::json::parse(r#"{"fx":{"chunks":[{"ChunkGeometryName":"bow"},{"ChunkGeometryName":"stern"}]}}"#).unwrap();
+        let frigate = |record| {
+            let mut ship = Building { moving_instance: Some(7), pieces: ClassFx::pieces(31, record, vec![String::new()])
+                .map(|effects| Pieces { effects, body: Body::default(), heard: false }), ..test_ship() };
+            ship.looks[0].as_mut().unwrap().stale = true;
+            Buildings::from_rows(vec![ship])
+        };
+        assert!(frigate(&bfe_content::Value::Null).rows[0].pieces.is_none(), "a class without pieces");
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let mut fx = HullEffects::new();
+        // What the player is shown: whether the ship stands, and where it has moved to.
+        let counts = crate::local::space::Counts { buildings: 1, props: 1, ..Default::default() };
+        let mut show = |scene: &mut Buildings, tick: u32, alive: Option<bool>, x: f64| {
+            let mut history = crate::local::space::History::new(counts);
+            let mut frame = crate::local::space::Frame::reserved(counts);
+            frame.tick = tick;
+            frame.systems.extend(alive.map(|alive| crate::local::space::System {
+                building: 0, generation: 0, team: 1, alive, health: 1., max_health: 1., shield: 0., max_shield: 0.,
+            }));
+            let at = translation_matrix([x, 0., 0.]).elements;
+            frame.props.push(crate::local::space::Moving { instance: 7, previous: at, current: at });
+            history.publish(&mut frame);
+            receiver.space = Some(history);
+            receiver.clock.shown = f64::from(tick);
+            scene.frame(&receiver, 1. / 60., &mut fx);
+            std::mem::take(&mut fx.wrecks)
+        };
+        let mut scene = frigate(&record);
+        assert!(show(&mut scene, 10, Some(true), 100.).is_empty());
+        let wrecks = show(&mut scene, 11, Some(false), 140.);
+        assert_eq!(wrecks.len(), 1, "its pieces fly as it goes");
+        assert_eq!((wrecks[0].class, wrecks[0].matrix("").elements[12], wrecks[0].velocity), (31, 140., [0.; 3]));
+        assert!(show(&mut scene, 12, Some(false), 140.).is_empty(), "once");
+        // A repaired one can go again; one gone before the player joined, or before a replay's earlier moment, does not.
+        assert!(show(&mut scene, 13, Some(true), 140.).is_empty());
+        assert_eq!(show(&mut scene, 14, Some(false), 140.).len(), 1);
+        // The late joiner's ship is drawn whole until he first hears of it.
+        let mut late = frigate(&record);
+        assert!(show(&mut late, 15, None, 140.).is_empty());
+        assert!(show(&mut late, 16, Some(false), 140.).is_empty(), "a late joiner");
+        assert!(show(&mut scene, 13, Some(true), 140.).is_empty());
+        assert!(show(&mut scene, 12, Some(false), 140.).is_empty(), "back in a replay");
     }
 
     #[test]

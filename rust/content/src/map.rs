@@ -219,7 +219,8 @@ pub fn placed_chunks(family: GameFamily, pairs: &[(String, String)]) -> Option<V
 
 /// A 2005 class's chunks (the pieces it comes apart in), in the record shape
 /// the shared debris reads: one object a chunk with its `Chunk*` keys, numbers
-/// as numbers, `ChunkOmega` as three numbers and the model name lower case.
+/// as numbers, `ChunkOmega` and `ChunkGravity` as three numbers and the model
+/// name lower case.
 /// The game keeps up to ten chunks a class: `CHUNKSECTION CHUNKn` picks slot
 /// n, and a `ChunkGeometryName` starts that slot afresh, so a child class
 /// naming a slot again replaces the inherited one. Keys before any
@@ -229,7 +230,10 @@ pub fn swbf2_chunks(pairs: &[(String, String)]) -> Option<Value> {
     type Chunk = Vec<(Rc<str>, Value)>;
     let mut slots: Vec<Option<Chunk>> = vec![None; SLOTS];
     let mut slot = 0usize;
+    // Names an older preparation left as their hashes.
+    let hashed = ["ChunkUpFactor", "ChunkLifetime"].map(|name| (crate::odf::fnv(name), name));
     for (key, raw) in pairs {
+        let key = hashed.iter().find(|(hash, _)| hash == key).map_or(key.as_str(), |(_, name)| name);
         if key.eq_ignore_ascii_case("ChunkSection") {
             // An unknown section name leaves the slot as it was.
             let t = raw.trim();
@@ -243,13 +247,13 @@ pub fn swbf2_chunks(pairs: &[(String, String)]) -> Option<Value> {
         if !key.starts_with("Chunk") || key == "ChunkFrequency" {
             continue;
         }
-        let value = match key.as_str() {
+        let value = match key {
             "ChunkGeometryName" => {
                 let name = raw.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-                slots[slot] = (!name.is_empty()).then(|| vec![(Rc::from(key.as_str()), Value::str(&name))]);
+                slots[slot] = (!name.is_empty()).then(|| vec![(Rc::from(key), Value::str(&name))]);
                 continue;
             }
-            "ChunkOmega" => {
+            "ChunkOmega" | "ChunkGravity" => {
                 let n: Vec<Value> = raw.split_whitespace().filter_map(|t| t.parse::<f64>().ok()).filter(|v| v.is_finite()).map(Value::Number).collect();
                 if n.len() < 3 {
                     continue;
@@ -262,8 +266,8 @@ pub fn swbf2_chunks(pairs: &[(String, String)]) -> Option<Value> {
             _ => parse_odf_scalar(raw.split_whitespace().next().unwrap_or("")),
         };
         if let Some(chunk) = slots[slot].as_mut() {
-            chunk.retain(|(k, _)| **k != *key.as_str());
-            chunk.push((Rc::from(key.as_str()), value));
+            chunk.retain(|(k, _)| **k != *key);
+            chunk.push((Rc::from(key), value));
         }
     }
     let list: Vec<Value> = slots.into_iter().flatten().map(|c| Value::Object(Rc::new(Object::from_written(c)))).collect();
@@ -2302,6 +2306,19 @@ mod tests {
         assert_eq!(omega, [4.0, 4.0, 4.0]);
         assert_eq!(first.get("ChunkTrailEffect").and_then(Value::as_str), Some("com_sfx_chunksmolder"));
         assert!(swbf2_chunks(&pairs(&[("ChunkFrequency", "0.6"), ("ChunkSpeed", "3")])).is_none());
+    }
+
+    #[test]
+    fn a_piece_keeps_its_gravity_its_up_factor_and_its_life_under_their_hashes_too() {
+        let pairs: Vec<(String, String)> = [
+            ("ChunkGeometryName", "bow"), ("ChunkGravity", "0.0 -2.5 0.0"), ("c316ae10", "14.00"), ("4f17fc11", "30"),
+        ].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let chunks = swbf2_chunks(&pairs).unwrap();
+        let chunk = &chunks.as_array().unwrap()[0];
+        let gravity: Vec<f64> = chunk.get("ChunkGravity").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_f64).collect();
+        assert_eq!(gravity, [0.0, -2.5, 0.0]);
+        assert_eq!(chunk.get("ChunkUpFactor").and_then(Value::as_f64), Some(14.0));
+        assert_eq!(chunk.get("ChunkLifetime").and_then(Value::as_f64), Some(30.0));
     }
 
     #[test]

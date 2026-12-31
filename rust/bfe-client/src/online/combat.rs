@@ -2962,9 +2962,7 @@ impl Combat {
                 .iter()
                 .map(|part| wreck.matrix(&part.node))
                 .collect();
-            for (part, matrix) in starts.into_iter().enumerate() {
-                self.debris.blow_apart_hull(wreck.class, part, matrix, wreck.origin, wreck.velocity);
-            }
+            self.debris.blow_apart_wreck(wreck.class, &starts, wreck.origin, wreck.velocity);
         }
         if let Some(clock) = self.map_effects.report.as_mut() {
             *clock += dt;
@@ -3212,7 +3210,7 @@ impl Combat {
             + self.debris.record_budget()
             + self.destruction.record_budget()
     }
-    pub fn append(&self, bridge: &mut Bridge, mut records: usize, mut bones: usize) -> (usize, usize) {
+    pub fn append(&mut self, bridge: &mut Bridge, mut records: usize, mut bones: usize) -> (usize, usize) {
         for net in &self.net {
             if net.active && net.shown {
                 if let Some(model) = self.styles.get(net.style).and_then(|s| s.model.as_ref()) {

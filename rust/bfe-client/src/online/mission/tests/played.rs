@@ -4342,6 +4342,7 @@ mod modded;
 mod poor_link;
 mod repair;
 mod saber_trail;
+mod ship_pieces;
 mod shipguns;
 mod spacesnap;
 mod stealth;

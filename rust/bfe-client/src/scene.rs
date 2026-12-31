@@ -4255,7 +4255,7 @@ impl Scene {
             // The far band holds every ship part reaching past where the near
             // scene starts to fade, so nothing thins out to an empty sky.
             let live = self.online.as_ref().filter(|_| component == Component::All)
-                .map_or(0, |online| online.ship_record_budget(&self.bridge, bfe_render::instances::MAX_RECORDS));
+                .map_or(0, |online| online.ship_record_budget(&self.bridge, bfe_render::instances::MAX_RECORDS) + online.combat.debris.drifting_budget());
             let mut far_records = self.static_content.select_range(
                 &mut self.bridge,
                 bfe_render::instances::MAX_RECORDS.saturating_sub(live),
@@ -4274,7 +4274,7 @@ impl Scene {
             // live buildings: they get their far copy too, so a hull the near scene
             // fades out stays solid behind it.
             if component == Component::All {
-                if let Some(online) = &self.online {
+                if let Some(online) = &mut self.online {
                     (far_records, far_bones) = online.append_ship_parts(&mut self.bridge, far_records, far_bones);
                 }
             }
@@ -4882,7 +4882,7 @@ fn far_scene_reach(map: &serde_json::Value, is_swbf2: bool) -> f64 {
 
 /// Space uses a long near scene and no low-resolution terrain. A ground
 /// battle on platforms can also have no terrain collision.
-fn space_scene(map: &serde_json::Value) -> bool {
+pub(crate) fn space_scene(map: &serde_json::Value) -> bool {
     let distance = &map["distance"];
     distance["lowRes"].is_null()
         && distance["nearScene"][3].as_f64().is_some_and(|v| v.is_finite() && v >= 1000.)

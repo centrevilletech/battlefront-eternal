@@ -1063,6 +1063,25 @@ and samples (the AT-ST's and AT-AT's head cannon `FireSound` among them).
   hull's root (the spider walker's six name the model itself). A walker
   with a death animation is dying first (below): its chunks fly when it is
   gone.
+- In a 2005 Space battle there is no ground, and the chunks of a wrecked hull,
+  gun or ship part fly by the original's rule for that (`Drift` in `Debris`):
+  under `ChunkGravity` (none for the frigates and most of their guns, the usual
+  9.8 m/s2 for a class that gives none), out from the middle of the group and
+  up by `ChunkUpFactor` of the way (0.25 without one), with
+  `ChunkVelocityFactor` of the hull's velocity. A `ChunkSpeed` of 0 or more is
+  the piece's own speed however small: a frigate's halves part at a few
+  centimetres to a few metres a second. Without one, or with a negative one,
+  the speed is 15 to 30 m/s divided by the radius of the hull's model, a
+  quarter of that for a `LEAF`, and a piece still under 5 m/s is pushed off at
+  4 to 6 m/s instead. Nothing stops a piece: it passes through a hull and a
+  hangar. It is gone 8 s after its launch, a `STATIC` one after 53 s, or after
+  its `ChunkLifetime`, and fades out over the last 2 s. The original lets
+  pieces with `ChunkKeepSoldierCollision` bounce off objects; the port does
+  not. A soldier's or droid's pieces keep the rule below.
+- A destructible building with chunks (`destructablebuilding`: a Space
+  battle's frigate) throws them when the server destroys it, from where it was
+  last drawn (`Pieces` in `Buildings`). One that was already gone when the
+  player joined throws nothing.
 - Nearly every hull's chunks name no node: each is modelled in the hull's
   frame, metres from its origin. The port carries each one by its own
   middle (`Debris`, `centre`): it flies out from the hull along the way to
