@@ -139,6 +139,11 @@ impl Phase {
         if row[emitter::KIND] != 0.0 && self.emitters[id][emitter::KIND] == 0.0 {
             self.entity_state[id] = Default::default();
         }
+        if row[emitter::KIND] != self.emitters[id][emitter::KIND]
+            || row[emitter::GENERATION] != self.emitters[id][emitter::GENERATION]
+        {
+            self.reset_soldier_feet(id);
+        }
         self.emitters[id].copy_from_slice(row);
         self.entity_count = self.entity_count.max(id + 1);
     }

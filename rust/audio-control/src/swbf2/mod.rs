@@ -221,6 +221,7 @@ pub struct Swbf2State {
     building_hashes: Vec<(u32, usize)>,
     lookups_sorted: bool,
     pub scoreboard_bus: usize,
+    pub(crate) footsteps: Vec<crate::player::Footsteps>,
     pub sabers: saber::SaberBank,
     pub powers: powers::Swbf2PowerBank,
     pub vehicles: vehicles::VehicleBank,
@@ -241,6 +242,7 @@ impl Default for Swbf2State {
             building_hashes: Vec::new(),
             lookups_sorted: false,
             scoreboard_bus: NONE,
+            footsteps: Vec::new(),
             sabers: saber::SaberBank::empty(),
             powers: powers::Swbf2PowerBank::default(),
             vehicles: vehicles::VehicleBank::empty(),
@@ -275,6 +277,7 @@ impl Swbf2State {
             building_hashes: Vec::new(),
             lookups_sorted: false,
             scoreboard_bus: NONE,
+            footsteps: vec![crate::player::Footsteps::default(); RECORDS],
             sabers: saber::SaberBank::preallocated(RECORDS),
             powers: powers::Swbf2PowerBank::default(),
             vehicles: vehicles::VehicleBank::preallocated(RECORDS),
@@ -738,6 +741,7 @@ impl Phase {
             self.player(own, game_dt, collision);
             self.soldiers(own);
             self.scene(own, game_dt);
+            self.soldier_feet(own, game_dt, collision);
             self.vehicles(game_dt);
             self.swbf2_vehicles(own, game_dt);
             self.swbf2_weapons(game_dt);

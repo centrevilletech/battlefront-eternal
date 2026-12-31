@@ -1797,6 +1797,21 @@ impl Characters {
         let state = s.actor.state_at(clock_of(self.ahead, self.shown, s.id));
         Some(s.feet(&state))
     }
+    /// Heights above the displayed body origin, even when first person hides the body.
+    /// A rig without both feet uses the distance-based detector instead.
+    pub(crate) fn foot_heights(&mut self, id: (u32, u32)) -> Option<[f64; 2]> {
+        let &i = self.leases.get(&id)?;
+        let slot = &mut self.slots[i];
+        if slot.id != Some(id) || slot.seat.is_some() || slot.leaving.is_some() {
+            return None;
+        }
+        let model = &self.models[slot.model];
+        let rig = &model.class.animation.rig;
+        let feet = [rig.joint("bone_l_foot")?, rig.joint("bone_r_foot")?];
+        let mut pose = self.poses.slot(i, rig.joints.len());
+        let root = slot.place(model, clock_of(self.ahead, self.shown, slot.id), &mut pose);
+        Some(feet.map(|j| pose.world[j].elements[13] - root.elements[13]))
+    }
     /// How far below where the simulation has him the soldier is drawn now (metres, never positive): non-zero only
     /// while his jump's take-off holds him on the ground he left. The player's drawn view follows it.
     pub(crate) fn take_off_lift(&self, id: (u32, u32)) -> f64 {
@@ -3101,7 +3116,9 @@ mod thrown_tests {
         let mesh = json::parse(
             r#"{"bones":[
                 {"name":"bone_pelvis","parent":-1,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,1.0,0,1]},
-                {"name":"bone_ribcage","parent":0,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0.48,-0.02,1]}
+                {"name":"bone_ribcage","parent":0,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0.48,-0.02,1]},
+                {"name":"bone_l_foot","parent":0,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,-0.9,0,1]},
+                {"name":"bone_r_foot","parent":0,"local":[1,0,0,0, 0,1,0,0, 0,0,1,0, 0,-0.7,0,1]}
             ],"parts":[]}"#,
         )
         .unwrap();
@@ -3155,7 +3172,7 @@ mod thrown_tests {
             models: vec![assets::Model {
                 class,
                 registry: 3,
-                bone_names: vec!["bone_pelvis".into(), "bone_ribcage".into()],
+                bone_names: vec!["bone_pelvis".into(), "bone_ribcage".into(), "bone_l_foot".into(), "bone_r_foot".into()],
                 attach_joint: None,
                 geometry: Geometry {
                     buffers: Vec::new(),
@@ -3181,6 +3198,17 @@ mod thrown_tests {
         chars.publish(unit, 0, state);
         chars.shown = 4.0;
         (chars, unit)
+    }
+
+    #[test]
+    fn foot_heights_follow_the_body_above_the_ground_in_first_person_too() {
+        let (mut chars, id) = flag_carrier();
+        chars.hidden_own = Some(id);
+        chars.publish(id, 0, State { position: [5., 12., -2.], tick: 5, ..State::default() });
+        chars.shown = 5.;
+        let [left, right] = chars.foot_heights(id).unwrap();
+        assert!((left - 0.1).abs() < 1e-5 && (right - 0.3).abs() < 1e-5, "{left} {right}");
+        assert!(chars.foot_heights((id.0, id.1 + 1)).is_none());
     }
 
     #[test]
