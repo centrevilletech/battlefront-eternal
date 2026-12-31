@@ -125,6 +125,9 @@ fn bench_place_calls() -> &'static [(f64, bool, [f64; 3])] {
 }
 
 pub trait Engine {
+    fn fake_console(&mut self, _request: bfe_sim::units::infantry::fake_console::Request) -> Result<bool, String> {
+        Ok(false)
+    }
     fn replay_image(&mut self, _tick: u32, _writer: &mut bfe_storage::replay::Recorder) -> Result<(), String> { Ok(()) }
 
     fn mission_view(&mut self, _tick: u32, _dest: &mut Option<Box<super::mission_view::Observation>>) {}
@@ -479,7 +482,10 @@ impl<E: Engine> Runtime<E> {
             .human_command(HsCommandKind::Spawn, team, class_name, post_name)
     }
 
-    /// Queues a suicide (`Respawn`) command on the reliable player actions lane.
+    pub fn fake_console(&mut self, request: bfe_sim::units::infantry::fake_console::Request) -> Result<bool, String> {
+        self.engine.fake_console(request)
+    }
+
     pub fn set_friendly_fire(&mut self, on: bool) -> Result<(), String> {
         self.engine.friendly_fire(on)
     }

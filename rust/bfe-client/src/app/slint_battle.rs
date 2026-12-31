@@ -101,6 +101,7 @@ pub(super) enum BattleUiAction {
     PauseRowActivated(usize),
     PauseOptionHovered(usize),
     PauseOptionActivated(usize),
+    ConsoleRow(usize, bool),
     PausePlayerSelected(usize),
     PauseFriendToggled(usize, String),
     PauseBackHovered,
@@ -186,6 +187,8 @@ pub(super) fn register_battle_callbacks(
     bm.on_pause_option_activated(move |idx| {
         push(&q, BattleUiAction::PauseOptionActivated(idx.max(0) as usize));
     });
+    let q = Rc::clone(actions);
+    bm.on_console_row(move |idx, activate| push(&q, BattleUiAction::ConsoleRow(idx as usize, activate)));
     let q = Rc::clone(actions);
     bm.on_pause_player_selected(move |idx| {
         push(&q, BattleUiAction::PausePlayerSelected(idx.max(0) as usize));
@@ -963,6 +966,21 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
 }
 
 fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut BattleController) {
+    if let Some(PauseScreenState::FakeConsole(page)) = battle.pause_menu.top() {
+        if bm.get_pause_subscreen() != "console" {
+            bm.set_pause_subscreen("console".into());
+        }
+        bm.set_pause_back_focused(battle.pause_menu.back_focused);
+        bm.set_console_focus(page.focused as i32);
+        let [health, ammo, energy, cool, toggle] = page.selected;
+        bm.set_console_health(health);
+        bm.set_console_ammo(ammo);
+        bm.set_console_energy(energy);
+        bm.set_console_cool(cool);
+        bm.set_console_toggle(toggle);
+        bm.set_console_hud_hidden(battle.console.hud_hidden());
+        return;
+    }
     let Some(replicas) = &battle.scene.online else {
         return;
     };
@@ -1031,6 +1049,7 @@ fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut Batt
         Some(PauseScreenState::Main) | None => {
             bm.set_pause_subscreen("main".into());
         }
+        Some(PauseScreenState::FakeConsole(_)) => unreachable!(),
         Some(PauseScreenState::Options { focused_row }) => {
             bm.set_pause_subscreen("options".into());
             bm.set_pause_option_focused(*focused_row as i32);
@@ -1377,7 +1396,9 @@ pub(super) fn drain_battle_actions(
                     battle.height,
                 );
             }
+            BattleUiAction::ConsoleRow(idx, activate) => battle.pause_menu.console_row(idx, activate),
             BattleUiAction::PauseRowHovered(idx) => {
+                if !matches!(battle.pause_menu.top(), Some(PauseScreenState::Main)) { continue; }
                 if battle.pause_menu.focused_row != idx || battle.pause_menu.back_focused {
                     battle.pause_menu.focused_row = idx;
                     battle.pause_menu.back_focused = false;
@@ -1385,6 +1406,7 @@ pub(super) fn drain_battle_actions(
                 }
             }
             BattleUiAction::PauseRowActivated(idx) => {
+                if !matches!(battle.pause_menu.top(), Some(PauseScreenState::Main)) { continue; }
                 battle.pause_menu.focused_row = idx;
                 battle.pause_menu.back_focused = false;
                 if let Some(replicas) = &battle.scene.online {
@@ -1675,6 +1697,9 @@ pub(super) fn sync_scoreboard_hotspots(battle: &mut BattleController) {
 }
 
 pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
+    // This sheet clears the previous hit list on entry. Its Slint controls
+    // own every click, including Back.
+    if matches!(battle.pause_menu.top(), Some(PauseScreenState::FakeConsole(_))) { return; }
     let w = battle.page_size[0].max(1) as f64;
     let h = battle.page_size[1].max(1) as f64;
     let ih = battle.height;
@@ -1736,7 +1761,7 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
             };
             battle.pause_menu.visible_rows(&surface).len()
         } else {
-            6 + usize::from(battle.pause_menu.show_free_camera) + usize::from(!matches!(
+            6 + usize::from(battle.pause_menu.show_free_camera) + usize::from(battle.pause_menu.shows_console()) + usize::from(!matches!(
                 battle.pause_menu.restart_mode,
                 bfe_battle_ui::pause::PauseRestartMode::Hidden
             )) + usize::from(battle.pause_menu.show_player_list) + usize::from(battle.pause_menu.show_manage)

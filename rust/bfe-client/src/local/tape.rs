@@ -17,6 +17,7 @@ const DECLINE: u8 = 5;
 const SPECTATE: u8 = 8;
 const ACCEPT: u8 = 9;
 const CHANGE: u8 = 10;
+const FAKE_CONSOLE: u8 = 11;
 const WORDS: usize = ClientCommand::WORDS + ClientLook::WORDS + ClientFlightCommand::WORDS;
 
 fn bad() -> io::Error {
@@ -165,6 +166,17 @@ pub fn encode(message: &WorldMessage, out: &mut impl Write) -> io::Result<Option
         }
         WorldMessage::Respawn => RESPAWN,
         WorldMessage::Spectate => SPECTATE,
+        WorldMessage::FakeConsole(request) => {
+            let bits = flags(&[request.health, request.ammo, request.energy, request.cool]);
+            if bits == 0 {
+                return Err(bad());
+            }
+            for word in request.life {
+                out.write_all(&word.to_le_bytes())?;
+            }
+            out.write_all(&[bits])?;
+            FAKE_CONSOLE
+        }
         WorldMessage::FriendlyFire(on) => {
             out.write_all(&[u8::from(*on)])?;
             FRIENDLY
@@ -288,6 +300,20 @@ pub fn decode(kind: u8, mut input: &[u8]) -> io::Result<WorldMessage> {
         },
         RESPAWN => WorldMessage::Respawn,
         SPECTATE => WorldMessage::Spectate,
+        FAKE_CONSOLE => {
+            let life = [u32::from_le_bytes(read(source)?), u32::from_le_bytes(read(source)?)];
+            let [bits] = read(source)?;
+            if !(1..=15).contains(&bits) {
+                return Err(bad());
+            }
+            WorldMessage::FakeConsole(bfe_sim::units::infantry::fake_console::Request {
+                life,
+                health: bit(bits, 0),
+                ammo: bit(bits, 1),
+                energy: bit(bits, 2),
+                cool: bit(bits, 3),
+            })
+        }
         FRIENDLY => WorldMessage::FriendlyFire(read::<1>(source)?[0] != 0),
         DECLINE => WorldMessage::DeclineHero(u32::from_le_bytes(read(source)?) as usize),
         ACCEPT => WorldMessage::AcceptHero(u32::from_le_bytes(read(source)?) as usize),

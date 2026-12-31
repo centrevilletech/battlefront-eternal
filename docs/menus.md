@@ -356,9 +356,16 @@ On the 2004 page the released controls work as follows.
   (0.6, 0.5), 20 units down; BACK at the bottom left. Nothing is dimmed.
   RESUME GAME is focused each time it opens. Online, RESTART MISSION is
   hidden and PLAYER LIST is shown. A soldier on foot in offline Battlefront
-  II also gets FREE CAMERA below OPTIONS: it closes the menu and lets the
-  player look around while the battle stays paused. Eight rows get shorter
-  in a window under 560 pixels high, so all of them stay on screen.
+  II also gets FREE CAMERA and FAKE CONSOLE below OPTIONS. FREE CAMERA
+  closes the menu and lets the player look around while the battle stays
+  paused. FAKE CONSOLE keeps the battle paused while the player selects
+  [commands](MODS.md). APPLY AND RESUME runs them once. Esc or BACK cancels
+  them. The rows get shorter in small windows so all of them stay on screen.
+- **Recordings.** Instant Action records Fake Console supplies in the local
+  input tape as kind 11, with the soldier's slot, generation and four
+  selection bits. Playback repeats the recorded request before the same
+  tick. A build without this command rejects it as an unknown tape command.
+  The HUD choice is local to the view. Neither is a network command.
 - **Finding friends.** Open PLAYER LIST, select a player and choose MARK
   FRIEND. Use UNMARK FRIEND to clear the star. Only you see the mark, and
   it lasts for this battle. In both games a chevron points to a visible

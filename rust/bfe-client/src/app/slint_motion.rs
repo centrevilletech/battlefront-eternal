@@ -284,6 +284,7 @@ impl MotionModels {
         } else {
             match battle.get_pause_subscreen().as_str() {
                 "options" => ("pause:options", 1),
+                "console" => ("pause:console", 1),
                 "playerlist" => ("pause:playerlist", 1),
                 "bugreport" => ("pause:bugreport", 1),
                 // The page under a question stays.

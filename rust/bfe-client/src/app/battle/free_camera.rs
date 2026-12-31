@@ -34,7 +34,7 @@ impl BattleController {
 
     fn on_foot_in_live_battle(&self) -> bool {
         let local = match &self.authority {
-            BattleAuthority::InstantAction { family, .. } => Some(*family),
+            BattleAuthority::InstantAction { family, world, .. } => (!world.is_playback()).then_some(*family),
             BattleAuthority::Online { .. } => None,
         };
         available(local, self.authority.receiver(), self.playback.is_some())
@@ -76,7 +76,7 @@ impl BattleController {
 }
 
 /// A keyboard repeat normally restores a gameplay hold. A key used while
-/// flying stays with the camera through Resume until released or pressed anew.
+/// flying or in Fake Console stays there through Resume until released or pressed anew.
 pub(super) struct Keys([bool; crate::input::KEYS]);
 
 impl Default for Keys {
@@ -86,19 +86,26 @@ impl Default for Keys {
 }
 
 impl Keys {
+    /// Let held navigation keys scroll the console. Track them like all
+    /// menu holds so the next repeat after Resume cannot move the soldier.
+    pub(super) fn console_repeat(&mut self, code: &str, down: bool, repeat: bool) -> bool {
+        self.consume_repeat(code, down, repeat, true)
+            && !matches!(code, "ArrowUp" | "ArrowDown" | "KeyW" | "KeyS")
+    }
+
     pub(super) fn consume_repeat(
         &mut self,
         code: &str,
         down: bool,
         repeat: bool,
-        flying: bool,
+        captured: bool,
     ) -> bool {
         let Some(held) = dom_code_to_keycode(code).and_then(|key| self.0.get_mut(key as usize))
         else {
             return false;
         };
-        let consume = down && repeat && (flying || *held);
-        *held = consume || (flying && down);
+        let consume = down && repeat && (captured || *held);
+        *held = consume || (captured && down);
         consume
     }
 }
@@ -140,6 +147,18 @@ mod tests {
             faulted: false,
         });
         assert!(!available(local, &receiver, false));
+    }
+
+    #[test]
+    fn fake_console_repeats_navigation_but_never_activation_or_gameplay() {
+        let mut keys = Keys::default();
+        for code in ["ArrowUp", "ArrowDown", "KeyW", "KeyS", "Enter", "Space"] {
+            assert!(!keys.console_repeat(code, true, false));
+            assert_eq!(keys.console_repeat(code, true, true), matches!(code, "Enter" | "Space"));
+            assert!(keys.consume_repeat(code, true, true, false));
+            assert!(!keys.consume_repeat(code, false, false, false));
+            assert!(!keys.consume_repeat(code, true, true, false));
+        }
     }
 
     #[test]
