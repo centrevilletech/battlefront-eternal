@@ -140,6 +140,28 @@ fn a_missing_winner_is_replaced_before_the_match_notice() {
 }
 
 #[test]
+fn a_refused_restart_does_not_block_the_next_vote() {
+    with_server(|dir, later, config, operator, control| {
+        let mut rotation = Rotation::default();
+        fs::remove_file(later.join("maps/field/map.json")).unwrap();
+        control.restart().unwrap();
+        prepare_rotation(control, &mut rotation, config, Decision::Scheduled, true, Instant::now());
+        assert!(control.error().unwrap().starts_with("battle restart failed"));
+        assert!(control.multiplayer_ready());
+        assert!(!rotation.pending());
+        assert_eq!(rotation.index(), 0);
+        assert!(rotation.can_schedule(false, true));
+
+        prepare_rotation(control, &mut rotation, config, Decision::Selected(4), false, Instant::now());
+        let mut next = rotation.take_ready(Instant::now() + Duration::from_secs(2)).unwrap();
+        assert_eq!(next.config.active_scenario().unwrap().id, 14);
+        launch_match(dir, operator, control, Launch::Rotation(&mut next)).unwrap();
+        assert!(control.multiplayer_ready());
+        assert_eq!(rotation.index(), 4);
+    });
+}
+
+#[test]
 fn no_playable_replacement_keeps_the_running_world_without_repeating_the_vote() {
     with_server(|dir, later, config, operator, control| {
         let (udp, opening) = {

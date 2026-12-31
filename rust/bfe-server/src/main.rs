@@ -949,7 +949,6 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             if !restart && config.map_vote != bfe_online::vote::MapVote::Off && control.rotating.swap(true, Ordering::AcqRel) {
                 continue;
             }
-            voting = None;
             reserved = Some((now, decision, restart));
         }
         if let Some((_, decision, restart)) = reserved.take_if(|(at, ..)| now >= *at) {
@@ -960,6 +959,11 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 continue;
             }
             prepare_rotation(&control, &mut rotation, &config, decision, restart, now);
+            // If only the restart failed, keep the existing set and deadline.
+            // Opening a second ballot for this round would lose votes.
+            if !restart || rotation.pending() {
+                voting = None;
+            }
         }
         // A mod of the next battle updated and not prepared again yet holds that battle back (the
         // one ending keeps the game port and shows its end) until it is prepared, rather than
@@ -975,7 +979,10 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                     active_config = next.config;
                     eprintln!("battle rotation ready: query={}", next.query);
                     let mut error = control.error.write().unwrap_or_else(|e| e.into_inner());
-                    if error.as_deref().is_some_and(|text| text.starts_with("waiting to start the next battle") || text.starts_with("no playable replacement")) {
+                    if error.as_deref().is_some_and(|text| {
+                        text.starts_with("waiting to start the next battle") || text.starts_with("no playable replacement")
+                            || text.starts_with("battle restart failed")
+                    }) {
                         *error = None;
                     }
                 }

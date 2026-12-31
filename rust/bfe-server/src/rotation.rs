@@ -244,6 +244,11 @@ impl Rotation {
                 }
             }
         }
+        if restart {
+            // A restart only tried the running slot. It says nothing about
+            // whether the next ordinary rotation can find another battle.
+            return Err(format!("battle restart failed: {last_error}"));
+        }
         self.failed = true;
         Err(format!("no playable replacement: {last_error}. Correct the content and restart the battle"))
     }
