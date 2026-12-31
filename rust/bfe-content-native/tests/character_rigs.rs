@@ -946,6 +946,51 @@ mod body_links {
         }
     }
 
+    // The mesh parents of a body whose skeleton files declare `links`, one file each.
+    fn sibling_parents(bones: Vec<Value>, links: &[(&str, &str)]) -> Result<Vec<Option<usize>>, String> {
+        let mesh = json!({"bones":bones, "parts":[]});
+        let actor = build_actor(&json::parse(&mesh.to_string()).unwrap(), &[])?;
+        let names: Vec<_> = (0..links.len()).map(|i| format!("part{i}")).collect();
+        let files: serde_json::Map<_, _> = names.iter().zip(links).map(|(name, (joint, parent))| {
+            (name.clone(), json!({"joints":[{
+                "boneCrc":zero_hash::crc_hex(joint), "parentCrc":zero_hash::crc_hex(parent),
+                "position":[0,0,0], "rotation":[0,0,0,1]
+            }]}))
+        }).collect();
+        let meta = json!({"fps":30, "skeletons":files,
+            "packages":{zero_hash::fnv1a_hex("guard"):{"skeletons":names}}});
+        let meta = json::parse(&meta.to_string()).unwrap();
+        let archive = Archive::new(&meta, &[])?;
+        let body = Character::bind("guard", &bfe_content::Value::Null, &[], &actor, &archive, &archive)?;
+        Ok(body.rig.joints.iter().map(|j| j.parent).collect())
+    }
+
+    #[test]
+    fn siblings_that_cannot_be_linked_keep_their_mesh_parents() {
+        let body = || vec![
+            bone("DummyRoot", -1, 0., 0.),
+            bone("bone_pelvis", 0, 0., 1.),
+            bone("bone_l_thigh", 0, -0.125, 0.5),
+            bone("bone_r_thigh", 0, 0.125, 0.5),
+            bone("hp_belt", 0, 0., 1.),
+        ];
+        let kept = vec![None, Some(0), Some(0), Some(0), Some(0)];
+        let link = ("bone_r_thigh", "bone_pelvis");
+        assert_eq!(sibling_parents(body(), &[link]).unwrap()[3], Some(1));
+        // Only body joints are linked, never a socket or to one.
+        assert_eq!(sibling_parents(body(), &[("hp_belt", "bone_pelvis")]).unwrap(), kept);
+        assert_eq!(sibling_parents(body(), &[("bone_pelvis", "hp_belt")]).unwrap(), kept);
+        // Files that disagree must not tie the joints in a loop.
+        assert_eq!(sibling_parents(body(), &[link, ("bone_pelvis", "bone_r_thigh")]).unwrap(), kept);
+        let round = [link, ("bone_pelvis", "bone_l_thigh"), ("bone_l_thigh", "bone_r_thigh")];
+        assert_eq!(sibling_parents(body(), &round).unwrap(), kept);
+        // A stretched pelvis would shear a turned thigh.
+        let mut stretched = body();
+        stretched[1]["local"][5] = json!(2);
+        stretched[3]["local"] = json!([0.8,0.6,0,0,-0.6,0.8,0,0,0,0,1,0,0.125,0.5,0,1]);
+        assert_eq!(sibling_parents(stretched, &[link]).unwrap(), kept);
+    }
+
     #[test]
     fn omitted_pivots_drive_their_mesh_subtrees_and_preserve_bind() {
         let (actor, class) = fixture(body(), true).unwrap();
