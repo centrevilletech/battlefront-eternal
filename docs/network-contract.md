@@ -113,6 +113,10 @@ allowance to find a way around an obstacle on the next leg. They wait
 in order for unfinished searches and check the detour for walls and drops.
 Classic, Battlefront (2004) and the wire layout are unchanged.
 
+**Ground vehicle settings after Preview 506.** In `bfe-sim-69`, a Battlefront II
+hover or walker keeps the settings its class names after a debris section, its
+weapons and legs among them. The wire layout is unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire

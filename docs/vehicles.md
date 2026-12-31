@@ -1346,6 +1346,8 @@ constructs its hulls as a 2004 battle does, after the 2005 props' bodies.
   replaced by later ones). A hover's springs come from its `AddSpringBody` keys. A walker's leg pairs, the
   bottom of each foot, its dying (the death clip's length and the effects played over it) and its final blast
   come from its keys and its model's primitives; its clips come from its side's animation bank.
+- A `CHUNKSECTION` only says which piece of debris the `Chunk*` keys after it describe. A hover's or walker's
+  other keys count wherever they stand: a class may name its speed, camera, legs and weapons after its debris.
 - A map with no terrain (the mesh worlds such as Mygeeto and Utapau) still fields its hulls here. The flyers and
   gunships of such a map belong to the space battlefield below, as do those of every space map.
 - A vehicle's drawn parts are not part of the record (the simulation reads none): the preparation writes each
