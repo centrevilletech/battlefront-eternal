@@ -42,7 +42,8 @@ component FitText inherits Rectangle {
     ruler := PageText {
         visible: false;
         text: root.text; font-size: 20px; font-weight: root.weight;
-        letter-spacing: root.size > 0px ? root.tracking * (20px / root.size) : 0px;
+        // By the largest size: the drawn one can depend on this measurement.
+        letter-spacing: root.tracking * (20px / max(1px, root.largest));
     }
     PageText {
         width: root.width; height: root.height;
