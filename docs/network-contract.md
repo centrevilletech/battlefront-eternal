@@ -126,6 +126,14 @@ bots try to step around walls without climbing raised rims, and soldiers can
 jump ledges up to 1.25 m. This changes bot decisions on the host only. The wire layout is
 unchanged.
 
+**Capture the Flag region names after Preview 508.** In `bfe-sim-71`, in an
+Enhanced Battlefront II Capture the Flag or One Flag battle, a mission script
+and its bot goals may use a region's short name when the map supplies exactly
+one matching `2flag_` name in two-flag play or `1flag_` name in one-flag play,
+and a delivery callback for that region sees the short name. Exact names take
+priority. Classic keeps the original game's whole-name lookup. Enhanced
+battle results can change on missions whose scripts use short names. The
+wire layout is unchanged.
 **Ground vehicles and riders after Preview 507.** These changes affect
 battle results. The wire layout stays the same.
 
