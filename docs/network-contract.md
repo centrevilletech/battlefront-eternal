@@ -118,6 +118,20 @@ alone.
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
+**Ground vehicles and riders after Preview 507.** These changes affect
+battle results. The wire layout stays the same.
+
+- Battlefront II hovers and walkers read settings written after a debris
+  section, including weapons, legs, cameras and the size bots use to find a path.
+- In both games each spring lifts a hover before the next one meets the water.
+  Once the hull stops sinking, the remaining springs apply no water drag.
+  Only Battlefront II honors `FloatsOnWater 0`.
+- Both games use the original defaults for omitted spring settings.
+  This restores roll damping on the AAC-1.
+- In both games the saddle carries the rider's root. The riding animation
+  raises the hips, changing where the rider can be hit and where the body
+  falls on death.
+
 **Orbital strike droids after Preview 506.** In `bfe-sim-69`, a Battlefront II
 droid's destruct weapon uses the rounds named by `StrikeOrdnanceName` when
 the battle defines them. Otherwise it still uses `OrdnanceName`. This can
@@ -209,23 +223,6 @@ Battlefront II damage region tests a soldier as a sphere about the middle of his
 body, as in the original game: it reaches 0.46 m under the feet of a standing
 soldier. Before, the sphere was about his feet and reached 1.3 m under them,
 through the floor above a region. The wire layout is unchanged.
-
-**Ground vehicle settings after Preview 506.** In `bfe-sim-69`, a Battlefront II
-hover or walker keeps the settings its class names after a debris section, its
-weapons and legs among them. The wire layout is unchanged.
-
-**Hovers in water after Preview 506.** In `bfe-sim-69`, each spring of a hover in
-either game lifts it before the next meets the water, so fewer of them slow it.
-Only Battlefront II honors `FloatsOnWater 0`. The wire layout is unchanged.
-
-**Hover spring defaults after Preview 506.** In `bfe-sim-69`, a hover whose class
-leaves out one of the six spring settings gets the original game's value instead
-of 0. In the stock games that is the AAC-1's roll damping. The wire layout is
-unchanged.
-
-**Riders of animals after Preview 506.** In `bfe-sim-69`, in both games, a rider's
-root stands on the saddle and his riding clip lifts his hips, so his hit shapes
-sit higher and he falls from there. The wire layout is unchanged.
 
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
