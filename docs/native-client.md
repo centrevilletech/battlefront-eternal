@@ -164,7 +164,10 @@ SET GAME OPTIONS -> LAUNCH`):
   server, and has CANCEL lit. Named entries show their playlist names and
   rules. CHANGE MAP uses the server's global rules for one battle and
   shows where the playlist will resume. Every request goes to the loopback `/admin`
-  endpoint with the server's token. Joining a game does not grant access. LEAVE SERVER
+  endpoint with the server's token. While one of its requests runs (the server
+  reads the chosen map before it answers), a status check that times out is
+  ignored instead of shown as "Cannot manage the hosted server"; with nothing
+  running, a silent server still shows that error. Joining a game does not grant access. LEAVE SERVER
   leaves the server running, and closing the game asks as before.
 - **Keep-running and attach behavior**: When the user closes the client while a
   hosted server is active, `HostController::close_prompt` supplies the 3-button
