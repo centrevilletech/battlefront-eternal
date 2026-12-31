@@ -546,8 +546,13 @@ impl SteppedBattle {
         });
     }
 
-    fn step_with_rtt(&mut self, rtt: Option<f64>, mut command: impl FnMut(usize, &Receiver) -> (ClientCommand, ClientLook)) {
+    fn step_with_rtt(&mut self, rtt: Option<f64>, command: impl FnMut(usize, &Receiver) -> (ClientCommand, ClientLook)) {
         self.step_host(rtt);
+        self.step_clients(rtt, command);
+    }
+
+    /// The clients' part of a tick. Alone it is a tick on which the server stands still.
+    fn step_clients(&mut self, rtt: Option<f64>, mut command: impl FnMut(usize, &Receiver) -> (ClientCommand, ClientLook)) {
         let now = self.now;
         // 3. Each client receives due packets (reordered by arrival time on a rough link),
         //    ticks its clock and sender, and sends its next command packet.
