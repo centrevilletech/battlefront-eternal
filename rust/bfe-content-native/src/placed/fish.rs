@@ -1,9 +1,9 @@
-//! The fish of a Battlefront (2004) battle's water: up to twenty at once, swimming a little way
+//! The fish of a battle's water: up to twenty at once, swimming a little way
 //! ahead of the camera, and the dead ones a blast in the water floats up. Only ever drawn: no
 //! part of the battle reads them. Each is two rigid parts, a body and a tail that bends behind
 //! it, in the two renderers' shared placement pass, so all fish of a type share two instanced draws.
 use super::{Part, Placements};
-use crate::{geometry::Geometry, loader::{material, MaterialKind, Mesh}, BattleContent};
+use crate::{geometry::Geometry, loader::{material, material_swbf2_extended, MaterialKind, Mesh}, BattleContent, GameFamily};
 use bfe_render::instances as draw;
 use serde_json::json;
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -114,11 +114,14 @@ impl Shoal {
                     .flat_map(|(&[x, y, z], &[u, v])| [x, y, z, 0., 1., 0., u, v]).flat_map(f32::to_le_bytes).collect();
                 let bytes: Vec<_> = index.iter().copied().flat_map(u32::to_le_bytes).collect();
                 let record = json!({"vertexOffset":0,"vertexCount":points.len() / 3,"indexOffset":0,"indexCount":index.len()});
+                let geometry = Geometry::model(&record, &vertices, &bytes)?;
+                // Unlit, cut out by its picture, both sides drawn.
+                let (unlit, picture) = (MaterialKind::Unlit, Some(kind.texture));
                 content.models.push(Mesh {
                     name: format!("{MODEL}/{}", k * PARTS + part),
-                    geometry: Geometry::model(&record, &vertices, &bytes)?,
-                    // Unlit, cut out by its picture, both sides drawn.
-                    material: material(record, MaterialKind::Unlit, 2, Some(kind.texture), None),
+                    geometry,
+                    material: if content.family == GameFamily::Swbf2 { material_swbf2_extended(record, unlit, 2, picture, None)? }
+                        else { material(record, unlit, 2, picture, None) },
                 });
             }
         }

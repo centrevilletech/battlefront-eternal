@@ -70,7 +70,7 @@ pub struct BattleContent {
     pub mission_bird_flock: Option<Authored>,
     /// A joined battle's team names and alliances, which its script alone declares.
     pub mission_team_sides: Option<Authored>,
-    /// The fish this battle's 2004 mission puts in the water.
+    /// The fish this battle's mission puts in the water.
     pub fish: Vec<crate::placed::fish::Kind>,
     pub(crate) prop_attributes: Vec<u8>,
     pub map: Value,
@@ -934,8 +934,9 @@ impl Loader {
             .swbf2
             .as_ref()
             .map_or(&[][..], |s| s.map_admission.active_layers.as_slice());
+        let live = content.battle.props.as_ref().and_then(|p| p.get("instances")).and_then(Authored::as_array).unwrap_or(&[]);
         let mut attached_props = None;
-        match read_attached_pack(&textures, map, active_layers) {
+        match read_attached_pack(&textures, map, active_layers, live) {
             Ok(Some((pack, own))) => {
                 let resolve_attached =
                     |name: &str| own.get(&name.to_lowercase()).cloned().or_else(|| resolve(name));
@@ -987,6 +988,7 @@ impl Loader {
         append_pack_swbf2(&mut models, &effect_models, "effects/", &|name| {
             effect_textures.get(&name.to_lowercase()).cloned()
         }, &mut textures)?;
+        let fish = mission_fish(&mut textures, &map_path, mission);
         let sky_flyers = scenery::sky(&mut textures, &map_path, mission, &mut models).unwrap_or_else(|e| {
             eprintln!("Skipping the {map} sky traffic: {e}");
             None
@@ -1091,7 +1093,7 @@ impl Loader {
             mission_camera_shots,
             mission_bird_flock,
             mission_team_sides: None,
-            fish: Vec::new(),
+            fish,
             content,
             map: metadata,
             world,
@@ -1539,7 +1541,17 @@ pub(crate) fn truth(value: &Value) -> bool {
 /// A map's optional attached set pieces and their own texture table (name to path).
 pub(crate) type AttachedPackLoad = (AttachedProps, BTreeMap<String, String>);
 
-/// One map's optional drawing-only attached props pack (`attached/<map>/`):
+/// Whether `hung` is the drawing-only copy of a creature the battle itself plays (`placed`, whose
+/// record has a grab): preparation writes both from one hardpoint, so their matrices are the same.
+fn same_creature(placed: &Authored, hung: &Authored) -> bool {
+    let model = |v: &Authored| v.get("model").and_then(Authored::as_str).map(str::to_ascii_lowercase);
+    let matrix = |v: &Authored| v.get("matrix").and_then(Authored::as_array).map(|m| m.iter().map(Authored::as_f64).collect::<Vec<_>>());
+    placed.get("animation").and_then(|a| a.get("attach")).is_some_and(Authored::truthy)
+        && model(placed) == model(hung) && matrix(placed) == matrix(hung)
+}
+
+/// One map's optional drawing-only attached props pack (`attached/<map>/`), without the creatures
+/// among the battle's `live` props:
 /// normalized rig/instance JSON, decoded meshes, optional skinning attributes,
 /// and its own texture table. None when absent or empty; an error when damaged,
 /// which the loader logs and skips so the battle still loads.
@@ -1547,6 +1559,7 @@ pub(crate) fn read_attached_pack(
     textures: &Library,
     map: &str,
     active_layers: &[String],
+    live: &[Authored],
 ) -> Result<Option<AttachedPackLoad>, String> {
     let dir = format!("attached/{map}");
     let file = |name: &str| textures.read(&format!("{dir}/{name}"));
@@ -1580,7 +1593,9 @@ pub(crate) fn read_attached_pack(
         if matrix.len() != 16 || matrix.iter().any(|v| !v.as_f64().is_some_and(f64::is_finite)) {
             return Err(format!("{source}: instance[{idx}] invalid matrix"));
         }
-        instances.push(inst.clone());
+        if !live.iter().any(|placed| same_creature(placed, inst)) {
+            instances.push(inst.clone());
+        }
     }
     if instances.is_empty() {
         return Ok(None);
@@ -2437,16 +2452,23 @@ mod placed_mesh_tests {
         )
         .unwrap();
         let library = Library::new(&dir, true, 4096, 0).unwrap();
-        assert!(read_attached_pack(&library, "cut", &[]).is_err());
-        assert!(read_attached_pack(&library, "torn", &[]).is_err());
-        assert!(read_attached_pack(&library, "badmat", &[]).is_err());
-        assert!(matches!(read_attached_pack(&library, "empty", &[]), Ok(None)));
-        assert!(matches!(read_attached_pack(&library, "absent", &[]), Ok(None)));
-        let (pack, own) = read_attached_pack(&library, "valid", &[]).unwrap().unwrap();
+        assert!(read_attached_pack(&library, "cut", &[], &[]).is_err());
+        assert!(read_attached_pack(&library, "torn", &[], &[]).is_err());
+        assert!(read_attached_pack(&library, "badmat", &[], &[]).is_err());
+        assert!(matches!(read_attached_pack(&library, "empty", &[], &[]), Ok(None)));
+        assert!(matches!(read_attached_pack(&library, "absent", &[], &[]), Ok(None)));
+        let (pack, own) = read_attached_pack(&library, "valid", &[], &[]).unwrap().unwrap();
         assert_eq!(pack.props.get("instances").and_then(Authored::as_array).map(<[Authored]>::len), Some(1));
         assert_eq!(own.get("skin").map(String::as_str), Some("attached/valid/textures/skin.png"));
-        let (pack_ctf, _) = read_attached_pack(&library, "valid", &["ctf".into()]).unwrap().unwrap();
+        let (pack_ctf, _) = read_attached_pack(&library, "valid", &["ctf".into()], &[]).unwrap().unwrap();
         assert_eq!(pack_ctf.props.get("instances").and_then(Authored::as_array).map(<[Authored]>::len), Some(2));
+        // A creature the battle plays is not drawn a second time; the same model without a grab still is.
+        let placed = |animation: &str| bfe_content::json::parse(&format!(
+            r#"[{{"base":"animatedprop","model":"Jabba","matrix":{id},"animation":{animation}}}]"#)).unwrap();
+        let live = placed(r#"{"attach":[{"clip":"held"}]}"#);
+        assert!(matches!(read_attached_pack(&library, "valid", &[], live.as_array().unwrap()), Ok(None)));
+        let idle = placed("{}");
+        assert!(matches!(read_attached_pack(&library, "valid", &[], idle.as_array().unwrap()), Ok(Some(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

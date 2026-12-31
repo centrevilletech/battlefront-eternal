@@ -108,6 +108,13 @@ pub(crate) fn wire_animation_in(battle: &BattleOwner, index: usize) -> Option<[f
         |v| (v.unit as f64, v.generation, v.grab as f64, v.since));
     Some([value.slot as f64, value.started, value.start_time, id, life, grab, since])
 }
+/// Where an animated prop's triggers feel for a body, for the test rig.
+pub(crate) fn animation_hotspots_in(battle: &BattleOwner, index: usize) -> Option<Vec<[f64; 3]>> {
+    let original = metadata(battle).animations.get(index)?.handle.clone();
+    let handle = f4::live_ref(battle).animated.current(&original)?;
+    let prop = f4::live_ref(battle).animated.get(&handle)?;
+    Some(prop.settings.triggers.iter().map(|t| [t.point.x, t.point.y, t.point.z]).collect())
+}
 /// LogTrap.stateRecord refreshes on any phase/start/direction change, with
 /// the authored trap order independent of its position in buildings.
 /// The battle's animated props and traps for the admission census, zero for

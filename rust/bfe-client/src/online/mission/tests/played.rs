@@ -4384,6 +4384,7 @@ fn a_battle_with_scripted_players_for_the_bot_table() {
     println!("BOTSTATES {{\"mission\":{mission:?},\"seed\":{seed},\"ticks\":{ticks},\"account\":{}}}", states.json());
 }
 
+mod creatures;
 mod flight;
 mod herospawn;
 mod modded;

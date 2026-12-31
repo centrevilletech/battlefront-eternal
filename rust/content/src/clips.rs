@@ -258,6 +258,8 @@ pub const SOLDIER_SLOT_SUFFIXES: &[&str] = &[
     "thrown_bouncebacksoft",
     "thrown_landbacksoft",
     "thrown_restbacksoft",
+    // Struggling in a creature's grip
+    "thrown_flail",
 ];
 
 /// Strips a trailing numeric bank partition suffix (e.g. `"human_0"` -> `"human"`).

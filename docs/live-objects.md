@@ -296,6 +296,13 @@ is gone 30 s into the battle.
 
 ## Animated props and the sarlacc
 
+The rules below are the same in both games. In a Battlefront II battle a map's
+prop with an `AttachTrigger` runs them (Jabba's Palace's rancor, or a mod's
+sarlacc): `tools/extract_swbf2.py` writes its clips, found by bank name in any
+archive the battle loads, to `props_anims.bin`, and names the soldier's clip
+with the `human_rifle_` prefix. The other animated props of Battlefront II play
+their own bank as before.
+
 An animated prop (`animatedprop`: Tatooine: Dune Sea's sarlacc tentacles,
 Jabba's Palace's Jabba, rancor, torture droid and trapdoor, Cloud City's
 carbon-freeze forklift) runs as the original's animated prop does, in

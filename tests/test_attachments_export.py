@@ -207,6 +207,56 @@ class PlacedAttachments(unittest.TestCase):
         self.assertEqual(out[0]["class"], "jabba")
         self.assertEqual(out[0]["xfrm"][9:12], [11.5, 22.5, 27.0])
 
+    def test_swbf2_creature_that_seizes_is_a_live_object_with_clips_from_another_archive(self):
+        import extract_swbf2
+        from unittest import mock
+        from zero_hash import crc
+        hp = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1.5, 2.5, -3.0, 1]
+        beast = [("GeometryName", "beast_msh"), ("AnimationName", "Beast_Bank"), ("Animation", "idle"), ("Animation", "grab"),
+                 ("AnimationTrigger", "grab hp_hotspot 5.0"), ("attachtrigger", "hp_active 1.5 grab thrown_flail 2.5 hp_hotspot die")]
+        classes = {
+            "bed": {"base": "prop", "props": [("GeometryName", "bedframe"), ("AttachOdf", "beast"), ("AttachToHardPoint", "hp_beast"),
+                                              ("AttachOdf", "idler"), ("AttachToHardPoint", "hp_beast")]},
+            "beast": {"base": "animatedprop", "props": beast},
+            "idler": {"base": "animatedprop", "props": beast[:4]},
+        }
+        skeletons = {"bedframe": {"names": ["hp_beast"], "model": [hp]}, "beast_msh": {"names": ["root", "hp_active"], "model": [hp, hp]}}
+        bank = chunk(b"ucfb", chunk(b"zaa_", chunk(b"NAME", b"beast_bank\0") + chunk(b"BIN_", b"bank")))
+        parsed = ([(crc("idle"), 0, 2, "i"), (crc("grab"), 0, 1, "g"), (crc("other"), 0, 1, "o")], b"")
+
+        # The bank keys the first bone twice; the last record is the one that moves.
+        def tracks(_bones, frames, _curves, _index):
+            return [(0, [0.0] * 7 * frames), (0, [1.0] * 7 * frames)]
+
+        def live(archives):
+            creatures = extract_swbf2._Creatures(classes, skeletons, {"beast_msh": [{}]}, archives)
+            placed = [{"name": "post", "class": "bed"}]
+            with mock.patch.object(extract_swbf2.zero_anim, "parse_bank", return_value=parsed), \
+                    mock.patch.object(extract_swbf2.zero_anim, "decode_clip", tracks):
+                creatures.add(self.records, placed)
+            return creatures, placed[1:]
+
+        creatures, placed = live([chunk(b"ucfb", b""), bank])
+        self.assertEqual([(p["class"], p["base"], p["model"], p["position"]) for p in placed],
+                         [("beast", "animatedprop", "beast_msh", [11.5, 22.5, 27.0])])
+        self.assertEqual(placed[0]["animation"]["attach"], [
+            {"node": "hp_active", "radius": 1.5, "action": "grab", "clip": "human_rifle_thrown_flail", "window": 2.5}])
+        clips = creatures.animations["beast_msh"]["clips"]
+        self.assertEqual({k: (c["frames"], c["offset"], c["tracks"]) for k, c in clips.items()}, {"idle": (2, 0, [0]), "grab": (1, 14, [0])})
+        self.assertEqual(list(creatures.floats), [1.0] * 21)
+        # Without its bank it stays the drawing that the attached pack holds.
+        creatures, placed = live([chunk(b"ucfb", b"")])
+        self.assertEqual((placed, list(creatures.floats)), ([], []))
+        # A bank of its name that does not read (no BIN_, or a torn BIN_) leaves it
+        # that drawing too, instead of stopping the map's preparation.
+        torn = chunk(b"ucfb", chunk(b"zaa_", chunk(b"NAME", b"beast_bank\0") + chunk(b"BIN_", b"bank")))
+        headless = chunk(b"ucfb", chunk(b"zaa_", chunk(b"NAME", b"beast_bank\0")))
+        for archives in ([torn], [headless]):
+            creatures = extract_swbf2._Creatures(classes, skeletons, {"beast_msh": [{}]}, archives)
+            placed = [{"name": "post", "class": "bed"}]
+            creatures.add(self.records, placed)
+            self.assertEqual(placed[1:], [])
+
 
 if __name__ == "__main__":
     unittest.main()
