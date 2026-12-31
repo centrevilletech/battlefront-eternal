@@ -1792,6 +1792,16 @@ tick's flight step consumes them. Nothing else of a craft is written.
   left of its shield or hull; a
   craft that carries building-only ordnance (a bomber) prefers objects and
   counts a craft as four times farther.
+- **Open platforms (Enhanced only).** With no hangar exits, landing regions
+  or ship systems to patrol, a pilot without a target turns back toward the
+  middle of the battlefield at the current height when more than 150 m away.
+  An altitude warning alone leaves pursuit intact. Pilots turn back when
+  outside the horizontal boundary or about to cross it within the room
+  needed for a turn. Craft that hover at neutral throttle use at least half
+  forward throttle in patrol and pursuit. A descending craft looks ahead
+  by the time it takes to pitch one radian. If the projected path reaches
+  a region that can hurt the pilot, it slows down and pulls up. Avoidance
+  of nearby craft and solid obstacles still takes priority.
 - **Attack runs.** A run on an object is laid out for the weapon that hurts it
   most: from far out on the first of six sides (above, below and the four
   level ways, nearest first) whose line toward the object's centre meets the

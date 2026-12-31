@@ -1745,7 +1745,7 @@ impl PilotBots {
     /// One tick of a bot in its craft's pilot seat.
     fn pilot(&mut self, world: &mut World, slot: usize, bot: &mut Bot, dt: f64) {
         let Some(seat) = bot.receipt else { return };
-        let (f, pv, in_zone, center, repairs, flyer_class) = {
+        let (f, pv, in_zone, mut center, repairs, flyer_class) = {
             let Some(space) = world.space.as_deref() else { return };
             let fighter = &space.fighters[seat.fighter];
             let profile = &space.profiles[fighter.profile_index];
@@ -1823,6 +1823,7 @@ impl PilotBots {
         // ship's hull (Mygeeto's CIS craft, 85 to 105 m/s, 20 m above it). Level, the look-ahead sees a raised part of
         // the hull in time. A rule of ours.
         let clearing = bot.phase == PilotPhase::Fight && tick < bot.clear_until && f.state == SpaceFlightState::Flying;
+        let mut turn_back = f.oob_warning;
         let mut want: Option<[f64; 3]> = None;
         let mut throttle = 0.0;
         // The point a flag errand flies through this tick.
@@ -2093,6 +2094,58 @@ impl PilotBots {
                     input.lock_target = fire.2;
                     input.spread_scale = bot.spread_scale;
                 }
+                // Enhanced on open platforms, where there is no hangar
+                // route or ship system to patrol.
+                if let Some(space) = world.space().filter(|space| {
+                    !self.pressure.is_empty() && errand.is_none() && self.routes.exits.is_empty()
+                        && space.bounds.landing_zones.is_empty() && self.systems.is_empty()
+                }) {
+                    center[1] = f.position[1];
+                    if bot.target == PilotTarget::None {
+                        // There are no ship guns to flee at full throttle
+                        // while repairing. Stay on the same level patrol.
+                        if bot.mending {
+                            throttle = 0.0;
+                        }
+                        if dist(center, f.position) > 150.0 {
+                            want = Some(unit(sub(center, f.position)));
+                        }
+                    }
+                    // In low airspace the floor and ceiling warnings can
+                    // overlap everywhere. Let the flight model handle pitch.
+                    // Break pursuit only at a horizontal edge or when the
+                    // craft needs the remaining room to turn before it.
+                    if turn_back {
+                        let radius = f.airspeed / v8math::max(0.05, pv.turn_rate);
+                        let ahead = add(f.position, scale(f.heading, radius + pv.reach));
+                        turn_back = space.bounds.check_boundary(f.position).outside
+                            || space.bounds.check_boundary(ahead).outside;
+                    }
+                    // A craft with zero cruise otherwise hovers through
+                    // both patrol and pursuit at neutral throttle.
+                    let profile = &space.profiles[f.profile_index];
+                    if profile.mid_speed <= super::flight::PROVISIONAL_MIN_FLYER_SPEED {
+                        throttle = v8math::max(throttle, 0.5);
+                    }
+                    // There may be no solid floor for the collision rays
+                    // to find. Check a pitch turn ahead for a region that
+                    // would kill the pilot even if it spares the hull.
+                    if f.velocity[1] < 0.0 && crate::vehicles::module::map_ref(&world.fleet).is_some_and(|map| {
+                        let [x, y, z] = add(f.position, scale(f.velocity, 1.0 / v8math::max(0.05, profile.pitch_rate)));
+                        let p = Vector3::new(x, y, z);
+                        let kind = if crate::units::f3::registered_category_in(&world.units, slot as u32).is_some() {
+                            crate::units::f3::health_scale_in(&world.units, slot as u32) as usize
+                        } else { 0 };
+                        map.in_death_region(&p) || map.region_damage(&p, pv.reach, kind) > 0.0
+                    }) {
+                        turn_back = false;
+                        want = Some(unit([f.heading[0], 1.0, f.heading[2]]));
+                        throttle = -1.0;
+                        input.fire_primary = false;
+                        input.fire_secondary = false;
+                        input.lock_target = false;
+                    }
+                }
             }
             PilotPhase::Return | PilotPhase::Raid => {
                 if bot.step == 0 {
@@ -2346,7 +2399,7 @@ impl PilotBots {
                     bot.avoid_hull = false;
                 }
             }
-            if f.oob_warning {
+            if turn_back {
                 want = Some(unit(sub(center, f.position)));
             }
             if tick < bot.avoid_until {
