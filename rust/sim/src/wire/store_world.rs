@@ -152,12 +152,13 @@ pub mod buffs {
     // Slot within the page, life (little-endian u32), then bits 0..3 for
     // offense, defense, health and (since revision 2) poison. No timers or multipliers are predicted.
     const ENTRY: usize = 6;
-    const _: () = assert!(2 + PAGE * ENTRY <= 900);
+    pub(crate) const MAX_BYTES: usize = 2 + PAGE * ENTRY;
+    const _: () = assert!(MAX_BYTES <= 900);
     const INVALID: &str = "invalid Battlefront II soldier buffs";
 
     pub(crate) fn take(tick: f64, epoch: f64, store: &Store, effects: &EffectTable, stagger: &mut Stagger) -> Result<()> {
         let schema = f64::from(SCHEMA);
-        let mut bytes = [0; 2 + PAGE * ENTRY];
+        let mut bytes = [0; MAX_BYTES];
         bytes[..2].copy_from_slice(&REVISION.to_le_bytes());
         for page in 0..PAGES {
             let mut len = 2;
