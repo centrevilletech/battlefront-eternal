@@ -108,10 +108,8 @@ impl Poll {
             // choice but a positive serial and counts toward finishing early.
             if !ballot.current(&self.window) || ballot.serial == 0 {
                 waiting = true;
-            } else {
-                if let Some(slot) = self.offer().slot(ballot.choice) {
-                    votes[slot] += 1;
-                }
+            } else if let Some(slot) = self.offer().slot(ballot.choice) {
+                votes[slot] += 1;
             }
         }
         if closed && self.winner.is_none() {
