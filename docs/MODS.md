@@ -73,6 +73,11 @@ mod automatically:
   The warning does not prevent launch. A mission whose setup fails during
   preparation is left out. For an older installation,
   choose **PREPARE AGAIN** to run the check.
+- **Mission scripts that stop at an error (2005).** As in the original game, an
+  error while a mission sets up ends that part of its script and the battle
+  goes on with the rest. The server's log, or the game's own log in Instant
+  Action, names the script and the error. A mission that stops before it names
+  the player's soldiers cannot start, and the game says so.
 - **Large Battlefront II maps.** A crowded Conquest map can leave less room
   for soldiers. The engine limits the larger armies only when needed to fit
   the map and its units in a battle. Flight supports six occupied positions

@@ -112,6 +112,18 @@ impl Unit {
         matches!(&self.soldier, UnitBody::Droideka(d) if d.mode >= 11.0)
     }
 
+    /// The sphere a Battlefront II damage region tests a soldier by: the height of its centre above
+    /// his feet, and its radius. It is about the middle of his body, so it reaches 0.46 m under the
+    /// feet of a standing soldier and 0.35 m under a crouching one. `None` for a droideka.
+    pub fn hazard_sphere(&self) -> Option<(f64, f64)> {
+        let UnitBody::Soldier(_) = &self.soldier else { return None };
+        Some(match self.hit_posture() {
+            HitPosture::Stand => (1.0, 1.462_634_6),
+            HitPosture::Crouch => (0.75, 1.102_270_4),
+            HitPosture::Prone => (0.0, 1.622_066),
+        })
+    }
+
     /// `sphere`: the broadphase sphere about the hit shapes,
     /// for this tick's pose (made on first asking in a tick).
     pub fn sphere(&mut self, id: u32, world: &mut dyn UnitsWorld) -> Bounds {

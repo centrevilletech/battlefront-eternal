@@ -1023,12 +1023,13 @@ pub(super) fn prepare<T>(
         rules.host_mut().mode_limits.uber_score_limit = preferences.score_limit;
     }
     rules.host_mut().spawn_paths = script_spawn_paths(&map, &order[0]);
+    let refused = || {
+        let common = files.read("common/common.json").and_then(|bytes| bfe_content::json::parse_bytes(&bytes).ok());
+        let title = selection.menu_title(common.as_ref().unwrap_or(&ContentValue::Null));
+        AdmitError::MissionSetup(ScriptRules::startup_message(Some(&title)))
+    };
     if let Err(e) = rules.run_load() {
-        if rules.setup_failure().is_some() {
-            let common = files.read("common/common.json").and_then(|bytes| bfe_content::json::parse_bytes(&bytes).ok());
-            let title = selection.menu_title(common.as_ref().unwrap_or(&ContentValue::Null));
-            return Err(AdmitError::MissionSetup(ScriptRules::startup_message(Some(&title))));
-        }
+        if rules.setup_failure().is_some() { return Err(refused()); }
         return Err(error(e.to_string()));
     }
     if !rules.matches_prepared_load(&order).map_err(|e| error(e.to_string()))? {
@@ -1055,6 +1056,8 @@ pub(super) fn prepare<T>(
     }
     let declared = &setup.teams.get(&own)
         .ok_or_else(|| error("selected team has no classes"))?.classes;
+    // A script error came before the mission named the player's soldiers.
+    if declared.is_empty() && rules.setup_stopped() { return Err(refused()); }
     let side_reads = army_reads(&map, &order[0], setup);
     let (selected, mut battle) = load_starting_battle(declared, options.unit.as_deref(), |selected| {
         let side = selected.split('_').next().unwrap();

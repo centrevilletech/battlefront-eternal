@@ -94,7 +94,7 @@ impl Native {
         c.class_name = Some(class);
         w.sim.store.unit.get_mut(unit).unwrap().character = Some(character);
         if human {
-            super::f4_connections::mission::spawned(w, character, unit, class, name.expect("player spawn post"));
+            super::f4_connections::mission::spawned(w, character, unit, class, name);
         }
         f4_core::mark_character_in(&mut w.battle, character);
         let u = w.sim.store.unit.get(unit).unwrap();
@@ -143,8 +143,9 @@ impl Lifecycle for Native {
         pick: Option<super::rules::events::ScriptClass>, mut services: WorldServices<'_>) -> Option<Ref<Unit>> {
         use super::rules::events::ScriptClass;
         use crate::store::Nullable;
-        let team = super::rules::events::queued_bot(&w.sim.store, who).ok()?;
+        let team = super::rules::events::queued_for_script(&w.sim.store, who).ok()?;
         let c = w.sim.store.character.get(who)?;
+        let human = c.human;
         let roster = w.sim.store.spawning.teams.get(team)?;
         let (class, index, hero) = match pick {
             Some(ScriptClass::Ordinary(i)) => {
@@ -172,10 +173,12 @@ impl Lifecycle for Native {
         };
         // The path replaces a queued post. Release that reservation exactly once.
         super::spawning::change_post(&mut w.sim.store, who, None);
-        let c = w.sim.store.character.get_mut(who).unwrap();
-        c.spawn.as_mut().unwrap().ready = false;
+        let spawn = w.sim.store.character.get_mut(who).unwrap().spawn.as_mut().unwrap();
+        spawn.ready = false;
+        // As after a wave: the one a player waited for is spent.
+        if human { spawn.wave = Some(0.); }
         if !hero { w.sim.store.spawning.teams[team].living += 1.; }
-        self.republish(w, who, services);
+        if !human { self.republish(w, who, services); }
         Some(unit)
     }
     fn request_objective(&mut self, w:&mut Root, character: Ref<Character>,services:WorldServices<'_>) {
