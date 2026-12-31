@@ -156,7 +156,12 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
                     }
                     light(page, None);
                     battle.set_pause_back_focused(true);
-                    let (back, back_end) = changed_lines(&plain, &draw(&window, size), w, 0).expect("no BACK focus");
+                    let lit = draw(&window, size);
+                    let (back, back_end) = changed_lines(&plain, &lit, w, 0).expect("no BACK focus");
+                    let left = (0..w as usize).find(|x| (back..=back_end).any(|y| {
+                        let at = y * w as usize + x;
+                        plain[at] != lit[at]
+                    })).unwrap();
                     battle.set_pause_back_focused(false);
                     // The two notes differ, so what changes under the last row is the note itself.
                     if page == "console" {
@@ -179,7 +184,7 @@ fn pause_and_fake_console_rows_fit_and_take_clicks_in_every_language() {
                         if got != [(page, row as i32)] { wrong.push(format!("{name}: click on row {row} gave {got:?}")); }
                     }
                     battle.set_console_ammo(false);
-                    click(&window, (w as f32 * 0.03).clamp(20., 56.) + 30., (back + back_end) as f32 / 2.);
+                    click(&window, left as f32 + 30., (back + back_end) as f32 / 2.);
                     // Leave no hover behind for the next page.
                     window.dispatch_event(WindowEvent::PointerExited);
                     let got = clicks.take();
