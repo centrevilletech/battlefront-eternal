@@ -12,7 +12,7 @@ Battles read for the 2005 game: `cor1:cw:con`, `cor1:cw:ctf`, `cor1:gcw:con`, `c
 
 | Game | Area | Numbers | Equal | Differs | Not modelled | No source | Equal of compared |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 2004 | **all** | 7968 | 5178 | 64 | 36 | 2690 | 98.1% |
+| 2004 | **all** | 7977 | 5178 | 64 | 36 | 2699 | 98.1% |
 | 2004 | Blasts | 189 | 160 | 0 | 0 | 29 | 100.0% |
 | 2004 | Mounted turrets | 124 | 74 | 3 | 0 | 47 | 96.1% |
 | 2004 | Rounds | 450 | 309 | 0 | 0 | 141 | 100.0% |
@@ -20,9 +20,9 @@ Battles read for the 2005 game: `cor1:cw:con`, `cor1:cw:ctf`, `cor1:gcw:con`, `c
 | 2004 | Vehicle seats | 784 | 479 | 28 | 0 | 277 | 94.5% |
 | 2004 | Unit classes | 626 | 296 | 0 | 0 | 330 | 100.0% |
 | 2004 | Mode rules | 312 | 296 | 0 | 0 | 16 | 100.0% |
-| 2004 | Vehicles | 607 | 446 | 27 | 36 | 98 | 87.6% |
+| 2004 | Vehicles | 616 | 446 | 27 | 36 | 107 | 87.6% |
 | 2004 | Weapons | 4303 | 2545 | 6 | 0 | 1752 | 99.8% |
-| 2005 | **all** | 17688 | 12081 | 107 | 82 | 5418 | 98.5% |
+| 2005 | **all** | 17697 | 12082 | 107 | 82 | 5426 | 98.5% |
 | 2005 | Blasts | 234 | 196 | 0 | 0 | 38 | 100.0% |
 | 2005 | Ground turrets | 954 | 781 | 29 | 0 | 144 | 96.4% |
 | 2005 | melee | 151 | 140 | 0 | 0 | 11 | 100.0% |
@@ -36,7 +36,7 @@ Battles read for the 2005 game: `cor1:cw:con`, `cor1:cw:ctf`, `cor1:gcw:con`, `c
 | 2005 | Space craft | 160 | 107 | 0 | 0 | 53 | 100.0% |
 | 2005 | Mode rules | 178 | 178 | 0 | 0 | 0 | 100.0% |
 | 2005 | Space turrets | 1380 | 1380 | 0 | 0 | 0 | 100.0% |
-| 2005 | Vehicles | 533 | 377 | 17 | 82 | 57 | 79.2% |
+| 2005 | Vehicles | 542 | 378 | 17 | 82 | 65 | 79.2% |
 | 2005 | Weapons | 6180 | 3281 | 0 | 0 | 2899 | 100.0% |
 
 In the original 2005 game, rifle and sniper bolts hit the reticle centre at about 180 to 200 metres. The bolt comparison uses zero effective gravity and keeps the authored gravity in the data table.
@@ -233,6 +233,7 @@ The data states nothing for these fields, so the code's default applies. Each de
 | 2004 | Vehicles | `EnergyAutoRestore` | 12 | flight class tuning | 11 |
 | 2004 | Vehicles | `EnergyBar` | 100 | flight power bar (fixed 100) | 11 |
 | 2004 | Vehicles | `EnergyBoostDrain` | 25 | flight class tuning | 11 |
+| 2004 | Vehicles | `FloatsOnWater` | 1 | x ?? 1 | 9 |
 | 2004 | Vehicles | `GravityScale` | 4 | x ?? 1 | 1 |
 | 2004 | Vehicles | `HealthType` | 3 | 0 person, 1 animal, 2 droid, 3 vehicle, 4 building | 10 |
 | 2004 | Vehicles | `LandedHeight` | 0 | x ?? 0 | 9 |
@@ -459,6 +460,7 @@ The data states nothing for these fields, so the code's default applies. Each de
 | 2005 | Vehicles | `EnergyAutoRestore` | 12 | flight class tuning | 1 |
 | 2005 | Vehicles | `EnergyBar` | 100 | flight power bar (fixed 100) | 1 |
 | 2005 | Vehicles | `EnergyBoostDrain` | 25 | flight class tuning | 1 |
+| 2005 | Vehicles | `FloatsOnWater` | 1 | x ?? 1 | 8 |
 | 2005 | Vehicles | `GravityScale` | 4 | x ?? 1 | 1 |
 | 2005 | Vehicles | `HealthType` | 3 | 0 person, 1 animal, 2 droid, 3 vehicle, 4 building | 8 |
 | 2005 | Vehicles | `HitLocation` | 4 | the weak spot named earliest on a primitive the model has (scale 1 dropped) | 3 |
@@ -468,7 +470,7 @@ The data states nothing for these fields, so the code's default applies. Each de
 | 2005 | Vehicles | `LiftDamp` | 2 | x ?? 2 | 2 |
 | 2005 | Vehicles | `LiftSpring` | 5 | x ?? 5 | 2 |
 | 2005 | Vehicles | `MaxStrafeSpeed` | 0 | 2005: max(x ?? 0, 0); 2004: 0 | 1 |
-| 2005 | Vehicles | `OmegaZDamp` | 0 | x ?? 0 | 1 |
+| 2005 | Vehicles | `OmegaZDamp` | 1 | x ?? 1 | 1 |
 | 2005 | Vehicles | `Repairable` | 1 | HealthType == vehicle | 8 |
 | 2005 | Vehicles | `WalkerOrientRoll` | 0 | x != 0 | 5 |
 | 2005 | Vehicles | `WalkerOrientRoll` | 1 | x != 0 | 1 |
@@ -570,4 +572,4 @@ What the data alone cannot give, measured twice: by a scripted soldier in our si
 | 2005 | `tat2` | roll cost (%) | 20.833 | 20.85 | 0.25 | equal | share of a full energy bar spent by the roll | pixels the energy bar lost at the roll, of its full width |
 | 2005 | `tat2` | empty to full (s) | 8.033 | 8.03 | 0.05 | equal | from empty until the bar is full again, keys released at empty | frames from the empty energy bar to the full one, keys released |
 
-<!-- harness digest: e82401bc -->
+<!-- harness digest: e6363ca9 -->

@@ -91,8 +91,9 @@ including fallback reticles for weapons without retail aiming art. Steering
 and chase cameras ease into turns; repulsor craft bob subtly without moving
 their collision hulls. Ground vehicle speed blur can be disabled in graphics
 settings; aboard a craft nothing blurs.
-Creature mounts retain their per-vertex skin joints. Riders follow the animated
-saddle at the pelvis, play their riding clips, and blend through idle and movement.
+Creature mounts retain their per-vertex skin joints. A rider's root follows the
+animated saddle. The riding clip lifts the hips onto the animal's back as the
+rider blends between idle and movement.
 Creature run cadence follows the clip's recorded stride travel, reverses when
 backing up, and uses foot-area terrain support without repulsor clearance.
 Walker animation reference records no longer dilute the animated root pose,

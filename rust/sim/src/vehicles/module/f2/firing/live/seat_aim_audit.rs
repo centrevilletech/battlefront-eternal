@@ -1158,7 +1158,7 @@ fn audit_2004_exposed_rider_1p_eye_offset() {
             if world.fleet.poses[vr.slot as usize].is_none() { continue; }
             let nseats = world.fleet.poses[vr.slot as usize].as_ref().unwrap().pose.seats.len();
             for s in 0..nseats {
-                let (rider_node, anim_name, clip_idx, nine, eye_local, animal) = {
+                let (rider_node, anim_name, clip_idx, nine, eye_local) = {
                     let p = world.fleet.poses[vr.slot as usize].as_mut().unwrap();
                     let h_eye = p.pose.seats[s].eye;
                     let r = p.pose.rig.seats[s].rider.as_ref();
@@ -1168,8 +1168,7 @@ fn audit_2004_exposed_rider_1p_eye_offset() {
                     let anim = r.anim.clone();
                     let clip = r.clip.clone();
                     let nine_pose = r.nine_pose;
-                    let animal = crate::vehicles::module::f2::live_seats::animal_in(&mut world.fleet, vr);
-                    (node, anim, clip, nine_pose, h_eye, animal)
+                    (node, anim, clip, nine_pose, h_eye)
                 };
                 if !seen.insert((name.clone(), s)) { continue; }
                 // Place hull at origin, identity orientation, read rider node world matrix.
@@ -1194,14 +1193,8 @@ fn audit_2004_exposed_rider_1p_eye_offset() {
                             time: bound_time.or_else(|| (!bound_nine).then_some(0.0)),
                         };
                         if crate::units::live_pose::rider_points_in(&mut world.units, bound_unit, &sample, &mut pts) {
-                            let mut frame = node_m;
-                            if animal {
-                                let mut origin = Vector3::new(node_m.elements[12], node_m.elements[13], node_m.elements[14]);
-                                origin.sub(&pts.pelvis);
-                                frame.compose(&origin, &Quaternion::default(), &Vector3::new(1.0, 1.0, 1.0));
-                            }
                             head_world = pts.head;
-                            head_world.apply_matrix4(&frame);
+                            head_world.apply_matrix4(&node_m);
                             used_clip = true;
                         }
                     }

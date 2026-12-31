@@ -410,6 +410,8 @@ impl Core {
             (u.generation, u.kind, u.team, u.soldier.and_then(|s| s.aim_yaw).unwrap_or(0.0))
         };
         let curves = self.curves_for(team);
+        // A 2005 droideka sets out rolled up. It deploys for a fight, or at a random agent's stop, and rolls on after.
+        let wanted_mode = if self.options.swbf2 { 2.0 } else { 0.0 };
         self.controllers[ci].unit=Some(unit);
         self.controllers[ci].generation=generation;
         w.link_controller(unit,ci,true);
@@ -423,7 +425,7 @@ impl Core {
             c.aim_state = 2.0;
             c.aim_target = None;
             c.stance = 0.0;
-            c.wanted_mode = 0.0;
+            c.wanted_mode = wanted_mode;
             c.exit_request = false;
             c.leader = None;
             c.danger_pending = false;

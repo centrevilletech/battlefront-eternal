@@ -28,6 +28,14 @@ pub fn field<'a>(v: &'a Value, k: &str) -> &'a str {
 pub fn array<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v.get(k).and_then(Value::as_array).unwrap_or(&[])
 }
+/// Whether a weapon's combo is fought hand to hand. A weapon names the stance its own is built on:
+/// one of the game's (rifle, bazooka, tool, pistol, melee), or one another melee weapon added
+/// ("sabre" for a staff built on the saber's). Only the four that shoot are not melee.
+pub fn melee_binding(binding: &Value) -> bool {
+    binding.get("mode").and_then(Value::as_str).is_some_and(|mode| {
+        !["rifle", "bazooka", "tool", "pistol"].iter().any(|shoots| mode.eq_ignore_ascii_case(shoots))
+    })
+}
 fn crc(s: &str) -> Result<u32, String> {
     u32::from_str_radix(s, 16).map_err(|_| format!("invalid animation CRC {s}"))
 }

@@ -2925,11 +2925,12 @@ impl Hud {
         if let Some(scope) = &self.gun_scope {
             return Some(scope);
         }
-        // Zoomed through the eyes: the player's own first-person view counts
-        // beside a weapon that forces it, as the 2004 HUD's scope does. A
-        // launcher or mortar sight therefore shows in first person even
-        // though its zoom leaves a third-person view alone.
-        if !self.scoped || !(self.zoom_first_person || self.scope_view) {
+        // Zoomed through the eyes, by the player's own first-person view or a
+        // weapon that forces it: the camera decided (`scope_view`), as for the
+        // 2004 HUD's scope. A launcher or mortar sight therefore shows in first
+        // person even though its zoom leaves a third-person view alone, and a
+        // class without first-person arms, always seen from behind, shows none.
+        if !self.scoped || !self.scope_view {
             return None;
         }
         let weapon = self.weapons.get(self.scope_weapon?)?;
@@ -4271,10 +4272,13 @@ pub(super) mod heading_tests {
         // Zooming back out drops it again.
         hud.scoped = false;
         assert_eq!(hud.active_scope(), None);
-        // A weapon that forces the eye view shows its sight zoomed either way.
+        // A weapon that forces the eye view shows its sight once the camera is at the eyes. A class
+        // without first-person arms keeps the chase camera: no sight over the soldier's back.
         hud.scoped = true;
         hud.scope_view = false;
         hud.zoom_first_person = true;
+        assert_eq!(hud.active_scope(), None);
+        hud.scope_view = true;
         assert_eq!(hud.active_scope(), Some("weapon_scope2"));
     }
 

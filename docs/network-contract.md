@@ -118,6 +118,20 @@ alone.
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
+**Ground vehicles and riders after Preview 507.** These changes affect
+battle results. The wire layout stays the same.
+
+- Battlefront II hovers and walkers read settings written after a debris
+  section, including weapons, legs, cameras and the size bots use to find a path.
+- In both games each spring lifts a hover before the next one meets the water.
+  Once the hull stops sinking, the remaining springs apply no water drag.
+  Only Battlefront II honors `FloatsOnWater 0`.
+- Both games use the original defaults for omitted spring settings.
+  This restores roll damping on the AAC-1.
+- In both games the saddle carries the rider's root. The riding animation
+  raises the hips, changing where the rider can be hit and where the body
+  falls on death.
+
 **Orbital strike droids after Preview 506.** In `bfe-sim-69`, a Battlefront II
 droid's destruct weapon uses the rounds named by `StrikeOrdnanceName` when
 the battle defines them. Otherwise it still uses `OrdnanceName`. This can
@@ -129,6 +143,11 @@ battle, a flag carried or dropped inside a hangar's landing region goes home
 at once, as in the original game. Before, it stayed with its pilot or lay in
 the hangar until its timer ran out. Classic and Enhanced play share the rule.
 Campaign missions do not have it. The wire layout is unchanged.
+
+**Open decks in Battlefront II after Preview 506.** In `bfe-sim-69`, a pilot
+can start landing anywhere when the mission has no landing regions. The
+existing landing indicator follows this rule. The aircraft needs a surface
+under it to touch down. The wire layout is unchanged.
 
 **Shot notices after Preview 506.** From `bfe-sim-69`, a dedicated Battlefront II
 server sends one notice for all pellets of an infantry blast, and a copy in a
@@ -154,6 +173,16 @@ layout changed.
 keeps its active walk when asked again to follow the same live target. It
 still checks the target's position every half second. Battlefront (2004)
 and the wire format are unchanged.
+
+**Battlefront II bots without a goal after Preview 506.** From `bfe-sim-69`,
+bots of a Battlefront II team whose mission gives them no goal they can use go
+looking for the enemy, as in the original game. Before, they stayed where they
+appeared. Battlefront (2004) and the wire layout are unchanged.
+
+**Battlefront II droideka bots after Preview 506.** From `bfe-sim-69`, a
+Battlefront II droideka bot sets out rolled up, as in the original game. Before,
+it walked deployed until its first fight was over. Battlefront (2004) and the
+wire layout are unchanged.
 
 **Battlefront II ground movement after Preview 506.** In `bfe-sim-69`, Enhanced
 soldiers heading for a distant command post can use the shared barrier search

@@ -115,8 +115,8 @@ bot seats fire; tethers; bot bodies placed at their seats.
   seat's pilot pose, visible only on a seat with a pilot animation (an exposed
   rider), exactly as the player's (`rust/sim/src/vehicles/module/f2/riders.rs`).
   In the client the presentation body batch (`rust/bfe-presentation (units.rs)`)
-  places shown riders at their node's place and turn (or the saddle, on an
-  animal), the player's included. It keeps the body
+  places shown riders at their node's place and turn, the player's included.
+  On an animal the riding clip lifts the hips from there onto its back. It keeps the body
   hidden on an enclosed seat every frame, as a remote soldier record (or, for
   the player's own body, each correction from the world) shows it again.
 - **Origin**: a seat's `origin` (the controller position) is its eye,

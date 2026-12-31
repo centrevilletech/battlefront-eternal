@@ -35,14 +35,7 @@ impl Collision {
     // bind lengths remain immutable in RiderSkeleton.
     for(index,&bone)in rig.bones.iter().enumerate(){cache.q[index]=rig.tree.node(bone).quaternion;cache.p[index]=rig.tree.node(bone).position;}
     let(pitch,turn,time,frame)=if let Some(held)=held {(0.0,0.0,Some(held.time),held.frame)}else if let Some(source)=source {
-     let(pitch,turn,time)=sample(x,&source);let mut frame=source.frame;
-     // An animal puts its pelvis, rather than its feet, on the saddle.
-     if source.animal {
-      let sample=RiderSample{clip:&clip.sample,pitch,turn,time};
-      if rider::rider_points(&cache.skeleton,&cache.q,&cache.p,&sample,&mut cache.scratch,&mut cache.points,false){
-       let mut offset=cache.points.pelvis;offset.apply_quaternion(&source.quaternion);let mut p=source.position;p.sub(&offset);frame.compose(&p,&source.quaternion,&Vector3::new(1.0,1.0,1.0));
-      }
-     }(pitch,turn,time,frame)
+     let(pitch,turn,time)=sample(x,&source);(pitch,turn,time,source.frame)
     }else{(0.0,0.0,None,Matrix4::default())};
     if held.is_some()||source.is_some(){
      let sample=RiderSample{clip:&clip.sample,pitch,turn,time};

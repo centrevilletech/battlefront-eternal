@@ -306,14 +306,14 @@ mod tests {
     fn prepared_side_generation_is_not_the_state_schema_version() {
         let dir = std::env::temp_dir().join(format!("bfe-content-version-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(".prepare.json"), br#"{"mapImportVersion":20,"muzzleVersion":3,"commonVersion":2,"version":2}"#).unwrap();
+        std::fs::write(dir.join(".prepare.json"), br#"{"mapImportVersion":21,"muzzleVersion":3,"commonVersion":2,"version":2}"#).unwrap();
         let wanted = Generations::wanted_from_repo();
         let strict = Generations::try_from_prepare_json(&dir, Some(&wanted)).unwrap();
         let relaxed = Generations::from_prepare_json(&dir, Some(&wanted)).unwrap();
         assert_eq!(strict, relaxed);
         assert_eq!(strict.current, Some(true));
         let about = AboutInfo { prepared: Some(strict), wanted: Some(wanted), version: None };
-        assert_eq!(version_line(Some(&about), Some("bfe-sim-8")), "DEVELOPMENT BUILD   SIMULATION 8   GAME DATA M20 S3 C2");
+        assert_eq!(version_line(Some(&about), Some("bfe-sim-8")), "DEVELOPMENT BUILD   SIMULATION 8   GAME DATA M21 S3 C2");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -377,7 +377,7 @@ mod tests {
         );
 
         let wanted = Generations::wanted_from_repo();
-        assert_eq!(wanted.maps, Some(20));
+        assert_eq!(wanted.maps, Some(21));
         assert_eq!(wanted.sides, Some(3));
         assert_eq!(wanted.common, Some(2));
     }

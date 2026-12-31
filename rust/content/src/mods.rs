@@ -39,6 +39,11 @@ pub fn swbf2_prepared_generation() -> u32 {
 /// Generation 24 changed only the pictures of the weapons on the HUD.
 pub const SWBF2_LAYOUT_GENERATION: u32 = 23;
 
+/// The first map generations with charged turret bolts (2004) and path collision (2005).
+/// The latter also corrects mod soldiers' loadouts, borrowed moves and first-person arms.
+const SWBF1_TURRET_GENERATION: u32 = 21;
+const SWBF2_PATHS_AND_SOLDIERS_GENERATION: u32 = 26;
+
 /// Whether 2005 files prepared at `generation` can share buffers with the current one's.
 pub fn swbf2_layout_matches(generation: u32) -> bool {
     (SWBF2_LAYOUT_GENERATION..=swbf2_prepared_generation()).contains(&generation)
@@ -578,6 +583,20 @@ impl ModRecord {
         self.game == GameFamily::Swbf2
             && self.installed_at.is_some()
             && self.prepared_generation.is_some_and(|generation| !swbf2_layout_matches(generation))
+    }
+
+    /// A compatible preparation can keep playing while the mod waits for its map or soldier fixes.
+    pub fn gameplay_outdated(&self, mods_dir: &Path) -> bool {
+        let Some(generation) = self.prepared_generation else { return false };
+        if self.installed_at.is_none() || self.needs_swbf2_refresh() {
+            return false;
+        }
+        let maps = !self.addon_dirs.is_empty() || self.replaces.iter().any(|r| r.kind == ModKind::Map);
+        match self.game {
+            GameFamily::Swbf1 => maps && generation < SWBF1_TURRET_GENERATION,
+            GameFamily::Swbf2 => generation < SWBF2_PATHS_AND_SOLDIERS_GENERATION
+                && (maps || crate::layout::family_dir(&self.prepared_dir(mods_dir, generation), self.game).join("sides").is_dir()),
+        }
     }
 
     /// Directory holding this mod's currently recorded prepared generation, if any.

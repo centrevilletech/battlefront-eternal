@@ -152,10 +152,7 @@ def current(data, families=None, *, fresh=False):
             return False
         if not isinstance(receipt, dict) or not (folder / "maps").is_dir():
             return False
-        # Existing servers need no fish drawings. A fresh preparation still
-        # has to finish at the requested generation.
-        if receipt.get(field) != wanted and not (
-                family == SWBF1 and not fresh and wanted == 20 and receipt.get(field) == 19):
+        if receipt.get(field) != wanted:
             return False
         # A 2004 core-only preparation may leave optional client work pending.
         if receipt.get("failed") or (fresh and receipt.get("skipped")):
