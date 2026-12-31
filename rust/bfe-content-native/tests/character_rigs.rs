@@ -641,6 +641,57 @@ fn pitch_uses_the_weapon_and_head_branch_and_a_hard_touchdown_selects_its_clip()
 }
 
 #[test]
+fn switching_back_to_a_gun_keeps_its_stance_through_a_jump() {
+    use bfe_content_native::animation2::state::{Air, State, Tables};
+    let mesh = json::parse(
+        r#"{"bones":[{"name":"root","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],"parts":[]}"#,
+    )
+    .unwrap();
+    let actor = build_actor(&mesh, &[]).unwrap();
+    let clips = |stance: &str| {
+        ["stand_idle", "stand_runforward", "jump", "fall", "landsoft"].map(|form| {
+            json!({
+                "crc": zero_hash::crc_hex(&format!("woven_{stance}_{form}")),
+                "tracks": [zero_hash::crc_hex("root")], "flags": 1, "frames": 2, "offset": 0
+            })
+        })
+    };
+    let meta = json::parse(
+        &json!({"fps": 10, "banks": {
+            "woven_0": {"clips": clips("rifle")},
+            "woven_sabre_1": {"clips": clips("sabre")}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let samples = [0f32, 0., 0., 1., 0., 0., 0., 0., 0., 0., 1., 0., 0., 0.5];
+    let bytes: Vec<_> = samples.into_iter().flat_map(f32::to_le_bytes).collect();
+    let archive = Archive::new(&meta, &bytes).unwrap();
+    let def = json::parse(r#"{"weapons":[
+        {"AnimationBank":"rifle"},
+        {"comboBindings":[{"bank":"woven_sabre","mode":"melee","combo":"orbit"}]}
+    ]}"#).unwrap();
+    let banks = ["woven_0".into(), "woven_sabre_1".into()];
+    let c = Character::bind("spinner", &def, &banks, &actor, &archive, &archive).unwrap();
+    let machines = json::parse(r#"{"orbit":{"states":[]}}"#).unwrap();
+    let tables = Tables::new(&c, &def, &bfe_content::Value::Null, &machines).unwrap();
+    for (weapon, air, speed, expected) in [
+        (0, Air::Ground, 0., "woven_rifle_stand_idle"),
+        (1, Air::Ground, 6., "woven_sabre_stand_runforward"),
+        (1, Air::Jump, 6., "woven_sabre_jump"),
+        (0, Air::Ground, 6., "woven_rifle_stand_runforward"),
+        (0, Air::Jump, 6., "woven_rifle_jump"),
+        (0, Air::Fall, 6., "woven_rifle_fall"),
+        (0, Air::Land, 6., "woven_rifle_landsoft"),
+        (0, Air::Ground, 6., "woven_rifle_stand_runforward"),
+    ] {
+        let s = State { weapon, air, velocity: [0., 0., speed], ..Default::default() };
+        let motion = tables.sample(&c, &s, 0.).motion;
+        assert_eq!(motion.base.unwrap(), c.named_clip(expected).unwrap(), "{expected}");
+    }
+}
+
+#[test]
 fn impact_and_evasion_use_the_equipped_stance() {
     use bfe_content_native::animation2::state::{Action, Direction, State, Tables};
     let mesh=json::parse(r#"{"bones":[{"name":"hinge","parent":-1,"local":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]}],"parts":[]}"#).unwrap();

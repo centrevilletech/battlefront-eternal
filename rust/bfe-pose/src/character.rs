@@ -698,6 +698,7 @@ pub struct Character {
     pub clips: Vec<Clip>,
     pub banks: Vec<String>,
     by_clip: HashMap<(usize, u32), usize>,
+    combo_banks: HashSet<String>,
 }
 impl Character {
     pub fn named_clip(&self, name: &str) -> Option<usize> {
@@ -804,6 +805,7 @@ impl Character {
             clips: Vec::new(),
             banks: Vec::new(),
             by_clip: HashMap::new(),
+            combo_banks: stance::combo_banks(def),
         };
         for (archive, name, skeleton) in bank_sources {
             let bank = result.banks.len();
