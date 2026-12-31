@@ -1087,4 +1087,22 @@ impl RecordedSnapshot<'_> {
             (f.id, f.schema, f.generation, self.bank.get(f.handle))
         })
     }
+    /// The soldiers and droidekas of this completed snapshot as gameplay rows, with
+    /// the seats they hold.
+    pub fn body_rows<'a>(&'a self, bounds: &'a PositionBounds) -> impl Iterator<Item = [f64; r::STRIDE]> + 'a {
+        let entries = &self.snapshot.entries;
+        let tick = self.snapshot.tick;
+        self.snapshot.order.iter().map(|&slot| entries[slot]).filter(|entry| entry.get(r::KIND) <= 1.).map(move |entry| {
+            let mut row = semantic(entry, tick, bounds);
+            if entry.get(r::SLOT) >= 0. {
+                if let Some(vehicle) = entries.get(entry.get(r::SLOT) as usize).filter(|e| e.present) {
+                    row[r::SEAT_PRESENT] = 1.;
+                    row[r::SEAT_VEHICLE_ID] = vehicle.get(r::ID);
+                    row[r::SEAT_VEHICLE_GENERATION] = vehicle.get(r::GENERATION);
+                    row[r::SEAT_INDEX] = entry.get(r::SEAT_COUNT);
+                }
+            }
+            row
+        })
+    }
 }

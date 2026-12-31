@@ -20,9 +20,9 @@ impl HudModel {
         let owned = team != 0.;
         let mut p = if owned { self.input[o + P::NEUTRALIZE] } else { 1. - self.input[o + P::PROGRESS] };
         let bottom = if owned {
-            relation(self.input[o + P::RELATION])
+            self.relation_color(self.input[o + P::RELATION])
         } else if self.input[o + P::TOWARD] != 0. {
-            relation(self.input[o + P::TOWARD_RELATION])
+            self.relation_color(self.input[o + P::TOWARD_RELATION])
         } else {
             GRAY
         };
@@ -34,7 +34,7 @@ impl HudModel {
                 let r = start + i * PC::WORDS;
                 if self.input[r + PC::TEAM] != self.input[o + P::TOWARD] && self.input[r + PC::COUNT] > 0. {
                     if self.input[r + PC::TEAM] != 0. {
-                        top = relation(self.input[r + PC::RELATION]);
+                        top = self.relation_color(self.input[r + PC::RELATION]);
                     }
                     break;
                 }
@@ -82,7 +82,7 @@ impl HudModel {
     // on the spawn screen the first quarter of each second, as the original's
     // spawn map does.
     fn post_color(&self, o: usize, spawn: bool) -> Color {
-        let base = relation(self.input[o + P::RELATION]);
+        let base = self.relation_color(self.input[o + P::RELATION]);
         let mut taking = None;
         if self.input[o + P::TEAM] != 0. && self.input[o + P::NEUTRALIZE] > 0. {
             let start = self.input[o + P::COUNTS] as usize;
@@ -104,7 +104,7 @@ impl HudModel {
         };
         let lit = if spawn { self.time % 1. < 0.25 } else { (self.time * 4.).floor() % 2. != 0. };
         if lit {
-            relation(taking)
+            self.relation_color(taking)
         } else {
             base
         }
@@ -204,7 +204,7 @@ impl HudModel {
                 [x - size / 2., y - size / 2., x + size / 2., y + size / 2.],
                 t,
                 UV,
-                relation(self.input[o + P::RELATION]),
+                self.relation_color(self.input[o + P::RELATION]),
             );
         }
         // The draw order matters: base posts first, then unit icons, then blinking
@@ -260,7 +260,7 @@ impl HudModel {
                 continue;
             }
             let color = self.post_color(o, spawn);
-            if color == relation(self.input[o + P::RELATION]) {
+            if color == self.relation_color(self.input[o + P::RELATION]) {
                 continue;
             }
             let (x, y) = if mini {
@@ -338,7 +338,7 @@ impl HudModel {
                 [x - size / 2., y - size / 2., x + size / 2., y + size / 2.],
                 t,
                 UV,
-                relation(self.input[o + P::RELATION]),
+                self.relation_color(self.input[o + P::RELATION]),
             );
         }
         self.map_units(m, size, false, 0.);
@@ -361,7 +361,7 @@ impl HudModel {
             }
             let (x, y) = self.map_point(self.input[o + R::X], self.input[o + R::Z], size);
             let size = self.input[o + R::SIZE];
-            self.ring(m, x, y, 0.86 * (size + 3. * alpha), crate::interface::alpha(GREEN, alpha));
+            self.ring(m, x, y, 0.86 * (size + 3. * alpha), crate::interface::alpha(self.friendly_color(), alpha));
         }
         if self.input[MAP_DRAW + M::PLAYER] != 0. {
             let (x, y) = self.map_point(self.input[MAP_DRAW + M::PLAYER_X], self.input[MAP_DRAW + M::PLAYER_Z], size);

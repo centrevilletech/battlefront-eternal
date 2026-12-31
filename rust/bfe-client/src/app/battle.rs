@@ -89,7 +89,7 @@
 //! ## Escape Pause Menu (`PauseMenu`)
 //! - **Instant Action Mode**: Exposes `RESUME`, `RESPAWN`, `RESTART MISSION`
 //!   (`PauseRestartMode::Custom`), `OPTIONS`, `CONTROLS`, `QUIT TO MAIN MENU`,
-//!   and `EXIT TO <system>`. Battlefront II also offers `FREE CAMERA` on foot.
+//!   and `EXIT TO <system>`. Battlefront II also offers `FREE CAMERA` and `FAKE CONSOLE` on foot.
 //!   The menu and its free camera both pause the 60 Hz world thread.
 //! - **Online Mode**: Hides `RESTART MISSION` (`PauseRestartMode::Hidden`), enables
 //!   `PLAYER LIST` (`show_player_list = true`), and keeps the network session
@@ -101,6 +101,7 @@ use screens::HeroRow;
 mod admission_controls;
 mod change_screen;
 mod free_camera;
+mod fake_console;
 mod name_tags;
 mod screenshot;
 mod shortcuts;
@@ -1387,6 +1388,8 @@ pub struct LiveScoreboardPort {
     /// Set to `true` when the player activates `DONE` on the end-of-match scoreboard.
     pub done_triggered: bool,
     pub next_ready: bool,
+    /// What the results of an online battle say of the next one.
+    next_foot: super::next_battle::Foot,
 }
 
 impl LiveScoreboardPort {
@@ -1435,6 +1438,7 @@ impl LiveScoreboardPort {
             inner,
             done_triggered: false,
             next_ready: !network,
+            next_foot: Default::default(),
         }
     }
 
@@ -1579,7 +1583,10 @@ impl ScoreboardPort for LiveScoreboardPort {
     }
     /// Returns `true` so the end-of-match `DONE` button advances or exits the mission.
     fn can_restart(&self) -> bool {
-        self.next_ready
+        self.next().map_or(self.next_ready, |next| next.press)
+    }
+    fn next(&self) -> Option<&bfe_battle_ui::scoreboard::NextFoot> {
+        self.next_foot.foot.as_ref()
     }
     /// Marks `done_triggered = true` when the player activates `DONE` at match end.
     fn restart(&mut self) -> bool {
@@ -1802,6 +1809,7 @@ pub struct BattleController {
     /// `bfe-battle-ui` in-battle Escape pause menu (`Resume`, `Respawn`, `Restart`, `Quit`, etc.).
     pub pause_menu: PauseMenu,
     camera_keys: free_camera::Keys,
+    pub(super) console: fake_console::Session,
     /// True while an option page (opened from the pause menu's OPTIONS) is drawn over the paused battle.
     pub(super) options_open: bool,
     /// The VIEWPOINT the open option page last showed: only a change of that row moves the camera.
@@ -2163,12 +2171,11 @@ impl BattleController {
         let source = bfe_content::json::parse_bytes(&bytes).map_err(|e| format!("maps/{map_id}/map.json: {e}"))?;
         let policy = initial_policy(&source, &era);
         let (side, unit) = (policy.side, policy.class_name);
-        let population = swbf1_population(
-            bfe_sim::world::admit::Bots {
-                friendly_fire: bots.friendly_fire,
-                ..bfe_sim::world::admit::Bots::read(&bots.mode, &bots.difficulty, &bots.size)
-            },
-            request.ai.as_ref().and_then(|ai| ai.units_per_team),
+        let population = swbf1_instant_action_bots(
+            bots,
+            request.ai.as_ref(),
+            &mode,
+            super::bench::reinforcement_percent(),
         );
 
         // The world thread admits the battle while this worker reads the
@@ -2790,6 +2797,7 @@ impl BattleController {
             scoreboard_ctrl,
             pause_menu,
             camera_keys: Default::default(),
+            console: Default::default(),
             options_open: false,
             options_viewpoint: false,
             bug: Default::default(),
@@ -4040,11 +4048,12 @@ impl BattleController {
     /// boards freeze, before End); a failed write is tried again. A network battle's medals never
     /// join (the game's network battles keep no career).
     fn record_career(&mut self, settings: &mut AppSettingsStore) {
-        if self.career == super::settings::CareerRecord::Saved
+        use super::settings::CareerRecord;
+        if matches!(self.career, CareerRecord::Saved | CareerRecord::Assisted)
             || self.playback.is_some()
             || self.scoreboard_ctrl.model.state != BoardState::End
             || self.authority.family() != bfe_family::GameFamily::Swbf2
-            || !matches!(self.authority, BattleAuthority::InstantAction { .. })
+            || !matches!(&self.authority, BattleAuthority::InstantAction { world, .. } if !world.is_playback())
         {
             return;
         }
@@ -4145,9 +4154,11 @@ impl BattleController {
         if let BattleAuthority::Online { client, .. } = &mut self.authority {
             client.poll_rotation();
             self.scoreboard_port.next_ready = client.rotation_ready;
+            self.scoreboard_port.next_foot.update(client.receiver.next_match.as_ref(), client.endpoint.now());
         }
 
         self.step_free_camera(focused);
+        self.step_fake_console(focused);
         let free_camera = self.free_camera_active();
         let paused = self.pause_menu.is_open || free_camera;
 
@@ -4247,7 +4258,7 @@ impl BattleController {
         // detaches the old battle mixer.
         if self.scoreboard_port.done_triggered && !ui_sounds_queued {
             self.scoreboard_port.done_triggered = false;
-            return match &self.authority {
+            return match &mut self.authority {
                 BattleAuthority::InstantAction {
                     request,
                     playlist_index,
@@ -4272,7 +4283,10 @@ impl BattleController {
                         ),
                     }))
                 },
-                BattleAuthority::Online { .. } => Ok(None),
+                BattleAuthority::Online { client, .. } => {
+                    client.ready_for_next();
+                    Ok(None)
+                }
             };
         }
 
@@ -4904,6 +4918,11 @@ impl BattleController {
         self.scene.stage_backdrop=page_spawn;
         let page_score=self.page_battle.scoreboard&&self.scoreboard_ctrl.model.is_open()&&!self.pause_menu.is_open;
         let pause_groups=self.scene.bridge.r.hud.input[render_hud::IN_GROUPS];
+        if self.console.hide_hud(self.authority.receiver()) && mission_drawn && !overlay_active
+            && self.mission_screen.as_ref().is_some_and(|s| !s.screens.map_expanded())
+        {
+            self.scene.bridge.r.hud.input[render_hud::IN_GROUPS] = 0.;
+        }
         if (self.authority.family() == GameFamily::Swbf2 && !mission_drawn && self.scene.spectator.is_none()) || self.pause_menu.is_open||page_spawn||page_score {self.scene.bridge.r.hud.input[render_hud::IN_GROUPS]=0.;}
         let spawn_full = page_spawn && self.spawn_page_opacity() >= 0.999;
         if spawn_full || mission_entry {self.page_battle.direct(&mut view);}
@@ -5033,6 +5052,7 @@ impl BattleController {
     /// during steady-state combat rendering.
     fn sync_ports_cold(&mut self, profile_name: &str) {
         self.pause_menu.show_free_camera = self.can_free_camera();
+        self.pause_menu.offer_console(self.console_life());
         let previous_team = self.spawn_port.human.team;
         let fed = self.feed_launcher();
         let Some(replicas) = &self.scene.online else {
@@ -5140,7 +5160,19 @@ impl BattleController {
                 false,
                 &mut self.scene.bridge.hud_model.input,
             );
-            if self.page_battle.spawn {super::page_battle::PageBattle::map_team(&mut self.scene.bridge.hud_model,self.spawn_ctrl.model.team);}
+            if self.page_battle.spawn {
+                let team = self.spawn_ctrl.model.team;
+                if let Some(replicas) = self.scene.online.as_ref() {
+                    super::page_battle::PageBattle::map_team_with(
+                        &mut self.scene.bridge.hud_model,
+                        team,
+                        |other| replicas.hud.team_relation(team, other),
+                        |other| replicas.hud.color_relation(team, other),
+                    );
+                } else {
+                    super::page_battle::PageBattle::map_team(&mut self.scene.bridge.hud_model, team);
+                }
+            }
             self.scene.bridge.hud_model_update();
             // Put away for the wave: only the page's count (Slint) shows over the battle, no HUD of the page.
             if self.page_battle.spawn && !self.spawn_page_shown() {
@@ -5488,7 +5520,13 @@ impl BattleController {
     pub(super) fn keyboard_key(&mut self, code: &str, down: bool, repeat: bool, settings: &mut AppSettingsStore) {
         use shortcuts::Utility;
         let flying = self.free_camera_active();
-        if self.camera_keys.consume_repeat(code, down, repeat, flying) { return; }
+        let console = matches!(self.pause_menu.top(), Some(bfe_battle_ui::pause::PauseScreenState::FakeConsole(_)));
+        let consumed = if console {
+            self.camera_keys.console_repeat(code, down, repeat)
+        } else {
+            self.camera_keys.consume_repeat(code, down, repeat, flying)
+        };
+        if consumed { return; }
         self.sync_input_settings(settings);
         match self.utility_context().route(&self.utilities, code, down, repeat) {
             Utility::Screenshot => self.screenshots.request(),
@@ -5668,8 +5706,8 @@ impl BattleController {
         // press must not open the pause menu behind it.
         // An online 2004 battle's end table always has a way out, whatever the network does:
         // Escape leaves for the Multiplayer screen (BACK still turns its pages). The 2005 game's
-        // back on its end screens returns from Personal Stats to Team Stats, and on Team Stats
-        // leaves the statistics as DONE does: the player stays for the server's next battle.
+        // back on its end screens returns from Personal Stats to Team Stats; on Team Stats the
+        // player stays for the server's next battle, and only NEXT says they are ready for it.
         if code == "Escape"
             && down
             && !repeat
@@ -5678,9 +5716,7 @@ impl BattleController {
         {
             if self.scoreboard_ctrl.model.family != GameFamily::Swbf2 {
                 self.leave_requested = true;
-            } else if self.scoreboard_ctrl.model.page == BoardPage::Table {
-                self.scoreboard_ctrl.act(ScoreboardAction::Done, &mut self.scoreboard_port, self.height);
-            } else {
+            } else if self.scoreboard_ctrl.model.page != BoardPage::Table {
                 self.scoreboard_ctrl.back(&self.scoreboard_port, self.height);
             }
             return;
@@ -6068,6 +6104,11 @@ impl BattleController {
         let model = &self.scoreboard_ctrl.model;
         (!covered && model.state == BoardState::End && model.family == GameFamily::Swbf1)
             .then(|| self.scoreboard_ctrl.model.page == BoardPage::Table)
+    }
+
+    /// Whether NEXT can be pressed on an online battle's results; none where they have none.
+    pub(super) fn end_board_next(&self) -> Option<bool> {
+        self.scoreboard_port.next().map(|next| next.press)
     }
 
     /// A controller's face button over that table ([`ScoreboardController::pad`]); false when it
@@ -6947,12 +6988,37 @@ pub(super) fn ai_words_of(options: &bfe_sim::world::admit::Options) -> String {
 
 /// A 2004 battle's bots with Instant Action's AI units per team: a share of the
 /// map's own count (the game's 16 is all of it; a 2004 map fields no more than
-/// its own), else the Options screen's battle size.
+/// its own), else the Options screen's battle size. Zero fields no bots.
 fn swbf1_population(bots: bfe_sim::world::admit::Bots, units_per_team: Option<u32>) -> bfe_sim::world::admit::Bots {
     match units_per_team {
+        Some(0) => bfe_sim::world::admit::Bots { fielded: false, ..bots },
         Some(units) => bfe_sim::world::admit::Bots { scale_percent: (units.min(16) * 100 / 16).max(1) as u8, ..bots },
         None => bots,
     }
+}
+
+/// Builds the 2004 Instant Action `Bots` settings from the player's options,
+/// Global AI settings, and Conquest mode rules (`conAiUnits`, `conReinforcements`).
+fn swbf1_instant_action_bots(
+    bots: &BotSettings,
+    chosen: Option<&bfe_shell::launch::BattleAi>,
+    mode: &str,
+    bench_reinforcements: Option<u32>,
+) -> bfe_sim::world::admit::Bots {
+    let rules = chosen
+        .map(|ai| bfe_shell::screens::ia_setup::mode_rules(&ai.rules, mode))
+        .unwrap_or_default();
+    let units = rules.units_per_team.or_else(|| chosen.and_then(|ai| ai.units_per_team));
+    let mut population = swbf1_population(
+        bfe_sim::world::admit::Bots {
+            friendly_fire: bots.friendly_fire,
+            ..bfe_sim::world::admit::Bots::read(&bots.mode, &bots.difficulty, &bots.size)
+        },
+        units,
+    );
+    population.reinforcement_percent =
+        bfe_sim::world::admit::normalize_reinforcement_percent(bench_reinforcements.or(rules.reinforcement_percent));
+    population
 }
 
 /// The bot settings of a battle: the Options screen's, with the AI type and
@@ -7018,6 +7084,38 @@ mod ai_units_tests {
         assert_eq!(super::swbf2_ai_units_per_team(&off, None), Some(0));
         assert_eq!(super::swbf2_ai_units_per_team(&on, Some(12)), Some(12));
         assert_eq!(super::swbf2_ai_units_per_team(&on, None), None);
+    }
+
+    #[test]
+    fn a_2004_instant_action_battle_applies_conquest_reinforcements_and_keeps_them_across_playlists() {
+        let options = super::BotSettings {
+            mode: "enhanced".into(),
+            difficulty: "hard".into(),
+            heroes: false,
+            size: "full".into(),
+            friendly_fire: true,
+        };
+        for (pct, expected) in [(50, Some(50)), (100, None), (200, Some(200))] {
+            let mut rules = bfe_shell::screens::match_pages::Values::new();
+            bfe_shell::screens::match_pages::set(&mut rules, "conReinforcements", pct);
+            bfe_shell::screens::match_pages::set(&mut rules, "conAiUnits", 8);
+            let ai = bfe_shell::launch::BattleAi {
+                mode: "enhanced".into(),
+                difficulty: "hard".into(),
+                units_per_team: None,
+                rules,
+            };
+            let entries = bfe_shell::launch::parse_rotation(Some("end1:gcw,nab2:cw"));
+            let mut req = bfe_shell::launch::BattleRequest::launch(&entries, false, || 0.5).unwrap();
+            req.ai = Some(ai);
+            for round in 0..3 {
+                let planned = req.battle_at(req.playlist.as_ref().unwrap().round);
+                let bots = super::swbf1_instant_action_bots(&options, req.ai.as_ref(), planned.mode, None);
+                assert_eq!(bots.reinforcement_percent, expected, "pct={pct} round={round}");
+                assert_eq!(bots.scale_percent, 50, "conAiUnits applied round={round}");
+                req = super::advance_instant_action_request(&req, || 0.5, || round as u32 + 10);
+            }
+        }
     }
 }
 

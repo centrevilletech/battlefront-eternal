@@ -1703,7 +1703,17 @@ impl StandaloneWindowApp {
             AppState::Battle(b) => b.end_board(),
             _ => None,
         } {
-            if table { 17 } else { 18 }
+            // Online DONE is NEXT, while it can be pressed.
+            let next = match &self.state {
+                AppState::Battle(b) => b.end_board_next(),
+                _ => None,
+            };
+            match (table, next) {
+                (true, None) => 17,
+                (true, Some(true)) => 20,
+                (true, Some(false)) => 21,
+                _ => 18,
+            }
         } else {
             3
         };
@@ -1743,6 +1753,10 @@ impl StandaloneWindowApp {
                 format!("{lb} {shoulder} Tabs    D-pad Move    {a} Select    {b} Back")
             } else if mode == 17 {
                 format!("{a} Awards    {b} Done    {y_button} Details    {start} Pause    R stick Pointer")
+            } else if mode == 20 {
+                format!("{a} Awards    {b} Next    {y_button} Details    {start} Pause    R stick Pointer")
+            } else if mode == 21 {
+                format!("{a} Awards    {y_button} Details    {start} Pause    R stick Pointer")
             } else if mode == 18 {
                 format!("{b} Back    {start} Pause    R stick Pointer")
             } else if mode == 19 {

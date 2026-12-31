@@ -254,6 +254,8 @@ pub fn enabled(settings: &AppSettingsStore) -> bool {
     settings.desktop.record_battles == Some(true)
 }
 pub fn record(admission: &InstantAdmission, root: &Path, dir: &Path) -> Result<(), String> {
+    // Developer input playback also owns the world. Do not create a second tape for it.
+    if admission.world.is_playback() { return Ok(()); }
     // The root it plays from, with the mods that are on.
     let root = admission.played.as_ref().map_or_else(|| super::instant::content_root(root, admission.family), |played| played.root.as_path().into());
     let mut setup = serde_json::to_value(&admission.setup).map_err(|e| e.to_string())?;

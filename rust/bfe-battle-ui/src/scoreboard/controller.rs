@@ -137,7 +137,8 @@ impl ScoreboardController {
         if !port.restart() {
             return false;
         }
-        self.quitting = true;
+        // NEXT stays the player's to press again for as long as the server has not been told.
+        self.quitting = port.next().is_none();
         self.sounds.push(if self.model.page == BoardPage::Awards {
             "shell_menu_enter"
         } else {
@@ -351,7 +352,8 @@ impl ScoreboardController {
 
         // On the end-of-match screen, `model.update(dt)` counts down the 30-second idle clock
         // and returns `true` when it expires, advancing to the next battle via `self.quit(port)`.
-        if self.model.update(dt) {
+        // Online the server's own wait ends the results, and NEXT is the player's to press.
+        if self.model.update(dt) && port.next().is_none() {
             self.model.events.clear();
             self.quit(port);
             return;
@@ -519,5 +521,19 @@ mod tests {
         c.act(ScoreboardAction::Back, &mut old, 768.0);
         c.act(ScoreboardAction::Confirm, &mut old, 768.0);
         assert_eq!(old.restarted_count, 1);
+    }
+
+    #[test]
+    fn a_next_that_did_not_reach_the_server_can_be_pressed_again() {
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let mut port = port(family, true);
+            port.next = Some(crate::scoreboard::NextFoot { press: true, ..Default::default() });
+            let mut c = ScoreboardController::new(768.0);
+            c.model.open(BoardState::End, &port);
+            assert!(c.quit(&mut port) && c.quit(&mut port));
+            port.next.as_mut().unwrap().press = false;
+            assert!(!c.quit(&mut port));
+            assert_eq!(port.restarted_count, 2);
+        }
     }
 }

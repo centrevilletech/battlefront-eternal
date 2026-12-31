@@ -1723,8 +1723,10 @@ fn materialize_swbf2_ordnance_from_classes(classes: &Value, name: &str) -> Optio
 pub const DEPLOYED_KEY: &str = "deployedDefinitions";
 
 /// A 2005 weapon class (`wpnc`) as a weapon record: its inherited properties
-/// as fields, its OrdnanceName's ordnance made from `ordc` (a destruct
-/// weapon's under `strike`, as the 2004 recon droid's is).
+/// as fields, its OrdnanceName's ordnance made from `ordc`. A destruct
+/// weapon's goes under `strike`, as the 2004 recon droid's does, and its
+/// StrikeOrdnanceName (the rounds of an orbital strike) names it before
+/// OrdnanceName (what goes off at the droid itself).
 fn materialize_swbf2_weapon_from_classes(classes: &Value, name: &str) -> Option<Value> {
     let wpnc = classes.get("wpnc").and_then(Value::as_object)?;
     let (base, pairs) = resolve_swbf2_class_entry(wpnc, name)?;
@@ -1738,10 +1740,14 @@ fn materialize_swbf2_weapon_from_classes(classes: &Value, name: &str) -> Option<
     for (k, v) in &pairs {
         obj.set(Rc::from(k.as_str()), Value::str(v));
     }
-    if let Some(ord) = pairs.iter().rev().find(|(k, _)| k == "OrdnanceName").map(|(_, v)| v.clone()) {
-        if let Some(o) = materialize_swbf2_ordnance_from_classes(classes, &ord) {
-            obj.set(Rc::from(if base == "destruct" { "strike" } else { "ordnance" }), o);
-        }
+    let named = |key: &str| {
+        let (_, name) = pairs.iter().rev().find(|(k, _)| k == key)?;
+        materialize_swbf2_ordnance_from_classes(classes, name)
+    };
+    let destruct = base == "destruct";
+    let strike = if destruct { named("StrikeOrdnanceName") } else { None };
+    if let Some(o) = strike.or_else(|| named("OrdnanceName")) {
+        obj.set(Rc::from(if destruct { "strike" } else { "ordnance" }), o);
     }
     Some(coerce_odf_object_numbers_with_classes(&Value::Object(Rc::new(obj)), Some(classes), None))
 }
@@ -4128,17 +4134,45 @@ mod swbf2_tests {
                     "test_droid_gun": {"name": "test_droid_gun", "base": "cannon",
                         "properties": [["ShotDelay", "0.15"], ["OrdnanceName", "test_droid_bolt"]]},
                     "test_droid_destruct": {"name": "test_droid_destruct", "base": "destruct",
-                        "properties": [["SalvoCount", "4"], ["OrdnanceName", "test_droid_strike"]]}
+                        "properties": [["SalvoCount", "4"], ["OrdnanceName", "test_droid_strike"]]},
+                    "test_orbital_destruct": {"name": "test_orbital_destruct", "base": "test_droid_destruct",
+                        "properties": [["StrikeOrdnanceName", "test_droid_bolt"]]},
+                    "test_strike_only": {"base": "destruct", "properties": [["StrikeOrdnanceName", "test_droid_bolt"]]},
+                    "test_missing_strike": {"base": "destruct", "properties": [["StrikeOrdnanceName", "absent"]]},
+                    "test_broken_strike": {"base": "test_droid_destruct", "properties": [["StrikeOrdnanceName", "broken"]]},
+                    "test_unmade_destruct": {"name": "test_unmade_destruct", "base": "test_droid_destruct",
+                        "properties": [["StrikeOrdnanceName", ""]]},
+                    "test_strike_gun": {"name": "test_strike_gun", "base": "cannon",
+                        "properties": [["OrdnanceName", "test_droid_bolt"], ["StrikeOrdnanceName", "test_droid_strike"]]}
                 },
                 "ordc": {
                     "test_turret_bolt": {"name": "test_turret_bolt", "base": "bolt", "properties": [["Velocity", "100.0"], ["LifeSpan", ".8"], ["MaxDamage", "100"]]},
                     "test_droid_bolt": {"name": "test_droid_bolt", "base": "bolt", "properties": [["Velocity", "160.0"], ["LifeSpan", "0.8"]]},
+                    "broken": null,
                     "test_droid_strike": {"name": "test_droid_strike", "base": "bolt", "properties": [["Velocity", "60.0"], ["LifeSpan", "5"]]}
                 },
                 "expc": {}
             }"#,
         )
         .unwrap()
+    }
+
+    /// Issue #538: an orbital strike droid's rounds are named by StrikeOrdnanceName.
+    #[test]
+    fn a_2005_destruct_weapon_strikes_with_its_strike_ordnance() {
+        let classes = deployable_classes();
+        let ordnance = |gun: &str, key: &str| {
+            let gun = materialize_swbf2_weapon_from_classes(&classes, gun).unwrap();
+            gun.get(key)?.get("class").and_then(Value::as_str).map(String::from)
+        };
+        assert_eq!(ordnance("test_strike_only", "strike").as_deref(), Some("test_droid_bolt"));
+        assert_eq!(ordnance("test_missing_strike", "strike"), None);
+        assert_eq!(ordnance("test_orbital_destruct", "strike").as_deref(), Some("test_droid_bolt"));
+        for named_by_ordnance_name in ["test_droid_destruct", "test_unmade_destruct", "test_broken_strike"] {
+            assert_eq!(ordnance(named_by_ordnance_name, "strike").as_deref(), Some("test_droid_strike"));
+        }
+        assert_eq!(ordnance("test_strike_gun", "ordnance").as_deref(), Some("test_droid_bolt"), "no destruct weapon");
+        assert_eq!(ordnance("test_strike_gun", "strike"), None);
     }
 
     #[test]

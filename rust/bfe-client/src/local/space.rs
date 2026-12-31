@@ -841,6 +841,15 @@ impl History {
         self.len = 0;
     }
 
+    /// Ship summaries take effect as they arrive online. Use the same snapshot for
+    /// gun health and visibility, while interpolating the barrel on the display clock.
+    /// Instant Action supplies both together in the sampled frame.
+    pub(crate) fn sample_with_guns(&self, shown: f64) -> Option<(&Frame, f64, &[Aim])> {
+        let (frame, alpha) = self.sample(shown)?;
+        let states = if frame.prev_tick.is_some() { self.latest()? } else { frame };
+        Some((frame, alpha, &states.turrets))
+    }
+
     pub(crate) fn sample(&self, shown: f64) -> Option<(&Frame, f64)> {
         let mut frame = self.latest()?;
         let start_of = |f: &Frame| f.prev_tick.map_or(f.tick as f64 - 1., |p| p as f64);

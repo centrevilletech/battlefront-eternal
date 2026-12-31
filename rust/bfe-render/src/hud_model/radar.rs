@@ -220,7 +220,7 @@ impl HudModel {
             } else {
                 0.
             };
-            let mut color = relation(rel);
+            let mut color = self.relation_color(rel);
             for c in &mut color[..3] {
                 if self.input[o + U::ALIVE] == 0. {
                     *c = (*c + 64. / 255.) / 2.;

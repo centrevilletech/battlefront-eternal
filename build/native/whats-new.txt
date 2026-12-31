@@ -4,11 +4,11 @@
 # The game shows them once after it updates (What's new), in the update notice, and in Options,
 # UPDATES under separate NEW and BUG FIXES headings. Lines starting with # are comments and are
 # not shown. Write them for each preview in the change that merges it; no dashes between words.
-New: Pause Battlefront II Instant Action on foot and look around the frozen battle with FREE CAMERA (thanks nalyDzzz).
-New: Hosts can name playlist entries, set Battlefront II heroes or a capture limit for each, and results show the next battle (thanks Valzhar, nalyDzzz).
-New: Enhanced bots defend a command post under attack together, and fire fewer rockets that would hit their own side (thanks nalyDzzz).
-New: Enhanced Emperor and Count Dooku can hold an enemy with Force Choke and switch to Force Lightning in Battlefront II.
-Fixed: See the muzzle flash when bots and other players fire rockets, shotguns and the clone chaingun in Battlefront II.
-Fixed: Hoth's fixed guns in Battlefront II fire from their barrels, and parts of turrets and vehicles no longer vanish at some angles.
-Fixed: When you join someone's Battlefront II space battle, the view from your ship stays in step with it in turns (thanks Levia and nalyDzzz).
-Fixed: In Battlefront (2004) bot AT-ATs no longer turn on the spot, and the AT-TE stops at Rhen Var Harbor's ridge (thanks Xyifer).
+New: Online battles move on ten seconds after they end, or sooner once every player presses NEXT on the results.
+New: Host a game and open MANAGE SERVER in the pause menu to skip, restart or change maps, kick a player or shut down (thanks Levia).
+New: Pause Battlefront II Instant Action on foot and open FAKE CONSOLE to restore health, ammo and energy, cool weapons or hide the HUD (thanks nalyDzzz).
+New: Enhanced bots in Battlefront II Conquest gather and push together when the way into a command post is held (thanks nalyDzzz).
+Fixed: Squad Command in Battlefront II calls a friendly soldier to follow you, and a second press sends him off (thanks Ayto).
+Fixed: Seventeen Conversion Pack missions that would not start or let you play now let you spawn and move.
+Fixed: The Mac version reads Xbox and PlayStation controllers through Apple's own controller support (thanks swbfer, drk).
+Fixed: Your own side is blue on the Battlefront II spawn map, as in the original (thanks TheNobleMenace).

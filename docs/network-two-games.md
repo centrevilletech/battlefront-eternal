@@ -995,8 +995,10 @@ A command that starts, changes or ends such movement or a turn goes on its own
 tick, and in two packets beside the newest one. A packet has room for eight
 commands: those never sent yet come before the ones it repeats. Each command
 names the view context with its own axes, and equal contexts are written once. A
-held speed keeps the ordinary rate of one packet every second tick. In a ship
-battle the pilot record above carries each pilot command's stick.
+held speed keeps the ordinary rate of one packet every second tick, so a
+correction can cover the tick of a command that was never sent. The gunner's own
+view gives such a command no turning time. In a ship battle the pilot record
+above carries each pilot command's stick.
 
 A key change waiting for its receipt is repeated only in the seat it was made
 in. The server counts a stick off its centre as activity, as it does a held key.
@@ -1050,6 +1052,10 @@ map's animation groups in their order), then per group `state:u8` (0 stopped,
 clip time was zero; paused: the elapsed ticks at the pause; stopped: 0). A
 client derives every animated frigate and prop from the authority tick, with no
 per-frigate transforms. Sent whole on any change.
+
+**A gun's state in Space** comes in its own turret record, as on the ground
+(built, destroyed, health, team). The building summaries leave guns out, so a
+client must not read a missing summary as a gun that stands.
 
 **Space ordnance and bursts, `0x0214`** (kind 20, revision 1, required in Space
 matches). Two shared world fields:

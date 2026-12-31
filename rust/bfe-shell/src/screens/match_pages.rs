@@ -80,7 +80,7 @@ const ON_OFF: &[&str] = &["On", "Off"];
 /// stock game's (captured); ranges are provisional where the capture shows only
 /// the value.
 pub const CONTROLS: &[Control] = &[
-    Control { id: "aiUnits", page: Page::Global, label: "AI Units Per Team", kind: Kind::Slider { min: 0, max: 32, step: 1, zero: Some("No AI") }, start: 16, wired: true, help: "How many AI units fight on each team; none leaves only players." },
+    Control { id: "aiUnits", page: Page::Global, label: "AI Units Per Team", kind: Kind::Slider { min: 0, max: 32, step: 1, zero: Some("No AI") }, start: 16, wired: true, help: "How many AI units fight on the field at once per team (does not change total reinforcements); none leaves only players." },
     Control { id: "aiDifficulty", page: Page::Global, label: "AI Difficulty Level", kind: Kind::Choice(&["Normal", "Elite"]), start: 0, wired: true, help: "How well the AI units fight, in every mode." },
     Control { id: "mapOrder", page: Page::Global, label: "Map Playlist", kind: Kind::Choice(&["Play in order", "Random Order"]), start: 0, wired: true, help: "Play the playlist in its order, or in a random order." },
     Control { id: "aiType", page: Page::Global, label: "AI", kind: Kind::Choice(&["Enhanced", "Classic"]), start: 0, wired: true, help: "Battlefront Eternal's bots, or the original games' own behaviour." },
@@ -108,8 +108,8 @@ pub const CONTROLS: &[Control] = &[
     Control { id: "heroAssign", page: Page::Hero, label: "Assign To", kind: Kind::Choice(&["Best Player", "Worst Player", "Random Player"]), start: 0, wired: true, help: "Which player becomes the hero." },
     Control { id: "heroHumansOnly", page: Page::Hero, label: "Human players only", kind: Kind::Choice(ON_OFF), start: 1, wired: true, help: "Only humans can take the hero. If all decline or time out, Hero Respawn sets the retry delay. Never disables retries." },
     Control { id: "heroReturn", page: Page::Hero, label: "Hero Respawn", kind: Kind::Slider { min: 0, max: 300, step: 10, zero: Some("Never") }, start: 90, wired: true, help: "Seconds before the hero can return." },
-    Control { id: "conAiUnits", page: Page::Conquest, label: "AI Units Per Team", kind: Kind::Slider { min: 0, max: 32, step: 1, zero: Some("No AI") }, start: 16, wired: true, help: "AI units on each team in Conquest; the Global count until you change it here." },
-    Control { id: "conReinforcements", page: Page::Conquest, label: "Reinforcements", kind: Kind::Slider { min: 10, max: 500, step: 10, zero: None }, start: 100, wired: true, help: "Each team's reinforcements, as a percentage of what the battle itself gives (100: its own count)." },
+    Control { id: "conAiUnits", page: Page::Conquest, label: "AI Units Per Team", kind: Kind::Slider { min: 0, max: 32, step: 1, zero: Some("No AI") }, start: 16, wired: true, help: "AI units on the field at once per team in Conquest (does not change total reinforcements); follows Global until changed here." },
+    Control { id: "conReinforcements", page: Page::Conquest, label: "Reinforcements", kind: Kind::Slider { min: 10, max: 500, step: 10, zero: None }, start: 100, wired: true, help: "Total starting reinforcement tickets (respawns before defeat) for each team in Conquest, as a percentage of the map's count (100: its own count)." },
     Control { id: "conTimer", page: Page::Conquest, label: "Timer", kind: Kind::Slider { min: 0, max: 60, step: 1, zero: Some("Off") }, start: 0, wired: true, help: "Minutes before the battle ends." },
     Control { id: "ctfAiUnits", page: Page::Ctf, label: "AI Units Per Team", kind: Kind::Slider { min: 0, max: 32, step: 1, zero: Some("No AI") }, start: 16, wired: true, help: "AI units on each team in Capture the Flag." },
     Control { id: "ctfScore", page: Page::Ctf, label: "CTF Score", kind: Kind::Slider { min: 1, max: 20, step: 1, zero: None }, start: 5, wired: true, help: "Captures needed to win." },

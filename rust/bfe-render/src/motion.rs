@@ -10,9 +10,9 @@
 // the scene's depth shows there (sceneDepth).
 //
 // The client writes the frame's values (the cameras as they were drawn, the
-// view-projections now and last frame, the depth range, the target) and a
-// record a draw into `input` (f64), the drawn rigs' bones as they are now
-// into `bones` and as they were last frame into `previous` (f32, three's
+// view-projections now and last frame, the target) and a record a draw
+// into `input` (f64), the drawn rigs' bones as they are now into `bones`
+// and as they were last frame into `previous` (f32, three's
 // layout: 16 floats a bone). Each record's row (shader.rs: its matrices
 // now and last frame, its bones' bases) goes in the pass's instance
 // texture; consecutive records of one program, geometry, index range and
@@ -35,17 +35,16 @@ use std::collections::HashMap;
 // The frame's values (f64 slots of `input`): the near camera's projection
 // and view matrix (as the scene was drawn: jittered), the first-person
 // camera's, the unjittered view-projections now and last frame
-// (currentViewProjection, previousViewProjection), the depth range
-// (depthRange), the target (a registered texture) and its size, the scene's
-// depth (sceneDepth: a registered texture), whether to clear the target,
-// and how many bone matrices the client wrote into `bones` and `previous`.
+// (currentViewProjection, previousViewProjection), the target (a registered
+// texture) and its size, the scene's depth (sceneDepth: a registered
+// texture), whether to clear the target, and how many bone matrices the
+// client wrote into `bones` and `previous`.
 pub const IN_PROJECTION: usize = 0;
 pub const IN_VIEW: usize = 16;
 pub const IN_VIEW_PROJECTION: usize = 32;
 pub const IN_VIEW_VIEW: usize = 48;
 pub const IN_CURRENT: usize = 64;
 pub const IN_PREVIOUS: usize = 80;
-pub const IN_RANGE: usize = 96;
 pub const IN_TARGET: usize = 98;
 pub const IN_SIZE: usize = 99;
 pub const IN_DEPTH: usize = 101;
@@ -154,6 +153,13 @@ fn matrix(v: &[f64]) -> Mat4 {
     let mut m = [0.0; 16];
     m.copy_from_slice(&v[..16]);
     m
+}
+
+/// The near and far planes of a perspective projection. The proxies read the
+/// scene's depth with them, so they come from the projection that drew it.
+fn depth_range(projection: &[f64]) -> [f32; 2] {
+    let (scale, offset) = (projection[10], projection[14]);
+    [(offset / (scale - 1.)) as f32, (offset / (scale + 1.)) as f32]
 }
 
 fn as_f32(v: &[f64]) -> [f32; 16] {
@@ -401,7 +407,7 @@ impl<C: HasContext> MotionPass<C> {
         core.state.bind_texture(&core.gl, &mut core.stats, UNIT_SCENE_DEPTH, depth);
         let (projection, view_projection) = (as_f32(&self.input[IN_PROJECTION..]), as_f32(&self.input[IN_VIEW_PROJECTION..]));
         let (current, last) = (as_f32(&self.input[IN_CURRENT..]), as_f32(&self.input[IN_PREVIOUS..]));
-        let range = (self.input[IN_RANGE] as f32, self.input[IN_RANGE + 1] as f32);
+        let range = depth_range(&self.input[IN_PROJECTION..]);
         // Runs of consecutive records drawn alike, one instanced draw each, in
         // the client's order.
         let key = |rec: &[f64]| [rec[REC_KIND], rec[REC_PROGRAM], rec[REC_GEOMETRY], rec[REC_FIRST], rec[REC_COUNT], rec[REC_SIDE]];
@@ -425,7 +431,7 @@ impl<C: HasContext> MotionPass<C> {
                         gl.uniform_matrix_4_f32_slice(u.projection.as_ref(), false, p);
                         gl.uniform_matrix_4_f32_slice(u.current.as_ref(), false, &current);
                         gl.uniform_matrix_4_f32_slice(u.previous.as_ref(), false, &last);
-                        gl.uniform_2_f32(u.range.as_ref(), range.0, range.1);
+                        gl.uniform_2_f32(u.range.as_ref(), range[0], range[1]);
                     }
                     core.stats.gl_calls += 4;
                     set.push(program);

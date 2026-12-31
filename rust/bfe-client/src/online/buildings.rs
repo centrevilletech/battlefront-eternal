@@ -712,7 +712,7 @@ impl Buildings {
                 });
             }
         }
-        if let Some((frame, alpha)) = receiver.space.as_ref().and_then(|s| s.sample(receiver.clock.shown)) {
+        if let Some((frame, alpha, states)) = receiver.space.as_ref().and_then(|s| s.sample_with_guns(receiver.clock.shown)) {
             for building in &mut self.rows {
                 let dead_state = if building.looks[1].is_some() { 1 } else { 2 };
                 if let Some(system) = frame.system(building.id) {
@@ -722,8 +722,8 @@ impl Buildings {
                     }
                     building.state(if system.alive { 0 } else { dead_state });
                     building.health = system.health;
-                } else if let Ok(index) = frame.turrets.binary_search_by_key(&building.id, |t| t.building) {
-                    let turret = &frame.turrets[index];
+                } else if let Ok(index) = states.binary_search_by_key(&building.id, |t| t.building) {
+                    let turret = &states[index];
                     building.state(if turret.alive { 0 } else { dead_state });
                     if let Some(health) = turret.health {
                         building.health = f64::from(health);

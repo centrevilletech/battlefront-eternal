@@ -2,6 +2,7 @@
 mod blade;
 pub mod bot_input;
 pub(crate) mod cloak;
+pub mod fake_console;
 pub mod screen;
 mod solid;
 mod throw;

@@ -158,8 +158,11 @@ In a Battlefront II campaign, the local player starts on the scripted attacking
 team unless they choose a unit explicitly. `OnCharacterSpawn` fires once per
 deployed life. A player waiting at the class screen can therefore leave a
 human-triggered objective pending while bots deploy. A mission can use
-`GetPathPoint` and `SpawnCharacter` to deploy an admitted bot at an authored
-spawn point. The first Kamino objective uses both mechanisms.
+`GetPathPoint` and `SpawnCharacter` to deploy an admitted bot, or a player who
+has chosen a class and waits to come in, at an authored spawn point. The player
+comes in as the class he chose if he still qualifies, the class has room and
+his team has tickets or unlimited reinforcements. The first Kamino objective
+uses both mechanisms.
 
 Before running the script, the host collects the base map’s spawn paths
 and those from the selected mission layers, in read order. The first path
@@ -174,7 +177,7 @@ A script can call `SelectCharacterClass(character, index)` before
 `GetCharacterClass` reflects the pending choice. The host rechecks the
 bot's team, availability and spawn limits at deployment. A failed selection
 also prevents a following spawn in that tick from using a different class.
-Players, living bots and places reserved for a native hero stay under their
+A player's class, living bots and places reserved for a native hero stay under their
 existing controls.
 
 An XL script can name a hero in `ScriptPostLoad`. When that class is
@@ -327,9 +330,21 @@ At expiry the higher score wins and equal scores draw. A scripted result on
 the due tick takes precedence, followed by the score-target decision. All
 times use the authority's 60 Hz rules ticks.
 
-An error in the mission chunk, ScriptPreInit, ScriptInit or ScriptPostLoad
-immediately ends setup as a draw, even if the script already awarded points or
-called a result. The authority logs the mission, phase and failing instruction.
+A script error in the mission chunk, ScriptPreInit,
+ScriptInit or ScriptPostLoad ends that call only, as in the original game. What
+it did before stands, the calls after it still run and the mission goes on. The
+authority logs the mission, phase and failing instruction and keeps them in the
+mission's diagnostics. Such a setup may have missed what would end the mission.
+In a battle outside the campaign, the standings decide it as above after
+36,000 ticks without a change of any team's points or tickets. The count
+starts only when there is no score target, no running countdown and neither
+primary team has finite tickets left to spend. It resets if any of these return.
+If the error came before the script gave the player's team a soldier, the battle
+does not start and the player reads which map and mode failed.
+
+A spent work allowance, a call-depth or memory limit, an unreadable script and any
+other fault of the runtime itself still end the setup as a draw, even if the
+script already awarded points or called a result.
 Local Instant Action returns to the menu with the selected map and mode names
 from the prepared language table. A dedicated scripted rotation visits each candidate once in order.
 A failed post-load publishes its draw before the next service tick advances
@@ -401,9 +416,11 @@ A 2005 Conquest runs on the game's own scripts. Capture and neutralize are the s
 (`battle::posts`); the mission listens and steers. These calls are served when a mission calls them (through the
 unknown-global path) rather than set as globals, so a mission that never calls them keeps its script state:
 
-- `OnFinishCapture(callback)` and `OnFinishNeutralize(callback)` call back with the post and a table of the
-  characters holding it (empty: not tracked); `OnCommandPostKill(callback)` with the post and its killer (nil: not
+- `OnFinishCapture(callback)` and `OnFinishNeutralize(callback)` call back with the post's name, which every object
+  call takes, and a table of the characters holding it (empty: not tracked). A post that shares its name with another
+  object comes as an object instead. `OnCommandPostKill(callback)` with the post and its killer (nil: not
   tracked); `OnCommandPostRespawn(callback)` with the post. Each has its `Release` form.
+- `GetCommandPostTeam(post)` is the team that holds a post, or nil where there is no such post.
 - `GetCommandPostBleedValue(post, team)` is the post's prepared bleed value for the side the team's `SetTeamName`
   selects (neutral, alliance, empire, republic, cis, any other name, heroes, villains).
 - `SetBleedRate(team, rate)` and `GetBleedRate(team)` keep the team's rate (for the HUD); the battle takes no ticket
