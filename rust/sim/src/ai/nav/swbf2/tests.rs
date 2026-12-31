@@ -2016,6 +2016,20 @@ fn a_soldier_takes_the_other_way_when_barriers_shut_an_open_arc() {
 }
 
 #[test]
+fn an_approach_to_a_jump_cannot_close_the_jump_to_other_walkers() {
+    let mut nav = gate(false, true);
+    let state = nav.swbf2.as_mut().unwrap();
+    let graph = state.graph.as_ref().unwrap();
+    // The nearest arc outside the graph is the jump over the gate. Walking to
+    // its end has no jump flag, even though crossing the arc itself does.
+    let arc = graph.nearest_arc_2d(Vec3::new(-20., 0., 30.), 1, false).unwrap();
+    assert_eq!(arc, 4);
+    assert!(graph.arcs[arc].jump());
+    assert!(!state.shuts_arc(&mut nav.common.barriers, arc, 1));
+    assert!(state.graph.as_ref().unwrap().arc_traversable(arc, 4, 1, false));
+}
+
+#[test]
 fn only_a_shut_arc_with_another_way_leaves_the_routes() {
     let shuts = |nav: &mut MapNavigation| nav.swbf2.as_mut().unwrap().shuts_arc(&mut nav.common.barriers, 0, 1);
     // The arc a walker takes next from a hub toward the last one, by the authored weights where they still count.

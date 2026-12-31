@@ -96,9 +96,15 @@ impl Swbf2Nav {
     /// another way. `true` only when this call did so: the walker plans again.
     pub(super) fn shuts_arc(&mut self, barriers: &mut BarrierSet, index: usize, mask: u32) -> bool {
         let Some(graph) = self.graph.as_mut() else { return false };
+        // A walk to the nearest arc's endpoint carries no movement flags.
+        // The arc itself may be a jump over the barrier.
+        let arc = &graph.arcs[index];
+        if arc.jump() || arc.jet_jump() {
+            return false;
+        }
         let Some(asked) = self.shut_asked.get_mut(index).filter(|asked| **asked & mask == 0) else { return false };
         *asked |= mask;
-        let (a, b) = (graph.hubs[graph.arcs[index].start].pos(), graph.hubs[graph.arcs[index].end].pos());
+        let (a, b) = (graph.hubs[arc.start].pos(), graph.hubs[arc.end].pos());
         no_way(barriers, &mut self.shut_search, a, b, mask)
             && no_way(barriers, &mut self.shut_search, b, a, mask)
             && graph.shut_arc(index, mask)
