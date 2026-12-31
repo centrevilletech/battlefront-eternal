@@ -46,8 +46,15 @@ class PythonToolchainTests(unittest.TestCase):
                          'DLLs/_ssl.pyd', 'DLLs/libssl-3-x64.dll', 'DLLs/libcrypto-3-x64.dll',
                          'DLLs/libffi-8.dll', 'DLLs/_ctypes.pyd', 'DLLs/_multiprocessing.pyd']
             else:
-                drop += ['bin/pip3.13', 'lib/tcl8.6/init.tcl', 'lib/tk8.6/tk.tcl']
-                keep += ['bin/python3', 'lib/libpython3.13.dylib', 'lib/python3.13/lib-dynload/_ssl.so']
+                dynload = 'lib/python3.13/lib-dynload'
+                drop += ['bin/pip3.13', 'bin/idle3', 'bin/idle3.13', 'lib/tcl8.6/init.tcl', 'lib/tk8.6/tk.tcl',
+                         'lib/tcl9/pkgIndex.tcl', 'lib/tcl9.0/init.tcl', 'lib/tk9.0/tk.tcl',
+                         'lib/itcl4.3.8/pkgIndex.tcl', 'lib/thread3.0.6/pkgIndex.tcl',
+                         'lib/libtcl9.0.so', 'lib/libtcl9tk9.0.so', 'lib/libtcl9.0.dylib', 'lib/libtcl9tk9.0.dylib',
+                         f'{dynload}/_tkinter.cpython-313-darwin.so', f'{dynload}/_tkinter.cpython-313-x86_64-linux-gnu.so']
+                keep += ['bin/python3', 'bin/pydoc3', 'lib/libpython3.13.dylib', 'lib/libpython3.13.so.1.0',
+                         'lib/python3.13/threading.py', f'{dynload}/_ssl.so', f'{dynload}/_multiprocessing.so',
+                         f'{site}/threadpoolctl.py', f'{site}/PIL/_tkinter_finder.py']
             with self.subTest(windows=windows), tempfile.TemporaryDirectory() as temporary:
                 source, dest = Path(temporary) / 'source', Path(temporary) / 'stage'
                 for name in keep + drop:

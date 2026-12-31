@@ -98,9 +98,13 @@ def python_exclusions(directory: Path, names: list[str]) -> set[str]:
         return {'_tkinter.pyd', 'tcl86t.dll', 'tk86t.dll', '_ctypes_test.pyd'} | {
             name for name in names if name.startswith('_test') and name.endswith('.pyd')}
     if directory == Path('lib'):
-        return {name for name in names if re.fullmatch(r'(?:tcl|tk)\d+(?:\.\d+)?', name)}
+        # The pinned Unix builds ship Tcl 9 and its Tk, Itcl and Thread extensions.
+        return {name for name in names if re.fullmatch(
+            r'(?:tcl|tk|itcl|thread)\d+(?:\.\d+)*|libtcl9(?:tk9)?\.\d+\.(?:so|dylib)', name)}
+    if re.fullmatch(r'lib/python3\.\d+/lib-dynload', directory.as_posix()):
+        return {name for name in names if name.startswith('_tkinter.') and name.endswith('.so')}
     if directory == Path('bin'):
-        return {name for name in names if re.fullmatch(r'pip(?:3(?:\.\d+)?)?', name)}
+        return {name for name in names if re.fullmatch(r'pip|(?:pip|idle)3(?:\.\d+)?', name)}
     if re.fullmatch(r'(?:Lib|lib/python3\.\d+)/site-packages', directory.as_posix()):
         # fetch-toolchain runs pip from .host, never from the shipped Python.
         return {'pip'} | {name for name in names if name.startswith('pip-') and name.endswith('.dist-info')}

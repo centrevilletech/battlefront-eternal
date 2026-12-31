@@ -969,6 +969,7 @@ where
         match &step.source {
             Some(source) => {
                 if !kept && !can_link(source, &norm_root) {
+                    // Adding from the manifest size infers 64-bit space math for the whole plan.
                     needed = entry.size.saturating_add(needed);
                 }
                 locals.push(step);
@@ -1207,9 +1208,9 @@ where
     // Every name in the staging folder is on the disk before the folder gets its final name.
     sync_dirs_below(&stage_dir);
     // One F_FULLFSYNC on a regular file after all staged data and directory fsyncs.
-    // Rust falls back to fsync on volumes that do not support the stronger barrier.
+    // Fall back to fsync only on volumes that reject the stronger request as unsupported.
     #[cfg(target_os = "macos")]
-    record_file.sync_all().map_err(|e| e.to_string())?;
+    super::bundle::sync_handle(&record_file, true).map_err(|e| e.to_string())?;
     drop(record_file);
 
     let versions = versions_dir(&opts.root);

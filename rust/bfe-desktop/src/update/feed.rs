@@ -726,6 +726,7 @@ pub fn open_range(url: &str, offset: u32, stall_ms: u32) -> Result<RangeReply, S
     static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(20)))
+            .max_idle_connections_per_host(super::install::DEFAULT_CONCURRENCY)
             .max_redirects(5)
             .http_status_as_error(false)
             .build();
