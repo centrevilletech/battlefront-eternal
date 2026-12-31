@@ -76,6 +76,12 @@ play together, whether the rule is on or off.
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
+**Orbital strike droids after Preview 506.** In `bfe-sim-69`, a Battlefront II
+droid's destruct weapon uses the rounds named by `StrikeOrdnanceName` when
+the battle defines them. Otherwise it still uses `OrdnanceName`. This can
+change a mod's deployed weapon numbering and battle results. The stock
+droids and the wire layout are unchanged.
+
 **Space flags in a hangar after Preview 506.** In `bfe-sim-69`, in a Battlefront II space
 battle, a flag carried or dropped inside a hangar's landing region goes home
 at once, as in the original game. Before, it stayed with its pilot or lay in

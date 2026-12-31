@@ -111,6 +111,8 @@ mod space_doors;
 mod mounted_gun_tests;
 #[cfg(test)]
 mod recon_latency_tests;
+#[cfg(test)]
+mod recon_return_tests;
 pub(crate) mod ground_doors;
 #[cfg(test)]
 mod bounds_census;

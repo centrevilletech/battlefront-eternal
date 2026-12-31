@@ -67,6 +67,8 @@ impl Loose {
 pub struct History {
     /// The look the newest command has not taken (see [`Loose`]).
     pub loose: Loose,
+    /// The tick of the newest correction; before the first, none is covered.
+    pub corrected_tick: f64,
     rows: [ClientCommand; COMMANDS],
     looks: [ClientLook; COMMANDS],
     flights: [ClientFlightCommand; COMMANDS],
@@ -97,6 +99,7 @@ impl Default for History {
     fn default() -> Self {
         Self {
             loose: Loose::default(),
+            corrected_tick: f64::NEG_INFINITY,
             rows: std::array::from_fn(|_| ClientCommand::default()),
             looks: std::array::from_fn(|_| ClientLook::default()),
             flights: std::array::from_fn(|_| ClientFlightCommand::default()),
@@ -121,6 +124,7 @@ impl Default for History {
 impl History {
     pub fn clear(&mut self) {
         self.loose = Loose::default();
+        self.corrected_tick = f64::NEG_INFINITY;
         self.at = 0;
         self.count = 0;
         self.held = 0;
@@ -376,6 +380,20 @@ impl History {
             phase.looks[n * l::STRIDE + l::X] = self.looks[index].x;
             phase.looks[n * l::STRIDE + l::Y] = self.looks[index].y;
         }
+    }
+    /// [`History::preview`] for a gun that turns by its speed in time. While a stick or key is held
+    /// only every second command is sent, so the newest correction can cover the tick of a command
+    /// that no receipt names yet. The gun has turned that tick already: the command gives only its
+    /// mouse counts, to the first command after the correction.
+    pub fn preview_ahead(&self, phase: &mut bfe_presentation::network::preview::Phase) {
+        use bfe_presentation::network_layout::{net_preview_command as c, net_preview_frame as f};
+        self.preview(phase);
+        let count = phase.frame[f::COMMANDS] as usize;
+        let covered = (0..count.saturating_sub(1)).take_while(|n| self.rows[(self.at + n) % COMMANDS].tick <= self.corrected_tick).count();
+        phase.commands.copy_within(covered * c::STRIDE..count * c::STRIDE, 0);
+        phase.commands[c::LOOK_AT] = 0.;
+        phase.commands[c::LOOK_COUNT] = covered as f64 + 1.;
+        phase.frame[f::COMMANDS] = (count - covered) as f64;
     }
     // Frame-relative offsets describe the look spans too. No per-command
     // callback, string key or intermediate object reaches the replay owner.
