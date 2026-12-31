@@ -919,6 +919,43 @@ class StopAndResumeTests(TwoMapPreparation):
         self.assertEqual(self.resumed(("extract", "spool"), before=before), ["loom", "spool", "common"])
 
 
+class RecordingTests(TwoMapPreparation):
+    """The missions are recorded several at once; nothing but the time may show it."""
+
+    def test_recordings_keep_the_lists_order_and_its_first_failure(self):
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp)
+            put_file(game, "mission.lvl", ucfb(script("loomc_spin", body("loom")),
+                                                script("spoolc_spin", body("loom")), archive()))
+            jobs, later, fail = [1], threading.Event(), []
+
+            def manifest(map_id, script=None):
+                if map_id == "spool":
+                    later.set()
+                elif jobs[0] > 1:
+                    self.assertTrue(later.wait(10), "the second recording starts beside the first")
+                if fail:
+                    raise ValueError(f"{map_id} cannot be recorded")
+                return TwoMapPreparation.manifest(self, map_id, script)
+            namespace = SimpleNamespace
+            with (mock.patch.object(self, "manifest", side_effect=manifest),
+                  mock.patch(f"{__name__}.SimpleNamespace", lambda **args: namespace(**{**args, "jobs": jobs[0]}))):
+                self.prepare(game, game / "one")
+                jobs[0] = 2
+                later.clear()
+                self.prepare(game, game / "several")
+                receipts = [json.loads((game / name / ".prepare-swbf2.json").read_bytes()) for name in ("one", "several")]
+                self.assertEqual(list(receipts[0]["missionInputs"].items()), list(receipts[1]["missionInputs"].items()))
+                self.assertEqual(receipts[0]["outputs"], receipts[1]["outputs"])
+                fail.append(True)
+                later.clear()
+                self.prepare(game, game / "several", expect=1)
+            receipt = json.loads((game / "several/.prepare-swbf2.json").read_bytes())
+            self.assertEqual(receipt["failed"], ["map:loom"])
+            self.assertIn("loom cannot be recorded", receipt["failures"][0]["error"])
+
+
 class MapWriterOrderTests(TwoMapPreparation):
     def test_an_update_and_a_fresh_preparation_choose_the_same_bytes_in_opposite_map_orders(self):
         from zero_mission2 import run_order

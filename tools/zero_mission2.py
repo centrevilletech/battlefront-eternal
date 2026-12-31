@@ -1,5 +1,6 @@
 """Asset requests recorded while running Battlefront II mission setup."""
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -108,6 +109,8 @@ OPTIONAL_KEYS = (*OPTIONAL_PREFIXES, textures.STEP)
 RUN_ORDER = ("side:", "map:", "common", "effects:")
 
 
+# Mission recorders at once, whatever the cores: each opens the whole client program.
+RECORDERS = 8
 # The folder of the run's session that keeps each original sound stream once for every map that opens it.
 STREAM_CACHE = "source-streams"
 
@@ -837,9 +840,14 @@ def prepare_opening(args, *, initializing=False):
         manifests_by_map = {}
         missions_of = {}
         index = None
+        # Each recording is a program of its own that reads one mission: several at once, their results and the
+        # first failure taken in the list's order.
+        recorder = ThreadPoolExecutor(max(1, min(args.jobs, RECORDERS)))
+        recordings = {map_id: [recorder.submit(opening_manifest, map_id, script) for script in scripts]
+                      for map_id, scripts in prepared_missions(listed).items()}
         try:
-            for map_id, scripts in prepared_missions(listed).items():
-                manifests = [opening_manifest(map_id, script) for script in scripts]
+            for map_id, recorded in recordings.items():
+                manifests = [recording.result() for recording in recorded]
                 manifests_by_map[map_id] = manifests
                 key = f"map:{map_id}"
                 if index is None:
@@ -876,6 +884,8 @@ def prepare_opening(args, *, initializing=False):
                                   lambda m=map_id, f=tuple(flags): run_core("extract.py", m, "--only", "map", *f)))
         except (ValueError, OSError, RuntimeError) as error:
             return cannot_start(f"map:{map_id}", error, f"reading what the battles of {map_id} need (mission.lvl)")
+        finally:
+            recorder.shutdown(cancel_futures=True)
         for side, names in sides.items():
             side_key = f"side:{side}"
             if state.done(side_key) and not zero_normalize2.side_products_current(PUBLIC / "sides" / side):
