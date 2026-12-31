@@ -86,6 +86,11 @@ pub(super) fn leg_floor(world: &mut World, p: Vec3) -> Option<Vec3> {
     (hit.normal.y > GROUND_NORMAL).then_some(Vec3::new(p.x, hit.point.y, p.z))
 }
 
+/// [`leg_floor`] for a flag carrier's way (not counted in the ray room: `unbudgeted`).
+pub(super) fn carrier_floor(world: &mut World, p: Vec3) -> Option<Vec3> {
+    unbudgeted(world, |world| leg_floor(world, p))
+}
+
 pub(super) fn support(world: &mut World, p: Vec3, above: f64, below: f64) -> Option<Vec3> {
     let hit = cast(
         world,

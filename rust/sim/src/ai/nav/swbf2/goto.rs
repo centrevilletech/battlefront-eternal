@@ -16,6 +16,8 @@ use super::super::units::{
     has_jetpack, kind, traversal_mask, traversal_radius, Air, NavUnit, UnitRef,
 };
 use super::super::{ControlHost, Nav};
+use crate::gen::Character;
+use crate::store::Ref;
 use super::cursor::Swbf2Cursor;
 use super::graph::{RouteQuery, ARC_JET_JUMP, ARC_JUMP};
 use super::exits::Exit;
@@ -87,6 +89,12 @@ fn lookahead_radius(radius: f64) -> f64 {
     v8math::min(0.15, radius * 0.5)
 }
 
+/// Extra barrier work shared by flag carriers each tick. Each search checks half this threshold, or what
+/// remains if less, between expansions. The last expansion can take the count over the threshold.
+pub(super) const CARRIER_WORK_PER_TICK: f64 = 4096.0;
+/// The most floor samples one such way is judged by.
+const CARRIER_FLOOR_RAYS: f64 = 120.0;
+
 /// Cosine threshold (~10.3 deg) below which `smooth_path` rounds a sharp corner.
 const SMOOTH_CORNER_DOT: f64 = 0.984;
 
@@ -125,6 +133,25 @@ fn sidestep_drop(world: &mut dyn Swbf2GotoWorld, at: Vec3, (dx, dz): (f64, f64))
     world.drop_between(at, Vec3::new(at.x + DETOUR_LOOK * dx, at.y, at.z + DETOUR_LOOK * dz), false)
 }
 
+/// The floor samples of one [`sidestep_level`].
+const DETOUR_RAYS: u32 = 6;
+
+/// Whether the floor goes on along a sidestep without a ledge higher than a step, up or down. A platform's raised rim
+/// fails, and so does the slope below it.
+fn sidestep_level(world: &mut dyn Swbf2GotoWorld, at: Vec3, (dx, dz): (f64, f64)) -> bool {
+    let mut y = at.y;
+    for i in 1..=DETOUR_RAYS {
+        let distance = DETOUR_LOOK * f64::from(i) / f64::from(DETOUR_RAYS);
+        let point = Vec3::new(at.x + distance * dx, y, at.z + distance * dz);
+        let Some(floor) = world.corner_floor(point) else { return false };
+        if v8math::abs(floor.y - y) > crate::movement::soldier::STEP_HEIGHT {
+            return false;
+        }
+        y = floor.y;
+    }
+    true
+}
+
 /// How far a step round a wall's corner may go to either side of the way (tried in quarters of it), how far the way
 /// on from the step must be clear of walls (past the corner), and the room kept to either side of that way for the
 /// soldier's body.
@@ -145,6 +172,51 @@ pub(super) const CORNER_CANDIDATE_RAYS: u32 = 13;
 /// The most rays a look at the ledge a soldier presses against casts: six for a landing beyond it, three for its top and
 /// the samples of the way on (six metres).
 const LEDGE_RAYS: u32 = 9 + 12;
+
+/// Maximum raised-floor height above the soldier's feet that Enhanced may jump onto (within JumpHeight = 1.5 m).
+const LEDGE_JUMP_HEIGHT: f64 = 1.25;
+
+/// Whether a raised ledge or parapet directly ahead along `(ux, uz)` has a
+/// continuous raised deck or floor across the landing.
+fn ledge_ahead(
+    world: &mut dyn Swbf2GotoWorld,
+    pos: Vec3,
+    ux: f64,
+    uz: f64,
+    to_len: f64,
+    flag_battle: bool,
+) -> bool {
+    const LANDING: [f64; 6] = [1.5, 2.0, 3.0, 4.0, 5.0, 6.0];
+    if !world.corner_room(LEDGE_RAYS) {
+        return false;
+    }
+    let mut raised = |d: f64| {
+        let p = Vec3::new(pos.x + ux * d, pos.y, pos.z + uz * d);
+        let floor = if flag_battle { world.ledge_floor(p) } else { world.corner_floor(p) };
+        floor.filter(|f| {
+            let rise = f.y - pos.y;
+            rise > crate::movement::soldier::STEP_HEIGHT && rise <= LEDGE_JUMP_HEIGHT
+        })
+    };
+    let deck = LANDING.into_iter().all(|d| raised(d).is_some());
+    let ledge = if deck {
+        None
+    } else {
+        [0.75, 1.0, 1.25].into_iter().find_map(&mut raised)
+    };
+    deck || ledge.is_some_and(|top| {
+        // The jump can carry the soldier past a nearby waypoint.
+        let reach = if flag_battle { LANDING[5] } else { v8math::min(to_len, LANDING[5]) };
+        floor_run(
+            world,
+            top,
+            Vec3::new(pos.x + ux * reach, top.y, pos.z + uz * reach),
+            f64::INFINITY,
+            false,
+        )
+        .is_some()
+    })
+}
 
 /// The floor under the way from `from` (on its floor) toward `to`, sampled every [`CORNER_SAMPLE`] or closer over
 /// its first `upto` metres, the last sample at `upto` (or at `to`, when nearer). `level`: each sample's floor lies
@@ -411,6 +483,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
         self.step_floor(p)
     }
+    /// The walkable floor within a jump's height of `p` (from 1.25 m above it to 0.75 m below),
+    /// used by Enhanced ledge-jump checks; its ray is counted in the tick's ray room.
+    fn ledge_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        self.corner_floor(p)
+    }
     /// The floor under `p` from 0.5 m above it to 8 m below (where [`Self::wall_between`] aims), its ray counted in
     /// the tick's ray room.
     fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
@@ -419,6 +496,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
     /// Like [`Self::corner_floor_below`], including a moving platform in its current position.
     fn leg_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
         self.corner_floor_below(p)
+    }
+    /// [`Self::leg_floor_below`] for a flag carrier's way: not counted in the tick's ray room, which the other bots
+    /// leave too little of for a way across a hall.
+    fn carrier_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
+        self.leg_floor_below(p)
     }
     /// [`Self::wall_between`] toward `to` standing on its floor already (`to.y`): one ray, counted in the tick's ray
     /// room.
@@ -452,6 +534,14 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn enemy_has_flag(&self, _unit: &NavUnit) -> bool {
         false
     }
+    /// In a battle for flags, the unit's routes leave out an open arc of the planning graph that barriers shut (`shut.rs`).
+    fn avoids_shut_arcs(&self, _unit: &NavUnit) -> bool {
+        false
+    }
+    /// An Enhanced walker's step round a wall keeps off raised rims where it can.
+    fn keeps_off_ledges(&self, _unit: &NavUnit) -> bool {
+        false
+    }
     /// Enhanced soldiers can jump onto a low ledge after pressing against it.
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         false
@@ -462,6 +552,10 @@ pub trait Swbf2GotoWorld: GotoWorld {
     /// An Enhanced bot walking to its assigned post in a ground battle.
     fn enhanced_post_walk(&self, _unit: &NavUnit, _point: Vec3) -> bool {
         false
+    }
+    /// The Character the unit is, to find it among the flag carriers ([`super::Swbf2Nav::carriers`]).
+    fn character(&self, _unit: &NavUnit) -> Option<Ref<Character>> {
+        None
     }
     /// Ground battles attach floorless goals horizontally; space battles refuse
     /// off-graph floorless goals outside capital-ship interiors.
@@ -913,6 +1007,32 @@ fn build_local_leg(
     None
 }
 
+/// Whether a walk by `nodes` keeps to the floor from `start`: under a sample every [`LEG_SAMPLE`] or closer it goes
+/// down no more than a soldier lands from ([`LEG_DROP`]) since the last. A walk the tick's rays cannot cover does not
+/// pass. A flag `carrier`'s way casts up to [`CARRIER_FLOOR_RAYS`] outside the tick's room.
+fn way_keeps_floor(start: Vec3, mut nodes: impl Iterator<Item = Vec3>, world: &mut dyn Swbf2GotoWorld, carrier: bool) -> bool {
+    let mut at = start;
+    let mut left = CARRIER_FLOOR_RAYS;
+    nodes.all(|node| {
+        let (from, length) = (at, v8math::hypot(node.x - at.x, node.z - at.z));
+        let steps = v8math::ceil(length / LEG_SAMPLE);
+        let room = if carrier {
+            left -= steps;
+            left >= 0.0
+        } else {
+            steps <= LEG_STEPS && world.corner_room(steps as u32)
+        };
+        room && (1..=steps as u32).all(|i| {
+            let t = f64::from(i) / steps;
+            let above = Vec3::new(from.x + (node.x - from.x) * t, at.y + LEG_SAMPLE, from.z + (node.z - from.z) * t);
+            match if carrier { world.carrier_floor_below(above) } else { world.leg_floor_below(above) } {
+                Some(floor) if floor.y >= at.y - LEG_DROP => { at = floor; true }
+                _ => false,
+            }
+        })
+    })
+}
+
 /// A one-way jump can lead to a lower deck. Check both the near side of
 /// the landing and the authored centre, avoiding a random point on its rim.
 /// Keep the actual height for steering in the air.
@@ -1260,6 +1380,8 @@ impl super::super::route::MapNavigation {
             return;
         }
         let req = self.common.controls[control].request;
+        let flag_battle = self.swbf2.as_ref().is_some_and(|state| state.flag_battle);
+        let walking = self.common.controls[control].executor.as_ref().is_some_and(|e| !e.hold);
         let Some(wp_slot) = self
             .swbf2
             .as_mut()
@@ -1310,8 +1432,41 @@ impl super::super::route::MapNavigation {
             wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
             wp_slot.leapt = false;
         }
+        let to_x = req.waypoint.x - pos.x;
+        let to_z = req.waypoint.z - pos.z;
+        let to_len = v8math::sqrt(to_x * to_x + to_z * to_z);
+        if to_len <= 0.05 {
+            if contact.is_none() {
+                wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
+            }
+            return;
+        }
+        let (ux, uz) = (to_x / to_len, to_z / to_len);
         let Some(c) = contact else {
-            wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
+            // A sloped parapet foot pushes back with a steep non-walkable normal
+            // that produces no horizontal wall-avoidance vector. In Enhanced,
+            // when a walking soldier makes no forward progress toward his waypoint,
+            // still test for a jumpable ledge ahead.
+            let stalled_forward = flag_battle && walking
+                && !wp_slot.leapt
+                && unit.kind == kind::SOLDIER
+                && world.can_jump_ledge(unit)
+                && (unit.velocity.x * ux + unit.velocity.z * uz) < 1.5;
+            if stalled_forward {
+                wp_slot.pressed += dt;
+                if wp_slot.pressed >= WALL_PRESS_TRIGGER {
+                    wp_slot.pressed = 0.0;
+                    if ledge_ahead(world, pos, ux, uz, to_len, flag_battle) {
+                        wp_slot.leapt = true;
+                        self.swbf2
+                            .as_mut()
+                            .unwrap()
+                            .set_jump_pending_directed(control, Vec3::new(ux, 0.0, uz));
+                    }
+                }
+            } else {
+                wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
+            }
             return;
         };
         let cl = v8math::sqrt(c.x * c.x + c.z * c.z);
@@ -1319,13 +1474,6 @@ impl super::super::route::MapNavigation {
             return;
         }
         let (nx, nz) = (c.x / cl, c.z / cl);
-        let to_x = req.waypoint.x - pos.x;
-        let to_z = req.waypoint.z - pos.z;
-        let to_len = v8math::sqrt(to_x * to_x + to_z * to_z);
-        if to_len <= 0.05 {
-            return;
-        }
-        let (ux, uz) = (to_x / to_len, to_z / to_len);
         if nx * ux + nz * uz >= -0.25 {
             return;
         }
@@ -1337,26 +1485,20 @@ impl super::super::route::MapNavigation {
             return;
         }
         // A sidestep rejoins the same line when the floor itself is just too high to step onto.
-        // Require a raised landing all the way across the jump, or floor on from the ledge to his next point (the
+        // Require a raised landing all the way across the jump, or floor on from the ledge across the jump (the
         // stairs behind a courtyard's parapet), so a railing over a drop fails.
         // Something above the floor can still stop the jump, so it takes turns with the sidestep.
-        const LANDING: [f64; 6] = [1.5, 2.0, 3.0, 4.0, 5.0, 6.0];
-        let ledge_ahead = if !wp_slot.leapt && unit.kind == kind::SOLDIER && world.can_jump_ledge(unit) && world.corner_room(LEDGE_RAYS) {
-            let mut raised = |d: f64| {
-                let p = Vec3::new(pos.x + ux * d, pos.y, pos.z + uz * d);
-                world.corner_floor(p).filter(|f| f.y - pos.y > crate::movement::soldier::STEP_HEIGHT)
-            };
-            let deck = LANDING.into_iter().all(|d| raised(d).is_some());
-            let ledge = if deck { None } else { [0.75, 1.0, 1.25].into_iter().find_map(&mut raised) };
-            deck || ledge.is_some_and(|top| {
-                let reach = v8math::min(to_len, LANDING[5]);
-                floor_run(world, top, Vec3::new(pos.x + ux * reach, top.y, pos.z + uz * reach), f64::INFINITY, false).is_some()
-            })
-        } else { false };
-        if ledge_ahead {
+        if !wp_slot.leapt
+            && unit.kind == kind::SOLDIER
+            && world.can_jump_ledge(unit)
+            && ledge_ahead(world, pos, ux, uz, to_len, flag_battle)
+        {
             wp_slot.pressed = 0.0;
             wp_slot.leapt = true;
-            self.swbf2.as_mut().unwrap().set_jump_pending_directed(control, Vec3::new(ux, 0.0, uz));
+            self.swbf2
+                .as_mut()
+                .unwrap()
+                .set_jump_pending_directed(control, Vec3::new(ux, 0.0, uz));
             return;
         }
         wp_slot.leapt = false;
@@ -1386,6 +1528,20 @@ impl super::super::route::MapNavigation {
                     return;
                 }
             },
+            DropCheck::Clear | DropCheck::Unseen if flag_battle && world.keeps_off_ledges(unit) => {
+                // Over a rim he would stand where no route leads on.
+                if !world.corner_room(DETOUR_RAYS) { return; }
+                if !sidestep_level(world, pos, toward(chosen)) {
+                    if !world.corner_room(DETOUR_RAYS) { return; }
+                    if sidestep_level(world, pos, toward(-chosen)) {
+                        match sidestep_drop(world, pos, toward(-chosen)) {
+                            DropCheck::Clear | DropCheck::Unseen => chosen = -chosen,
+                            DropCheck::Wait => return,
+                            DropCheck::Drop => {}
+                        }
+                    }
+                }
+            }
             DropCheck::Clear | DropCheck::Unseen => {}
         }
         let (dx, dz) = toward(chosen);
@@ -2307,6 +2463,11 @@ impl super::super::route::MapNavigation {
             // other end, and a route with neither is refused.
             let judged = spare.is_some() && corner.is_none();
             let mut walked = self.install_next_leg(h, unit, world, judged) && (!judged || self.leg_keeps_floor(h.control, start, world));
+            if !walked && h.cursor.is_none() {
+                // Barriers shut the first arc, and the routes now leave it out.
+                self.replan_walk(h, unit, world);
+                return;
+            }
             if !walked && judged {
                 h.cursor = self.swbf2.as_mut().and_then(|s| s.graph.as_mut())
                     .and_then(|g| Swbf2Cursor::init_graph(g, spare, start, dest, mask, can_jet, clearance, rev, &mut |_, _| false));
@@ -2613,6 +2774,12 @@ impl super::super::route::MapNavigation {
                 &mut pts,
                 &mut flags,
             );
+            if leg.is_none() && arc_flags == 0 && state.flag_battle && world.avoids_shut_arcs(unit)
+                && arc.is_some_and(|arc| state.shuts_arc(&mut self.common.barriers, arc, mask))
+            {
+                h.cursor = None;
+                return false;
+            }
             // On a replan inside the next hub, the same blocked arc can
             // become the first leg. Give it the same queue and live checks.
             // A stationary anchor keeps the follower parked until fill_stream
@@ -2665,6 +2832,11 @@ impl super::super::route::MapNavigation {
                 leg
             }
         };
+        let built = if built.is_none() && arc_flags == 0 {
+            self.carrier_way(unit, world, from, &mut pts)
+        } else {
+            built
+        };
         if entering && arc_flags == 0
             && built.is_none_or(|n| blocked_exit(&mut self.common.barriers, from, &pts[..n], mask))
         {
@@ -2699,24 +2871,44 @@ impl super::super::route::MapNavigation {
         )
     }
 
-    /// Whether the leg just installed on `control` keeps to the floor from `start`: under a sample every
-    /// [`LEG_SAMPLE`] or closer it goes down no more than a soldier lands from ([`LEG_DROP`]) since the last. A leg the
-    /// tick's rays cannot cover does not pass.
+    /// The way of a flag carrier round barriers that one leg's search allowance did not find: the search goes on with
+    /// the carriers' own. Without it he walks at the barrier, turns back to the hub before it and tries again, for as
+    /// long as he has the flag. The way has to keep to the floor.
+    fn carrier_way(
+        &mut self,
+        unit: &NavUnit,
+        world: &mut dyn Swbf2GotoWorld,
+        from: Vec3,
+        pts: &mut [Vec3; 32],
+    ) -> Option<usize> {
+        let state = self.swbf2.as_mut().unwrap();
+        let search = &mut state.barrier_search;
+        let margin = traversal_radius(unit) + 0.5;
+        // The search may have begun a short step out of a barrier's margin, which the leg then begins with.
+        let step = h2(from.x, from.z, search.start.x, search.start.z);
+        let carries = world.character(unit).is_some_and(|c| state.carriers.contains(&c));
+        if search.finished || unit.kind != kind::SOLDIER || step > margin * margin || !carries {
+            return None;
+        }
+        let mut work = Work { count: 0.0, cap: v8math::min(CARRIER_WORK_PER_TICK / 2.0, state.carrier_work.cap - state.carrier_work.count) };
+        search.step(&mut self.common.barriers, &mut work);
+        state.carrier_work.count += work.count;
+        let mut n = search.collect_path(pts)?;
+        if search.start != from {
+            if n >= pts.len() { return None; }
+            pts.copy_within(..n, 1);
+            pts[0] = from;
+            n += 1;
+        }
+        let start = world.carrier_floor_below(Vec3::new(from.x, from.y + LEG_SAMPLE, from.z)).unwrap_or(from);
+        way_keeps_floor(start, pts[..n].iter().copied(), world, true).then_some(n)
+    }
+
+    /// Whether the leg just installed on `control` keeps to the floor from `start` ([`way_keeps_floor`]).
     fn leg_keeps_floor(&self, control: usize, start: Vec3, world: &mut dyn Swbf2GotoWorld) -> bool {
         let Some(executor) = self.common.controls[control].executor.as_ref() else { return false };
-        let mut at = start;
-        self.common.store.paths[executor.path].nodes.iter().all(|node| {
-            let (from, length) = (at, v8math::hypot(node.x - at.x, node.z - at.z));
-            let steps = v8math::ceil(length / LEG_SAMPLE);
-            steps <= LEG_STEPS && world.corner_room(steps as u32) && (1..=steps as u32).all(|i| {
-                let t = f64::from(i) / steps;
-                let above = Vec3::new(from.x + (node.x - from.x) * t, at.y + LEG_SAMPLE, from.z + (node.z - from.z) * t);
-                match world.leg_floor_below(above) {
-                    Some(floor) if floor.y >= at.y - LEG_DROP => { at = floor; true }
-                    _ => false,
-                }
-            })
-        })
+        let nodes = &self.common.store.paths[executor.path].nodes;
+        way_keeps_floor(start, nodes.iter().map(|n| Vec3::new(n.x, n.y, n.z)), world, false)
     }
 
     fn begin_exit_check(&mut self, h: &mut Swbf2GroundGoto, unit: &NavUnit, world: &mut dyn Swbf2GotoWorld) {
@@ -2889,6 +3081,18 @@ impl super::super::route::MapNavigation {
                 from, wp, radius, mask, arc_flags, &mut pts, &mut flags,
             )
         };
+        if leg.is_none() && !waiting && arc_flags == 0 && state.flag_battle && world.avoids_shut_arcs(unit)
+            && arc.is_some_and(|arc| state.shuts_arc(&mut self.common.barriers, arc, mask))
+        {
+            self.replan_walk(h, unit, world);
+            return;
+        }
+        let leg = if leg.is_none() && !waiting {
+            self.carrier_way(unit, world, from, &mut pts)
+        } else {
+            leg
+        };
+        let state = self.swbf2.as_mut().unwrap();
         let continued = leg.is_none()
             && (waiting || (!state.barrier_search.finished && state.barrier_search.start == from))
             && arc.is_some()
