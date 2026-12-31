@@ -193,6 +193,9 @@ Battlefront II droideka bot sets out rolled up, as in the original game. Before,
 it walked deployed until its first fight was over. Battlefront (2004) and the
 wire layout are unchanged.
 
+**Battlefront (2004) droideka bots after Preview 508.** They set out rolled up
+as well, as in the original game. The wire layout is unchanged.
+
 **Battlefront II ground movement after Preview 506.** In `bfe-sim-69`, Enhanced
 soldiers heading for a distant command post can use the shared barrier search
 allowance to find a way around an obstacle on the next leg. They wait
