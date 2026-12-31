@@ -628,7 +628,9 @@ search and 4,096 across carriers per tick. A search finishes its current
 expansion before checking the threshold. It can still run out of work, and
 the carrier does not save the search for the next tick. A floor ray at the
 start and up to 120 more along the path check the floor outside the tick's
-usual allowance.
+usual allowance. Classic and Enhanced both use this extra allowance. It
+approximates continued search in the original game, which can resume work
+on a later tick.
 
 A map can open an arc of the planning graph and still shut it with barriers.
 At the gate on Mustafar the mission opens the arc through the door, but the
@@ -637,13 +639,17 @@ and tried again. In Enhanced flag battles on foot, a soldier or droideka whose
 search fails on such an arc asks whether barriers shut it. They do when a
 finished search for a soldier's body fails from both of its hubs. The routes of
 that size class then leave the arc out, if the graph has another way between
-the two hubs. If it has none, nothing changes. No barrier is crossed or
-switched off. Where the authored weights could lead over the shut arc, the
-shortest route replaces them.
-Each arc is asked about once per size class, until the mission switches a
-barrier or an arc. The two searches stop after 4,096 barrier tests each, checked
-between expansions. A search that ran out proves nothing. Classic bots are still
-turned back, as in the original game.
+the two hubs. Without another route, the usual local checks and retries
+still apply. The rule leaves the barriers and collision checks in place.
+It skips authored jumps and jet jumps. Where the authored weights could lead
+over the shut arc, the shortest route replaces them.
+
+The answer is cached per arc and size class until a mission command switches
+a barrier or arc, or the last flag leaves play. Each search checks a threshold
+of 4,096 barrier tests between expansions. An unfinished search proves
+nothing. A successful closure also rebuilds the affected route tables in
+the same tick. Classic keeps the ordinary barrier search and can turn back
+at the gate.
 
 The point query and the routed ground order share the same attachments, corridor
 directions, class bits and enabled barriers. Both endpoints require support and
