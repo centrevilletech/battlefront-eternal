@@ -9,6 +9,8 @@ pub(super) mod strikes;
 mod steering_tests;
 #[cfg(test)]
 mod gun_mount_tests;
+#[cfg(test)]
+mod pad_side;
 pub use crate::vehicles::f2_delta as delta;
 
 use super::*;
@@ -391,7 +393,7 @@ fn abandoned_in(world_ctx: &mut crate::world::owner::World, dt: f64, mut service
             world_ctx.fleet.scheduler.empty_for[i] = 0.0;
             continue;
         }
-        let (team, position, max_health) = (v.team.unwrap_or(0.0), v.position, v.max_health);
+        let (team, position, max_health) = (v.pad_team.or(v.team).unwrap_or(0.0), v.position, v.max_health);
         let at = Vector3::new(position[0], position[1], position[2]);
         let in_enemy_ground = world_ctx.sim.store.post.iter()
             .any(|(_, post)| post.team != 0.0 && post.team != team && crate::battle::posts::contains(post, &at));

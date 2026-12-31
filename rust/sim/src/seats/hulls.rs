@@ -613,10 +613,16 @@ impl Hulls {
 /// A hull's seats' leases as the hulls' tick reads them (`seatLeases`: the
 /// lease, or for an empty seat an object with nothing in it), made again
 /// from the leases the store holds.
+///
+/// A change of who is aboard also settles whose the hull is: its crew's, whichever seat they hold, and once
+/// the last of them has left nobody's (a mobile command post stays its last crew's). A side a mission script
+/// gave it holds until then.
 pub fn lease_views(st: &mut Store, v: Ref<Vehicle>) {
     let Some(hull) = st.vehicle.get_mut(v) else { return };
-    hull.seat_leases.clear();
-    for seat in &hull.seats {
+    let crew = |view: &SeatLeaseView| (view.human.is_some(), view.unit);
+    let mut changed = false;
+    hull.seat_leases.truncate(hull.seats.len());
+    for (i, seat) in hull.seats.iter().enumerate() {
         let view = match seat.lease.and_then(|r| st.seat_lease.get(r)) {
             Some(lease) => SeatLeaseView {
                 human: Some(lease.human),
@@ -633,7 +639,23 @@ pub fn lease_views(st: &mut Store, v: Ref<Vehicle>) {
             },
             _ => SeatLeaseView { unit: Nullable::Undefined, ..SeatLeaseView::default() },
         };
-        hull.seat_leases.push(view);
+        match hull.seat_leases.get_mut(i) {
+            Some(held) => {
+                changed |= crew(held) != crew(&view);
+                *held = view;
+            }
+            None => {
+                changed |= view.human.is_some();
+                hull.seat_leases.push(view);
+            }
+        }
+    }
+    if changed {
+        let aboard = hull.seats.iter().find_map(|seat| seat.lease.and_then(|r| st.seat_lease.get(r)));
+        hull.team = match aboard {
+            Some(lease) => Some(lease.team),
+            None => crate::vehicles::hull::left_team(hull.neutral_empty, hull.team),
+        };
     }
 }
 

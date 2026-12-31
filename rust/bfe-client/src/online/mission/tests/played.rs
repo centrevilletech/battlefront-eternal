@@ -853,6 +853,41 @@ mod latency {
         tap(&mut battle, Some(hull), 0);
     }
 
+    /// The side every client is told and predicts for a tank, against the server's: nobody's while it stands empty, its
+    /// crew's from the first seat taken to the last one left, whichever side the driver is on.
+    fn side(family: GameFamily) {
+        let mut battle = start(family, false);
+        assert_ne!(battle.clients[0].receiver.own.team, battle.clients[1].receiver.own.team, "the players are enemies");
+        let agree = |battle: &SteppedBattle, slot: u32, (id, generation): (u32, u32), side: f64, when: &str| {
+            let held = battle.host.context.owned(|w| w.vehicle_team(slot)).unwrap();
+            assert_eq!(held, Some(side), "the server, {when}");
+            for c in &battle.clients {
+                let row = c.receiver.record(k::VEHICLE, id.into(), generation.into()).expect("both see the tank");
+                assert_eq!(row[r::TEAM], side, "{}, {when}", c.id);
+            }
+        };
+        for _ in 0..2 {
+            assert_eq!(battle.clients[1].receiver.active().filter(|row| row[r::KIND] == f64::from(k::VEHICLE) && row[r::TEAM] != 0.).count(), 0,
+                "nobody has boarded anything");
+            let slot = board(&mut battle);
+            let (id, life, _) = battle.clients[0].receiver.own.mount.unwrap();
+            let team = f64::from(battle.clients[0].receiver.own.team);
+            agree(&battle, slot, (id, life), team, "driven");
+            let predicted = battle.clients[0].replay.fleet.state.as_ref().expect("he predicts his tank");
+            assert_eq!(predicted.team, Some(team), "his own prediction");
+            step(&mut battle, ClientCommand { actions: 1 << ClientAction::NextPrimary as u8, ..Default::default() }, Default::default());
+            idle(&mut battle, 40);
+            assert_eq!(battle.clients[0].receiver.own.mount, Some((id, life, 1)), "switched to the gunner");
+            agree(&battle, slot, (id, life), team, "with only a gunner");
+            step(&mut battle, ClientCommand { actions: 1 << ClientAction::Use as u8, ..Default::default() }, Default::default());
+            idle(&mut battle, 40);
+            assert_eq!(battle.clients[0].receiver.own.mount, None, "out");
+            agree(&battle, slot, (id, life), 0., "empty");
+            // The other side's player takes the same tank next.
+            battle.clients.swap(0, 1);
+        }
+    }
+
     fn emplacement(family: GameFamily) {
         let mut battle = start(family, true);
         let sites = battle.host.context.owned(|w| {
@@ -1017,6 +1052,12 @@ mod latency {
     #[test]
     #[ignore = "requires BFE_SWBF2_PREPARED"]
     fn swbf2_mounted_fire_at_85ms() { mounted(GameFamily::Swbf2); }
+    #[test]
+    #[ignore = "requires BFE_CONTENT_DIR"]
+    fn swbf1_a_tanks_side_is_its_crews_on_both_ends() { side(GameFamily::Swbf1); }
+    #[test]
+    #[ignore = "requires BFE_SWBF2_PREPARED"]
+    fn swbf2_a_tanks_side_is_its_crews_on_both_ends() { side(GameFamily::Swbf2); }
     #[test]
     #[ignore = "requires BFE_CONTENT_DIR"]
     fn swbf1_emplacement_fire_at_85ms() { emplacement(GameFamily::Swbf1); }

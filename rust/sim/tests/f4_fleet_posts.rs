@@ -31,9 +31,11 @@ fn map_order_and_first_lease_are_read_from_the_canonical_fleet() {
     assert_eq!(s.mobile_post.get(p).unwrap().vehicle, Some(hulls[1])); assert_eq!(s.mobile_post.get(p).unwrap().radius, 2.5);
     let lease = s.seat_lease.insert(SeatLease { team: 2.0, ..SeatLease::default() });
     s.vehicle.get_mut(hulls[1]).unwrap().seats.push(VehicleSeat { lease: Some(lease), ..VehicleSeat::default() });
+    bfe_sim::seats::hulls::lease_views(&mut s, hulls[1]);
     let mut events = Vec::with_capacity(2); mobile::events_into(&mut s, &mut w, &mut events);
     assert_eq!(events, [MobileEvent::Owner { post: p, from: 1.0, to: 2.0 }]);
     s.vehicle.get_mut(hulls[1]).unwrap().seats[0].lease = None;
+    bfe_sim::seats::hulls::lease_views(&mut s, hulls[1]);
     mobile::events_into(&mut s, &mut w, &mut events); assert!(events.is_empty()); assert_eq!(s.mobile_post.get(p).unwrap().team, 2.0);
     s.vehicles.slots[0].variants.entries.swap(0, 1);
     mobile::events_into(&mut s, &mut w, &mut events);

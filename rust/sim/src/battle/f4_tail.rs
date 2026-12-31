@@ -462,6 +462,11 @@ impl Root {
         }
     }
 
+    /// The side that holds the vehicle at this place in the store. An observation for tests and tools.
+    pub fn vehicle_team(&self, slot: u32) -> Option<f64> {
+        self.sim.store.vehicle.iter().find(|(r, _)| r.slot == slot).and_then(|(_, v)| v.team)
+    }
+
     /// Every mounted turret of the battle, in the order a turret record counts them: where it stands,
     /// whether it stands built, whose unit slot mans it, and its aim (yaw from its heading, pitch, up
     /// positive) and its gun's two angles. An observation for tests and tools.

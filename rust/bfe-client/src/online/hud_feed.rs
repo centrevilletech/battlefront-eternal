@@ -449,8 +449,8 @@ impl Feed {
 
     /// Reads who is aboard each vehicle, once a frame and before anything asks.
     /// The first occupied seat's team holds a hull, as the simulation counts it
-    /// (`bfe_sim::seats::boarding::controlling_team`); its record keeps the
-    /// team it spawned for.
+    /// (`bfe_sim::seats::hulls::lease_views`). Its record gives the same side, but
+    /// not when the crew changed.
     pub fn follow(&mut self, receiver: &Receiver) {
         self.sync_epoch(receiver.epoch);
         self.by_crew = receiver.control_family == bfe_family::GameFamily::Swbf1;

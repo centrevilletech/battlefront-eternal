@@ -70,15 +70,11 @@ pub fn crewed(v: &Vehicle, leases: &Slab<SeatLease>, i: usize) -> bool {
     v.seats.get(i).and_then(|s| s.lease).and_then(|r| leases.get(r)).is_some_and(|l| !l.human)
 }
 
-/// Vehicle.controllingTeam: its first occupant's (pilot first), else its
-/// own (undefined before it spawned: None).
-pub fn controlling_team(v: &Vehicle, _side: &HullSide, leases: &Slab<SeatLease>) -> Option<f64> {
-    for seat in &v.seats {
-        if let Some(r) = seat.lease {
-            return Some(leases.get(r).expect("a seat's lease").team);
-        }
-    }
-    v.team
+/// Whose vehicle a bot looking for a seat, a pad or an unattended vehicle's decay takes it for: its crew's
+/// while somebody is aboard, else the side its pad made it for (undefined before it spawned: None). Everyone
+/// else asks whose it is now, `Vehicle.team`, which is nobody's while it stands empty.
+pub fn offered_team(v: &Vehicle) -> Option<f64> {
+    if v.seats.iter().any(|seat| seat.lease.is_some()) { v.team } else { v.pad_team.or(v.team) }
 }
 
 /// boardingSeat: the seat a soldier of `team` boarding `v`
@@ -92,7 +88,7 @@ pub fn boarding_seat<W: SeatWorld + ?Sized>(w: &mut W, st: &Store, v: &Vehicle, 
 /// The native AI eligibility query borrows only the relation authority.
 /// Keeping this rule shared avoids constructing an action-capable seat world
 /// merely to choose a seat; it cannot promote, kill or acquire an AI Core.
-pub fn boarding_seat_with(relation:&mut impl FnMut(f64,f64)->f64,st:&Store,v:&Vehicle,side:&HullSide,team:f64,person:bool,preferred:i32)->i32 {
+pub fn boarding_seat_with(relation:&mut impl FnMut(f64,f64)->f64,st:&Store,v:&Vehicle,_side:&HullSide,team:f64,person:bool,preferred:i32)->i32 {
     if !v.alive || v.seats.is_empty() {
         return -1;
     }
@@ -104,11 +100,8 @@ pub fn boarding_seat_with(relation:&mut impl FnMut(f64,f64)->f64,st:&Store,v:&Ve
         }
     }
     if !person {
-        let own = controlling_team(v, side, &st.seat_lease);
-        if let Some(own) = own {
-            if own > 0.0 && own != team {
-                return -1;
-            }
+        if [v.team, offered_team(v)].into_iter().flatten().any(|own| own > 0.0 && own != team) {
+            return -1;
         }
         if preferred >= 0 {
             return if seat_free(v, preferred as usize) { preferred } else { -1 };

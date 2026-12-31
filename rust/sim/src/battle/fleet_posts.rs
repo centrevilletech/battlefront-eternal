@@ -49,16 +49,9 @@ impl Pads {
 fn refresh(s: &Store, h: &mut Hull, present: bool) {
     let Some(v) = s.vehicle.get(h.id).filter(|_| present) else { h.alive = false; h.seated = false; return };
     h.alive = v.alive; h.generation = v.target_generation; h.team = jsrt::conv::to_int32(v.team.unwrap_or(f64::NAN)) as f64;
-    // Vehicle.controllingTeam returns the first lease's team. MobilePost then
-    // applies |0, retaining the last occupation after every seat is empty.
-    h.seated = false; h.controlling_team = h.team;
-    for seat in &v.seats {
-        if let Some(lease) = seat.lease {
-            h.seated = true;
-            h.controlling_team = jsrt::conv::to_int32(s.seat_lease.get(lease).expect("current fleet lease").team) as f64;
-            break;
-        }
-    }
+    // MobilePost retains the last occupation after every seat is empty.
+    h.seated = v.seats.iter().any(|seat| seat.lease.is_some());
+    h.controlling_team = h.team;
     h.yaw = v.yaw; h.speed = v.speed;
     h.radius = Vector3::new(v.size[0], v.size[1], v.size[2]).length() / 2.0;
 }

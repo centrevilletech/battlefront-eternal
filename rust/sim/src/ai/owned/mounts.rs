@@ -1,6 +1,7 @@
 //! Vehicle policy observations and commands over F2's canonical owners. Class
 //! facts are registered once; leases, occupancy and motion are read when asked.
 use std::rc::Rc;
+use crate::seats::boarding::offered_team;
 use crate::{gen::{Store, Vehicle, SeatLease, SeatUnit, AiLifeHandle}, store::Ref,
     seats::{SeatWorld, lease::{SeatControl, control_key}},
     vehicles::f2_seats::{Seats, HullLife, UnitLife}};
@@ -66,7 +67,7 @@ impl Mounts {
         let target=row.target.as_ref()?;let h=store.vehicle.get(reference)?;
         Some(crate::ai::control::world::AiUnit {key:entities.find(Entity::HullEntry(reference))?,
             id:crate::units::registry::target_id(target.member) as f64,generation:h.target_generation,kind:target.kind,
-            team:team(store,h),alive:h.alive,position:crate::ai::nav::math::Vec3::new(h.position[0],h.position[1],h.position[2]),
+            team:h.team.unwrap_or(f64::NAN),alive:h.alive,position:crate::ai::nav::math::Vec3::new(h.position[0],h.position[1],h.position[2]),
             velocity:Some(crate::ai::nav::math::Vec3::new(h.velocity[0],h.velocity[1],h.velocity[2])),class_def:Some(target.policy.clone()),class_name:Some(row.class.name.clone()),
             combat_health:Some(h.health),combat_max_health:Some(h.max_health),sphere_radius:Some(h.bound_radius),..Default::default()})
     }
@@ -75,14 +76,14 @@ impl Mounts {
         let target=row.target.as_ref()?;let h=store.vehicle.get(reference)?;let (tow_on,towed)=tow(store,entities,h);
         Some(crate::ai::combat::world::UnitView {obj:entities.find(Entity::HullEntry(reference))?,
             id:Some(crate::units::registry::target_id(target.member) as f64),generation:h.target_generation,kind:target.kind,category:Some(target.category),
-            team:team(store,h),alive:h.alive,position:v3(h.position),velocity:Some(v3(h.velocity)),class:Some(target.combat.clone()),
+            team:h.team.unwrap_or(f64::NAN),alive:h.alive,position:v3(h.position),velocity:Some(v3(h.velocity)),class:Some(target.combat.clone()),
             combat_max_health:crate::combat::defs::Js::Num(h.max_health),vehicle:entities.find(Entity::Hull(reference)),tow_on,towed,has_origin:true,..Default::default()})
     }
     pub fn vehicle_target(&self,store:&Store,entities:&Entities,reference:Ref<Vehicle>)->Option<crate::ai::vehicles::world::UnitView> {
         let row=self.hulls.get(reference.slot as usize)?.as_ref().filter(|h|h.reference==reference)?;
         let target=row.target.as_ref()?;let h=store.vehicle.get(reference)?;
         Some(crate::ai::vehicles::world::UnitView {obj:entities.find(Entity::HullEntry(reference))?,id:crate::units::registry::target_id(target.member) as f64,
-            generation:h.target_generation,kind:target.kind,team:team(store,h),alive:h.alive,position:v3(h.position),velocity:v3(h.velocity),
+            generation:h.target_generation,kind:target.kind,team:offered_team(h).unwrap_or(f64::NAN),alive:h.alive,position:v3(h.position),velocity:v3(h.velocity),
             class:Some(row.target_class.as_ref()?.clone()),class_name:Some(row.class.name.clone()),vehicle:entities.find(Entity::Hull(reference)),targetable:true,
             own_label:row.class.label.clone(),..Default::default()})
     }
@@ -120,7 +121,7 @@ impl Mounts {
     }
     pub fn hull(&self,store:&Store,seats:&Seats,entities:&Entities,reference:Ref<Vehicle>)->Option<HullView> {
         let h=store.vehicle.get(reference)?; let class=self.class(reference)?;
-        let side=seats.hulls.hulls.iter().find(|s|s.vehicle==reference)?;
+        seats.hulls.hulls.iter().find(|s|s.vehicle==reference)?;
         let occupants=h.seats.iter().filter(|s|s.lease.is_some()).count() as f64;
         let free_seats=(0..h.seats.len()).filter(|&i|crate::seats::boarding::seat_free(h,i)).count() as f64;
         Some(HullView {
@@ -137,7 +138,7 @@ impl Mounts {
             // copied into this scalar observation.
             seats:Vec::new(),occupants,driver:h.driver.is_some(),free_seats,
             occupied:h.driver.is_some()||occupants!=0.,
-            controlling_team:crate::seats::boarding::controlling_team(h,side,&store.seat_lease).unwrap_or(f64::NAN),
+            controlling_team:offered_team(h).unwrap_or(f64::NAN),
             tow_target:h.tow_target,slot_post:class.slot_post,decay_time:class.decay_time,
             max_health:h.max_health,own_system:true,
         })
@@ -193,10 +194,6 @@ impl Mounts {
 }
 fn v3(v:[f64;3])->Vector3 {Vector3::new(v[0],v[1],v[2])}
 
-fn team(store:&Store,hull:&Vehicle)->f64 {
-    for seat in &hull.seats {if let Some(r)=seat.lease {return store.seat_lease.get(r).expect("current AI hull lease").team;}}
-    hull.team.unwrap_or(f64::NAN)
-}
 pub(super) fn tow(store:&Store,entities:&Entities,hull:&Vehicle)->(bool,Option<Obj>) {
     let on=hull.tow_target>=0.;
     let towed=crate::ai::combat::world::index_of(hull.tow_target).and_then(|index|store.vehicles.vehicles.get(index))

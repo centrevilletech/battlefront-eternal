@@ -540,6 +540,7 @@ fn mounted_policy_reads_current_f2_rows_and_preserves_frozen_fire_edges() {
     let control=Ref::new(0,1);
     let lease=store.seat_lease.insert(SeatLease {unit:Some(unit),generation:4.,vehicle:Some(hull),controllable:Some(control),team:2.,..SeatLease::default()});
     store.unit.get_mut(unit).unwrap().seat=Some(lease);store.vehicle.get_mut(hull).unwrap().seats[0].lease=Some(lease);
+    bfe_sim::seats::hulls::lease_views(&mut store,hull);
     let mut mounts=Mounts::new(16,3);
     mounts.register(&store,&mut entities,hull,HullClass {name:"craft".into(),seats:vec![SeatView {yaw_limits:Some(" -30 30".into()),..SeatView::default()};2],..HullClass::default()});
     let towed=store.vehicle.insert(Vehicle::default());let tow_object=entities.register(Entity::Hull(towed));store.vehicles.vehicles.extend([hull,towed]);store.vehicle.get_mut(hull).unwrap().tow_target=1.;
