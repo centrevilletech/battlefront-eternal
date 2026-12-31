@@ -2200,6 +2200,8 @@ impl Hud {
             }
         }
     }
+    pub(crate) fn enhanced_reticle(&self) -> bool { self.enhanced_reticle }
+
     /// The reticleEffects setting: Enhanced unless it says "classic".
     pub fn set_reticle_enhanced(&mut self, enhanced: bool) {
         self.enhanced_reticle = enhanced;
