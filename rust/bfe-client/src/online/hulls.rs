@@ -623,9 +623,10 @@ impl Hulls {
             let mut belts = Vec::new();
             let mut programs = Vec::new();
             if !wheels.is_empty() {
+                let released = crate::static_scene::keeps_released(content, &placements, shadow_cascades).is_some();
                 let meshes = placements.parts.iter().filter_map(|p| content.placed_mesh(&p.model, p.source));
                 for (i, mesh) in meshes.enumerate() {
-                    if let Some((rates, key)) = treads::bind(&mesh.material, &wheels, shadow_cascades) {
+                    if let Some((rates, key)) = treads::bind(&mesh.material, &wheels, shadow_cascades, released) {
                         belts.push((i, rates));
                         programs.push(bridge.add_owned_program(&key)?);
                     }
