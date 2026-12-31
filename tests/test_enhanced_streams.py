@@ -687,6 +687,16 @@ class EnhancedStreamsTests(unittest.TestCase):
                 self.assertIsNone(health.handoff(root), text)
                 self.assertEqual(health.load(root), own, text)
 
+    def test_settling_a_move_leaves_the_other_location_alone(self):
+        for first, second in itertools.permutations(health.NOTES):
+            with self.moved(self.NEW, first) as (root, _):
+                other = root / second
+                other.parent.mkdir(parents=True, exist_ok=True)
+                other.write_bytes(b"unrelated")
+                self.assertTrue(health.save(root, self.NEW, health.remembered_encodes(root)[1]))
+                self.assertEqual(other.read_bytes(), b"unrelated")
+                self.assertFalse((root / first).exists())
+
     def test_the_note_is_no_change_to_the_sound(self):
         with self.moved(self.NEW) as (root, _):
             with_note = health.inputs(root / "audio", enhanced=True)

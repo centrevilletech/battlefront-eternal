@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import tempfile
 import shutil
+import stat
 import sys
 import time
 from uuid import uuid4
@@ -73,7 +74,20 @@ def earlier_path(root):
 # about, so both move into place in one step, or where there is none in .locks.
 NOTE = ".sound-record.json"
 NOTES = (f"audio/enhanced/{NOTE}", f".locks/{NOTE}")
-Handoff = namedtuple("Handoff", "path id")
+Handoff = namedtuple("Handoff", "path id note")
+
+
+def ordinary_path(root, relative):
+    """The prepared root may be reached through a link. Follow no links or junctions below it."""
+    if Path(relative).anchor or ".." in Path(relative).parts:
+        raise ValueError("Invalid sound path")
+    path = root
+    for part in Path(relative).parts:
+        path /= part
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("Linked sound folder")
+    return path
 
 
 def handoff(root):
@@ -87,13 +101,14 @@ def handoff(root):
     path = record_path(root)
     for place in NOTES:
         try:
-            note = json.loads((root / place).read_bytes())
+            location = ordinary_path(root, place)
+            note = json.loads(location.read_bytes())
             name, ident = note["record"], note["id"]
             if not (re.fullmatch(r"[0-9a-f]{64}", name) and re.fullmatch(r"[0-9a-f]{64}", ident)):
                 continue
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        return None if name == path.stem else Handoff(path.with_name(name + ".json"), ident)
+        return None if name == path.stem else Handoff(path.with_name(name + ".json"), ident, location)
     return None
 
 
@@ -167,7 +182,8 @@ def settle(root, given):
     was made from, and last the note. Whatever cannot be removed keeps the note, by which it is told apart, and
     so does what encoders left for a verification still to come. The next save tries again."""
     if forget_encodes([given.path, *fresh_files(record_path(root))]) and not fresh_files(given.path):
-        forget_encodes([root / place for place in NOTES])
+        if handoff(root) == given:
+            forget_encodes([given.note])
 
 
 def write_record(path, record):

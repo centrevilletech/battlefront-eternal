@@ -2075,7 +2075,12 @@ class Battle:
         """The battle plays the shared streams. A library made before that has a link (or a copy) of each in
         the battle's folder, which a reader takes first: one that is no longer the shared file (made again
         since) goes, and so does a surround copy its segment no longer has. The others are left as they are."""
-        own = health.listing(self.out / "streams")
+        root = OUT.parent.parent
+        try:
+            folder = health.ordinary_path(root, (self.out / "streams").relative_to(root))
+        except (OSError, ValueError):
+            return
+        own = health.listing(folder)
         if not own:
             return
         for stream, segments in self.result["streams"].items():
@@ -2088,7 +2093,11 @@ class Battle:
                     old += [name for name in (f"{stream}/{key}.{layout}.opus" for layout in LAYOUTS)
                             if name in own and name not in named]
                 for name in old:
-                    unlink(self.out / "streams" / name, missing_ok=True)
+                    try:
+                        path = health.ordinary_path(root, (folder / name).relative_to(root))
+                    except (FileNotFoundError, ValueError):
+                        continue
+                    unlink(path, missing_ok=True)
 
 
 def private_input(fd=0):

@@ -125,21 +125,44 @@ fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     written.and_then(|()| busy::rename(&part, path)).inspect_err(|_| drop(fs::remove_file(&part)))
 }
 
+/// The prepared root itself may be a link. Below it the note belongs only in ordinary
+/// directories. Check every component, including Windows junctions, before using either name.
+fn note_path(root: &Path, place: &str, create: bool) -> io::Result<PathBuf> {
+    let mut dir = fs::canonicalize(root)?;
+    let name = Path::new(place);
+    for part in name.parent().unwrap() {
+        dir.push(part);
+        if create && fs::symlink_metadata(&dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            fs::create_dir(&dir)?;
+        }
+        let meta = fs::symlink_metadata(&dir)?;
+        if !meta.is_dir() || fs::canonicalize(&dir)? != dir {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Linked sound record folder"));
+        }
+    }
+    let path = dir.join(name.file_name().unwrap());
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => Ok(path),
+        Err(error) if create && error.kind() == io::ErrorKind::NotFound => Ok(path),
+        Err(error) => Err(error),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid sound record note")),
+    }
+}
+
+fn read_note(path: &Path) -> Option<Handoff> {
+    let hash = |text: &str| text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let note: Handoff = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    (hash(&note.record) && hash(&note.id)).then_some(note)
+}
+
 /// The note in the prepared folder `root`, when it reads as one.
 pub(crate) fn offered(root: &Path) -> Option<Handoff> {
-    let hash = |text: &str| text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    NOTES.iter().find_map(|place| {
-        let note: Handoff = serde_json::from_slice(&fs::read(root.join(place)).ok()?).ok()?;
-        (hash(&note.record) && hash(&note.id)).then_some(note)
-    })
+    NOTES.iter().find_map(|place| read_note(&note_path(root, place, false).ok()?))
 }
 
 fn write_note(root: &Path, note: &Handoff) -> io::Result<()> {
-    let sound = fs::symlink_metadata(root.join("audio/enhanced")).is_ok_and(|there| there.is_dir());
-    let path = root.join(NOTES[usize::from(!sound)]);
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
+    let sound = fs::symlink_metadata(root.join("audio/enhanced")).is_ok();
+    let path = note_path(root, NOTES[usize::from(!sound)], true)?;
     write(&path, note)
 }
 
@@ -187,9 +210,14 @@ pub(crate) fn accept(records: &Path, root: &Path, note: &Handoff) {
     let replaced = fresh(records, &own);
     let gone = replaced.iter().chain([&staged]).filter(|path| !remove(path)).count() == 0;
     if gone && fresh(records, &note.record).is_empty() {
-        NOTES.iter().for_each(|place| {
-            remove(&root.join(place));
-        });
+        for place in NOTES {
+            if let Ok(path) = note_path(root, place, false) {
+                if read_note(&path).as_ref() == Some(note) {
+                    remove(&path);
+                    break;
+                }
+            }
+        }
     } else if offered(root).is_none() {
         let _ = write_note(root, note);
     }
@@ -523,6 +551,33 @@ pub(crate) mod tests {
         fs::hard_link(&other, tmp.path().join(format!("{SOUND_NOTE}.handover.part"))).unwrap();
         let last = offer(tmp.path()).unwrap().unwrap();
         assert_eq!((offered(tmp.path()), fs::read_to_string(&other).unwrap()), (Some(last), "x".to_string()));
+    }
+
+    #[test]
+    fn a_move_leaves_notes_in_other_folders_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tmp.path().join("other");
+        fs::create_dir_all(other.join("enhanced")).unwrap();
+        let link = |path: &Path| {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&other, path).unwrap();
+            #[cfg(windows)]
+            assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(path).arg(&other).output().unwrap().status.success());
+        };
+        let note = other.join("enhanced/.sound-record.json");
+        fs::write(&note, "another library").unwrap();
+        let stage = tmp.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        link(&stage.join("audio"));
+        assert!(offer(&stage).is_err());
+        assert_eq!(fs::read_to_string(&note).unwrap(), "another library");
+
+        let (swap, current) = Swap::new((Some(STAGED), false), (None, false));
+        let unused = swap.live.join(NOTES[1]);
+        fs::create_dir_all(unused.parent().unwrap()).unwrap();
+        fs::write(&unused, "unrelated").unwrap();
+        accept(&swap.records, &swap.live, &current);
+        assert_eq!(fs::read_to_string(&unused).unwrap(), "unrelated");
     }
 
     #[test]
