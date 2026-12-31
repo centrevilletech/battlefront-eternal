@@ -147,10 +147,10 @@ pub struct InstalledMod {
 pub const MAP_LEFT_OUT: &str = "Map left out: ";
 
 impl InstalledMod {
-    /// Only offer the optional soldier update to a working mod. A broken copy
+    /// Only offer the optional map or soldier update to a working mod. A broken copy
     /// still needs the ordinary repair, even when its sides folder survived.
-    pub fn can_refresh_soldiers(&self, mods_dir: &Path) -> bool {
-        self.prepared_ready && self.record.soldiers_outdated(mods_dir)
+    pub fn can_refresh_gameplay(&self, mods_dir: &Path) -> bool {
+        (self.prepared_ready || self.can_refresh_2004()) && self.record.gameplay_outdated(mods_dir)
     }
 
     /// Whether this mod has add-on maps, preparable replacements or a Shader Patch look whose
@@ -159,7 +159,7 @@ impl InstalledMod {
         is_preparable(&self.record) && !self.prepared_ready
     }
 
-    /// Older 2004 map builds remain playable while awaiting a material update.
+    /// Older 2004 map builds remain playable while awaiting a map update.
     /// A missing or broken build still needs the ordinary repair instructions.
     pub fn can_refresh_2004(&self) -> bool {
         self.record.game == GameFamily::Swbf1
@@ -1754,16 +1754,16 @@ impl ModContext {
         let damaged = |p: &str| p.starts_with(DAMAGED_FILE) && p.ends_with(SKIPPED_FOR_NOW);
         let mut found: Vec<_> = installed.iter()
             .filter(|m| {
-                let soldiers = m.can_refresh_soldiers(&self.mods_dir);
+                let update = m.can_refresh_gameplay(&self.mods_dir);
                 let mut failures = m.record.problems.iter().filter_map(|p| p.strip_prefix(PREPARATION_FAILED)).peekable();
                 let to_repair = match m.record.prepared_generation {
-                    Some(_) if m.record.needs_swbf2_refresh() || soldiers => failures.peek().is_none(),
+                    Some(_) if m.record.needs_swbf2_refresh() || update => failures.peek().is_none(),
                     Some(_) => failures.peek().is_some() && failures.all(damaged),
                     None => failures.peek().is_none() && self.finished_but_never_landed(m),
                 };
                 m.enabled
                     && to_repair
-                    && (m.needs_prepare() || soldiers)
+                    && (m.needs_prepare() || update)
                     && m.release_conflict().is_none()
                     && m.missing_parts.is_empty()
                     && prepared[usize::from(m.record.game == GameFamily::Swbf2)]
@@ -5120,7 +5120,15 @@ echo '@@{"event":"finished"}'
         let listed = ctx.list_installed().unwrap();
         assert!(!listed[0].needs_prepare() && !listed[0].record.needs_swbf2_refresh(), "{:?}", listed[0].record.problems);
         assert_eq!(bfe_content::mods::enabled_prepared(&ctx.mods_dir, GameFamily::Swbf2, None).len(), 1);
-        // One without armies has nothing to gain; one with them is prepared again by itself, and only once.
+        // A map or armies need updating. Both together get just one preparation.
+        let mut map = listed[0].clone();
+        map.record.addon_dirs.push("Pack".into());
+        assert_eq!(ctx.repairs_among(&[map.clone()]), ["kept"]);
+        map.record.game = GameFamily::Swbf1;
+        map.record.prepared_generation = Some(20);
+        assert!(map.record.gameplay_outdated(&ctx.mods_dir));
+        map.record.prepared_generation = Some(21);
+        assert!(!map.record.gameplay_outdated(&ctx.mods_dir));
         assert!(ctx.repairable().is_empty());
         fs::create_dir_all(receipt.with_file_name("sides")).unwrap();
         assert!(!ctx.list_installed().unwrap()[0].needs_prepare(), "it plays until then");
@@ -5129,7 +5137,7 @@ echo '@@{"event":"finished"}'
         fs::remove_file(receipt.with_file_name("maps").join("qq1/map.json")).unwrap();
         let damaged = ctx.list_installed().unwrap();
         assert!(damaged[0].needs_prepare());
-        assert!(!damaged[0].can_refresh_soldiers(&ctx.mods_dir));
+        assert!(!damaged[0].can_refresh_gameplay(&ctx.mods_dir));
         assert_eq!(ctx.repairs_among(&damaged), ["kept"], "{:?}", damaged[0].record.problems);
         ctx.prepare_mod("kept", &CancelToken::new(), |_| {}).unwrap();
         assert_eq!(read_mod_record(&dir).unwrap().prepared_generation, Some(generation));

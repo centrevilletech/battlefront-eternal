@@ -717,7 +717,7 @@ struct ModStatus {
     classic_only: bool,
     outdated: Vec<String>,
     left_out: Vec<String>,
-    /// Mods that play, with armies an earlier version prepared less well.
+    /// Playable mods with map or soldier fixes waiting.
     to_update: Vec<String>,
 }
 
@@ -740,7 +740,7 @@ impl ModStatus {
                 outdated.push(name());
             } else if files && bfe_desktop::mods::is_left_out(r, mods_dir) {
                 left_out.push(name());
-            } else if r.soldiers_outdated(mods_dir) {
+            } else if r.gameplay_outdated(mods_dir) {
                 to_update.push(name());
             }
         }
@@ -766,7 +766,7 @@ struct ModRefreshNotice {
 
 impl ModRefreshNotice {
     /// `outdated`: 2005 mods of another generation. `left_out`: mods of either game that are not ready.
-    /// `to_update`: 2005 mods that play on, with fixes for their soldiers waiting.
+    /// `to_update`: playable mods with map or soldier fixes waiting.
     fn update(&mut self, outdated: Vec<String>, left_out: Vec<String>, to_update: Vec<String>) {
         let affected = [outdated, left_out, to_update];
         if affected == self.affected {
@@ -797,7 +797,7 @@ impl ModRefreshNotice {
         let left_out = told(&self.affected[1])
             .map(|(what, be, them)| format!("{what} {be} not ready and left out of battles. Open MODS to prepare {them}."));
         let to_update = told(&self.affected[2])
-            .map(|(what, _, them)| format!("This version fixes the soldiers of {what}. Open MODS to prepare {them} again."));
+            .map(|(what, _, them)| format!("This version updates maps or soldiers in {what}. Open MODS to prepare {them} again."));
         let lines: Vec<String> = outdated.into_iter().chain(left_out).chain(to_update).collect();
         self.pending = (!lines.is_empty()).then(|| lines.join(" "));
     }
@@ -4915,7 +4915,7 @@ mod loading_overlay_tests {
         notice.update(vec!["雪".repeat(500)], vec![], vec![]);
         assert!(notice.pending.as_ref().unwrap().chars().count() < 250);
         notice.update(vec![], vec![], names(&["Hero Pack"]));
-        assert_eq!(notice.pending.take().unwrap(), "This version fixes the soldiers of Hero Pack. Open MODS to prepare it again.");
+        assert_eq!(notice.pending.take().unwrap(), "This version updates maps or soldiers in Hero Pack. Open MODS to prepare it again.");
         notice.update(vec![], vec![], vec![]);
         assert!(notice.pending.is_none());
     }

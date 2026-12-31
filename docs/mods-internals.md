@@ -416,12 +416,14 @@ A class that names a weapon slot its parent filled replaces that weapon.
 A melee weapon can play moves from a bank that another army of the same
 battle carries, or from the stance its own is built on. First-person arms
 can come from the mod's side file when it has no archive under `fpm/`.
-The game's own armies come out the same, so every step of the library is
-kept. A mod with armies prepared by generation 23 to 25 keeps playing. The
-main menu names it, and the Mods screen prepares it again by itself. A mod
-without armies is not prepared again. On a dedicated server, run
-`bfeserver mods prepare <id>`, so its battles agree with players whose copy
-was prepared again.
+The same update prepares Battlefront II ground maps again for collisions
+along paths. It keeps the game's armies, space maps and sound. Battlefront
+(2004) prepares its maps again at generation 21 for charged turret bolts.
+Battlefront II mods with maps or armies prepared at generations 23 to 25
+and older Battlefront (2004) map mods keep playing. The menu names enabled
+mods with updates. Opening Mods prepares each eligible mod once, even if it
+has both maps and armies. On a dedicated server, update the game data
+first, then run `bfeserver mods prepare <id>` for each affected mod.
 
 Battlefront II generation 24 corrects the weapon pictures on the battle
 display. Nothing a map borrows changed, so mods prepared with generation 23
