@@ -3823,8 +3823,8 @@ struct ItemFuses<'a> {
 /// id. Last frame's are cleared first, so a bomb that left the table
 /// stops ticking on the frame it goes; a re-used id under a new
 /// generation restarts its fuse state. `lives` and `fed` are the caller's
-/// kept buffers, re-used every frame. With no fuses (`timers` empty, the
-/// 2005 battles this release) nothing is fed.
+/// kept buffers, re-used every frame. With no fuses (`timers` empty)
+/// nothing is fed.
 fn feed_item_timers<'a>(
     items: &mut [[f64; item::STRIDE]],
     states: &mut [audio_control::scene::ItemState],
@@ -3934,7 +3934,7 @@ mod item_timer_tests {
         feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &fuses, &mut lives, &mut fed);
         assert_eq!(items[5][item::PRESENT], 1.);
         assert_eq!(lives[5], Some(2.));
-        // A 2005 battle carries no fuses this release: nothing is fed,
+        // With no fuses nothing is fed,
         // and last frame's rows are still cleared.
         feed_item_timers(&mut items, &mut states, &mut count, rows.iter(), &ItemFuses { timers: &[], ..fuses }, &mut lives, &mut fed);
         assert_eq!(items[5][item::PRESENT], 0.);

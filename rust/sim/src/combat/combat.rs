@@ -1715,7 +1715,7 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     let typed = explosion.hit.scales[health as usize];
     let body_damage = damage * typed;
     let hurts = !was_dead && ((damage.is_finite() && damage > 0.0) || (body_damage.is_finite() && body_damage > 0.0));
-    if !(push > 0.0) && !hurts {
+    if push == 0.0 && !hurts {
         return Blasted::default();
     }
     // The host's spawn protection: a player's soldier fresh in the battle is not touched by a
@@ -1736,7 +1736,7 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
     // The push is rolled before the damage: a droid the blast would push
     // may be marked to blow apart at its death instead, unpushed. Only a combat
     // with its bound stream rolls: an unbound draw would fail the world.
-    if push > 0.0 && truthy(c.chunks) && c.random && !was_dead && c.mounted != Some(true) && b.air != Some(Air::Thrown) && world.impact_draw(c.random) <= c.chunks {
+    if push != 0.0 && truthy(c.chunks) && c.random && !was_dead && c.mounted != Some(true) && b.air != Some(Air::Thrown) && world.impact_draw(c.random) <= c.chunks {
         c.blow_apart = true;
         push = 0.0;
     }
@@ -1775,9 +1775,11 @@ pub fn explode_prepared<W: ImpactWorld + ?Sized>(c: &mut Combat, u: &mut Unit, d
         push = 0.0;
     }
     let mut reaction = None;
-    if push > 0.0 && !rider && !(c.dead && c.blow_apart) && !walkerdroid && !flying {
+    if push != 0.0 && !rider && !(c.dead && c.blow_apart) && !walkerdroid && !flying {
         if let UnitBody::Soldier(s) = &mut u.soldier {
             let mut velocity = v(s.velocity);
+            // A negative Push is the same push the other way, its lift with it: toward the
+            // blast and down. It never throws by its size, only by the speed it leaves him.
             if swbf2 {
                 // Half of the speed he had toward the blast is taken before the push is added.
                 let lifted = Vector3 { x: away.x, y: away.y + PUSH_LIFT, z: away.z };
@@ -2689,6 +2691,50 @@ mod tests {
         assert_eq!(pushed(GameFamily::Swbf2, 10_000.0, false), (false, Some(Air::Thrown), Some(Reaction::Thrown)));
         assert_eq!(pushed(GameFamily::Swbf2, 10.0, true), (true, Some(Air::Thrown), Some(Reaction::Thrown)));
         assert_eq!(pushed(GameFamily::Swbf1, 10_000.0, true), (false, Some(Air::Thrown), None));
+    }
+
+    /// A negative Push is a push the other way: a survivor it may move and a
+    /// body it killed both gain speed toward the blast, and the lift every
+    /// push adds draws them down.
+    #[test]
+    fn a_negative_blast_push_pulls_a_soldier_toward_the_blast() {
+        use super::super::impacts::{BlastPacket, HealthScale, HitPacket, ImpactWorld};
+        use super::super::world::CastHit;
+        use crate::combat::defs::{Js, JsObj};
+        use crate::gen::{Attacker, Combat, Soldier, Unit, UnitBody};
+        use bfe_family::GameFamily;
+        struct Stub(GameFamily);
+        impl ImpactWorld for Stub {
+            fn impact_cast(&mut self, _: &Vector3, _: &Vector3, _: f64, _: bool) -> Option<CastHit> { None }
+            fn impact_draw(&mut self, _: bool) -> f64 { 0.5 }
+            fn impact_shield(&mut self, _: f64, _: f64, _: Option<Vector3>, _: bool) {}
+            fn impact_damaged(&mut self, _: f64, _: Attacker, _: &DamageInfo, _: Option<Vector3>, _: &mut Unit, _: &mut Combat) {}
+            fn impact_died(&mut self, _: &mut Unit, _: &mut Combat) {}
+            fn impact_blown_apart(&mut self, _: f64, _: &mut Unit, _: &mut Combat) {}
+            fn impact_family(&self) -> GameFamily { self.0 }
+        }
+        let sphere = Js::Arr(std::rc::Rc::new([0.0, 1.04, -0.015, 1.253].map(Js::Num).to_vec()));
+        let mut defs = CombatDefs::default();
+        defs.set_class(crate::store::DefId(0), std::rc::Rc::new(JsObj { fields: vec![(std::rc::Rc::from("sphere"), sphere)], def: None }));
+        // The soldier stands at the origin, the blast 3 m off at +x: away is -x.
+        let pulled = |health: f64, push_dead_only: bool| {
+            let blast = BlastPacket { hit: HitPacket { damage: 450.0, scales: [1.0; 5], shield: 1.0 }, inner: 4.5, outer: 6.5,
+                push: -10.0, push_inner: 6.5, push_outer: 6.5, hurt_owner: true, push_dead_only };
+            let mut u = Unit { alive: true, soldier: UnitBody::Soldier(Soldier { grounded: true, normal: [0.0, 1.0, 0.0], ..Default::default() }), ..Default::default() };
+            let mut c = Combat { health, max_health: health, ..Default::default() };
+            explode_prepared(&mut c, &mut u, &defs, &blast, HealthScale::Person, &Vector3::new(3.0, 0.1, 0.0), Attacker::Null, 1.0, &mut Stub(GameFamily::Swbf2));
+            let UnitBody::Soldier(s) = &u.soldier else { unreachable!() };
+            (c.dead, s.velocity)
+        };
+        let (dead, v) = pulled(10_000.0, false);
+        assert!(!dead && v[0] > 1.0, "a living soldier is pulled in: {v:?}");
+        // 10 x (up from the blast to his middle + 0.6), downward.
+        assert!(v[1] < -6.0, "and down: {v:?}");
+        let (dead, v) = pulled(10.0, true);
+        assert!(dead && v[0] > 1.0, "a killed soldier is pulled in, past his outward send-off: {v:?}");
+        // The dead-only rule still holds a pull off the living.
+        let (dead, v) = pulled(10_000.0, true);
+        assert!(!dead && v == [0.0; 3], "no pull on the living when the blast moves only the dead: {v:?}");
     }
 
     #[test]

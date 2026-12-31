@@ -1165,8 +1165,9 @@ impl World for JsWorld<'_, '_> {
         packet.damage * packet.scales[crate::combat::impacts::HealthScale::Building as usize]
     }
 
-    fn watched_hull(&mut self, index: usize) -> bool {
-        crate::units::f3::active_in(&self.w.units) && crate::units::f3::items_in(&mut self.w.units).targets[index].hull.is_some()
+    fn watched_hull(&mut self, index: usize) -> Option<Ref<Vehicle>> {
+        if !crate::units::f3::active_in(&self.w.units) { return None; }
+        crate::units::f3::items_in(&mut self.w.units).targets[index].hull
     }
     fn item_publishable(&mut self, def: DefId) -> bool {
         if self.w.item_publishable(def.0) {

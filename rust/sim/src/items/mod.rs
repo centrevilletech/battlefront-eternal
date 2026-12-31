@@ -60,6 +60,15 @@ pub fn owned_list_name(class: &str, turret: bool) -> &str {
 /// radius, height and the middle's height (World::taker_body).
 pub(crate) const HULL_TAKER: [f64; 3] = [0.35, 1.55, 0.775];
 
+/// The middle of an item's sphere: its model's, turned with it.
+fn middle_of(i: &Item) -> Vec3 {
+    let mut c = i.center.unwrap_or([0.0, 0.0, 0.0]);
+    if let Some(q) = i.turn {
+        c = apply_quaternion(c, q);
+    }
+    add(c, i.position)
+}
+
 /// Whether a sphere (centre `c`, radius `r`) touches an upright cylinder
 /// standing at `feet` (`body`: its radius, height and middle's height).
 fn touches(c: Vec3, r: f64, feet: Vec3, [radius, height, middle]: [f64; 3]) -> bool {
@@ -929,7 +938,7 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                     if target.relation.is_nan() || target.relation >= 0.0 {
                         continue;
                     }
-                    let hull = self.w.watched_hull(index);
+                    let hull = self.w.watched_hull(index).is_some();
                     if (hull && !t.vehicle) || (!hull && !(t.person || t.droid)) {
                         continue;
                     }
@@ -1044,20 +1053,24 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     }
 
     /// watch: a mine, set off by an enemy near enough and no longer
-    /// closing in, unless a friend is near.
+    /// closing in, unless a friend is near. A mine whose class says so
+    /// (`TriggerContact`) is set off by an enemy touching it too, still
+    /// closing or not and whoever else is near.
     fn watch(&mut self, r: Ref<Item>, targets: usize) {
         let (landed, def, team, position, owner) = {
             let i = self.item(r);
             (i.landed, i.def, i.team, i.position, i.owner)
         };
-        let (trigger, trigger_radius, suppress_radius) = {
+        let (trigger, trigger_radius, suppress_radius, contact) = {
             let d = self.item_def(def);
-            (d.explosion_trigger.clone(), d.trigger_radius.clone(), d.suppress_radius.clone())
+            (d.explosion_trigger.clone(), d.trigger_radius.clone(), d.suppress_radius.clone(), d.trigger_contact.num().abs() >= 1.0)
         };
-        if !landed || !trigger.truthy() || !trigger_radius.positive() {
+        let watches = trigger_radius.positive();
+        if !landed || !trigger.truthy() || !(watches || contact) {
             return;
         }
-        let mut fire = false;
+        // Set off (watched or touched), held by a friend near, touched.
+        let (mut fire, mut held, mut touched) = (false, false, false);
         for index in 0..targets {
             let target = self.w.watch(index, team);
             if target.relation == 0.0 {
@@ -1069,14 +1082,15 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
                 // (x) ** 2: V8's pow is x * x for an exponent of 2.
                 let reach = suppress_radius.num() + target.radius;
                 if suppress_radius.positive() && gap < reach * reach {
-                    return;
+                    held = true;
                 }
                 continue;
             }
             let reach = trigger_radius.num() + target.radius;
-            if gap < reach * reach && dot(target.velocity, toward) >= 0.0 {
+            if watches && gap < reach * reach && dot(target.velocity, toward) >= 0.0 {
                 fire = true;
             }
+            touched |= contact && self.touched_by(r, index, target);
         }
         // The other stuck mines are about too, as in the 2004 game: an
         // enemy's within reach of its own sphere sets this one off (it stands
@@ -1099,16 +1113,16 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             if relation > 0.0 {
                 let reach = suppress_radius.num() + radius;
                 if suppress_radius.positive() && gap < reach * reach {
-                    return;
+                    held = true;
                 }
-            } else if relation < 0.0 {
+            } else if watches && relation < 0.0 {
                 let reach = trigger_radius.num() + radius;
                 if gap < reach * reach {
                     fire = true;
                 }
             }
         }
-        if !fire {
+        if !touched && (held || !fire) {
             return;
         }
         if trigger.is_object() {
@@ -1117,23 +1131,48 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
         self.remove_item(r);
     }
 
+    /// touched_by: whether target `index` touches a landed mine: a soldier's
+    /// or a droid's main body, or a hull's own surface, within the mine's
+    /// sphere. The hull it is stuck to never does, however that hull moves.
+    fn touched_by(&mut self, r: Ref<Item>, index: usize, target: Watched) -> bool {
+        let (c, radius, carrier) = {
+            let i = self.item(r);
+            (middle_of(i), i.radius, i.carrier)
+        };
+        let toward = sub(target.center, c);
+        let gap = length_sq(toward);
+        let reach = radius + target.radius;
+        // NaN is no touch.
+        if gap.is_nan() || gap >= reach * reach {
+            return false;
+        }
+        let Some(hull) = self.w.watched_hull(index) else {
+            let feet = self.w.standing(index);
+            let body = self.w.taker_body(index);
+            return touches(c, radius, feet, body);
+        };
+        if carrier == Some(hull) {
+            return false;
+        }
+        if gap < 1e-12 {
+            return true;
+        }
+        let hit = self.w.item_cast(c, divide(toward, gap.sqrt()), radius);
+        hit.and_then(|hit| hit.body).and_then(|body| self.w.hull_of(body)) == Some(hull)
+    }
+
     /// offer: a power-up, taken by the first soldier touching it
     /// that gets something. Its sphere touches his main body, as in the 2004
     /// game's collision pass: the body his collision holds off a wall still
     /// reaches an item lying at that wall.
     fn offer(&mut self, r: Ref<Item>, targets: usize) {
-        let (landed, age, center, turn, position, radius, def) = {
+        let (landed, age, c, position, radius, def) = {
             let i = self.item(r);
-            (i.landed, i.age, i.center, i.turn, i.position, i.radius, i.def)
+            (i.landed, i.age, middle_of(i), i.position, i.radius, i.def)
         };
         if !landed && age <= PICKUP_DELAY {
             return;
         }
-        let mut c = center.unwrap_or([0.0, 0.0, 0.0]);
-        if let Some(q) = turn {
-            c = apply_quaternion(c, q);
-        }
-        let c = add(c, position);
         for index in 0..targets {
             let p = self.w.standing(index);
             let body = self.w.taker_body(index);
@@ -1197,6 +1236,7 @@ mod tests {
     const TIME_BOMB: DefId = DefId(1);
     const POWERUP: DefId = DefId(2);
     const LANDMINE: DefId = DefId(3);
+    const CONTACT_MINE: DefId = DefId(4);
 
     struct Stand {
         store: Store,
@@ -1218,6 +1258,8 @@ mod tests {
         // it; the one taker a power-up is offered to (his feet and his
         // body), and what he took.
         wall: Option<f64>,
+        // The deck's hull has a side here, seen from lower x.
+        flank: Option<f64>,
         taker: Option<(Vec3, [f64; 3])>,
         taken: Vec<DefId>,
     }
@@ -1227,8 +1269,8 @@ mod tests {
         /// The deck's hull: its blast sphere from its model's sphere and its
         /// springs (the admission's hull_sphere), turned with its matrix.
         Hull { relation: f64, sphere: &'static str, springs: &'static str, velocity: Vec3 },
-        /// The soldier, by his stance (F3's unit_sphere), standing still.
-        Soldier { relation: f64 },
+        /// The soldier, by his stance (F3's unit_sphere).
+        Soldier { relation: f64, velocity: Vec3 },
     }
 
     impl World for Stand {
@@ -1252,11 +1294,12 @@ mod tests {
                     plane(1.0, Some(body), &|p| (3.0..=6.0).contains(&p[0]));
                 }
             }
-            if let Some(face) = self.wall.filter(|_| direction[0] > 0.0) {
+            for (face, body) in [(self.wall, None), (self.flank, self.deck.map(|(body, _)| body))] {
+                let Some(face) = face.filter(|_| direction[0] > 0.0) else { continue };
                 let distance = (face - origin[0]) / direction[0];
                 let point = add_scaled(origin, direction, distance);
                 if distance >= 0.0 && distance <= far && point[1] >= 0.0 && best.as_ref().is_none_or(|b| distance < b.distance) {
-                    best = Some(Hit { distance, point, normal: [-1.0, 0.0, 0.0], terrain: false, body: None });
+                    best = Some(Hit { distance, point, normal: [-1.0, 0.0, 0.0], terrain: false, body });
                 }
             }
             best
@@ -1338,12 +1381,15 @@ mod tests {
                     center.apply_matrix4(&matrix);
                     Watched { relation: *relation, center: [center.x, center.y, center.z], radius, velocity: *velocity }
                 }
-                Watch::Soldier { relation } => {
+                Watch::Soldier { relation, velocity } => {
                     let unit = self.store.unit.get(self.soldier.expect("the watched soldier")).unwrap();
                     let (center, radius) = crate::units::f3_items::unit_sphere(unit, None);
-                    Watched { relation: *relation, center, radius, velocity: [0.0; 3] }
+                    Watched { relation: *relation, center, radius, velocity: *velocity }
                 }
             }
+        }
+        fn watched_hull(&mut self, _index: usize) -> Option<Ref<Vehicle>> {
+            self.deck.filter(|_| matches!(self.target, Some(Watch::Hull { .. }))).map(|(_, hull)| hull)
         }
         fn standing(&mut self, _index: usize) -> Vec3 { self.taker.expect("a taker").0 }
         fn taker_body(&mut self, _index: usize) -> [f64; 3] { self.taker.expect("a taker").1 }
@@ -1366,14 +1412,19 @@ mod tests {
             base: Field::Str(base.into()), gravity: num(1.0), rebound: num(0.0), friction: num(1.0),
             life_span, max_health: num(200.0), health_type: Field::Undefined,
             explosion_death: Field::Undefined, explosion_trigger: Field::Undefined, explosion_expire: Field::Undefined,
-            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined, gifts: Default::default(),
+            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined, trigger_contact: Field::Undefined, gifts: Default::default(),
         };
         let mut landmine = item("mine", Field::Undefined);
         landmine.trigger_radius = num(1.0);
         landmine.explosion_trigger = num(1.0);
-        let defs = Defs { item: vec![item("mine", Field::Undefined), item("mine", num(5.0)), item("powerupitem", num(30.0)), landmine], ..Default::default() };
+        // A timed contact mine (a 2005 seismic charge's numbers): a 3 m watch, a 10 s life, and a touch sets it off.
+        let mut contact_mine = item("mine", num(10.0));
+        contact_mine.trigger_radius = num(3.0);
+        contact_mine.trigger_contact = num(1.0);
+        contact_mine.explosion_trigger = num(1.0);
+        let defs = Defs { item: vec![item("mine", Field::Undefined), item("mine", num(5.0)), item("powerupitem", num(30.0)), landmine, contact_mine], ..Default::default() };
         Stand { store, strings: Strings::default(), defs, soldier, deck, creature: false, target: None, explosions: Vec::new(),
-            turrets: Vec::new(), blasts: Vec::new(), sights: 0, walled: false, wall: None, taker: None, taken: Vec::new() }
+            turrets: Vec::new(), blasts: Vec::new(), sights: 0, walled: false, wall: None, flank: None, taker: None, taken: Vec::new() }
     }
 
     /// An item of `def` thrown by `owner` from `from` at `velocity`, flown
@@ -1501,6 +1552,78 @@ mod tests {
         assert!(at(&w, mine).landed && !went_off(&w, mine));
     }
 
+    fn lay_def(w: &mut Stand, def: DefId, from: Vec3, velocity: Vec3) -> Ref<Item> {
+        let mut cx = Cx::new(w);
+        let mine = cx.spawn(def, from, velocity, 0.0, ItemOwner::Null, 1.0).expect("room for an item");
+        for _ in 0..120 { cx.items_update(1.0 / 60.0, 1); }
+        mine
+    }
+
+    #[test]
+    fn a_contact_mine_goes_off_as_a_closing_enemy_soldier_touches_it() {
+        // He stands at the origin and comes on toward +x, where the mine lies.
+        let lay = |relation: f64, x: f64, set: &dyn Fn(&mut ItemDef)| {
+            let mut w = stand(true, false);
+            w.target = Some(Watch::Soldier { relation, velocity: [3.0, 0.0, 0.0] });
+            w.taker = Some(([0.0; 3], crate::units::separate::MAIN_STAND));
+            set(&mut w.defs.item[CONTACT_MINE.0 as usize]);
+            let mine = lay_def(&mut w, CONTACT_MINE, [x, 0.5, 0.0], [0.0; 3]);
+            went_off(&w, mine)
+        };
+        assert!(lay(-1.0, 0.4, &|_| {}), "his body on the mine");
+        // Inside the sphere a blast measures him to, but a pace from his body.
+        assert!(!lay(-1.0, 1.2, &|_| {}), "closing, not touching yet");
+        assert!(!lay(1.0, 0.4, &|_| {}), "a friend");
+        // A touch needs no watch; without the field it does nothing.
+        assert!(lay(-1.0, 0.4, &|d| d.trigger_radius = Field::Undefined), "contact alone");
+        for off in ["0", "0.0", "0.5"] {
+            assert!(!lay(-1.0, 0.4, &|d| d.trigger_contact = Field::Str(off.into())), "TriggerContact {off}");
+        }
+        assert!(lay(-1.0, 0.4, &|d| d.trigger_contact = Field::Str("2.3".into())), "TriggerContact 2.3");
+    }
+
+    #[test]
+    fn a_friend_near_holds_a_mines_watch_but_not_its_contact() {
+        let lay = |x: f64| {
+            let mut w = stand(true, false);
+            w.target = Some(Watch::Soldier { relation: -1.0, velocity: [0.0; 3] });
+            w.taker = Some(([0.0; 3], crate::units::separate::MAIN_STAND));
+            w.defs.item[CONTACT_MINE.0 as usize].suppress_radius = Field::Num(4.0);
+            // A friend's mine a metre further on.
+            lay_def(&mut w, TIME_BOMB, [x + 1.0, 0.5, 0.0], [0.0; 3]);
+            let mine = lay_def(&mut w, CONTACT_MINE, [x, 0.5, 0.0], [0.0; 3]);
+            went_off(&w, mine)
+        };
+        assert!(!lay(1.2), "watched, and held");
+        assert!(lay(0.4), "touched");
+    }
+
+    #[test]
+    fn a_contact_mine_rides_the_hull_it_is_stuck_to_and_goes_off_on_another() {
+        const MODEL: &str = "[4.5, 0.5, 0, 1.6]";
+        const SPRING: &str = r#"[{"at": [6, 1, 0], "radius": 1.5}]"#;
+        let hull = |velocity: Vec3| {
+            let mut w = stand(false, true);
+            w.target = Some(Watch::Hull { relation: -1.0, sphere: MODEL, springs: SPRING, velocity });
+            w
+        };
+        // Stuck to the front of a hull coming on: it rides, contact mine or not.
+        let mut w = hull([-3.0, 0.0, 0.0]);
+        let mine = lay_def(&mut w, CONTACT_MINE, [3.0, 2.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(at(&w, mine).landed && !went_off(&w, mine), "on the hull it rides");
+        // Lying before that hull: only its side at the mine sets it off.
+        for (side, want) in [(2.1, true), (2.6, false)] {
+            let mut w = hull([-3.0, 0.0, 0.0]);
+            w.flank = Some(side);
+            let mine = lay_def(&mut w, CONTACT_MINE, [2.0, 0.5, 0.0], [0.0; 3]);
+            assert_eq!(went_off(&w, mine), want, "the hull's side at {side}");
+        }
+        // In watch reach and no longer closing, as any mine.
+        let mut w = hull([0.0; 3]);
+        let mine = lay_def(&mut w, CONTACT_MINE, [8.0, 0.5, 0.0], [0.0; 3]);
+        assert!(went_off(&w, mine), "standing in watch reach");
+    }
+
     #[test]
     fn a_mine_measures_an_enemy_soldier_by_his_stance() {
         // 2.2 m from his feet: a standing soldier reaches it (2.28 m), a
@@ -1509,7 +1632,7 @@ mod tests {
             let mut w = stand(true, false);
             let unit = w.soldier.unwrap();
             w.store.unit.get_mut(unit).unwrap().soldier = UnitBody::Soldier(Soldier { position: [10.0, 0.0, 0.0], posture, ..Default::default() });
-            w.target = Some(Watch::Soldier { relation: -1.0 });
+            w.target = Some(Watch::Soldier { relation: -1.0, velocity: [0.0; 3] });
             let mine = lay(&mut w, [12.2, 0.5, 0.0], [0.0; 3]);
             assert_eq!(went_off(&w, mine), off, "{posture:?}");
         }
@@ -1771,7 +1894,7 @@ mod tests {
     #[test]
     fn an_idle_turret_looks_ten_times_a_second() {
         let (mut w, turret) = turret_stand();
-        w.target = Some(Watch::Soldier { relation: -1.0 });
+        w.target = Some(Watch::Soldier { relation: -1.0, velocity: [0.0; 3] });
         w.walled = true;
         let r = Cx::new(&mut w).spawn(turret, [2.0, 0.0, 10.0], [0.0; 3], 0.0, ItemOwner::Null, 2.0).unwrap();
         w.store.item.get_mut(r).unwrap().landed = true;
