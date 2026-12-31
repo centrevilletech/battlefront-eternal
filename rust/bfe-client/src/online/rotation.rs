@@ -141,6 +141,13 @@ impl NextMatch {
         bfe_content::mission::Query::parse(&self.query).get("match").to_string()
     }
 
+    /// Whether the server is to be asked now, once for each battle: its wait is over.
+    pub fn ask(&mut self, now: f64) -> bool {
+        let due = !self.asked && now >= self.ready_at;
+        self.asked |= due;
+        due
+    }
+
     /// The battle's name: the host's for it, or its map's.
     pub fn title(&self) -> String {
         use crate::app::text_language::caption;
@@ -411,6 +418,13 @@ mod tests {
         assert_eq!(say(tally("0123456789abcdef0123456789abcdef", 3), 20.).0, 1, "more ready than there are");
         assert_eq!(say("{\"type\":\"next-battle\",\"ready\":\"x\"}".into(), 20.).0, 1);
         assert_eq!(say(announced(3_000), 2_000.), (1, 5_000., 10_000.));
+        let next = receiver.next_match.as_mut().unwrap();
+        assert!(!next.ask(4_999.) && next.ask(5_000.) && !next.ask(5_001.), "asked once");
+        // Told again the same battle is not asked about anew; another in its place is.
+        receiver.message(true, announced(3_000).as_bytes(), 6_000.);
+        assert!(!receiver.next_match.as_mut().unwrap().ask(6_000.));
+        receiver.message(true, announced(3_000).replace("0123", "1123").as_bytes(), 6_000.);
+        assert!(receiver.next_match.as_mut().unwrap().ask(6_000.));
     }
     #[test]
     fn readiness_ignores_the_previous_match() {

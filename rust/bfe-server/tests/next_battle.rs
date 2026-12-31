@@ -28,7 +28,7 @@ impl Service {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let root = common::minimal_content_dir(&dir);
-        common::invented_mission(&bfe_family::GameFamily::Swbf2.content_dir(&root), &["cw"]);
+        common::invented_mission(&bfe_family::GameFamily::Swbf2.content_dir(&root), &["cw", "gcw"]);
         Self::run(dir, &root, rotation, ServerConfig {
             ai: "off".into(),
             // Forty points every second and a half: won six seconds in.
@@ -279,6 +279,18 @@ fn a_next_battle_that_does_not_load_gives_way_to_the_one_after_it() {
     assert!(took < 13., "{took}");
     let mut again = service.join(&mut []);
     until(10, &mut [&mut again], &service, "the welcome", |p| p[0].last("welcome").map(|_| ()));
+}
+
+#[test]
+fn a_broken_later_entry_does_not_keep_the_battle_in_its_place_from_loading() {
+    let service = Service::start("later", &[YARD, "swbf2/yard:gcw:eli"]);
+    let mut one = service.join(&mut []);
+    // The next battle's mission is gone. The one played instead is followed by it again.
+    std::fs::remove_file(service.dir.join("content/swbf2/.content/maps/yard/scripts/gcw-eli.json")).unwrap();
+    let ended = results(&mut [&mut one], &service, 1);
+    until(10, &mut [&mut one], &service, "another battle", |p| p[0].last("match").unwrap()["query"].as_str().unwrap().contains("era=cw").then_some(()));
+    let took = next_runs(&mut [&mut one], &service, ended);
+    assert!((9.5..13.).contains(&took), "{took}");
 }
 
 /// Not a check: the time from a battle's end to both players in the next one, and the server's

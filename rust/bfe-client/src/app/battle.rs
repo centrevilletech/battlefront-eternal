@@ -1582,7 +1582,7 @@ impl ScoreboardPort for LiveScoreboardPort {
     }
     /// Returns `true` so the end-of-match `DONE` button advances or exits the mission.
     fn can_restart(&self) -> bool {
-        self.next_ready || self.next().is_some_and(|next| next.press)
+        self.next().map_or(self.next_ready, |next| next.press)
     }
     fn next(&self) -> Option<&bfe_battle_ui::scoreboard::NextFoot> {
         self.next_foot.foot.as_ref()

@@ -487,8 +487,7 @@ impl Client {
         if self.rotation_ready { return; }
         if let Some(next) = &mut self.receiver.next_match {
             // Asked anew when the server announces another battle in this one's place.
-            if !next.asked && self.endpoint.now() >= next.ready_at {
-                next.asked = true;
+            if next.ask(self.endpoint.now()) {
                 self.rotation_probe = Some(super::rotation::Probe::start(self.target.clone(), next.query.clone()));
             }
         }

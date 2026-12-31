@@ -118,21 +118,30 @@ pub fn room_for_two() -> bool {
     let read = |path: &str| std::fs::read_to_string(path).ok();
     let own = read("/proc/self/status").and_then(|text| line_kib(&text, "VmRSS:"));
     let free = read("/proc/meminfo").and_then(|text| line_kib(&text, "MemAvailable:"));
-    // The group's own limit, as a container sees it.
-    let bytes = |path: &str| read(path).and_then(|text| text.trim().parse::<f64>().ok()).map(|n| n / 1024.);
-    let group = bytes("/sys/fs/cgroup/memory.max").zip(bytes("/sys/fs/cgroup/memory.current")).map(|(most, used)| {
+    // The limits of the service's own group and of each one around it; a container sees its own as the root.
+    let bytes = |path: String| read(&path).and_then(|text| text.trim().parse::<f64>().ok()).map(|n| n / 1024.);
+    let groups = groups(&read("/proc/self/cgroup").unwrap_or_default()).into_iter().filter_map(|group| {
+        let most = bytes(format!("{group}/memory.max"))?;
+        let used = bytes(format!("{group}/memory.current"))?;
         // Pages of files count as used there and are given back on demand.
-        let files = read("/sys/fs/cgroup/memory.stat")
+        let files = read(&format!("{group}/memory.stat"))
             .and_then(|text| text.lines().find_map(|line| line.strip_prefix("inactive_file ")?.trim().parse::<f64>().ok()))
             .unwrap_or(0.) / 1024.;
-        most - used + files
+        Some(most - used + files)
     });
-    has_room(own, free, group)
+    has_room(own, free.into_iter().chain(groups))
 }
 
-fn has_room(own: Option<f64>, free: Option<f64>, group: Option<f64>) -> bool {
-    let Some(own) = own else { return true };
-    [free, group].into_iter().flatten().all(|left| left > own)
+fn has_room(own: Option<f64>, mut free: impl Iterator<Item = f64>) -> bool {
+    own.is_none_or(|own| free.all(|left| left > own))
+}
+
+/// The folders of the control group `/proc/self/cgroup` names, and of those around it.
+fn groups(text: &str) -> Vec<String> {
+    let own = text.lines().find_map(|line| line.strip_prefix("0::")).unwrap_or("/");
+    std::path::Path::new(own).ancestors()
+        .map(|group| format!("/sys/fs/cgroup{}", group.display()).trim_end_matches('/').to_owned())
+        .collect()
 }
 
 /// The number of KiB on the line of a `/proc` file that starts with `name`.
@@ -199,8 +208,11 @@ mod tests {
     #[test]
     fn a_second_world_needs_as_much_room_as_the_server_holds() {
         assert_eq!(line_kib("VmPeak: 9 kB\nVmRSS:\t  700 kB\n", "VmRSS:"), Some(700.));
-        assert!(has_room(None, Some(1.), None), "a system that does not say");
-        assert!(has_room(Some(700.), Some(701.), None) && !has_room(Some(700.), Some(700.), None));
-        assert!(!has_room(Some(700.), Some(9000.), Some(100.)), "a container's own limit");
+        assert!(has_room(None, [1.].into_iter()), "a system that does not say");
+        assert!(has_room(Some(700.), [701.].into_iter()) && !has_room(Some(700.), [700.].into_iter()));
+        assert!(!has_room(Some(700.), [9000., 100.].into_iter()), "the service's own limit");
+        assert_eq!(groups("0::/system.slice/game.service\n"),
+            ["/sys/fs/cgroup/system.slice/game.service", "/sys/fs/cgroup/system.slice", "/sys/fs/cgroup"]);
+        assert_eq!((groups("0::/\n"), groups("")), (vec!["/sys/fs/cgroup".to_string()], vec!["/sys/fs/cgroup".to_string()]));
     }
 }

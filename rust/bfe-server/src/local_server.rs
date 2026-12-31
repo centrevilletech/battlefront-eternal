@@ -1124,7 +1124,7 @@ impl PreparedBattle {
     pub fn load(config: &ServerConfig, start: MatchStart<'_>) -> Result<Self, String> {
         let state_bytes_per_second = check_state_budget(Some(config.state_bytes_per_second))?;
         let mods = config.rotation_mods();
-        let (checked, root_hold) = config.check_held()?;
+        let (checked, root_hold) = config.check_first_held()?;
         let query = start.query(checked.family, &checked.first_query, config)?;
         // Measured into the caches the start reads.
         crate::browser_info::declared_mods(config, &mods);

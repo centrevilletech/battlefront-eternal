@@ -1041,7 +1041,9 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                     if let (Some(next), Some(local)) = (rotation.pass_over(config, now), control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref()) {
                         next.announce(local);
                         eprintln!("battle rotation: {} comes instead, delayMs={}", next.query, next.delay_ms);
-                        preparing = Preparing::start(&next.config, next.family, &next.token, &next.query).ok();
+                        if room_for_two() {
+                            preparing = Preparing::start(&next.config, next.family, &next.token, &next.query).ok();
+                        }
                     }
                 }
             }
