@@ -343,6 +343,16 @@ impl FieldCounts {
             // the point on it (an array in the array) and the leg it winds round.
             Producer { schema: 8, count: hulls, largest: json_field_largest(8, 0, &[64], 0) + 4 },
         ];
+        // A roster place has one living unit and one previous body. Both
+        // can tumble, but only a living unit can cast or throw a blade.
+        use crate::wire::{melee, store_world::buffs, thrown};
+        let places = bodies.div_ceil(2);
+        producers.extend([
+            Producer { schema: melee::SCHEMA as u16, count: places, largest: melee::MAX_LEN },
+            Producer { schema: melee::SCHEMA as u16, count: bodies - places, largest: 3 + melee::TUMBLE_LEN },
+            Producer { schema: thrown::SCHEMA as u16, count: places, largest: thrown::LEN },
+            Producer { schema: buffs::SCHEMA, count: buffs::PAGES, largest: buffs::MAX_BYTES },
+        ]);
         producers.extend(summaries(self.posts, players, self.both_sides));
         if let Some(specialists) = self.specialists {
             use crate::wire::store_world::cloak;
@@ -1135,6 +1145,11 @@ mod census_tests {
         let full = super::FieldCounts { weapons: 3, props: 150 + 512, asteroids: 512, space: true,
             world_anims: true, specialists: Some(2), one_flag: true, ..rocks };
         let fields = full.producers(cx.battle, 64, 128, 0);
+        use crate::wire::{melee, store_world::buffs, thrown};
+        let sizes = |schema| fields.iter().filter(|p| p.schema == schema).map(|p| (p.count, p.largest)).collect::<Vec<_>>();
+        assert_eq!(sizes(melee::SCHEMA as u16), [(64, melee::MAX_LEN), (64, 3 + melee::TUMBLE_LEN)]);
+        assert_eq!(sizes(thrown::SCHEMA as u16), [(64, thrown::LEN)]);
+        assert_eq!(sizes(buffs::SCHEMA), [(buffs::PAGES, buffs::MAX_BYTES)]);
         use crate::wire::mission::{MARKER_BYTES, MARKER_FIELDS, MARKER_SCHEMA};
         assert_eq!(fields.iter().filter(|p| p.schema == MARKER_SCHEMA).map(|p| (p.count, p.largest)).collect::<Vec<_>>(), [(MARKER_FIELDS, MARKER_BYTES)]);
         let other = super::FieldCounts { one_flag: false, ..full }.producers(cx.battle, 64, 128, 0);
