@@ -72,6 +72,8 @@ pub struct OrientedRegion {
     pub half_extents: [f64; 3],
     /// Deck elevation from the registration ray. An empty ray cannot authorize landing.
     pub floor_y: Option<f64>,
+    /// Lowest vehicle pad in the hangar. The registration ray can hit a roof.
+    pub(super) pad_floor_y: Option<f64>,
 }
 
 impl OrientedRegion {
@@ -92,6 +94,7 @@ impl OrientedRegion {
             inverse: inv.elements,
             half_extents,
             floor_y: floor_y.into().filter(|y| y.is_finite()),
+            pad_floor_y: None,
         }
     }
 
@@ -110,6 +113,12 @@ impl OrientedRegion {
         local.x.abs() <= self.half_extents[0]
             && local.y.abs() <= self.half_extents[1]
             && local.z.abs() <= self.half_extents[2]
+    }
+
+    /// The height of the box's lowest corner.
+    pub(super) fn lowest_y(&self) -> f64 {
+        let (m, h) = (&self.matrix, self.half_extents);
+        self.center[1] - (m[1] * h[0]).abs() - (m[5] * h[1]).abs() - (m[9] * h[2]).abs()
     }
 
     /// Mission region tests exclude points exactly on a face.
@@ -707,12 +716,15 @@ impl SpaceBounds {
     pub fn sample_landing_zone_floor(
         &mut self,
         zone_idx: usize,
+        pads: &[super::flight::SpaceVehiclePad],
         collision: &mut CollisionOwner,
         collision_world: usize,
     ) {
         let Some(zone) = self.landing_zones.get_mut(zone_idx) else {
             return;
         };
+        zone.pad_floor_y = pads.iter().filter(|p| zone.contains(p.position) && p.floor_y.is_finite())
+            .map(|p| p.floor_y).reduce(v8math::min);
         let from = [
             zone.center[0],
             zone.center[1] + zone.half_extents[1] * 0.5,

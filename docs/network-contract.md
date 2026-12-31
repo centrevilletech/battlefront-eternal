@@ -209,6 +209,22 @@ fire, repair, the hit marker, medals and scripts go by the same value, so
 results change and both ends need the same simulation revision. No record or
 packet layout changed.
 
+**Leaving a fighter in the air after Preview 508.** In Battlefront II space
+battles, a pilot holding the exit control in flight can leave over a hangar
+deck. The host places the pilot above the deck where the hold finished, even
+if the craft crosses the edge that tick. Under or beside the hangar the pilot
+stays aboard. Host and prediction check the same fixed surfaces. Landed exits
+and the wire layout are unchanged.
+
+**Crowded battles after Preview 508.** The size check that lowers a crowded
+Battlefront II mission's armies no longer counts a soldier's award weapons
+beside the weapons they replace. In a battle on the player's own machine it also
+no longer counts every bot's record as if he had fought for both armies. The
+check also reserves room for combat poses, thrown blades and buffs. Local XL
+battles field more soldiers. Some network battles can fit fewer. The limits
+(512 entities, 1,024 world fields and 256 parts a snapshot) and the packet
+layout are unchanged.
+
 **Battlefront II droideka bots after Preview 507.** From `bfe-sim-70`, a
 Battlefront II droideka bot sets out rolled up, as in the original game. Before,
 it walked deployed until its first fight was over. Battlefront (2004) and the

@@ -2,7 +2,7 @@
 //! authoritative at the server. This host packs the generated frame once and
 //! lends the same prepared collision geometry to movement and display queries.
 use crate::local::space::SeatHeld;
-use super::{input::Sender, receiver::Receiver};
+use super::{input::{Sender, PRESS_LASTS, STATE_TICKS}, receiver::Receiver};
 use crate::generated_input::{ClientCommand, ClientFlightCommand, ClientLook};
 use bfe_content_native::BattleContent;
 use bfe_sim::{
@@ -19,6 +19,15 @@ pub const COMMANDS: usize = 128;
 pub const SNAP: f64 = 2.5;
 /// The same for a soldier shoved out of a craft made on the pad he stood on: the hull's reach, eased as a push.
 pub const PAD_PUSH_SNAP: f64 = 12.;
+/// The time in which a correction shrinks to a third, in seconds, and the same for what a silence of the link leaves.
+const EASE: f64 = 0.05;
+const SILENCE_EASE: f64 = 0.1;
+/// The server lets go of his keys after this many ticks without a command. A state this long after the one before ends a
+/// silence in which that may have happened while his screen still showed him walking.
+const LETS_GO: f64 = 30.;
+/// His screen may go on by this many ticks more in one picture than he has made commands. That is how the lead of his clock
+/// is set. When it is more, a silence had held it back.
+const MADE_UP: f64 = 3.;
 pub type Collision = Rc<RefCell<Box<CollisionOwner>>>;
 
 #[inline(never)]
@@ -74,6 +83,12 @@ pub struct History {
     flights: [ClientFlightCommand; COMMANDS],
     seat_held: [SeatHeld; COMMANDS],
     space_sent: [bool; COMMANDS],
+    /// He walks on a server. It fires for him only by the presses it has had, whatever he holds (see [`History::lost_holds`]).
+    pub(super) on_foot: bool,
+    /// For each trigger, the acknowledged command whose press began the newest hold, and the newest command whose press the
+    /// server never had or has forgotten.
+    began: [f64; 2],
+    void: [f64; 2],
     swbf2_controls: [bfe_sim::units::infantry::Controls; COMMANDS],
     at: usize,
     count: usize,
@@ -105,6 +120,9 @@ impl Default for History {
             flights: std::array::from_fn(|_| ClientFlightCommand::default()),
             seat_held: [SeatHeld::default(); COMMANDS],
             space_sent: [false; COMMANDS],
+            on_foot: false,
+            began: [0.; 2],
+            void: [f64::NEG_INFINITY; 2],
             swbf2_controls: [bfe_sim::units::infantry::Controls::default(); COMMANDS],
             at: 0,
             count: 0,
@@ -121,8 +139,19 @@ impl Default for History {
         }
     }
 }
+/// Whether a command presses each trigger, the primary and the secondary one.
+fn presses(c: &ClientCommand) -> [bool; 2] {
+    use bfe_sim::gen::ClientAction::{FirePrimary, FireSecondary};
+    [(c.primary_count, FirePrimary), (c.secondary_count, FireSecondary)].map(|(count, action)| count != 0 || c.actions & (1 << action as u8) != 0)
+}
+/// The held bits of the given triggers.
+fn trigger_bits(which: [bool; 2]) -> u32 {
+    use bfe_sim::gen::ClientHeld::{Primary, Secondary};
+    u32::from(which[0]) << Primary as u8 | u32::from(which[1]) << Secondary as u8
+}
 impl History {
     pub fn clear(&mut self) {
+        (self.on_foot, self.began, self.void) = (false, [0.; 2], [f64::NEG_INFINITY; 2]);
         self.loose = Loose::default();
         self.corrected_tick = f64::NEG_INFINITY;
         self.at = 0;
@@ -139,6 +168,12 @@ impl History {
     }
     pub fn acknowledge(&mut self, sequence: f64) {
         while self.count != 0 && self.rows[self.at].sequence <= sequence {
+            // The state before this one was past the time in which the server takes a press, and did not have it.
+            let row = &self.rows[self.at];
+            for (trigger, _) in presses(row).into_iter().enumerate().filter(|(_, press)| *press) {
+                self.began[trigger] = row.sequence;
+                if row.tick + PRESS_LASTS < self.corrected_tick { self.void[trigger] = row.sequence; }
+            }
             self.held = self.rows[self.at].held;
             self.foot_axes = self.rows[self.at].foot_axes;
             if self.held_generation != self.rows[self.at].generation {
@@ -175,7 +210,7 @@ impl History {
     // The world keeps the last applied keys down until a newer command
     // replaces them. Another life starts with none.
     pub fn held(&self, generation: f64) -> u32 {
-        if self.held_generation == generation { self.held } else { 0 }
+        if self.held_generation == generation { self.held & !trigger_bits(self.lost_hold(0)) } else { 0 }
     }
     fn foot_axes(&self, generation: f64) -> [f64; 2] {
         if self.held_generation == generation { self.foot_axes } else { [0.; 2] }
@@ -226,11 +261,11 @@ impl History {
     }
     /// The primary trigger is down in the newest command of this life.
     pub fn firing(&self, generation: f64) -> bool {
-        self.firing && self.firing_generation == generation
+        self.firing && self.firing_generation == generation && !self.lost_hold(self.count)[0]
     }
     /// The secondary trigger is down in the newest command of this life.
     pub fn secondary_held(&self, generation: f64) -> bool {
-        self.secondary && self.firing_generation == generation
+        self.secondary && self.firing_generation == generation && !self.lost_hold(self.count)[1]
     }
     pub fn push(&mut self, c: &ClientCommand, look: &ClientLook, flight: &ClientFlightCommand, tick: f64, generation: f64, sequence: f64) {
         self.push_with_seat(c, look, flight, SeatHeld::default(), tick, generation, sequence);
@@ -298,24 +333,49 @@ impl History {
     }
     /// Held-only 2005 controls of the newest acknowledged command in `generation`.
     pub fn held_swbf2_controls(&self, generation: f64) -> bfe_sim::units::infantry::Controls {
-        if self.held_generation == generation {
-            self.held_swbf2_controls
-        } else {
-            bfe_sim::units::infantry::Controls::default()
-        }
+        let mut held = if self.held_generation == generation { self.held_swbf2_controls } else { Default::default() };
+        if self.lost_hold(0)[0] { held.melee_held &= !bfe_sim::combat::combo::ComboButton::Fire.bit(); }
+        held
     }
     pub(super) fn write_swbf2_controls(&self, out: &mut Vec<bfe_sim::units::infantry::Controls>) {
         out.clear();
-        for n in 0..self.count {
-            out.push(self.swbf2_controls[(self.at + n) % COMMANDS]);
+        for (n, lost) in self.lost_holds(STATE_TICKS).skip(1).enumerate() {
+            let mut controls = self.swbf2_controls[(self.at + n) % COMMANDS];
+            if lost[0] {
+                let fire = bfe_sim::combat::combo::ComboButton::Fire.bit();
+                (controls.melee_held, controls.melee_pressed) = (controls.melee_held & !fire, controls.melee_pressed & !fire);
+            }
+            controls.offhand_pressed &= !lost[1];
+            out.push(controls);
         }
     }
-    pub fn newest_sequence(&self) -> u32 {
-        if self.count == 0 {
-            return 0;
-        }
-        let last = (self.at + self.count - 1) % COMMANDS;
-        self.rows[last].sequence as u32
+    /// The press of command `sequence` counts for nothing at the server, nor does an older one, until he presses again.
+    pub(super) fn forget_press(&mut self, trigger: usize, sequence: f64) { self.void[trigger] = self.void[trigger].max(sequence); }
+    /// The server has the press of command `sequence`, which a guess had taken for lost.
+    pub(super) fn recall_press(&mut self, trigger: usize, sequence: f64) {
+        if self.void[trigger] == sequence { self.void[trigger] = f64::NEG_INFINITY; }
+    }
+    /// For the acknowledged commands and then for each waiting one: whether each trigger is up at the server although he
+    /// holds it, because it does not have the press that began the hold. Without this the replay would fire that hold from
+    /// every state again. A press counts as missing too once a state is `ticks` past it without it. If it still arrives, a
+    /// later state tells of it.
+    fn lost_holds(&self, ticks: f64) -> impl Iterator<Item = [bool; 2]> + '_ {
+        let mut lost = std::array::from_fn(|trigger| self.on_foot && self.began[trigger] <= self.void[trigger]);
+        std::iter::once(lost).chain((0..self.count).map(move |n| {
+            let row = &self.rows[(self.at + n) % COMMANDS];
+            for (trigger, _) in presses(row).into_iter().enumerate().filter(|(_, press)| *press) {
+                lost[trigger] = self.on_foot && (row.sequence <= self.void[trigger] || row.tick + ticks <= self.corrected_tick);
+            }
+            lost
+        }))
+    }
+    fn lost_hold(&self, waiting: usize) -> [bool; 2] { self.lost_holds(STATE_TICKS).nth(waiting).unwrap_or_default() }
+    pub fn newest_sequence(&self) -> u32 { self.newest().0 }
+    /// The newest waiting command (0: none waits) and its tick.
+    fn newest(&self) -> (u32, f64) {
+        if self.count == 0 { return (0, 0.); }
+        let row = &self.rows[(self.at + self.count - 1) % COMMANDS];
+        (row.sequence as u32, row.tick)
     }
     pub fn space_pending(
         &self,
@@ -420,8 +480,14 @@ impl History {
             words.resize(at + ClientFlightCommand::WORDS, 0.);
             self.flights[(self.at + n) % COMMANDS].put(&mut words[at..], &mut empty);
         }
-        for n in 0..self.count {
+        for (n, lost) in self.lost_holds(STATE_TICKS).skip(1).enumerate() {
+            use bfe_sim::gen::ClientAction::{FirePrimary, FireSecondary};
             let mut c = self.rows[(self.at + n) % COMMANDS].clone();
+            c.held &= !trigger_bits(lost);
+            for (_, action, count) in [(lost[0], FirePrimary, &mut c.primary_count), (lost[1], FireSecondary, &mut c.secondary_count)].into_iter().filter(|(lost, ..)| *lost) {
+                c.actions &= !(1 << action as u8);
+                *count = 0;
+            }
             c.look_at = (looks + n * ClientLook::WORDS) as u32;
             c.look_count = 1;
             c.flight_at = (flights + n * ClientFlightCommand::WORDS) as u32;
@@ -667,7 +733,12 @@ pub struct Replay {
     // moves that tick, the difference is eased out of the picture, not popped.
     shown_tick: f64,
     shown_position: [f64; 3],
+    /// The newest command at the last picture, and the tick of the state it was drawn from.
+    shown_command: u32,
+    shown_state: f64,
     pub smoother: bfe_pose::smoothing::SmootherState,
+    /// What a silence left is being eased.
+    silence_left: f64,
     /// Corrections bigger than the smoother hides (shown as a jump), and the summed size of all.
     pub snaps: u64,
     pub correction_metres: f64,
@@ -701,6 +772,8 @@ pub struct Replay {
     mount_source: MountSource,
     /// The rounds this frame's replay fired for the first time.
     pub shots: Vec<Shot>,
+    /// The tick of the newest round shown for each trigger.
+    shown_rounds: [f64; 2],
     // Each weapon's ShotDelay in ticks, by its place in the weapon list, and
     // the tick a droideka's repeater may next be shown firing: a droideka's
     // weapons are not replayed here, so its bolts are drawn from the held
@@ -963,13 +1036,14 @@ impl Replay {
             swbf2_refused,
             words: Vec::with_capacity(16384),
             class: usize::MAX,
-            body: None, displayed: None, before: None, alpha: 0., look_yaw: 0., shown_tick: 0., shown_position: [0.; 3],
-            smoother: Default::default(), snaps: 0, correction_metres: 0., display: Default::default(),
+            body: None, displayed: None, before: None, alpha: 0., look_yaw: 0., shown_tick: 0., shown_position: [0.; 3], shown_command: 0, shown_state: 0.,
+            smoother: Default::default(), silence_left: 0., snaps: 0, correction_metres: 0., display: Default::default(),
             walker_view: Default::default(), walker: None, view: [0.; 2], recon: None, recon_replay, recon_shots: Default::default(), predicted_zoom: None, life: [0.; 3],
             ticks: 0,
             weapon_at: 0,
             weapon_count: 0,
             shots: Vec::with_capacity(32),
+            shown_rounds: [0.; 2],
             shot_delays: defs.weapons.iter().map(|weapon| weapon.record.get("ShotDelay").and_then(bfe_content::Value::as_f64).unwrap_or(0.) * 60.).collect(),
             repair_facts: defs
                 .weapons
@@ -1116,8 +1190,11 @@ impl Replay {
     fn present_body(&mut self, alpha: f64, dt: f64) {
         self.alpha = alpha;
         self.displayed = self.body.as_ref().map(|body| self.display.sample(body, self.before.as_ref(), self.look_yaw, self.life, alpha, dt));
-        if self.smoother.decay(0.05, dt) || self.displayed.is_none() {
+        let tau = if self.silence_left > 0. { SILENCE_EASE } else { EASE };
+        self.silence_left = (self.silence_left - dt.max(0.)).max(0.);
+        if self.smoother.decay(tau, dt) || self.displayed.is_none() {
             self.smoother.reset();
+            self.silence_left = 0.;
         }
         if let Some(shown) = &mut self.displayed {
             for axis in 0..3 {
@@ -1325,7 +1402,7 @@ impl Replay {
         // or mounted player must never keep the previous infantry position.
         // The retained numerical owners keep their allocations, but their
         // publications are admitted only by this frame's qualified mode.
-        self.body = None;
+        let drawn = self.body.take().is_some() && !r.deployed_local && self.life == [r.epoch, r.own.id, r.own.generation];
         self.displayed = None;
         self.predicted_zoom = None;
         self.shots.clear();
@@ -1334,6 +1411,7 @@ impl Replay {
         let life = [r.epoch, r.own.id, r.own.generation];
         if self.life != life {
             self.shown_tick = 0.;
+            self.silence_left = 0.;
             self.smoother.reset();
             self.walker_next = 0.;
             self.walker_guns.clear();
@@ -1483,6 +1561,15 @@ impl Replay {
         let Some(constants) = self.classes.get(r.own.class).and_then(Option::as_ref) else {
             return Err("own class has no prepared infantry continuation");
         };
+        // A picture goes on by one tick for each command made since the last one. After a silence it can make up many more at
+        // once, or show him pulled back a long way. He is then compared with where a screen that had gone on evenly would
+        // have had him, and the difference is eased.
+        let (newest, last) = sender.history.newest();
+        let commands = f64::from(newest.wrapping_sub(self.shown_command));
+        let makes_up = drawn && newest != 0 && last - self.shown_tick - commands > MADE_UP;
+        let check_tick = if makes_up { (last - commands).max(r.own.tick + 1.) } else { self.shown_tick };
+        let after_silence = drawn && (makes_up || r.own.tick - self.shown_state > LETS_GO);
+        (self.shown_command, self.shown_state) = (newest, r.own.tick);
         let mut collision = self.collision.borrow_mut();
         let x = &mut self.words;
         x.clear();
@@ -1501,7 +1588,13 @@ impl Replay {
         // same correction parser and weapon continuation.
         self.arsenal.restore(&r.checkpoint[..r.checkpoint_length])?;
         let (weapons, weapons_words) = self.arsenal.write(x);
-        let (commands_at, commands_count) = sender.history.write(x);
+        // An input acknowledgement can advance the clock by seconds while the
+        // soldier's checkpoint is still old. Do not replay the last held keys
+        // across that jump. Keep sending commands and let the next checkpoint
+        // replay those still pending. Ordinary, continuous prediction carries on.
+        let waiting_for_body = !r.deployed_local && r.latest - r.own.tick > LETS_GO
+            && last - self.shown_tick.max(r.own.tick) > LETS_GO;
+        let (commands_at, commands_count) = if waiting_for_body { (0, 0) } else { sender.history.write(x) };
         let flags_at = x.len();
         let flags_count = collision.state.worlds[self.world as usize].order.len();
         x.extend_from_slice(&self.fleet.bodies.flags);
@@ -1564,14 +1657,18 @@ impl Replay {
             commands_count,
             held: sender.history.held(r.own.generation),
             foot_axes: sender.history.foot_axes(r.own.generation),
-            check_tick: self.shown_tick,
+            check_tick,
             mouse_scale: 1.,
             ..Default::default()
         };
         frame.put(x, &mut Vec::new());
         if self.owner.swbf2_state().is_some() {
             self.owner.set_online_spread(!r.deployed_local);
-            sender.history.write_swbf2_controls(&mut self.swbf2_cmd_controls);
+            if waiting_for_body {
+                self.swbf2_cmd_controls.clear();
+            } else {
+                sender.history.write_swbf2_controls(&mut self.swbf2_cmd_controls);
+            }
             let slot = r.own.id as u32;
             let life = r.own.generation as u32;
             let display = r.swbf2_combat_display(slot, life);
@@ -1602,7 +1699,10 @@ impl Replay {
                     // A soldier who stood in a pad's place may have been shoved out of a craft made there (the
                     // game makes it whoever stands there): that correction is drawn as a push, eased, not a snap.
                     let pushed = self.craft_hulls.as_ref().is_some_and(|hulls| hulls.in_pad_place(self.shown_position, self.shown_tick));
-                    let note = self.smoother.note(self.shown_position, result.check_position, if pushed { PAD_PUSH_SNAP } else { SNAP });
+                    // Small corrections can arrive every frame. They must not keep the
+                    // larger gap allowance alive indefinitely.
+                    if after_silence { self.silence_left = 3. * SILENCE_EASE; }
+                    let note = self.smoother.note(self.shown_position, result.check_position, if pushed || self.silence_left > 0. { PAD_PUSH_SNAP } else { SNAP });
                     self.correction_metres += note.size;
                     if note.size > 0.25 {
                         let d: [f64; 3] = std::array::from_fn(|i| result.check_position[i] - self.shown_position[i]);
@@ -1611,6 +1711,7 @@ impl Replay {
                     }
                     if note.reset {
                         self.snaps += 1;
+                        self.silence_left = 0.;
                         self.smoother.reset();
                     }
                 }
@@ -1630,6 +1731,7 @@ impl Replay {
                 let mut shots = std::mem::take(&mut self.shots);
                 let weapons: Vec<bfe_sim::store::DefId> = self.weapons().map(|w| w.def).collect();
                 push_infantry_shots(&mut shots, &self.owner.output, &result, &weapons, sender);
+                drop_repeated_rounds(&mut shots, &mut self.shown_rounds, sender.history.lost_holds(0.).last().unwrap_or_default());
                 self.shots = shots;
                 drop(collision);
                 self.note_predicted_stealth(r);
@@ -1909,6 +2011,54 @@ mod control_settings_tests {
         assert_eq!(history.held(1.), 0);
         history.acknowledge(7.);
         assert_eq!(history.write(&mut words).1, 0);
+    }
+
+    // He holds a trigger from one press and presses again a little later. The replay has it down only by a press the server
+    // has or can still have: not once a state is past the press without it, and not once the server has refused or forgotten it.
+    #[test]
+    fn replay_holds_a_trigger_only_by_a_press_the_server_has() {
+        use bfe_sim::{combat::combo::ComboButton::Fire, gen::{ClientAction, ClientHeld}, units::infantry::Controls};
+        const PRESSED: f64 = 10.;
+        const AGAIN: f64 = 14.;
+        const NEVER: f64 = f64::NEG_INFINITY;
+        for (trigger, held, action) in [(0, ClientHeld::Primary, ClientAction::FirePrimary), (1, ClientHeld::Secondary, ClientAction::FireSecondary)] {
+            let (held, action, first) = (1 << held as u8, 1 << action as u8, trigger == 0);
+            // The newest state, the newest command it reports, the press the server refused, and from when on the trigger is down.
+            for (state, taken, refused, down_from) in [
+                (NEVER, 0., NEVER, PRESSED), (PRESSED + 2., 0., NEVER, PRESSED), (PRESSED + 3., 0., NEVER, AGAIN), (AGAIN + 2., 0., NEVER, AGAIN), (AGAIN + 3., 0., NEVER, f64::INFINITY),
+                (PRESSED + 2., PRESSED + 1., NEVER, PRESSED), (PRESSED + 2., PRESSED + 1., PRESSED, AGAIN), (PRESSED + 2., 0., PRESSED, AGAIN), (AGAIN, AGAIN, PRESSED, PRESSED), (AGAIN, AGAIN, AGAIN, f64::INFINITY),
+            ] {
+                let mut history = History { on_foot: true, ..Default::default() };
+                for tick in 9..17 {
+                    let at = f64::from(tick);
+                    let mut c = ClientCommand { held: 1 | if at < PRESSED { 0 } else { held }, ..Default::default() };
+                    let press = at == PRESSED || at == AGAIN;
+                    if press { c.actions = action; *(if first { &mut c.primary_count } else { &mut c.secondary_count }) = 1; }
+                    history.push(&c, &ClientLook::default(), &ClientFlightCommand::default(), at, 1., at);
+                    let fire = if first && at >= PRESSED { Fire.bit() } else { 0 };
+                    history.set_swbf2_controls(at, Controls { melee_held: fire, melee_pressed: if press { fire } else { 0 }, offhand_pressed: press && !first, ..Default::default() });
+                }
+                history.acknowledge(taken);
+                history.corrected_tick = state;
+                history.forget_press(trigger, refused);
+                let case = format!("trigger {trigger}, state {state}, taken {taken}, refused {refused}");
+                let begins = if taken >= down_from { held } else { 0 };
+                assert_eq!((history.held(1.), history.held_swbf2_controls(1.).melee_held != 0), (u32::from(taken != 0.) | begins, first && begins != 0), "{case}");
+                assert_eq!(if first { history.firing(1.) } else { history.secondary_held(1.) }, down_from.is_finite(), "{case}");
+                let (mut words, mut controls) = (Vec::new(), Vec::new());
+                let (at, count) = history.write(&mut words);
+                history.write_swbf2_controls(&mut controls);
+                assert_eq!(controls.len(), count as usize);
+                let (rows, _) = words[at as usize..].as_chunks::<{ ClientCommand::WORDS }>();
+                for (row, controls) in rows[..count as usize].iter().zip(&controls) {
+                    let c = ClientCommand::take(row, &[]);
+                    let (down, press) = (c.tick >= down_from, c.tick >= down_from && (c.tick == PRESSED || c.tick == AGAIN));
+                    assert_eq!(c.held, 1 | if down { held } else { 0 }, "{case}, command of {}", c.tick);
+                    assert_eq!((c.actions, c.primary_count + c.secondary_count), (if press { action } else { 0 }, u32::from(press)), "{case}, command of {}", c.tick);
+                    assert_eq!((controls.melee_held != 0, controls.melee_pressed != 0, controls.offhand_pressed), (first && down, first && press, !first && press), "{case}, command of {}", c.tick);
+                }
+            }
+        }
     }
 
     #[test]
@@ -2412,6 +2562,16 @@ mod loose_tests {
     }
 }
 
+/// A press that is late is replayed after the newest state, a few ticks behind its own, and every round of that hold with it.
+/// So a round he has been shown comes once more, by less than the time between two states.
+fn drop_repeated_rounds(shots: &mut Vec<Shot>, shown: &mut [f64; 2], late: [bool; 2]) {
+    shots.retain(|shot| {
+        let trigger = usize::from(shot.button != 0);
+        let again = late[trigger] && shot.tick > shown[trigger] && shot.tick <= shown[trigger] + STATE_TICKS;
+        if !again { shown[trigger] = shot.tick; }
+        !again
+    });
+}
 fn push_infantry_shots(
     shots: &mut Vec<Shot>,
     words: &[f64],

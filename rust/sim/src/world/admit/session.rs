@@ -241,12 +241,7 @@ fn census(world: &World, cx: &Cx, values: &DefinitionValues) -> crate::wire::bou
 /// payloads: a unit field and a soldier display per body, a field per prop,
 /// animated prop, trap and hull, the common summaries and a mission's state.
 fn producers(world: &World, cx: &Cx, bodies: usize, hulls: usize) -> Vec<crate::wire::bounds::Producer> {
-    let weapons = cx.defs.classes.iter().filter(|c| c.record.get("base").and_then(ContentValue::as_str) == Some("soldier"))
-        .map(|c| {
-            let awards = c.record.get("awardWeapons").and_then(ContentValue::as_array).map_or(0, <[ContentValue]>::len);
-            (c.weapons.len() + awards).min(12)
-        })
-        .max().unwrap_or(0);
+    let weapons = cx.defs.classes.iter().map(|c| largest_arsenal(&c.record)).max().unwrap_or(0);
     let (animations, traps) = crate::battle::f4_live::census_counts_in(&world.battle);
     let props = crate::units::f3_props::census_count_in(&world.units);
     let store = &world.sim.store;
@@ -254,6 +249,7 @@ fn producers(world: &World, cx: &Cx, bodies: usize, hulls: usize) -> Vec<crate::
         world.event_rules().is_some_and(|rules| rules.specialists(&world.sim.store, team).iter().any(Option::is_some))).count());
     FieldCounts {
         weapons, props, animations, traps,
+        both_sides: both_sides(world.mission_state().is_some_and(|(rules, _)| !rules.host().config.network)),
         asteroids: crate::wire::world_anim::asteroids::count(cx.battle),
         posts: store.command_posts.posts.len(),
         specialists,
@@ -264,10 +260,57 @@ fn producers(world: &World, cx: &Cx, bodies: usize, hulls: usize) -> Vec<crate::
     }.producers(cx.battle, store.battle.characters.len(), bodies, hulls)
 }
 
+/// The players whose records can cover both armies. In a mission only a person
+/// changes sides: the bot he trades places with starts a fresh record. A battle
+/// on this machine has its one player and the viewpoint admission began with;
+/// a network battle's every place may be taken by a person.
+pub(super) fn both_sides(local_mission: bool) -> usize {
+    if local_mission { 2 } else { usize::MAX }
+}
+
+/// The most weapons a unit carries at once: its own, with its
+/// award weapons standing in for the ones their medals lock
+/// ([`crate::combat::combat::CombatDefs::arsenal`]), whichever medals he holds.
+pub(super) fn largest_arsenal(class: &ContentValue) -> usize {
+    // Both kinds of body publish a unit field, including after death.
+    if !matches!(class.get("base").and_then(ContentValue::as_str), Some("soldier" | "walkerdroid")) {
+        return 0;
+    }
+    fn medal(weapon: &ContentValue, key: &str) -> Option<usize> {
+        let n = match weapon.get(key)? {
+            ContentValue::Number(n) => *n,
+            ContentValue::String(text) if !text.trim().is_empty() => bfe_content::js::string_to_number(text.trim()),
+            _ => return None,
+        };
+        (n.fract() == 0.0 && (0.0..16.0).contains(&n)).then_some(n as usize)
+    }
+    let channel = |weapon: &ContentValue| usize::from(weapon.get("channel").and_then(ContentValue::as_f64) == Some(1.0));
+    let list = |key| class.get(key).and_then(ContentValue::as_array).unwrap_or(&[]);
+    let (own, awards) = (list("weapons"), list("awardWeapons"));
+    let mut more = [0usize; 16];
+    for award in awards {
+        if let Some(m) = medal(award, "MedalsTypeToUnlock") { more[m] += 1; }
+    }
+    for weapon in own {
+        if let Some(m) = medal(weapon, "MedalsTypeToLock") { more[m] = more[m].saturating_sub(1); }
+    }
+    // A channel whose own weapons are all locked, with no award in their place, keeps its first.
+    let kept = (0..2).filter(|&c| {
+        let mut ours = own.iter().filter(|w| channel(w) == c).peekable();
+        ours.peek().is_some() && ours.all(|w| medal(w, "MedalsTypeToLock").is_some_and(|m| !awards.iter().any(|a| {
+            channel(a) == c && medal(a, "MedalsTypeToUnlock") == Some(m) && medal(a, "MedalsTypeToLock").is_none()
+        })))
+    }).count();
+    // A fallback comes from the loadout, so only awards can increase its size.
+    (own.len() + (more.iter().sum::<usize>() + kept).min(awards.len())).min(12)
+}
+
 /// The same payload sizes and chunking apply when sizing a Conquest roster
 /// from the map and verifying the final counts in the constructed world.
 pub(super) struct FieldCounts {
     pub weapons: usize,
+    /// Of the players, those whose records can cover both armies ([`both_sides`]).
+    pub both_sides: usize,
     pub props: usize,
     /// Scripted suffix of `props` carried together, even on a map with no groups.
     pub asteroids: usize,
@@ -300,7 +343,17 @@ impl FieldCounts {
             // the point on it (an array in the array) and the leg it winds round.
             Producer { schema: 8, count: hulls, largest: json_field_largest(8, 0, &[64], 0) + 4 },
         ];
-        producers.extend(summaries(self.posts, players));
+        // A roster place has one living unit and one previous body. Both
+        // can tumble, but only a living unit can cast or throw a blade.
+        use crate::wire::{melee, store_world::buffs, thrown};
+        let places = bodies.div_ceil(2);
+        producers.extend([
+            Producer { schema: melee::SCHEMA as u16, count: places, largest: melee::MAX_LEN },
+            Producer { schema: melee::SCHEMA as u16, count: bodies - places, largest: 3 + melee::TUMBLE_LEN },
+            Producer { schema: thrown::SCHEMA as u16, count: places, largest: thrown::LEN },
+            Producer { schema: buffs::SCHEMA, count: buffs::PAGES, largest: buffs::MAX_BYTES },
+        ]);
+        producers.extend(summaries(self.posts, players, self.both_sides));
         if let Some(specialists) = self.specialists {
             use crate::wire::store_world::cloak;
             producers.extend(mission_producers(players, specialists));
@@ -1080,7 +1133,7 @@ mod census_tests {
         // A script can create a moving field without any authored animation
         // groups. The roster census must still reserve the one full image
         // and keep the seven authored buildings at their original cadence.
-        let rocks = super::FieldCounts { weapons: 0, props: 207, asteroids: 200, animations: 0, traps: 0,
+        let rocks = super::FieldCounts { weapons: 0, both_sides: usize::MAX, props: 207, asteroids: 200, animations: 0, traps: 0,
             posts: 0, specialists: None, world_anims: false, space: false, one_flag: false };
         let fields = rocks.producers(cx.battle, 32, 64, 0);
         assert_eq!(fields.iter().find(|p| p.schema == 7).unwrap().count, 7);
@@ -1092,6 +1145,11 @@ mod census_tests {
         let full = super::FieldCounts { weapons: 3, props: 150 + 512, asteroids: 512, space: true,
             world_anims: true, specialists: Some(2), one_flag: true, ..rocks };
         let fields = full.producers(cx.battle, 64, 128, 0);
+        use crate::wire::{melee, store_world::buffs, thrown};
+        let sizes = |schema| fields.iter().filter(|p| p.schema == schema).map(|p| (p.count, p.largest)).collect::<Vec<_>>();
+        assert_eq!(sizes(melee::SCHEMA as u16), [(64, melee::MAX_LEN), (64, 3 + melee::TUMBLE_LEN)]);
+        assert_eq!(sizes(thrown::SCHEMA as u16), [(64, thrown::LEN)]);
+        assert_eq!(sizes(buffs::SCHEMA), [(buffs::PAGES, buffs::MAX_BYTES)]);
         use crate::wire::mission::{MARKER_BYTES, MARKER_FIELDS, MARKER_SCHEMA};
         assert_eq!(fields.iter().filter(|p| p.schema == MARKER_SCHEMA).map(|p| (p.count, p.largest)).collect::<Vec<_>>(), [(MARKER_FIELDS, MARKER_BYTES)]);
         let other = super::FieldCounts { one_flag: false, ..full }.producers(cx.battle, 64, 128, 0);
