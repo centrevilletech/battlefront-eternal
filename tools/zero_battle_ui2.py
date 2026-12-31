@@ -149,6 +149,10 @@ def _hud_meshes(data, entries, budget, needed, extra=()):
     return result
 
 
+# The sight of every weapon that names none in ScopeTexture.
+PLAIN_SCOPE = "weapon_scope"
+
+
 def write_battle_interface(lvl_pc, out, *, huds=None):
     """Publish a catalog after its archive-qualified elements, art and language tables."""
     art, meshes, languages, trees, extents = {}, {}, {}, {}, {}
@@ -207,7 +211,7 @@ def write_battle_interface(lvl_pc, out, *, huds=None):
                 name, _ = _resource(cur_data, b, e, cur_budget)
                 publish = (stem != "ingame" or name.startswith(("hud_", "flag_", "com_icon", "map_", "player_"))
                            or name.endswith("_icon") or name in meshes.values()
-                           or name in ("statsscreens_bg", "tooltips_borderbox", "whitecircle"))
+                           or name in ("statsscreens_bg", "tooltips_borderbox", "whitecircle", PLAIN_SCOPE))
                 if publish:
                     if not SAFE.fullmatch(name) and not name.startswith("_localize_"):
                         raise ConfigError("invalid HUD bitmap identifier")
