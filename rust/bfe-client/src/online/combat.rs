@@ -693,6 +693,31 @@ fn predicted_round<'a>(
     Some((field("ordnance")?, field("ShotElevate").and_then(bfe_content::Value::as_f64).unwrap_or(0.)))
 }
 
+/// A 2005 bullet can carry a visible bolt along the same ray. Only predict
+/// it when every pellet gets one. Longer periods need the world's shot count.
+fn predicted_bolt<'a>(
+    record: &'a bfe_content::Value,
+    charge: Option<&'a bfe_content::Value>,
+    swbf2: bool,
+    mounted: bool,
+) -> Option<(&'a bfe_content::Value, f64)> {
+    let (round, elevate) = predicted_round(record, charge, mounted)?;
+    match round.get("base")?.as_str()? {
+        "bolt" => Some((round, elevate)),
+        "bullet" if swbf2 && !mounted => {
+            let field = |key: &str| charge.and_then(|c| c.get(key)).or_else(|| record.get(key));
+            let tracer = field("secondaryOrdnance")?;
+            let period = bfe_content::js::to_number(field("SecondaryOrdnancePeriod"));
+            // Admission floors finite periods and defaults invalid or absent ones to one.
+            if period.is_finite() && period >= 2. {
+                return None;
+            }
+            (tracer.get("base")?.as_str()? == "bolt").then_some((tracer, elevate))
+        }
+        _ => None,
+    }
+}
+
 fn bolt_flight(round: &bfe_content::Value) -> (f64, f64) {
     let speed = number(round, "Velocity");
     let speed = if speed == 0. || speed.is_nan() { 100. } else { speed.clamp(1., 2000.) };
@@ -1208,20 +1233,19 @@ impl Combat {
                 std::iter::once(None)
                     .chain(charges.iter().map(Some))
                     .map(|charge| {
-                        let (round, elevate) = predicted_round(record, charge, mounted)?;
-                        if round.get("base").and_then(bfe_content::Value::as_str) != Some("bolt") {
-                            return None;
-                        }
+                        let (round, elevate) = predicted_bolt(record, charge, swbf2, mounted)?;
                         let definition = defs.combat_id(round)? as usize;
+                        let style = definitions.get(definition).copied().flatten()?;
                         let (speed, span) = bolt_flight(round);
                         Some(Barrel {
                             mounted,
                             needs_spread: needs_spread(record, charge, swbf2, mounted),
                             definition,
-                            style: definitions.get(definition).copied().flatten()?,
+                            style,
                             speed,
                             span,
-                            fade: number(round, "FadeOutTime"),
+                            // Only sniper streaks take the authoritative ray on confirmation.
+                            fade: if styles[style].rail.is_some() { number(round, "FadeOutTime") } else { 0. },
                             elevate,
                         })
                     })
@@ -3256,6 +3280,40 @@ mod record_tests {
         let (infantry, height) = super::predicted_round(&def, Some(&charge), false).unwrap();
         assert!(infantry.same(charge.get("ordnance").unwrap()));
         assert_eq!(height, 0.6);
+    }
+
+    #[test]
+    fn predict_the_visible_bolt_for_every_pellet_but_never_guess_a_tracer_interval() {
+        use super::{bolt_flight, predicted_bolt};
+        use bfe_content::json::parse;
+        let gun = parse(r#"{
+            "ordnance":{"base":"bullet","Velocity":2000},
+            "secondaryOrdnance":{"base":"bolt","Velocity":160,"LifeSpan":0.15,"FadeOutTime":0.15},
+            "SecondaryOrdnancePeriod":1, "ShotsPerSalvo":8
+        }"#).unwrap();
+        let (tracer, _) = predicted_bolt(&gun, None, true, false).unwrap();
+        assert!(tracer.same(gun.get("secondaryOrdnance").unwrap()));
+        assert_eq!(bolt_flight(tracer), (160., 0.15));
+        assert!(predicted_bolt(&gun, None, false, false).is_none());
+        assert!(predicted_bolt(&gun, None, true, true).is_none());
+        for level in [
+            r#"{"SecondaryOrdnancePeriod":"5"}"#,
+            r#"{"secondaryOrdnance":null}"#,
+            r#"{"secondaryOrdnance":{"base":"beam"}}"#,
+            r#"{"ordnance":{"base":"missile"}}"#,
+        ] {
+            assert!(predicted_bolt(&gun, Some(&parse(level).unwrap()), true, false).is_none());
+        }
+        let level = parse(r#"{"secondaryOrdnance":{"base":"bolt"},"ShotElevate":0.3}"#).unwrap();
+        let (tracer, elevate) = predicted_bolt(&gun, Some(&level), true, false).unwrap();
+        assert!(tracer.same(level.get("secondaryOrdnance").unwrap()));
+        assert_eq!(elevate, 0.3);
+        let bullet = parse(r#"{"ordnance":{"base":"bullet"}}"#).unwrap();
+        assert!(predicted_bolt(&bullet, None, true, false).is_none());
+        assert!(predicted_bolt(&bullet, Some(&level), true, false).is_some());
+        let rifle = parse(r#"{"ordnance":{"base":"bolt"}}"#).unwrap();
+        let (primary, _) = predicted_bolt(&gun, Some(&rifle), true, false).unwrap();
+        assert!(primary.same(rifle.get("ordnance").unwrap()));
     }
 
     #[test]
