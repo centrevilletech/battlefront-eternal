@@ -158,18 +158,26 @@ Unseen battles come first, then earlier cards fill any spare places.
 There can be at most two refreshes.
 
 Every connected human can vote, including spectators and players sitting
-out. You can change or withdraw your vote. Disconnecting withdraws it. Rejoining gives a fresh
-ballot for the remaining time. Bots never vote. The most votes wins.
+out. You can change or withdraw your vote. Disconnecting withdraws it.
+Rejoining gives a fresh ballot for the remaining time. Bots never vote.
+Press **V** or the left face button (**X** on Xbox, **Square** on
+PlayStation) to switch between the ballot and the results. The top face
+button still opens Details on the Battlefront (2004) results table.
+
+The most votes wins.
 Ties go to a displayed battle in scheduled order, then Play Again,
 Other Scenarios and Random, in that order. No votes means the scheduled
 next battle, even after a refresh.
 
-The server shows the winner for two seconds and gives clients one second
-to prepare for the normal handover. These intervals replace the normal
-rotation delay when a vote runs. If a battle becomes unavailable, the
-server checks the schedule for a playable replacement and announces it.
-Rotation resumes after the selected entry. An accepted admin restart
-overrides an open vote and announces the restart.
+The server shows the winner for two seconds, then loads the battle while
+the old one stays up. If the winner cannot start, the server tries the
+scheduled entries in order, with the current battle last. It announces
+only a battle that has loaded and gives clients one second before the
+switch. These intervals replace the normal rotation delay when a vote
+runs. Rotation resumes after the battle that actually started, with
+each entry's saved rules. If none can start, the results stay up while
+the operator corrects the content and restarts the battle. An accepted
+admin restart overrides an open vote.
 
 Valzhar suggested playlist labels and voting for the next map.
 
@@ -180,7 +188,8 @@ for a loopback server with one playing client and one sitting out.
 It uses invented data and separate test identities. It checks the live
 counts, a withdrawal, a reconnect, a new set, a delayed vote and the
 handover on the same port. Run `cargo test --locked -p bfe-server vote`
-for the selection rules and fallback, and
+for selection and timing, `cargo test --locked -p bfe-server --bin bfeserver handover`
+for refused and missing winners, and
 `cargo test --locked -p bfe-ui --features game --test map_vote` for
 offscreen input at different sizes.
 
