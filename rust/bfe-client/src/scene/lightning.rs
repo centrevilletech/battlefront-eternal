@@ -87,6 +87,8 @@ mod tests {
         own.values[SKY_DARK] = 0.;
         let mut frame_view = own;
         apply(&lightning, &mut frame_view);
+        assert_eq!(frame_view.values[SKY_DARK], 0.4);
+        frame_view.values[SKY_DARK] = 0.;
         assert_eq!(frame_view.values, own.values);
         while !lightning.update(1. / 60.).crack {}
         frame_view = own;

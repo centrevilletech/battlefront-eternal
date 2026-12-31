@@ -43,7 +43,6 @@ pub struct Lightning {
     brightness: f64,
     // The flash's strength this frame, None between flashes.
     flash: Option<f64>,
-    started: bool,
     /// The player turned flashes off: the thunder stays, the light holds as between flashes.
     pub still: bool,
     pub sounds: [String; 2],
@@ -84,7 +83,6 @@ impl Lightning {
             left: 0,
             brightness: 0.,
             flash: None,
-            started: false,
             still: false,
             sounds: [name("SoundCrack"), name("SoundSubCrack")],
         })
@@ -99,7 +97,6 @@ impl Lightning {
             return thunder;
         }
         self.since += dt;
-        self.started = true;
         if self.since > self.next {
             self.since = 0.;
             let s = &self.settings;
@@ -128,11 +125,7 @@ impl Lightning {
     /// The part of the dome's light that is taken away, 0 to 1: from the
     /// battle's first frame on, long before the first flash.
     pub fn dome_dark(&self) -> f64 {
-        if self.started {
-            self.settings.dome_darken * (1. - self.shown().unwrap_or(0.))
-        } else {
-            0.
-        }
+        self.settings.dome_darken * (1. - self.shown().unwrap_or(0.))
     }
 
     /// The map's own light `own` during a flash; None leaves it alone.
@@ -243,6 +236,10 @@ mod tests {
     fn without_flashes_the_light_never_changes_and_the_thunder_stays() {
         let (mut shown, mut still) = (storm(), storm());
         still.still = true;
+        // The first view supplies a clock but no elapsed time.
+        assert_eq!(still.update(0.), Thunder::default());
+        assert_eq!(still.dome_dark(), 0.4);
+        assert_eq!(still.light(&OWN), None);
         for _ in 0..60 * 30 {
             assert_eq!(still.update(1. / 60.), shown.update(1. / 60.));
             assert_eq!(still.light(&OWN), None);
