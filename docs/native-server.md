@@ -25,7 +25,8 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 After Preview 508, `--serve` and `--check-content` also warn on stderr when
 the prepared data of a game in the rotation, or a mod that is on, was made by
 an older version. Each warning names the game or mod and the command that
-updates it, and `warnings` in `/healthz` lists them. The server keeps running,
+updates it, and `warnings` in `/healthz` and in the `/admin` `status` answer
+lists them. The server keeps running,
 and the exit status of `--check-content` does not change. Players with current
 data sit out only on the maps that changed. Data copied without its preparation
 record cannot be judged and gives no warning.

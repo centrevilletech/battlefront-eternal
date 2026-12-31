@@ -909,7 +909,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     if not_started.is_none() {
         rotation::randomize_order(&mut config, rotation::random_below);
         rotation::skip_missing_first(&mut config);
-        *control.warnings.write().unwrap_or_else(|e| e.into_inner()) = bfe_server::stale_data::warn(&config);
+        *control.warnings.write().unwrap_or_else(|e| e.into_inner()) = bfe_server::stale_data::warn(&config, directory);
     }
     control.battles().config = config.clone();
     if let Some((status, why)) = not_started {
@@ -978,7 +978,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 // As at startup: the random order, then an initial entry with content.
                 rotation::randomize_order(&mut saved, rotation::random_below);
                 rotation::skip_missing_first(&mut saved);
-                *control.warnings.write().unwrap_or_else(|e| e.into_inner()) = bfe_server::stale_data::warn(&saved);
+                *control.warnings.write().unwrap_or_else(|e| e.into_inner()) = bfe_server::stale_data::warn(&saved, directory);
                 if !saved.record_players {
                     bfe_server::players::close(players_handle.take());
                 } else if players_handle.is_none() && bfe_server::players::wanted(true, saved.record_players, operator.is_open()) {
@@ -1232,7 +1232,7 @@ fn check_saved_content(directory: &Path) -> Result<(), String> {
     apply_environment(&mut config)?;
     rotation::skip_missing_first(&mut config);
     // Before the check: older data can be why it fails. The data still plays, so the answer stays the same.
-    bfe_server::stale_data::warn(&config);
+    bfe_server::stale_data::warn(&config, directory);
     let checked = config.check()?;
     let mods = config.mods_path();
     for (index, (entry, query)) in checked.rotation.iter().zip(&checked.queries).enumerate() {

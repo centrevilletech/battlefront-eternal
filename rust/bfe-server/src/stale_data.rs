@@ -39,10 +39,17 @@ fn receipt(library: &Path, second: &Path, family: GameFamily) -> Option<(bool, O
     Some((old, game))
 }
 
+/// This server program as a shell takes it (its own path, so the printed command runs
+/// from any folder, not only where a bare `bfeserver` is found).
+fn server_word() -> String {
+    std::env::current_exe().map_or_else(|_| "bfeserver".to_string(), |exe| word(&exe))
+}
+
 /// `path` as a shell takes it.
 fn word(path: &Path) -> String {
     let text = path.display().to_string();
-    let plain = |c: char| c.is_alphanumeric() || "/._-:\\".contains(c);
+    // A backslash is a folder break on Windows and an escape everywhere else.
+    let plain = |c: char| c.is_alphanumeric() || "/._-:".contains(c) || (cfg!(windows) && c == '\\');
     match text.chars().all(plain) {
         true => text,
         false if cfg!(windows) => format!("\"{text}\""),
@@ -61,11 +68,10 @@ fn prepare_command(data: &Path, family: GameFamily, game: Option<&Path>) -> Stri
         || ("python3".to_string(), "<server folder>/tools/prepare_server.py".to_string()),
         |paths| (word(&paths.python), word(&paths.tools.join("prepare_server.py"))),
     );
-    let server = std::env::current_exe().map_or_else(|_| "bfeserver".to_string(), |exe| word(&exe));
-    format!("{python} {script} prepare --game {} --data {} --server {server}", game_word(game, family), word(data))
+    format!("{python} {script} prepare --game {} --data {} --server {}", game_word(game, family), word(data), server_word())
 }
 
-fn told_mod(record: &ModRecord, mods: &Path, game: Option<&Path>) -> Option<String> {
+fn told_mod(record: &ModRecord, mods: &Path, game: Option<&Path>, state: Option<&Path>) -> Option<String> {
     let family = record.game;
     let effect = if record.needs_swbf2_refresh() {
         format!("{} is played without any mods until it is updated.", family.title())
@@ -74,15 +80,17 @@ fn told_mod(record: &ModRecord, mods: &Path, game: Option<&Path>) -> Option<Stri
     } else {
         return None;
     };
+    let state = state.map_or_else(String::new, |dir| format!(" --dir {}", word(dir)));
     Some(format!(
-        "the mod {} ({}) was prepared by an older version. {effect} To update it, stop this server, update {} first if it is named here too, run this with this server's data and state settings, then start the server again: bfeserver mods prepare {} --game {}",
-        record.name, record.id, family.title(), record.id, game_word(game, family)
+        "the mod {} ({}) was prepared by an older version. {effect} To update it, stop this server, update {} first if it is named here too, run this with this server's data settings, then start the server again: {}{state} mods prepare {} --game {}",
+        record.name, record.id, family.title(), server_word(), record.id, game_word(game, family)
     ))
 }
 
 /// One notice for each game of the rotation whose data is older than this version's, then one for
 /// each mod that is on for those games and is. Reads the receipts and the mods' records only.
-pub fn notices(config: &ServerConfig) -> Vec<String> {
+/// `state` is the server's state folder, named in a mod's command (`--dir`) when known.
+pub fn notices(config: &ServerConfig, state: Option<&Path>) -> Vec<String> {
     let (mut games, mut told) = (Vec::new(), Vec::new());
     for entry in &config.rotation {
         let family = rotation_family(entry);
@@ -103,14 +111,14 @@ pub fn notices(config: &ServerConfig) -> Vec<String> {
     let mods = config.mods_path();
     for (family, receipt) in &games {
         let game = receipt.as_ref().and_then(|(_, game)| game.as_deref());
-        told.extend(enabled_records(&mods, *family, None).iter().filter_map(|record| told_mod(record, &mods, game)));
+        told.extend(enabled_records(&mods, *family, None).iter().filter_map(|record| told_mod(record, &mods, game, state)));
     }
     told
 }
 
 /// [`notices`], each written to the log.
-pub fn warn(config: &ServerConfig) -> Vec<String> {
-    let told = notices(config);
+pub fn warn(config: &ServerConfig, state: &Path) -> Vec<String> {
+    let told = notices(config, Some(state));
     for line in &told {
         eprintln!("bfeserver: warning: {line}");
     }
@@ -125,6 +133,17 @@ mod tests {
     fn put(path: PathBuf, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_path_is_quoted_as_the_shell_of_this_platform_takes_it() {
+        assert_eq!(word(Path::new("/plain/path-1.2")), "/plain/path-1.2");
+        if cfg!(windows) {
+            assert_eq!(word(Path::new(r"C:\Games\Battlefront II")), r#""C:\Games\Battlefront II""#);
+        } else {
+            assert_eq!(word(Path::new("/a b/c'd")), r"'/a b/c'\''d'");
+            assert_eq!(word(Path::new(r"/a\b/c")), r"'/a\b/c'", "an escape is not a folder break here");
+        }
     }
 
     #[test]
@@ -151,9 +170,9 @@ mod tests {
         };
         let both = config(&["swbf1/nab2:rep:conquest", "swbf2/tat3:gcw:con", "swbf2/tat3:cw:con"]);
         write(now.maps, now.sides, second);
-        assert!(notices(&both).is_empty(), "current data is not named");
+        assert!(notices(&both, None).is_empty(), "current data is not named");
         write(now.maps - 1, now.sides, second - 1);
-        let told = notices(&both);
+        let told = notices(&both, None);
         assert_eq!(told.len(), 2, "{told:?}");
         for (line, title, game) in [(&told[0], "Battlefront (2004)", "one"), (&told[1], "Battlefront II (2005)", "two")] {
             assert!(line.starts_with(&format!("the {title} game data was prepared by an older version.")), "{line}");
@@ -161,17 +180,17 @@ mod tests {
             assert!(line.contains(&format!("--data {}", word(&data))), "{line}");
         }
         // Only the games this server plays, and each part of the 2004 data by itself.
-        assert_eq!(notices(&config(&["swbf2/tat3:gcw:con"])), told[1..]);
+        assert_eq!(notices(&config(&["swbf2/tat3:gcw:con"]), None), told[1..]);
         write(now.maps, now.sides - 1, second);
-        assert_eq!(notices(&both), told[..1]);
+        assert_eq!(notices(&both, None), told[..1]);
         // Without a receipt, or one that names no generation, nothing is known.
         fs::remove_file(data.join(".prepare.json")).unwrap();
         put(data.join("swbf2/.content").join(SWBF2_PREPARE_STATE_FILE), "{}");
-        assert!(notices(&both).is_empty());
+        assert!(notices(&both, None).is_empty());
         // A copy of the game that is gone is asked for in words.
         write(now.maps - 1, now.sides, second);
         fs::remove_dir_all(&games).unwrap();
-        assert!(notices(&both)[0].contains("--game \"<folder of your Battlefront (2004) installation>\""));
+        assert!(notices(&both, None)[0].contains("--game \"<folder of your Battlefront (2004) installation>\""));
         let _ = fs::remove_dir_all(root);
     }
 
@@ -195,16 +214,16 @@ mod tests {
         }).to_string());
         enable(true);
         record(swbf2_prepared_generation());
-        assert!(notices(&config).is_empty());
+        assert!(notices(&config, Some(&root)).is_empty());
         record(SWBF2_LAYOUT_GENERATION);
-        let told = notices(&config);
+        let told = notices(&config, Some(&root));
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].starts_with("the mod The Quarry (quarry) was prepared by an older version. It is still played"), "{told:?}");
-        assert!(told[0].contains("bfeserver mods prepare quarry --game "), "{told:?}");
+        assert!(told[0].contains(&format!("{} --dir {} mods prepare quarry --game ", server_word(), word(&root))), "{told:?}");
         record(SWBF2_LAYOUT_GENERATION - 1);
-        assert!(notices(&config)[0].contains("Battlefront II (2005) is played without any mods"));
+        assert!(notices(&config, Some(&root))[0].contains("Battlefront II (2005) is played without any mods"));
         enable(false);
-        assert!(notices(&config).is_empty(), "a mod that is off is not played");
+        assert!(notices(&config, Some(&root)).is_empty(), "a mod that is off is not played");
         let _ = fs::remove_dir_all(root);
     }
 }
