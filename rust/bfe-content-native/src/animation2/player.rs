@@ -853,8 +853,14 @@ impl Player {
     pub fn body_turn_at(&self, tick: f64) -> f64 {
         let (left, right, a) = self.bracket(tick);
         let from = self.body_turn[left];
-        let by = self.body_turn[right] - from;
-        from + a * by.sin().atan2(by.cos())
+        // The short way round, as the drawn pose takes it: either side of a half turn.
+        let mut by = self.body_turn[right] - from;
+        if by > std::f64::consts::PI {
+            by -= std::f64::consts::TAU;
+        } else if by < -std::f64::consts::PI {
+            by += std::f64::consts::TAU;
+        }
+        from + a * by
     }
 
     fn build_model_space(&self, c: &Class, tick: f64, pose: &mut Pose) {
