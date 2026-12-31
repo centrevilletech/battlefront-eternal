@@ -163,6 +163,48 @@ pub(super) const CORNER_CANDIDATE_RAYS: u32 = 13;
 /// the samples of the way on (six metres).
 const LEDGE_RAYS: u32 = 9 + 12;
 
+/// Maximum raised-floor height above the soldier's feet that Enhanced may jump onto (within JumpHeight = 1.5 m).
+const LEDGE_JUMP_HEIGHT: f64 = 1.25;
+
+/// Whether a raised ledge or parapet directly ahead along `(ux, uz)` has a
+/// continuous raised deck or floor across the landing.
+fn ledge_ahead(
+    world: &mut dyn Swbf2GotoWorld,
+    pos: Vec3,
+    ux: f64,
+    uz: f64,
+) -> bool {
+    const LANDING: [f64; 6] = [1.5, 2.0, 3.0, 4.0, 5.0, 6.0];
+    if !world.corner_room(LEDGE_RAYS) {
+        return false;
+    }
+    let mut raised = |d: f64| {
+        let p = Vec3::new(pos.x + ux * d, pos.y, pos.z + uz * d);
+        world.ledge_floor(p).filter(|f| {
+            let rise = f.y - pos.y;
+            rise > crate::movement::soldier::STEP_HEIGHT && rise <= LEDGE_JUMP_HEIGHT
+        })
+    };
+    let deck = LANDING.into_iter().all(|d| raised(d).is_some());
+    let ledge = if deck {
+        None
+    } else {
+        [0.75, 1.0, 1.25].into_iter().find_map(&mut raised)
+    };
+    deck || ledge.is_some_and(|top| {
+        // The jump can carry the soldier past a nearby waypoint.
+        let reach = LANDING[5];
+        floor_run(
+            world,
+            top,
+            Vec3::new(pos.x + ux * reach, top.y, pos.z + uz * reach),
+            f64::INFINITY,
+            false,
+        )
+        .is_some()
+    })
+}
+
 /// The floor under the way from `from` (on its floor) toward `to`, sampled every [`CORNER_SAMPLE`] or closer over
 /// its first `upto` metres, the last sample at `upto` (or at `to`, when nearer). `level`: each sample's floor lies
 /// within a step's height of the soldier's own floor (`from`'s); else of the sample before it (a ramp). The floor at
@@ -427,6 +469,11 @@ pub trait Swbf2GotoWorld: GotoWorld {
     /// [`Self::step_floor`]), its ray counted in the tick's ray room.
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
         self.step_floor(p)
+    }
+    /// The walkable floor within a jump's height of `p` (from 1.25 m above it to 0.75 m below),
+    /// used by Enhanced ledge-jump checks; its ray is counted in the tick's ray room.
+    fn ledge_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        self.corner_floor(p)
     }
     /// The floor under `p` from 0.5 m above it to 8 m below (where [`Self::wall_between`] aims), its ray counted in
     /// the tick's ray room.
@@ -1320,6 +1367,7 @@ impl super::super::route::MapNavigation {
             return;
         }
         let req = self.common.controls[control].request;
+        let walking = self.common.controls[control].executor.as_ref().is_some_and(|e| !e.hold);
         let Some(wp_slot) = self
             .swbf2
             .as_mut()
@@ -1370,8 +1418,41 @@ impl super::super::route::MapNavigation {
             wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
             wp_slot.leapt = false;
         }
+        let to_x = req.waypoint.x - pos.x;
+        let to_z = req.waypoint.z - pos.z;
+        let to_len = v8math::sqrt(to_x * to_x + to_z * to_z);
+        if to_len <= 0.05 {
+            if contact.is_none() {
+                wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
+            }
+            return;
+        }
+        let (ux, uz) = (to_x / to_len, to_z / to_len);
         let Some(c) = contact else {
-            wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
+            // A sloped parapet foot pushes back with a steep non-walkable normal
+            // that produces no horizontal wall-avoidance vector. In Enhanced,
+            // when a walking soldier makes no forward progress toward his waypoint,
+            // still test for a jumpable ledge ahead.
+            let stalled_forward = walking
+                && !wp_slot.leapt
+                && unit.kind == kind::SOLDIER
+                && world.can_jump_ledge(unit)
+                && (unit.velocity.x * ux + unit.velocity.z * uz) < 1.5;
+            if stalled_forward {
+                wp_slot.pressed += dt;
+                if wp_slot.pressed >= WALL_PRESS_TRIGGER {
+                    wp_slot.pressed = 0.0;
+                    if ledge_ahead(world, pos, ux, uz) {
+                        wp_slot.leapt = true;
+                        self.swbf2
+                            .as_mut()
+                            .unwrap()
+                            .set_jump_pending_directed(control, Vec3::new(ux, 0.0, uz));
+                    }
+                }
+            } else {
+                wp_slot.pressed = v8math::max(0.0, wp_slot.pressed - dt * 2.0);
+            }
             return;
         };
         let cl = v8math::sqrt(c.x * c.x + c.z * c.z);
@@ -1379,13 +1460,6 @@ impl super::super::route::MapNavigation {
             return;
         }
         let (nx, nz) = (c.x / cl, c.z / cl);
-        let to_x = req.waypoint.x - pos.x;
-        let to_z = req.waypoint.z - pos.z;
-        let to_len = v8math::sqrt(to_x * to_x + to_z * to_z);
-        if to_len <= 0.05 {
-            return;
-        }
-        let (ux, uz) = (to_x / to_len, to_z / to_len);
         if nx * ux + nz * uz >= -0.25 {
             return;
         }
@@ -1397,26 +1471,20 @@ impl super::super::route::MapNavigation {
             return;
         }
         // A sidestep rejoins the same line when the floor itself is just too high to step onto.
-        // Require a raised landing all the way across the jump, or floor on from the ledge to his next point (the
+        // Require a raised landing all the way across the jump, or floor on from the ledge across the jump (the
         // stairs behind a courtyard's parapet), so a railing over a drop fails.
         // Something above the floor can still stop the jump, so it takes turns with the sidestep.
-        const LANDING: [f64; 6] = [1.5, 2.0, 3.0, 4.0, 5.0, 6.0];
-        let ledge_ahead = if !wp_slot.leapt && unit.kind == kind::SOLDIER && world.can_jump_ledge(unit) && world.corner_room(LEDGE_RAYS) {
-            let mut raised = |d: f64| {
-                let p = Vec3::new(pos.x + ux * d, pos.y, pos.z + uz * d);
-                world.corner_floor(p).filter(|f| f.y - pos.y > crate::movement::soldier::STEP_HEIGHT)
-            };
-            let deck = LANDING.into_iter().all(|d| raised(d).is_some());
-            let ledge = if deck { None } else { [0.75, 1.0, 1.25].into_iter().find_map(&mut raised) };
-            deck || ledge.is_some_and(|top| {
-                let reach = v8math::min(to_len, LANDING[5]);
-                floor_run(world, top, Vec3::new(pos.x + ux * reach, top.y, pos.z + uz * reach), f64::INFINITY, false).is_some()
-            })
-        } else { false };
-        if ledge_ahead {
+        if !wp_slot.leapt
+            && unit.kind == kind::SOLDIER
+            && world.can_jump_ledge(unit)
+            && ledge_ahead(world, pos, ux, uz)
+        {
             wp_slot.pressed = 0.0;
             wp_slot.leapt = true;
-            self.swbf2.as_mut().unwrap().set_jump_pending_directed(control, Vec3::new(ux, 0.0, uz));
+            self.swbf2
+                .as_mut()
+                .unwrap()
+                .set_jump_pending_directed(control, Vec3::new(ux, 0.0, uz));
             return;
         }
         wp_slot.leapt = false;

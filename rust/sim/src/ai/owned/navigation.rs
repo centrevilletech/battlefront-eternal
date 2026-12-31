@@ -1743,6 +1743,9 @@ impl Swbf2GotoWorld for ExternalWorld<'_> {
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
         super::walk::support(self.w, p, 0.65, 0.75)
     }
+    fn ledge_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::support(self.w, p, 1.25, 0.75)
+    }
     fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
         super::walk::support(self.w, p, 0.5, 8.)
     }
@@ -1940,6 +1943,9 @@ impl Swbf2GotoWorld for World<'_> {
     }
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
         super::walk::support(self.w, p, 0.65, 0.75)
+    }
+    fn ledge_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        super::walk::support(self.w, p, 1.25, 0.75)
     }
     fn corner_floor_below(&mut self, p: Vec3) -> Option<Vec3> {
         super::walk::support(self.w, p, 0.5, 8.)

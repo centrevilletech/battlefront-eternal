@@ -267,9 +267,20 @@ impl Swbf2GotoWorld for TestWorld {
         }
         if let Some(height) = self.ledge {
             let down = if self.stairs { v8math::max(p.x - 2.5, 0.0) * 0.6 } else { 0.0 };
-            return self.on_deck(p.x, p.z).then_some(Vec3::new(p.x, if p.x > 0.7 { height - down } else { 0.0 }, p.z));
+            let y = if p.x > 0.7 { height - down } else { 0.0 };
+            return (self.on_deck(p.x, p.z) && y - p.y <= 0.65 && p.y - y <= 0.75)
+                .then_some(Vec3::new(p.x, y, p.z));
         }
         self.step_floor(p)
+    }
+    fn ledge_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        if let Some(height) = self.ledge {
+            let down = if self.stairs { v8math::max(p.x - 2.5, 0.0) * 0.6 } else { 0.0 };
+            let y = if p.x > 0.7 { height - down } else { 0.0 };
+            return (self.on_deck(p.x, p.z) && y - p.y <= 1.25 && p.y - y <= 0.75)
+                .then_some(Vec3::new(p.x, y, p.z));
+        }
+        self.corner_floor(p)
     }
     fn step_floor(&mut self, p: Vec3) -> Option<Vec3> {
         if self.landing.is_some() && p.x > 5.0 {
@@ -4682,6 +4693,60 @@ fn reissuing_follow_for_the_same_live_target_preserves_the_walk_and_stall_clock(
     }
     assert!(h.failed, "repeated follow for the same live target must not reset the stall clock");
     assert_eq!(nav.control_status(h.control, Some(&unit)), 1.0);
+}
+
+#[test]
+fn an_enhanced_soldier_jumps_a_higher_or_sloped_foot_parapet_while_classic_does_not() {
+    let jumps = |enhanced: bool, height: f64, wall_contact: bool, pit: bool, stairs: bool| {
+        let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(81);
+        world.carrier = enhanced;
+        world.ledge = Some(height);
+        world.stairs = stairs;
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Route);
+        if pit {
+            world.pits.push([3.5, -1., 5.5, 1.]);
+        }
+        (0..30).any(|_| {
+            unit.soldier.as_mut().unwrap().avoidance = if wall_contact {
+                Some(Vec3::new(-1., 0., 0.))
+            } else {
+                None
+            };
+            unit.velocity = Vec3::new(0.4, 0.5, 0.0);
+            world.time += 1. / 60.;
+            nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world).jump
+        })
+    };
+    // Sloped-foot stall (no horizontal avoidance normal) before a parapet with stairs behind.
+    assert!(jumps(true, 0.6, false, false, true), "Enhanced jumps a sloped-foot parapet");
+    assert!(!jumps(false, 0.6, false, false, true), "Classic keeps sloped-foot courtyards");
+    assert!(!jumps(true, 0.6, false, true, true), "never jumps into a pit");
+    // Higher parapet (1.0 m > 0.65 m step probe, within jump height).
+    assert!(jumps(true, 1.0, true, false, true), "Enhanced jumps a 1.0 m parapet");
+    assert!(jumps(true, 1.0, false, false, true), "Enhanced jumps a 1.0 m sloped-foot parapet");
+    assert!(!jumps(false, 1.0, true, false, true), "Classic does not jump a 1.0 m parapet");
+}
+
+#[test]
+fn a_short_waypoint_does_not_hide_a_drop_beyond_a_parapet() {
+    let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(84);
+    world.carrier = true;
+    world.ledge = Some(1.0);
+    let mut unit = make_soldier(1, Vec3::default(), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(2.5, 0., 0.), GotoMode::Route);
+    assert!(nav.control_following(h.control));
+    world.pits.push([3.5, -1., 8., 1.]);
+    for _ in 0..30 {
+        world.time += 1. / 60.;
+        assert!(!nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world).jump);
+    }
 }
 
 #[test]
