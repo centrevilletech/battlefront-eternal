@@ -635,7 +635,7 @@ fn reload_clip_seconds(c: &Character, row: Row) -> f64 {
         .or(row.lower)
         .map_or(0., |i| c.clips[i].duration())
 }
-fn wrapped(angle: f64) -> f64 {
+pub(super) fn wrapped(angle: f64) -> f64 {
     angle.sin().atan2(angle.cos())
 }
 /// The mode a block names, or none when it names no mode.

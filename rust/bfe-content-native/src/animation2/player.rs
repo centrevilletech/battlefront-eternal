@@ -128,7 +128,7 @@ impl Feet {
     /// whether it is due. A quicker turn than the steps can follow drags them
     /// along, or the thighs would wind round under the hips.
     fn turned(offset: f64) -> (f64, Direction, bool) {
-        let yaw = offset.sin().atan2(offset.cos()).clamp(-MAX_TRAVEL_TURN, MAX_TRAVEL_TURN);
+        let yaw = super::state::wrapped(offset).clamp(-MAX_TRAVEL_TURN, MAX_TRAVEL_TURN);
         let side = if yaw > 0. { Direction::Right } else { Direction::Left };
         let turning = yaw > 0.25 * std::f64::consts::FRAC_PI_2
             || yaw < -0.45 * std::f64::consts::FRAC_PI_2;
@@ -146,7 +146,7 @@ impl Feet {
         if !self.gathering && !turning {
             return Some(yaw);
         }
-        let yaw = yaw * (1. - (7.5 * dt).min(1.));
+        let yaw = yaw * (1. - (7.5 * dt).clamp(0., 1.));
         self.gathering = yaw.abs() > 0.01;
         Some(yaw)
     }
@@ -159,7 +159,10 @@ impl Feet {
         let step = c.tables.step(&c.animation, s, self.step.as_ref().map_or(side, |t| t.side));
         if let Some((row, duration)) = step {
             if let Some(t) = &mut self.step {
-                yaw += t.rate * dt.min(duration - t.elapsed).max(0.);
+                let left = duration - t.elapsed;
+                if left > 0. {
+                    yaw += t.rate * if dt < left { dt } else { left };
+                }
                 t.elapsed += dt;
                 if t.elapsed + 1e-9 >= duration {
                     self.step = None;
