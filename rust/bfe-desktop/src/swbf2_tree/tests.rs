@@ -709,7 +709,8 @@ receipt = json.loads((root / ".prepare-swbf2.json").read_bytes())
 actual = products.inventory(root)
 prior = {key: products.listed(rows) for key, rows in receipt["outputs"].items()}
 print(json.dumps(sorted(key for key in set(prior) | set(actual)
-                        if not products.matches(prior.get(key), actual.get(key, [])))))
+                        if not products.matches(products.without_copies(prior.get(key)),
+                                                products.without_copies(actual.get(key, []))))))
 "#;
     let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
     let output = std::process::Command::new(python)
@@ -767,6 +768,60 @@ fn the_client_and_the_tools_leave_the_same_files_out_of_a_record() {
     if python.is_none() {
         eprintln!("no Python 3.11 here: only the client's side of this test ran");
     }
+}
+
+/// The KTX2 copies the tools' textures step makes after the core (tools/zero_textures2.py) never
+/// send a library back to preparation while no row lists them yet: the step was stopped. Only a
+/// copy beside a listed PNG passes, and a listed copy that is gone is recorded anew by the tools
+/// without a core step.
+#[test]
+fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
+    let python = python();
+    assert!(
+        python.is_some() || !(cfg!(target_os = "linux") && std::env::var_os("CI").is_some()),
+        "no Python 3.11 to run the preparation tools' side of this test"
+    );
+    let s = Scratch::new("copies");
+    let game = install(&s.join("game"));
+    const PNG: &str = "sides/qa/textures/silk.png";
+    const COPY: &str = "sides/qa/textures/silk.ktx2";
+    const LIST: &str = "sides/qa/textures/ktx2.json";
+    let copies = |dir: &Path| {
+        put(dir, COPY, b"copy");
+        put(dir, LIST, b"{}");
+    };
+    // (what, the record lists the copies, the change on disk, the client opens it, the tools keep the army)
+    type Case<'a> = (&'a str, bool, &'a dyn Fn(&Path), bool, bool);
+    let cases: [Case; 8] = [
+        ("the core alone", false, &|_| {}, true, true),
+        ("the copies are there, unlisted", false, &copies, true, true),
+        ("a stop between two copies", false, &|dir| put(dir, COPY, b"copy"), true, true),
+        ("the record lists the copies", true, &copies, true, true),
+        ("the listed copies are gone", true, &|_| {}, false, true),
+        ("a copy of no texture", false, &|dir| put(dir, "sides/qa/textures/own.ktx2", b"mine"), false, false),
+        ("another file beside the textures", false, &|dir| put(dir, "sides/qa/textures/silk.txt", b"mine"), false, false),
+        ("a list in a folder without textures", false, &|dir| put(dir, "common/textures/ktx2.json", b"{}"), false, false),
+    ];
+    for (number, (what, listed, change, plays, kept)) in cases.iter().enumerate() {
+        let dir = swbf2_dir(&s.join(&format!("tree-{number}")));
+        tree(&dir, &game, |fields| {
+            let rows = fields["outputs"]["side:qa"].as_array_mut().unwrap();
+            rows.push(json!([PNG, 3]));
+            if *listed {
+                rows.extend([json!([COPY, 4]), json!([LIST, 2])]);
+            }
+        });
+        put(&dir, PNG, b"png");
+        change(&dir);
+        assert_eq!(found(&dir, &game) == Swbf2Record::Complete, *plays, "{what}: the client's check");
+        if let Some(python) = &python {
+            let again = steps_the_tools_would_redo(python, &dir);
+            assert_eq!(again.is_empty(), *kept, "{what}: the tools would run {again:?} again");
+        }
+    }
+    // The textures of an optional pack or of the first-person folder are not the step's.
+    let listed = BTreeSet::from(["haze/zz1/textures/fog.png", "firstperson/textures/arm.png"]);
+    assert!(!texture_copy("haze/zz1/textures/fog.ktx2", &listed) && !texture_copy("firstperson/textures/arm.ktx2", &listed));
 }
 
 /// The tools' view of the optional packs of the tree `dir`: their list of pack folders and step

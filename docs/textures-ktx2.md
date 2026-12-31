@@ -22,6 +22,17 @@ It runs automatically at the end of an import:
   `--all-extracted`, it encodes every `maps/*/vehicles`.
 - `tools/zero_environment.py` encodes the `environment/textures` it wrote.
 
+A preparation (`tools/prepare.py`) leaves the copies to its optional `textures`
+step, which runs once the core steps are done and the game is playable
+(`BFE_TEXTURES_LATER`). For the 2005 game that step is
+`tools/zero_textures2.py`. It encodes one textures folder after another in a
+working folder, installs each whole with its `ktx2.json` last, and lists the
+copies in the receipt with the map, army, effects or common step that wrote
+their PNGs, as libraries whose core steps encoded their own list them. A run
+that was stopped goes on with the folders that are left. An unlisted copy
+beside its PNG never makes a core step run again, and a core step that does
+run again keeps a folder's copies only while its PNGs stay the same.
+
 In the extractors a missing encoder, or any error, only prints a warning. The
 extraction never fails over compression. If you call an export function
 directly from Python (for example `extract_side`, as in `docs/ai-heroes.md`),

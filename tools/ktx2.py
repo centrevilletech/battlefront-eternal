@@ -437,10 +437,12 @@ def count(n, one, many=None):
     return f"{n} {one if n == 1 else many or one + 's'}"
 
 
-def encode(paths=None, force=False, jobs=None, log=print):
+def encode(paths=None, force=False, jobs=None, log=print, finished=None):
     """Encode the PNGs in the textures directories at or under `paths`
     (default: every pack under public/). Returns a summary, or None when
-    there is no encoder."""
+    there is no encoder. finished(directory) is called as each directory's
+    copies and manifest are written, one at a time; the directories are then
+    encoded in order, so a stopped run has whole ones behind it."""
     encoder, problem = find_encoder()
     if encoder is None:
         log(f"ktx2: warning: {problem}. Skipping KTX2 compression; the game loads the PNGs. "
@@ -453,13 +455,17 @@ def encode(paths=None, force=False, jobs=None, log=print):
     jobs = max(1, jobs or os.cpu_count() or 1)
     folders = [survey(directory, encoder, force) for directory in directories]
     # Largest first, so no big texture is left running alone at the end.
-    work = sorted((job for folder in folders for job in folder.jobs), key=lambda j: j.width * j.height, reverse=True)
+    order = {folder: at for at, folder in enumerate(folders)} if finished else {}
+    work = sorted((job for folder in folders for job in folder.jobs),
+                  key=lambda j: (order.get(j.folder, 0), -j.width * j.height))
     log(f"ktx2: {len(work)} to encode in {count(len(folders), 'directory', 'directories')} "
         f"with {encoder.description} ({jobs} jobs)")
     for folder in folders:
         folder.pending = len(folder.jobs)
         if not folder.pending:
             finish(folder, encoder, log)
+            if finished:
+                finished(folder.path)
     pool = ThreadPoolExecutor(jobs)
     try:
         for future in as_completed([pool.submit(encode_one, encoder, job) for job in work]):
@@ -475,6 +481,8 @@ def encode(paths=None, force=False, jobs=None, log=print):
             folder.pending -= 1
             if not folder.pending:
                 finish(folder, encoder, log)
+                if finished:
+                    finished(folder.path)
     finally:
         # On Ctrl-C, don't start the queued encodes; finished directories
         # already have their manifests.

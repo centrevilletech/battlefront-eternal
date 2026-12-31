@@ -1138,6 +1138,26 @@ pub(crate) fn optional_pack(path: &str) -> bool {
     path.split_once('/').is_some_and(|(top, _)| OPTIONAL_PACKS.contains(&top))
 }
 
+/// Whether an unlisted file is a KTX2 copy of a listed texture of a map, army, effect pack or the
+/// shared step: a `.ktx2` beside its PNG, or the encoder's list beside listed textures. The tools'
+/// `textures` step makes them after the core and lists them with the step that wrote the PNGs once
+/// it ends (tools/zero_textures2.py), so one stopped before that leaves them unlisted. The game
+/// loads the PNGs without them. The tools' side is `texture_copies` in tools/zero_outputs2.py.
+fn texture_copy(path: &str, listed: &BTreeSet<&str>) -> bool {
+    let Some((folder, name)) = path.rsplit_once('/') else { return false };
+    if !folder.ends_with("/textures") || !["maps/", "sides/", "common/"].iter().any(|top| folder.starts_with(top)) {
+        return false;
+    }
+    if name == "ktx2.json" {
+        let inside = format!("{folder}/");
+        return listed
+            .range(inside.as_str()..)
+            .take_while(|rel| rel.starts_with(&inside))
+            .any(|rel| rel.ends_with(".png") && !rel[inside.len()..].contains('/'));
+    }
+    path.strip_suffix(".ktx2").is_some_and(|stem| listed.contains(format!("{stem}.png").as_str()))
+}
+
 /// A path inside the tree that can be prepared content: safe, and not the tree's machinery.
 fn content_path_ok(path: &str) -> bool {
     match safe_path(path, false) {
@@ -1413,7 +1433,9 @@ fn all_products_listed(ops: &Ops, root: &Path, relative: &str, expected: &BTreeS
         }
         let listed = match kind {
             // A leftover still needs a preparation pass. It is never an expected product.
-            Kind::File => !publication_file(&path) && expected.contains(path.as_str()),
+            Kind::File => {
+                !publication_file(&path) && (expected.contains(path.as_str()) || texture_copy(&path, expected))
+            }
             Kind::Dir => all_products_listed(ops, root, &path, expected)?,
             _ => false,
         };
