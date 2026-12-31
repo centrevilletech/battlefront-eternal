@@ -211,8 +211,8 @@ pub fn save_book(user_data: &Path, book: &PaceBook) {
 /// seconds above times what its steps took with those tools against the ones before, both run side by side
 /// at the same moment on 4 and 8 cores of a loaded build box. The 2004 textures step now encodes every pack
 /// after the core, an encoder per core (193 s on 4 cores, 52 s on 8: about 12 s on 50 threads, `thread_power` 1). The 2005
-/// core steps start armies, maps, the shared step, then the effect packs. Their times were measured while
-/// they still encoded their own textures: the 2005 textures step has no row, or a plan would count that twice.
+/// core steps start armies, maps, the shared step, then the effect packs. The first three timings
+/// include their encoders. `base` splits off that work before counting the separate textures step.
 const REFERENCE: &[(&str, f64, f64, f64)] = &[
     ("swbf1:catalog", 15.3 * 0.36, 1.0, 0.),
     ("swbf1:side", 4.6 * 0.26, 6.0, 0.),
@@ -230,8 +230,23 @@ const REFERENCE: &[(&str, f64, f64, f64)] = &[
     ("swbf2:common", 90.1 * 0.55, 1.0, 0.),
     ("swbf2:effects", 53.8 * 0.26, 24.0, 0.),
     ("swbf2:audio", 22.7, 12.0, FIRST_SOUND_FLOOR * SOUND_NOW_2005),
+    ("swbf2:textures", TEXTURES_2005, 1.0, 0.),
     ("swbf2:sound", 28.3 * SOUND_CHECK_NOW, 1.0, 0.),
 ];
+
+// On four cores the 2005 core took 213.8 s, then two encoders took 404 s beside
+// sound. With four encoders that is about half the combined time.
+// Apply that ratio to the historical four-core measurement. That preparation
+// run took 570 s at 604 M steps/s, scaled by the November tool changes below.
+const ENCODER_WORK_2005: f64 = 404. * 2. / 213.8;
+const TEXTURES_2005: f64 = 570. * (210.6 / 582.4) * (ENCODER_WORK_2005 / (4. + ENCODER_WORK_2005))
+    * (604. / REFERENCE_SCORE) * (4. / REFERENCE_THREADS);
+
+// Extra cores help the encoders more than they help the archive readers.
+fn extraction_share(cores: f64) -> f64 {
+    cores / (cores + ENCODER_WORK_2005)
+}
+
 /// The 2005 game's sound check since 3 Dec 2026 (it asks after each prepared sound file once, and opens
 /// a sound bank once): 11.4 s where the tools before took 20.9 s, the same whole library on one build box.
 const SOUND_CHECK_NOW: f64 = 11.4 / 20.9;
@@ -343,7 +358,7 @@ fn thread_power(kind: &str) -> f64 {
     match kind {
         "swbf1:catalog" | "swbf1:catalog-update" | "swbf1:environment" => 0.,
         // An encoder per core since the core steps leave every pack's textures to it.
-        "swbf1:textures" => 1.,
+        "swbf1:textures" | "swbf2:textures" => 1.,
         "swbf1:map" => 0.575,
         "swbf1:side" => 0.55,
         "swbf1:common" => 0.36,
@@ -382,7 +397,9 @@ fn waits_for(kind: &str) -> &'static [&'static str] {
         "swbf1:hud" => &["swbf1:shell"],
         "swbf1:audio" => &["swbf1:catalog-update"],
         "swbf1:textures" | "swbf1:sound" | "swbf2:sound" => &["*"],
-        "swbf2:audio" | "swbf2:textures" => &["swbf2:map", "swbf2:effects", "swbf2:side", "swbf2:common"],
+        "swbf2:audio" => &["swbf2:map", "swbf2:effects", "swbf2:side", "swbf2:common"],
+        // Queued last. On small computers the encoders wait until the final sound banks release cores.
+        "swbf2:textures" => &["swbf2:map", "swbf2:effects", "swbf2:side", "swbf2:common", "swbf2:audio"],
         _ => &[],
     }
 }
@@ -441,7 +458,11 @@ fn base(kind: &str, book: &PaceBook, computer: Computer, workers: f64, sound_mb:
         }
     } else {
         // (The tests hold the paces to what was measured on Linux, whatever system runs them.)
-        let scale = speed * spread * system_scale(kind, cfg!(all(windows, not(test))));
+        let share = match kind {
+            "swbf2:map" | "swbf2:side" | "swbf2:common" => extraction_share(computer.cores.max(1.)),
+            _ => 1.,
+        };
+        let scale = speed * spread * system_scale(kind, cfg!(all(windows, not(test)))) * share;
         KindPace { seconds: reference.seconds * scale, together, first: reference.first * scale, mid: 0. }
     };
     match book.kinds.get(kind) {
@@ -803,9 +824,11 @@ fn plan_steps(family: GameFamily, counts: &Value, enhanced_sound: bool, core_fir
 pub fn learn(book: &mut PaceBook, snapshot: &PrepareSnapshot, family: GameFamily) {
     book.sound_tools = SOUND_TOOLS;
     book.separate_textures_2005 = true;
-    // Updating a few maps can reuse almost all of the old library's compressed copies.
-    // A fast scan of those folders says little about the time to encode a whole game.
-    let partial_textures = family == GameFamily::Swbf2 && snapshot.steps.iter().any(|s| s.cached && s.id.starts_with("map:"));
+    // Even an update of every map can reuse compressed copies from the previous library.
+    // A scan of those folders says little about the time to encode a whole game.
+    let partial_textures = family == GameFamily::Swbf2 && snapshot.steps.iter().any(|s| {
+        s.cached && (s.id.starts_with("map:") || s.id.starts_with("side:") || s.id == "common")
+    });
     let heavy = heavy_sound(snapshot, family);
     let mut runs: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
     let mut spans: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
@@ -1017,11 +1040,35 @@ mod tests {
         learn(&mut book, &snap, GameFamily::Swbf2);
         save_book(&folder, &book);
         assert_eq!(load_book(&folder), book);
-        snap.steps[0].cached = true;
         snap.steps[1].seconds = Some(1.);
-        learn(&mut book, &snap, GameFamily::Swbf2);
-        assert_eq!(book.kinds["swbf2:textures"].seconds, 80.);
+        for cached in ["map:geo1", "side:rep", "common"] {
+            let mut kept = step(cached, "done", None, None);
+            kept.cached = true;
+            snap.steps.push(kept);
+            learn(&mut book, &snap, GameFamily::Swbf2);
+            assert_eq!(book.kinds["swbf2:textures"].seconds, 80.);
+            snap.steps.pop();
+        }
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn battlefront_ii_times_compression_only_when_it_will_run() {
+        let counts = serde_json::json!({"maps": 24, "sides": 12, "sublevels": 35});
+        let family = GameFamily::Swbf2;
+        let mut book = PaceBook::default();
+        let core = core_plan(family, &counts, &book, PC, 4.);
+        let textures = base("swbf2:textures", &book, PC, 4., 0.).seconds;
+        assert!(textures > 0.);
+        assert!((plan(family, &counts, false, &book, PC, 4.) - core - textures).abs() < 1e-6);
+        let mut snap = create_snapshot();
+        snap.steps = vec![step("textures", "pending", None, None)];
+        assert!((estimate(&snap, family, &book, PC, 0.).left - textures).abs() < 1e-6);
+        snap.steps[0].status = "off".into();
+        assert_eq!(estimate(&snap, family, &book, PC, 0.).left, 0.);
+        book.kinds.insert("swbf2:textures".into(), KindPace { seconds: 90., together: 1., first: 0., mid: 0. });
+        assert_eq!(core_plan(family, &counts, &book, PC, 4.), core);
+        assert!((plan(family, &counts, false, &book, PC, 4.) - core - 90.).abs() < 1e-6);
     }
 
     #[test]
@@ -1055,10 +1102,12 @@ mod tests {
             ("swbf1:hud", 53.9 * 0.1 / 26.3),
             ("swbf1:map", 59.6 * 0.27),
             ("swbf1:side", 11.5 * 0.26),
-            ("swbf2:map", 31.6 * 0.4),
+            // Remove the share now counted by the separate texture step. The whole-game
+            // checks below still use the original measurements including compression.
+            ("swbf2:map", 31.6 * 0.4 * extraction_share(4.)),
             ("swbf2:effects", 20.2 * 0.26),
-            ("swbf2:common", 43.2 * 0.55),
-            ("swbf2:side", 11.1),
+            ("swbf2:common", 43.2 * 0.55 * extraction_share(4.)),
+            ("swbf2:side", 11.1 * extraction_share(4.)),
         ] {
             assert!((pace(kind).seconds - took).abs() < took * 0.15, "{kind}: {:?}", pace(kind));
         }
