@@ -1130,6 +1130,41 @@ fn same_animation(a: Option<&Clips>, b: Option<&Clips>) -> bool {
         })
 }
 
+/// Debris declarations leave the pilot's control section active. Later classes
+/// can still set the view without making a chunk's geometry part of the hull.
+fn flyer_pilot_settings(unit: &Value, pairs: &[(String, String)], settings: &mut Object) {
+    if !pairs.iter().any(|(k, _)| resolve(k) == "ChunkSection") {
+        return;
+    }
+    let mut apply = |key: String, value: &str| {
+        if matches!(key.as_str(),
+            "EyePointOffset" | "TrackCenter" | "TrackOffset" | "TiltValue" | "FirstPersonFOV" | "ThirdPersonFOV"
+            | "AimTension" | "MoveTension" | "MoveTensionX" | "MoveTensionY" | "MoveTensionZ"
+        ) {
+            settings.set(Rc::from(key), text(value));
+        }
+    };
+    if let Some(sections) = unit.get("vehicleSections").and_then(Value::as_array).filter(|s| !s.is_empty()) {
+        for section in sections {
+            if section.get("kind").and_then(Value::as_str) == Some("chassis") {
+                for (key, value) in pairs_of(section) {
+                    apply(resolve(&key), &value);
+                }
+            }
+        }
+    } else {
+        let mut body = true;
+        for (raw_key, value) in pairs {
+            let key = resolve(raw_key);
+            if key == "ControlSection" || key.eq_ignore_ascii_case("FlyerSection") || key.eq_ignore_ascii_case("TurretSection") {
+                body = value.eq_ignore_ascii_case("BODY");
+            } else if body {
+                apply(key, value);
+            }
+        }
+    }
+}
+
 fn class_record(
     name: &str,
     unit: &Value,
@@ -1149,8 +1184,11 @@ fn class_record(
         _ => return None,
     };
     let pairs = pairs_of(unit);
-    let seats = seats(&pairs);
-    let body = seats.first()?;
+    let mut seats = seats(&pairs);
+    let body = seats.first_mut()?;
+    if base == "flyer" {
+        flyer_pilot_settings(unit, &pairs, &mut body.settings);
+    }
     let model = class
         .model
         .clone()
@@ -1519,6 +1557,26 @@ mod tests {
             ("SpawnPointCount", "1"), ("SpawnPointLocation", "2 0 3 90"), ("SpawnPointLocation", "5 0 0 45"),
         ])).unwrap();
         assert_eq!(post.get("spawnPoints").unwrap().as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_ground_flyers_pilot_camera_survives_debris_sections() {
+        let unit = crate::json::parse(r#"{"base":"flyer","properties":[
+            ["ControlSection","BODY"],["TrackCenter","0 1 0"],["WeaponName","gun"],
+            ["ChunkSection","wing"],["GeometryName","piece"],["EyePointOffset","0 3 2"],
+            ["TrackCenter","0 4 -8"],["TrackOffset","0 2 6"],["MoveTensionZ","4.25"],
+            ["ControlSection","rear"],["TrackCenter","0 0 1"]
+        ],"weapons":[{"class":"gun"}]}"#).unwrap();
+        let craft = class_record("craft", &unit, &Swbf2VehicleClass::default(), &Swbf2VehiclePack::default(),
+            None, None, &mut Vec::new(), true).unwrap().record;
+        let pilot = craft.get("seats").unwrap().at(0).unwrap();
+        let view = pilot.get("settings").unwrap();
+        assert_eq!(view.get("TrackCenter").and_then(Value::as_str), Some("0 4 -8"));
+        assert_eq!(view.get("TrackOffset").and_then(Value::as_str), Some("0 2 6"));
+        assert_eq!(view.get("EyePointOffset").and_then(Value::as_str), Some("0 3 2"));
+        assert_eq!(view.get("MoveTensionZ").and_then(Value::as_str), Some("4.25"));
+        assert_eq!(craft.get("model").and_then(Value::as_str), Some("craft"));
+        assert_eq!(pilot.get("weapons").unwrap().as_array().unwrap().len(), 1);
     }
 
     #[test]
