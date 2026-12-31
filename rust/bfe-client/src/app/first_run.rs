@@ -1,5 +1,6 @@
 //! First-run choices and preflight checks: whether to ask before preparing,
 //! checks of a chosen copy, and the setup screen's state text.
+use super::text_language::caption;
 use super::settings::{
     application_resources, current_arch_str, current_platform_str, AppSettingsStore,
 };
@@ -466,11 +467,26 @@ impl Setup {
         } else if self.enhanced_sound && self.finish_first {
             "Resample and sharpen the original sound for modern speakers. PLAY NOW starts the game before it is finished."
         } else if self.enhanced_sound {
-            "Made while you are in the menus, and paused during battles. You hear the Classic sound until it is ready."
+            "Made while you are in the menus, and paused during battles. You hear the Classic Sound until it is ready."
         } else {
-            "The game plays the Classic sound. You can add Enhanced Sound later in YOUR GAME CONTENT."
+            "The game plays the Classic Sound. You can add Enhanced Sound later in YOUR GAME CONTENT."
         };
-        SetupSound { action, checked: self.enhanced_sound, description: description.into() }
+        SetupSound { action, checked: self.enhanced_sound, description: caption(description).into() }
+    }
+    /// What a first preparation does, in the menu's language. No time is promised before it runs:
+    /// the plan knows the cores but not a slow drive or what else is busy, while the next screen
+    /// measures its own pace.
+    fn first_words(&self, second: bool) -> String {
+        let later = if self.finish_first {
+            "PLAY NOW appears as soon as the maps, armies and menus are ready."
+        } else {
+            still_to_come(second, self.enhanced_sound)
+        };
+        [
+            "Battlefront Eternal prepares the maps, armies and menus first. How long this takes depends on your computer: the next screen shows the time left.",
+            later,
+            "Your installation stays unchanged.",
+        ].map(caption).join(" ")
     }
     /// The bytes a preparation of `family` is expected to write.
     pub fn expected_bytes(&self, family: bfe_family::GameFamily) -> f64 {
@@ -964,9 +980,7 @@ impl Setup {
         if !failed && !unchecked {
             if let Some(check) = &self.check {
                 if check["counts"].is_object() && !self.resume {
-                    let seconds = self.expected_seconds(bfe_family::GameFamily::Swbf1);
-                    v.detail = format!("{} Your installation stays unchanged.",
-                        if self.finish_first { whole_time(seconds) } else { format!("{} The rest is made while you are in the menus.", time_to_play(seconds)) });
+                    v.detail = self.first_words(false);
                 }
             }
         }
@@ -1211,14 +1225,6 @@ impl Setup {
         } else if failed && preparing.is_empty() {
             "Battlefront Eternal looked at the game before converting anything, and found what would stop it. Nothing was changed.".into()
         } else {
-            // A run that continues or updates does part of the work: a whole preparation's time
-            // is not its time, so none is said.
-            let counted = if self.resume { 0 } else if self.finish_first { preparing.len() } else { 1 };
-            let seconds: f64 = preparing.iter().take(counted).map(|(family, _)| self.expected_seconds(*family)).sum();
-            let time = if seconds <= 0. { String::new() } else if self.finish_first { format!(" {}", whole_time(seconds)) } else { format!(" {}", time_to_play(seconds)) };
-            let later = if self.finish_first {
-                "PLAY NOW appears as soon as the maps, armies and menus are ready."
-            } else if plural { "The second game and the rest are made while you are in the menus." } else { "The rest is made while you are in the menus." };
             let mut text = if update {
                 format!(
                     "This version of Battlefront Eternal prepares some of {} files anew. This happens once, now. The rest of your prepared files is kept, and nothing is changed in your game folder{}.",
@@ -1226,9 +1232,9 @@ impl Setup {
                     if plural { "s" } else { "" }
                 )
             } else if self.resume {
-                "Battlefront Eternal keeps the files already prepared. Nothing is changed in your game folder.".into()
+                caption("Battlefront Eternal keeps the files already prepared. Nothing is changed in your game folder.").into()
             } else {
-                format!("Battlefront Eternal prepares the maps, armies and menus first.{time} {later} Your installation stays unchanged.")
+                self.first_words(plural)
             };
             if failed {
                 let broken = if s1 == Some("bad") { Swbf1 } else { Swbf2 };
@@ -1676,7 +1682,7 @@ pub fn starting_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupView
 }
 
 /// The preparing screen once the core is done: the game plays, the optional work can wait.
-pub const READY_DETAIL: &str = "The battlefields, armies and menus are prepared. The Enhanced sound is still being made: the game plays its original sound until it is done.";
+pub const READY_DETAIL: &str = "The battlefields, armies and menus are prepared. Enhanced Sound is still being made: you hear the Classic Sound until it is done.";
 /// The line under the progress once the core is done.
 pub const READY_HELP: &str = "PLAY NOW starts the game now. What is left is finished later, and nothing prepared is lost.";
 /// What to do when the run is slow or silent and the game can already play.
@@ -1856,18 +1862,22 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
                 progress.phases[4] = 3;
             }
         }
-        v.title = format!("{} {}", if queue.updating { "UPDATING" } else { "PREPARING" }, game_name(queue.running).to_uppercase());
+        v.title = caption(if queue.updating { UPDATING_TITLE } else { PREPARING_TITLE })
+            .replace("{game}", &game_name(queue.running).to_uppercase());
         v.detail = if queue.updating {
-            UPDATING_DETAIL
-        } else if snapshot.enhanced_sound {
-            "The game opens as soon as the maps, armies and menus are ready. The rest is made while you are in the menus. You hear the Classic sound until the Enhanced Sound is there."
+            UPDATING_DETAIL.into()
         } else {
-            "The game opens as soon as the maps, armies and menus are ready. The rest is made while you are in the menus. Enhanced Sound is off."
-        }.into();
+            let second = queue.next.iter().any(|(family, ..)| !queue.here.contains(family));
+            [
+                "The game opens as soon as the maps, armies and menus are ready.",
+                still_to_come(second, snapshot.enhanced_sound),
+                if snapshot.enhanced_sound { "You hear the Classic Sound until the Enhanced Sound is ready." } else { "Enhanced Sound is off." },
+            ].map(caption).join(" ")
+        };
         v.facts.push(fact(queue.running, running_now, ""));
         for (family, _, _) in &queue.next {
-            let when = if queue.here.contains(family) { "Next" } else { "Next, while you are in the menus" };
-            v.facts.push(fact(*family, when.into(), "busy"));
+            let when = if queue.here.contains(family) { "Right after this one" } else { "Next, while you are in the menus" };
+            v.facts.push(fact(*family, caption(when).into(), "busy"));
         }
         return v;
     }
@@ -1883,7 +1893,7 @@ pub fn preparing_view(snapshot: &PrepareSnapshot, queue: &PrepQueue) -> SetupVie
         v.detail = if snapshot.enhanced_sound {
             "Preparing the game's own files for this engine: maps, armies, sound and movies. This happens once. Nothing is changed in your game folder."
         } else {
-            "Preparing the game's own files for this engine: maps, armies and movies. This happens once. Nothing is changed in your game folder. The Enhanced sound is off: you can add it later."
+            "Preparing the game's own files for this engine: maps, armies and movies. This happens once. Nothing is changed in your game folder. Enhanced Sound is off: you can add it later."
         }
         .into();
         if queue.updating {
@@ -2034,9 +2044,9 @@ fn progress_view_with(
         "PREPARING YOUR BATTLEFRONT"
     }
     .into();
-    v.detail = if snapshot.enhanced_sound {"Preparing maps, armies, sound and movies from your copy. This happens once."} else {"Preparing maps, armies and movies from your copy. This happens once. The Enhanced sound is off: you can add it later."}.into();
+    v.detail = if snapshot.enhanced_sound {"Preparing maps, armies, sound and movies from your copy. This happens once."} else {"Preparing maps, armies and movies from your copy. This happens once. Enhanced Sound is off: you can add it later."}.into();
     if snapshot.playable {
-        v.detail=if snapshot.enhanced_sound {"Every battlefield is in. Now the HUD, the enhanced sound, textures and the menu movies."}else{"Every battlefield is in. Now the HUD, textures and the menu movies."}.into();
+        v.detail=if snapshot.enhanced_sound {"Every battlefield is in. Now the HUD, Enhanced Sound, textures and the menu movies."}else{"Every battlefield is in. Now the HUD, textures and the menu movies."}.into();
     }
     let Work { fraction, left, over, known, elapsed, running, overrun, measured, .. } = work(snapshot, family, book);
     // A run that ended with failed steps did not do all its work: the bar shows the share of the
@@ -2193,18 +2203,17 @@ fn phase(key: &str) -> &str {
     }
 }
 
-/// The time of the whole preparation, for a computer that finishes it before the menus.
-fn whole_time(seconds: f64) -> String {
-    let time = clock(seconds);
-    let about = if time == "under a minute" { "" } else { "about " };
-    format!("This happens once and takes {about}{time} on this computer.")
-}
+const PREPARING_TITLE: &str = "PREPARING {game}";
+const UPDATING_TITLE: &str = "UPDATING {game}";
 
-fn time_to_play(seconds: f64) -> String {
-    let cores = super::pace::computer().cores as u32;
-    let time = clock(seconds);
-    let about = if time == "under a minute" { "" } else { "about " };
-    format!("With {cores} processor cores, you can play in {about}{time}.")
+/// What the menus still make after the core, and when.
+fn still_to_come(second_game: bool, sound: bool) -> &'static str {
+    match (second_game, sound) {
+        (true, true) => "The second game, Enhanced Sound, textures and movies follow only while you are in the menus, and pause during battles.",
+        (true, false) => "The second game, textures and movies follow only while you are in the menus, and pause during battles.",
+        (false, true) => "Enhanced Sound, textures and movies follow only while you are in the menus, and pause during battles.",
+        (false, false) => "Textures and movies follow only while you are in the menus, and pause during battles.",
+    }
 }
 
 /// A time left in words: "about 12 min left", or "under a minute left" (never "about under a
@@ -2652,13 +2661,6 @@ mod tests {
     }
 
     #[test]
-    fn the_found_card_says_what_decides_its_time() {
-        let cores = super::super::pace::computer().cores as u32;
-        assert_eq!(time_to_play(600.), format!("With {cores} processor cores, you can play in about 10 min."));
-        assert!(time_to_play(20.).ends_with("in under a minute."));
-    }
-
-    #[test]
     fn the_running_game_says_its_time_left_from_the_first_second() {
         let snapshot = bfe_desktop::prepare::create_snapshot();
         let queue = PrepQueue { expected: 17. * 60., ..Default::default() };
@@ -2750,8 +2752,28 @@ mod tests {
         assert!(page.actions().iter().any(|(label, action)| label == "OPEN LOG FOLDER" && matches!(action, Action::OpenLogs)));
     }
 
+    /// Text looked up after a name or a number went in never matches: these are looked up whole.
     #[test]
-    fn the_first_estimate_is_time_to_play_even_with_both_games_and_enhanced_sound() {
+    fn the_first_starts_sentences_are_in_both_other_languages() {
+        let tables = [include_str!("catalogue-fr.json"), include_str!("catalogue-de.json")]
+            .map(|text| serde_json::from_str::<Value>(text).unwrap());
+        let mut said = vec![UPDATING_TITLE, PREPARING_TITLE, super::super::sound_stage::LEFT_OUT, super::super::sound_stage::LEFT_OUT_SLOW];
+        said.extend([(true, true), (true, false), (false, true), (false, false)].map(|(second, sound)| still_to_come(second, sound)));
+        let mut setup = Setup::missing(false);
+        for (first, sound, resume) in [(true, true, false), (false, true, false), (false, false, false), (false, true, true)] {
+            (setup.finish_first, setup.enhanced_sound, setup.resume) = (first, sound, resume);
+            let words = setup.sound_option(0).description;
+            assert!(tables.iter().all(|table| table[&words].is_string()), "{words}");
+            for sentence in setup.first_words(true).split_inclusive(". ") {
+                let sentence = sentence.trim();
+                assert!(tables.iter().all(|table| table.as_object().unwrap().keys().any(|key| key.contains(sentence))), "{sentence}");
+            }
+        }
+        assert!(said.iter().all(|words| tables.iter().all(|table| table[*words].is_string())), "{said:?}");
+    }
+
+    #[test]
+    fn the_first_page_names_what_follows_and_promises_no_time() {
         use bfe_family::GameFamily::{Swbf1, Swbf2};
         let mut setup = Setup::missing(false);
         setup.finish_first = false;
@@ -2765,8 +2787,8 @@ mod tests {
         setup.check2 = Some(report.clone());
         let first = setup.expected_seconds(Swbf1);
         let view = setup.view();
-        assert!(view.detail.contains(&time_to_play(first)), "{}", view.detail);
-        assert!(view.detail.contains("second game"));
+        assert!(first > 0. && !view.detail.contains(" min") && !view.detail.contains("cores"), "{}", view.detail);
+        assert!(view.detail.contains(still_to_come(true, true)), "{}", view.detail);
         assert!(view.sound.unwrap().description.contains("paused during battles"));
         for family in [Swbf1, Swbf2] {
             setup.enhanced_sound = true;
@@ -2776,12 +2798,11 @@ mod tests {
             assert_eq!(setup.expected_seconds(family), core);
             assert!(!setup.view().sound.unwrap().checked);
         }
-        // A small computer finishes everything first: the time of all of it, and nothing about the menus.
+        // A small computer finishes everything first: nothing about the menus.
         setup.finish_first = true;
         setup.enhanced_sound = true;
-        let all = plan_seconds(Swbf1, &report, true, &setup.book) + plan_seconds(Swbf2, &report, true, &setup.book);
         let view = setup.view();
-        assert!(view.detail.contains(&whole_time(all)) && view.detail.contains("PLAY NOW"), "{}", view.detail);
+        assert!(view.detail.contains("PLAY NOW") && !view.detail.contains(" min"), "{}", view.detail);
         assert!(!view.detail.contains("in the menus") && !view.sound.unwrap().description.contains("in the menus"));
     }
 
@@ -3248,7 +3269,7 @@ mod tests {
             let view = preparing_view(&snap, &queue);
             assert!(view.title.starts_with("PREPARING"));
             assert_eq!(view.actions, ["CANCEL"]);
-            assert!(view.detail.contains("Classic sound"));
+            assert!(view.detail.contains("Classic Sound") && view.detail.contains("second game"));
             let progress = view.progress.unwrap();
             assert!(!progress.numbers.contains("in all"));
             assert_eq!(progress.phases[4..], [PHASE_LATER; 3]);

@@ -694,7 +694,7 @@ impl ContentManager {
         let method = if target.is_beside_and_swap() {
             "Builds fresh in a temporary folder beside your current library and swaps it in only after every file verifies. Your current library stays untouched and playable if you cancel."
         } else if matches!(target, ReprepareTarget::AddSound(_)) {
-            "Adds Enhanced Sound to your existing prepared library without rebuilding maps or armies. Cancelling leaves your Classic sound playable."
+            "Adds Enhanced Sound to your existing prepared library without rebuilding maps or armies. Cancelling leaves your Classic Sound playable."
         } else if in_library_only {
             "Updates older Battlefront II (2005) gameplay files directly inside your prepared library without needing your original game folder. Takes a few seconds and keeps shared links safe."
         } else {
@@ -815,7 +815,7 @@ fn sound_status(enhanced: bool, pending: bool) -> &'static str {
     } else if pending {
         "Enhanced Sound pending"
     } else {
-        "Classic sound only"
+        "Classic Sound only"
     }
 }
 

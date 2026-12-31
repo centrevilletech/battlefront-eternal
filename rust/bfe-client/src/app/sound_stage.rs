@@ -19,11 +19,11 @@ pub const WIDTH_ENV: &str = "BFE_SOUND_WIDTH";
 /// and the next one leaves the Enhanced sound out.
 pub const FLOOR: f64 = 0.25;
 /// What the preparing screen says when the Enhanced sound was left out for this reason.
-pub const LEFT_OUT: &str = "This computer ran out of free memory while it made the Enhanced sound, so the game uses the Classic sound for now. Everything else is prepared as usual. You can add the Enhanced sound later from YOUR GAME CONTENT.";
+pub const LEFT_OUT: &str = "This computer ran out of free memory while it made the Enhanced Sound, so the game uses the Classic Sound for now. Everything else is prepared as usual. You can add Enhanced Sound later in YOUR GAME CONTENT.";
 
 /// What the preparing screen says when the Enhanced sound was left out because the last sound
 /// stage ran far past its time or stopped reporting, and was closed or cancelled meanwhile.
-pub const LEFT_OUT_SLOW: &str = "The Enhanced sound took far too long on this computer last time, so the game uses the Classic sound for now. Everything else is prepared as usual. You can add the Enhanced sound later from YOUR GAME CONTENT.";
+pub const LEFT_OUT_SLOW: &str = "The Enhanced Sound took far too long on this computer last time, so the game uses the Classic Sound for now. Everything else is prepared as usual. You can add Enhanced Sound later in YOUR GAME CONTENT.";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Record {

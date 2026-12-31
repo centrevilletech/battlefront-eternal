@@ -428,7 +428,7 @@ looks at the 2005 tree of the content folder. Either game prepared opens the
 main menu; the other is added from there (`add_game`), without a restart. The
 first-run screens say in words what was found and where ("Battlefront (2004)
 found in your Steam library. Battlefront II (2005) not found: that is fine, you
-can add it later from the main menu."), what happens next and about how long,
+can add it later from the main menu."), what happens next,
 and keep the folders behind SHOW FOLDERS. One PREPARE prepares every copy whose
 check passed, the 2004 game first, in one run: the preparing screen names the
 game, the games before and after it, what the player can do meanwhile and what
@@ -438,8 +438,8 @@ times (corrected by this computer's measured speed) with the time the work done
 took; the shown value counts down with the clock, eases to a lower estimate
 within seconds and holds still while a higher one stands: it never rises. A
 step that runs past its expected time is said to be taking longer than
-expected. The found card says what decides the time: this computer's processor
-and its cores.
+expected. The found card gives no time: the plan does not know a slow drive or
+what else the computer is doing.
 
 The time comes from this computer (`rust/bfe-client/src/app/pace.rs`). The
 client measures one core (a short integer loop) and counts the cores while it

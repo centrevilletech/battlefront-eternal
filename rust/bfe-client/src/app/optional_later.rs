@@ -565,7 +565,7 @@ impl Session {
         if snapshot.steps.iter().any(|step| step.id.starts_with("audio:") && step.status == "failed") {
             let name = super::games::game_name(family);
             self.notices.push_back(caption(
-                "Some {game} battles use the Classic sound because their Enhanced Sound could not be made. Choose ADD ENHANCED SOUND in YOUR GAME CONTENT to try again."
+                "Some {game} battles use the Classic Sound because their Enhanced Sound could not be made. Choose ADD ENHANCED SOUND in YOUR GAME CONTENT to try again."
             ).replace("{game}", name));
         }
     }
@@ -741,7 +741,7 @@ mod tests {
         }
         assert_eq!(session.notices.len(), 1);
         let message = &session.notices[0];
-        assert!(message.contains("2004") && message.contains("Classic sound"));
+        assert!(message.contains("2004") && message.contains("Classic Sound"));
         assert!(message.contains("ADD ENHANCED SOUND") && message.contains("YOUR GAME CONTENT"));
         std::fs::remove_dir_all(dir).unwrap();
     }

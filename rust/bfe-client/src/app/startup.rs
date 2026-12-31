@@ -1589,7 +1589,7 @@ print('@@{"event":"finished","complete":true,"playable":true}', flush=True)
         assert_eq!(queue.here, [Swbf2]);
         let view = preparing_view(latest, queue);
         assert!(view.title.starts_with("UPDATING") && view.actions == ["CANCEL"], "{} {:?}", view.title, view.actions);
-        assert_eq!(view.facts.last().unwrap().value, "Next");
+        assert_eq!(view.facts.last().unwrap().value, "Right after this one");
         drop(state);
         fs::remove_dir_all(root).unwrap();
     }
