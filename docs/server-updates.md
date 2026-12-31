@@ -29,7 +29,8 @@ for the launcher and reports when it is missing.
    `game/swbf1/GameData` and `game/swbf2/GameData`. The egg also recognises
    `retail/` and checks it first when **Retail Directory** is blank.
    For `retail/<game name>/GameData`, set **Retail Directory** to `retail`
-   (`BFE_RETAIL_DIR=retail`). The value `.` checks the server root and its
+   (`BFE_RETAIL_DIR=retail`). A value that selects the server root itself
+   (`.` or its full path) checks the server root and its
    immediate children first. Only if no game is found there does the
    updater also check the folders in `retail/`. Other explicit paths
    select just that installation or the folder containing both. Alternatively, on

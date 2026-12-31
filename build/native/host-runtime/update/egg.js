@@ -153,11 +153,14 @@ export class Egg {
     try {
       return { retail, families: await this.tool(pair, "families", retail) };
     } catch (error) {
-      // A dot still gives root installations priority. Only retry a clean
-      // miss, never an ambiguous installation or a tool or permission error.
+      // A setting that selects the server root (a dot, with or without a
+      // slash, or the root by its full path) still gives root installations
+      // priority. Only retry a clean miss, never an ambiguous installation
+      // or a tool or permission error. Other explicit folders are not redirected.
       const nested = path.join(retail, "retail");
-      if (this.env.BFE_RETAIL_DIR !== "." || error.code !== 1 ||
-          error.stderr?.trim() !== `No installation with GameData under ${fs.realpathSync(retail)}` ||
+      const root = fs.realpathSync(retail);
+      if (root !== fs.realpathSync(this.home) || error.code !== 1 ||
+          error.stderr?.trim() !== `No installation with GameData under ${root}` ||
           !fs.lstatSync(nested, { throwIfNoEntry: false })?.isDirectory()) throw error;
       return { retail: nested, families: await this.tool(pair, "families", nested) };
     }

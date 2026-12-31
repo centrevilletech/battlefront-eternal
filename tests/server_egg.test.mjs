@@ -300,7 +300,7 @@ function installGame(folder, archive) {
 
 const discovery = path.resolve("tools/prepare_server.py");
 
-for (const setting of [".", "", "retail"]) {
+for (const setting of [".", "./", "", "retail"]) {
   test(`retail setting '${setting}' finds nested uploads on boot and on an empty server repair`, async (t) => {
     const ctx = fixture(t, "swbf1,swbf2");
     installGame(path.join(ctx.retail, "First Game"), "mission.lvl");
@@ -319,6 +319,24 @@ for (const setting of [".", "", "retail"]) {
     assert.equal(await egg.maintain(), "current");
   });
 }
+
+test("the server root by its full path finds nested uploads like a dot", async (t) => {
+  const ctx = fixture(t, "swbf1,swbf2");
+  installGame(path.join(ctx.retail, "First Game"), "mission.lvl");
+  installGame(path.join(ctx.retail, "Second Game"), "ingame.lvl");
+  const legacy = path.join(ctx.home, "prepared");
+  fs.mkdirSync(legacy);
+  fs.writeFileSync(path.join(legacy, ".prepare.json"), "{}");
+  fs.writeFileSync(path.join(legacy, "ready"), "");
+  const egg = ctx.boot({ BFE_RETAIL_DIR: ctx.home, BFE_DATA_DIR: "prepared", TEST_DISCOVERY: discovery });
+  await egg.maintain();
+  assert.equal(egg.pairs.current.families, "swbf1,swbf2");
+  assert.equal(egg.pairs.current.library, "legacy");
+  ctx.feed = release(2, 2);
+  assert.equal(await egg.maintain(), "updated");
+  assert.notEqual(egg.pairs.current.library, "legacy");
+  assert.equal(await egg.maintain(), "current");
+});
 
 test("a dot respects an existing installation above retail", async (t) => {
   const ctx = fixture(t, "swbf2");
