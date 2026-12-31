@@ -2,7 +2,7 @@
 //! Both games share the stream reader and optional voice packs in `sound_data::streams`.
 
 use super::sound_data::streams::{append_variants, is_voice_stream, parse_stream_manifest, segment_source, VoicePack};
-use super::sound_data::{hash, key_hash, Prepared, SpaceBox, Swbf2HeroAudioClass};
+use super::sound_data::{hash, item_timers, key_hash, Prepared, SpaceBox, Swbf2HeroAudioClass};
 use audio::output::Output;
 use audio_control::acoustics::Room;
 use audio_control::engine::NONE;
@@ -1351,6 +1351,7 @@ struct SoundInputs {
     registry_classes: Vec<String>,
     registry_weapons: Vec<String>,
     registry_combat: Vec<(String, String)>,
+    registry_item_timers: Vec<Option<f64>>,
     // A 2005 auto turret round's wire definition id and its gun's class.
     registry_turret_guns: Vec<(usize, String)>,
     // The combat registry's size and the deployed definitions' paths after it.
@@ -1663,6 +1664,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         .definitions()
         .map(|(name, def)| (name.clone(), text(def.get("class")).to_string()))
         .collect();
+    let registry_item_timers = item_timers(&defs.registry);
     let registry_turret_guns = deployed_guns(&defs.registry);
     let registry_posts = defs.registry.posts.clone();
     let world_posts = parse_world_posts(world);
@@ -1753,6 +1755,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
         registry_classes,
         registry_weapons,
         registry_combat,
+        registry_item_timers,
         registry_turret_guns,
         registry_combat_count: defs.registry.combat.len(),
         registry_deployed: defs.registry.deployed.iter().map(|(path, _)| path.clone()).collect(),
@@ -3248,10 +3251,7 @@ impl SoundInputs {
             actor_classes,
             weapon_classes,
             combat_classes,
-            // No item fuses in a 2005 battle this release: its tick
-            // sound and rhythm have not been compared with the 2005
-            // game, so the scene is fed no timed items here.
-            item_timers: Vec::new(),
+            item_timers: self.registry_item_timers,
             turret_fire,
             combat_count: self.registry_combat_count,
             deployed: self.registry_deployed.clone(),
@@ -3339,6 +3339,23 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(deployed_guns(&registry), [(5, "inv_gun".into()), (4, "inv_other".into())]);
+    }
+
+    #[test]
+    fn timed_mines_carry_their_fuse_to_the_audio_scene() {
+        let parse = |s: &str| bfe_content::json::parse(s).unwrap();
+        let registry = bfe_content::registry::EntityRegistry {
+            combat: vec![
+                ("inv_bolt".into(), parse(r#"{"base":"bolt","LifeSpan":0.8}"#)),
+                ("inv_timebomb".into(), parse(r#"{"base":"mine","LifeSpan":5}"#)),
+                ("inv_landmine".into(), parse(r#"{"base":"mine","LifeSpan":60}"#)),
+                ("inv_detpack".into(), parse(r#"{"base":"mine"}"#)),
+            ],
+            deployed: vec![("inv_seismic".into(), parse(r#"{"base":"mine","LifeSpan":10}"#))],
+            ..Default::default()
+        };
+        // One-based, as the wire names them: only mines with a life tick.
+        assert_eq!(item_timers(&registry), [None, None, Some(5.), Some(60.), None, Some(10.)]);
     }
 
     fn flatten_section_class(tables: &[Value], section: &str, name: &str) -> Option<ClassProps> {
