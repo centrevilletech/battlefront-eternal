@@ -511,7 +511,7 @@ pub fn build(src: &HullSource, index: usize, id: crate::store::Ref<crate::gen::V
         id,
         flying,
         walking,
-        neutral_empty: src.swbf2 && !base.starts_with("command"),
+        neutral_empty: !base.starts_with("command"),
         creature,
         wheeled,
         repulsor,

@@ -99,3 +99,9 @@ fn pads(family: GameFamily, variable: &str, map: &str, side: &str) -> bool {
 fn a_captured_pad_sends_its_vehicle_for_the_new_side_2005() {
     assert!(["kas2", "nab2", "tat2", "geo1", "uta1", "yav1"].iter().any(|map| pads(GameFamily::Swbf2, "BFE_SWBF2_PREPARED", map, "cis")));
 }
+
+#[test]
+#[ignore = "requires prepared 2004 content in BFE_CONTENT_DIR"]
+fn a_captured_pad_sends_its_vehicle_for_the_new_side_2004() {
+    assert!(pads(GameFamily::Swbf1, "BFE_CONTENT_DIR", "nab2", "cis"));
+}

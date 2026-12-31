@@ -711,9 +711,6 @@ the AI phase facts: what is under his view).
 
 ## Provisional
 
-- `rust/sim` (`vehicles`): a Battlefront (2004) hull keeps the side it had while it is
-  empty. The original makes it neutral, as the Battlefront II rule here does
-  ([vehicles.md](vehicles.md), "Whose a vehicle is").
 - `rust/sim` (`vehicles`): `lastAttacker` keeps the last attributed damage
   (unattributed damage leaves it), so an environmental kill after a hit is
   credited to that attacker.

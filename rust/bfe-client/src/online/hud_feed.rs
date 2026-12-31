@@ -171,8 +171,8 @@ struct Hull {
     key: (u32, u32),
     class: usize,
     // A command vehicle is a post: empty, it stays its last crew's until
-    // another hull replaces it, as MobilePost keeps it. Any other goes back to
-    // the team it spawned for.
+    // another hull replaces it, as MobilePost keeps it. Any other is
+    // nobody's, as its record (`spawned`) says.
     command: bool,
     spawned: u8,
     // The seats taken, one bit each, the first of them with its rider's team

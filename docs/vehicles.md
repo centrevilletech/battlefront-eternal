@@ -436,8 +436,7 @@ changes:
   keeps the side it had.
 - A script may give an empty vehicle a side. It holds until the crew changes.
 
-An empty Battlefront (2004) vehicle is not neutral yet: it keeps the side it had, like a
-command post.
+Both games have this rule.
 
 `Vehicle.pad_team` is the side the pad sent it for, and never changes in its life.
 Three rules ask that instead: a bot takes an empty vehicle only from a pad of its own

@@ -109,7 +109,8 @@ impl Teams {
             let at = hud_model::TEAMS + team * T::WORDS;
             input[at + T::RELATION] = self.relation(receiver.own.team, team);
             input[at + T::LOCALS] = self.locals.get(team).copied().unwrap_or(false) as u8 as f64;
-            input[at + T::TICKETS] = tickets.get(team).map_or(f64::INFINITY, |row| row[0]);
+            // Nobody's vehicles belong to no army that could run out of soldiers and be shown in full.
+            input[at + T::TICKETS] = tickets.get(team).filter(|_| team != 0).map_or(f64::INFINITY, |row| row[0]);
             // Let RadarUnits count living soldiers from its current unit bank.
             input[at + T::LIVING] = f64::NAN;
         }
