@@ -97,6 +97,8 @@ Locomotion clips (flag bit 0) carry their travel on `DummyRoot`. The travel over
 
 The turn clips do not rotate the root. They are a foot shuffle that starts and ends in the idle stance, so the body yaw has to be turned in code while they play.
 
+In Battlefront II after Preview 508, standing and crouched soldiers keep their feet planted until the aim moves more than 40.5 degrees left or 22.5 degrees right of the feet. The appropriate `turnleft` or `turnright` clip carries the feet 0.2 radians past the aim at the start of the step. After a second of stationary crouch, `crouch_idle_takeknee_lower` can replace the legs under the current weapon idle. A step starts the wait again. The 2004 game has separate turn limits for each posture and no timed kneel.
+
 The banks key tracks by bone name, so one bank serves every body with those bones. Bodies don't all list them in the same order: the ARC trooper's skeleton has the clone trooper's 25 bones in a different order, so tracks are matched to bones by name.
 
 ## Entity classes (`entc`)

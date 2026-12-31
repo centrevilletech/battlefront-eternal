@@ -180,6 +180,8 @@ pub struct State {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Motion {
     Idle,
+    Turn,
+    Kneel,
     Walk,
     Run,
     Sprint,
@@ -200,8 +202,10 @@ enum Motion {
     Death,
     HeroDefeat,
 }
-const MOTIONS: [Motion; 20] = [
+const MOTIONS: [Motion; 22] = [
     Motion::Idle,
+    Motion::Turn,
+    Motion::Kneel,
     Motion::Walk,
     Motion::Run,
     Motion::Sprint,
@@ -311,6 +315,8 @@ fn names(m: Motion, d: Direction, crouch: bool, alert: bool) -> Vec<String> {
     let dir = d.suffix();
     match m {
         Motion::Idle => vec![format!("{stance}_idle_emote"), format!("{stance}_idle")],
+        Motion::Turn => vec![format!("{stance}_turn{dir}")],
+        Motion::Kneel => vec![format!("{stance}_idle_takeknee")],
         Motion::Walk | Motion::Run => {
             let g = if m == Motion::Walk { "walk" } else { "run" };
             let other = if m == Motion::Walk { "run" } else { "walk" };
@@ -481,6 +487,33 @@ impl Row {
     }
     fn exists(self) -> bool {
         self.base.is_some() || self.lower.is_some() || self.upper.is_some()
+    }
+}
+
+/// The kneeling pose can supply just the legs. Use the equipped stance's
+/// own idle above them, including its raised-weapon variant. Pair the rows
+/// after alert fallback so that only the missing half comes from the plain set.
+fn bind_idle_uppers(c: &Character, motions: &mut [Row]) {
+    for rows in motions.as_chunks_mut::<{ MOTIONS.len() * DIRECTIONS.len() }>().0 {
+        let idle = rows[Motion::Idle as usize * DIRECTIONS.len()];
+        for (motion, side) in [
+            (Motion::Turn, Direction::Left),
+            (Motion::Turn, Direction::Right),
+            (Motion::Kneel, Direction::Forward),
+        ] {
+            let row = &mut rows[motion as usize * DIRECTIONS.len() + side as usize];
+            let Some(legs) = row.lower.or(row.base) else { continue };
+            if !c.clips[legs].binds_legs(&c.rig) {
+                *row = Row::default();
+            } else if c.rig.torso.is_some() && row.upper.is_none() && row.base.is_none_or(|i| {
+                c.clips[i].applied_tracks(super::Mask::Upper(&c.rig.upper)) == 0
+            }) {
+                row.upper = idle.upper.or(idle.base);
+                row.inherited_gait = true;
+                row.aim_type = idle.aim_type;
+                row.aims = idle.aims;
+            }
+        }
     }
 }
 
@@ -746,16 +779,22 @@ impl Tables {
             // All strings and CRC lookups end here. A display sample only indexes rows.
             let mut cache = HashMap::new();
             // The alert half follows the plain half: only stances with alert rows resolve
-            // alert idle, walk and run; every other entry repeats its plain row.
+            // their own idle, turn, walk and run. Other entries repeat their plain row.
             for (alert, posture) in [(false, false), (false, true), (true, false), (true, true)] {
                 for m in MOTIONS {
                     for d in DIRECTIONS {
                         let plain = (usize::from(posture) * MOTIONS.len() + m as usize) * 4 + d as usize;
-                        if alert && (!has_alert || !matches!(m, Motion::Idle | Motion::Walk | Motion::Run)) {
+                        let has_variant = matches!(
+                            m, Motion::Idle | Motion::Turn | Motion::Kneel | Motion::Walk | Motion::Run
+                        );
+                        if alert && (!has_alert || !has_variant) {
                             motions.push(motions[plain]);
                             continue;
                         }
-                        if m == Motion::HeroDefeat && (!hero || posture) {
+                        if (m == Motion::HeroDefeat && (!hero || posture))
+                            || (m == Motion::Turn && !matches!(d, Direction::Left | Direction::Right))
+                            || (m == Motion::Kneel && (!posture || d != Direction::Forward))
+                        {
                             motions.push(Row::default());
                             continue;
                         }
@@ -764,6 +803,7 @@ impl Tables {
                             repeats: matches!(
                                 m,
                                 Motion::Idle
+                                    | Motion::Kneel
                                     | Motion::Walk
                                     | Motion::Run
                                     | Motion::Sprint
@@ -926,6 +966,7 @@ impl Tables {
                     }
                 }
             }
+            bind_idle_uppers(c, &mut motions);
             bind_offhand_slots(&mut motions);
             let mut combo = Vec::new();
             let mut offhand = [Row::default(); 4];
@@ -1314,6 +1355,20 @@ impl Tables {
     pub fn sample(&self, c: &Character, s: &State, gait_phase: f64) -> Sample {
         self.sample_after(c, s, gait_phase, false, strides(s.velocity, false), None, None)
     }
+    fn motion(&self, s: &State, m: Motion, direction: Direction) -> Row {
+        let w = self.weapons.get(s.weapon).unwrap_or(&self.weapons[0]);
+        let posture = usize::from(s.alert) * 2 + usize::from(s.crouch);
+        w.motions[(posture * MOTIONS.len() + m as usize) * 4 + direction as usize]
+    }
+    pub(super) fn step(&self, c: &Character, s: &State, direction: Direction) -> Option<(Row, f64)> {
+        let row = self.motion(s, Motion::Turn, direction);
+        let duration = c.clips[row.lower.or(row.base)?].duration();
+        (duration > 0.).then_some((row, duration))
+    }
+    pub(super) fn kneel(&self, s: &State) -> Option<Row> {
+        let row = self.motion(s, Motion::Kneel, Direction::Forward);
+        row.exists_stride().then_some(row)
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn sample_after(
         &self,
@@ -1330,11 +1385,7 @@ impl Tables {
         let dir = s
             .roll
             .unwrap_or_else(|| Direction::from_velocity(s.velocity, s.yaw));
-        let half = if s.alert { 2 * MOTIONS.len() * 4 } else { 0 };
-        let directed = |m: Motion, direction: Direction| {
-            w.motions
-                [half + (usize::from(s.crouch) * MOTIONS.len() + m as usize) * 4 + direction as usize]
-        };
+        let directed = |m, direction| self.motion(s, m, direction);
         let get = |m| directed(m, dir);
         if let Some(id) = s.seat_clip.filter(|&id| id < c.clips.len()) {
             return Sample {
