@@ -2072,9 +2072,10 @@ in `spaceDust`. The map can omit this block. The player sees the dust only
 from his seat in a craft: it starts when a pilot's craft reaches its
 `MinSpeed`, or when a gunner's craft moves forward at more than 20 m/s, and
 stays until he leaves that seat. A spectator sees it for a craft he follows, by
-the pilot's rule. New streaks come by the craft's own velocity, so a landed
-craft makes none. There is none on foot, at a ship's gun, at the spawn screen
-or in a free camera.
+the pilot's rule and the same snapshot as the chase camera. New streaks
+come from the craft's own velocity, so a landed craft makes none. There is
+no flight dust on foot, at a ship's gun, at the spawn screen, in a free
+camera or while watching a guided rocket and its impact.
 
 The same configuration can declare the world's bloom, `Effect("HDR")`, with
 `DownSizeFactor`, `NumBloomPasses`, `MaxTotalWeight`, `GlowThreshold` and

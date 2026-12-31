@@ -1,6 +1,6 @@
 //! Camera-relative dust streaks from the world's SpaceDust effect.
 use super::{authored_json, BattleContent, Matrix4, Vector3};
-use crate::local::space::Frame;
+use crate::local::space::{Frame, History};
 use crate::render_bridge::Bridge;
 use bfe_render::effects as draw;
 use bfe_sim::space::flight::SpaceFlightState;
@@ -194,6 +194,11 @@ pub(super) struct SpaceDust {
 }
 
 impl super::MissionEffects {
+    pub(crate) fn dust_camera(&mut self, receiver: &super::Receiver, watched: Option<Option<(usize, u32)>>, aboard: bool) {
+        if let Some(dust) = &mut self.dust {
+            dust.camera(receiver.space.as_ref(), receiver.clock.shown, watched, aboard);
+        }
+    }
     pub(crate) fn space_dust_batch(&self) -> Option<u32> {
         self.dust.as_ref().map(|dust| dust.batch)
     }
@@ -246,8 +251,16 @@ impl SpaceDust {
         self.ride = None;
         self.field.reset();
     }
+    fn camera(&mut self, history: Option<&History>, shown: f64, watched: Option<Option<(usize, u32)>>, aboard: bool) {
+        let frame = history.and_then(|space| match watched {
+            Some(Some(_)) => space.sample(shown).map(|(frame, _)| frame),
+            None if aboard => space.latest(),
+            _ => None,
+        });
+        self.ride(frame, watched);
+    }
     /// Follows the camera's craft (see [`Ride::of`]). Another seat, craft or life starts without dust.
-    pub fn ride(&mut self, frame: Option<&Frame>, watched: Option<Option<(usize, u32)>>) {
+    fn ride(&mut self, frame: Option<&Frame>, watched: Option<Option<(usize, u32)>>) {
         let mut ride = Ride::of(frame, watched);
         match (&self.ride, &mut ride) {
             (Some(last), Some(ride)) if last.seat == ride.seat => ride.raises |= last.raises,
@@ -395,6 +408,31 @@ mod tests {
         }
         assert!(dust.field.motes.is_empty(), "the last streaks pass and none follow");
         assert_eq!(second(&mut parked, &landed, None), 0);
+    }
+
+    #[test]
+    fn dust_follows_the_drawn_camera_through_a_switch_and_a_delayed_snapshot() {
+        use crate::local::space::Counts;
+        let mut history = History::new(Counts { fighters: 2, ..Default::default() });
+        let mut shown = piloting([0., 0., 25.]);
+        shown.tick = 3;
+        history.publish(&mut shown);
+        let mut latest = piloting([0., 0., 60.]);
+        latest.tick = 6;
+        latest.prev_tick = Some(3);
+        latest.hulls[0].generation = 2;
+        history.publish(&mut latest);
+        let mut dust = dust();
+        // Chase sees the displayed life; the next publication has already replaced it.
+        dust.camera(Some(&history), 3., Some(Some((1, 1))), false);
+        assert!(dust.ride.as_ref().is_some_and(|r| r.raises));
+        dust.camera(Some(&history), 3., Some(Some((3, 1))), false);
+        assert!(dust.ride.as_ref().is_some_and(|r| !r.raises));
+        // The player's own view uses the latest seat, until a detached camera takes over.
+        dust.camera(Some(&history), 3., None, true);
+        assert!(dust.ride.as_ref().is_some_and(|r| r.raises));
+        dust.camera(Some(&history), 3., None, false);
+        assert!(dust.ride.is_none());
     }
 
     #[test]

@@ -169,7 +169,6 @@ impl Scene {
             resources.items.hide_piloted_remote = droid_eye;
             resources.animation_view(camera);
             let replica_timer = self.bridge.r.core.profile.clock();
-            resources.combat.watched_craft = self.spectator.as_ref().map(|s| s.craft());
             resources.frame(
                 receiver,
                 receiver.clock.shown,
@@ -277,6 +276,14 @@ impl Scene {
             } else {
                 crate::app::bench::apply_camera(camera)
             };
+            // The observer selects this frame's target in present. A guided rocket and
+            // its death camera can also take the view while the player still has a seat.
+            if let Some(effects) = &mut resources.combat.mission_effects {
+                let aboard = !fixed && resources.space_fleet.as_ref().is_some_and(|fleet| {
+                    fleet.cockpit.is_some() || fleet.sight_origin(None).is_some()
+                });
+                effects.dust_camera(receiver, self.spectator.as_ref().map(|s| s.craft()), aboard);
+            }
             if fixed || piloting {
                 resources.hulls.hidden = None;
             }
