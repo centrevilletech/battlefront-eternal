@@ -29,19 +29,16 @@ impl Swbf2Graph {
         if table == NO_TABLE {
             return false;
         }
-        let (start, end, one_way) = {
-            let arc = &mut self.arcs[index];
-            arc.shut |= mask;
-            (arc.start, arc.end, arc.one_way())
-        };
-        self.rebuild_table(table as usize);
-        let joined = self.hub_route_distance(start, end, mask, false).reachable
-            && (one_way || self.hub_route_distance(end, start, mask, false).reachable);
-        if !joined {
-            self.arcs[index].shut &= !mask;
-            self.rebuild_table(table as usize);
+        let arc = &self.arcs[index];
+        let (start, end, one_way) = (arc.start, arc.end, arc.one_way());
+        // Check just the two routes before changing any of the shared tables.
+        if self.plan_route(start, end, mask, false, Some(index)).is_none()
+            || !one_way && self.plan_route(end, start, mask, false, Some(index)).is_none()
+        {
             return false;
         }
+        self.arcs[index].shut |= mask;
+        self.rebuild_table(table as usize);
         self.find_past_shut(table as usize);
         true
     }
@@ -51,25 +48,52 @@ impl Swbf2Graph {
     fn find_past_shut(&mut self, table: usize) {
         let (n, mask) = (self.hubs.len(), 1u32 << table);
         self.past_shut.resize(n * TABLE_COUNT * n, false);
+        // For each destination, follow the weighted choices backwards from the shut arcs. Repeated forward
+        // scans can take one pass per hub. The map admits 256 hubs and at most four choices per word.
+        const HUBS: usize = super::load::MAX_HUBS;
+        const NONE: usize = usize::MAX;
+        let mut link = [NONE; HUBS * 4];
+        let mut pending = [0; HUBS];
         for to in 0..n {
-            let mut again = true;
-            while again {
-                again = false;
-                for from in 0..n {
-                    let cell = (from * TABLE_COUNT + table) * n + to;
-                    if from == to || self.past_shut[cell] {
+            let cell = |from: usize| (from * TABLE_COUNT + table) * n + to;
+            let mut head = [NONE; HUBS];
+            let mut count = 0;
+            for from in 0..n {
+                if from == to {
+                    continue;
+                }
+                for (choice, byte) in self.words[cell(from)].to_le_bytes().into_iter().enumerate() {
+                    if byte == 0 {
+                        break;
+                    }
+                    let slot = self.hubs[from].slots[usize::from(byte & 7)];
+                    if byte >> 3 == 0 || slot == UNUSED_SLOT {
                         continue;
                     }
-                    let leads = self.words[cell].to_le_bytes().into_iter().take_while(|&byte| byte != 0).any(|byte| {
-                        let slot = self.hubs[from].slots[usize::from(byte & 7)];
-                        byte >> 3 != 0 && slot != UNUSED_SLOT && self.arcs.get(usize::from(slot)).is_some_and(|arc| {
-                            let next = arc.other_end(from);
-                            arc.shut & mask != 0
-                                || next != to && self.past_shut[(next * TABLE_COUNT + table) * n + to]
-                        })
-                    });
-                    self.past_shut[cell] = leads;
-                    again |= leads;
+                    let Some(arc) = self.arcs.get(usize::from(slot)) else { continue };
+                    if arc.shut & mask != 0 {
+                        self.past_shut[cell(from)] = true;
+                        pending[count] = from;
+                        count += 1;
+                        break;
+                    }
+                    let next = arc.other_end(from);
+                    let edge = from * 4 + choice;
+                    link[edge] = head[next];
+                    head[next] = edge;
+                }
+            }
+            while count != 0 {
+                count -= 1;
+                let mut edge = head[pending[count]];
+                while edge != NONE {
+                    let from = edge / 4;
+                    if !self.past_shut[cell(from)] {
+                        self.past_shut[cell(from)] = true;
+                        pending[count] = from;
+                        count += 1;
+                    }
+                    edge = link[edge];
                 }
             }
         }

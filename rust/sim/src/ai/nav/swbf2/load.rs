@@ -17,6 +17,7 @@ use bfe_content::zero_hash;
 use bfe_content::Value;
 
 pub const SCHEMA_SWBF2: f64 = 2.0;
+pub(super) const MAX_HUBS: usize = 256;
 
 /// 2005-specific hint type bits beyond the 2004 set (`0..6`).
 pub const HINT_BIT_TYPE7: u32 = 1 << 6;
@@ -550,7 +551,7 @@ pub fn load_swbf2_nav(
     let list = |value: Option<&Value>| value.and_then(Value::as_array).map_or(0, <[Value]>::len);
     if let Some(plan) = json.get("plan") {
         let n = list(plan.get("hubs"));
-        if n > 256 || list(plan.get("arcs")) > u16::MAX as usize {
+        if n > MAX_HUBS || list(plan.get("arcs")) > u16::MAX as usize {
             return Err("planning graph exceeds binary index range".into());
         }
         for hub in plan.get("hubs").and_then(Value::as_array).unwrap_or(&[]) {

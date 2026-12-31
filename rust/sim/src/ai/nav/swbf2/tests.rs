@@ -2033,6 +2033,23 @@ fn an_approach_to_a_jump_cannot_close_the_jump_to_other_walkers() {
 }
 
 #[test]
+fn a_shut_choice_marks_the_whole_weighted_cycle_and_its_approach() {
+    let mut nav = gate(false, true);
+    let state = nav.swbf2.as_mut().unwrap();
+    let graph = state.graph.as_mut().unwrap();
+    let cell = |from: usize, to: usize| from * super::graph::TABLE_COUNT * 5 + to;
+    // 4 -> 0 -> 2 -> 0, with a second choice from 0 across the gate.
+    let ahead = pack_byte(0, 10);
+    graph.words[cell(4, 3)] = u32::from(ahead);
+    graph.words[cell(0, 3)] = u32::from_le_bytes([pack_byte(1, 10), ahead, 0, 0]);
+    graph.words[cell(1, 3)] = u32::from(pack_byte(1, 10));
+    assert!(state.shuts_arc(&mut nav.common.barriers, 0, 1));
+    let graph = state.graph.as_ref().unwrap();
+    assert_eq!([0, 1, 2, 3, 4].map(|from| graph.past_shut[cell(from, 3)]), [true, false, true, false, true]);
+    assert!(!graph.past_shut[cell(2, 0)], "the route stops before the gate");
+}
+
+#[test]
 fn only_a_shut_arc_with_another_way_leaves_the_routes() {
     let shuts = |nav: &mut MapNavigation| nav.swbf2.as_mut().unwrap().shuts_arc(&mut nav.common.barriers, 0, 1);
     // The arc a walker takes next from a hub toward the last one, by the authored weights where they still count.
