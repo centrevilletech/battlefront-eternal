@@ -108,6 +108,8 @@ pub struct ObjectiveAgent {
     pub swbf2: bool,
     /// Whether the bot's class takes command posts (a 2004 hero's does not).
     pub captures: bool,
+    /// How near (metres) an enemy must be for him to stop on his way (Enhanced marches; 0: the game's rule).
+    pub stops_within: f64,
 }
 
 impl ObjectiveAgent {
@@ -134,6 +136,7 @@ impl ObjectiveAgent {
             retry_at: 0.0,
             swbf2: false,
             captures: true,
+            stops_within: 0.0,
         }
     }
 }

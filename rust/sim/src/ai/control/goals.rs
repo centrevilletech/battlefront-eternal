@@ -593,14 +593,16 @@ pub struct Objectives {
     pub poll_at: f64,
     /// Enhanced 2005: each post's last owner (0 never owned), read once a second.
     pub last_owner: Vec<f64>,
+    /// Flanks, gatherings and pushes on defended posts (Enhanced).
+    pub attacks: super::assault::Attacks,
 }
 
 impl Objectives {
     pub fn classic() -> Self {
-        Objectives { enhanced: false, threat_at: Vec::new(), recruit_at: Vec::new(), support_at: Vec::new(), poll_at: 0.0, last_owner: Vec::new() }
+        Objectives { enhanced: false, threat_at: Vec::new(), recruit_at: Vec::new(), support_at: Vec::new(), poll_at: 0.0, last_owner: Vec::new(), attacks: Default::default() }
     }
     pub fn enhanced() -> Self {
-        Objectives { enhanced: true, threat_at: Vec::new(), recruit_at: Vec::new(), support_at: Vec::new(), poll_at: 0.0, last_owner: Vec::new() }
+        Objectives { enhanced: true, threat_at: Vec::new(), recruit_at: Vec::new(), support_at: Vec::new(), poll_at: 0.0, last_owner: Vec::new(), attacks: Default::default() }
     }
 }
 

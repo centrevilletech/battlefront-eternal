@@ -244,6 +244,8 @@ impl Owner {
         let mut state=State::new(nav,input.enhanced,c);
         state.population.swbf2=swbf2;
         state.navigation.nav.by_floor=input.enhanced&&!swbf2;
+        // The 2005 graph arrives after this (`ai_world_begin_swbf2`).
+        if input.enhanced&&!swbf2 {state.navigation.nav.prepare_lanes();}
         state.dangers.reserve(capacity.grenades as usize);
         let item_owners=super::publication::ItemOwners::new(state.identity_capacity());
         let voices=super::publication::Voices::new(strings);

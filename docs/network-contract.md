@@ -119,6 +119,18 @@ allowance to find a way around an obstacle on the next leg. They wait
 in order for unfinished searches and check the detour for walls and drops.
 Classic, Battlefront (2004) and the wire layout are unchanged.
 
+**Enhanced attacks after Preview 506.** Revision `bfe-sim-69` also changes how
+Enhanced bots attack a command post, in both games:
+- When enemies stop soldiers on the usual way to a post, a small group goes
+  round by another way if the map has a reachable one worth the walk. The others
+  stay in front.
+- With one way in, soldiers gather short of it and push in together.
+- A post taken past an enemy keeps a few soldiers for 25 seconds while the
+  others go on. A post nobody is seen to defend draws fewer of the team.
+
+Bots use only what soldiers of their own side saw. Classic play, mission
+rules on who takes posts, player orders and the wire layout are unchanged.
+
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
 soldiers can also prefer it against a turret or building. They hold fire
