@@ -4,7 +4,7 @@ use bfe_ui::{GameUi, Theme, VoteButton, VoteCard, VoteModel};
 use i_slint_renderer_software::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, ModelRc, PhysicalSize, Rgb8Pixel, VecModel};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 struct Offscreen;
 thread_local! {
@@ -22,7 +22,8 @@ impl Platform for Offscreen {
 
 fn page() -> (GameUi, Rc<MinimalSoftwareWindow>) {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    NEXT_WINDOW.set(Some(window.clone()));
+    // `with`, not `set`: setting the cell directly would skip installing the platform.
+    NEXT_WINDOW.with(|next| next.set(Some(window.clone())));
     let ui = GameUi::new().unwrap();
     bfe_ui::configure(&ui, |_| {});
     (ui, window)
@@ -190,6 +191,8 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
     vote.set_active(true);
     vote.set_seconds(12);
     theme.set_keyboard_nav(true);
+    // Every line that does not fit, so one run names them all.
+    let faults = RefCell::new(Vec::new());
     for (name, catalogue) in LANGUAGES {
         let say = |text: &str| translated(catalogue, text);
         // The rules as the next battle is announced with a hosts' optional rule on.
@@ -249,10 +252,14 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
             let span = (width * 0.94).min(height * 1.85);
             let edge = (width - span) / 2.;
             let inside = |what: &str, seen: Option<[usize; 4]>, [x, y, wide, high]: [f32; 4]| {
-                let [left, top, right, bottom] = seen.unwrap_or_else(|| panic!("{name} {w}x{h} {look}: the end of {what} is cut off"));
-                assert!(left as f32 >= x && right as f32 <= x + wide && top as f32 >= y && bottom as f32 <= y + high,
-                    "{name} {w}x{h} {look}: {what} leaves its place: {seen:?}");
-                assert!(bottom - top >= 4, "{name} {w}x{h} {look}: {what} is too small to read: {seen:?}");
+                let fault = match seen {
+                    None => "is cut off",
+                    Some([left, top, right, bottom]) if (left as f32) < x || right as f32 > x + wide
+                        || (top as f32) < y || bottom as f32 > y + high => "leaves its place",
+                    Some([_, top, _, bottom]) if bottom - top < 4 => "is too small to read",
+                    _ => return,
+                };
+                faults.borrow_mut().push(format!("{name} {w}x{h} {look}: the end of {what} {fault} {seen:?}"));
             };
             for recorded in [0, 6] {
                 vote.set_scores(false);
@@ -283,4 +290,6 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
             save_picture(&format!("return-{name}-{w}x{h}-{look}"), w, h, &render());
         }
     }
+    let faults = faults.into_inner();
+    assert!(faults.is_empty(), "{} texts do not fit:\n{}", faults.len(), faults.join("\n"));
 }
