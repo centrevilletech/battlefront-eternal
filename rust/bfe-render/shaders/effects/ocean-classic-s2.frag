@@ -58,7 +58,7 @@ float luminance( const in vec3 rgb ) {
 
   uniform sampler2D waterMap, foamMap, mask;
   uniform vec2 tile, foamTile, velocity, wind, gridOffset, fogRange;
-  uniform float time, amplitude, cell, gridWidth;
+  uniform float time, amplitude, cell, gridWidth, fogLinear;
   uniform vec3 fogColor, sunColor, sunDirection;
   in vec3 vWorld;
   in float vDepth;
@@ -87,6 +87,6 @@ float luminance( const in vec3 rgb ) {
     vec4 foam = texture(foamMap,uv * foamTile - drift);
     color = mix(color,foam.rgb,crest);
     color += sunColor * pow(max(dot(N,normalize(V+L)),0.0),48.0) * .2;
-    float fog = smoothstep(fogRange.x,fogRange.y,vDepth);
+    float fog = fogLinear > .5 ? (fogRange.y > fogRange.x ? clamp((vDepth-fogRange.x)/(fogRange.y-fogRange.x),0.,1.) : 0.) : smoothstep(fogRange.x,fogRange.y,vDepth);
     pc_fragColor = vec4(mix(color,fogColor,fog),1.0);
   }

@@ -706,6 +706,8 @@ float getSpotAttenuation( const in float coneCosine, const in float penumbraCosi
       // The dome is opaque; the models over it (mountains, a moon, cloud
       // layers) keep their texture's alpha.
       vec4 sky = texture(map, vUv);
+      // The dome's own light, which a map's lightning darkens between flashes.
+      sky.rgb *= sunScale;
       #ifdef ALPHA_TEST
         if (sky.a < 0.5) discard;
       #endif

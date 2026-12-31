@@ -174,6 +174,33 @@ impl Flakes {
     }
 }
 
+/// Rain (Type "Streaks") falls as the snow does, but each drop is drawn as a
+/// streak: `seconds` of its motion relative to the eye, whose own motion counts
+/// by one scale along the view and another across it.
+struct Streaks {
+    seconds: f64,
+    cross: f64,
+    axial: f64,
+    eye: Option<[f64; 3]>,
+}
+
+impl Streaks {
+    // The eye's motion a second; none on the first frame or after a jump.
+    fn eye_motion(&mut self, dt: f64, at: [f64; 3], forward: [f64; 3]) -> [f64; 3] {
+        let last = self.eye.replace(at);
+        let Some(last) = last.filter(|_| dt > 0.0) else { return [0.0; 3] };
+        let moved: [f64; 3] = std::array::from_fn(|k| at[k] - last[k]);
+        if moved.iter().map(|m| m * m).sum::<f64>() >= 100.0 {
+            return [0.0; 3];
+        }
+        let along = (0..3).map(|k| moved[k] * forward[k]).sum::<f64>();
+        std::array::from_fn(|k| {
+            let axial = along * forward[k];
+            js_min(js_max((axial * self.axial + (moved[k] - axial) * self.cross) / dt, -30.0), 30.0)
+        })
+    }
+}
+
 // The snow: the flakes, the wind, the cover cache, and the data the shaders
 // read (a two-row texture of flakes and a one-row texture of boxes in view).
 pub struct Snow {
@@ -188,6 +215,9 @@ pub struct Snow {
     pub flake_data: Vec<f32>,
     /// The boxes in view: x, y, z, fade.
     pub box_data: Vec<f32>,
+    /// The camera's forward direction, for the streaks of falling rain.
+    pub forward: [f64; 3],
+    streaks: Option<Streaks>,
     found: Vec<[f64; 5]>,
     keys: Vec<f64>,
     order: Vec<u32>,
@@ -209,11 +239,18 @@ impl Snow {
             initial: true,
             flake_data: vec![0.0; count * 2 * 4],
             box_data: vec![0.0; box_limit * 4],
+            forward: [0.0, 0.0, -1.0],
+            streaks: None,
             found: vec![[0.0; 5]; FOUND],
             keys: vec![0.0; FOUND],
             order: vec![0; FOUND],
             scratch: vec![0; FOUND],
         }
+    }
+
+    /// Draws the field as rain: streaks `seconds` of motion long.
+    pub fn rain(&mut self, seconds: f64, cross: f64, axial: f64) {
+        self.streaks = Some(Streaks { seconds: js_max(seconds, 0.0), cross, axial, eye: None });
     }
 
     /// The boxes in view: each 5 m cell of the world grid whose centre lies
@@ -373,6 +410,7 @@ impl Snow {
         let dt = js_min(js_max(dt, 0.0), 0.25);
         let wind = self.wind.update(dt);
         self.flakes.update(dt, wind);
+        let eye = self.streaks.as_mut().map(|s| (s.seconds, s.eye_motion(dt, position, self.forward)));
         let budget = if self.initial { self.cover.cells() } else { 96 };
         let (covered, changed) = self.cover.update(position, budget, cast);
         self.initial = false;
@@ -382,6 +420,12 @@ impl Snow {
             self.flake_data[i * 4..i * 4 + 3].copy_from_slice(&f.position[i * 3..i * 3 + 3]);
             self.flake_data[i * 4 + 3] = f.alphas[i];
             self.flake_data[(n + i) * 4] = f.turns[i];
+            if let Some((seconds, eye)) = eye {
+                let own = [wind[0], -f.fall, wind[1]];
+                for k in 0..3 {
+                    self.flake_data[(n + i) * 4 + 1 + k] = ((own[k] + f64::from(f.velocity[i * 3 + k]) - eye[k]) * seconds) as f32;
+                }
+            }
         }
         result[sr::COVERED] = f64::from(covered);
         result[sr::CHANGED] = f64::from(changed);
@@ -409,5 +453,50 @@ impl Snow {
         result[sr::VISIBLE] = f64::from(result[sr::COVERED] != 0.0 && boxes > 0);
         result[sr::CAMERA_RIGHT..sr::CAMERA_RIGHT + 3].copy_from_slice(&[right.x, right.y, right.z]);
         result[sr::CAMERA_UP..sr::CAMERA_UP + 3].copy_from_slice(&[up.x, up.y, up.z]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 256 drops a box falling 9 m/s without a wander, in still air.
+    fn rain() -> Snow {
+        let mut c = vec![0.0; sc::STRIDE];
+        (c[sc::COUNT], c[sc::FALL], c[sc::RANGE], c[sc::BOX_LIMIT]) = (256.0, 9.0, 12.5, 128.0);
+        let mut snow = Snow::new(&c);
+        snow.rain(1.0 / 30.0, 0.5, 0.25);
+        snow
+    }
+
+    fn step(snow: &mut Snow, dt: f64, eye: [f64; 3]) -> [f32; 3] {
+        snow.advance(dt, eye, &mut |_, _, _| 0.0, &mut [0.0; sr::STRIDE]);
+        let at = snow.flakes.count * 4;
+        [snow.flake_data[at + 1], snow.flake_data[at + 2], snow.flake_data[at + 3]]
+    }
+
+    #[test]
+    fn a_drop_of_rain_is_a_streak_of_its_authored_length_and_falls_at_its_speed() {
+        let mut rain = rain();
+        assert_eq!(rain.flake_data.len(), 256 * 2 * 4);
+        let first = rain.flakes.position[1];
+        let streak = step(&mut rain, 0.05, [0.0; 3]);
+        // StreakLength 1 is one thirtieth of a second of the fall: 0.3 m at 9 m/s.
+        assert!((streak[1] + 0.3).abs() < 1e-5 && streak[0] == 0.0 && streak[2] == 0.0, "{streak:?}");
+        let fallen = (first - rain.flakes.position[1]).rem_euclid(1.0) * BOX as f32;
+        assert!((fallen - 0.45).abs() < 1e-4, "{fallen}");
+    }
+
+    #[test]
+    fn the_eyes_own_motion_leans_the_streaks_by_the_camera_scales() {
+        let mut rain = rain();
+        step(&mut rain, 0.1, [0.0; 3]);
+        // 6 m/s across the view counts half, 6 m/s along it a quarter.
+        let across = step(&mut rain, 0.1, [0.6, 0.0, 0.0]);
+        assert!((across[0] + 0.1).abs() < 1e-5, "{across:?}");
+        let along = step(&mut rain, 0.1, [0.6, 0.0, -0.6]);
+        assert!((along[2] - 0.05).abs() < 1e-5, "{along:?}");
+        // A jump to another place is not motion.
+        assert_eq!(step(&mut rain, 0.1, [500.0, 0.0, 0.0])[0], 0.0);
     }
 }

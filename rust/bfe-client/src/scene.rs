@@ -23,6 +23,7 @@ use three::{CoordinateSystem, Matrix4, Vector3};
 mod chart;
 mod far_ground;
 mod infantry;
+mod lightning;
 mod targets;
 mod terrain;
 
@@ -884,6 +885,7 @@ pub struct Scene {
     // The soldiers on foot, gathered each frame for the water's waders.
     water_soldiers: Vec<(u32, [f64; 3], [f64; 3])>,
     storm: Option<crate::storm_host::StormHost>,
+    lightning: Option<lightning::Sky>,
     flyers: Option<crate::sky_host::SkyHost>,
     sun: Option<crate::sun_host::SunHost>,
     pub online: Option<Box<crate::online::replicas::Replicas>>,
@@ -2442,6 +2444,9 @@ impl Scene {
             if let Some(reach) = ground_reach(&content.map, is_swbf2).filter(|_| live && water_record["look"].is_object()) {
                 water_record["look"]["groundReach"] = serde_json::json!(reach);
             }
+            if is_swbf2 && water_record["look"].is_object() {
+                water_record["look"]["nearFog"] = true.into();
+            }
             let mut host = crate::water_host::WaterHost::new(
                 &mut bridge,
                 &mut resources,
@@ -2765,6 +2770,7 @@ impl Scene {
                 water_time: f64::NAN,
                 water_soldiers: Vec::new(),
                 storm,
+                lightning: lightning::Sky::new(is_swbf2, &content.map["weather"]),
                 flyers,
                 sun,
                 online,
@@ -5004,15 +5010,22 @@ fn environment(camera: &mut MapCamera, map: &serde_json::Value, swbf2: bool) {
 /// The far scene's fog: its colour (0 to 1) when the map sets one, and its range ([1e9, 2e9]
 /// when it has none). The 2004 game fogs the far scene by its low-resolution terrain's fog.
 /// The 2005 game takes no fog from that block (only its pictures, scales, patch size and
-/// reach), so a 2005 sky that carries one, as a mod's copy of a 2004 sky can, fogs nothing.
+/// reach): it draws both scenes in the sky's own fog, so the near scene's runs on past its end.
 fn far_fog(map: &serde_json::Value, swbf2: bool) -> (Option<[f64; 3]>, [f64; 2]) {
-    let low = if swbf2 { &serde_json::Value::Null } else { &map["distance"]["lowRes"] };
-    let color = serde_json::from_value::<[f64; 3]>(low["fog"].clone()).ok().map(|fog| fog.map(|v| v / 255.));
-    let range = serde_json::from_value::<[f64; 2]>(low["fogRange"].clone())
-        .ok()
-        .filter(|r| !low["fog"].is_null() && r[0] >= 0. && r[0] < r[1])
-        .unwrap_or([1e9, 2e9]);
-    (color, range)
+    let (low, sky) = (&map["distance"]["lowRes"], &map["lighting"]);
+    let (color, range) = if swbf2 {
+        (&sky["fogColor"], [&sky["fogNear"], &sky["fogFar"]].map(|v| v.as_f64().filter(|v| v.is_finite())))
+    } else {
+        // Only the 2004 game asks for a start in front of the eye.
+        (&low["fog"], [0, 1].map(|i| low["fogRange"][i].as_f64()))
+    };
+    // A 2005 colour may carry an alpha, which the game leaves out.
+    let color = color.as_array().filter(|c| c.len() == 3 || (swbf2 && c.len() > 3))
+        .map(|c| std::array::from_fn(|i| c[i].as_f64().unwrap_or(0.) / 255.));
+    match (color, range) {
+        (Some(color), [Some(near), Some(far)]) if near < far && (swbf2 || near >= 0.) => (Some(color), [near, far]),
+        (color, _) => (color.filter(|_| !swbf2), [1e9, 2e9]),
+    }
 }
 
 /// Whether a 2005 map's sky has the game's star field (a `Stars` block in its
@@ -6170,6 +6183,21 @@ mod camera_tests {
     fn only_a_2004_sky_fogs_the_far_scene_by_its_low_resolution_terrain() {
         let map = serde_json::json!({"distance": {"lowRes": {"fog": [51.0, 102.0, 204.0], "fogRange": [300.0, 1100.0]}}});
         assert_eq!(far_fog(&map, false), (Some([0.2, 0.4, 0.8]), [300.0, 1100.0]));
+        assert_eq!(far_fog(&map, true), (None, [1e9, 2e9]));
+    }
+
+    #[test]
+    fn a_2005_far_scene_goes_on_in_the_near_scenes_fog() {
+        let mut map = serde_json::json!({"distance": {"lowRes": {"fog": [51.0, 102.0, 204.0], "fogRange": [300.0, 1100.0]}},
+            "lighting": {"fogColor": [0.0, 0.0, 51.0, 128.0], "fogNear": -100.0, "fogFar": 2700.0}});
+        assert_eq!(far_fog(&map, true), (Some([0., 0., 0.2]), [-100., 2700.]));
+        // The same colour at the same depth on both sides of the near scene's end.
+        let (l2, _) = build_light2(&map, &bfe_content::Value::Null, None);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_COLOR..shader::LIGHT2_NEAR_FOG_COLOR + 3], [0., 0., 0.2]);
+        assert_eq!(l2[shader::LIGHT2_NEAR_FOG_RANGE..shader::LIGHT2_NEAR_FOG_RANGE + 2], [-100., 2700.]);
+        assert_eq!(far_fog(&map, false).1, [300., 1100.]);
+        // A range that does not open is no fog.
+        map["lighting"]["fogFar"] = serde_json::json!(-100.0);
         assert_eq!(far_fog(&map, true), (None, [1e9, 2e9]));
     }
 

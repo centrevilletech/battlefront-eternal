@@ -55,9 +55,21 @@ fn project(view: vec4f) -> vec4f {
 fn flake(i: u32, start: u32, corner: vec2f, uv: vec2f) -> Quad {
     let count = u32(weather.grid.z);
     let at = weather.rows[start + i % count];
-    let turn = weather.rows[start + count + i % count].x * 6.2831853;
+    let state = weather.rows[start + count + i % count];
+    let turn = state.x * 6.2831853;
+    let motion = state.yzw;
     let cell = weather.rows[start + 2u * count + i / count];
     let center = cell.xyz + (at.xyz - .5) * 5.;
+    if dot(motion, motion) >= 1e-6 {
+        // A raindrop: a streak along its motion relative to the eye, running back from the drop.
+        let along = (camera.view * vec4f(motion, 0.)).xyz;
+        let side = along.xy * inverseSqrt(max(dot(along.xy, along.xy), 1e-8));
+        let back = .5 - .5 * corner.y;
+        let across = vec4f(vec2f(-side.y, side.x) * corner.x * weather.grid.w, 0., 0.);
+        let view = camera.view * vec4f(center, 1.) + across - vec4f(along * back, 0.);
+        let world = center - motion * back + (transpose(camera.view) * across).xyz;
+        return Quad(project(view), world, uv, vec4f(at.w * cell.w, 1., -view.z, .05), SNOW);
+    }
     let rotated = corner * cos(turn) + vec2f(-corner.y, corner.x) * sin(turn);
     let offset = vec4f(rotated * weather.grid.w, 0., 0.);
     let world = center + (transpose(camera.view) * offset).xyz;
@@ -176,7 +188,9 @@ fn precipitation(v: Quad) -> vec4f {
     let height = roof(v.world.xz);
     if v.kind == SNOW {
         if v.world.y < height { discard; }
-        return textureSampleLevel(image, tiled, v.uv, 0.) * weather.tint * vec4f(1., 1., 1., v.params.x);
+        // A raindrop's streak has soft edges and ends.
+        let soft = select(1., (1. - abs(v.uv.x * 2. - 1.)) * sin(v.uv.y * 3.14159265), v.params.y > .5);
+        return textureSampleLevel(image, tiled, v.uv, 0.) * weather.tint * vec4f(1., 1., 1., v.params.x * soft);
     }
     if v.world.y < height + .04 { discard; }
     let sky = dot(camera.ambient.rgb, vec3f(.3, .59, .11));

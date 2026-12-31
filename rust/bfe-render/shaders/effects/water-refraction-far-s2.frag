@@ -59,13 +59,13 @@ float luminance( const in vec3 rgb ) {
   
   #ifdef FAR_WATER
     uniform vec2 surfaceRange;
-    uniform vec3 fogColor;
-    uniform vec2 fogRange;
-    // The far scene's linear fog (materials.js FAR), 0 where there is none.
-    float farFog(float depth) {
-      return clamp((depth - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0);
-    }
   #endif
+  uniform vec3 fogColor;
+  uniform vec2 fogRange;
+  // The scene's linear fog, 0 where there is none (as in a 2004 near scene).
+  float sceneFog(float depth) {
+    return clamp((depth - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0);
+  }
 
   
   #ifndef FAR_WATER
@@ -123,18 +123,19 @@ float luminance( const in vec3 rgb ) {
       // Past the near scene: what lies under it multiplied by the tint, or
       // (Enhanced) the colour the near pass gives water that deep, in the
       // fog (toward white where it multiplies).
-      float fog = farFog(vSurfaceDepth);
+      float fog = sceneFog(vSurfaceDepth);
       pc_fragColor = vec4(quality < 0.5 ? mix(tint, vec3(1.0), fog) : mix(tint * vec3(0.16, 0.36, 0.34), fogColor, fog), 1.0);
     }
     #else
     // The rest is the near water's alone. It is compiled out of the far water, not left behind its
     // return: not every compiler drops unreachable code, and one that keeps it keeps its uniforms.
-    if (quality < 0.5) { pc_fragColor = vec4(tint, 1.0); return; }
+    float fog = sceneFog(vSurfaceDepth);
+    if (quality < 0.5) { pc_fragColor = vec4(mix(tint, vec3(1.0), fog), 1.0); return; }
     vec2 screen = gl_FragCoord.xy / resolution;
     if (underwater > 0.5) {
       // The underside transmits the view above it; it must never reuse the
       // last above-water planar reflection when the eye crosses the surface.
-      pc_fragColor = vec4(texture(sceneColor, screen).rgb * mix(vec3(1.0), tint, 0.25), 1.0);
+      pc_fragColor = vec4(mix(texture(sceneColor, screen).rgb * mix(vec3(1.0), tint, 0.25), fogColor, fog), 1.0);
       return;
     }
     float surface = max(vSurfaceDepth, 0.0001);
@@ -159,6 +160,6 @@ float luminance( const in vec3 rgb ) {
     float hug = near * (1.0 - smoothstep(0.015, 0.14, thickness)) * smoothstep(0.0, 0.01, thickness);
     float crest = clamp(length(ripple) * 4.0, 0.0, 1.0) * near;
     color = mix(color, vec3(0.86, 0.92, 0.9), clamp(hug * churn * 1.1 + crest * 0.18, 0.0, 0.9));
-    pc_fragColor = vec4(color, 1.0);
+    pc_fragColor = vec4(mix(color, fogColor, fog), 1.0);
     #endif
   }

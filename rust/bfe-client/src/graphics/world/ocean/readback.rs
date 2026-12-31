@@ -155,6 +155,23 @@ fn classic_sea_masks_patches_writes_depth_and_reprojects_asymmetric_eyes() {
     let fogged = gpu.render(&sea, &hdr, true, 1., false);
     assert_eq!(fogged.rgba[patch], [0.25, 0.5, 0.75, 1.]);
 
+    // A quarter into the fog: the 2004 game's sea eases into it, the 2005 game's does not.
+    let mut far = top;
+    far[camera::FOG_RANGE..camera::FOG_RANGE + 2].copy_from_slice(&[24., 56.]);
+    far[camera::FOG_COLOR..camera::FOG_COLOR + 3].fill(1.);
+    let share = |even: bool| {
+        let mut water = source(false, 12, 20, true);
+        water.surface.as_mut().unwrap().look.params.fog[0] = f32::from(even);
+        let mut sea = gpu.upload(water).unwrap();
+        gpu.publish(&mut sea, Some(&start), false, [0.; 4]);
+        let [clear, fogged] = [&top, &far].map(|eye| gpu.render(&sea, eye, false, 1., false).rgba[patch][0]);
+        (fogged - clear) / (1. - clear)
+    };
+    let (eased, even) = (share(false), share(true));
+    assert!((even - 0.25).abs() < 0.06, "{even}");
+    let expected = even * even * (3. - 2. * even);
+    assert!((eased - expected).abs() < 0.01, "{eased}, not {expected}");
+
     gpu.publish(&mut sea, None, false, [0.; 4]);
     let off = gpu.render(&sea, &top, false, 1., false);
     assert_eq!((off.draws, visible(&off)), (0, 0));

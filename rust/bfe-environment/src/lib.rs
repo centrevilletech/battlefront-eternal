@@ -31,6 +31,7 @@ pub mod shore;
 pub mod surface_math;
 pub mod wakes;
 pub mod storm;
+pub mod lightning;
 
 pub use destruction::Destruction;
 pub use fx::Fx;

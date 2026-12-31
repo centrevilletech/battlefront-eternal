@@ -60,13 +60,13 @@ float luminance( const in vec3 rgb ) {
   
   #ifdef FAR_WATER
     uniform vec2 surfaceRange;
-    uniform vec3 fogColor;
-    uniform vec2 fogRange;
-    // The far scene's linear fog (materials.js FAR), 0 where there is none.
-    float farFog(float depth) {
-      return clamp((depth - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0);
-    }
   #endif
+  uniform vec3 fogColor;
+  uniform vec2 fogRange;
+  // The scene's linear fog, 0 where there is none (as in a 2004 near scene).
+  float sceneFog(float depth) {
+    return clamp((depth - fogRange.x) / (fogRange.y - fogRange.x), 0.0, 1.0);
+  }
 
   uniform sampler2D mainMap, maskA, maskB;
   uniform float maskMix, time;
@@ -100,8 +100,6 @@ float luminance( const in vec3 rgb ) {
     vec3 mask = mix(texture(maskA, uv).rgb, texture(maskB, uv).rgb, maskMix);
     vec3 halfVector = normalize(normalize(cameraPosition - vWorld) + toSun);
     color.rgb += mask * pow(max(halfVector.y, 0.0), 32.0);
-    #ifdef FAR_WATER
-      color.rgb = mix(color.rgb, fogColor, farFog(vSurfaceDepth));
-    #endif
+    color.rgb = mix(color.rgb, fogColor, sceneFog(vSurfaceDepth));
     pc_fragColor = color;
   }

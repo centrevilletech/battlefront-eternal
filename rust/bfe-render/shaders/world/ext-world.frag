@@ -604,11 +604,8 @@ void main() {
     // multiplicative detail pass that omits static lights and scales dynamic
     // terrain light by its normalised sum. Static-sun worlds keep baked
     // lighting un-squared and darken dynamic cast shadows toward the shadow
-    // intensity floor. Far terrain stays flat-lit.
-    #ifdef FAR
-      vec3 terrainLight = vColor.rgb + sunColor * sunScale * max(-sunDirection.y, 0.0);
-      light = terrainLight / max(max(terrainLight.r, max(terrainLight.g, terrainLight.b)), 1.0);
-    #else
+    // intensity floor. The far ground takes the near ground's light, without
+    // cast shadows: a static sun is in its vertex colours already.
       #ifdef EXTENDED_LIGHT
         bool terrainSunDynamic = bfeTerrainLight.x > 0.5;
         bool terrainBackDynamic = bfeTerrainLight.z > 0.5 && bfeBackLightDir.w > 0.5;
@@ -616,7 +613,11 @@ void main() {
           ? max(dot(normal, -sunDirection), 0.0) : 0.0;
         vec3 terrainBack = terrainBackDynamic
           ? bfeBackLightColor.rgb * max(dot(normal, -bfeBackLightDir.xyz), 0.0) : vec3(0.0);
-        float terrainShadow = bfeTerrainLight.y > 0.5 ? (terrainSunDynamic ? shadow : bfeUnitRaw()) : 1.0;
+        #ifdef FAR
+          float terrainShadow = 1.0;
+        #else
+          float terrainShadow = bfeTerrainLight.y > 0.5 ? (terrainSunDynamic ? shadow : bfeUnitRaw()) : 1.0;
+        #endif
         vec3 litUnshadowed = vColor.rgb + sunColor * sunScale * terrainSun + terrainBack;
         vec3 normUnshadowed = litUnshadowed / max(max(litUnshadowed.r, max(litUnshadowed.g, litUnshadowed.b)), 1.0);
         if (terrainSunDynamic || terrainBackDynamic) {
@@ -635,7 +636,6 @@ void main() {
         vec3 terrainLight = vColor.rgb + sunColor * sunScale * shadow * terrainSun;
         light = terrainLight / max(max(terrainLight.r, max(terrainLight.g, terrainLight.b)), 1.0);
       #endif
-    #endif
   #elif defined(BAKED)
     // The 2005 game sums a surface's light and scales the sum down so that its brightest channel is at most 1
     // (its world vertex programs: max of the three channels, reciprocal, multiply), keeping the light's hue
