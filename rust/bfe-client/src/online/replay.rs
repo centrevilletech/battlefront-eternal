@@ -278,6 +278,14 @@ impl History {
             }
         }
     }
+    /// The battle scatters a shot by the number its press was sent with, so the
+    /// newest command's press takes that number for the replay's shot.
+    pub(super) fn sent_press(&mut self, button: u8, id: u32) {
+        let Some(newest) = self.count.checked_sub(1) else { return };
+        let row = &mut self.rows[(self.at + newest) % COMMANDS];
+        let (count, press) = if button == 0 { (row.primary_count, &mut row.primary_id) } else { (row.secondary_count, &mut row.secondary_id) };
+        if count != 0 { *press = f64::from(id); }
+    }
     /// Attach the exact 2005 soldier controls produced for the command with `sequence`.
     pub fn set_swbf2_controls(&mut self, sequence: f64, controls: bfe_sim::units::infantry::Controls) {
         for n in (0..self.count).rev() {
@@ -1916,6 +1924,20 @@ mod control_settings_tests {
         assert_eq!(row(&holding, Fire { pressed: false, ..down }), (0, 0, 0., 0), "he lets go");
         let own = ClientCommand { actions: press, primary_count: 2, primary_id: 7., ..holding };
         assert_eq!(row(&own, down), (press, 2, 7., 0), "his own presses stand");
+    }
+
+    #[test]
+    fn replay_scatters_a_shot_by_the_number_its_press_was_sent_with() {
+        let mut history = History::default();
+        history.sent_press(0, 3);
+        let press = ClientCommand { primary_count: 1, primary_id: 2., ..Default::default() };
+        history.push(&press, &ClientLook::default(), &ClientFlightCommand::default(), 1., 1., 1.);
+        history.sent_press(0, 5);
+        history.sent_press(1, 6);
+        let mut words = Vec::new();
+        let (at, _) = history.write(&mut words);
+        let c = ClientCommand::take(&words[at as usize..], &[]);
+        assert_eq!((c.primary_id, c.secondary_id), (5., 0.), "a trigger he did not press has no number");
     }
 
     #[test]
