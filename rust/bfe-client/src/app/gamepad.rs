@@ -1087,11 +1087,11 @@ impl StandaloneWindowApp {
             // the lobby to get content, even on the sit-out scoreboard.
             return;
         }
-        if !(down && self.pad.pointer && menu_key == Key::South) {
-            if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, menu_key.vote_key(), down, false)) {
-                self.pad.pointer = false;
-                return;
-            }
+        if !(down && self.pad.pointer && menu_key == Key::South)
+            && self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, menu_key.vote_key(), down, false))
+        {
+            self.pad.pointer = false;
+            return;
         }
         if down && key == Key::Start && self.pad_can_edit() && !self.pad_theme_open() {
             self.open_controller_options();

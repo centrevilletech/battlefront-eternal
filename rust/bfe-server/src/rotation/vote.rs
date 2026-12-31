@@ -328,11 +328,8 @@ impl Voting {
 }
 
 #[cfg(test)]
-#[path = "../../tests/common/mod.rs"]
-mod common;
-
-#[cfg(test)]
 mod tests {
+    use super::super::common;
     use super::*;
     use serde_json::json;
 

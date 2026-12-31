@@ -270,6 +270,10 @@ impl Rotation {
 }
 
 #[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
 mod handover;
 
 #[cfg(test)]

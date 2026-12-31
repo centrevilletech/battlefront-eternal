@@ -1,13 +1,10 @@
 //! The service's real workers and game port, with the notice deadlines advanced by hand.
-use super::{vote::Decision, Rotation};
+use super::{common, vote::Decision, Rotation};
 use crate::{launch_match, prepare_rotation, Launch, OperatorControl, OperatorStore, ServerConfig, ServiceControl};
 use bfe_family::GameFamily;
 use bfe_server::{config::config_path_in, local_server::random_match_hex};
 use serde_json::json;
 use std::{fs, path::Path, sync::Arc, time::{Duration, Instant}};
-
-#[path = "../../tests/common/mod.rs"]
-mod common;
 
 fn with_server(test: impl FnOnce(&Path, &Path, &ServerConfig, &Arc<OperatorStore>, &Arc<ServiceControl>)) {
     let dir = std::env::temp_dir().join(format!("bfe-handover-{}", random_match_hex()));
