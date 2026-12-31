@@ -1130,40 +1130,14 @@ fn same_animation(a: Option<&Clips>, b: Option<&Clips>) -> bool {
         })
 }
 
-/// Debris declarations leave the pilot's control section active. Later classes
-/// can still set the view and speeds without changing the hull's geometry.
-fn flyer_pilot_settings(unit: &Value, pairs: &[(String, String)], settings: &mut Object) {
-    if !pairs.iter().any(|(k, _)| resolve(k) == "ChunkSection") {
-        return;
-    }
-    let mut apply = |key: String, value: &str| {
-        if matches!(key.as_str(),
-            "EyePointOffset" | "TrackCenter" | "TrackOffset" | "TiltValue" | "FirstPersonFOV" | "ThirdPersonFOV"
-            | "AimTension" | "MoveTension" | "MoveTensionX" | "MoveTensionY" | "MoveTensionZ"
-            | "MinSpeed" | "MidSpeed" | "MaxSpeed" | "BoostSpeed" | "Acceleraton"
-        ) {
-            settings.set(Rc::from(key), text(value));
-        }
-    };
-    if let Some(sections) = unit.get("vehicleSections").and_then(Value::as_array).filter(|s| !s.is_empty()) {
-        for section in sections {
-            if section.get("kind").and_then(Value::as_str) == Some("chassis") {
-                for (key, value) in pairs_of(section) {
-                    apply(resolve(&key), &value);
-                }
-            }
-        }
-    } else {
-        let mut body = true;
-        for (raw_key, value) in pairs {
-            let key = resolve(raw_key);
-            if key == "ControlSection" || key.eq_ignore_ascii_case("FlyerSection") || key.eq_ignore_ascii_case("TurretSection") {
-                body = value.eq_ignore_ascii_case("BODY");
-            } else if body {
-                apply(key, value);
-            }
-        }
-    }
+/// A hull class's keys without its debris. A `ChunkSection` only says which piece the following `Chunk*` keys
+/// describe: every other key after it still belongs to the hull, or to its open section. Classes may name their
+/// speeds, handling, camera, weapons and gunner seats there.
+fn hull_keys(pairs: &[(String, String)]) -> Vec<(String, String)> {
+    pairs.iter()
+        .filter(|(key, _)| !resolve(key).get(..5).is_some_and(|start| start.eq_ignore_ascii_case("Chunk")))
+        .cloned()
+        .collect()
 }
 
 fn class_record(
@@ -1184,12 +1158,10 @@ fn class_record(
         "flyer" | "commandflyer" if flyers => "flyer",
         _ => return None,
     };
-    let pairs = pairs_of(unit);
-    let mut seats = seats(&pairs);
-    let body = seats.first_mut()?;
-    if base == "flyer" {
-        flyer_pilot_settings(unit, &pairs, &mut body.settings);
-    }
+    let written = pairs_of(unit);
+    let pairs = if base == "flyer" { hull_keys(&written) } else { written.clone() };
+    let seats = seats(&pairs);
+    let body = seats.first()?;
     let model = class
         .model
         .clone()
@@ -1265,7 +1237,7 @@ fn class_record(
     }
     // The pieces a wrecked hull throws (VehicleEffects.blowApart). Kept beside `fx`,
     // which the hull's simulated keys carry: presentation only.
-    if let Some(chunks) = crate::map::swbf2_chunks(&pairs) {
+    if let Some(chunks) = crate::map::swbf2_chunks(&written) {
         entries.push(("chunks", chunks));
     }
     Some(Built { record: obj(entries), model, animation })
@@ -1564,7 +1536,7 @@ mod tests {
     fn a_ground_flyers_pilot_camera_survives_debris_sections() {
         let unit = crate::json::parse(r#"{"base":"flyer","properties":[
             ["ControlSection","BODY"],["TrackCenter","0 1 0"],["WeaponName","gun"],
-            ["ChunkSection","wing"],["GeometryName","piece"],["EyePointOffset","0 3 2"],
+            ["CHUNKSECTION","wing"],["ChunkGeometryName","piece"],["ChunkSpeed","6"],["EyePointOffset","0 3 2"],
             ["TrackCenter","0 4 -8"],["TrackOffset","0 2 6"],["MoveTensionZ","4.25"],
             ["ControlSection","rear"],["TrackCenter","0 0 1"]
         ],"weapons":[{"class":"gun"}]}"#).unwrap();
@@ -1572,31 +1544,38 @@ mod tests {
             None, None, &mut Vec::new(), true).unwrap().record;
         let pilot = craft.get("seats").unwrap().at(0).unwrap();
         let view = pilot.get("settings").unwrap();
-        assert_eq!(view.get("TrackCenter").and_then(Value::as_str), Some("0 4 -8"));
-        assert_eq!(view.get("TrackOffset").and_then(Value::as_str), Some("0 2 6"));
-        assert_eq!(view.get("EyePointOffset").and_then(Value::as_str), Some("0 3 2"));
-        assert_eq!(view.get("MoveTensionZ").and_then(Value::as_str), Some("4.25"));
+        for (key, value) in [("TrackCenter", "0 4 -8"), ("TrackOffset", "0 2 6"), ("EyePointOffset", "0 3 2"),
+            ("MoveTensionZ", "4.25")] {
+            assert_eq!(view.get(key).and_then(Value::as_str), Some(value), "{key}");
+        }
+        assert!(view.get("ChunkSpeed").is_none());
         assert_eq!(craft.get("model").and_then(Value::as_str), Some("craft"));
         assert_eq!(pilot.get("weapons").unwrap().as_array().unwrap().len(), 1);
     }
 
     #[test]
-    fn a_ground_flyers_body_speeds_survive_debris_without_turret_overrides() {
+    fn a_ground_flyer_keeps_its_speeds_handling_guns_and_gunner_named_after_debris() {
         let unit = crate::json::parse(r#"{"base":"flyer","properties":[
-            ["4cbe283c","BODY"],["MaxSpeed","30"],["ChunkSection","wing"]
-        ],"vehicleSections":[
-            {"kind":"chassis","properties":[["MaxSpeed","30"],["ChunkSection","wing"]]},
-            {"kind":"chassis","properties":[["MinSpeed","12"],["MidSpeed","36"],["MaxSpeed","72"],
-                ["BoostSpeed","85"],["Acceleraton","30"]]},
-            {"kind":"seat","properties":[["MaxSpeed","10"],["BoostSpeed","11"]]}
-        ]}"#).unwrap();
+            ["4cbe283c","BODY"],["MaxSpeed","30"],["WeaponSection","1"],["WeaponName","gun"],
+            ["CHUNKSECTION","CHUNK1"],["ChunkGeometryName","piece"],
+            ["WeaponSection","2"],["WeaponName","tube"],["WeaponAmmo","6"],
+            ["MinSpeed","12"],["MidSpeed","36"],["MaxSpeed","72"],["BoostSpeed","85"],["Acceleraton","30"],
+            ["PitchRate","1.25"],["TurnRate","1.0"],["BankAngle","0.8"],["LevelFilter","1.5"],
+            ["CHUNKSECTION","CHUNK2"],["ChunkGeometryName","piece2"],
+            ["4cbe283c","TURRET1"],["MaxSpeed","10"],["BoostSpeed","11"],["WeaponName","rear_gun"]
+        ],"weapons":[{"class":"gun"},{"class":"tube"},{"class":"rear_gun"}]}"#).unwrap();
         let craft = class_record("craft", &unit, &Swbf2VehicleClass::default(), &Swbf2VehiclePack::default(),
             None, None, &mut Vec::new(), true).unwrap().record;
         let settings = craft.get("settings").unwrap();
-        for (key, value) in [("MinSpeed", "12"), ("MidSpeed", "36"), ("MaxSpeed", "72"),
-            ("BoostSpeed", "85"), ("Acceleraton", "30")] {
+        for (key, value) in [("MinSpeed", "12"), ("MidSpeed", "36"), ("MaxSpeed", "72"), ("BoostSpeed", "85"),
+            ("Acceleraton", "30"), ("PitchRate", "1.25"), ("TurnRate", "1.0"), ("BankAngle", "0.8"),
+            ("LevelFilter", "1.5")] {
             assert_eq!(settings.get(key).and_then(Value::as_str), Some(value), "{key}");
         }
+        let guns: Vec<_> = craft.get("seats").unwrap().as_array().unwrap().iter()
+            .map(|seat| seat.get("weapons").unwrap().as_array().unwrap().len()).collect();
+        assert_eq!(guns, [2, 1]);
+        assert_eq!(craft.get("chunks").and_then(Value::as_array).map(|c| c.len()), Some(2));
     }
 
     #[test]

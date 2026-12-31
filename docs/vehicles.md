@@ -326,9 +326,9 @@ either way, so three circuits take 12.6 s.
 ## Camera
 
 On Battlefront II terrain maps a debris declaration leaves the pilot's
-control section active. Later chassis settings still apply to the cockpit
-eye, chase camera, throttle speeds, acceleration and boost speed. A gunner's
-section keeps its own settings.
+control section active. Every later key of the class except the debris's own
+still counts: cockpit eye, chase camera, speeds, acceleration, turning, energy,
+guns and gunner seats. A gunner's section keeps its own settings.
 
 The pilot's chase camera is the 2004 game's, on his section
 (`rust/sim` (`flight`); the original's flyer camera, through its camera
