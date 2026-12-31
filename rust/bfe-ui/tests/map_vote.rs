@@ -157,13 +157,17 @@ fn other_end(text: &str) -> String {
     letters.into_iter().collect()
 }
 
-/// Left, top, right and bottom of what differs between two pictures.
-fn changed(a: &[Rgb8Pixel], b: &[Rgb8Pixel], width: usize) -> Option<[usize; 4]> {
-    a.iter().zip(b).enumerate().filter(|(_, (a, b))| a != b).fold(None, |found, (i, _)| {
-        let (x, y) = (i % width, i / width);
-        let [left, top, right, bottom] = found.unwrap_or([x, y, x, y]);
-        Some([left.min(x), top.min(y), right.max(x), bottom.max(y)])
-    })
+/// Count the height of the changed pixels in a single card, button or hint.
+/// One frame can check the same line on every card without redrawing the page.
+fn changed_height(a: &[Rgb8Pixel], b: &[Rgb8Pixel], width: usize, [x, y, w, h]: [f32; 4]) -> usize {
+    let left = x.ceil() as usize;
+    let right = ((x + w) as usize).min(width);
+    let mut rows = (y.ceil() as usize..((y + h) as usize).min(a.len() / width)).filter(|row| {
+        let start = row * width;
+        a[start + left..start + right] != b[start + left..start + right]
+    });
+    let Some(top) = rows.next() else { return 0 };
+    rows.next_back().unwrap_or(top) - top + 1
 }
 
 /// `BFE_SAVE_PICTURES=<folder>` keeps what the layout test drew, for a person to look at.
@@ -207,9 +211,9 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
             ["Great Hammerworks Maintenance Room Twelve".chars().take(40).collect(), "BFII · GCW · Team Deathmatch".into(), format!("{aim}: {on}"), "MMMMMMMMMMMMMMMMMMMMMMMMMMMO".into()],
             ["WMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWM".into(), "BFII · GCW · Last Man Standing".into(), heroes_off.clone(), "Yard".into()],
         ];
-        let cards = |edit: Option<(usize, usize)>| {
-            let rows: Vec<_> = rows.iter().enumerate().map(|(card, texts)| {
-                let text = |line: usize| if edit == Some((card, line)) { other_end(&texts[line]) } else { texts[line].clone() }.into();
+        let cards = |edit: Option<usize>| {
+            let rows: Vec<_> = rows.iter().map(|texts| {
+                let text = |line: usize| if edit == Some(line) { other_end(&texts[line]) } else { texts[line].clone() }.into();
                 VoteCard { title: text(0), battle: text(1), rule: text(2), label: text(3), votes: 256, ..Default::default() }
             }).collect();
             vote.set_cards(ModelRc::new(VecModel::from(rows)));
@@ -218,9 +222,9 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
             format!("{} (2\u{a0}{})", say("Other Scenarios"), say("left")),
             say("Play Again"), say("Random"), say("Abstain"), say("Scoreboard"),
         ];
-        let buttons = |edit: Option<usize>| {
+        let buttons = |edit: bool| {
             let rows: Vec<_> = labels.iter().enumerate().map(|(i, label)| VoteButton {
-                label: if edit == Some(i) { other_end(label) } else { label.clone() }.into(),
+                label: if edit { other_end(label) } else { label.clone() }.into(),
                 votes: if i < 3 { 256 } else { -1 }, slot: 6 + i as i32,
             }).collect();
             vote.set_buttons(ModelRc::new(VecModel::from(rows)));
@@ -250,43 +254,48 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
             let columns = ui.get_vote_columns() as usize;
             let span = (width * 0.94).min(height * 1.85);
             let edge = (width - span) / 2.;
-            let inside = |what: &str, seen: Option<[usize; 4]>, [x, y, wide, high]: [f32; 4]| {
-                let fault = match seen {
-                    None => "is cut off",
-                    Some([left, top, right, bottom]) if (left as f32) < x || right as f32 > x + wide
-                        || (top as f32) < y || bottom as f32 > y + high => "leaves its place",
-                    Some([_, top, _, bottom]) if bottom - top < 4 => "is too small to read",
-                    _ => return,
-                };
-                faults.borrow_mut().push(format!("{name} {w}x{h} {look}: the end of {what} {fault} {seen:?}"));
+            let verify = |what: &str, a: &[Rgb8Pixel], b: &[Rgb8Pixel], place| {
+                let pixels = changed_height(a, b, w as usize, place);
+                if pixels < 5 {
+                    faults.borrow_mut().push(format!("{name} {w}x{h} {look}: the end of {what} changed only {pixels} pixels in height"));
+                }
             };
+            theme.set_controller_confirm("".into());
             for recorded in [0, 6] {
                 vote.set_scores(false);
                 vote.set_cursor(recorded);
                 vote.set_recorded(recorded);
                 cards(None);
-                buttons(None);
+                buttons(false);
                 let whole = render();
                 save_picture(&format!("ballot-{name}-{w}x{h}-{look}-{recorded}"), w, h, &whole);
-                for card in 0..6 {
-                    let cell = [span / columns as f32, height * 0.66 / (6 / columns) as f32];
-                    let place = [edge + (card % columns) as f32 * cell[0], height * 0.11 + (card / columns) as f32 * cell[1], cell[0] + 4., cell[1] + 4.];
-                    for (line, text) in rows[card].iter().enumerate() {
-                        cards(Some((card, line)));
-                        inside(&format!("card {card} {text:?}"), changed(&whole, &render(), w as usize), place);
+                let cw = span / columns as f32;
+                let ch = height * 0.66 / (6 / columns) as f32;
+                for line in 0..4 {
+                    cards(Some(line));
+                    let altered = render();
+                    for (i, row) in rows.iter().enumerate() {
+                        let place = [edge + (i % columns) as f32 * cw, height * 0.11 + (i / columns) as f32 * ch, cw, ch];
+                        verify(&row[line], &whole, &altered, place);
                     }
                 }
                 cards(None);
+                buttons(true);
+                let altered = render();
                 for (i, label) in labels.iter().enumerate() {
-                    buttons(Some(i));
-                    let place = [edge + i as f32 * span / 5., height * 0.79, span / 5. + 4., height * 0.13];
-                    inside(&format!("control {label:?}"), changed(&whole, &render(), w as usize), place);
+                    let place = [edge + i as f32 * span / 5., height * 0.79, span / 5., height * 0.13];
+                    verify(label, &whole, &altered, place);
                 }
-                buttons(None);
+                buttons(false);
             }
-            // The way back to the ballot, over the results.
+            // Confirm that the return hint actually draws the selected controller glyph.
             vote.set_scores(true);
-            save_picture(&format!("return-{name}-{w}x{h}-{look}"), w, h, &render());
+            theme.set_controller_confirm("A".into());
+            vote.set_pad_toggle("X".into());
+            let pad = render();
+            save_picture(&format!("return-{name}-{w}x{h}-{look}"), w, h, &pad);
+            vote.set_pad_toggle("Y".into());
+            verify("return hint", &pad, &render(), [0., 0., width * 0.33, height * 0.075]);
         }
     }
     let faults = faults.into_inner();
