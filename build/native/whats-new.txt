@@ -7,7 +7,7 @@
 New: Hosts can let everyone vote for the next battle on the results screen. Turn on Next Map Vote when you host (thanks Valzhar, nalyDzzz).
 New: Shuffle your Instant Action playlist with one button, or press S (thanks rodrigovalle6061).
 New: Press Escape on Battlefront II Instant Action results to restart the mission (thanks DregSmoker Dixie).
-New: Maps from a mod show the mod's name in the map list and the playlist (thanks DregSmoker Dixie).
+New: The rancor in Jabba's Palace and the Conversion Pack's Sarlacc on Dune Sea grab and eat soldiers (thanks DregSmoker Dixie).
 Fixed: Conversion Pack heroes keep their lightsaber combos, and staff and sword soldiers hit in close combat (thanks DregSmoker Dixie).
 Fixed: Conversion Pack fighters on ground maps have a proper chase camera, full speed and boost, and can land on open decks (thanks DregSmoker Dixie).
 Fixed: You can hear nearby soldiers' footsteps in Battlefront II (thanks DregSmoker Dixie).

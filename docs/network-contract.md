@@ -205,6 +205,12 @@ the host blends direct damage across a turret bolt's charge steps and
 uses the blast of the step reached on release. Reprepare the maps so
 both ends have the same round definitions. The wire layout is unchanged.
 
+**Battlefront II creatures after Preview 507.** In `bfe-sim-70`, a map's
+animated prop with a grab trigger, such as the rancor in Jabba's Palace,
+seizes and swallows soldiers on the host. Its state uses the existing
+animated prop fields. Reprepare the maps so both ends have its clips. The
+wire layout is unchanged.
+
 **Enhanced attacks after Preview 506.** Revision `bfe-sim-69` also changes how
 Enhanced bots attack a command post, in both games:
 - When enemies stop soldiers on the usual way to a post, a small group goes
