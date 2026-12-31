@@ -343,8 +343,8 @@ fn turret_gunner_sight_ignores_own_turret_body_for_vehicles_and_buildings() {
 #[test]
 fn tilted_ground_hull_and_hull_behind_low_dune_remain_targetable() {
     let mut collision = Box::new(CollisionOwner::new());
-    // Low dune wall at z=0, height 1.3 m.
-    let vertices = [-6., 0., 0., 6., 0., 0., 6., 1.3, 0., -6., 1.3, 0.];
+    // Low dune wall at z=0, height 1.7 m.
+    let vertices = [-6., 0., 0., 6., 0., 0., 6., 1.7, 0., -6., 1.7, 0.];
     let indices = [0, 1, 2, 0, 2, 3];
     let bvh = bfe_content::bvh::build(bfe_content::bvh::Positions::F32(&vertices), &indices);
     let positions = collision.positions(&vertices);
@@ -366,7 +366,7 @@ fn tilted_ground_hull_and_hull_behind_low_dune_remain_targetable() {
     let aimed = rifle_aimed();
     let mut targets = Targets::new(vec![], vec![]);
 
-    // Case A: hull behind the 1.3 m dune at z=-6. Its box center is at y=1.2 m (blocked by the dune),
+    // Case A: hull behind the 1.7 m dune at z=-6. The line to its box center at y=1.2 m passes the dune at 1.5 m,
     // while its upper hull reaches y=2.4 m and is directly visible under the reticle at y=2.0 m.
     receiver.set_test_row(1, vehicle_row(30, 1, 1, 2, [0., 0., -6.], 1000.));
     bodies.frame(&receiver, &mut collision, world);
