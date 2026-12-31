@@ -220,10 +220,11 @@ the wire layout are unchanged.
 **Crowded battles after Preview 508.** The size check that lowers a crowded
 Battlefront II mission's armies no longer counts a soldier's award weapons
 beside the weapons they replace. In a battle on the player's own machine it also
-no longer counts every bot's record as if he had fought for both armies. XL
-missions and other crowded battles field more of the soldiers their scripts ask
-for. The limits themselves (512 entities, 1,024 world fields and 256 parts a
-snapshot) and every packet are unchanged.
+no longer counts every bot's record as if he had fought for both armies. The
+check also reserves room for combat poses, thrown blades and buffs. Local XL
+battles field more soldiers. Some network battles can fit fewer. The limits
+(512 entities, 1,024 world fields and 256 parts a snapshot) and the packet
+layout are unchanged.
 
 **Battlefront II droideka bots after Preview 507.** From `bfe-sim-70`, a
 Battlefront II droideka bot sets out rolled up, as in the original game. Before,

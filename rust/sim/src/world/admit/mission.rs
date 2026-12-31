@@ -2143,8 +2143,10 @@ mod tests {
         assert_eq!(army_limit(&teams(36, 36, 0), 1.0, 36, |_| false), 36);
     }
 
+    // A fixed sample of payloads exercises both sides of the capacity cut.
+    // Real missions include further fields and can fit fewer soldiers.
     #[test]
-    fn conquest_army_cap_fits_protocol_budget_at_36_and_exceeds_at_37() {
+    fn sample_conquest_fields_fit_at_36_per_army_and_exceed_the_budget_at_37() {
         use crate::wire::{
             bounds::{json_field_largest, summaries, unit_field_largest, Capacity, Census, Producer},
             PositionBounds,
@@ -2206,7 +2208,7 @@ mod tests {
             keyframe_over.is_err(),
             "37 units per army must exceed 256-part keyframe budget: got {keyframe_over:?} (36 had {kf:?})"
         );
-        // On this machine only the one player can hold a record for both armies.
+        // Local play reserves both armies for the player and the initial viewpoint.
         let (slots, keyframe) = check_with(CONQUEST_MAX_ARMY_UNITS as usize + 4, 16, crate::world::admit::session::both_sides(true));
         assert!(slots.is_ok() && keyframe.is_ok(), "{keyframe:?}");
     }
