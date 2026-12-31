@@ -678,6 +678,7 @@ class MapFiles:
         self.writers = {rel: key for key in sorted(kept) if key.startswith("map:") for rel in kept[key]}
         self.pending = {}
         self.last_index = None
+        self.equal = set()
         self.previous = {row[0].lower(): row for row in previous}
         self.recorded = recorded or {}
 
@@ -720,7 +721,7 @@ class MapFiles:
             self.writers[rel] = key
             if not target.exists():
                 replace(source, target)
-            elif same_bytes(source, target):
+            elif self.same(source, target):
                 unlink(source)
                 if self.pending.pop(rel, None) is not None:
                     unlink(self.directory / rel)
@@ -732,6 +733,22 @@ class MapFiles:
                 replace(source, candidate)
                 self.pending[rel] = row
         return [rel, target.stat().st_size, *row[2:]]
+
+    def same(self, source, target):
+        """same_bytes, once for each pair of files. An update finds an era's music installed and compares every
+        map's link to the run's one copy of it (tools/zero_stream_cache.py) with that same installed file."""
+        try:
+            stats = os.stat(source), os.stat(target)
+        except OSError:
+            return False
+        pair = tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) for s in stats)
+        if pair in self.equal:
+            return True
+        equal = same_bytes(source, target)
+        # A file with one name goes away here and its number can name another: only the run's copy is known again.
+        if equal and stats[0].st_ino and stats[0].st_nlink > 1:
+            self.equal.add(pair)
+        return equal
 
     def waits_for(self, key):
         return any(self.writers[rel] == key for rel in self.pending)

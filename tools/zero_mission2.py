@@ -105,6 +105,10 @@ OPTIONAL_PREFIXES = tuple(f"{folder}:" for folder in products.OPTIONAL_PACKS)
 RUN_ORDER = ("side:", "map:", "common", "effects:")
 
 
+# The folder of the run's session that keeps each original sound stream once for every map that opens it.
+STREAM_CACHE = "source-streams"
+
+
 def run_order(item):
     key = item[0]
     return next((i for i, kind in enumerate(RUN_ORDER) if key == kind or kind.endswith(":") and key.startswith(kind)),
@@ -1370,7 +1374,9 @@ def prepare_opening(args, *, initializing=False):
             here = threading.local()
 
             def run_core(tool, *arguments):
-                return run_tool(tool, *arguments, env=dict(os.environ, BFE_CONTENT_DIR=str(here.work)))
+                # The maps share one copy of each original sound stream (tools/zero_stream_cache.py).
+                return run_tool(tool, *arguments, env=dict(os.environ, BFE_CONTENT_DIR=str(here.work),
+                                                           BFE_STREAM_CACHE=str(Path(directory) / STREAM_CACHE)))
 
             def in_workspace(item):
                 def run():

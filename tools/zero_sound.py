@@ -56,6 +56,7 @@ from pathlib import Path
 from ucfb import chunks, cstr_at, iter_archives
 from zero_addon import data_file, is_sound_request, normalize_addon_path, readable_archive
 from zero_hash import fnv1a
+import zero_stream_cache as stream_cache
 from zero_lua import data_path
 
 try:
@@ -787,18 +788,42 @@ def write_streams(stream_calls, out_dir, root=None):
                 continue
             except (OSError, ValueError, KeyError):
                 pass
+        count = _place_stream(path, name, out_dir)
+        if count is not None:
+            written[name] = count
+            WRITTEN_STREAMS[(Path(out_dir), name)] = (Path(path), count)
+    return written
+
+
+def _place_stream(path, name, out_dir):
+    """Write the stream `name` of the archive at path into out_dir: its segment count, None when the archive has
+    none. A preparation that keeps its maps' streams (tools/zero_stream_cache.py) reads each once."""
+    from zero_outputs2 import component
+    try:
+        # A mission script names the stream, an add-on's too: never a path out of the folder.
+        component(name)
+    except ValueError as error:
+        print(f"  audio stream left out: {error}", flush=True)
+        return None
+
+    def write(folder):
         if path not in STREAM_FILES:
             data = read_archive(path)
             STREAM_FILES[path] = (data, archive_contents(data))
         data, contents = STREAM_FILES[path]
-        want = fnv1a(name)
+        count = None
         for stream in contents["streams"]:
-            head = stream["head"]
-            if head.get("Name") != want or not stream["data"]:
-                continue
-            written[name] = write_stream(data, stream, out_dir, name)
-            WRITTEN_STREAMS[(Path(out_dir), name)] = (Path(path), written[name])
-    return written
+            if stream["head"].get("Name") == fnv1a(name) and stream["data"]:
+                count = write_stream(data, stream, folder, name)
+        return count
+
+    cache = stream_cache.folder()
+    if cache is not None:
+        try:
+            return stream_cache.place(cache, path, name, out_dir, write)
+        except OSError as error:
+            print(f"  audio {name}: not shared with the other maps ({error})", flush=True)
+    return write(out_dir)
 
 
 def _companion_tat_music_fix(config_reader):
