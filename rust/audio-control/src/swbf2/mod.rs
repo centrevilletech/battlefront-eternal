@@ -533,12 +533,18 @@ impl Phase {
         }
     }
 
-    /// Script-host / combat API: queues a hero spawn, defeat, or killer announcement
-    /// for `hero_class_hash` (`zero_hash` of the hero ODF class name).
-    pub fn notify_hero_event(&mut self, hero_class_hash: u32, kind: director::HeroVoKind) {
+    /// Script-host / combat API: queues a hero spawn, defeat, or killer cue
+    /// for `hero_class_hash` (`zero_hash` of the hero ODF class name) at
+    /// `position` (used for 3D-authored hero lines).
+    pub fn notify_hero_event(
+        &mut self,
+        hero_class_hash: u32,
+        kind: director::HeroVoKind,
+        position: Option<Point>,
+    ) {
         if let Some(swbf2) = self.swbf2_mut() {
             if let Some(hero_class) = swbf2.class_by_hash(hero_class_hash) {
-                swbf2.director.push_hero_vo(hero_class, kind);
+                swbf2.director.push_hero_vo(hero_class, kind, position);
             }
         }
     }

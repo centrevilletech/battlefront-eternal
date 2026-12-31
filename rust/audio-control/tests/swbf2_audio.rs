@@ -1019,13 +1019,75 @@ fn music_max_playback_time_hero_music_script_music_and_logical_vo_queue() {
 
     // Hero VO gating: disabled suppresses, enabled queues.
     rt.phase.enable_hero_vo(false);
-    rt.phase.notify_hero_event(actor_h, HeroVoKind::Spawned);
+    rt.phase.notify_hero_event(actor_h, HeroVoKind::Spawned, None);
     let t = step_n(&mut rt, 1, t);
     assert!(rt.phase.swbf2().unwrap().director.logical_queues[1][1].is_none());
     rt.phase.enable_hero_vo(true);
-    rt.phase.notify_hero_event(actor_h, HeroVoKind::Spawned);
+    rt.phase.notify_hero_event(actor_h, HeroVoKind::Spawned, None);
     step_n(&mut rt, 1, t);
     assert!(rt.phase.swbf2().unwrap().director.logical_queues[1][1].is_some());
+}
+
+#[test]
+fn swbf2_hero_vo_uses_3d_position_attenuation_panning_and_culls_beyond_mute_distance() {
+    let mut rt = make_synth_swbf2();
+    let actor_h = zero_hash("synth_actor");
+    // Sound 30 is `vo_hero_spawn` on mono stream 1; give it the authored 3D hero voice curve.
+    let s30 = &mut rt.phase.engine.sounds[30];
+    s30.mode3d = true;
+    s30.gain = 0.7;
+    s30.bias = 0.7;
+    s30.priority = 0.8;
+    s30.curve = audio_control::engine::Curve { roll_in: 0.0, min: 16.0, mute: 150.0, max: 150.0, roll: 3.0 };
+
+    // 1. Beyond MuteDistance (200 m): culled before consuming a stream slot.
+    rt.phase.notify_hero_event(actor_h, HeroVoKind::Spawned, Some([200.0, 0.0, 0.0]));
+    let mut t = step_n(&mut rt, 1, 0.0);
+    assert!(!rt.phase.streams.has_active_sound(30), "3D hero VO beyond MuteDistance must not play");
+    assert!(rt.phase.swbf2().unwrap().director.logical_queues[1][0].is_none(), "culled hero VO must not queue");
+
+    // 2. 50 m to the right: spatial 3D stream with attenuated initial gain (no frame-0 spike) and right pan.
+    rt.phase.notify_hero_event(actor_h, HeroVoKind::Spawned, Some([50.0, 0.0, 0.0]));
+    t = step_n(&mut rt, 1, t);
+    assert!(rt.phase.streams.has_active_sound(30), "3D hero VO at 50 m must play");
+    let mut vo_voice_id: Option<f64> = None;
+    let mut saw_spatial_bind = false;
+    let mut max_gain = 0.0f64;
+    let cmds = &rt.phase.engine.commands;
+    let mut i = 0;
+    while i < cmds.len() {
+        let op = cmds[i] as u32;
+        if op == audio_control::render::STREAM_BIND && i + 4 < cmds.len() {
+            if cmds[i + 3] == 1.0 {
+                vo_voice_id = Some(cmds[i + 1]);
+                saw_spatial_bind |= cmds[i + 4] == 1.0;
+            }
+            i += 5;
+        } else if op == audio_control::render::STREAM_GAIN && i + 5 < cmds.len() {
+            if vo_voice_id == Some(cmds[i + 1]) && cmds[i + 3] >= 0.0 {
+                max_gain = max_gain.max(cmds[i + 2]);
+            }
+            i += 6;
+        } else {
+            i += 1;
+        }
+    }
+    assert!(vo_voice_id.is_some(), "expected VOICE STREAM_BIND for hero VO");
+    assert!(saw_spatial_bind, "3D hero VO stream must bind with spatial=1");
+    assert!(max_gain > 0.01 && max_gain < 0.12, "expected attenuated gain at 50 m, got {max_gain}");
+    assert!(
+        rt.phase.engine.placements.chunks_exact(6).any(|p| p[1] > 0.9),
+        "hero VO at +50 X must pan right on start: {:?}",
+        rt.phase.engine.placements
+    );
+
+    // 3. A 2D-authored hero announcement (Mode3D=0) still plays globally even with a far position.
+    rt.phase.streams.stop_all(&mut rt.phase.engine, 0.0);
+    t = step_n(&mut rt, 1, t);
+    rt.phase.engine.sounds[30].mode3d = false;
+    rt.phase.notify_hero_event(actor_h, HeroVoKind::Defeated, Some([300.0, 0.0, 0.0]));
+    step_n(&mut rt, 1, t);
+    assert!(rt.phase.streams.has_active_sound(30), "2D hero announcement must stay global");
 }
 
 #[test]
