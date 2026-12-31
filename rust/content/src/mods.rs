@@ -976,6 +976,15 @@ pub fn enabled_prepared(mods_dir: &Path, family: GameFamily, profile: Option<&st
 /// Keep the checked directory with its record for the duration of one lookup.
 /// Each new lookup, including a cache hit, checks the complete receipt again.
 pub fn enabled_prepared_dirs(mods_dir: &Path, family: GameFamily, profile: Option<&str>) -> Vec<(ModRecord, PathBuf)> {
+    enabled_prepared_matching(mods_dir, family, profile, |_| true)
+}
+
+fn enabled_prepared_matching(
+    mods_dir: &Path,
+    family: GameFamily,
+    profile: Option<&str>,
+    include: impl Fn(&ModRecord) -> bool,
+) -> Vec<(ModRecord, PathBuf)> {
     let records = enabled_records(mods_dir, family, profile);
     if records.iter().any(ModRecord::needs_swbf2_refresh) {
         return Vec::new();
@@ -983,6 +992,7 @@ pub fn enabled_prepared_dirs(mods_dir: &Path, family: GameFamily, profile: Optio
     records
         .into_iter()
         .map(ModRecord::as_prepared)
+        .filter(include)
         .filter_map(|record| record.active_prepared_dir(mods_dir).map(|dir| (record, dir)))
         .collect()
 }
@@ -1217,9 +1227,12 @@ fn session_root_of(
         server.iter().any(|wanted| wanted.id == record.id) || held_server.iter().any(|(held, ..)| held.id == record.id)
     };
     let client_cosmetics: Vec<(ModRecord, PathBuf, bool)> = if allow_client_mods {
-        enabled_prepared_dirs(mods_dir, family, profile)
+        // The server layers were checked above. Keep the whole-stack
+        // compatibility check, but only walk receipts for other candidates.
+        enabled_prepared_matching(mods_dir, family, profile, |record| {
+            (!record.replaces.is_empty() || record.look_only()) && !is_servers(record)
+        })
             .into_iter()
-            .filter(|(record, _)| (!record.replaces.is_empty() || record.look_only()) && !is_servers(record))
             .filter_map(|(record, dir)| {
                 let whole = look_mission.is_some_and(|m| ModRecord::read_play_from(&dir).is_some_and(|play| play.plays_same(m)));
                 if !whole && record.impact() != ModImpact::CosmeticOnly {
@@ -1477,7 +1490,7 @@ pub fn measure_battle_root(
     active: &[ModRecord],
     options: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<(PathBuf, BTreeSet<String>), String> {
-    let (stock_map, mut layers) = battle_layers(content_root, family, map, active, options, |record| record.active_prepared_dir(mods_dir));
+    let (stock_map, mut layers) = battle_layers(content_root, family, map, active, options, |record| measure.prepared_dir(mods_dir, record));
     let apart = settle_worlds(&library_family(content_root, family), family, map, mission, &mut layers);
     let root = match uncomposed_root(content_root, stock_map, &layers) {
         Some(root) => root,
@@ -5129,6 +5142,56 @@ mod tests {
         for expected in [2, 3] {
             assert_ne!(battle_content_root(&mods, &library, game, "qq1", None), library);
             assert_eq!(CHECKS.get(), expected);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn measuring_a_rotation_checks_each_mod_once_and_rechecks_next_time() {
+        use crate::mods_overlay::CHECKS;
+        let root = temp_dir("measure-check");
+        let (library, mods) = one_replacement(&root);
+        let game = GameFamily::Swbf2;
+        let active = enabled_records(&mods, game, None);
+        CHECKS.set(0);
+        for expected in [1, 2] {
+            let measure = MeasureOverlays::new(&mods);
+            for mission in ["swbf2/qq1:cw:con", "swbf2/qq1:gcw:con"] {
+                let (played, _) = measure_battle_root(
+                    &measure, &mods, &library, game, "qq1", Some(mission), &active, &BTreeMap::new(),
+                ).unwrap();
+                assert!(plays_the_replacement(&played));
+                assert_eq!(CHECKS.get(), expected);
+                measure.clear();
+            }
+        }
+        let prepared = active[0].active_prepared_dir(&mods).unwrap();
+        fs::write(family(prepared).join(".prepare-mod.json"), "{} broken").unwrap();
+        let measure = MeasureOverlays::new(&mods);
+        let (played, _) = measure_battle_root(
+            &measure, &mods, &library, game, "qq1", None, &active, &BTreeMap::new(),
+        ).unwrap();
+        assert_eq!(played, library);
+        drop(measure);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn joining_with_the_servers_mod_enabled_checks_its_receipt_once_per_lookup() {
+        use crate::mods_overlay::CHECKS;
+        let root = temp_dir("join-check");
+        let (library, mods) = one_replacement(&root);
+        let game = GameFamily::Swbf2;
+        let record = enabled_records(&mods, game, None).pop().unwrap();
+        let hash = record.declared_hash().unwrap();
+        for name in [record.id.as_str(), "server-name"] {
+            let server = [ServerMod::new(name, hash)];
+            CHECKS.set(0);
+            for expected in [1, 2] {
+                let played = session_battle_root(&mods, &library, game, "qq1", &server, true, None);
+                assert!(plays_the_replacement(&played));
+                assert_eq!(CHECKS.get(), expected);
+            }
         }
         let _ = fs::remove_dir_all(root);
     }
