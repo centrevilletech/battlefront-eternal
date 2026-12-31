@@ -1039,7 +1039,9 @@ menus applies the next time the loader opens.
 `resources/toolchain` beside `resources/tools`:
 
 - CPython 3.13 from python-build-standalone, with Pillow, numpy, scipy,
-  soundfile and soxr installed for the target by pip, test suites pruned;
+  soundfile and soxr installed for the target by pip; the test suites, pip
+  itself, Tcl/Tk, the C headers and the import libraries are left out
+  (`python_exclusions` in `build/native/stage.py`);
 - the project's own ffmpeg (below);
 - KTX-Software's `ktx` and its library.
 

@@ -156,11 +156,26 @@ fn sync_file(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn can_link(source: &Path, norm_root: &Path) -> bool {
-    cfg!(target_os = "linux") && {
-        let source = normalize_lexical(source);
-        source != norm_root && source.starts_with(norm_root)
+/// Whether `source` is a file of the update root, which holds the staging folder as well.
+fn inside_root(source: &Path, norm_root: &Path) -> bool {
+    let source = normalize_lexical(source);
+    source != norm_root && source.starts_with(norm_root)
+}
+
+/// Whether a file of the update root is placed in the staging folder without taking space:
+/// Linux links it, unless the file system has no hard links (exFAT, some network drives), which
+/// is tried here with the lock file. macOS copies it as a clone that shares its blocks, on the
+/// APFS volume every start disk is. Windows writes a full copy.
+fn reuse_is_free(lock_path: &Path, parts_dir: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return cfg!(target_os = "macos");
     }
+    // Named like the other temporary files here, so a killed attempt's is removed by the next.
+    let probe = parts_dir.join("out-link.tmp");
+    let _ = fs::remove_file(&probe);
+    let linked = fs::hard_link(lock_path, &probe).is_ok();
+    let _ = fs::remove_file(&probe);
+    linked
 }
 
 /// Places a file at `dest` from an existing local installation file `source`.
@@ -175,7 +190,10 @@ pub fn place_from_local(
     }
     let _ = fs::remove_file(dest);
 
-    if can_link(source, &normalize_lexical(root)) && fs::hard_link(source, dest).is_ok() {
+    if cfg!(target_os = "linux")
+        && inside_root(source, &normalize_lexical(root))
+        && fs::hard_link(source, dest).is_ok()
+    {
         return Ok(());
     }
 
@@ -944,8 +962,8 @@ where
     // fetched once; the second file is made from the first afterwards.
     let mut first_fetch: BTreeMap<String, (PathBuf, Option<u32>)> = BTreeMap::new();
     let mut twins: Vec<(usize, PathBuf, PathBuf, bool)> = Vec::new();
-    // Only the progress meter is 32-bit. Reserve full copies even on macOS: APFS
-    // cloning is an optimization, not a property of every destination volume.
+    let free_reuse = reuse_is_free(&lock_path, &parts_dir);
+    // Counted in the manifest's own size type; only the progress meter is 32-bit.
     let mut needed = SPACE_MARGIN.into();
     let (mut fetch_total, mut fetch_have) = (0u32, 0u32);
     for (index, entry) in files.iter().enumerate() {
@@ -968,8 +986,7 @@ where
         let mut step = Step { index, dest, kept, source, part, counted: 0 };
         match &step.source {
             Some(source) => {
-                if !kept && !can_link(source, &norm_root) {
-                    // Adding from the manifest size infers 64-bit space math for the whole plan.
+                if !kept && !(free_reuse && inside_root(source, &norm_root)) {
                     needed = entry.size.saturating_add(needed);
                 }
                 locals.push(step);
@@ -977,7 +994,7 @@ where
             None if first_fetch.contains_key(&entry.sha256) => {
                 let (from, mode) = &first_fetch[&entry.sha256];
                 let same_mode = *mode == entry.mode;
-                if !kept && (!same_mode || !can_link(from, &norm_root)) {
+                if !kept && !(same_mode && free_reuse) {
                     needed = needed.saturating_add(entry.size);
                 }
                 twins.push((index, step.dest, from.clone(), same_mode));
@@ -1401,8 +1418,8 @@ mod tests {
         let mut opts = options(&root, String::new(), manifest, &Arc::default());
         opts.local_trees = vec![local];
         let error = install_release::<fn(InstallProgress)>(&opts, None).unwrap_err();
-        let copies = if cfg!(target_os = "linux") { 2 } else { 3 };
-        let local_mb = if cfg!(target_os = "linux") { 0 } else { 2 };
+        // Linux links and macOS clones what the update root holds already; Windows copies it.
+        let (copies, local_mb) = if cfg!(windows) { (3, 2) } else { (2, 0) };
         let needed_mb = copies * (1usize << 30) + local_mb + 8192 - 1 + 64;
         assert!(error.starts_with(&format!("{NO_SPACE}: the update needs {needed_mb} MB free in ")), "{error}");
     }
