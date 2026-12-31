@@ -38,6 +38,12 @@ pub fn approach(v: f64, target: f64, delta: f64) -> f64 {
     v + clamp(target - v, -delta, delta)
 }
 
+/// The side of a hull of side `team` that nobody is aboard: nobody's (0) for a class that is `neutral` while
+/// empty, its own for a mobile command post. None before it first spawned.
+pub fn left_team(neutral: bool, team: Option<f64>) -> Option<f64> {
+    team.map(|team| if neutral { 0.0 } else { team })
+}
+
 /// JavaScript's truthiness of a number: false for 0, -0 and NaN.
 #[inline(always)]
 pub fn truthy(x: f64) -> bool {
@@ -201,6 +207,10 @@ pub struct Hull {
     // What it is, for the battle.
     pub flying: bool,
     pub walking: bool,
+    /// Whether it is nobody's while empty: every vehicle but a mobile command post.
+    pub neutral_empty: bool,
+    /// The side its pad made it for. Its current side is `flight.team`.
+    pub pad_team: Option<f64>,
     pub creature: bool,
     pub wheeled: bool,
     pub repulsor: bool,
@@ -753,6 +763,7 @@ impl Hull {
         for seat in &mut self.seats {
             seat.lease = None;
         }
+        self.flight.team = left_team(self.neutral_empty, self.flight.team);
         self.velocity.set(0.0, 0.0, 0.0);
         let at = match self.explosion_offset {
             Some(o) => {

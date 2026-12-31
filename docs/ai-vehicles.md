@@ -711,9 +711,6 @@ the AI phase facts: what is under his view).
 
 ## Provisional
 
-- `rust/sim` (`vehicles`): an empty hull keeps its spawn team (the original game can
-  set it to 0 when its last pilot leaves, under a flag whose meaning is
-  unknown); the registry team is the initial occupant's while occupied.
 - `rust/sim` (`vehicles`): `lastAttacker` keeps the last attributed damage
   (unattributed damage leaves it), so an environmental kill after a hit is
   credited to that attacker.

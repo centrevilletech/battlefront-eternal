@@ -394,6 +394,24 @@ fn a_hull_on_the_map_shows_by_whoever_holds_it() {
     }
 }
 
+/// An empty vehicle's record is of side 0: neutral, and on the map only where a sensor reaches it.
+#[test]
+fn a_vehicle_that_is_nobodys_needs_a_sensor() {
+    for local in [true, false] {
+        let (mut hud, mut model) = (hud(), screen());
+        // No army of side 0 has soldiers left: that must not show its vehicles in full, as it does a losing army's.
+        hud.teams[0] = [0.; 4];
+        let (mut world, mut receiver) = (Authority::default(), client(local));
+        let mut look = |team: f64, seat: Option<(u32, usize)>, x: f64, expected: &[Color], what: &str| {
+            world.tick(&mut receiver, local, &[rider(OWN, 1., None), rider(2, 1., seat), hull(20, 1, TANK, team, x, 2)]);
+            same(&draw(&mut hud, &mut model, &receiver), 0, &[], expected, &format!("{what} (local: {local})"));
+        };
+        look(0., None, 100., &[], "far away");
+        look(1., Some((20, 0)), 100., &[GREEN], "a friend drives it");
+        look(0., None, 40., &[GRAY], "left in reach of the sensor");
+    }
+}
+
 #[test]
 fn an_enemy_who_takes_our_hull_out_of_sensor_range_is_not_given_away() {
     for (local, class) in [(true, TANK), (false, TANK), (false, WALKER)] {

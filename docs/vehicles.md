@@ -422,6 +422,28 @@ remount a respawned player while a valid seat for a new life in the same
 packet remains valid. Releasing a seat also clears queued player actions. E in
 flight bails out (below).
 
+## Whose a vehicle is
+
+A vehicle has one side, `Vehicle.team`, and everything asks that: damage and
+friendly fire, blasts, repair, the hit marker, weapon medals, bots' and turrets'
+targets, missile locks, mission scripts, the records sent to clients and the
+driver's own prediction. `rust/sim` (`seats::hulls::lease_views`) sets it when the crew
+changes:
+
+- With anyone aboard, in any seat, it is the side of the first occupied seat.
+- When the last of them is out, or before anyone boards, it is nobody's (0).
+  A mobile command post (a class whose base is one of the `command` vehicles)
+  keeps the side it had.
+- A script may give an empty vehicle a side. It holds until the crew changes.
+
+Both games have this rule.
+
+`Vehicle.pad_team` is the side the pad sent it for, and never changes in its life.
+Three rules ask that instead: a bot takes an empty vehicle only from a pad of its own
+side, the mission's destruction credit goes by it, and so does the timer of an
+abandoned vehicle. A pad whose post is captured sends its next vehicle for the
+new side.
+
 ## Boarding, leaving and seat controls
 
 `rust/sim` (`seats::boarding`) holds the rules for everyone who sits in a vehicle: the
@@ -435,9 +457,10 @@ through `Vehicles.board` and his seat lease) and the bots (the Classic AI's
   his feet.
 - Who may board (`boardingSeat`, as the original's eligibility test has it,
   docs/ai-vehicles.md): a hull anyone holds, in any seat, takes only that
-  crew's friends (team relation above 0). An empty hull of either team takes a
-  person. A bot boards only its own team's hulls, and only a free seat. A
-  person takes his last seat when it is free, else the earliest seat that is free
+  crew's friends (team relation above 0). An empty hull takes any person, from
+  either side's pad, unless it is somebody's: an empty mobile command post takes
+  only its own side's. A bot boards only an empty hull of its own side's pad or
+  one its own side holds, and only a free seat. A person takes his last seat when it is free, else the earliest seat that is free
   or a bot holds; the bot moves on to the next free seat or gets out. Nobody
   takes a seat another person holds.
 - Seat keys (`switchSeat`): on to the next seat that way that no other person

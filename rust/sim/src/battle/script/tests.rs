@@ -3524,7 +3524,8 @@ fn an_eligible_empty_fleet_hull_awards_only_its_enemy() {
         let (shooter, player) = spawn_soldier(&mut world, 1.0, true);
         let vehicle = f4_tail::rule_tests::crewed_hull(&mut world, rider);
         let hull = world.sim.store.vehicle.get_mut(vehicle).unwrap();
-        hull.team = Some(owner);
+        // Nobody's while empty. Its destruction counts against the side its pad made it for.
+        (hull.team, hull.pad_team) = (Some(0.0), Some(owner));
         hull.seats[0].lease = None;
         world.sim.store.unit.get_mut(rider).unwrap().seat = None;
         let mut rules = ScriptRules::with_goal_handles(probe_chain("hull", FIXTURE_RNG_DET), ScriptRulesConfig::strict(31), world.goal_handles()).unwrap();

@@ -1306,6 +1306,12 @@ mod tests {
                 v.alive && string_text(&world, v.name) == name
             }).unwrap_or_else(|| panic!("{map} {name}: not on a pad"));
             let weapon = world.fleet.firing.as_ref().unwrap().crafts[craft.slot as usize].as_ref().unwrap().seats[seat][slot];
+            // Every vehicle here counts as crewed by its pad's side.
+            for &hull in &list {
+                let v = world.sim.store.vehicle.get_mut(hull).unwrap();
+                v.team = v.pad_team;
+                crate::vehicles::module::f2::mark_changed_in(&mut world.fleet, hull);
+            }
             let mut locked = None;
             for &enemy in &list {
                 let v = world.sim.store.vehicle.get(enemy).unwrap();
