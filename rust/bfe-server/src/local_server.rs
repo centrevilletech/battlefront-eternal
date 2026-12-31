@@ -1106,7 +1106,7 @@ impl BattleThread {
 }
 
 /// The announced battle, loaded while the results of the one before are still up. It holds no
-/// port and is told to nobody until [`LocalDedicatedServer::start_prepared`] runs it.
+/// port and is told to nobody until [`LocalDedicatedServer::start_match`] runs it.
 pub struct PreparedBattle {
     checked: crate::config::CheckedContent,
     root_hold: Option<bfe_content::mods::OverlayHold>,
@@ -1191,24 +1191,8 @@ impl LocalDedicatedServer {
 
     /// Starts a fresh round, or the round the service's `rotate` announced:
     /// that one must be the game and the exact query the rotation now names,
-    /// or nothing starts.
+    /// or nothing starts. A `prepared` battle is used if it still is the one announced.
     pub fn start_match<B, S>(
-        config: &ServerConfig,
-        identity: &ServerIdentity,
-        is_banned: B,
-        on_score: S,
-        start: MatchStart<'_>,
-        port: Option<GamePort>,
-    ) -> Result<Self, String>
-    where
-        B: Fn(&str) -> bool + Send + Sync + 'static,
-        S: Fn(&str, &str, &str, i64, i64, i64) + Send + Sync + 'static,
-    {
-        Self::start_prepared(config, identity, is_banned, on_score, start, port, None)
-    }
-
-    /// [`Self::start_match`] of a battle already loaded, if `prepared` still is the one announced.
-    pub fn start_prepared<B, S>(
         config: &ServerConfig,
         identity: &ServerIdentity,
         is_banned: B,

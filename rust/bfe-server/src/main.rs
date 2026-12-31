@@ -681,7 +681,7 @@ fn launch_match(
             );
         };
 
-    match LocalDedicatedServer::start_prepared(
+    match LocalDedicatedServer::start_match(
         config,
         &identity,
         is_banned,

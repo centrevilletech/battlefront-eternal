@@ -340,7 +340,7 @@ impl Rotation {
         }
         let next = self.next.as_mut()?;
         next.at = failed.at.max(now + Duration::from_millis(bfe_server::next_battle::READY_DELAY_MS.into()));
-        next.delay_ms = u64::try_from(next.at.duration_since(now).as_millis()).unwrap_or(next.delay_ms);
+        next.delay_ms = next.at.duration_since(now).as_millis().try_into().unwrap_or(next.delay_ms);
         Some(next)
     }
 

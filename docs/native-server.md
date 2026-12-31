@@ -221,7 +221,8 @@ listeners to IPv4 loopback and disables LAN discovery.
   battle beside the finished one, whose results stay up until it is ready, and
   says so if the wait ends first. It loads after the old battle instead, as
   every other battle change does, when no one is connected or when the
-  computer (or its container) has less memory free than the server uses. A next
+  computer (or its container) has less memory free than the server uses; on
+  Windows and macOS the server cannot tell, and loads it beside. A next
   battle that fails to load during the results gives way to the one after it,
   which is announced in its place; with no other to play it is tried once more
   after the old one closes.
