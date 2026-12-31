@@ -16,6 +16,10 @@ import zero_sound
 import zero_stream_cache as streams
 
 
+def entry_of(cache, archive, name):
+    return cache / streams.entry_name(streams.identity(archive), name)
+
+
 class StreamCacheTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -76,13 +80,13 @@ class StreamCacheTests(unittest.TestCase):
             (entry / "warp.bin").write_bytes(b"xxxxx xxxxx")
             os.utime(entry / "warp.bin", ns=(1, 1))
         def gone(entry): (entry / "warp.json").unlink()
-        def stopped(entry): (entry / streams.RECORD).unlink()
-        def unreadable(entry): (entry / streams.RECORD).write_text("{")
+        def stopped(entry): streams.record_path(entry).unlink()
+        def unreadable(entry): streams.record_path(entry).write_text("{")
         for number, damage in enumerate((cut, edited, gone, stopped, unreadable)):
             with self.subTest(damage=damage.__name__):
                 self.place("loom")
                 reads = len(self.reads)
-                damage(self.cache / streams.entry_name(self.archive, "warp"))
+                damage(entry_of(self.cache, self.archive, "warp"))
                 self.assertEqual(self.place(f"map{number}").read_bytes(), b"woven music")
                 self.assertEqual(len(self.reads), reads + 1)
 
@@ -93,6 +97,83 @@ class StreamCacheTests(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             self.place("loom", stopping)
         self.assertEqual(self.place("loom").read_bytes(), b"woven music")
+
+    def test_a_stream_may_have_any_name(self):
+        names = ("ready", "READY", "ready.json", "lock")
+        for number, name in enumerate(names):
+            def write(folder):
+                self.reads.append(name)
+                (folder / f"{name}.bin").write_bytes(name.encode())
+                (folder / f"{name}.json").write_text(json.dumps({"name": name}))
+                return 1
+            for map_id in ("loom", "spool"):
+                out = self.root / f"{number}-{map_id}"
+                out.mkdir()
+                self.assertEqual(streams.place(self.cache, self.archive, name, out, write), 1)
+                self.assertEqual((out / f"{name}.bin").read_bytes(), name.encode())
+                self.assertEqual(json.loads((out / f"{name}.json").read_bytes()), {"name": name})
+        self.assertEqual(self.reads, list(names), "each is read once")
+
+    def test_an_archive_that_changes_while_it_is_read_finishes_no_entry(self):
+        def changing(folder):
+            count = self.write()(folder)
+            self.archive.write_bytes(b"another weave")
+            return count
+        before = entry_of(self.cache, self.archive, "warp")
+        with self.assertRaisesRegex(OSError, "changed while"):
+            self.place("loom", changing)
+        self.assertFalse(streams.record_path(before).exists())
+        self.assertEqual(self.place("loom", self.write(b"another")).read_bytes(), b"another")
+
+    def test_an_archive_replaced_between_two_streams_is_read_anew(self):
+        contents = {b"woven": 1, b"spun!": 2}
+
+        def replace(data, age):
+            part = self.root / "part"
+            part.write_bytes(data)
+            os.utime(part, ns=(age, age))
+            os.replace(part, self.archive)
+
+        def held(data):
+            self.assertIn(data, contents)
+            return {"streams": [{"head": {"Name": zero_sound.fnv1a(name)}, "data": (0, 5), "items": []} for name in ("warp", "weft")]}
+        out = self.root / "a"
+        for cache in ("", str(self.cache)):
+            with (self.subTest(cache=cache), mock.patch.dict(os.environ, BFE_STREAM_CACHE=cache),
+                  mock.patch("zero_family.is_swbf2", return_value=True), mock.patch.dict(zero_sound.STREAM_FILES, clear=True),
+                  mock.patch.dict(zero_sound.WRITTEN_STREAMS, clear=True), mock.patch.object(zero_sound, "archive_contents", held),
+                  mock.patch.object(zero_sound, "read_archive", side_effect=lambda path: path.read_bytes()) as reads,
+                  mock.patch.object(zero_sound, "sound_file", return_value=self.archive)):
+                replace(b"woven", 10 ** 18)
+                zero_sound.write_streams([("weave", "warp")], out)
+                self.assertEqual((out / "warp.bin").read_bytes(), b"woven")
+                # The same path and size, another file.
+                replace(b"spun!", 2 * 10 ** 18)
+                zero_sound.write_streams([("weave", "warp"), ("weave", "weft")], out)
+                self.assertEqual([(out / f"{name}.bin").read_bytes() for name in ("warp", "weft")], [b"spun!"] * 2)
+                self.assertEqual(reads.call_count, 2, "once for each archive")
+
+    def test_an_archive_replaced_under_the_extractor_leaves_no_stream(self):
+        stream = {"head": {"Name": zero_sound.fnv1a("warp")}, "data": (0, 5), "items": []}
+        out = self.root / "a"
+
+        def write_stream(data, stream, folder, name):
+            count = real(data, stream, folder, name)
+            self.archive.write_bytes(self.archive.read_bytes() + b".")
+            return count
+        real = zero_sound.write_stream
+        for cache in ("", str(self.cache)):
+            with (self.subTest(cache=cache), mock.patch.dict(os.environ, BFE_STREAM_CACHE=cache),
+                  mock.patch("zero_family.is_swbf2", return_value=True), mock.patch.dict(zero_sound.STREAM_FILES, clear=True),
+                  mock.patch.dict(zero_sound.WRITTEN_STREAMS, clear=True), mock.patch.object(zero_sound, "write_stream", write_stream),
+                  mock.patch.object(zero_sound, "archive_contents", return_value={"streams": [stream]}),
+                  mock.patch.object(zero_sound, "read_archive", side_effect=lambda path: path.read_bytes()),
+                  mock.patch.object(zero_sound, "sound_file", return_value=self.archive)):
+                with self.assertRaisesRegex(OSError, "changed while"):
+                    zero_sound.write_streams([("weave", "warp")], out)
+                self.assertEqual(list(out.iterdir()), [])
+                self.assertEqual(zero_sound.WRITTEN_STREAMS, {})
+        self.assertEqual(list(self.cache.glob("*.ready")), [])
 
     def test_a_disk_without_links_gets_copies(self):
         with mock.patch.object(streams.os, "link", side_effect=OSError("no links here")):

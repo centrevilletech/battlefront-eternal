@@ -57,6 +57,7 @@ from ucfb import chunks, cstr_at, iter_archives
 from zero_addon import data_file, is_sound_request, normalize_addon_path, readable_archive
 from zero_hash import fnv1a
 import zero_stream_cache as stream_cache
+from zero_retry import unlink
 from zero_lua import data_path
 
 try:
@@ -700,9 +701,9 @@ def map_sound_world(map_data, known, materials=None, spans=None):
     return out
 
 
-# The streams this run wrote: (folder, name) -> (the sound file they came from, their segment count).
+# The streams this run wrote: (folder, name) -> (the sound file they came from as it was, their segment count).
 WRITTEN_STREAMS = {}
-# The sound files streams were read from this run, with what each holds.
+# The sound files streams were read from this run, each as it was (zero_stream_cache.identity), with what it holds.
 STREAM_FILES = {}
 
 
@@ -773,8 +774,9 @@ def write_streams(stream_calls, out_dir, root=None):
         path = sound_file(file, root)
         if name in written or not readable_archive(path):
             continue
+        archive = stream_cache.identity(path)
         done = WRITTEN_STREAMS.get((Path(out_dir), name))
-        if done and done[0] == Path(path) and (out_dir / f"{name}.json").is_file() and (out_dir / f"{name}.bin").is_file():
+        if done and done[0] == archive and (out_dir / f"{name}.json").is_file() and (out_dir / f"{name}.bin").is_file():
             written[name] = done[1]
             continue
         # Written by another map's extraction already (the era's voice-over
@@ -791,7 +793,7 @@ def write_streams(stream_calls, out_dir, root=None):
         count = _place_stream(path, name, out_dir)
         if count is not None:
             written[name] = count
-            WRITTEN_STREAMS[(Path(out_dir), name)] = (Path(path), count)
+            WRITTEN_STREAMS[(Path(out_dir), name)] = (archive, count)
     return written
 
 
@@ -807,14 +809,22 @@ def _place_stream(path, name, out_dir):
         return None
 
     def write(folder):
-        if path not in STREAM_FILES:
+        archive = stream_cache.identity(path)
+        held = STREAM_FILES.get(path)
+        if held is None or held[0] != archive:
             data = read_archive(path)
-            STREAM_FILES[path] = (data, archive_contents(data))
-        data, contents = STREAM_FILES[path]
+            held = STREAM_FILES[path] = (archive, data, archive_contents(data))
+        _, data, contents = held
         count = None
         for stream in contents["streams"]:
             if stream["head"].get("Name") == fnv1a(name) and stream["data"]:
                 count = write_stream(data, stream, folder, name)
+        if stream_cache.identity(path) != archive:
+            # Bytes of two archives: nothing may take them for a stream.
+            del STREAM_FILES[path]
+            for suffix in ("bin", "json"):
+                unlink(folder / f"{name}.{suffix}", missing_ok=True)
+            raise OSError(f"{path} changed while its streams were read")
         return count
 
     cache = stream_cache.folder()
