@@ -931,10 +931,11 @@ def plan(jobs, maps=None, locals_of=None, sublevels=None, add_on_maps=None, *, s
                                                                               prefix=f"[{map_id}] "),
                           after=("catalog",), maps=(map_id,) if map_id in add_on_maps else ()))
     # After the armies too: one only add-on maps field that fails leaves
-    # them out, which these must know.
+    # them out, which these must know. After the menus: both write shell.json,
+    # and this one keeps the music it finds there.
     if maps:
         steps.append(step("catalog-update", "core", "Marking the maps ready", 1, True, lambda: run_tool("zero_shell.py", "--catalog"),
-                          after=("map:", "side:")))
+                          after=("map:", "side:", "shell")))
     steps += [
         # The effects the maps' placed objects carry: Theed's fountains,
         # steam vents, torches, smoke, mist (docs/environment-effects.md),

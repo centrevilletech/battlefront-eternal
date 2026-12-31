@@ -299,7 +299,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(after["common"], ("side:",))
         self.assertEqual(after["shell"], ("common",))
         # After the armies too: one only add-on maps field that fails leaves them out.
-        self.assertEqual(after["catalog-update"], ("map:", "side:"))
+        self.assertEqual(after["catalog-update"], ("map:", "side:", "shell"))
         self.assertEqual(after["environment"], ("map:", "side:"))
         self.assertEqual(after["hud"], ("shell",))
         self.assertEqual(after["audio:bes1cw"], ("catalog-update",))
