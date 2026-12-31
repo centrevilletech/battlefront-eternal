@@ -465,6 +465,10 @@ pub trait Swbf2GotoWorld: GotoWorld {
     fn enemy_has_flag(&self, _unit: &NavUnit) -> bool {
         false
     }
+    /// In a battle for flags, the unit's routes leave out an open arc of the planning graph that barriers shut (`shut.rs`).
+    fn avoids_shut_arcs(&self, _unit: &NavUnit) -> bool {
+        false
+    }
     /// Enhanced soldiers can jump onto a low ledge after pressing against it.
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         false
@@ -2350,6 +2354,11 @@ impl super::super::route::MapNavigation {
             // other end, and a route with neither is refused.
             let judged = spare.is_some() && corner.is_none();
             let mut walked = self.install_next_leg(h, unit, world, judged) && (!judged || self.leg_keeps_floor(h.control, start, world));
+            if !walked && h.cursor.is_none() {
+                // Barriers shut the first arc, and the routes now leave it out.
+                self.replan_walk(h, unit, world);
+                return;
+            }
             if !walked && judged {
                 h.cursor = self.swbf2.as_mut().and_then(|s| s.graph.as_mut())
                     .and_then(|g| Swbf2Cursor::init_graph(g, spare, start, dest, mask, can_jet, clearance, rev, &mut |_, _| false));
@@ -2656,6 +2665,12 @@ impl super::super::route::MapNavigation {
                 &mut pts,
                 &mut flags,
             );
+            if leg.is_none() && arc_flags == 0 && state.flag_battle && world.avoids_shut_arcs(unit)
+                && arc.is_some_and(|arc| state.shuts_arc(&mut self.common.barriers, arc, mask))
+            {
+                h.cursor = None;
+                return false;
+            }
             // On a replan inside the next hub, the same blocked arc can
             // become the first leg. Give it the same queue and live checks.
             // A stationary anchor keeps the follower parked until fill_stream
@@ -2957,7 +2972,17 @@ impl super::super::route::MapNavigation {
                 from, wp, radius, mask, arc_flags, &mut pts, &mut flags,
             )
         };
-        let leg = if leg.is_none() && !waiting { self.carrier_way(unit, world, from, &mut pts) } else { leg };
+        if leg.is_none() && !waiting && arc_flags == 0 && state.flag_battle && world.avoids_shut_arcs(unit)
+            && arc.is_some_and(|arc| state.shuts_arc(&mut self.common.barriers, arc, mask))
+        {
+            self.replan_walk(h, unit, world);
+            return;
+        }
+        let leg = if leg.is_none() && !waiting {
+            self.carrier_way(unit, world, from, &mut pts)
+        } else {
+            leg
+        };
         let state = self.swbf2.as_mut().unwrap();
         let continued = leg.is_none()
             && (waiting || (!state.barrier_search.finished && state.barrier_search.start == from))

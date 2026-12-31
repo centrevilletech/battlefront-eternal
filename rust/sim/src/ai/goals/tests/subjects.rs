@@ -268,6 +268,11 @@ fn navigation_knows_who_carries_a_flag() {
     flag.dropped_left = 60.0;
     arena.run(2);
     assert_eq!(carriers(&mut arena), [None; 4]);
+    let flags = |arena: &mut Arena| arena.w.ai.battle_mut().unwrap().state.navigation.nav.swbf2.as_ref().unwrap().flag_battle;
+    assert!(flags(&mut arena), "a flag that nobody carries is still one to walk for");
+    arena.w.event_rules_mut().unwrap().admit_ctf(None);
+    arena.run(1);
+    assert!(!flags(&mut arena));
 }
 
 #[test]

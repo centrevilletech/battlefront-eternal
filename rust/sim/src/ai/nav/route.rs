@@ -157,6 +157,7 @@ impl MapNavigation {
         let barriers_len = self.common.barriers.list.len();
         if let Some(state) = self.swbf2.as_mut() {
             state.barrier_search.reserve_local(barriers_len);
+            state.shut_search.reserve_local(barriers_len);
             state.exits.reserve_local(barriers_len);
             if let Some(graph) = state.graph.as_mut() {
                 graph.prepare_scratch();
@@ -235,6 +236,7 @@ impl MapNavigation {
         }
         let state = self.swbf2.as_mut().unwrap();
         state.revision = state.revision.wrapping_add(1);
+        state.forget_shut_arcs();
         for (i, slot) in state.legs.iter_mut().enumerate() {
             let Some(leg) = slot else { continue };
             let active_arc_blocked = leg

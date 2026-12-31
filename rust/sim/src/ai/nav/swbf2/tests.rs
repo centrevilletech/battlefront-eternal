@@ -56,6 +56,7 @@ pub(in crate::ai::nav) struct TestWorld {
     ledge: Option<f64>,
     /// The soldier carries a flag.
     flag: bool,
+    shut_arcs: bool,
     carrier: bool,
     landing: Option<f64>,
     pursuit: bool,
@@ -90,6 +91,7 @@ impl TestWorld {
             walk_drops: false,
             ledge: None,
             flag: false,
+            shut_arcs: false,
             carrier: false,
             landing: None,
             pursuit: false,
@@ -225,6 +227,9 @@ impl Swbf2GotoWorld for TestWorld {
     }
     fn enemy_has_flag(&self, _unit: &NavUnit) -> bool {
         self.pursuit
+    }
+    fn avoids_shut_arcs(&self, _unit: &NavUnit) -> bool {
+        self.shut_arcs
     }
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         self.carrier
@@ -1924,6 +1929,95 @@ fn a_flag_carrier_does_not_take_a_way_over_a_drop() {
     world.flag = true;
     world.pits.push([-30., -30., 30., -8.7]);
     assert_eq!(walks_into_the_room(&mut world), (false, true));
+}
+
+/// Four hubs in a row, the last two in a room of barriers. The arc into it crosses the barrier over its gate. `side`
+/// leaves out the wall on one side, and `round` adds the way by a fifth hub, from where a jump leads into the room. The
+/// authored weights know only the gate.
+fn gate(side: bool, round: bool) -> MapNavigation {
+    let walls: &[[f64; 4]] = &[[0., 30., 23., 3.], [-20., -15., 3., 48.], [0., -60., 23., 3.], [20., -15., 3., 48.]];
+    let walls: Vec<_> = walls[..if side { 3 } else { 4 }].iter().enumerate().map(|(i, [x, z, hx, hz])| serde_json::json!({
+        "sourceIndex": i, "name": if i == 0 { "gate" } else { "wall" }, "enabled": true, "flags": 1,
+        "xfrm": [1,0,0,0,1,0,0,0,-1,x,0,-z], "size": [hx,2,hz]})).collect();
+    let mut arcs = vec![serde_json::json!({"start":0,"end":1,"filterFlags":1}), serde_json::json!({"start":2,"end":0,"filterFlags":1}),
+        serde_json::json!({"start":1,"end":3,"filterFlags":1})];
+    if round {
+        arcs.push(serde_json::json!({"start":0,"end":4,"filterFlags":1}));
+        arcs.push(serde_json::json!({"start":4,"end":1,"filterFlags":1,"jump":true}));
+    }
+    let hub = |x: i32, z: i32, slots: [u8; 3], weights: [u8; 5]| serde_json::json!({"position":[x,0,z],"radius":3,
+        "slots":[slots[0],slots[1],slots[2],255,255,255,255,255], "weightCounts":[1,0,0,0,0], "weights":weights});
+    let ahead = pack_byte(0, 10);
+    let data = serde_json::json!({"schema": 2, "plan": {
+        "hubs": [hub(0, 60, [0, 1, 3], [0, ahead, 0, ahead, 0]), hub(0, 0, [0, 2, 4], [0; 5]),
+            hub(0, 90, [1, 255, 255], [ahead, ahead, 0, ahead, 0]), hub(0, -30, [2, 255, 255], [0; 5]),
+            hub(-40, 60, [3, 4, 255], [0; 5])],
+        "arcs": arcs
+    }, "barriers": walls});
+    let data = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    nav
+}
+
+/// Whether a soldier walks from the first hub to the last of [`gate`], and whether he crossed the barrier of its gate.
+fn walks_into_the_gated_room(world: &mut TestWorld, mut nav: MapNavigation, flags: bool) -> (bool, bool) {
+    nav.swbf2.as_mut().unwrap().flag_battle = flags;
+    let mut unit = make_soldier(1, Vec3::new(1., 0., 89.), false);
+    let mut walk = Swbf2GroundGoto::new(nav.new_control());
+    let dt = 1. / 60.;
+    let mut crossed = false;
+    nav.swbf2_ground_goto(&mut walk, &mut unit, world, Vec3::new(0., 0., -30.), GotoMode::Route);
+    for tick in 1..3600 {
+        nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        world.time += dt;
+        nav.swbf2_ground_tick(&mut walk, &mut unit, world, dt);
+        nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, world);
+        let (p, target) = (unit.position, nav.controls[walk.control].request.steering_target);
+        let (dx, dz) = (target.x - p.x, target.z - p.z);
+        let scale = 0.1 / v8math::max(0.1, v8math::hypot(dx, dz));
+        unit.position = Vec3::new(p.x + dx * scale, 0., p.z + dz * scale);
+        crossed |= v8math::abs(unit.position.x) < 17. && v8math::abs(unit.position.z - 30.) < 3.;
+        if walk.failed || nav.swbf2_ground_arrived(&walk) {
+            break;
+        }
+    }
+    (nav.swbf2_ground_arrived(&walk) && v8math::hypot(unit.position.x, unit.position.z + 30.) < 2., crossed)
+}
+
+#[test]
+fn a_soldier_takes_the_other_way_when_barriers_shut_an_open_arc() {
+    let mut world = TestWorld::new(7);
+    assert_eq!(walks_into_the_gated_room(&mut world, gate(false, true), true), (false, false), "Classic: turned back, as in the original game");
+    world.shut_arcs = true;
+    assert_eq!(walks_into_the_gated_room(&mut world, gate(false, true), true), (true, false));
+    assert_eq!(walks_into_the_gated_room(&mut world, gate(false, true), false), (false, false), "no flags in the battle");
+    assert_eq!(walks_into_the_gated_room(&mut world, gate(false, false), true), (false, false), "no other way: the barrier still holds");
+}
+
+#[test]
+fn only_a_shut_arc_with_another_way_leaves_the_routes() {
+    let shuts = |nav: &mut MapNavigation| nav.swbf2.as_mut().unwrap().shuts_arc(&mut nav.common.barriers, 0, 1);
+    // The arc a walker takes next from a hub toward the last one, by the authored weights where they still count.
+    let next = |nav: &mut MapNavigation, from: usize| nav.swbf2.as_mut().unwrap().graph.as_mut().unwrap()
+        .next_arc(None, None, from, 3, 1, false, false, &mut ClassicRandom::new(7.0));
+    assert!(!shuts(&mut gate(true, true)), "a search finds the way in at the side");
+    let mut nav = gate(false, false);
+    assert!(!shuts(&mut nav), "no other way");
+    assert_eq!(next(&mut nav, 0), Some(0));
+    let mut nav = gate(false, true);
+    assert_eq!([2, 0].map(|hub| next(&mut nav, hub)), [Some(1), Some(0)]);
+    assert!(shuts(&mut nav));
+    assert!(!shuts(&mut nav), "asked once");
+    assert_eq!([2, 0, 4].map(|hub| next(&mut nav, hub)), [Some(1), Some(3), Some(4)]);
+    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+    assert!(graph.arc_traversable(1, 2, 1, false) && !graph.arc_traversable(0, 0, 1, false));
+    // A mission can switch the barrier off, and on again.
+    assert!(nav.set_barriers_enabled("gate", false));
+    assert_eq!(next(&mut nav, 0), Some(0));
+    assert!(!shuts(&mut nav));
+    assert!(nav.set_barriers_enabled("gate", true));
+    assert!(shuts(&mut nav));
 }
 
 #[test]

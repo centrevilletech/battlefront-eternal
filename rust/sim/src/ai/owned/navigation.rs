@@ -1846,6 +1846,14 @@ impl Swbf2GotoWorld for World<'_> {
     fn character(&self, unit: &NavUnit) -> Option<Ref<crate::gen::Character>> {
         self.actors.get(Actor(unit.id).reference())?.target.unit(&self.w.sim.store)?.character
     }
+    fn avoids_shut_arcs(&self, unit: &NavUnit) -> bool {
+        use crate::ai::nav::units::kind::{DROIDEKA, SOLDIER};
+        matches!(unit.kind, SOLDIER | DROIDEKA)
+            && crate::battle::f4_tail::enhanced(&self.w.battle)
+            // Soldiers aboard the ships of a space battle do not walk for its flag. A ground map without terrain
+            // has that battle's state too, but no craft on pads.
+            && self.w.space.as_ref().is_none_or(|space| space.pads.is_empty())
+    }
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         crate::battle::f4_tail::enhanced(&self.w.battle)
     }
@@ -2121,7 +2129,23 @@ fn enhanced_post_walk_requires_the_assigned_ground_post_and_excludes_flag_battle
     };
     f4_tail::set_enhanced(&mut world.w.battle, false);
     assert!(!world.enhanced_post_walk(&unit, point));
+    assert!(!world.avoids_shut_arcs(&unit));
     f4_tail::set_enhanced(&mut world.w.battle, true);
+    assert!(world.avoids_shut_arcs(&unit));
+    // A ground map without terrain has a space battle's state.
+    world.w.space = Some(Box::new(crate::space::SpaceBattlefield::from_parts(
+        crate::space::bounds::SpaceBounds::from_world_json(&bfe_content::Value::Null), Default::default(),
+        vec![], vec![], vec![], vec![], vec![], 0, 0,
+    )));
+    assert!(world.avoids_shut_arcs(&unit));
+    // A space battle has craft on pads.
+    world.w.space.as_mut().unwrap().pads.push(crate::space::flight::SpaceVehiclePad {
+        name: String::new(), team: 1, profile_index: 0, control_zone: String::new(), position: [0.; 3], yaw: 0.,
+        matrix: [0.; 16], spawn_count: 1, spawn_time: 1., expire_time_enemy: 1., expire_time_field: 1.,
+        decay_time: 1., respawn_timer: 1., floor_y: 0.,
+    });
+    assert!(!world.avoids_shut_arcs(&unit));
+    world.w.space = None;
     let speed = unit.soldier.unwrap().max_speed.unwrap();
     assert_eq!(world.objective_approach_radius(&unit, point), Some(0.5 * speed));
     assert!(world.enhanced_post_walk(&unit, point));
