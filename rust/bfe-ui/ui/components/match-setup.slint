@@ -491,10 +491,10 @@ export component MatchSetup inherits Rectangle {
             row-selected(index) => { root.entry-selected(index); }
         }
         property <length> b-gap: max(4px, min(8px, 0.5 * Theme.vw));
-        // The arrows are narrower than tall, so the word buttons keep every letter
-        // of their longest words (German) at the smallest window. With SHUFFLE the
-        // same row is split three ways by those words' lengths.
-        property <length> arrow-w: max(20px, 0.6 * root.btn-h);
+        // In a small window the arrows are narrower than tall, so the word buttons keep
+        // every letter of their longest words (German). With SHUFFLE the same row is
+        // split three ways by those words' lengths.
+        property <length> arrow-w: root.width < 900px ? max(20px, 0.6 * root.btn-h) : root.btn-h;
         property <length> b-w: max(0px, (self.width - 2 * self.arrow-w - 3 * self.b-gap) / 2);
         property <length> b-unit: root.show-shuffle ? max(0px, 2 * self.b-w - self.b-gap) / 2.92 : self.b-w;
         PageButton {
