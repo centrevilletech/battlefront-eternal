@@ -1612,6 +1612,11 @@ def describe_computer():
 
 
 def main():
+    # Preparation already parallelizes across processes. A second thread pool per
+    # worker can exhaust Windows commit just importing NumPy and SciPy. Set the
+    # defaults before either game's tools, prewarm or sound service start.
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ.setdefault(name, "1")
     lower_priority()
     try:
         say(describe_computer())

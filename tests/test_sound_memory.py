@@ -530,6 +530,25 @@ for line in sys.stdin:
 
 
 class SoundImportTests(unittest.TestCase):
+    def test_preparation_children_default_to_one_library_thread_and_keep_overrides(self):
+        import prepare
+        names = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+
+        def check(_jobs):
+            # A fresh interpreter inherits the same environment as prewarm and the sound service.
+            probe = "import json, os, sys; print(json.dumps([os.environ.get(k) for k in sys.argv[1:]]))"
+            return {"ok": True, "threads": json.loads(subprocess.check_output([sys.executable, "-c", probe, *names]))}
+
+        for overrides in ({}, dict(zip(names, ("2", "3", "4", "5")))):
+            with (mock.patch.dict(os.environ), mock.patch.object(sys, "argv", ["prepare.py", "--check"]),
+                  mock.patch.object(prepare, "check_install", check), mock.patch.object(prepare, "emit") as emit,
+                  mock.patch.object(prepare, "describe_computer"), mock.patch.object(prepare, "say")):
+                for name in names:
+                    os.environ.pop(name, None)
+                os.environ.update(overrides)
+                self.assertEqual(prepare.main(), 0)
+                emit.assert_called_once_with("check", ok=True, threads=[overrides.get(name, "1") for name in names])
+
     @mock.patch("multiprocessing.get_all_start_methods", return_value=["spawn"])
     def test_workers_reuse_the_run_cache_without_writing_beside_the_tools(self, _methods):
         import prepare
