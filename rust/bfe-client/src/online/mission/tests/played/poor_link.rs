@@ -848,6 +848,73 @@ fn gaps(family: GameFamily, plan: Plan, rows: &[(u32, f64, f64)]) {
     assert!(wrong.is_empty(), "{plan:?}: gap, largest, together, apart at the end: {wrong:.2?}");
 }
 
+/// Ticks of silence.
+const LENGTHS: [u32; 10] = [15, 20, 25, 30, 35, 45, 60, 90, 120, 180];
+
+/// He runs straight on through one silence after another, his screen drawn once every `picture` ticks. For each: the furthest
+/// he is drawn in one picture beyond what he runs in its time, in metres, and the most ticks beyond its time that his screen
+/// goes on by in one. However long the silence and however few his pictures, none moves him far: what it makes up and how far
+/// it pulls him back are eased.
+fn drawn(family: GameFamily, plan: Plan, picture: u32) {
+    let (dir, mut battle) = begin(family, &format!("drawn-{plan:?}-{picture}"), Arm::Automatic);
+    battle.clients[0].link = Some(Link { ends: Some(Box::new(Ends::new(battle.now))), ..Link::new(plan) });
+    let run = ClientCommand { held: 1 << ClientHeld::Forward as u32, ..Default::default() };
+    for _ in 0..3000 {
+        if battle.clients[0].receiver.own.alive { break; }
+        battle.step_with_rtt(Some(2. * WAY * TICK_MS), |_, _| Default::default());
+        let player = &mut battle.clients[0];
+        player.sender.preview(&player.receiver);
+        player.replay.frame(&player.receiver, &player.sender);
+        player.receiver.publications.clear();
+    }
+    let mut out = Vec::new();
+    for length in LENGTHS {
+        let mut last = None::<([f64; 3], f64)>;
+        let (mut pace, mut worst, mut skip, mut tale) = (0., (0f64, 0i32, 0f64), 0f64, Vec::new());
+        for t in (-120..(length + 90) as i32).step_by(picture as usize) {
+            if t == 0 {
+                let now = battle.now;
+                battle.clients[0].link.as_mut().unwrap().silences = vec![(now, now + f64::from(length) * TICK_MS)];
+            }
+            for _ in 0..picture { battle.step_with_rtt(Some(2. * WAY * TICK_MS), |_, _| (run.clone(), ClientLook::default())); }
+            let player = &mut battle.clients[0];
+            player.sender.preview(&player.receiver);
+            player.replay.frame(&player.receiver, &player.sender);
+            let before = player.replay.smoother.length();
+            let dt = f64::from(picture) / 60.;
+            player.replay.present(1., dt, &player.sender.history.loose, &player.receiver.own);
+            // Even if an offset remains, later corrections use the ordinary decay again.
+            if t >= length as i32 + 40 {
+                assert!(player.replay.smoother.length() <= before * (-dt / 0.05).exp() + 1e-8,
+                    "{plan:?}: still easing a gap of {length} after {} ticks", t - length as i32);
+            }
+            player.receiver.publications.clear();
+            let Some(now) = player.replay.displayed.as_ref().map(|body| (body.position, player.replay.predicted_tick())) else {
+                assert!(t < -60, "he is not drawn at {t} of {length}");
+                continue;
+            };
+            if let Some((was, tick)) = last {
+                let (went, ticks) = (metres([was[0], 0., was[2]], [now.0[0], 0., now.0[2]]), now.1 - tick - f64::from(picture));
+                if t == -60 { pace = went; }
+                if t >= 0 {
+                    if went - pace > worst.0 { worst = (went - pace, t - length as i32, ticks); }
+                    skip = skip.max(ticks);
+                    if went - pace > 0.1 || ticks > 2. { tale.push(format!("{}: {:.2} m {ticks:+} ticks", t - length as i32, went - pace)); }
+                }
+            }
+            last = Some(now);
+        }
+        println!("\ntest poor-link {} {plan:?} drawn every {picture} ticks, silence of {length}: runs {pace:.3} m in a picture, furthest beyond it {:.2} m ({} ticks from its end), most ticks beyond its time {skip}: {}",
+            family.as_str(), worst.0, worst.1, tale.join(", "));
+        out.push((worst.0, skip));
+    }
+    drop(battle);
+    let _ = std::fs::remove_dir_all(&dir);
+    let most = if picture > 2 { 1.1 } else { 0.5 };
+    assert!(out.iter().all(|(metres, _)| *metres <= most),
+        "{plan:?}, a picture every {picture}: {out:.2?} m beyond his run and ticks beyond its time, silences of {LENGTHS:?} ticks, at most {most:.2} m");
+}
+
 // Up to 36 ticks (600 ms) and in every row of `Unheard` the limits are what the game did before soldiers were stopped, and
 // 5 cm. Stopping him may not make a short gap worse. At 45 ticks one correction takes the place of seven: it is larger than
 // the largest of those, and smaller than all together. Without the stop a gap of 180 ticks moved him back by up to 23 m.
@@ -919,3 +986,28 @@ fn a_2005_screen_goes_on_evenly_after_a_silence() { even(GameFamily::Swbf2, Plan
 fn a_2004_screen_goes_on_evenly_after_he_has_not_heard_the_server() { even(GameFamily::Swbf1, Plan::Unseen); }
 #[test]
 fn a_2005_screen_goes_on_evenly_after_he_has_not_heard_the_server() { even(GameFamily::Swbf2, Plan::Unseen); }
+
+#[test]
+fn a_2004_runner_is_drawn_through_a_silence_at_60_pictures() { drawn(GameFamily::Swbf1, Plan::Silent, 1); }
+#[test]
+fn a_2004_runner_is_drawn_through_a_silence_at_30_pictures() { drawn(GameFamily::Swbf1, Plan::Silent, 2); }
+#[test]
+fn a_2004_runner_is_drawn_through_not_hearing_the_server_at_60_pictures() { drawn(GameFamily::Swbf1, Plan::Unseen, 1); }
+#[test]
+fn a_2004_runner_is_drawn_through_not_hearing_the_server_at_30_pictures() { drawn(GameFamily::Swbf1, Plan::Unseen, 2); }
+#[test]
+fn a_2005_runner_is_drawn_through_a_silence_at_60_pictures() { drawn(GameFamily::Swbf2, Plan::Silent, 1); }
+#[test]
+fn a_2005_runner_is_drawn_through_a_silence_at_30_pictures() { drawn(GameFamily::Swbf2, Plan::Silent, 2); }
+#[test]
+fn a_2005_runner_is_drawn_through_not_hearing_the_server_at_60_pictures() { drawn(GameFamily::Swbf2, Plan::Unseen, 1); }
+#[test]
+fn a_2005_runner_is_drawn_through_not_hearing_the_server_at_30_pictures() { drawn(GameFamily::Swbf2, Plan::Unseen, 2); }
+#[test]
+fn a_2004_runner_is_drawn_through_a_silence_at_15_pictures() { drawn(GameFamily::Swbf1, Plan::Silent, 4); }
+#[test]
+fn a_2004_runner_is_drawn_through_not_hearing_the_server_at_15_pictures() { drawn(GameFamily::Swbf1, Plan::Unseen, 4); }
+#[test]
+fn a_2005_runner_is_drawn_through_a_silence_at_15_pictures() { drawn(GameFamily::Swbf2, Plan::Silent, 4); }
+#[test]
+fn a_2005_runner_is_drawn_through_not_hearing_the_server_at_15_pictures() { drawn(GameFamily::Swbf2, Plan::Unseen, 4); }

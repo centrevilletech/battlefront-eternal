@@ -19,6 +19,15 @@ pub const COMMANDS: usize = 128;
 pub const SNAP: f64 = 2.5;
 /// The same for a soldier shoved out of a craft made on the pad he stood on: the hull's reach, eased as a push.
 pub const PAD_PUSH_SNAP: f64 = 12.;
+/// The time in which a correction shrinks to a third, in seconds, and the same for what a silence of the link leaves.
+const EASE: f64 = 0.05;
+const SILENCE_EASE: f64 = 0.1;
+/// The server lets go of his keys after this many ticks without a command. A state this long after the one before ends a
+/// silence in which that may have happened while his screen still showed him walking.
+const LETS_GO: f64 = 30.;
+/// His screen may go on by this many ticks more in one picture than he has made commands. That is how the lead of his clock
+/// is set. When it is more, a silence had held it back.
+const MADE_UP: f64 = 3.;
 pub type Collision = Rc<RefCell<Box<CollisionOwner>>>;
 
 #[inline(never)]
@@ -302,12 +311,12 @@ impl History {
             out.push(self.swbf2_controls[(self.at + n) % COMMANDS]);
         }
     }
-    pub fn newest_sequence(&self) -> u32 {
-        if self.count == 0 {
-            return 0;
-        }
-        let last = (self.at + self.count - 1) % COMMANDS;
-        self.rows[last].sequence as u32
+    pub fn newest_sequence(&self) -> u32 { self.newest().0 }
+    /// The newest waiting command (0: none waits) and its tick.
+    fn newest(&self) -> (u32, f64) {
+        if self.count == 0 { return (0, 0.); }
+        let row = &self.rows[(self.at + self.count - 1) % COMMANDS];
+        (row.sequence as u32, row.tick)
     }
     pub fn space_pending(
         &self,
@@ -659,7 +668,12 @@ pub struct Replay {
     // moves that tick, the difference is eased out of the picture, not popped.
     shown_tick: f64,
     shown_position: [f64; 3],
+    /// The newest command at the last picture, and the tick of the state it was drawn from.
+    shown_command: u32,
+    shown_state: f64,
     pub smoother: bfe_pose::smoothing::SmootherState,
+    /// What a silence left is being eased.
+    silence_left: f64,
     /// Corrections bigger than the smoother hides (shown as a jump), and the summed size of all.
     pub snaps: u64,
     pub correction_metres: f64,
@@ -955,8 +969,8 @@ impl Replay {
             swbf2_refused,
             words: Vec::with_capacity(16384),
             class: usize::MAX,
-            body: None, displayed: None, before: None, alpha: 0., look_yaw: 0., shown_tick: 0., shown_position: [0.; 3],
-            smoother: Default::default(), snaps: 0, correction_metres: 0., display: Default::default(),
+            body: None, displayed: None, before: None, alpha: 0., look_yaw: 0., shown_tick: 0., shown_position: [0.; 3], shown_command: 0, shown_state: 0.,
+            smoother: Default::default(), silence_left: 0., snaps: 0, correction_metres: 0., display: Default::default(),
             walker_view: Default::default(), walker: None, view: [0.; 2], recon: None, recon_replay, recon_shots: Default::default(), predicted_zoom: None, life: [0.; 3],
             ticks: 0,
             weapon_at: 0,
@@ -1108,8 +1122,11 @@ impl Replay {
     fn present_body(&mut self, alpha: f64, dt: f64) {
         self.alpha = alpha;
         self.displayed = self.body.as_ref().map(|body| self.display.sample(body, self.before.as_ref(), self.look_yaw, self.life, alpha, dt));
-        if self.smoother.decay(0.05, dt) || self.displayed.is_none() {
+        let tau = if self.silence_left > 0. { SILENCE_EASE } else { EASE };
+        self.silence_left = (self.silence_left - dt.max(0.)).max(0.);
+        if self.smoother.decay(tau, dt) || self.displayed.is_none() {
             self.smoother.reset();
+            self.silence_left = 0.;
         }
         if let Some(shown) = &mut self.displayed {
             for axis in 0..3 {
@@ -1315,7 +1332,7 @@ impl Replay {
         // or mounted player must never keep the previous infantry position.
         // The retained numerical owners keep their allocations, but their
         // publications are admitted only by this frame's qualified mode.
-        self.body = None;
+        let drawn = self.body.take().is_some() && !r.deployed_local && self.life == [r.epoch, r.own.id, r.own.generation];
         self.displayed = None;
         self.predicted_zoom = None;
         self.shots.clear();
@@ -1324,6 +1341,7 @@ impl Replay {
         let life = [r.epoch, r.own.id, r.own.generation];
         if self.life != life {
             self.shown_tick = 0.;
+            self.silence_left = 0.;
             self.smoother.reset();
             self.walker_next = 0.;
             self.walker_guns.clear();
@@ -1473,6 +1491,15 @@ impl Replay {
         let Some(constants) = self.classes.get(r.own.class).and_then(Option::as_ref) else {
             return Err("own class has no prepared infantry continuation");
         };
+        // A picture goes on by one tick for each command made since the last one. After a silence it can make up many more at
+        // once, or show him pulled back a long way. He is then compared with where a screen that had gone on evenly would
+        // have had him, and the difference is eased.
+        let (newest, last) = sender.history.newest();
+        let commands = f64::from(newest.wrapping_sub(self.shown_command));
+        let makes_up = drawn && newest != 0 && last - self.shown_tick - commands > MADE_UP;
+        let check_tick = if makes_up { (last - commands).max(r.own.tick + 1.) } else { self.shown_tick };
+        let after_silence = drawn && (makes_up || r.own.tick - self.shown_state > LETS_GO);
+        (self.shown_command, self.shown_state) = (newest, r.own.tick);
         let mut collision = self.collision.borrow_mut();
         let x = &mut self.words;
         x.clear();
@@ -1554,7 +1581,7 @@ impl Replay {
             commands_count,
             held: sender.history.held(r.own.generation),
             foot_axes: sender.history.foot_axes(r.own.generation),
-            check_tick: self.shown_tick,
+            check_tick,
             mouse_scale: 1.,
             ..Default::default()
         };
@@ -1592,7 +1619,10 @@ impl Replay {
                     // A soldier who stood in a pad's place may have been shoved out of a craft made there (the
                     // game makes it whoever stands there): that correction is drawn as a push, eased, not a snap.
                     let pushed = self.craft_hulls.as_ref().is_some_and(|hulls| hulls.in_pad_place(self.shown_position, self.shown_tick));
-                    let note = self.smoother.note(self.shown_position, result.check_position, if pushed { PAD_PUSH_SNAP } else { SNAP });
+                    // Small corrections can arrive every frame. They must not keep the
+                    // larger gap allowance alive indefinitely.
+                    if after_silence { self.silence_left = 3. * SILENCE_EASE; }
+                    let note = self.smoother.note(self.shown_position, result.check_position, if pushed || self.silence_left > 0. { PAD_PUSH_SNAP } else { SNAP });
                     self.correction_metres += note.size;
                     if note.size > 0.25 {
                         let d: [f64; 3] = std::array::from_fn(|i| result.check_position[i] - self.shown_position[i]);
@@ -1601,6 +1631,7 @@ impl Replay {
                     }
                     if note.reset {
                         self.snaps += 1;
+                        self.silence_left = 0.;
                         self.smoother.reset();
                     }
                 }
