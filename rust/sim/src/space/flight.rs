@@ -152,7 +152,15 @@ pub enum SpaceLandingPermission {
     Maneuver,
     OutsideRegion,
     NoFloor,
+    /// No landing regions were registered. The pilot may descend anywhere.
+    Unrestricted,
     Allowed { zone: usize, floor_y: f64 },
+}
+
+impl SpaceLandingPermission {
+    pub fn can_land(self) -> bool {
+        matches!(self, Self::Unrestricted | Self::Allowed { .. })
+    }
 }
 
 /// Active aerobatic maneuver on a 2005 starfighter.
@@ -2686,6 +2694,7 @@ impl SpaceFighter {
             return Unavailable;
         }
         if self.trick.active() { return Maneuver; }
+        if self.pilot.is_some() && bounds.landing_zones.is_empty() { return Unrestricted; }
         let Some(zone) = zone else { return OutsideRegion; };
         match bounds.landing_zones[zone].floor_y {
             Some(floor_y) => Allowed { zone, floor_y },
@@ -2959,7 +2968,7 @@ impl SpaceFighter {
     }
 
     pub(super) fn begin_landing(&mut self, bounds: &SpaceBounds, zone: Option<usize>) -> bool {
-        if !matches!(self.landing_permission(bounds, zone), SpaceLandingPermission::Allowed { .. }) {
+        if !self.landing_permission(bounds, zone).can_land() {
             return false;
         }
         self.state = SpaceFlightState::Landing;
@@ -3127,7 +3136,13 @@ impl SpaceFighter {
                 .map(|(_, hit, _)| hit.py)
                 .filter(|y| y.is_finite())
                 .or_else(|| zone_idx.and_then(|idx| bounds.landing_zones[idx].floor_y))
-                .unwrap_or(pad.floor_y);
+                // With no registered decks a pilot can lower the gear over open
+                // air. Keep descending at full speed until the ray finds a floor.
+                .unwrap_or_else(|| if landing && self.pilot.is_some() && bounds.landing_zones.is_empty() {
+                    self.position[1] - DECK_RAY_REACH
+                } else {
+                    pad.floor_y
+                });
                 // Where the craft rests: its LandedHeight over the deck.
                 let rest = profile.rest_height();
                 let settled_y = deck_y + rest;
@@ -4322,6 +4337,38 @@ mod tests {
         }
         assert_eq!(fighter.state, SpaceFlightState::Landed);
         assert!((fighter.position[1] - (-0.5 + rest)).abs() < 1e-6, "rests at {}", fighter.position[1]);
+    }
+
+    #[test]
+    fn without_landing_regions_the_key_lowers_the_gear_but_only_a_deck_can_stop_the_descent() {
+        let KickRig { mut ship, mut profile, pad, world: (_, _, mut bounds, mut flags), .. } = *KickRig::new("{}", true);
+        profile.landing_time = 1.;
+        profile.landing_speed = 10.;
+        bounds.landing_zones.clear();
+        let (mut coll, world) = rect_world(&[[
+            [-60., -2., -60.], [60., -2., -60.], [60., -2., 60.], [-60., -2., 60.],
+        ]]);
+        ship.position = [100., 6., 0.];
+        ship.gear = 0.;
+        ship.pending_input.takeoff_or_land = true;
+        ship.step_tick(SPACE_FIXED_DT, &profile, &pad, &bounds, &mut coll, world, &mut flags);
+        assert_eq!(ship.state, SpaceFlightState::Landing);
+        ship.pending_input.takeoff_or_land = false;
+        for _ in 0..120 {
+            ship.step_tick(SPACE_FIXED_DT, &profile, &pad, &bounds, &mut coll, world, &mut flags);
+        }
+        assert_eq!(ship.state, SpaceFlightState::Landing);
+        assert!(ship.position[1] < pad.floor_y);
+
+        ship.position = [0., 6., 0.];
+        for _ in 0..240 {
+            ship.step_tick(SPACE_FIXED_DT, &profile, &pad, &bounds, &mut coll, world, &mut flags);
+            if ship.state == SpaceFlightState::Landed { break; }
+        }
+        assert_eq!(ship.state, SpaceFlightState::Landed);
+        assert_eq!(ship.gear, 1.);
+        assert_eq!(ship.landed_zone, None);
+        assert!((ship.position[1] - (profile.rest_height() - 2.)).abs() < 1e-6);
     }
 
     #[test]

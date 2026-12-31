@@ -130,6 +130,11 @@ at once, as in the original game. Before, it stayed with its pilot or lay in
 the hangar until its timer ran out. Classic and Enhanced play share the rule.
 Campaign missions do not have it. The wire layout is unchanged.
 
+**Open decks in Battlefront II after Preview 506.** In `bfe-sim-69`, a pilot
+can start landing anywhere when the mission has no landing regions. The
+existing landing indicator follows this rule. The aircraft needs a surface
+under it to touch down. The wire layout is unchanged.
+
 **Shot notices after Preview 506.** From `bfe-sim-69`, a dedicated Battlefront II
 server sends one notice for all pellets of an infantry blast, and a copy in a
 later packet when there is room. The record layout is unchanged.
