@@ -690,3 +690,32 @@ fn an_empty_gun_has_the_same_pose_for_watchers_late_joiners_and_reused_rigs() {
     pose_gunner(&mut v, r, 1.3, 0.2, true);
     assert!((v.aimer_angles(r).next().unwrap()[4] - 0.2).abs() < 1e-8);
 }
+
+#[test]
+fn a_hover_blends_the_fin_grid_while_moving_turning_and_stopping() {
+    let mut v = Vehicles::new();
+    // The local height of a single unarmed fin identifies the sampled frame.
+    let data = (0..9).flat_map(|i| [0., 0., 0., 1., 0., i as f32, 0.]).collect();
+    let handle = v.load_clip(9, 30., false, vec![1], data);
+    let mut d = rig(false, 0);
+    d["fins"] = serde_json::json!({"handle":handle,"forward":10.,"reverse":5.,"strafe":4.,"turn":1.});
+    d["seats"] = serde_json::json!([]);
+    d["wheels"] = serde_json::json!([]);
+    let r = v.add_rig(serde_json::from_value(d).unwrap());
+    let show = |v: &mut Vehicles, yaw, x, z, want: f64| {
+        entry(v, 0, r, mode::ALIVE, 0.1);
+        let a = &mut v.input[vf::STRIDE..];
+        a[ve::YAW] = yaw;
+        a[ve::VELOCITY..][..3].copy_from_slice(&[x, 0., z]);
+        frame(v, 1);
+        let y = v.slot_nodes(r, 0).unwrap()[2 * vn::STRIDE + vn::MATRIX + 13];
+        assert!((y - want).abs() < 1e-5, "fin height {y}, expected {want}");
+    };
+    show(&mut v, 0., 0., 0., 4.);
+    show(&mut v, 0., 0., 10., 1.);
+    show(&mut v, 0., 2., -2.5, 5.);
+    show(&mut v, -0.1, 0., 0., 5.);
+    show(&mut v, 0., 0., 0., 3.);
+    v.unbind_rig(r);
+    show(&mut v, 3., 0., 0., 4.);
+}

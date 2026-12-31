@@ -196,6 +196,22 @@ pub struct ClipRef {
     /// `clip.duration`.
     pub duration: f64,
 }
+/// A hover's fin clip and the speeds corresponding to full travel.
+#[derive(Deserialize, Clone, Copy)]
+pub struct FinInput {
+    pub handle: u32,
+    pub forward: f64,
+    pub reverse: f64,
+    pub strafe: f64,
+    pub turn: f64,
+}
+
+#[derive(Default, Clone, Copy)]
+struct FinState {
+    yaw: Option<f64>,
+    side: f64,
+}
+
 /// An object of the hull's tree that is neither its root nor a bone (a fire
 /// point marker, the static bone, a mesh), in three's traverse order: its
 /// parent (0 the root, 1.. the bones, then these) and its own transform.
@@ -246,6 +262,7 @@ pub struct RigInput {
     pub death: Option<ClipRef>,
     /// The gear's takeoff clip.
     pub takeoff: Option<ClipRef>,
+    pub fins: Option<FinInput>,
     /// The bone /^dummyroot$/i gear posing puts back, or -1.
     pub gear_root: i32,
     /// A craft's flight rules (None: its gear holds where it was).
@@ -365,6 +382,8 @@ struct Rig {
     /// A craft's flight rules, and each slot's gear clock.
     flight: Option<FlightInput>,
     gear_clock: [GearClock; lim::SLOTS],
+    fins: Option<FinInput>,
+    fin_state: [FinState; lim::SLOTS],
     /// Leg pairs, a walker's.
     legs: Option<LegsInput>,
     /// The seats, then every aimer and kicking muzzle in order.
@@ -532,6 +551,7 @@ impl Vehicles {
         // Different hull ids can have the same generation.
         let r = &mut self.rigs[rig];
         r.gear_clock.fill(GearClock::default());
+        r.fin_state.fill(FinState::default());
         for a in &mut r.aimers { (a.yaw, a.pitch) = (0.0, 0.0); }
         for s in &mut r.seats { s.ring_corr = 0.0; }
         let kicks = r.in_kicks();
@@ -653,6 +673,8 @@ impl Vehicles {
             gear_root: (d.gear_root >= 0 && (d.gear_root as usize) < count).then_some(d.gear_root as usize),
             flight: d.flight,
             gear_clock: [GearClock::default(); lim::SLOTS],
+            fins: d.fins,
+            fin_state: [FinState::default(); lim::SLOTS],
             legs,
             seats,
             aimers,
@@ -1122,6 +1144,33 @@ fn apply(pose: &mut Pose, tree: &mut TransformTree, bones: &[NodeId]) {
     }
 }
 
+/// The rows of the nine poses are forward, neutral and reverse. Across
+/// each row are left, centred and right. Remote drivers publish motion
+/// only, so use the same drawn velocity and heading for every viewer.
+fn pose_fins(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64]) {
+    let Some(f) = r.fins else { return };
+    let Some(c) = clips.get(f.handle as usize).filter(|c| c.frames == 9 && c.fps > 0.) else { return };
+    let dt = x[ve::DT];
+    let yaw = r.tree.node_mut(r.root).rotation().y;
+    let v = v3(&x[ve::VELOCITY..]);
+    let along = v.x * math::sin(yaw) + v.z * math::cos(yaw);
+    let across = v.z * math::sin(yaw) - v.x * math::cos(yaw);
+    let scaled = |n: f64, limit: f64| if limit > 0. { clamp(n / limit, -1., 1.) } else { 0. };
+    let drive = scaled(along, if along >= 0. { f.forward } else { f.reverse });
+    let state = &mut r.fin_state[slot];
+    let last = state.yaw.replace(yaw).unwrap_or(yaw);
+    if dt > 0. {
+        let steer = scaled(angle(last - yaw), dt * f.turn);
+        let side = clamp(scaled(across, f.strafe) + steer, -1., 1.);
+        state.side = lerp(state.side, side, v8math::min(1., dt * 10.));
+    }
+    r.gear.clear();
+    let row = if drive > 0. { 1. } else { 7. };
+    r.gear.add(c, (4. + state.side) / c.fps, 1. - drive.abs(), false);
+    r.gear.add(c, (row + state.side) / c.fps, drive.abs(), false);
+    apply(&mut r.gear, &mut r.tree, &r.bones);
+}
+
 /// Vehicle.present (or render) from feelLegs on: the legs, the walk pose, the gear,
 /// the held seats, the barrels and the wheels.
 fn pose_alive(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], sin: &[f64], ground: f64, out: &mut [f64]) {
@@ -1181,6 +1230,7 @@ fn pose_alive(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], sin: &[f64], 
             }
         }
     }
+    pose_fins(r, slot, clips, x);
     // Pose empty guns first. An occupied seat can own a shared node.
     let base = r.in_seats();
     for s in 0..r.seats.len() {

@@ -1314,6 +1314,31 @@ fn find_unit<'a>(battle: &'a Battle, class: &str) -> Option<(&'a str, &'a Value)
     })
 }
 
+/// Bind a hover's optional nine poses to the hull actually drawn. Keep this
+/// cosmetic clip out of the simulation's walk and gear animation set.
+pub fn hover_fins(battle: &Battle, class: &str, rig: &Value) -> Option<crate::clips::Clip> {
+    let (side, unit) = find_unit(battle, class)?;
+    let pairs = pairs_of(unit);
+    let name = property(&pairs, "FinAnimation")?.trim();
+    let bank = property(&pairs, "AnimationName")?.trim();
+    let (_, meta, bytes) = battle.swbf2.as_ref()?.side_anim_banks.iter().find(|(n, _, _)| n == side)?;
+    let bones: Vec<_> = crate::derived::rig_bones(rig).into_iter().map(|b| b.name.to_ascii_lowercase()).collect();
+    let floats = Rc::from(crate::bin_arrays::f32s(bytes).ok()?);
+    fin_clip(meta, &floats, bank, name, &bones, &aimed_nodes(&pairs))
+}
+
+fn fin_clip(meta: &Value, floats: &Rc<[f32]>, bank: &str, name: &str, bones: &[String], aimed: &[String]) -> Option<crate::clips::Clip> {
+    let names = HashMap::from([(zero_hash::crc_hex(name), vec![name.to_string()])]);
+    let (clips, _) = load_clips_by_crc(meta, floats, &[bank.to_string()], bones, &names).ok()?;
+    let mut clip = clips.list.into_iter().find(|c| c.name == name && c.frames_f64() == 9.)?;
+    for track in &mut clip.tracks {
+        if *track >= 0. && bones.get(*track as usize).is_some_and(|n| n == "dummyroot" || aimed.contains(n)) {
+            *track = -1.;
+        }
+    }
+    clip.tracks.iter().any(|&t| t >= 0.).then_some(clip)
+}
+
 /// Gives a 2005 ground battle its vehicle pack: the pads the mission's layers place, the classes the
 /// teams bring to them and each class's record, rig and collision. A battle with no pads or with no
 /// craft class it can run keeps `vehicle_def` unset.
@@ -2179,6 +2204,21 @@ mod tests {
         assert_eq!(dying.get("finalOffset").unwrap().as_array().unwrap().iter().filter_map(Value::as_f64).collect::<Vec<_>>(), [0.0, 2.5, 0.5]);
         // Without a death clip it is gone at once, as every other hull is.
         assert!(walker_fx(&props, None, 1.0, &model).get("dying").is_none());
+    }
+
+    #[test]
+    fn the_hover_fin_bank_binds_by_name_and_leaves_the_gun_alone() {
+        let meta = crate::json::parse(&format!(
+            r#"{{"fps":30,"banks":{{"body":{{"clips":[{{"crc":"{}","frames":9,"offset":0,"flags":0,"tracks":["{}","{}"]}}]}}}}}}"#,
+            zero_hash::crc_hex("steer"), zero_hash::crc_hex("fin"), zero_hash::crc_hex("gun"))).unwrap();
+        let floats: Rc<[f32]> = Rc::from(vec![0.; 9 * 2 * 7]);
+        let bones = ["gun".into(), "fin".into()];
+        let aimed = ["gun".into()];
+        let pairs = vec![(fnv("FinAnimation"), "steer".to_string())];
+        let name = property(&pairs, "FinAnimation").unwrap();
+        let clip = fin_clip(&meta, &floats, "body", name, &bones, &aimed).unwrap();
+        assert_eq!(clip.tracks, [1., -1.]);
+        assert!(fin_clip(&meta, &floats, "body", "other", &bones, &aimed).is_none());
     }
 
     #[test]

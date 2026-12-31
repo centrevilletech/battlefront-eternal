@@ -19,6 +19,15 @@ still end with the old driver. Each viewer poses an empty gun directly
 from the seat angles, within each barrel's limits. Target convergence
 and turn lag apply while the gun is manned.
 
+## Hover fins
+
+A Battlefront II hover with a nine-frame `FinAnimation` uses the clip in
+its side's animation bank. Its forward and reverse motion selects a row
+either side of neutral. Strafing and turning blend the poses across the
+row. The client estimates both inputs from motion so passengers and
+observers can see the same response. The fin clip leaves gun and barrel
+nodes to the seat controls.
+
 ## Moving tracks
 
 Battlefront II vehicle rigs keep the material names used by `WheelTexture`.
@@ -1396,8 +1405,8 @@ constructs its hulls as a 2004 battle does, after the 2005 props' bodies.
   the same rules the 2004 import follows (the earliest value of a setting wins, a seat's camera and aim keys are
   replaced by later ones). A hover's springs come from its `AddSpringBody` keys. A walker's leg pairs, the
   bottom of each foot, its dying (the death clip's length and the effects played over it) and its final blast
-  come from its keys and its model's primitives; its clips come from its side's animation bank. A terrain
-  flyer's landing gear and S-foils use the same bank's `takeoff` clip.
+  come from its keys and its model's primitives. Each side's animation bank supplies its walkers' clips
+  and the `takeoff` clip that moves a terrain flyer's landing gear and S-foils.
 - A `CHUNKSECTION` only says which piece of debris the `Chunk*` keys after it describe. A hover's or walker's
   other keys count wherever they stand: a class may name its speed, camera, legs and weapons after its debris.
 - A map with no terrain (the mesh worlds such as Mygeeto and Utapau) still fields its hulls here. The flyers and

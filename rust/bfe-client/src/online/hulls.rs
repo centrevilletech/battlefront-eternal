@@ -745,6 +745,13 @@ impl Hulls {
                     Value::Null
                 };
             }
+            if base == "hover" && content.family == bfe_family::GameFamily::Swbf2 {
+                if let Some(c) = bfe_content::vehicle_swbf2::hover_fins(&content.content.battle, defs.names.text(class.name), &t.rig) {
+                    let handle = owner.load_clip(9, c.fps, false, c.tracks.iter().map(|n| *n as i32).collect(), c.data().to_vec());
+                    descriptor["fins"] = json!({"handle":handle, "forward":motion.speed, "reverse":motion.reverse_speed,
+                        "strafe":motion.strafe_speed, "turn":motion.turn_rate});
+                }
+            }
             let hover = if walking {
                 if animal {
                     0.
