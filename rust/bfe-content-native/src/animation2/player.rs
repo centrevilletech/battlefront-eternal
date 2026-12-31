@@ -125,9 +125,10 @@ struct Feet {
 
 impl Feet {
     /// How far the feet lie off the aim, the step that brings them back and
-    /// whether it is due.
+    /// whether it is due. A quicker turn than the steps can follow drags them
+    /// along, or the thighs would wind round under the hips.
     fn turned(offset: f64) -> (f64, Direction, bool) {
-        let yaw = offset.sin().atan2(offset.cos());
+        let yaw = offset.sin().atan2(offset.cos()).clamp(-MAX_TRAVEL_TURN, MAX_TRAVEL_TURN);
         let side = if yaw > 0. { Direction::Right } else { Direction::Left };
         let turning = yaw > 0.25 * std::f64::consts::FRAC_PI_2
             || yaw < -0.45 * std::f64::consts::FRAC_PI_2;
@@ -1951,6 +1952,28 @@ mod jump_tests {
                 show(21, angle + 5., step, span / 2.);
                 show(36, angle + 5., "idle", span);
             }
+        }
+    }
+
+    #[test]
+    fn a_turn_quicker_than_the_steps_drags_the_feet_along() {
+        let class = jump_fixture(false);
+        let mut arena = Arena::new(1, 1).unwrap();
+        let mut pose = arena.slot(0, 1);
+        for side in [-1., 1.] {
+            let mut player = Player::default();
+            let mut feet = |tick, degrees: f64| {
+                let s = State { tick, yaw: (side * degrees).to_radians(), ..State::default() };
+                player.publish(&class, s, &mut pose);
+                player.place_at(&class, tick.into(), false, &mut pose);
+                let m = pose.world[0].elements;
+                side * m[8].atan2(m[10]).to_degrees()
+            };
+            assert!(feet(0, 0.).abs() < 1e-6);
+            assert!((feet(3, 170.) - 98.).abs() < 1e-6);
+            // The step still ends a little past the aim it started from.
+            let end = 170. + 0.2_f64.to_degrees();
+            assert!(((feet(33, 170.) - end + 180.).rem_euclid(360.) - 180.).abs() < 1e-6);
         }
     }
 
