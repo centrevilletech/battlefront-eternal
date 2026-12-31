@@ -252,7 +252,7 @@ fn gunner_eye(camera: &[f64], input: &[f64]) -> ([f64; 3], [f64; 3]) {
 /// A gun whose weapon names no picture takes the game's plain scope.
 fn scope_picture(building: &bfe_content::Value) -> Arc<str> {
     let name = building.get("weapon").and_then(|w| w.get("ScopeTexture")).and_then(bfe_content::Value::as_str);
-    name.filter(|name| !name.is_empty()).unwrap_or("weapon_scope").to_ascii_lowercase().into()
+    name.filter(|name| !name.is_empty()).unwrap_or(bfe_battle_ui::battle2::PLAIN_SCOPE).to_ascii_lowercase().into()
 }
 
 // The simulation fires the placed weapon, which can come from the side roster.
