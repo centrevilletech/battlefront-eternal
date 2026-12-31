@@ -3612,6 +3612,29 @@ fn a_gunner_takes_the_stick_on_ejection_inside_a_landing_zone() {
 }
 
 #[test]
+fn a_pilot_leaves_over_the_deck_even_if_the_craft_crosses_the_edge_that_tick() {
+    let (mut w, keys) = crewed_by_a_person([0., 6., 0.], true);
+    let m = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 6., 0., 1.];
+    let zone = crate::space::bounds::OrientedRegion::from_matrix(String::from("deck"), 1, m, [80., 10., 80.], Some(0.));
+    let coll = w.space().unwrap().collision_world;
+    add_synthetic_box(&mut w, coll, [-0.6, -1., -0.6], [0.6, 0., 0.6], true);
+    let space = w.space_mut().unwrap();
+    space.bounds.landing_zones.push(zone);
+    space.profiles[0].time_required_to_eject = SPACE_FIXED_DT;
+    let craft = &mut space.fighters[0];
+    craft.velocity = [120., 0., 0.];
+    craft.airspeed = 120.;
+    craft.pending_input.eject_held = true;
+    fly_on(&mut w, 1);
+    let at = w.space_unit_position(keys[1].reference()).unwrap();
+    let ship = w.space().unwrap().fighters[0].position;
+    assert!(ship[0].abs() > 0.6 || ship[2].abs() > 0.6, "{ship:?}");
+    assert_eq!(seat_of(&w, &keys[1]), None);
+    assert!(at[0].abs() <= 0.6 && at[2].abs() <= 0.6, "{at:?}");
+    assert!(seat_of(&w, &keys[2]).is_some());
+}
+
+#[test]
 fn a_ship_destroyed_with_its_crew_gets_no_relief_pilot() {
     let (mut w, keys) = crewed_by_a_person([0., 300., 0.], false);
     crate::units::f3::reserve_native_slots_in(&mut w, 8);

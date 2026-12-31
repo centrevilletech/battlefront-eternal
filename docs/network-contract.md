@@ -209,13 +209,12 @@ fire, repair, the hit marker, medals and scripts go by the same value, so
 results change and both ends need the same simulation revision. No record or
 packet layout changed.
 
-**Leaving a fighter in the air after Preview 508.** In both modes of
-Battlefront II Space Assault, holding the exit in flight puts a person out only
-when the hangar's deck is under the craft and under the place he steps to. He
-stands on that deck, or falls to it. Under or beside the hangar he stays aboard.
-Before, a banked craft low over the deck could put him under it, onto the
-ship's lower hull. Host and prediction use the same test. A landed craft and
-the wire layout are unchanged.
+**Leaving a fighter in the air after Preview 508.** In Battlefront II space
+battles, a pilot holding the exit control in flight can leave over a hangar
+deck. The host places the pilot above the deck where the hold finished, even
+if the craft crosses the edge that tick. Under or beside the hangar the pilot
+stays aboard. Host and prediction check the same fixed surfaces. Landed exits
+and the wire layout are unchanged.
 
 **Crowded battles after Preview 508.** The size check that lowers a crowded
 Battlefront II mission's armies no longer counts a soldier's award weapons
