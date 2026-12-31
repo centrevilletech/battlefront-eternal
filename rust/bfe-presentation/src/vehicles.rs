@@ -532,6 +532,8 @@ impl Vehicles {
         // Different hull ids can have the same generation.
         let r = &mut self.rigs[rig];
         r.gear_clock.fill(GearClock::default());
+        for a in &mut r.aimers { (a.yaw, a.pitch) = (0.0, 0.0); }
+        for s in &mut r.seats { s.ring_corr = 0.0; }
         let kicks = r.in_kicks();
         let count = r.muzzles.len();
         for &(input, _) in &r.slots {
@@ -1179,14 +1181,18 @@ fn pose_alive(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64], sin: &[f64], 
             }
         }
     }
-    // poseSeat for each seat present() poses (held) or render() does (the
-    // player's and each crewed one); the rest leave their aimers as the
-    // host holds them.
+    // Pose empty guns first. An occupied seat can own a shared node.
     let base = r.in_seats();
     for s in 0..r.seats.len() {
         let seat = &sin[base + s * si::STRIDE..];
+        if seat[si::POSE] != 0.0 && seat[si::HELD] == 0.0 {
+            pose_seat(r, s, sin, 0.0, out);
+        }
+    }
+    for s in 0..r.seats.len() {
+        let seat = &sin[base + s * si::STRIDE..];
         if seat[si::POSE] != 0.0 {
-            pose_seat(r, s, sin, dt, out);
+            if seat[si::HELD] != 0.0 { pose_seat(r, s, sin, dt, out); }
         } else {
             for wk in 0..r.seats[s].weapons.len() {
                 for a in r.seats[s].weapons[wk].clone() {
@@ -1377,7 +1383,11 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
     let seat = &sin[seat_at..seat_at + si::STRIDE];
     // The seat's aim and the point its guns turn to (seat.target).
     let (aim_yaw, pitch) = (seat[si::AIM_YAW], seat[si::PITCH]);
-    let target = (seat[si::TARGET] != 0.0).then(|| v3(&seat[si::TARGET_POINT..]));
+    // A late viewer only has the seat direction. Resolve independent
+    // aimers from it without inheriting a previous target or turn lag.
+    let empty = seat[si::HELD] == 0.0;
+    if empty { r.seats[s].ring_corr = 0.0; }
+    let target = (!empty && seat[si::TARGET] != 0.0).then(|| v3(&seat[si::TARGET_POINT..]));
     let root = r.root;
     let turret = r.seats[s].turret;
     // The turret node: the aim in the hull's local frame by the turn factors,
@@ -1478,7 +1488,7 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             yaw_now = 0.0;
             pitch_now = clamp(math::atan2(v.y, v8math::hypot(v.x, v.z)), lo, hi);
             r.aimers[k].in_limits = true;
-        } else if dt > 0.0 {
+        } else if empty || dt > 0.0 {
             let mut v;
             let mut q = Quaternion::default();
             if let Some(target) = target {
@@ -1498,7 +1508,8 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             // (0..2pi for an arc round the back).
             let ([y0, y1], [p0, p1]) = (a.yaw_limits, a.pitch_limits);
             let step = a.yaw_rate * dt;
-            let mut yaw = yaw_now + clamp(angle(math::atan2(v.x, v.z) - yaw_now), -step, step);
+            let want_yaw = math::atan2(v.x, v.z);
+            let mut yaw = if empty { want_yaw } else { yaw_now + clamp(angle(want_yaw - yaw_now), -step, step) };
             if a.wrap_yaw && yaw < 0.0 {
                 yaw += 2.0 * PI;
             }
@@ -1507,7 +1518,7 @@ fn pose_seat(r: &mut Rig, s: usize, sin: &[f64], dt: f64, out: &mut [f64]) {
             } else {
                 math::atan2(v.y, v8math::hypot(v.x, v.z))
             };
-            let p = approach(pitch_now, want_pitch, a.pitch_rate * dt);
+            let p = if empty { want_pitch } else { approach(pitch_now, want_pitch, a.pitch_rate * dt) };
             r.aimers[k].in_limits = (y0 == y1 || (y0..=y1).contains(&yaw)) && (p0 == p1 || (p0..=p1).contains(&p));
             yaw_now = clamp(yaw, y0, y1);
             pitch_now = clamp(p, p0, p1);

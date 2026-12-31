@@ -429,6 +429,7 @@ struct Model {
     bounds: [f64; 6],
     contact: Option<(std::rc::Rc<[f32]>, Box<[u32]>)>,
     flying: bool,
+    keep_guns: bool,
     walking: bool,
     bike: bool,
     max_speed: f64,
@@ -788,6 +789,7 @@ impl Hulls {
                 contact: (!(walking && animal)).then(|| (t.shape.positions.clone(), t.shape.indices.clone().into_boxed_slice())),
                 flying,
                 walking,
+                keep_guns: !flying && content.family == bfe_family::GameFamily::Swbf2,
                 bike: defs.names.text(class.name).contains("speederbike"),
                 max_speed: motion.speed,
                 camera_blend: if flying && content.family == bfe_family::GameFamily::Swbf2 {
@@ -1308,7 +1310,7 @@ impl Hulls {
                 let x = &mut self.owner.stream_in[start + seat_no * seat::STRIDE..][..seat::STRIDE];
                 x.fill(0.);
                 x[seat::HELD] = ((held >> seat_no) & 1) as f64;
-                x[seat::POSE] = x[seat::HELD];
+                x[seat::POSE] = f64::from(x[seat::HELD] != 0. || m.keep_guns && m.guns.get(seat_no).is_some_and(|g| !g.is_empty()));
                 [x[seat::AIM_YAW], x[seat::PITCH]] = seat_aim(row, mount, seat_no);
             }
             if prediction.identity == Some((row[r::ID], row[r::GENERATION])) && m.seats > 0 {
@@ -2551,6 +2553,7 @@ pub(super) mod recoil_tests {
             bounds: [-2., 0., -2., 2., 3., 2.],
             contact: None,
             flying: false,
+            keep_guns: false,
             walking: false,
             bike: false,
             max_speed: 10.,
@@ -2936,7 +2939,7 @@ pub(super) mod recoil_tests {
                 weapon_count, rows: Vec::new(), culled: Vec::new(),
                 inverses: inverses.into_iter().map(|elements| Matrix4 { elements }).collect(),
                 walk_length: 0., views: Vec::new(), bounds: [-2., 0., -2., 2., 3., 2.], contact: None,
-                flying: false, walking: false, bike: false, max_speed: 10., camera_blend: 0.,
+                flying: false, keep_guns: false, walking: false, bike: false, max_speed: 10., camera_blend: 0.,
                 seats: seats.len(), tow_node: None, has_tow: false, rider: Vec::new(), hover: 0.,
                 death_span: 0., fx: None, feet: None, walker_body: None,
             };

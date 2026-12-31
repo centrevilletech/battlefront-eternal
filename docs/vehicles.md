@@ -10,6 +10,15 @@ by class. Manual roll and roll lock are available only in Battlefront II.
 Imported meshes, seats, hardpoints, weapons and collision geometry remain
 assets.
 
+## Changing ground vehicle seats
+
+In Battlefront II an armed ground seat keeps its own aim when its occupant
+leaves. An empty gun rides with the hull as it turns, pitches and banks.
+The next occupant takes that direction. Steering and pending mouse input
+still end with the old driver. Each viewer poses an empty gun directly
+from the seat angles, within each barrel's limits. Target convergence
+and turn lag apply while the gun is manned.
+
 ## Flight model
 
 Aircraft integrate at 60 Hz and render interpolated position and quaternion;

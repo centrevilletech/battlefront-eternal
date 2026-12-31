@@ -132,6 +132,11 @@ battle results. The wire layout stays the same.
   raises the hips, changing where the rider can be hit and where the body
   falls on death.
 
+**Battlefront II ground guns after Preview 508.** Empty seats still use
+the same world yaw and pitch fields. The host turns an unattended gun with
+its hull and keeps the seat's aim on takeover. The first shot after a seat
+change can therefore travel in a different direction.
+
 **Orbital strike droids after Preview 506.** In `bfe-sim-69`, a Battlefront II
 droid's destruct weapon uses the rounds named by `StrikeOrdnanceName` when
 the battle defines them. Otherwise it still uses `OrdnanceName`. This can

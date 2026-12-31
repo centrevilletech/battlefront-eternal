@@ -17,6 +17,7 @@ pub const HOVER_COLLISION_SCALE: [f64; 3] = [1.0, 0.0, 0.0];
 /// A hull class's keys for the tick.
 #[derive(Clone, Debug, Default)]
 pub struct HullClass {
+    pub swbf2: bool,
     pub hover: HoverClass,
     pub legs: Option<Legs>,
     /// A 2005 walker's turn speeds (`walk.turn`): standing, pushed, boosting.
@@ -178,6 +179,7 @@ impl HullClass {
             [number(a.first()), number(a.get(1)), number(a.get(2))]
         });
         HullClass {
+            swbf2,
             hover,
             legs,
             seat_rates,

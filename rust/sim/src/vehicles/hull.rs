@@ -286,6 +286,8 @@ pub struct Hull {
     pub seat_index: usize,
     /// Whether the client's player drives it (VehicleDriver; never in a world).
     pub driver: bool,
+    /// Empty ground guns in the second game keep their aim relative to the hull.
+    pub keep_guns: bool,
     pub wheels: Vec<Wheel>,
     pub seats: Vec<Seat>,
     /// Its pose at the start of the world tick (captureTick).
@@ -402,6 +404,7 @@ impl Hull {
                 self.set_driver_aim(aim, 0.0);
             }
         }
+        if self.keep_guns { self.carry_empty_guns(); }
         if self.wheeled {
             let dx = self.position.x - self.previous.x;
             let dz = self.position.z - self.previous.z;
@@ -490,6 +493,24 @@ impl Hull {
         }
     }
 
+    /// Seat angles are world directions, including in snapshots. Rotate an
+    /// unattended gun by the change of the full hull frame, including bank.
+    fn carry_empty_guns(&mut self) {
+        if (self.previous_yaw, self.previous_tilt, self.previous_roll) == (self.yaw, self.tilt, self.roll) { return; }
+        let mut previous = Quaternion::default();
+        previous.set_from_euler(&Euler::new(-self.previous_tilt, self.previous_yaw, self.previous_roll, EulerOrder::YXZ));
+        let mut turn = Quaternion::default();
+        self.hull_quaternion(&mut turn);
+        turn.multiply(previous.invert());
+        for (i, seat) in self.seats.iter_mut().enumerate() {
+            if seat.lease.is_some() || self.driver && i == self.seat_index { continue; }
+            let mut dir = super::pose::aim_vector(seat.aim_yaw, seat.pitch);
+            dir.apply_quaternion(&turn);
+            seat.aim_yaw = math::atan2(dir.x, dir.z);
+            seat.pitch = math::atan2(dir.y, v8math::hypot(dir.x, dir.z));
+        }
+    }
+
     /// aimPlayerSeat: the player's look is his seat's aim.
     pub(crate) fn aim_player_seat(&mut self) {
         let i = self.seat_index;
@@ -532,7 +553,7 @@ impl Hull {
     fn steer(&mut self, dt: f64, input: &Input, keyboard_steers: bool) {
         self.aim_player_seat();
         let crewed = self.crewed(0);
-        if self.seat_index != 0 && !crewed {
+        if !crewed && (self.seat_index != 0 || self.keep_guns && !self.driver) {
             self.yaw_rate *= math::exp(-10.0 * dt);
             return;
         }
@@ -899,6 +920,38 @@ pub(crate) mod boost_tests {
             fn body_is_hull(&mut self, _: u32) -> bool { false }
             fn system_death_region(&mut self, _: &Vector3) -> bool { self.death }
         }
+    }
+
+    #[test]
+    fn empty_ground_guns_keep_their_local_direction_through_slopes_and_yaw_wrap() {
+        use super::{Input, Lease, Seat};
+        use crate::vehicles::pose::aim_vector;
+        let mut h = Hull {
+            keep_guns: true, walking: true, alive: true, yaw: 3.1, tilt: 0.18, roll: -0.27,
+            seats: vec![
+                Seat { aim_yaw: -2.75, pitch: 0.12, ..Seat::default() },
+                Seat { lease: Some(Lease { network_human: true, ..Default::default() }), aim_yaw: -1., pitch: 0.3, ..Seat::default() },
+            ],
+            ..Hull::default()
+        };
+        let local = |h: &Hull| {
+            let mut q = three::Quaternion::default();
+            h.hull_quaternion(&mut q);
+            let mut dir = aim_vector(h.seats[0].aim_yaw, h.seats[0].pitch);
+            dir.apply_quaternion(q.invert());
+            dir
+        };
+        let left = local(&h);
+        (h.previous_yaw, h.previous_tilt, h.previous_roll) = (h.yaw, h.tilt, h.roll);
+        (h.yaw, h.tilt, h.roll) = (-3.0, -0.13, 0.1);
+        h.carry_empty_guns();
+        assert!(left.distance_to_squared(&local(&h)) < 1e-18);
+        assert_eq!((h.seats[1].aim_yaw, h.seats[1].pitch), (-1., 0.3));
+        // An unattended driver's gun must not steer the hull.
+        h.turn_rate = 1.;
+        h.tick(&mut tick_world::RegionWorld::default(), 1. / 120., &Input::default());
+        assert_eq!(h.yaw, -3.);
+        assert!(left.distance_to_squared(&local(&h)) < 1e-18);
     }
 
     #[test]

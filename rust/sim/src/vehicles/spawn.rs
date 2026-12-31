@@ -238,7 +238,10 @@ impl Hull {
         let yaw = self.yaw;
         for seat in &mut self.seats {
             seat.lease = None;
-            seat.aim_yaw = yaw;
+            seat.aim_yaw = yaw + match seat.yaw_limits {
+                Some([lo, hi]) if self.keep_guns && (lo > 0.0 || hi < 0.0) => (lo + hi) * 0.5,
+                _ => 0.0,
+            };
             seat.pitch = 0.0;
             seat.look_yaw = None;
             seat.look_pitch = None;

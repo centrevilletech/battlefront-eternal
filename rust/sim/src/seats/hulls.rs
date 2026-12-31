@@ -165,10 +165,21 @@ pub fn rest_aim_with(v: &mut Vehicle, i: usize, level_pitch: bool) {
     clamp_aim(v, i);
 }
 
+impl HullSide {
+    pub(super) fn keeps_gun(&self, v: &Vehicle, index: usize, second_game: bool) -> bool {
+        second_game && !v.flying && self.weapons.get(index).is_some_and(|&n| n > 0)
+    }
+}
+
 /// A 2005 driver's mouse target and smoothed commands belong to that driver.
 /// Keep the hull's velocity and boost energy when the controls change hands.
-fn release_driver(v: &mut Vehicle) {
-    rest_aim_with(v, 0, true);
+fn release_driver(v: &mut Vehicle, side: &HullSide) {
+    if side.keeps_gun(v, 0, true) {
+        v.seats[0].look_yaw = None;
+        v.seats[0].look_pitch = None;
+    } else {
+        rest_aim_with(v, 0, true);
+    }
     v.forward_input = 0.0;
     v.right_input = 0.0;
     v.yaw_rate = 0.0;
@@ -250,10 +261,13 @@ impl Hulls {
         let v = st.vehicle.get_mut(vref).expect("the hull");
         let rest = rest_yaw(v, index);
         let flying = v.flying;
+        let keep = side.keeps_gun(v, index, self.level_seat_pitch);
         let seat = &mut v.seats[index];
         seat.lease = Some(r);
-        seat.aim_yaw = rest;
-        seat.pitch = if index == 0 && !flying && !self.level_seat_pitch && (!hover || network) { -0.12 } else { 0.0 };
+        if !keep {
+            seat.aim_yaw = rest;
+            seat.pitch = if index == 0 && !flying && !self.level_seat_pitch && (!hover || network) { -0.12 } else { 0.0 };
+        }
         seat.look_yaw = None;
         seat.look_pitch = None;
         lease_views(st, vref);
@@ -367,7 +381,7 @@ impl Hulls {
         let v = st.vehicle.get_mut(vref).unwrap();
         if v.seats.get(index).is_some_and(|s| s.lease == Some(r)) {
             v.seats[index].lease = None;
-            if index == 0 && self.level_seat_pitch && !v.flying { release_driver(v); }
+            if index == 0 && self.level_seat_pitch && !v.flying { release_driver(v, &self.hulls[hull]); }
         }
         if let Some(id) = unit {
             let mut combat = self.facts(id).combat;
@@ -497,8 +511,12 @@ impl Hulls {
             st.seat_lease.get_mut(r).unwrap().controllable = Some(c);
         }
         let v = st.vehicle.get_mut(vref).unwrap();
+        if self.hulls[hull].keeps_gun(v, index, self.level_seat_pitch) {
+            v.seats[index].look_yaw = None;
+            v.seats[index].look_pitch = None;
+        }
         if self.level_seat_pitch && !v.flying && from != index && (from == 0 || index == 0) {
-            release_driver(v);
+            release_driver(v, &self.hulls[hull]);
         }
         lease_views(st, vref);
         let holder = Holder::Hull(self.hulls[hull].index);

@@ -23,6 +23,7 @@ impl Hull {
         let mut hull = Hull {
             index,
             id,
+            keep_guns: class.swbf2 && !v.flying,
             hover_class: Some(class.hover.clone()),
             legs: if v.creature { None } else { class.legs.clone() },
             turn_speeds: class.turn_speeds,

@@ -711,3 +711,42 @@ mod class_speed_turn {
         }
     }
 }
+
+#[test]
+fn changing_seats_keeps_each_ground_gun_but_releases_the_drivers_controls() {
+    for (second_game, flying) in [(true, false), (false, false), (true, true)] {
+        let (mut st, mut p, mut w, h) = setup(2);
+        p.hulls.level_seat_pitch = second_game;
+        p.hulls.hulls[0].weapons.fill(1);
+        let player = unit(&mut st, 1, true);
+        st.vehicle.get_mut(h.vehicle).unwrap().flying = flying;
+        assert!(p.board(&mut st, &mut w, player, h, 0));
+        let v = st.vehicle.get_mut(h.vehicle).unwrap();
+        v.seats[0].aim_yaw = 0.25;
+        v.seats[0].pitch = -0.1;
+        v.seats[0].look_yaw = Some(0.4);
+        v.seats[0].look_pitch = Some(-0.1);
+        v.seats[1].aim_yaw = -0.7;
+        v.seats[1].pitch = 0.2;
+        let aim = |st: &Store, i: usize| {
+            let s = &st.vehicle.get(h.vehicle).unwrap().seats[i];
+            [s.aim_yaw, s.pitch]
+        };
+        assert!(p.cycle(&mut st, &mut w, player, 1));
+        if !second_game || flying {
+            assert_eq!(aim(&st, 1), [0.25, -0.1]);
+            continue;
+        }
+        assert_eq!(aim(&st, 1), [-0.7, 0.2]);
+        assert_eq!(aim(&st, 0), [0.25, -0.1]);
+        assert_eq!(st.vehicle.get(h.vehicle).unwrap().seats[0].look_yaw, None);
+        assert!(p.cycle(&mut st, &mut w, player, -1));
+        assert_eq!(aim(&st, 0), [0.25, -0.1]);
+        assert!(p.unboard(&mut st, &mut w, player, Vacate { placement: false, ..Vacate::default() }));
+        let other = unit(&mut st, 2, true);
+        assert!(p.board(&mut st, &mut w, other, h, 0));
+        assert_eq!(aim(&st, 0), [0.25, -0.1]);
+        assert!(p.cycle(&mut st, &mut w, other, 1));
+        assert_eq!(aim(&st, 1), [-0.7, 0.2]);
+    }
+}

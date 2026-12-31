@@ -653,3 +653,40 @@ fn a_craft_shot_down_mid_kick_finishes_its_recoil_and_fires_from_its_resting_muz
     step(&mut v, mode::DYING, 6.0);
     assert!(v.unkicked(r, 4).is_none(), "the barrel is back at rest");
 }
+
+#[test]
+fn an_empty_gun_has_the_same_pose_for_watchers_late_joiners_and_reused_rigs() {
+    let mut v = Vehicles::new();
+    let mut d = walker_gunner(&mut v, 10.);
+    let gun = &mut d.seats[1].weapons[0][0];
+    (gun.yaw_limits, gun.pitch_limits) = ([-0.5, 0.5], [-0.5, 0.5]);
+    let r = v.add_rig(d);
+    let empty = |v: &mut Vehicles| {
+        entry(v, 0, r, mode::ALIVE, 0.);
+        let at = v.slot_seats(r, 0) + si::STRIDE;
+        v.stream_in[at + si::HELD] = 0.;
+        v.stream_in[at + si::POSE] = 1.;
+        v.stream_in[at + si::AIM_YAW] = 1.3;
+        v.stream_in[at + si::PITCH] = 0.2;
+        v.stream_in[at + si::TARGET] = 0.;
+        frame(v, 1);
+        let nodes = v.slot_nodes(r, 0).unwrap();
+        let gun = &nodes[3 * vn::STRIDE + vn::WORLD..];
+        assert!((gun[8].atan2(gun[10]) - 1.3).abs() < 1e-8);
+        assert!((gun[9].asin() - 0.2).abs() < 1e-8, "pitch {}", gun[9].asin());
+    };
+    empty(&mut v);
+    for _ in 0..30 { pose_gunner(&mut v, r, 1.3, 0.2, false); }
+    empty(&mut v);
+    // The last frame seen before going out of sight had a different target.
+    let at = v.slot_seats(r, 0) + si::STRIDE;
+    v.stream_in[at + si::TARGET] = 1.;
+    v.stream_in[at + si::TARGET_POINT..][..3].copy_from_slice(&[2., -8., 10.]);
+    pose_gunner(&mut v, r, -0.6, -0.1, false);
+    frame(&mut v, 0);
+    empty(&mut v);
+    v.unbind_rig(r);
+    empty(&mut v);
+    pose_gunner(&mut v, r, 1.3, 0.2, true);
+    assert!((v.aimer_angles(r).next().unwrap()[4] - 0.2).abs() < 1e-8);
+}
