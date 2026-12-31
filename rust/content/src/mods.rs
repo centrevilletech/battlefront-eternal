@@ -2364,6 +2364,33 @@ mod tests {
     }
 
     #[test]
+    fn a_mod_prepared_over_a_silent_library_does_not_silence_the_menus_again() {
+        let root = temp_dir("silent-menus");
+        let (mods, library) = (root.join("mods"), root.join("library"));
+        let menu = |music: &str| format!(r#"{{"maps":[{{"id":"qq1"}}],"music":{music},"whooshes":{music}}}"#);
+        put(&library, &[("common/shell/shell.json", &menu("[]"))]);
+        let mut record = invented_record("looks", GameFamily::Swbf1, vec![ModKind::Side]);
+        record.prepared_generation = Some(21);
+        record.replaces.push(ModReplacement { kind: ModKind::Side, target: "side/rep.lvl".into() });
+        put(&mods.join("looks/prepared/21"), &[
+            ("sides/rep/units.json", "{}"),
+            ("common/shell/shell.json", r#"{"maps":[{"id":"zz1"}],"music":[],"whooshes":[]}"#),
+            (".prepare-mod.json", r#"{"complete":true,"family":"swbf1","overlayFiles":["common/shell/shell.json","sides/rep/units.json"]}"#),
+        ]);
+        fs::write(mods.join("looks").join(MOD_RECORD_FILE), serde_json::to_vec(&record).unwrap()).unwrap();
+        enable(&mods, &["looks"], &[]);
+        let shown = || json(&shell_content_root(&mods, &library, GameFamily::Swbf1, None).join("common/shell/shell.json"));
+        assert_eq!(shown()["maps"].as_array().unwrap().len(), 2, "the menus are composed");
+        // The library's file is replaced as its repair does, with the composed menus kept from before.
+        fs::write(library.join("common/shell/new"), menu(r#"["a.opus"]"#)).unwrap();
+        fs::rename(library.join("common/shell/new"), library.join("common/shell/shell.json")).unwrap();
+        let shown = shown();
+        assert_eq!((&shown["music"], &shown["whooshes"]), (&serde_json::json!(["a.opus"]), &serde_json::json!(["a.opus"])));
+        assert_eq!(shown["maps"].as_array().unwrap().len(), 2);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_cached_overlay_requires_a_compatible_complete_base_even_with_the_same_stamp() {
         let root = temp_dir("cached-base");
         let mods = root.join("mods");

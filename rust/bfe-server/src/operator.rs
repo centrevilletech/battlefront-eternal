@@ -442,6 +442,10 @@ pub trait OperatorControl: Send + Sync {
     fn started_at(&self) -> u64;
     /// Latest fault message, or `None` when healthy.
     fn error(&self) -> Option<String>;
+    /// What the owner should put right while the server runs (`crate::stale_data`).
+    fn warnings(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Whether the server has a running, admitted multiplayer world ready for joins.
     fn multiplayer_ready(&self) -> bool;
     /// Active `NETWORK_CONTRACT` object (or `Value::Null` before the world is ready).
@@ -633,6 +637,7 @@ fn handle_operator_connection(
             "tick": tick,
             "waitingForPlayers": control.waiting_for_players(),
             "error": control.error(),
+            "warnings": control.warnings(),
             "multiplayerReady": control.multiplayer_ready(),
             "networkContract": control.network_contract(),
         });
@@ -720,6 +725,7 @@ pub fn execute_admin_command(
             "multiplayerReady": control.multiplayer_ready(),
             "waitingForPlayers": control.waiting_for_players(),
             "tick": control.tick(),
+            "warnings": control.warnings(),
             "pid": std::process::id(),
             "startedAt": control.started_at(),
             "localStoreOpen": store.is_open(),

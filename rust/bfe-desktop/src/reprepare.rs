@@ -1206,9 +1206,43 @@ fn patch_top_level_string_field(raw: &[u8], field: &str, new_val: &str) -> Optio
     }
 }
 
+/// `raw` with the value of its top-level `field` replaced by the JSON `text`, or the field added
+/// at its end; every other byte stays. None for anything but a JSON object.
+pub(crate) fn patch_top_level_value(raw: &[u8], field: &str, text: &str) -> Option<Vec<u8>> {
+    let mut cur = JsonCursor::new(raw);
+    if cur.peek() != Some(b'{') {
+        return None;
+    }
+    cur.pos += 1;
+    let mut end = cur.pos;
+    let mut comma = "";
+    if cur.peek()? != b'}' {
+        loop {
+            let key = cur.read_string()?;
+            let found = cur.slice_str(key) == Some(field);
+            if cur.peek() != Some(b':') {
+                return None;
+            }
+            cur.pos += 1;
+            let value = cur.skip_value()?;
+            if found {
+                return Some(apply_byte_patches(raw, vec![(value.0, value.1, text.to_string())]));
+            }
+            end = value.1;
+            comma = ",";
+            match cur.peek()? {
+                b',' => cur.pos += 1,
+                b'}' => break,
+                _ => return None,
+            }
+        }
+    }
+    Some(apply_byte_patches(raw, vec![(end, end, format!("{comma}\n \"{field}\": {text}"))]))
+}
+
 static ATOMIC_TMP_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
-fn atomic_replace_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_replace_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| format!("missing parent for {}", path.display()))?;
@@ -1218,10 +1252,25 @@ fn atomic_replace_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .unwrap_or("file.json");
     let stamp = ATOMIC_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = parent.join(format!(".{name}.{}.{stamp}.tmp", std::process::id()));
-    fs::write(&tmp, bytes).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    // The bytes reach the disk before the name does, so a power loss at the rename leaves
+    // the old file or the whole new one, never an empty one.
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("could not write {}: {e}", tmp.display()));
+    }
     if let Err(err) = busy::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("could not replace {}: {err}", path.display()));
+    }
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
     }
     Ok(())
 }

@@ -14,6 +14,7 @@ pub mod host;
 pub mod icon;
 pub mod launch;
 pub mod linux_integration;
+pub mod menu_music;
 pub mod mods;
 pub mod moved;
 pub mod pack;
