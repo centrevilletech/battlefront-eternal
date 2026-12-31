@@ -40,6 +40,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import struct
@@ -86,6 +87,35 @@ def default_toolchain_dir(platform: str, repo_root: Path = REPO_ROOT) -> Path:
     if alt.is_dir():
         return alt
     return primary
+
+
+def python_exclusions(directory: Path, names: list[str]) -> set[str]:
+    """Build-only files relative to the target Python. Never match a wheel's include/ or libs/."""
+    if directory == Path('.'):
+        return {'include', 'libs', 'tcl'}
+    if directory == Path('DLLs'):
+        # Only _tkinter links the pinned Windows Tcl/Tk DLLs. The stdlib test suite is absent.
+        return {'_tkinter.pyd', 'tcl86t.dll', 'tk86t.dll', '_ctypes_test.pyd'} | {
+            name for name in names if name.startswith('_test') and name.endswith('.pyd')}
+    if directory == Path('lib'):
+        return {name for name in names if re.fullmatch(r'(?:tcl|tk)\d+(?:\.\d+)?', name)}
+    if directory == Path('bin'):
+        return {name for name in names if re.fullmatch(r'pip(?:3(?:\.\d+)?)?', name)}
+    if re.fullmatch(r'(?:Lib|lib/python3\.\d+)/site-packages', directory.as_posix()):
+        # fetch-toolchain runs pip from .host, never from the shipped Python.
+        return {'pip'} | {name for name in names if name.startswith('pip-') and name.endswith('.dist-info')}
+    return set()
+
+
+def copy_toolchain(source: Path, dest: Path) -> None:
+    """Filter cached or externally supplied toolchains too, without changing the source."""
+    def ignore(directory, names):
+        path = Path(directory)
+        python = source / 'python'
+        return python_exclusions(path.relative_to(python), names) if path.is_relative_to(python) else set()
+
+    shutil.copytree(source, dest, symlinks=True, ignore=ignore)
+    clean_bytecode(dest)
 
 
 def clean_bytecode(root: Path) -> None:
@@ -343,8 +373,7 @@ def stage_tree(
     (tools_dst / 'content-version.json').chmod(0o644)
 
     toolchain_dst = resources / 'toolchain'
-    shutil.copytree(toolchain_dir, toolchain_dst, symlinks=True)
-    clean_bytecode(toolchain_dst)
+    copy_toolchain(toolchain_dir, toolchain_dst)
 
     legal_dst = resources / 'legal'
     legal_dst.mkdir(parents=True, exist_ok=True)

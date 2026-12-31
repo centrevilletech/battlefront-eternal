@@ -641,7 +641,17 @@ class DistributionTest(unittest.TestCase):
 
             tc = root / 'toolchain/linux-x64'
             (tc / 'python/bin').mkdir(parents=True)
-            shutil.copy2(sys.executable, tc / 'python/bin/python3')
+            # Exercise the smoke script with stand-in wheels even on a release host without
+            # the audio stack. Real packages run it against the actual isolated interpreter.
+            python = tc / 'python/bin/python3'
+            python.write_text('#!/usr/bin/env python3\nimport sys\nsys.dont_write_bytecode = True\n'
+                              'sys.argv = sys.argv[sys.argv.index("-c") + 1:]\nexec(sys.argv[0])\n')
+            python.chmod(0o755)
+            for module in ('cffi', 'numpy', 'scipy/__init__', 'scipy/signal', 'soundfile', 'soxr',
+                           'PIL/__init__', 'PIL/Image', 'PIL/_webp'):
+                stub = python.parent / (module + '.py')
+                stub.parent.mkdir(exist_ok=True)
+                stub.touch()
             (tc / 'python/bin/python').symlink_to('python3')
             (tc / 'ffmpeg').mkdir(parents=True)
             (tc / 'ffmpeg/ffmpeg').write_text('#!/bin/sh\nexit 0\n')

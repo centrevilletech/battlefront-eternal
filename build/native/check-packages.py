@@ -161,17 +161,22 @@ def smoke_python(root: Path, platform: str, tools_subdir: str = 'resources/tools
     proc = subprocess.run(
         [
             str(python_bin),
-            # No bytecode files: they would change the tree that is being checked.
-            '-B',
+            # Ignore PYTHONPATH and the user site. Bytecode would change the checked tree.
+            '-I', '-B',
             '-c',
             'import ast, pathlib, sys; '
             'ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")); '
+            'import multiprocessing, sqlite3, ssl, cffi, numpy, scipy.signal, soundfile, soxr; '
+            'from PIL import Image, _webp; '
             'print(sys.version.split()[0])',
             str(prepare_py),
         ],
+        # Loading the native wheels on a cold runner can take longer than parsing
+        # prepare.py. No numerical work here needs a pool of BLAS threads.
+        env={**os.environ, 'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'},
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=60,
     )
     if proc.returncode != 0:
         raise RuntimeError(f'Bundled Python check failed ({proc.returncode}): {proc.stderr or proc.stdout}')
