@@ -10,7 +10,8 @@ pub(super) struct Sky {
 }
 
 impl Sky {
-    pub(super) fn new(weather: &serde_json::Value) -> Option<Self> {
+    pub(super) fn new(swbf2: bool, weather: &serde_json::Value) -> Option<Self> {
+        if !swbf2 { return None; }
         Lightning::new(weather).map(|lightning| Self { lightning, time: f64::NAN })
     }
 }
@@ -47,6 +48,13 @@ fn apply(lightning: &Lightning, view: &mut View) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_lightning_only_runs_in_battlefront_two() {
+        let weather = serde_json::json!({"lightning": {"FadeTime": [0.2]}});
+        assert!(Sky::new(true, &weather).is_some());
+        assert!(Sky::new(false, &weather).is_none());
+    }
 
     #[test]
     fn only_a_flash_changes_the_maps_light_and_the_dome_stays_dark_after_it() {

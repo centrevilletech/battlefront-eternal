@@ -2767,7 +2767,7 @@ impl Scene {
                 water_time: f64::NAN,
                 water_soldiers: Vec::new(),
                 storm,
-                lightning: lightning::Sky::new(&content.map["weather"]),
+                lightning: lightning::Sky::new(is_swbf2, &content.map["weather"]),
                 flyers,
                 sun,
                 online,

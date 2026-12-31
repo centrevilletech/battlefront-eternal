@@ -34,10 +34,11 @@ and the engine's rules are in docs/formats.md, "Sky and effects config"):
   across in a 5 m box, the box repeated over the world grid through the
   view to 15 m, blown by the gusting wind. Roofs stop it, as they stop the
   rain.
-- **Rain** (Classic): `Type("Streaks")` is the same field, each drop drawn as
+- **Rain** (Battlefront II Classic): `Type("Streaks")` is the same field, each drop drawn as
   `StreakLength` thirtieths of a second of its motion past the eye. Kamino has
-  256 drops in each 5 m box. Enhanced draws its own denser rain.
-- **Lightning** (`rust/bfe-environment` (`lightning`)): the map's
+  256 drops in each 5 m box. The 2004 game retains its single batch of drops.
+  Enhanced draws its own rain.
+- **Lightning** (Battlefront II, `rust/bfe-environment` (`lightning`)): the map's
   `Effect("Lightning")` flashes the sun, the ambient light and the sky dome in
   short bursts with their thunder; between flashes only the dome is darker
   (docs/formats.md). The Enhanced storm sky keeps its own lightning.

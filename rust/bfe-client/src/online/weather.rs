@@ -2,13 +2,13 @@
 //! shared Weather state of bfe-environment: falling drops placed by the
 //! vertex shader from fixed seeds and the rain's clock, cut off under roofs
 //! by a small cache of cover heights. rainEffects picks the look: Classic is
-//! the original's own field of drops (`Snow`, which draws both); Enhanced is
-//! denser and wider, with a
+//! a single batch in 2004 and a repeated field of drops in 2005. Enhanced
+//! covers a wider area, with a
 //! ground mist, splashes where drops land and streak sheets in the middle
 //! distance.
 use super::replay::Collision;
 use crate::render_bridge::Bridge;
-use bfe_content_native::BattleContent;
+use bfe_content_native::{BattleContent, GameFamily};
 use bfe_environment::common::{Camera, Eye, Frustum, Stereo};
 use bfe_environment::weather::{self as rain, Impact, Weather};
 use bfe_render::{effect_layout as layout, effects as render};
@@ -23,6 +23,7 @@ const SHEETS_SIZE: usize = 256;
 // The map's precipitation (world.weather): what both looks start from.
 struct Data {
     range: f64,
+    classic_count: Option<usize>,
     capacity: usize,
     wind: [f64; 2],
     velocity: f64,
@@ -67,6 +68,23 @@ fn number(v: &serde_json::Value, key: &str, fallback: f64) -> f64 {
     v[key][0].as_f64().or_else(|| v[key].as_f64()).unwrap_or(fallback)
 }
 
+fn uses_flake_field(family: GameFamily, precipitation: &serde_json::Value) -> bool {
+    precipitation.is_object()
+        && (family == GameFamily::Swbf2 || precipitation["Type"][0].as_str().is_some_and(|t| t.eq_ignore_ascii_case("quads")))
+}
+
+#[test]
+fn only_battlefront_two_adds_rain_to_the_snow_field() {
+    let rain = serde_json::json!({"Type": ["Streaks"]});
+    let snow = serde_json::json!({"Type": ["Quads"]});
+    assert!(!uses_flake_field(GameFamily::Swbf1, &rain));
+    assert!(uses_flake_field(GameFamily::Swbf2, &rain));
+    for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+        assert!(uses_flake_field(family, &snow));
+        assert!(!uses_flake_field(family, &serde_json::Value::Null));
+    }
+}
+
 impl Rain {
     /// Published batch identities in drawing order and the current collision
     /// heights. A second view can read these without advancing Weather.
@@ -91,6 +109,7 @@ impl Rain {
         let capacity = (count * 32).min(8192);
         let data = Data {
             range,
+            classic_count: (!uses_flake_field(content.family, p)).then_some(count),
             capacity,
             wind: [weather["wind"][0].as_f64().unwrap_or(0.), weather["wind"][1].as_f64().unwrap_or(0.)],
             velocity: number(p, "Velocity", 9.),
@@ -216,18 +235,22 @@ impl Rain {
     /// `camera`: the frame's projection then view matrix (unused beyond
     /// the eye today), `eye` the camera's position.
     pub fn frame(&mut self, dt: f64, eye: [f64; 3], gpu: &mut crate::resources::Resources, bridge: &mut Bridge) {
-        const SIZE: usize = 32;
-        if self.enhanced && (self.cover_size != SIZE || self.state.cover.size != SIZE) {
-            self.cover_size = SIZE;
-            self.state.set_mode(true, self.range(), SIZE);
-        }
         self.splashes.clear();
-        if !self.enhanced {
-            // The original's rain is the field of streaks (`Snow`). Its cover cache keeps
-            // Classic's drops out of shelters, so this one is filled again for Enhanced.
-            self.cover_size = 0;
+        let count = if self.enhanced {
+            self.data.capacity
+        } else {
             self.splash(dt, eye);
-            return;
+            // The 2005 field draws the drops and maintains its own cover.
+            let Some(count) = self.data.classic_count else {
+                self.cover_size = 0;
+                return;
+            };
+            count
+        };
+        let size = if self.enhanced { 32 } else { 16 };
+        if size != self.cover_size || self.state.cover.size != size {
+            self.cover_size = size;
+            self.state.set_mode(self.enhanced, self.range(), size);
         }
         let mut frame = [0.; bfe_environment::layout::weather_frame::STRIDE];
         frame[bfe_environment::layout::weather_frame::DT] = dt;
@@ -271,8 +294,7 @@ impl Rain {
             return;
         }
         self.frames += 1;
-        let (enhanced, range) = (true, self.range());
-        let count = self.data.capacity;
+        let (enhanced, range) = (self.enhanced, self.range());
         let cell = self.state.cover.cell;
         let d = &self.data;
         let values = |effect: f64| -> [f32; 23] {
@@ -402,7 +424,7 @@ pub(super) fn tracked_views(views: &[crate::scene::View; 2]) -> Stereo {
 /// box repeated through every grid cell in view, each flake's position and
 /// turn in a small float texture, the cells in another, cut off under
 /// roofs by the same kind of cover cache as the rain. Snow has one look.
-/// Classic rain is the same field, each drop a streak along its motion.
+/// Battlefront II Classic rain is the same field, each drop a streak along its motion.
 pub struct Snow {
     phase: bfe_environment::SnowPhase,
     count: usize,
@@ -462,7 +484,7 @@ impl Snow {
         })
     }
 
-    /// None on a map without precipitation: Type Quads is snow, any other rain.
+    /// Both games use the field for snow. Only Battlefront II uses it for rain.
     pub fn new(
         content: &mut BattleContent,
         bridge: &mut Bridge,
@@ -474,7 +496,7 @@ impl Snow {
     ) -> Result<Option<Self>, String> {
         let weather = content.map["weather"].clone();
         let p = &weather["precipitation"];
-        if !p.is_object() {
+        if !uses_flake_field(content.family, p) {
             return Ok(None);
         }
         let (mut phase, recipe) = bfe_environment::admission::snow(&weather);
