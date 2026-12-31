@@ -1547,7 +1547,7 @@ mod tests {
             let mut s = seed;
             move || {
                 s = s.wrapping_mul(1664525).wrapping_add(1013904223);
-                (s as f64) / ((1u64 << 32) as f64)
+                f64::from(s) / 4_294_967_296.0
             }
         };
         let mut app = ShellApp::new(test_shell_data(), None);
