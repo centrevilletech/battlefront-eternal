@@ -318,7 +318,12 @@ impl Rig {
                     || self.joints[p].bind_length
                     || self.joints[p].scale_translation
             });
-            if ancestor == Some(anchor) {
+            // A mesh can hang a thigh beside the pelvis. When the bank
+            // parents one body joint to its mesh sibling, restore that link.
+            let skipped = self.joints[parent].bind_length
+                && joint.parent.is_some()
+                && joint.parent == self.joints[parent].parent;
+            if ancestor == Some(anchor) || skipped {
                 repairs.push((i, parent));
             }
         }

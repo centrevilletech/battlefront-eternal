@@ -846,6 +846,8 @@ mod body_links {
             joint("bone_r_clavicle", "bone_ribcage", 0.25, 0.),
             joint("bone_neck", "bone_ribcage", 0., 0.25),
             joint("bone_a_spine", "bone_root", 0., 0.125),
+            joint("bone_l_thigh", "bone_pelvis", -0.125, -0.5),
+            joint("bone_r_thigh", "bone_pelvis", 0.125, -0.5),
             joint("bone_pelvis", "bone_root", 0., 0.),
             joint("bone_root", "DummyRoot", 0., 1.),
         ];
@@ -869,6 +871,7 @@ mod body_links {
         };
         add("rest", &[]);
         add("root", &[("bone_root", [0., 0., 0., 1., 0.25, 1., 0.])]);
+        add("hips", &[("bone_pelvis", turn)]);
         add("shoulders", &[("bone_l_clavicle", turn), ("bone_r_clavicle", turn)]);
         add("swing", &[("bone_r_upperarm", turn)]);
         add("reed_test_standalert_runforward_full", &[("bone_l_thigh", turn)]);
@@ -924,6 +927,22 @@ mod body_links {
             for (a, b) in palette[i * 16..].iter().zip(Matrix4::default().elements) {
                 assert!((f64::from(*a) - b).abs() < 1e-6, "{}", bone.name);
             }
+        }
+    }
+
+    #[test]
+    fn a_thigh_attached_above_the_pelvis_follows_the_same_motion_as_a_complete_rig() {
+        let (_, reference) = fixture(body(), true).unwrap();
+        let mut bones = body();
+        // Same rest pose, but the mesh hangs one thigh directly from the root.
+        bones[8] = bone("bone_r_thigh", 0, 0.125, 0.5);
+        let (actor, class) = fixture(bones, true).unwrap();
+        check_bind(&actor, &class);
+        for name in ["root", "hips"] {
+            let (world, palette) = frame(&class, clip(&class, name));
+            let (expected, skin) = frame(&reference, clip(&reference, name));
+            assert_eq!(world[8], expected[8]);
+            assert_eq!(palette, skin);
         }
     }
 
