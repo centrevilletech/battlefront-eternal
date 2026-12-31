@@ -1144,3 +1144,90 @@ fn play_gated_failed_probability_without_interval_does_not_reroll_every_frame() 
         "failed probability roll must not re-roll on subsequent frames before cooldown expires"
     );
 }
+
+// Every way a player's lock tone or charge can lose its slot ends its loop.
+#[test]
+fn a_launchers_lock_tone_ends_with_the_lock_however_the_lock_ends() {
+    use bfe_family::GameFamily;
+    const TONE: usize = 3;
+    for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+        let armed = |p: &mut Phase| {
+            p.frame[frame::OWN] = 0.;
+            actor(p, 0, emitter_kind::SOLDIER);
+            weapon(p, 0, 0);
+            p.classes[0][class::CHARGE] = TONE as f64;
+            p.classes[0][class::RELOAD] = 1.;
+            p.classes[0][class::OVERHEAT] = 2.;
+            p.engine.sounds[TONE].looping = true;
+            p.weapons[0]
+        };
+        let mut retired = [0.; weapon::STRIDE];
+        retired[weapon::OWNER] = -1.;
+        let locking = |row: &[f64; weapon::STRIDE]| {
+            let mut row = *row;
+            row[weapon::CHARGING] = 1.;
+            row
+        };
+
+        // Held for a second, it stays one voice.
+        let mut p = phase_for(family);
+        let idle = armed(&mut p);
+        for _ in 0..60 {
+            p.observe_weapon(&locking(&idle));
+            tick(&mut p, 1. / 60., &[]);
+            assert_eq!(live(&p, TONE), 1, "{family:?}");
+        }
+        // Target lost.
+        p.observe_weapon(&idle);
+        tick(&mut p, 1. / 60., &[]);
+        assert_eq!(live(&p, TONE), 0, "{family:?} target lost");
+
+        // Put away and taken out again while the lock is on, over and over:
+        // the slot retires and the next gun binds before a step runs.
+        for turn in 0..3 {
+            p.observe_weapon(&locking(&idle));
+            tick(&mut p, 1. / 60., &[]);
+            assert_eq!(live(&p, TONE), 1, "{family:?} turn {turn}");
+            p.observe_weapon(&retired);
+            let mut pistol = idle;
+            pistol[weapon::CLASS] = -1.;
+            p.observe_weapon(&pistol);
+            tick(&mut p, 1. / 60., &[]);
+            assert_eq!(live(&p, TONE), 0, "{family:?} put away, turn {turn}");
+            p.observe_weapon(&retired);
+        }
+
+        // Dead: the body goes, then the gun, and a new life takes the slot.
+        p.observe_weapon(&locking(&idle));
+        tick(&mut p, 1. / 60., &[]);
+        p.observe_emitter(&[0.; emitter::STRIDE]);
+        p.observe_weapon(&retired);
+        assert_eq!(live(&p, TONE), 0, "{family:?} died");
+        actor(&mut p, 0, emitter_kind::SOLDIER);
+        p.observe_weapon(&idle);
+        tick(&mut p, 1. / 60., &[]);
+        assert_eq!(live(&p, TONE), 0, "{family:?} respawned");
+
+        // Fired, with the reload (or an overheat) beginning on the very step
+        // the lock ends: the new sound takes the handle the tone was on.
+        for (field, sound) in [(weapon::RELOADING, 1), (weapon::OVERHEATED, 2)] {
+            p.observe_weapon(&locking(&idle));
+            tick(&mut p, 1. / 60., &[]);
+            let before = live(&p, sound);
+            let mut next = idle;
+            next[field] = 1.;
+            p.observe_weapon(&next);
+            tick(&mut p, 1. / 60., &[]);
+            assert_eq!((live(&p, TONE), live(&p, sound)), (0, before + 1), "{family:?} field {field}");
+            p.observe_weapon(&idle);
+            tick(&mut p, 1. / 60., &[]);
+        }
+
+        // Watching another soldier.
+        p.observe_weapon(&locking(&idle));
+        tick(&mut p, 1. / 60., &[]);
+        actor(&mut p, 1, emitter_kind::SOLDIER);
+        p.retarget_player(1);
+        assert_eq!(live(&p, TONE), 0, "{family:?} spectating");
+    }
+}

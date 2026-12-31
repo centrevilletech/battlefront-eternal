@@ -1097,12 +1097,9 @@ fn playing_clients_see_the_score_move_and_the_match_end() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-// A real input stream and correction stream, with one state packet in eleven
-// lost, others delayed, and a burst lost both ways during a switch. Compare
-// the first prediction for each tick with what the server later spends.
-#[test]
-fn a_stealth_field_keeps_the_servers_stamina_through_packet_loss() {
-    let dir = std::env::temp_dir().join(format!("bfe-client-stealth-{}", std::process::id()));
+/// An invented battle whose soldiers carry a gun and a stealth field, his two primaries.
+fn stealth_content(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bfe-client-{name}-{}", std::process::id()));
     let root = common::minimal_content_dir(&dir);
     let content = GameFamily::Swbf2.content_dir(&root);
     common::invented_mission(&content, &["cw"]);
@@ -1120,6 +1117,15 @@ fn a_stealth_field_keeps_the_servers_stamina_through_packet_loss() {
         ]);
         std::fs::write(path, serde_json::to_vec(&data).unwrap()).unwrap();
     }
+    (dir, root)
+}
+
+// A real input stream and correction stream, with one state packet in eleven
+// lost, others delayed, and a burst lost both ways during a switch. Compare
+// the first prediction for each tick with what the server later spends.
+#[test]
+fn a_stealth_field_keeps_the_servers_stamina_through_packet_loss() {
+    let (dir, root) = stealth_content("stealth");
     let entry = "swbf2/yard:cw:eli";
     let mut battle = SteppedBattle::start(&root, entry, "off");
     battle.join(&root, entry, "off", "one", true, false, 50., true);
@@ -4336,4 +4342,6 @@ mod modded;
 mod poor_link;
 mod repair;
 mod saber_trail;
+mod shipguns;
 mod spacesnap;
+mod stealth;

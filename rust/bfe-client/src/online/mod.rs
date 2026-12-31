@@ -1,6 +1,7 @@
 //! Direct online battle host. The server supplies snapshots and accepts input;
 //! this owner runs no authoritative simulation and never creates a world.
 pub mod blades;
+pub(crate) mod body_reach;
 pub mod client;
 pub mod chat;
 pub(crate) mod capes;
@@ -110,6 +111,8 @@ mod space_doors;
 mod mounted_gun_tests;
 #[cfg(test)]
 mod recon_latency_tests;
+#[cfg(test)]
+mod recon_return_tests;
 pub(crate) mod ground_doors;
 #[cfg(test)]
 mod bounds_census;

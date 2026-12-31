@@ -1,4 +1,4 @@
-//! Sample poses and camera angles for guns, vehicles, ships, doors and animated scenery in both games.
+//! Sample poses and camera angles for guns, vehicles, ships, doors, animated scenery and buildings in both games.
 //! This ignored test reads prepared content.
 use super::hulls::{integers, rig_records};
 use bfe_content::{vehicle_swbf2::placed_barrels, Value};
@@ -101,7 +101,8 @@ impl Rig {
     }
 
     /// The pose of clip `clip` at `time` seconds, its root bone moving as scenery's does.
-    fn play(&mut self, clip: usize, time: f64) -> Vec<f32> {
+    /// `keep` leaves a bone the clip does not move where the last pose had it.
+    fn play(&mut self, clip: usize, time: f64, keep: bool) -> Vec<f32> {
         self.pose.clear();
         self.pose.add(&self.moves.clips[clip], time, 1., false);
         self.pose.apply_out();
@@ -111,7 +112,7 @@ impl Rig {
                 let q = &self.pose.out[7 * i..];
                 node.set_quaternion(q[0], q[1], q[2], q[3]);
                 node.position.set(q[4], q[5], q[6]);
-            } else {
+            } else if !keep {
                 node.copy_quaternion(&self.hull.bind_q[i]);
                 node.position = self.hull.bind_p[i];
             }
@@ -451,6 +452,108 @@ fn scenery_clips(content: &BattleContent, desc: &Value, name: &str, model: &Valu
     names.iter().filter_map(|n| bank.get(n)).map(clip).collect()
 }
 
+/// One pose of an object, from the eyes `round` it and from eyes round each part where it is drawn.
+fn look(rows: &mut Rows, names: &[(&'static str, String)], parts: &[Part], culled: &[PosedBounds], round: &[View], n: usize, skin: &[f32]) {
+    for ((name, part), culled) in names.iter().zip(parts).zip(culled) {
+        let vertices = drawn(part, skin);
+        let middle = std::array::from_fn(|k| vertices.iter().map(|p| p[k]).sum::<f64>() / vertices.len() as f64);
+        let near = views(middle, part.radius);
+        let before = sphere_to_world(&part.matrix, &part.center, part.radius);
+        let now = placed_sphere(culled, skin, &part.matrix);
+        let row = rows.get_mut(name).unwrap();
+        for views in [round, &near] { row.pose(n, &vertices, views, before, now); }
+    }
+}
+
+/// Health and ammo droids over all they do (turn, wobble, bob and spin) and mission objectives
+/// over their idle and death clips, as `Buildings::frame` moves them.
+fn buildings(content: &BattleContent, rows: &mut Rows) {
+    let Some(props) = content.content.battle.props.as_ref() else { return };
+    for (instance, desc) in props.get("instances").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate() {
+        let station = match desc.get("base").and_then(Value::as_str) {
+            Some("powerupstation") => true,
+            Some("commandpost") => false,
+            _ => continue,
+        };
+        let Some(name) = desc.get("model").and_then(Value::as_str) else { continue };
+        let Some(model) = props.get("models").and_then(|m| m.get(name)) else { continue };
+        let bank = content.content.prop_clips.iter().find(|(n, _)| n == name).and_then(|(_, c)| c.as_ref());
+        let clip = |key: &str| {
+            let named = desc.get("animation").and_then(|a| a.get(key)).and_then(Value::as_str)?;
+            bank?.get(named).map(bfe_pose::rig::content::clip)
+        };
+        let (idle, death) = if station { (None, None) } else { (clip("idle"), clip("death")) };
+        if !station && idle.is_none() && death.is_none() { continue; }
+        let settings = desc.get("settings");
+        let class = desc.get("class").and_then(Value::as_str).unwrap_or("");
+        let parts = admit_look(content, instance, 0).unwrap().parts;
+        let kind = if station { "stations" } else { "objectives" };
+        let names: Vec<_> = parts.iter().map(|p| {
+            (kind, format!("{name} ({class}) {} {}", p.attachment.as_deref().unwrap_or("-"), p.source))
+        }).collect();
+        let fresh = names.iter().filter(|n| !rows.contains_key(*n)).count();
+        for name in &names { rows.entry(name.clone()).or_default().seen += 1; }
+        if fresh == 0 { continue; }
+        let matrix = desc.get("matrix").and_then(Value::as_array).unwrap();
+        let placed = Matrix4 { elements: std::array::from_fn(|i| matrix[i].as_f64().unwrap()) };
+        let idles = usize::from(idle.is_some());
+        let mut rig = Rig::new(model, placed.elements, |_| Movers { clips: idle.into_iter().chain(death).collect(), ..Default::default() });
+        let culled: Vec<_> = parts.iter().map(PosedBounds::new).collect();
+        let reach = parts.iter().map(|p| p.radius).fold(0., f64::max);
+        let round = views([placed.elements[12], placed.elements[13], placed.elements[14]], reach);
+        if !station {
+            for clip in 0..rig.moves.clips.len() {
+                // A death starts from any moment of the idle clip.
+                for start in 0..if clip == idles && idles == 1 { 4 } else { 1 } {
+                    let length = |rig: &Rig, c: usize| rig.moves.clips[c].frames.saturating_sub(1) as f64 / rig.moves.clips[c].fps;
+                    if clip == idles && idles == 1 { rig.play(0, length(&rig, 0) * f64::from(start) / 4., true); }
+                    for n in 0..POSES {
+                        let skin = rig.play(clip, length(&rig, clip) * n as f64 / (POSES - 1) as f64, true);
+                        look(rows, &names, &parts, &culled, &round, clip * 1000 + n, &skin);
+                    }
+                }
+            }
+            continue;
+        }
+        let nodes = |key: &str| -> Vec<usize> {
+            let value = settings.and_then(|s| s.get(key));
+            let listed = value.and_then(|v| v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>()).or_else(|| v.as_str().map(|v| vec![v])));
+            listed.unwrap_or_default().into_iter().filter_map(|n| rig.hull.by_name.get(&n.to_lowercase())).collect()
+        };
+        let (wobble, rotate, spin) = (nodes("IdleWobbleNode"), nodes("ActiveRotateNode"), nodes("ActiveSpinNode"));
+        let factor = bfe_content::odf::num(settings.and_then(|s| s.get("IdleWobbleFactor")), 0.);
+        for n in 0..POSES * 2 {
+            // Twelve headings, five wobbles, and four moments of serving. A waiting droid keeps
+            // the turn its nodes last had.
+            let (yaw, sway, serve) = (n % 12, n / 12 % 5, n / 60);
+            let mut root = placed;
+            let mut turn = Matrix4::default();
+            turn.make_rotation_y(yaw as f64 / 12. * std::f64::consts::TAU);
+            root.multiply(&turn);
+            rig.hull.tree.node_mut(rig.hull.root).matrix = root;
+            let swing = [0., 1., -1., 0.5][serve];
+            let mut set = |bone: usize, axis: Vector3, angle: f64, down: f64| {
+                let mut q = Quaternion::default();
+                q.set_from_axis_angle(&axis, angle);
+                let mut to = rig.hull.bind_q[bone];
+                to.multiply(&q);
+                let node = rig.hull.tree.node_mut(rig.hull.bones[bone]);
+                node.copy_quaternion(&to);
+                node.position = rig.hull.bind_p[bone];
+                node.position.y -= down;
+            };
+            for &bone in wobble.iter().take(1) {
+                if sway == 0 { set(bone, UP, 0., [0.04, 0.08][serve % 2]); }
+                else { set(bone, Vector3::new(0., 0., 1.), factor * (sway as f64 - 2.5) / 1.5, 0.); }
+            }
+            for &bone in &rotate { set(bone, RIGHT, 0.15 * swing, 0.); }
+            for &bone in &spin { set(bone, Vector3::new(0., 0., 1.), std::f64::consts::PI * swing, 0.); }
+            let skin = rig.skin();
+            look(rows, &names, &parts, &culled, &round, n, &skin);
+        }
+    }
+}
+
 /// Sample one placement per model and clip set in each battle. The eyes stand round the
 /// object and round each part where that pose draws it.
 fn scenery(content: &BattleContent, rows: &mut Rows) {
@@ -489,16 +592,8 @@ fn scenery(content: &BattleContent, rows: &mut Rows) {
             for clip in 0..rig.moves.clips.len() {
                 let length = rig.moves.clips[clip].frames.saturating_sub(1) as f64 / rig.moves.clips[clip].fps;
                 for n in 0..POSES {
-                    let skin = rig.play(clip, length * n as f64 / (POSES - 1) as f64);
-                    for (i, part) in parts.iter().enumerate() {
-                        let vertices = drawn(part, &skin);
-                        let middle = std::array::from_fn(|k| vertices.iter().map(|p| p[k]).sum::<f64>() / vertices.len() as f64);
-                        let near = views(middle, part.radius);
-                        let before = sphere_to_world(&part.matrix, &part.center, part.radius);
-                        let now = placed_sphere(&culled[i], &skin, &part.matrix);
-                        let row = rows.get_mut(&names[i]).unwrap();
-                        for views in [&round, &near] { row.pose(clip * 1000 + n, &vertices, views, before, now); }
-                    }
+                    let skin = rig.play(clip, length * n as f64 / (POSES - 1) as f64, false);
+                    look(rows, &names, &parts, &culled, &round, clip * 1000 + n, &skin);
                 }
             }
         }
@@ -555,6 +650,7 @@ fn every_moving_part_stays_inside_its_bounds() {
                         craft(&content, &mut rows, &mut done);
                         ship_doors(&content, &mut rows);
                         scenery(&content, &mut rows);
+                        buildings(&content, &mut rows);
                         println!("{family:?} {query}: {} parts", rows.len());
                         // Two maps can share a model. Check each sample before merging their counts.
                         for (key, row) in &rows {
@@ -579,7 +675,7 @@ fn every_moving_part_stays_inside_its_bounds() {
                     b.outside, n.outside, b.lost, n.lost, b.drawn, n.drawn);
             }
         }
-        for kind in ["placed guns", "vehicles", "space craft", "ship doors", "scenery", "traps"] {
+        for kind in ["placed guns", "vehicles", "space craft", "ship doors", "scenery", "traps", "stations", "objectives"] {
             let rows: Vec<_> = all.iter().filter(|((k, _), _)| *k == kind).map(|(_, r)| r).collect();
             let sum = |of: fn(&Row) -> usize| rows.iter().map(|r| of(r)).sum::<usize>();
             println!("SUM {family:?} {kind}: {} parts; leaving {} -> {}; hidden in some view {} -> {}; views lost {} -> {}; views drawn {} -> {}",

@@ -358,12 +358,24 @@ The log names the device and format opened (`audio device: ...`). Only when
 no tried device offers anything the client can write is there no sound; the
 log and the main menu then say so, with the formats offered.
 
+The stream has a thread of its own, which also opens and closes it, so a slow
+sound system never holds up a frame (`rust/bfe-client/src/audio/follow.rs`).
+On Windows and macOS it follows the system's default output: twice a second
+it compares the default with the device it plays on, and moves there when
+they differ. A stream that reports a fault and stops, or stops asking for
+samples, is opened again on every system. The old stream is always closed
+first. With no output left the battle's sounds move on unheard, and the game
+plays again when an output comes back. There is no choice of device in the
+menus: choose it in the system's settings.
+
 On Linux the client opens the PulseAudio output device when one is listed
 (PipeWire desktops answer there too), else the PipeWire one, else ALSA's
 default. ALSA's default can point at a fixed output such as a monitor's HDMI
 while the desktop's chosen output lives in its sound server. The sound server
 decides where the game plays, so its own mixer moves the game to another
-output, and `PULSE_SINK` still applies. A server that is not running, does not
+output, and `PULSE_SINK` still applies. A sound server that goes away is
+waited for ten seconds before any other output is tried, so the game does not
+take the sound card from the server starting again. A server that is not running, does not
 play or does not answer within a moment falls through to the next device in
 that order, and systems with ALSA alone keep ALSA's default. A 7.1.4 layout
 asks PipeWire first: PulseAudio's device has no order for its twelve channels.
@@ -581,9 +593,10 @@ BS.1770 meter (K-weighting, 400 ms blocks, absolute and relative gates).
 
 ## Runtime ownership
 
-One `cpal` output stream lives as long as the window (`rust/bfe-client`
-`audio.rs`); the front end's mixer and the battle's renderer take turns on
-it. The engine renders in 128-frame blocks; a device buffer that is not a
+The window keeps one audio router across output changes (`rust/bfe-client`
+`audio.rs`). The front end's mixer and the battle's renderer take turns on
+it. During a change the muted pump advances the mix and device callbacks
+return silence until the pump stops. The engine renders in 128-frame blocks; a device buffer that is not a
 multiple of that keeps the unused samples, so a short callback never
 advances or loses DSP time. The callback owns its renderer and its PCM: the
 window never reaches into DSP state while the device thread renders, and
@@ -894,6 +907,11 @@ The 2004 control path, mixer, and movie muting are unchanged.
   and share stream slots with voice-over. Bare sound names remain script-controlled.
   The result screen stops battle loops and script music while the victory
   or defeat track plays. A draw has no result track.
+- **Stealth field.** Switching on a stealth field plays its weapon's
+  `FireSound` at the soldier, together with the weapon's fire clip on his
+  body and first-person arms. It makes no muzzle flash. The player's own
+  plays with the press and other soldiers' play when the server reports the
+  field on. Going off, running out and being hit have no sound or clip.
 - **Space combat weapons, turrets, ordnance and destruction.**
   `Swbf2WeaponBank` (`rust/audio-control/src/swbf2/weapons.rs`) and
   `Sound::sync_space` drain every fixed 60 Hz space tick once per audio step

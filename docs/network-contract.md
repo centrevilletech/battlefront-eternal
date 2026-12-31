@@ -76,6 +76,12 @@ play together, whether the rule is on or off.
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
+**Orbital strike droids after Preview 506.** In `bfe-sim-69`, a Battlefront II
+droid's destruct weapon uses the rounds named by `StrikeOrdnanceName` when
+the battle defines them. Otherwise it still uses `OrdnanceName`. This can
+change a mod's deployed weapon numbering and battle results. The stock
+droids and the wire layout are unchanged.
+
 **Space flags in a hangar after Preview 506.** In `bfe-sim-69`, in a Battlefront II space
 battle, a flag carried or dropped inside a hangar's landing region goes home
 at once, as in the original game. Before, it stayed with its pilot or lay in
@@ -95,6 +101,17 @@ ignores `squadMoveOut` and `squadHold`. In a seat, `squadFollow` calls bots
 aboard or sends out a full crew. Before, these actions gave the area orders of
 Battlefront (2004), whose rules are unchanged. No action, record or packet
 layout changed.
+
+**Battlefront II follow orders after Preview 506.** In `bfe-sim-69`, a bot
+keeps its active walk when asked again to follow the same live target. It
+still checks the target's position every half second. Battlefront (2004)
+and the wire format are unchanged.
+
+**Battlefront II ground movement after Preview 506.** In `bfe-sim-69`, Enhanced
+soldiers heading for a distant command post can use the shared barrier search
+allowance to find a way around an obstacle on the next leg. They wait
+in order for unfinished searches and check the detour for walls and drops.
+Classic, Battlefront (2004) and the wire layout are unchanged.
 
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II
@@ -613,6 +630,8 @@ controls the Spy's energy use, concealment and visibility to bots. An
 optional snapshot field (`CLOAK`, kind 41, revision 1) carries each affected
 soldier's slot, life generation, fade level and active and hidden flags.
 An empty page clears stale entries when a soldier becomes visible again.
+The active flag is set from the press itself, so clients play the device's
+fire sound and clip for other soldiers when it goes from clear to set.
 Update clients and dedicated servers together.
 
 **Locking on.** Revision `bfe-sim-56` changes how both games find and keep a target.

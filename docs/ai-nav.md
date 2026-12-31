@@ -588,9 +588,38 @@ arc. If the local search reaches its 128 barrier tests and the single-barrier
 detour fails, a soldier can continue a search that started at its feet.
 This excludes droidekas and searches whose start was moved clear of a wall.
 A walk onto the graph with a drop beside it finishes its search the same way.
-All such exits share 1,536 extra barrier tests per tick in route order.
-The search checks the limit between nodes, so the last expansion can go
-over it. Later legs, lookahead and jump arcs keep their usual budgets.
+In Enhanced ground battles, a soldier headed to its assigned command post
+at least 50 m away can also finish a pending search when queuing the
+next arc. This prevents a blocked line from sending the soldier back to
+the same hub on every replan, as on the ramp on Endor. The order must
+match the capture area's height and horizontal extents. For posts without
+a capture area, such as Endor's control panel, it must match the post's
+height and lie within 3 m on each horizontal axis. This excludes flag battles,
+combat and follow orders, fixed paths and starts moved out of a barrier.
+All such exits share 1,536 extra barrier tests per tick. The search checks
+the limit between nodes, so the last expansion can go over it. If a queued
+arc needs more work, the soldier waits with the same waypoint. The oldest
+request keeps its search across ticks. At the start of each tick, the
+pass that resumes waiting walks can spend half the allowance on queued
+exits, even between decisions. This leaves room for new first legs.
+The usual decision pass can use the rest. Later requests keep their place
+in line.
+Cancelling a walk frees its place and its search. A retry starting inside
+the hub keeps these checks when its first arc needs extra work.
+
+Before taking this detour, the soldier checks the path after rounding,
+including the join with the first leg. Floor samples at most 0.8 m apart
+include the ends of turns. A climb higher than a 0.45 m step is sampled
+every 0.2 m or closer to distinguish a slope from a ledge.
+Short checks for fixed walls follow the floor
+down the centre and 0.4 m to either side. Jump arcs keep their own rules
+up to the landing, where the checks start on the actual floor. The
+planner leaves 48 rays for movement and other queries. When it runs out
+of rays, the soldier waits and resumes at the next unchecked sample.
+While walking, the soldier checks the next step of actual steering again.
+A missing floor or a wall across the step stops the walk, including when
+a platform has moved away. A renewed post order still requires these
+checks even if the new route fits the ordinary search.
 
 The point query and the routed ground order share the same attachments, corridor
 directions, class bits and enabled barriers. Both endpoints require support and

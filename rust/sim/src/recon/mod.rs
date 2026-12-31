@@ -2321,6 +2321,8 @@ mod one_droid_tests {
         // Vehicles standing across the +z line, and the direct damage each took.
         bodies: Vec<(Ref<Body>, f64)>,
         body_damage: Vec<(Ref<Body>, f64)>,
+        // Every round fired: its ordnance, from where, which way.
+        rounds: Vec<(u32, Vector3, Vector3)>,
     }
     impl World for Pad {
         fn cast(&mut self, _: Vector3, _: Vector3, _: f64) -> Option<Hit> { None }
@@ -2352,7 +2354,9 @@ mod one_droid_tests {
         fn capture_owner(&mut self, store: &mut Store, owner: &F3UnitKey) -> Ref<OwnerSnapshot> {
             store.owner_snapshot.insert(OwnerSnapshot { id: owner.slot as f64, generation: owner.life, character: self.who, ..Default::default() })
         }
-        fn fire(&mut self, _: &mut Authority, _: &mut Store, _: u32, _: Vector3, _: Vector3, _: Ref<OwnerSnapshot>) {}
+        fn fire(&mut self, _: &mut Authority, _: &mut Store, def: u32, at: Vector3, direction: Vector3, _: Ref<OwnerSnapshot>) {
+            self.rounds.push((def, at, direction));
+        }
         fn fired(&mut self, _: &Store, _: Ref<ReconDroid>, _: Shot, _: Vector3) {}
         fn weapon_fault(&mut self, detail: &'static str) {
             panic!("weapon fault: {detail}");
@@ -2361,6 +2365,44 @@ mod one_droid_tests {
             self.explosions.push(def);
             self.blast_z.push(at.z);
         }
+    }
+
+    /// Issue #538: a 2005 droid whose destruct weapon strikes with rounds, not an emitter, calls
+    /// them down where it flies once its press time is up, and ends with the last one.
+    #[test]
+    fn a_2005_droid_calls_its_orbital_strike() {
+        let mut defs = Definitions::default();
+        let class = crate::combat::defs::JsObj { fields: vec![("channel".into(), crate::combat::defs::Js::Num(1.0))], def: None };
+        defs.weapons.set(DefId(0), crate::combat::defs::WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, std::rc::Rc::new(class)));
+        defs.levels.push(vec![WeaponLevel { strike: Some(0), pressed_time: 3.0, ..Default::default() }]);
+        defs.strikes.push(StrikeDef {
+            ordnance: 9, emitter: None, elevation: 70.0, azimuth: 0.0, count: 4.0, delay: 0.25, scatter: 0.0, distance: 600.0,
+        });
+        defs.droids.push(DroidDef { single: true, loadout: vec![DefId(0)], ..Default::default() });
+        let mut auth = Authority::new(defs, 1, 1);
+        let mut store = Store::default();
+        let pilot = store.unit.insert(Unit { alive: true, generation: 1.0, ..Default::default() });
+        let ctx = auth.attach(&mut store, 1, F3UnitKey { slot: pilot.slot, generation: pilot.gen, life: 1.0 }, 11).unwrap();
+        let token = auth.reserve(&store).unwrap();
+        let mut world = Pad::default();
+        let r = auth.launch(&mut store, &mut world, ctx, token, 0, 1, Vector3::new(0.0, 2.0, 0.0), Vector3::new(0.0, 0.0, 1.0), 0.0, 1.0, true).unwrap();
+        for tick in 1..=240 {
+            let input = Input { secondary: tick == 5, ..Default::default() };
+            auth.step(&mut store, &mut world, 1, f64::from(tick), 1.0 / 60.0, input).unwrap();
+            if tick == 180 {
+                assert!(world.rounds.is_empty() && store.recon_context.get(ctx).unwrap().piloted == Some(r), "still counting down");
+            }
+        }
+        assert_eq!(world.rounds.len(), 4);
+        for (ordnance, from, direction) in &world.rounds {
+            assert_eq!(*ordnance, 9);
+            // The droid sinks here while it counts down, with no ground to hover over.
+            let (down, back) = (sin(70.0 * std::f64::consts::PI / 180.0), cos(70.0 * std::f64::consts::PI / 180.0));
+            assert!((direction.y + down).abs() < 1e-9 && (direction.z + back).abs() < 1e-9, "{direction:?}");
+            assert!(from.y > 500.0, "from above: {from:?}");
+        }
+        assert!(store.recon_droid.get(r).is_none_or(|d| d.dead));
+        assert_eq!(store.recon_context.get(ctx).unwrap().piloted, None);
     }
 
     fn rockets(owners: usize) -> Authority {

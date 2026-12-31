@@ -290,10 +290,11 @@ impl Phase {
     pub fn update_weapon(&mut self, id: usize, charge: bool) {
         let row = self.weapons[id]; let class = index(row[w::CLASS]); let owner = index(row[w::OWNER]); let mut state = if charge { self.player_weapon_state[id] } else { self.weapon_state[id] }; state.seen = true;
         let reload = row[w::RELOADING] != 0.0; let hot = row[w::OVERHEATED] != 0.0; let charging = row[w::CHARGING] != 0.0;
-        if reload && !state.reloading { state.v0 = self.play_class(class, c::RELOAD, EFFECTS, owner, None, None); }
+        // One handle carries every state sound, so a new one ends the loop it replaces: nothing could stop it later.
+        if reload && !state.reloading { self.end_state_loop(&mut state); state.v0 = self.play_class(class, c::RELOAD, EFFECTS, owner, None, None); }
         if !reload && state.reloading && state.kind == 1 { self.stop(state.v0, 0.02); }
         if reload && state.v0 != SILENT { state.kind = 1; }
-        if hot && !state.overheated { state.v0 = self.play_class(class, c::OVERHEAT, EFFECTS, owner, None, Some(true)); if state.v0 != SILENT { state.kind = 2; } }
+        if hot && !state.overheated { self.end_state_loop(&mut state); state.v0 = self.play_class(class, c::OVERHEAT, EFFECTS, owner, None, Some(true)); if state.v0 != SILENT { state.kind = 2; } }
         if state.kind == 2 && state.v0 != SILENT {
             if !hot { self.stop(state.v0, 0.05); state.v0 = SILENT; }
             else { let base = self.base_pitch(class, c::OVERHEAT); let low = self.number(class, c::OVERHEAT_PITCH, 1.0); let t = (row[w::THRESHOLD] / row[w::HEAT].max(0.000001)).min(1.0); self.pitch(state.v0, base * (low + (1.0 - low) * t), true); }
@@ -301,6 +302,7 @@ impl Phase {
         if charge {
             let base = self.base_pitch(class, c::CHARGE); let low = self.number(class, c::CHARGE_PITCH, 1.0);
             if charging && !state.charging {
+                self.end_state_loop(&mut state);
                 state.v0 = self.play_class(class, c::CHARGE, EFFECTS, owner, None, None);
                 if state.v0 != SILENT { state.kind = 3; self.pitch(state.v0, (base * low).clamp(0.2, 4.0), true); }
             } else if charging && state.kind == 3 && state.v0 != SILENT {
@@ -343,8 +345,15 @@ impl Phase {
         }
         if own { self.player_weapon_state[id] = state; } else { self.weapon_state[id] = state; }
     }
-    pub fn quiet_weapon(&mut self, id: usize) { let state = self.weapon_state[id]; if state.kind == 2 || state.kind == 4 { self.stop(state.v0, 0.05); self.weapon_state[id].v0 = SILENT; } }
-    pub fn quiet_own_weapon(&mut self, id: usize) { let state = self.player_weapon_state[id]; if state.kind == 2 || state.kind == 4 { self.stop(state.v0, 0.05); self.player_weapon_state[id].v0 = SILENT; } }
+    /// Ends the loop a weapon's state sound handle holds: overheat, the
+    /// charge or a launcher's lock tone, or the repair tool's. A reload is a
+    /// one-shot and plays out.
+    fn end_state_loop(&mut self, state: &mut WeaponState) {
+        let fade = match state.kind { 2 | 4 => 0.05, 3 => 0.02, _ => return };
+        self.stop(state.v0, fade); state.v0 = SILENT;
+    }
+    pub fn quiet_weapon(&mut self, id: usize) { let mut state = self.weapon_state[id]; self.end_state_loop(&mut state); self.weapon_state[id] = state; }
+    pub fn quiet_own_weapon(&mut self, id: usize) { let mut state = self.player_weapon_state[id]; self.end_state_loop(&mut state); self.player_weapon_state[id] = state; }
     /// ports soldiers.js::soldierVoice. The threshold uses remaining health,
     /// and a qualifying wound cuts the old voice even if the new gate fails.
     pub fn damage(&mut self, owner: usize, class: usize, amount: f64, health: f64, dead: bool, own: bool) {
