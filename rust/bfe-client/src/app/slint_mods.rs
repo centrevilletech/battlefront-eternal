@@ -746,7 +746,7 @@ fn sync_detail(
         }
         if r.needs_swbf2_refresh() && m.release_conflict().is_none() {
             list.push(warn("OUT OF DATE", "Choose PREPARE AGAIN to update this mod. Battlefront II plays in Classic mode while any enabled mod is out of date.".into()));
-        } else if r.soldiers_outdated(&mgr.ctx.mods_dir) {
+        } else if m.can_refresh_soldiers(&mgr.ctx.mods_dir) {
             list.push(warn("TO UPDATE", "This mod still plays. Choose PREPARE AGAIN to pick up the latest fixes to its soldiers.".into()));
         } else if m.can_refresh_2004() {
             list.push(warn("OUT OF DATE", "This Battlefront I mod still plays. Choose PREPARE AGAIN to pick up the latest map fixes.".into()));

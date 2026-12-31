@@ -936,7 +936,7 @@ impl ModsManager {
             let id = self.repairs.remove(0);
             let Some(m) = self.installed.iter().find(|m| m.record.id == id && repairable.contains(&id)) else { continue };
             let (name, dir, game, outdated) = (m.record.name.clone(), m.dir.clone(), m.record.game, m.record.needs_swbf2_refresh());
-            let earlier = outdated || m.record.soldiers_outdated(&self.ctx.mods_dir);
+            let earlier = outdated || m.can_refresh_soldiers(&self.ctx.mods_dir);
             if TRIED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(dir) {
                 eprintln!("mods: preparing {id} again, its prepared files are {}", if earlier { "from an earlier version" } else { "damaged or unfinished" });
                 let mut why = if earlier {

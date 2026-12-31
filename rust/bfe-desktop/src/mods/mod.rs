@@ -147,6 +147,12 @@ pub struct InstalledMod {
 pub const MAP_LEFT_OUT: &str = "Map left out: ";
 
 impl InstalledMod {
+    /// Only offer the optional soldier update to a working mod. A broken copy
+    /// still needs the ordinary repair, even when its sides folder survived.
+    pub fn can_refresh_soldiers(&self, mods_dir: &Path) -> bool {
+        self.prepared_ready && self.record.soldiers_outdated(mods_dir)
+    }
+
     /// Whether this mod has add-on maps, preparable replacements or a Shader Patch look whose
     /// prepared overlay for the current generation is not ready yet.
     pub fn needs_prepare(&self) -> bool {
@@ -1748,7 +1754,7 @@ impl ModContext {
         let damaged = |p: &str| p.starts_with(DAMAGED_FILE) && p.ends_with(SKIPPED_FOR_NOW);
         let mut found: Vec<_> = installed.iter()
             .filter(|m| {
-                let soldiers = m.record.soldiers_outdated(&self.mods_dir);
+                let soldiers = m.can_refresh_soldiers(&self.mods_dir);
                 let mut failures = m.record.problems.iter().filter_map(|p| p.strip_prefix(PREPARATION_FAILED)).peekable();
                 let to_repair = match m.record.prepared_generation {
                     Some(_) if m.record.needs_swbf2_refresh() || soldiers => failures.peek().is_none(),
@@ -5119,6 +5125,12 @@ echo '@@{"event":"finished"}'
         fs::create_dir_all(receipt.with_file_name("sides")).unwrap();
         assert!(!ctx.list_installed().unwrap()[0].needs_prepare(), "it plays until then");
         assert_eq!(ctx.repairable(), ["kept"]);
+        // A missing file still calls for repair even when the armies also have an update.
+        fs::remove_file(receipt.with_file_name("maps").join("qq1/map.json")).unwrap();
+        let damaged = ctx.list_installed().unwrap();
+        assert!(damaged[0].needs_prepare());
+        assert!(!damaged[0].can_refresh_soldiers(&ctx.mods_dir));
+        assert_eq!(ctx.repairs_among(&damaged), ["kept"], "{:?}", damaged[0].record.problems);
         ctx.prepare_mod("kept", &CancelToken::new(), |_| {}).unwrap();
         assert_eq!(read_mod_record(&dir).unwrap().prepared_generation, Some(generation));
         assert!(ctx.repairable().is_empty());

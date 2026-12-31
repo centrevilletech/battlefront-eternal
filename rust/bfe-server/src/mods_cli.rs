@@ -422,7 +422,7 @@ pub fn describe(ctx: &ModContext, item: &InstalledMod) -> String {
         "needs matching parts"
     } else if record.prepared_stale {
         "updated, needs preparing"
-    } else if item.prepared_ready && record.soldiers_outdated(&ctx.mods_dir) {
+    } else if item.can_refresh_soldiers(&ctx.mods_dir) {
         "prepared, prepare it again for fixes to its soldiers"
     } else if item.prepared_ready {
         "prepared"

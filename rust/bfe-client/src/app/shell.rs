@@ -723,15 +723,20 @@ impl ModStatus {
         let classic_only = !records.is_empty() && active.classic_only;
         let prepared = |family| data.maps.iter().any(|m| m.family == family);
         let prepared = [prepared(bfe_family::GameFamily::Swbf1), prepared(bfe_family::GameFamily::Swbf2)];
-        let named = |wanted: &dyn Fn(&bfe_desktop::mods::ModRecord) -> bool| -> Vec<String> {
-            records.iter()
-                .filter(|r| !active.classic_only && active.enabled.contains(&r.id) && wanted(r))
-                .map(|r| if r.name.trim().is_empty() { r.id.clone() } else { r.name.clone() })
-                .collect()
-        };
-        let outdated = named(&|r| prepared[1] && r.needs_swbf2_refresh());
-        let to_update = named(&|r| prepared[1] && r.soldiers_outdated(mods_dir));
-        let left_out = named(&|r| files && prepared[usize::from(r.game == bfe_family::GameFamily::Swbf2)] && bfe_desktop::mods::is_left_out(r, mods_dir));
+        let (mut outdated, mut left_out, mut to_update) = (Vec::new(), Vec::new(), Vec::new());
+        for r in records.iter().filter(|r| !active.classic_only && active.enabled.contains(&r.id)) {
+            if !prepared[usize::from(r.game == bfe_family::GameFamily::Swbf2)] {
+                continue;
+            }
+            let name = || if r.name.trim().is_empty() { r.id.clone() } else { r.name.clone() };
+            if r.needs_swbf2_refresh() {
+                outdated.push(name());
+            } else if files && bfe_desktop::mods::is_left_out(r, mods_dir) {
+                left_out.push(name());
+            } else if r.soldiers_outdated(mods_dir) {
+                to_update.push(name());
+            }
+        }
         let credits = records
             .iter()
             .map(|r| {
