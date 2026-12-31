@@ -1999,7 +1999,10 @@ relative to their own file.
 The class selects its bank. An explicit first-person animation bank takes
 precedence. Classes without one use the walker, super battle droid or
 humanoid family associated with their rig. Lightsaber classes and classes
-whose `ForceMode` is 1 are listed as third-person only. A requested class
+whose `ForceMode` is 1 are listed as third-person only. A mod's side file
+can carry the arms itself: when `fpm/` lacks the archive or the model, the
+model of that name in the side file (then in the armies its missions read)
+is used. A requested class
 whose archive, model, bank or skeleton is missing is a preparation error.
 The camera angle is a horizontal angle at 4:3. An absent or invalid angle
 uses 70 degrees. Absent, negative or nonfinite aim tension uses zero.
