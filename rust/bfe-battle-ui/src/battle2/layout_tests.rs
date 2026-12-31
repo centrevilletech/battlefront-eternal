@@ -1005,6 +1005,18 @@ fn a_lost_or_neutral_target_bar_is_neutral_and_a_lost_one_fades_and_a_shield_add
     assert!(shielded > plain, "the shield line adds its glyphs");
     let (gone, _) = draw(target(other, false, Some(0.)));
     assert!(gone.is_empty());
+    // A locals team allied to the player's takes the friendly colour though its number
+    // differs; a hostile locals team stays red and a neutral one takes the neutral colour.
+    let friendly = super::playing::team_color(true).map(|c| c as f32);
+    let allied = Target { relation: AimRelation::Friendly, ..target(3, false, None) };
+    let (allied_tints, _) = draw(allied);
+    assert!((allied_tints[1][0] - friendly[0]).abs() < 1e-3 && (allied_tints[1][2] - friendly[2]).abs() < 1e-3, "allied locals bar {allied_tints:?}");
+    let hostile = Target { relation: AimRelation::Enemy, ..target(3, false, None) };
+    let (hostile_tints, _) = draw(hostile);
+    assert!((hostile_tints[1][0] - enemy[0]).abs() < 1e-3, "hostile locals bar {hostile_tints:?}");
+    let neutral_locals = Target { relation: AimRelation::Neutral, ..target(3, false, None) };
+    let (neutral_tints, _) = draw(neutral_locals);
+    assert!((neutral_tints[1][0] - neutral[0]).abs() < 1e-3, "neutral locals bar {neutral_tints:?}");
 }
 
 #[test]

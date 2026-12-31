@@ -523,6 +523,7 @@ pub struct Prepared {
     craft_classes: Vec<(u32, usize)>,
     target_icons: Vec<u32>,
     turrets: Vec<(usize, [f64; 3], f64)>,
+    building_bounds: Vec<super::hud_target::BuildingBound>,
     shield_max: Vec<f64>,
     shield_icon: u32,
     buildings: Vec<(f64, u32)>,
@@ -908,6 +909,7 @@ impl Prepared {
             craft_classes: vec![],
             target_icons: vec![],
             turrets: vec![],
+            building_bounds: vec![],
             shield_max: vec![],
             shield_icon: 0,
             buildings: vec![],
@@ -1186,6 +1188,33 @@ impl Prepared {
             result.buildings[building] = (bfe_content::odf::num(settings.get("MaxHealth"), f64::INFINITY), icon);
             if let (Some(label), Some(class)) = (result.building_classes.get_mut(building), prop.class) {
                 *label = (defs.names.text(class).to_owned(), bfe_content::odf::num(prop.record.get("team"), 0.) as u8);
+            }
+        }
+        // A placed destructible building as the reticle's search sees it (2005): every
+        // live building with a finite MaxHealth that is not already a turret, by the
+        // sphere of its model where it stands, with its authored team.
+        if content.family == bfe_family::GameFamily::Swbf2 {
+            for prop in &defs.props {
+                let Some(building) = buildings.iter().position(|source| *source == prop.index) else {
+                    continue;
+                };
+                if prop.base.map(|name| defs.names.text(name)) == Some("armedbuilding")
+                    || !result.buildings[building].0.is_finite()
+                {
+                    continue;
+                }
+                let model_box = prop
+                    .record
+                    .get("model")
+                    .and_then(bfe_content::Value::as_str)
+                    .and_then(|model| content.content.battle.props.as_ref()?.get("models")?.get(model)?.get("box"));
+                let mut matrix = [0.; 16];
+                for (at, value) in matrix.iter_mut().enumerate() {
+                    *value = prop.record.get("matrix").and_then(|m| m.at(at)).and_then(bfe_content::Value::as_f64).unwrap_or(0.);
+                }
+                let (center, radius) = super::hud_target::turret_sphere(model_box, &matrix);
+                let team = result.building_classes.get(building).map_or(0, |label| label.1);
+                result.building_bounds.push((building, team, center, radius));
             }
         }
         // A droideka's shield is its weapon of base "shield": the bar is
@@ -1688,7 +1717,7 @@ impl Prepared {
             feed,
             team_names: self.team_names,
             post_changes: Vec::new(),
-            targets: super::hud_target::Targets::new(self.target_classes, self.turrets),
+            targets: super::hud_target::Targets::with_buildings(self.target_classes, self.turrets, self.building_bounds),
             reticles: self.reticles,
             target_icons: self.target_icons,
             aimed: [None; 2],
@@ -2774,7 +2803,7 @@ impl Hud {
                 );
             }
             let craft = super::space_hulls::shown_craft(receiver, prediction.space.as_ref().map(|space| &*space.meta));
-            self.targets.find(receiver, &self.radar, &prediction.fleet.bodies, &mut collision, prediction.world, ray, viewer, weapons, &craft)
+            self.targets.find(receiver, &self.radar, &prediction.fleet.bodies, &mut collision, prediction.world, ray, viewer, weapons, &craft, self.feed.building_healths())
         });
         self.enterable_mount = enterable;
         let x = &mut bridge.hud_model.input;
@@ -2983,13 +3012,23 @@ impl Hud {
         let source = target.source;
         let (max, icon) = if target.kind == k::TURRET {
             let mount = self.mounts.iter().find(|m| m.kind == k::TURRET as f64 && m.source == source);
-            (mount.map_or(1000., |m| m.health), mount.map_or(0, |m| m.target_icon))
+            // A destructible building with no mount of its own reads by its MaxHealth.
+            let placed = self.buildings.get(source).map_or(1000., |b| b.0);
+            (mount.map_or(placed, |m| m.health), mount.map_or(0, |m| m.target_icon))
         } else {
             (self.target_body_max_health(receiver, target), self.target_icons.get(source).copied().unwrap_or(0))
         };
         let max = if max == 0. || max.is_nan() { 1. } else { max };
         let icon = if icon == 0 { A::HUD_HEALTH } else { icon };
         ((target.health / max.max(1.)).clamp(0., 1.), icon)
+    }
+
+    /// A droideka target's shield and its class's MaxShield, while the shield is up:
+    /// the 2005 target panel gives the shield instead of the health then.
+    pub fn target_shield(&self, target: Hovered) -> Option<(f32, f32)> {
+        let value = target.shield.filter(|v| v.is_finite() && *v > 0.)?;
+        let max = self.class_shield(target.source);
+        (max.is_finite() && max > 0.).then_some((value.min(max) as f32, max as f32))
     }
 
     pub fn target_max_health(&self, receiver: &Receiver, target: Hovered) -> Option<f64> {
@@ -3594,6 +3633,19 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires prepared 2005 Geonosis content in BFE_SWBF2_PREPARED"]
+    fn prepared_droideka_shield_max_reads_as_authored() {
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("prepared 2005 content folder"));
+        let query = "?map=geo1&era=cw&mode=con&seed=1";
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let mut content = crate::scene::Scene::online_content_swbf2(&root, "geo1", query, textures, None).unwrap();
+        let hud = Prepared::new(&mut content).unwrap();
+        let defs = content.defs().unwrap();
+        let id = defs.registry.classes.iter().position(|name| name.eq_ignore_ascii_case("cis_inf_droideka")).unwrap() + 1;
+        assert_eq!(hud.shield_max[id], 3000., "the shield weapon's MaxShield");
+    }
+
+    #[test]
     fn walker_team_preview_requires_a_spawn_point_on_the_2005_chassis() {
         use bfe_family::GameFamily::{Swbf1, Swbf2};
         let walker = bfe_content::json::parse(r#"{"base":"commandwalker"}"#).unwrap();
@@ -3871,7 +3923,7 @@ mod tests {
         let mut input = vec![0.; H::TARGET_RELATION + 1];
         assert!(hud.target_due(&receiver, &mut input), "a new correction");
         // What that search found, kept until the next correction.
-        let unit = Hovered { key: (3, 1), kind: k::SOLDIER, source: 0, team: 2, health: 80., relation: 2. };
+        let unit = Hovered { key: (3, 1), kind: k::SOLDIER, source: 0, team: 2, health: 80., relation: 2., shield: None };
         let hold = |hud: &mut Hud, input: &mut [f64], unit: Hovered| {
             hud.hover_target = Some(unit);
             hud.marked = Some(Marked { target: unit, point: [0.; 3], radius: 1., max_health: None });
@@ -4251,11 +4303,24 @@ pub(super) mod heading_tests {
         hud.buildings = vec![(f64::INFINITY, 0), (18., 0)];
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.insert_swbf2_max_health(7, 2, 4000);
-        let target = |kind, source| Hovered { key: (7, 2), kind, source, team: 2, health: 9., relation: 2. };
+        let target = |kind, source| Hovered { key: (7, 2), kind, source, team: 2, health: 9., relation: 2., shield: None };
         assert_eq!(hud.target_max_health(&receiver, target(k::TURRET, 1)), Some(18.));
         assert_eq!(hud.target_max_health(&receiver, target(k::VEHICLE, 1)), Some(320.));
         assert_eq!(hud.target_max_health(&receiver, target(k::TURRET, 0)), None);
         assert_eq!(hud.target_max_health(&receiver, target(k::TURRET, 2)), None);
+    }
+
+    #[test]
+    fn a_droideka_target_gives_its_shield_only_while_it_is_up() {
+        use super::{k, Hovered};
+        let mut hud = empty_hud();
+        hud.shield_max = vec![0., 3000.];
+        let target = |shield| Hovered { key: (7, 2), kind: k::DROIDEKA, source: 1, team: 2, health: 550., relation: 2., shield };
+        assert_eq!(hud.target_shield(target(Some(1500.))), Some((1500., 3000.)));
+        assert_eq!(hud.target_shield(target(Some(4000.))), Some((3000., 3000.)), "clamped to MaxShield");
+        assert_eq!(hud.target_shield(target(Some(0.))), None, "a spent shield gives the health again");
+        assert_eq!(hud.target_shield(target(None)), None, "shield down");
+        assert_eq!(hud.target_shield(Hovered { source: 0, ..target(Some(1500.)) }), None, "a class with no shield");
     }
 
     #[test]
@@ -4265,7 +4330,7 @@ pub(super) mod heading_tests {
         let mut hud = empty_hud();
         let mut receiver = Receiver::new(serde_json::Value::Null);
         for (kind, in_space) in [(k::TURRET, false), (k::SOLDIER, true), (k::VEHICLE, true)] {
-            hud.hover_target = Some(Hovered { key: (7, 2), kind, source: 0, team: 0, health: 65_535., relation: 0. });
+            hud.hover_target = Some(Hovered { key: (7, 2), kind, source: 0, team: 0, health: 65_535., relation: 0., shield: None });
             receiver.space = None;
             assert!(hud.panel_hover(&receiver).is_some(), "on the ground");
             receiver.space = Some(History::new(Counts::default()));
@@ -4281,7 +4346,7 @@ pub(super) mod heading_tests {
         let mut receiver = Receiver::new(serde_json::Value::Null);
         receiver.insert_swbf2_max_health(7, 2, 4000);
         for kind in [k::SOLDIER, k::DROIDEKA] {
-            let target = Hovered { key: (7, 2), kind, source: 1, team: 2, health: 2000., relation: 2. };
+            let target = Hovered { key: (7, 2), kind, source: 1, team: 2, health: 2000., relation: 2., shield: None };
             assert_eq!(hud.enemy_bar(&receiver, target).0, 0.5);
             assert_eq!(hud.target_max_health(&receiver, target), Some(4000.));
             for key in [(7, 3), (8, 2)] {

@@ -618,6 +618,12 @@ impl Feed {
         self.buildings.get(building).copied().filter(|health| !health.is_nan())
     }
 
+    /// Every building's last health by its number (NaN before any state), for the
+    /// reticle's target search.
+    pub fn building_healths(&self) -> &[f64] {
+        &self.buildings
+    }
+
     /// The post label of a command vehicle class, empty for any other.
     pub fn post_label(&self, class: usize) -> &str {
         self.tables.posts.get(class).and_then(|label| label.as_deref()).unwrap_or("")

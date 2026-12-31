@@ -1244,6 +1244,54 @@ mod tests {
         assert_eq!(arsenal.weapons[0].salvos_left, 1.0, "the launcher took its press");
     }
 
+    // The anti-air cannon as its 2005 data gives it (a two-round clip, a salvo of
+    // two rounds 0.1 s apart, no reload time, four seconds between presses, no
+    // heat): record the barrel, loaded rounds and heat at every round, as the
+    // HUD's ticks follow them. Both barrels draw on the one clip.
+    #[test]
+    fn an_anti_air_cannons_two_barrels_share_one_clip_round_by_round() {
+        let fields: Vec<(Rc<str>, Js)> = [
+            ("base", Js::Str("cannon".into())), ("channel", Js::Num(0.0)),
+            ("RoundsPerClip", Js::Num(2.0)), ("ReloadTime", Js::Num(0.0)),
+            ("ShotDelay", Js::Num(4.0)), ("SalvoCount", Js::Num(2.0)),
+            ("ShotsPerSalvo", Js::Num(1.0)), ("SalvoDelay", Js::Num(0.1)),
+            ("InitialSalvoDelay", Js::Num(0.2)), ("ammo", Js::Num(0.0)),
+        ].into_iter().map(|(k, v)| (Rc::from(k), v)).collect();
+        let mut defs = WeaponDefs::default();
+        defs.set(DefId(0), WeaponClass::new_for_family(bfe_family::GameFamily::Swbf2, Rc::new(JsObj { fields, def: None })));
+        let class = defs.class(DefId(0));
+        let aim = Aim { stick: 0.0, posture: None, zoomed: false, repair_target: false };
+        let mut weapon = Weapon::create(DefId(0), &defs, true);
+        // (tick of the round, clip before it, clip after it, heat after it)
+        let mut rounds: Vec<(usize, f64, f64, f64)> = Vec::new();
+        let mut reloaded_at = None;
+        for tick in 0..600 {
+            let pressed = tick == 0 || tick == 300;
+            let trigger = Trigger { held: pressed, pressed, seed: None, late: 0.0 };
+            let before = weapon.clip;
+            let was_reloading = weapon.reloading();
+            let mut out = Vec::new();
+            weapon.update_for_family(0, class, bfe_family::GameFamily::Swbf2, 1.0 / 60.0, true, &trigger, false, &aim, &mut Draws, &mut out);
+            if was_reloading && !weapon.reloading() && reloaded_at.is_none() {
+                reloaded_at = Some(tick);
+            }
+            for _ in &out {
+                rounds.push((tick, before, weapon.clip, weapon.heat));
+            }
+        }
+        assert_eq!(rounds.len(), 4, "two salvos of two rounds: {rounds:?}");
+        let loaded = |clip: f64| ((clip + 1e-6) / weapon.per_shot) as u32;
+        assert_eq!(loaded(rounds[0].1), 2, "full clip before the left round");
+        assert_eq!(loaded(rounds[0].2), 1, "one round left after it");
+        assert_eq!(loaded(rounds[1].1), 1, "the right round takes the last of the clip");
+        assert_eq!(loaded(rounds[1].2), 0);
+        assert_eq!(rounds[1].0 - rounds[0].0, 6, "the salvo's rounds are SalvoDelay apart");
+        assert!(rounds.iter().all(|r| r.3 == 0.), "the cannon has no heat: {rounds:?}");
+        assert_eq!(loaded(rounds[2].1), 2, "the clip is full again for the next press (ReloadTime 0)");
+        assert!(reloaded_at.is_some_and(|t| t <= rounds[1].0 + 2), "the empty clip reloads at once: {reloaded_at:?} after {:?}", rounds[1].0);
+        assert!(rounds[2].0 >= 300, "the second press waits out ShotDelay");
+    }
+
     #[test]
     fn a_dispenser_counts_its_shot_delay_from_the_press() {
         // The rebel mine: lets go after 0.3 s, ready again (but for its
