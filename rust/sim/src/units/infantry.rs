@@ -512,7 +512,7 @@ pub fn melee_machine(
             bfe_pose::character::array(weapon, "comboBindings")
                 .iter()
                 .find(|binding| {
-                    binding.get("mode").and_then(Value::as_str) == Some("melee")
+                    bfe_pose::character::melee_binding(binding)
                         && !matches!(binding.get("missingMachine"), Some(Value::Bool(true)))
                 })
                 .map(|binding| (weapon, binding))
@@ -1052,7 +1052,7 @@ fn contact_effects(record: &Value, strings: &mut crate::store::Strings) -> conta
     let melee = weapons.iter().find(|weapon| {
         bfe_pose::character::array(weapon, "comboBindings")
             .iter()
-            .any(|binding| binding.get("mode").and_then(Value::as_str) == Some("melee"))
+            .any(bfe_pose::character::melee_binding)
     });
     let thrown = weapons
         .iter()
@@ -1086,7 +1086,7 @@ fn melee(
             bfe_pose::character::array(weapon, "comboBindings")
                 .iter()
                 .find(|binding| {
-                    binding.get("mode").and_then(Value::as_str) == Some("melee")
+                    bfe_pose::character::melee_binding(binding)
                         && !matches!(binding.get("missingMachine"), Some(Value::Bool(true)))
                 })
                 .map(|binding| (weapon, binding))
@@ -4447,6 +4447,17 @@ mod input_tests {
         let refused = melee_machine(&record("1"), "zed", |_: &str| Some(combos.clone()))
             .expect_err("one edge cannot carry a second-blade attack");
         assert!(refused.contains("invalid attack edge"), "{refused}");
+        // A staff built on the saber's stance fights as the saber does; a stance that shoots does not.
+        let built_on = |mode: &str| {
+            let staff = bfe_content::json::parse(&format!(
+                r#"{{"weapons":[{{"properties":[["NumDamageEdges","2"]],"comboBindings":[{{"mode":"{mode}","combo":"abcd1234","clipTiming":{{}}}}]}}]}}"#
+            ))
+            .unwrap();
+            assert_eq!(classes::has_melee_weapon(&staff), mode == "sabre");
+            melee_machine(&staff, "zed", |_: &str| Some(combos.clone())).unwrap().is_some()
+        };
+        assert!(built_on("sabre"));
+        assert!(!built_on("Rifle") && !built_on("tool"));
         // A binding marked missingMachine returns None rather than failing load.
         let missing = bfe_content::json::parse(
             r#"{"weapons":[{"comboBindings":[{"mode":"melee","combo":"abcd1234","missingMachine":true}]}]}"#,

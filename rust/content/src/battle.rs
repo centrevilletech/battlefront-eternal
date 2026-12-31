@@ -2345,59 +2345,30 @@ fn swbf2_unit_definition(raw: &Value, starting_infantry: bool) -> Value {
 /// and clamp any channel greater than `1` to `0`. This lets already-prepared side
 /// packs recover the authored primary-trigger slots (such as marine rocket launchers,
 /// sidearm pistols, and pilot/engineer fusion cutters) without re-extracting.
+///
+/// A `WeaponSection` numbers one of the soldier's slots, the ones `WeaponName1` and on
+/// fill, so a class that names a slot again takes its parent's weapon out of it.
 fn soldier_authored_channels(pairs: &[(String, String)]) -> Vec<(String, f64)> {
-    let mut numbered: std::collections::BTreeMap<u32, (Option<String>, Option<i32>)> =
-        std::collections::BTreeMap::new();
-    let mut sections: Vec<Vec<(String, Option<i32>)>> = Vec::new();
-    let mut in_section = false;
+    let mut slots: std::collections::BTreeMap<u32, (String, Option<i32>)> = std::collections::BTreeMap::new();
+    let mut section = 0;
     for (k, v) in pairs {
+        let field = |name: &str| {
+            let (head, rest) = k.split_at_checked(name.len())?;
+            let slot = if rest.is_empty() { section } else { rest.parse().unwrap_or(0) };
+            head.eq_ignore_ascii_case(name).then_some(slot)
+        };
         if k.eq_ignore_ascii_case("WeaponSection") {
-            sections.push(Vec::new());
-            in_section = true;
-        } else if let Some(rest) = k
-            .strip_prefix("WeaponName")
-            .or_else(|| k.strip_prefix("weaponname"))
-        {
-            let name = v.trim().to_ascii_lowercase();
-            if name.is_empty() {
-                continue;
-            }
-            if in_section && rest.is_empty() {
-                if let Some(sec) = sections.last_mut() {
-                    sec.push((name, None));
-                }
-            } else {
-                let idx = rest.parse::<u32>().unwrap_or(0);
-                numbered.entry(idx).or_default().0 = Some(name);
-            }
-        } else if let Some(rest) = k
-            .strip_prefix("WeaponChannel")
-            .or_else(|| k.strip_prefix("weaponchannel"))
-        {
-            let ch = v.trim().parse::<f64>().ok().map(|n| n as i32);
-            if in_section && rest.is_empty() {
-                if let Some(last) = sections.last_mut().and_then(|s| s.last_mut()) {
-                    last.1 = ch;
-                }
-            } else {
-                let idx = rest.parse::<u32>().unwrap_or(0);
-                numbered.entry(idx).or_default().1 = ch;
-            }
+            section = v.trim().parse().unwrap_or(0);
+        } else if let Some(slot) = field("WeaponName") {
+            slots.entry(slot).or_default().0 = v.trim().to_ascii_lowercase();
+        } else if let Some(slot) = field("WeaponChannel") {
+            slots.entry(slot).or_default().1 = v.trim().parse::<f64>().ok().map(|n| n as i32);
         }
     }
-    let clamp = |ch: Option<i32>| if ch == Some(1) { 1.0 } else { 0.0 };
-    let mut out = Vec::new();
-    for (_, (name, ch)) in numbered {
-        if let Some(name) = name {
-            out.push((name, clamp(ch)));
-        }
-    }
-    for sec in sections {
-        for (name, ch) in sec {
-            out.push((name, clamp(ch)));
-        }
-    }
-    out
+    slots.into_values()
+        .filter(|(name, _)| !name.is_empty())
+        .map(|(name, channel)| (name, if channel == Some(1) { 1.0 } else { 0.0 }))
+        .collect()
 }
 
 /// A droideka's weapon sections in order: each section's weapon name and the
@@ -4283,6 +4254,22 @@ mod swbf2_tests {
         let deployed = crate::registry::deployed_registry(&content).unwrap();
         assert_eq!(deployed.len(), 2, "the droid gun's bolt and its strike: {deployed:?}");
         assert!(deployed.iter().all(|(path, _)| path.contains(DEPLOYED_KEY)));
+    }
+
+    #[test]
+    fn a_soldier_slot_named_again_takes_its_own_trigger_and_not_the_replaced_weapons() {
+        let named = |rows: &[(&str, &str)]| {
+            let pairs: Vec<_> = rows.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            soldier_authored_channels(&pairs)
+        };
+        let parent = [("WeaponSection", "1"), ("WeaponName", "inv_carbine"), ("WeaponSection", "2"),
+            ("WeaponName", "inv_satchel"), ("WeaponChannel", "1"), ("WeaponSection", "3"), ("WeaponName", "inv_flare")];
+        let with = |own: &[(&'static str, &'static str)]| named(&[&parent[..], own].concat());
+        // The flare moves to the slot of the second trigger; its old slot takes a mine.
+        assert_eq!(with(&[("WeaponSection", "2"), ("WeaponName", "inv_flare"), ("WeaponSection", "3"), ("WeaponName", "inv_mine")]),
+            [("inv_carbine".to_string(), 0.0), ("inv_flare".to_string(), 1.0), ("inv_mine".to_string(), 0.0)]);
+        assert_eq!(with(&[("WeaponName1", "Inv_Blade"), ("WeaponChannel3", "1"), ("WeaponSection", "2"), ("WeaponName", "")]),
+            [("inv_blade".to_string(), 0.0), ("inv_flare".to_string(), 1.0)]);
     }
 
     #[test]

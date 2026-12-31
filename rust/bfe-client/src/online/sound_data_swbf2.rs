@@ -1628,7 +1628,7 @@ fn capture_inputs(content: &BattleContent) -> Result<SoundInputs, String> {
                 .and_then(Value::as_array)
                 .and_then(|list| {
                     list.iter()
-                        .find(|b| b.get("mode").and_then(Value::as_str) == Some("melee"))
+                        .find(|b| bfe_pose::character::melee_binding(b))
                         .map(|b| (weapon, b))
                 })
         }) else {

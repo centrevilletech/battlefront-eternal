@@ -64,13 +64,24 @@ class ServerLibrary(unittest.TestCase):
         one = self.install(server.SWBF1, self.retail / "Original Game")
         self.assertEqual(server.owned_games(self.retail), {server.SWBF1: one, server.SWBF2: two})
 
-    def test_fish_do_not_require_an_existing_server_to_prepare_its_maps_again(self):
+    def test_both_games_need_their_map_upgrade_once(self):
+        games = [server.SWBF1, server.SWBF2]
+        second = self.data / "swbf2/.content"
         self.receipt(server.SWBF1, self.data)
-        path = self.data / ".prepare.json"
-        for generation, failed, kept in [(18, [], False), (19, [], True), (19, ["map:pond"], False)]:
-            path.write_text(json.dumps({"mapImportVersion": generation, "failed": failed}))
-            self.assertEqual(server.current(self.data), kept)
-            self.assertFalse(server.current(self.data, fresh=True))
+        self.receipt(server.SWBF2, second)
+        one, two = self.data / ".prepare.json", second / ".prepare-swbf2.json"
+        current_one, current_two = one.read_bytes(), two.read_bytes()
+        two.write_text(json.dumps(dict(json.loads(current_two), mapImportVersion=20, swbf2Version=25)))
+        for version in (19, 20):
+            one.write_text(json.dumps(dict(json.loads(current_one), mapImportVersion=version)))
+            for game in games:
+                self.assertFalse(server.current(self.data, [game]))
+        one.write_bytes(current_one)
+        self.assertTrue(server.current(self.data, [server.SWBF1]))
+        self.assertFalse(server.current(self.data, games))
+        two.write_bytes(current_two)
+        self.assertTrue(server.current(self.data, games, fresh=True))
+        self.assertTrue(server.current(self.data, games))
 
     def test_2004_capes_and_seats_keep_a_previously_prepared_second_game(self):
         self.receipt(server.SWBF2, self.data)
@@ -84,7 +95,7 @@ class ServerLibrary(unittest.TestCase):
         self.receipt(server.SWBF2, self.data)
         path = self.data / ".prepare-swbf2.json"
         record = json.loads(path.read_bytes())
-        for version, supported in [(16, True), (17, True), (18, True), (19, True), (15, False), (999, False), (None, False)]:
+        for version, supported in [(16, True), (17, True), (18, True), (19, True), (20, True), (15, False), (999, False), (None, False)]:
             with self.subTest(version=version):
                 path.write_text(json.dumps(dict(record, mapImportVersion=version)))
                 self.assertEqual(server.current(self.data, [server.SWBF2]), supported)

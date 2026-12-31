@@ -302,16 +302,20 @@ fn emitter(reader: &Reader<'_>, ord: &Value) -> Result<Effect, PowerDefError> {
     let length = reader.nonnegative(reader.number(ord, "ConeLength", Some(0.0))?)?;
     let radius = reader.nonnegative(reader.number(ord, "Radius", Some(0.0))?)?;
     if length > 0.0 {
+        let mut max_targets = reader.number(ord, "MaxTargets", Some(1.0))?;
+        if !(1.0..=255.0).contains(&max_targets) {
+            return Err(reader.error("a target count outside 1 to 255"));
+        }
         if !reader.flag(ord, "NoChaining", false)? {
-            return Err(reader.error("a chaining emitter is not a hero power"));
+            // One that cannot jump to a second body strikes the first alone.
+            if max_targets > 1.0 && reader.number(ord, "MaxJumpDistance", Some(10.0))? > 0.0 {
+                return Err(reader.error("a chaining emitter is not a hero power"));
+            }
+            max_targets = 1.0;
         }
         let angle = reader.number(ord, "ConeAngle", Some(0.0))?;
         if !(angle > 0.0 && angle <= 360.0) {
             return Err(reader.error("a cone angle outside 0 to 360 degrees"));
-        }
-        let max_targets = reader.number(ord, "MaxTargets", Some(1.0))?;
-        if !(1.0..=255.0).contains(&max_targets) {
-            return Err(reader.error("a target count outside 1 to 255"));
         }
         let damage = reader.nonnegative(reader.number(ord, "Damage", Some(0.0))?)?;
         let max_damage = reader.nonnegative(reader.number(ord, "MaxDamage", Some(damage))?)?;

@@ -226,8 +226,8 @@ def same_or_moved(saved, game):
 
 
 def maps_compatible(recorded, current):
-    """Generations 17 to 20 only changed 2004 maps (see swbf2_tree.rs)."""
-    return type(recorded) is int and (recorded == current or 16 <= recorded < current <= 20)
+    """Generations 17 to 21 only changed 2004 maps (see swbf2_tree.rs)."""
+    return type(recorded) is int and (recorded == current or 16 <= recorded < current <= 21)
 
 
 class Receipt:

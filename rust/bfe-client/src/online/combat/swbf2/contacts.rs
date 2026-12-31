@@ -55,7 +55,7 @@ impl Contacts {
                 list.iter().find(|w| {
                     w.get("comboBindings")
                         .and_then(Value::as_array)
-                        .is_some_and(|b| b.iter().any(|e| e.get("mode").and_then(Value::as_str) == Some("melee")))
+                        .is_some_and(|b| b.iter().any(bfe_pose::character::melee_binding))
                 })
             });
             let impact = throw

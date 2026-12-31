@@ -2086,6 +2086,29 @@ def _combo_actions(machine):
             yield state["name"], record["key"], record
 
 
+# The game's own weapon stances. Any other name is one a melee weapon registered earlier.
+BUILT_IN_STANCES = frozenset({"rifle", "bazooka", "tool", "pistol", "melee"})
+
+
+def combo_banks(value):
+    """The banks a ComboAnimationBank plays from: the one it names, then its parent stance's. A mod's
+    weapon can build its stance on another weapon's ("human_doublesabre sabre ..." on human_sabre)."""
+    prefix, mode = value.split()[:2]
+    if mode.lower() in BUILT_IN_STANCES or "_" not in prefix:
+        return [prefix]
+    return list(dict.fromkeys((prefix, f"{prefix.rsplit('_', 1)[0]}_{mode}")))
+
+
+def shared_combo_banks(weapon, banks):
+    """The banks of an army a mod's melee weapon names, wherever they came from: the game looks a bank up
+    among all a battle loaded, not only in the soldier's own package."""
+    if not zero_addon.is_mod_run():
+        return {}
+    wanted = {name.lower() for value in _prop_list({"props": weapon["properties"]}, "ComboAnimationBank")
+              if len(value.split()) == 3 for name in combo_banks(value)}
+    return {name: bank for name, bank in banks.items() if name.lower() in wanted}
+
+
 def _combo_bindings(weapon, combos, available_banks, fps, animation_name=None):
     bindings = []
     clips = {bank: {clip["crc"]: clip for clip in record["clips"]} for bank, record in available_banks.items()}
@@ -2103,10 +2126,15 @@ def _combo_bindings(weapon, combos, available_banks, fps, animation_name=None):
         if combo not in combos:
             binding["missingMachine"] = True
             continue
-        suffix = prefix.rsplit("_", 1)[-1]
+        named = combo_banks(value)
+        namespaces = []
+        for suffix in (name.rsplit("_", 1)[-1] for name in named):
+            namespaces += [(bank, bank if bank.endswith("_" + suffix) else f"{bank}_{suffix}") for bank in clips]
         # Stable within each tier: the hero package's authored bank order,
         # with its selected AnimationName first and the common prefix last.
-        priority = sorted(clips, key=lambda b: (b.lower() != (animation_name or "").lower(), b.lower() == prefix.lower()))
+        shared = [name.lower() for name in named]
+        priority = sorted(clips, key=lambda b: (b.lower() != (animation_name or "").lower(),
+                                                shared.index(b.lower()) + 1 if b.lower() in shared else 0))
         rank = {bank: i for i, bank in enumerate(priority)}
         for state, role, record in _combo_actions(combos[combo]):
             values = record.get("values", ())
@@ -2116,21 +2144,19 @@ def _combo_bindings(weapon, combos, available_banks, fps, animation_name=None):
             if action not in binding["clips"]:
                 stem = action.removesuffix("_upper").removesuffix("_lower")
                 matches = []
-                for bank, ids in clips.items():
-                    namespace = bank if bank.endswith("_" + suffix) else f"{bank}_{suffix}"
+                for bank, namespace in namespaces:
                     for variant in dict.fromkeys((action, action + "_full", stem + "_full")):
                         clip = f"{crc(namespace + '_' + variant):08x}"
-                        if clip in ids:
+                        if clip in clips[bank]:
                             matches.append({"bank": bank, "crc": clip})
                 usable = [m for m in matches if clips[m["bank"]][m["crc"]]["frames"] > 0]
                 part = None
                 if not usable and stem == action:
                     # A bank can hold an action only as its upper-body clip (a mod's munge of a
                     # stock clip): the action plays that clip over the legs' own motion.
-                    for bank, ids in clips.items():
-                        namespace = bank if bank.endswith("_" + suffix) else f"{bank}_{suffix}"
+                    for bank, namespace in namespaces:
                         clip = f"{crc(namespace + '_' + action + '_upper'):08x}"
-                        if clip in ids:
+                        if clip in clips[bank]:
                             matches.append({"bank": bank, "crc": clip})
                     usable = [m for m in matches if clips[m["bank"]][m["crc"]]["frames"] > 0]
                     part = "upper" if usable else None
@@ -2162,15 +2188,26 @@ def _loadout_swbf2(props, soldier=False):
     Soldier classes default an omitted WeaponChannel to 0 (primary trigger) and
     clamp channels greater than 1 back to 0. Vehicles, turrets, and walker
     droids default each WeaponSection to its section index.
+
+    A soldier's WeaponSection numbers one of his slots, the same ones WeaponName1..N
+    fill: a class that names a slot again takes its parent's weapon out of it.
     """
     slots = []
     # Numbered WeaponName / WeaponName1..N (soldiers & heroes)
     numbered = {}
     sections = []
     cur_sec = None
+    soldier_slot = 0
     for k, v in props:
         k = k.lower()
-        if k == "weaponsection":
+        if soldier and k == "weaponsection":
+            soldier_slot = int(v) if v.strip().isdigit() else 0
+        elif soldier and soldier_slot and k in ("weaponname", "weaponammo", "weaponchannel"):
+            row = numbered.setdefault(soldier_slot, {})
+            row[k.removeprefix("weapon").replace("name", "weapon")] = v
+            if k == "weaponname":
+                row["section"] = v and str(soldier_slot)
+        elif k == "weaponsection":
             cur_sec = {"section": v, "weapons": []}
             sections.append(cur_sec)
         elif k.startswith("weaponname"):
@@ -2180,6 +2217,7 @@ def _loadout_swbf2(props, soldier=False):
             else:
                 idx = int(suffix) if suffix.isdigit() else 0
                 numbered.setdefault(idx, {})["weapon"] = v
+                numbered[idx].pop("section", None)
         elif k.startswith("weaponammo"):
             suffix = k[len("WeaponAmmo"):]
             if cur_sec is not None and not suffix and cur_sec["weapons"]:
@@ -2203,14 +2241,15 @@ def _loadout_swbf2(props, soldier=False):
 
     for idx in sorted(numbered):
         if numbered[idx].get("weapon"):
+            section = numbered[idx].get("section")
             slots.append({
                 "slot": idx,
+                **({"weaponSection": section} if section else {}),
                 "weapon": numbered[idx]["weapon"],
                 "ammo": int(float(numbered[idx].get("ammo", 0))) if numbered[idx].get("ammo") else 0,
                 "channel": _channel(numbered[idx].get("channel"), 0),
             })
     for sidx, sec in enumerate(sections):
-        default_ch = 0 if soldier else sidx
         for w in sec["weapons"]:
             if w.get("weapon"):
                 slots.append({
@@ -2218,7 +2257,7 @@ def _loadout_swbf2(props, soldier=False):
                     "weaponSection": sec["section"],
                     "weapon": w["weapon"],
                     "ammo": int(float(w.get("ammo", 0))) if w.get("ammo") else 0,
-                    "channel": _channel(w.get("channel"), default_ch),
+                    "channel": _channel(w.get("channel"), sidx),
                 })
     return slots
 
@@ -2250,7 +2289,8 @@ def classes_from_manifest(manifest, side=None):
 def borrowed_banks(data, sections, selected, all_classes):
     """A mod's soldiers can name an animation bank that only the game's armies their missions read
     carry (the game keeps one table of loaded banks): those banks, from BFE_MOD_PARENTS, as
-    (archive, [chunk range]) sources for write_animation_banks."""
+    (archive, [chunk range]) sources for write_animation_banks. A hero's weapon names one as well: many
+    packs count on the common saber moves of a stock hero loaded for the same battle."""
     def bank_ranges(source, spans):
         found = {}
         for start, stop in spans:
@@ -2262,9 +2302,15 @@ def borrowed_banks(data, sections, selected, all_classes):
     own = bank_ranges(data, sections)
     wanted = set()
     for name in selected:
-        for key, value in (zero_swbf2.resolve_class("entc", name, all_classes) or {}).get("props", []):
-            if key in ("AnimationName", "CustomAnimationBank") and value and value.lower() not in own:
-                wanted.add(value.lower())
+        cls = zero_swbf2.resolve_class("entc", name, all_classes) or {}
+        names = [value for key, value in cls.get("props", [])
+                 if key in ("AnimationName", "CustomAnimationBank") and value]
+        if (cls.get("engineBase") or "").lower() == "soldier":
+            for slot in _loadout_swbf2(cls["props"], soldier=True):
+                weapon = zero_swbf2.resolve_class("wpnc", slot["weapon"], all_classes)
+                for value in _prop_list(weapon, "ComboAnimationBank"):
+                    names += combo_banks(value) if len(value.split()) == 3 else []
+        wanted.update(name.lower() for name in names if name.lower() not in own)
     extra = []
     for path in [p for p in os.environ.get("BFE_MOD_PARENTS", "").split(os.pathsep) if p.strip()]:
         if not wanted:
@@ -2603,7 +2649,8 @@ def extract_side_swbf2(side, units, shared, manifest=None, *, whole=False):
                                         folded_skeletons, folded_textures)
                 if edges:
                     w["bladelessEdges"] = edges
-                bindings = _combo_bindings(w, combos, character_banks, animations["fps"], props.get("AnimationName"))
+                bindings = _combo_bindings(w, combos, {**character_banks, **shared_combo_banks(w, anim_banks)},
+                                           animations["fps"], props.get("AnimationName"))
                 if bindings:
                     w["comboBindings"] = bindings
                 weapons.append(w)

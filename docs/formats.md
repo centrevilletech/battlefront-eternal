@@ -1932,7 +1932,9 @@ The `clips` table includes every named state animation and directional
 `DeflectAnimation` as well as the root actions. Its candidate records keep
 their original order and shape. Look up **this unit's weapon binding** and
 its `clipTiming[action]` for the chosen `{bank,crc,frames,fps}`. Each clip
-must resolve inside that character's own animation package. Different
+must resolve inside that character's own animation package, or in a bank the
+weapon names itself (`ComboAnimationBank`, then its parent stance's bank): the
+game keeps one table of the banks a battle loaded. Different
 characters can use the same action name with different frame counts.
 The archive stores the frame count. Playback runs at 30 Hz and spans
 `(frames - 1) / 30` seconds from the first to the last sample. One frame
@@ -2006,7 +2008,10 @@ relative to their own file.
 The class selects its bank. An explicit first-person animation bank takes
 precedence. Classes without one use the walker, super battle droid or
 humanoid family associated with their rig. Lightsaber classes and classes
-whose `ForceMode` is 1 are listed as third-person only. A requested class
+whose `ForceMode` is 1 are listed as third-person only. A mod's side file
+can carry the arms itself: when `fpm/` lacks the archive or the model, the
+model of that name in the side file (then in the armies its missions read)
+is used. A requested class
 whose archive, model, bank or skeleton is missing is a preparation error.
 The camera angle is a horizontal angle at 4:3. An absent or invalid angle
 uses 70 degrees. Absent, negative or nonfinite aim tension uses zero.
@@ -2055,7 +2060,8 @@ with these definitions. Preparation checks the manifest version and referenced
 resources when resuming an interrupted installation.
 Soldier classes inherit shared effects for offense, defense, health regeneration
 and poison. A class can override or clear each effect. The caster's
-`PlayEffectOnOwner` ring is separate from each recipient's lasting effect.
+`PlayEffectOnOwner` ring is separate from each recipient's lasting effect. Every
+emitter that names one plays it once per cast, a push as well as an aura.
 The pack records its layout `version` (13). The client still loads a pack of
 another version and names it in its log, since bindings that layout lacks show nothing.
 

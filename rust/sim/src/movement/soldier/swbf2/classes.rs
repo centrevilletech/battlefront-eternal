@@ -33,7 +33,7 @@ pub(crate) fn has_melee_weapon(record: &Value) -> bool {
         .any(|weapon| {
             bfe_pose::character::array(weapon, "comboBindings")
                 .iter()
-                .any(|binding| binding.get("mode").and_then(Value::as_str) == Some("melee"))
+                .any(bfe_pose::character::melee_binding)
         })
 }
 

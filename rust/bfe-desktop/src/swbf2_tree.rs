@@ -1155,10 +1155,10 @@ fn strings(value: Option<&Value>) -> Option<Vec<&str>> {
     value?.as_array()?.iter().map(Value::as_str).collect()
 }
 
-/// Map generations 17 (materials), 18 (post holograms), 19 (missile targets) and
-/// 20 (fish) changed only 2004 maps. Keep other transitions strict.
+/// Map generations 17 (materials), 18 (post holograms), 19 (missile targets),
+/// 20 (fish) and 21 (turret charges) changed only 2004 maps. Keep other transitions strict.
 pub(crate) fn maps_compatible(recorded: Option<u32>, current: u32) -> bool {
-    recorded == Some(current) || (current <= 20 && recorded.is_some_and(|v| (16..current).contains(&v)))
+    recorded == Some(current) || (current <= 21 && recorded.is_some_and(|v| (16..current).contains(&v)))
 }
 
 fn classify(
