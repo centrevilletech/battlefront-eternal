@@ -1270,7 +1270,8 @@ lowercase hexadecimal SHA-256 both identify the bytes stored there.
 The KTX2 copies of a core step's textures (each `.ktx2` beside its PNG and the
 folder's `ktx2.json`) belong to that step's rows. The optional `textures` step
 adds them after the core, outside the recorded plan. Until it has, both the
-tools and the client accept such copies without a row.
+tools and the client accept such copies without a row, and a `ktx2.json` that is
+right about its folder (`docs/textures-ktx2.md`).
 A first-person file has the row `["firstperson/<path>", size, sha256]`.
 Lock files, receipts, client markers, temporary files used to publish
 these records and the contents of `.locks/` belong to the preparation

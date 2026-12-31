@@ -806,7 +806,7 @@ def prepare_opening(args, *, initializing=False):
     # receipt that lists them, and a library that has them unlisted, both keep their shared step.
     prior = {key: products.listed(rows) for key, rows in prior.items()}
     actual, prior = normalized_in_place(PUBLIC, actual, prior)
-    textures.repair(PUBLIC, actual, prior)
+    loose_copies = textures.examine(PUBLIC, actual, prior)
     import zero_normalize2  # Its check of an army's records, below.
     outputs = {}
     errors = []
@@ -1168,19 +1168,22 @@ def prepare_opening(args, *, initializing=False):
                 return sound_stage.run(b, "--stream-session", directory)
             steps.append(step(key, "extra", f"Enhancing sound: {bank}", 6, available, enhance,
                               after=("map:",), cores=sound_step_cores(args.jobs), group=("sound", sound_stage.at_once)))
-        # The KTX2 copies of the textures the core steps wrote, for every one of them that is done.
+        # The KTX2 copies of the textures the core steps wrote, for every one of them that is done. Beside the
+        # Enhanced sound the encoders have a share of the cores, which is what the step counts.
+        optional_off = args.core_only or deferring_extras()
+        encoders = args.jobs if args.no_enhanced_sound or not available else min(args.jobs, audio_jobs(args.jobs))
         def build_textures():
             def progress(share):
                 emit("step", key=textures.STEP, label="Compressing textures", phase="extra", weight=8,
                      status="running", progress=round(share, 3))
             try:
-                if textures.write(PUBLIC, outputs, args.jobs, water_lock, progress):
+                if textures.write(PUBLIC, outputs, encoders, water_lock, state.save, progress):
                     return Ran(True, [])
                 return Ran(False, ["There is no KTX2 encoder. The game loads the PNGs."])
             except (OSError, ValueError) as error:
                 return Ran(False, [str(error)])
-        steps.append(step(textures.STEP, "extra", "Compressing textures", 8, textures.available(), build_textures,
-                          cores=audio_jobs(args.jobs)))
+        steps.append(step(textures.STEP, "extra", "Compressing textures", 8,
+                          not optional_off and textures.available(), build_textures, cores=encoders))
         # The shared streams' treatments, decided in this order before the first sound step (one
         # battle plays its era's music once where the others loop it).
         sound_stage.battles = list(sounds)
@@ -1222,7 +1225,6 @@ def prepare_opening(args, *, initializing=False):
                 return False
             return all(not banks or sound_of.get(script) in banks for script, banks in missions_of.get(key, ()))
 
-        optional_off = args.core_only or deferring_extras()
         plan = [s[0] for s in steps if (not optional_off if s[0].startswith(OPTIONAL_KEYS)
                                         else s[1] != "extra" or not (args.core_only or args.no_enhanced_sound))]
         done = set(state.data["done"]) & keys
@@ -1263,7 +1265,8 @@ def prepare_opening(args, *, initializing=False):
             else:
                 cached = True  # Enhanced Sound has its own manifest and verification.
             if key in done and cached:
-                outputs[key] = rows
+                unclaimed = loose_copies.get(key)
+                outputs[key] = [row for row in rows if row[0] not in unclaimed] if unclaimed else rows
                 if key in shared_files:
                     kept_files[key] = shared_files[key]
                     shared_out.update((rel, actual_shared[rel]) for rel in shared_files[key])
@@ -1402,8 +1405,10 @@ def prepare_opening(args, *, initializing=False):
                 finish(item, result, started)
 
         core = sorted((s for s in pending if s[1] == "core"), key=run_order)
-        if pending or removed:
+        misplaced = any(rel.endswith("/" + products.COPY_LIST) for copies in loose_copies.values() for rel in copies)
+        if pending or removed or misplaced:
             state.save(complete=keep)
+        textures.put_aside(PUBLIC, loose_copies)
         if core:
             # Each step writes in a working folder of its own and is installed as it ends, so a stopped
             # preparation keeps every step that finished and loses only those still running.

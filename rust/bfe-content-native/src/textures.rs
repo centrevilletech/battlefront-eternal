@@ -1,6 +1,7 @@
 //! TextureLibrary.prepare/load without fetch, DOM images or a worker heap.
 //! PNG, lossless WebP and KTX2 use the same Rust decoders and GPU format policy
-//! as the client. A declared compressed twin that fails is a loading error.
+//! as the client. The compressed twins are optional: one that is missing or
+//! damaged, or a list of them that is, leaves its textures to their PNGs.
 use bfe_render::texture_format::{Capabilities, Format};
 use serde_json::Value;
 use std::{
@@ -145,26 +146,24 @@ impl Library {
         }
         let mut entries = BTreeMap::new();
         if self.compressed {
-            let path = self.path(&format!("{folder}/ktx2.json"))?;
-            match bfe_content::files::read_file(&path, 32 * 1024 * 1024) {
+            let read = self
+                .path(&format!("{folder}/ktx2.json"))
+                .map_err(std::io::Error::other)
+                .and_then(|path| bfe_content::files::read_file(&path, 32 * 1024 * 1024));
+            match read {
                 Ok(bytes) => {
-                    let manifest: Value =
-                        serde_json::from_slice(&bytes).map_err(|e| format!("KTX2 index: {e}"))?;
-                    let files = manifest["files"]
-                        .as_object()
-                        .ok_or("KTX2 index has no files object")?;
-                    for (png, record) in files {
-                        let twin = record["ktx2"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .ok_or("invalid KTX2 index entry")?;
-                        if !png.to_ascii_lowercase().ends_with("_bump.png") {
-                            entries.insert(png.clone(), twin.into());
-                        }
+                    let manifest: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                    match manifest["files"].as_object() {
+                        Some(files) => entries.extend(files.iter().filter_map(|(png, record)| {
+                            // A twin is a file of the same folder.
+                            let twin = record["ktx2"].as_str().filter(|s| !s.is_empty() && !s.contains(['/', '\\']))?;
+                            (!png.to_ascii_lowercase().ends_with("_bump.png")).then(|| (png.clone(), twin.to_string()))
+                        })),
+                        None => eprintln!("{folder}/ktx2.json: not a list of KTX2 files, the PNGs are used"),
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                Err(error) => return Err(format!("KTX2 index: {error}")),
+                Err(error) => eprintln!("{folder}/ktx2.json: {error}, the PNGs are used"),
             }
         }
         self.folders.insert(folder.into(), entries);
@@ -179,13 +178,24 @@ impl Library {
             .rsplit_once('/')
             .ok_or("texture has no content folder")?;
         self.twins(folder)?;
-        let path = self.folders[folder]
-            .get(file)
-            .map(|t| format!("{folder}/{t}"))
-            .unwrap_or_else(|| requested.into());
+        let image = match self.folders[folder].get(file).map(|twin| format!("{folder}/{twin}")) {
+            Some(twin) => self.image(twin).or_else(|error| {
+                let image = self.image(requested.into()).map_err(|png| format!("{error}; {png}"))?;
+                eprintln!("{error}; the PNG is used");
+                Ok::<_, String>(image)
+            })?,
+            None => self.image(requested.into())?,
+        };
+        let id = self.images.len();
+        self.images.push(image);
+        self.ids.insert(requested.into(), id);
+        Ok(id)
+    }
+    fn image(&self, path: String) -> Result<Image, String> {
         let bytes = self.read(&path)?;
-        let image = if path.to_ascii_lowercase().ends_with(".ktx2") {
-            let mut decoder = basis_transcode::Decoder::new(bytes, self.max_size)?;
+        Ok(if path.to_ascii_lowercase().ends_with(".ktx2") {
+            let named = |error: String| format!("{path}: {error}");
+            let mut decoder = basis_transcode::Decoder::new(bytes, self.max_size).map_err(named)?;
             let info = decoder.info();
             if info.faces != 1 || info.layers > 1 {
                 return Err(
@@ -208,7 +218,7 @@ impl Library {
                 info.height,
                 capabilities & 64 != 0,
             );
-            let decoded = decoder.transcode(format.transcode())?;
+            let decoded = decoder.transcode(format.transcode()).map_err(named)?;
             Image {
                 path,
                 width: info.width,
@@ -252,11 +262,7 @@ impl Library {
                     length,
                 }],
             }
-        };
-        let id = self.images.len();
-        self.images.push(image);
-        self.ids.insert(requested.into(), id);
-        Ok(id)
+        })
     }
     pub fn cpu_source(&self,id:usize)->Result<PathBuf,String>{
         let original=self.ids.iter().find(|(path,source)|**source==id&&!path.to_ascii_lowercase().ends_with(".ktx2")).map(|(path,_)|path).ok_or("missing original CPU texture")?;

@@ -20,6 +20,7 @@ off. Without an encoder this only warns and exits 0: the game loads the PNGs.
 """
 
 import argparse
+import functools
 import hashlib
 import json
 import math
@@ -161,6 +162,27 @@ def rgba8_bytes(width, height):
 def bc7_bytes(width, height):
     """BC7 (and ASTC 4x4): 16 bytes per 4x4 block, a block at least per level."""
     return sum(((w + 3) // 4) * ((h + 3) // 4) * 16 for w, h in mip_chain(width, height))
+
+
+def whole(path, size, width, height):
+    """Whether the KTX2 at path has that size and holds every level of a width x height texture. Read from its
+    header and level index alone (texture_whole in rust/bfe-desktop/src/swbf2_tree/texture_copies.rs)."""
+    info = os.stat(path)
+    return info.st_size == size and _whole(str(path), size, info.st_mtime_ns, width, height)
+
+
+@functools.lru_cache(maxsize=None)
+def _whole(path, size, _changed, width, height):
+    with open(path, "rb") as file:
+        head = file.read(80 + 24 * 32)
+    if len(head) < 80 or not head.startswith(KTX2_IDENTIFIER):
+        return False
+    vk_format, _, *shape, levels, _ = struct.unpack_from("<9I", head, 12)
+    data = 80 + 24 * levels
+    if vk_format or shape not in ([width, height, 0, 0, 1], [width, height, 0, 1, 1]) or not 1 <= levels <= 32 or len(head) < data:
+        return False
+    return all(length and data <= offset <= size - length
+               for offset, length, _ in struct.iter_unpack("<3Q", head[80:data]))
 
 
 def entry(ktx2, width, height, sha1, size):

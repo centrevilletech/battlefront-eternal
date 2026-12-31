@@ -31,7 +31,17 @@ copies in the receipt with the map, army, effects or common step that wrote
 their PNGs, as libraries whose core steps encoded their own list them. A run
 that was stopped goes on with the folders that are left. An unlisted copy
 beside its PNG never makes a core step run again, and a core step that does
-run again keeps a folder's copies only while its PNGs stay the same.
+run again keeps a folder's copies only while its PNGs stay the same, those
+left out of the encoding too. The rows of a listed folder that is encoded
+again leave the saved receipt before its files change.
+
+A `ktx2.json` counts when it has the shape below, each PNG it names is there,
+and each copy it names is a whole KTX2 of the size it gives (by its header and
+level index). One that no receipt lists must also give the SHA-1 of the PNGs
+as they are. The tools (`tools/zero_outputs2.py`) and the client
+(`rust/bfe-desktop/src/swbf2_tree/texture_copies.rs`) follow the same rule. A
+list that does not count is moved to a backup in `.locks/retired-*`, and so is
+a `.ktx2` no list names once its place is needed: it can be anyone's file.
 
 In the extractors a missing encoder, or any error, only prints a warning. The
 extraction never fails over compression. If you call an export function
@@ -281,9 +291,10 @@ vehicle and other-side tables point into when a battle loads
   (`rust/bfe-render` `texture_format::unpacks_bc7`).
 - The result fills the texture's whole mip chain (no mipmap generation),
   sampled raw, as with the PNGs.
-- A listed KTX2 failure stops loading with the GPU name and cause. Only a
-  missing optional index or an unlisted PNG chooses the original PNG before
-  loading; failed decodes and uploads never change the selected format.
+- A listed KTX2 that is missing or cannot be decoded, and a `ktx2.json` that
+  cannot be read, leave their textures to the original PNGs, with a line in the
+  log. A failed upload stops loading with the GPU name and cause; it never
+  changes the selected format.
 - **Normal maps (`*_bump.png`) stay PNG.** They measured worst (see above),
   and their block noise shows in the lighting.
 - **CPU readers** (lamp detection and a laser's hue) read a compressed

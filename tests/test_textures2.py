@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -32,7 +33,10 @@ def png(shade, size=4):
 
 
 def encoded(data):
-    return ktx2.KTX2_IDENTIFIER + hashlib.sha1(data).digest()
+    """A whole KTX2 of one level, by its header, that says which PNG it is of."""
+    payload = hashlib.sha1(data).digest()
+    return (ktx2.KTX2_IDENTIFIER + struct.pack("<9I", 0, 1, *ktx2.png_size(data), 0, 0, 1, 1, 0) + bytes(32)
+            + struct.pack("<3Q", 104, len(payload), len(payload)) + payload)
 
 
 class TexturesStepTests(harness.TwoMapPreparation):
@@ -56,14 +60,14 @@ class TexturesStepTests(harness.TwoMapPreparation):
         self.encodes = []
         self.encoder = True
         self.stop_after = None
-        self.fail = set()
+        self.refused = set()
 
     def ktx(self, command, **_):
         source, target = Path(command[-2]), Path(command[-1])
         if self.stop_after == len(self.encodes):
             raise harness.Stop()
         self.encodes.append(source.name)
-        if source.name in self.fail:
+        if source.name in self.refused:
             return SimpleNamespace(returncode=1, stderr="no", stdout="")
         target.write_bytes(encoded(source.read_bytes()))
         return SimpleNamespace(returncode=0, stderr="", stdout="")
@@ -88,15 +92,31 @@ class TexturesStepTests(harness.TwoMapPreparation):
         path = self.root / folder
         return sorted(p.name for p in path.iterdir()) if path.is_dir() else []
 
-    def check_whole(self):
-        """The library is complete, each copy is of its PNG as it is now, and the receipt lists all of it."""
+    def backups(self):
+        """The files kept out of the library, by their name in it."""
+        found = {}
+        for path in (self.root / ".locks").glob("retired-*/**/*.bak"):
+            found.setdefault("/".join(path.relative_to(self.root / ".locks").parts[1:])[:-4], []).append(path.read_bytes())
+        return found
+
+    def forget(self, *keys):
+        """Have these steps run again."""
+        saved = self.receipt()
+        saved["done"] = [key for key in saved["done"] if key not in keys]
+        (self.root / ".prepare-swbf2.json").write_text(json.dumps(saved))
+
+    def check_whole(self, *loose):
+        """The library is complete, each copy is of its PNG as it is now, and the receipt lists all of it but the
+        copies that are not the encoder's (loose)."""
         receipt = self.receipt()
         self.assertTrue(receipt["complete"])
         self.assertEqual((receipt["failed"], receipt["skipped"]), ([], []))
         self.assertNotIn(textures.STEP, receipt["plan"], "older builds refuse a planned step they do not know")
-        self.assertEqual({k: sorted(v) for k, v in receipt["outputs"].items() if v}, products.inventory(self.root))
+        self.assertEqual({k: sorted(v) for k, v in receipt["outputs"].items() if v},
+                         {k: [row for row in v if row[0] not in loose] for k, v in products.inventory(self.root).items()})
         for path in self.root.rglob("*.ktx2"):
-            self.assertEqual(path.read_bytes(), encoded(path.with_suffix(".png").read_bytes()))
+            if path.relative_to(self.root).as_posix() not in loose:
+                self.assertEqual(path.read_bytes(), encoded(path.with_suffix(".png").read_bytes()))
         self.assertTrue(prepare_server.current(self.root))
         self.assertEqual([p.name for p in (self.root / ".locks").iterdir() if p.name.startswith("products-")], [])
 
@@ -171,11 +191,11 @@ class TexturesStepTests(harness.TwoMapPreparation):
         self.check_whole()
 
     def test_a_texture_the_encoder_refuses_stays_a_png_and_is_tried_again(self):
-        self.fail = {"silk.png"}
+        self.refused = {"silk.png"}
         self.prepare()
         self.check_whole()
         self.assertEqual(self.names(self.WEAVE), ["ktx2.json", "silk.png", "wool.ktx2", "wool.png"])
-        self.fail = set()
+        self.refused = set()
         self.assertEqual(self.prepare(), [])
         self.assertEqual(self.encodes, ["silk.png"])
         self.check_whole()
@@ -197,31 +217,168 @@ class TexturesStepTests(harness.TwoMapPreparation):
         self.assertCountEqual(self.encodes, ["silk.png", "wool.png"])
         self.check_whole()
 
-    def test_copies_a_stop_or_damage_left_unusable_go_before_the_core_is_judged(self):
-        def orphan(folder): put_file(folder, "silk.ktx2", b"half installed"); (folder / "ktx2.json").unlink()
-        def cut(folder): (folder / "silk.ktx2").write_bytes(b"cut")
-        def gone(folder): (folder / "silk.ktx2").unlink()
-        def garbled(folder): (folder / "ktx2.json").write_text("[")
-        def elsewhere(folder):
-            record = json.loads((folder / "ktx2.json").read_bytes())
-            record["files"]["silk.png"].update(ktx2="../units.ktx2", bytes=None)
-            (folder / "ktx2.json").write_text(json.dumps(record))
-        for damage in (orphan, cut, gone, garbled, elsewhere):
+    def test_a_core_step_that_makes_a_left_out_texture_one_to_encode_has_it_encoded(self):
+        for case, change in {"one to encode": png(9, 4), "still left out": png(8, 6), "gone": None}.items():
+            with self.subTest(case):
+                self.root = self.game / case
+                self.private_files["map:loom"] = {"textures/moss.png": png(1), "textures/odd.png": png(9, 6)}
+                self.prepare()
+                self.assertIn("odd.png", json.loads((self.root / self.LOOM / "ktx2.json").read_bytes())["skipped"])
+                self.private_files["map:loom"] = {"textures/moss.png": png(1), **({"textures/odd.png": change} if change else {})}
+                self.forget("map:loom")
+                self.prepare(defer=True)
+                self.assertEqual(self.names(self.LOOM), ["moss.png", "odd.png"] if change else ["moss.png"])
+                self.prepare()
+                self.check_whole()
+                self.assertEqual("odd.ktx2" in self.names(self.LOOM), change == png(9, 4))
+
+    def test_a_list_or_copy_that_is_no_good_costs_no_core_step_and_is_never_lost(self):
+        listed = f"{self.WEAVE}/ktx2.json"
+        copy = f"{self.WEAVE}/silk.ktx2"
+
+        def edited(**fields):
+            def damage(folder):
+                record = json.loads((folder / "ktx2.json").read_bytes())
+                record["files"]["silk.png"].update(fields)
+                (folder / "ktx2.json").write_text(json.dumps(record))
+            return damage
+
+        def one_byte(folder):
+            (folder / "silk.ktx2").write_bytes(b"x")
+            edited(bytes=1)(folder)
+        cases = {
+            "a copy alone": (lambda folder: (folder / "ktx2.json").unlink(), set()),
+            "a copy cut": (lambda folder: (folder / "silk.ktx2").write_bytes(b"cut"), {listed}),
+            "a copy gone": (lambda folder: (folder / "silk.ktx2").unlink(), {listed}),
+            "a copy of one byte": (one_byte, {listed}),
+            "no list at all": (lambda folder: (folder / "ktx2.json").write_text("["), {listed}),
+            "an empty list": (lambda folder: (folder / "ktx2.json").write_text("{}"), {listed}),
+            "a copy elsewhere": (edited(ktx2="../units.ktx2", bytes=None), {listed}),
+            "no source": (edited(sha1=None), {listed}),
+            "another source": (edited(sha1="0" * 40 + "\n"), {listed}),
+            "another size": (edited(width=8), {listed}),
+        }
+        self.prepare()
+        whole = self.root
+        for name, (damage, moved) in cases.items():
             for encoder in (True, False):
-                with self.subTest(damage=damage.__name__, encoder=encoder):
-                    self.root = self.game / f"{damage.__name__}-{encoder}"
-                    self.encoder = True
-                    self.prepare()
+                with self.subTest(name, encoder=encoder):
+                    self.root = self.game / f"{name}-{encoder}"
+                    shutil.copytree(whole, self.root)
                     damage(self.root / self.WEAVE)
+                    before = {path: (self.root / path).read_bytes() for path in moved}
+                    left = [f"{self.WEAVE}/{file}" for file in self.names(self.WEAVE) if file.endswith(".ktx2")]
+                    held = (self.root / copy).read_bytes() if copy in left else None
                     self.encoder = encoder
                     self.assertEqual(self.prepare(), [], "no core step for a copy")
-                    names = self.names(self.WEAVE)
+                    kept = self.backups()
+                    self.assertEqual({path: kept[path][0] for path in moved}, before)
                     if encoder:
-                        self.assertIn("silk.ktx2", names)
+                        self.check_whole()
+                        if held not in (None, encoded(png(2))):
+                            self.assertEqual(kept[copy], [held])
                     else:
-                        # The game loads a folder's PNGs only when no list sends it elsewhere.
-                        self.assertNotIn("ktx2.json", names)
+                        # The game loads a folder's PNGs when no list sends it elsewhere.
+                        self.assertNotIn("ktx2.json", self.names(self.WEAVE))
+                        self.check_whole(*left)
+                        self.assertEqual(held, (self.root / copy).read_bytes() if held else None)
+
+    def test_a_file_of_somebody_else_at_a_copys_place_is_never_deleted(self):
+        mine = f"{self.WEAVE}/silk.ktx2"
+        for case in ("no encoder", "play now", "encoded", "core again", "core again, new texture"):
+            with self.subTest(case):
+                self.root = self.game / case
+                self.private_files["side:weave"] = {"textures/silk.png": png(2), "textures/wool.png": png(3)}
+                self.encoder = case != "no encoder"
+                self.prepare(defer=True)
+                put_file(self.root, mine, b"mine")
+                put_file(self.root, f"{self.WEAVE}/ktx2.json", b"my notes")
+                self.assertFalse(prepare_server.current(self.root), "as the client reads it")
+                if case.startswith("core again"):
+                    self.forget("side:weave")
+                    if case.endswith("texture"):
+                        self.private_files["side:weave"]["textures/silk.png"] = png(7)
+                # Once more after it: a file the preparation passed over has not become its own.
+                for _ in range(2):
+                    self.prepare(defer=case != "encoded")
+                kept = self.backups()
+                self.assertEqual(kept[f"{self.WEAVE}/ktx2.json"], [b"my notes"])
+                if case in ("no encoder", "play now"):
+                    self.assertEqual((self.root / mine).read_bytes(), b"mine")
+                    self.check_whole(mine)
+                else:
+                    self.assertEqual(kept[mine], [b"mine"])
                     self.check_whole()
+
+    def test_an_unlisted_list_of_other_textures_is_not_taken_for_the_encoders(self):
+        self.prepare()
+        folder = self.root / self.WEAVE
+        copies = {name: (folder / name).read_bytes() for name in ("silk.ktx2", "wool.ktx2", "ktx2.json")}
+        self.root = self.game / "other"
+        self.private_files["side:weave"] = {"textures/silk.png": png(7), "textures/wool.png": png(3)}
+        self.prepare(defer=True)
+        for name, data in copies.items():
+            put_file(self.root, f"{self.WEAVE}/{name}", data)
+        self.assertFalse(prepare_server.current(self.root))
+        self.prepare(keep=True)
+        self.check_whole()
+
+    def test_a_retry_of_a_listed_folder_that_stops_leaves_a_library_that_plays(self):
+        published = products.publish_shared
+        for stop in ("before", "between", "after"):
+            with self.subTest(stop):
+                self.root = self.game / stop
+                self.refused = {"silk.png"}
+                self.prepare()
+                self.assertIn(f"{self.WEAVE}/ktx2.json", [row[0] for row in self.receipt()["outputs"]["side:weave"]])
+                self.refused = set()
+
+                def stopped(root, work, rows, **options):
+                    if not any(row[0].startswith(self.WEAVE) for row in rows):
+                        return published(root, work, rows, **options)
+                    self.check_receipt_is_of_the_files()
+                    if stop != "before":
+                        published(root, work, rows[:1] if stop == "between" else rows, **options)
+                    raise harness.Stop()
+                with mock.patch.object(products, "publish_shared", stopped):
+                    self.prepare(keep=True, stop=("textures", None))
+                self.check_receipt_is_of_the_files()
+                self.assertEqual(self.prepare(keep=True), [])
+                self.check_whole()
+                self.assertIn("silk.ktx2", self.names(self.WEAVE))
+                self.assertEqual(self.backups(), {}, "the encoder's own copies are made again, not kept")
+
+    def check_receipt_is_of_the_files(self):
+        """What a stop leaves here still opens: complete, and every file it lists is there at its size."""
+        receipt = self.receipt()
+        self.assertTrue(receipt["complete"])
+        for rows in receipt["outputs"].values():
+            for path, size, *_ in rows:
+                self.assertEqual((self.root / path).stat().st_size, size, path)
+        self.assertTrue(prepare_server.current(self.root))
+
+    def test_a_retry_that_fails_lists_what_it_did_not_come_to(self):
+        self.refused = {"silk.png"}
+        self.prepare()
+        before = {**self.receipt()["outputs"], textures.STEP: None}
+        with mock.patch.object(ktx2, "encode", side_effect=OSError("disk")):
+            self.prepare(keep=True)
+        self.assertEqual({**self.receipt()["outputs"], textures.STEP: None}, before)
+        self.check_whole()
+
+    def test_finished_folders_are_saved_while_others_are_encoded(self):
+        self.prepare(defer=True)
+        self.stop_after = 1
+        with mock.patch.object(textures, "SAVE_EVERY", -1):
+            self.prepare(keep=True, stop=("textures", None))
+        listed = [row[0] for rows in self.receipt()["outputs"].values() for row in rows]
+        self.assertEqual(len([path for path in listed if path.endswith("ktx2.json")]), 1)
+        self.check_receipt_is_of_the_files()
+
+    def test_the_encoder_is_not_looked_for_where_no_texture_is_encoded(self):
+        with mock.patch.object(textures, "available", side_effect=AssertionError("looked for")):
+            self.prepare(defer=True)
+        self.check_whole()
 
     def test_a_file_that_is_no_copy_of_a_texture_still_runs_its_step_again(self):
         self.prepare()

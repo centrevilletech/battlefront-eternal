@@ -84,7 +84,8 @@ def check_standalone(data, games):
             for rows in groups.values():
                 recorded.update(rows_by_path(rows))
     for rows in products.inventory(data, standalone=True).values():
-        # A textures step that was stopped leaves KTX2 copies beside their PNGs that no row lists yet.
+        # A textures step that was stopped leaves KTX2 copies beside their PNGs that no row lists yet. A list
+        # that is no good is no stranger either: the preparation keeps it in a backup and goes on.
         copies = products.texture_copies(rows)
         for path, *_ in rows:
             if path not in recorded and path not in copies:
@@ -120,7 +121,7 @@ def second_game_finished(folder, receipt, versions, *, standalone):
     for step in plan:
         rows = actual.get(step, [])
         listed = rows_by_path(outputs.get(step))
-        copies = products.texture_copies(rows)
+        copies = products.texture_copies(rows) - products.unproven_lists(folder, rows, listed)
         if not products.matches(outputs.get(step), [row for row in rows if row[0] in listed or row[0] not in copies]):
             return False
         if step == "common" or step.startswith(("map:", "side:")):

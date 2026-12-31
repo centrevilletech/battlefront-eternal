@@ -9,7 +9,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
 import tempfile
+import threading
 
+import ktx2
 from zero_paths import is_link, plain, same_bytes
 from zero_retry import replace, rmtree, unlink
 from zero_sound_health import old_manifest_directory, original_part
@@ -236,6 +238,7 @@ class Receipt:
     def __init__(self, path, game):
         from prepare import COMMON_VERSION, MAP_IMPORT_VERSION, SIDE_EXPORT_VERSION, STATE_VERSION
         self.path = path
+        self.lock = threading.RLock()  # The textures step saves beside the steps that end.
         try:
             saved = json.loads(path.read_bytes())
         except (FileNotFoundError, ValueError):
@@ -268,10 +271,15 @@ class Receipt:
         return key in self.data["done"]
 
     def mark(self, key):
-        self.data["done"].append(key)
-        self.save()
+        with self.lock:
+            self.data["done"].append(key)
+            self.save()
 
     def save(self, **fields):
+        with self.lock:
+            self._save(fields)
+
+    def _save(self, fields):
         self.data.update(fields)
         data = json.dumps(self.data, indent=1, sort_keys=True).encode("utf-8")
         if self.path.exists() and self.path.read_bytes() == data:
@@ -381,7 +389,7 @@ def texture_copies(rows):
     """The paths among a core step's rows that are KTX2 copies of its textures: each .ktx2 beside its PNG, and
     the list of a folder with PNGs. The textures step makes them after the core (tools/zero_textures2.py), so
     they never decide whether the core step is done. The client's check of a library passes over the same files
-    when no row lists them (texture_copy in rust/bfe-desktop/src/swbf2_tree.rs)."""
+    when no row lists them (texture_copy in rust/bfe-desktop/src/swbf2_tree/texture_copies.rs)."""
     if not isinstance(rows, list):
         return set()
     names = {row[0] for row in rows if isinstance(row, list) and row and isinstance(row[0], str)}
@@ -397,9 +405,23 @@ def without_copies(rows):
                                           and row[0] in copies)] if copies else rows
 
 
+def _describes(root, folder, record, sizes):
+    """Whether an encoder's list is well formed and its folder is as it says: each PNG it names is there, beside
+    a whole copy of its size. A list of another shape raises. The client's rule for a list no row names is the
+    same (rust/bfe-desktop/src/swbf2_tree/texture_copies.rs)."""
+    files, skipped = record["files"], record["skipped"]
+    return (type(record["version"]) is int and record["version"] == 1 and not files.keys() & skipped.keys()
+            and all("/" not in png and isinstance(why, str) for png, why in skipped.items())
+            and all("/" not in png and png.endswith(".png") and f"{folder}/{png}" in sizes
+                    and copy["ktx2"] == f"{png[:-4]}.ktx2" and re.fullmatch("[0-9a-f]{40}", copy["sha1"])
+                    and all(type(copy[field]) is int for field in ("bytes", "width", "height"))
+                    and sizes.get(f"{folder}/{copy['ktx2']}") == copy["bytes"]
+                    and ktx2.whole(root / folder / copy["ktx2"], copy["bytes"], copy["width"], copy["height"])
+                    for png, copy in files.items()))
+
+
 def copy_lists(root, rows):
-    """The encoder's lists among a core step's rows that describe their folders as they are on disk (each PNG
-    they name there, each copy there at its size), by folder."""
+    """The encoder's lists among a core step's rows that describe their folders as they are on disk, by folder."""
     sizes = {row[0]: row[1] for row in rows}
     found = {}
     for rel in texture_copies(rows):
@@ -408,12 +430,9 @@ def copy_lists(root, rows):
             continue
         try:
             record = json.loads((root / rel).read_bytes())
-            if (record["version"] == 1 and isinstance(record["skipped"], dict)
-                    and all(f"{folder}/{png}" in sizes and png.endswith(".png") and copy["ktx2"] == f"{png[:-4]}.ktx2"
-                            and type(copy["bytes"]) is int and sizes.get(f"{folder}/{copy['ktx2']}") == copy["bytes"]
-                            for png, copy in record["files"].items())):
+            if _describes(root, folder, record, sizes):
                 found[folder] = record
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             continue
     return found
 
@@ -423,15 +442,35 @@ def listed_copies(record):
     return {COPY_LIST, *(copy["ktx2"] for copy in record["files"].values())} if record else set()
 
 
-def _copies_stand(work, folder, record, written):
-    """Whether every PNG an encoder's list names is written again exactly as it was encoded."""
+def _encoded_from(root, folder, record):
+    """Whether an encoder's list (copy_lists) was made from the PNGs that are in the folder now."""
     try:
-        return f"{folder}/{COPY_LIST}" not in written and all(
-            f"{folder}/{png}" in written
-            and hashlib.sha1((work / folder / png).read_bytes()).hexdigest() == copy["sha1"]
-            for png, copy in record["files"].items())
-    except (OSError, KeyError):
+        return all(hashlib.sha1((root / folder / png).read_bytes()).hexdigest() == copy["sha1"]
+                   for png, copy in record["files"].items())
+    except OSError:
         return False
+
+
+def unproven_lists(root, rows, recorded):
+    """The encoder's lists among a core step's rows that nothing shows to be right: they do not describe their
+    folders, or the receipt's rows (recorded, by path) lack them and the PNGs are not those they were made from."""
+    lists = copy_lists(root, rows)
+    found = set()
+    for row in rows:
+        folder, _, name = row[0].rpartition("/")
+        if name == COPY_LIST and texture_folder(folder) and not (folder in lists and (
+                recorded.get(row[0]) == row or _encoded_from(root, folder, lists[folder]))):
+            found.add(row[0])
+    return found & texture_copies(rows)
+
+
+def _copies_stand(root, work, folder, record, written):
+    """Whether every PNG an encoder's list names is written again as it was: the encoded ones by their hash, those
+    it left out by the bytes they still have in the library (a new size can make one a texture to encode)."""
+    return (f"{folder}/{COPY_LIST}" not in written
+            and all(f"{folder}/{png}" in written for png in (*record["files"], *record["skipped"]))
+            and _encoded_from(work, folder, record)
+            and all(same_bytes(work / folder / png, root / folder / png) for png in record["skipped"]))
 
 
 def listed(rows):
@@ -699,6 +738,13 @@ class _Backups:
         return target
 
 
+def keep_aside(root, key, names):
+    """Move files of the library that no step may claim to a backup."""
+    backups = _Backups(root, key)
+    for rel in names:
+        replace(root / rel, backups.path(rel))
+
+
 def merge_sound_index(root, work, *, backups=None, writers=None):
     """Add the sound index entries one step wrote (missions and maps to their sound sub-levels) to the
     installed index, which keeps the other steps' entries. Returns the installed index's row."""
@@ -884,11 +930,13 @@ def retire_previous(root, key, previous, recorded, *, work=None, written=None, c
     # moving files, including folders that were absent at the initial scan.
     checked = set()
     # The KTX2 copies of the step's textures: kept while their PNGs stay as they were encoded, else removed
-    # with no backup (the textures step makes them again from the new PNGs).
+    # with no backup (the textures step makes them again from the new PNGs). A copy no list answers for can be
+    # anyone's: it is kept in the backup.
     copies = {}
     for folder, record in copy_lists(root, previous).items():
-        stand = written is not None and work is not None and _copies_stand(work, folder, record, written)
+        stand = written is not None and work is not None and _copies_stand(root, work, folder, record, written)
         copies.update((f"{folder}/{name}", stand) for name in listed_copies(record))
+    loose = texture_copies(previous) - copies.keys()
 
     for row in previous:
         rel = row[0]
@@ -924,7 +972,7 @@ def retire_previous(root, key, previous, recorded, *, work=None, written=None, c
             else:
                 remove.append(path)
             continue
-        else:
+        elif rel not in loose:
             if key == "*" and rel.split("/", 1)[0] not in ("audio", "scripts"):
                 written[rel] = row
                 continue

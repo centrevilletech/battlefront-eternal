@@ -786,18 +786,29 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
     const PNG: &str = "sides/qa/textures/silk.png";
     const COPY: &str = "sides/qa/textures/silk.ktx2";
     const LIST: &str = "sides/qa/textures/ktx2.json";
-    let copies = |dir: &Path| {
-        put(dir, COPY, b"copy");
-        put(dir, LIST, b"{}");
+    let ktx2 = include_bytes!("../../../../tests/fixtures/renderer-textures/opaque.ktx2");
+    let list = json!({"version": 1, "encoder": "ktx", "skipped": {"odd.png": "6x6"}, "files": {"silk.png": {
+        "ktx2": "silk.ktx2", "width": 16, "height": 8, "bytes": ktx2.len(),
+        "sha1": "9040a7d6cdf7a0d6cab1823831c6ceb7d01af97f"}}});
+    let list_with = |at: &str, value: Value| {
+        let mut list = list.clone();
+        *list.pointer_mut(at).unwrap() = value;
+        list
     };
+    let put_list = |dir: &Path, copy: &[u8], list: &Value| {
+        put(dir, COPY, copy);
+        put(dir, LIST, list.to_string().as_bytes());
+    };
+    let copies = |dir: &Path| put_list(dir, ktx2, &list);
     // (what, the record lists the copies, the change on disk, the client opens it, the tools keep the army)
     type Case<'a> = (&'a str, bool, &'a dyn Fn(&Path), bool, bool);
-    let cases: [Case; 8] = [
+    let cases: [Case; 9] = [
         ("the core alone", false, &|_| {}, true, true),
         ("the copies are there, unlisted", false, &copies, true, true),
         ("a stop between two copies", false, &|dir| put(dir, COPY, b"copy"), true, true),
         ("the record lists the copies", true, &copies, true, true),
         ("the listed copies are gone", true, &|_| {}, false, true),
+        ("a copy no list names", false, &|dir| put(dir, COPY, b"mine"), true, true),
         ("a copy of no texture", false, &|dir| put(dir, "sides/qa/textures/own.ktx2", b"mine"), false, false),
         ("another file beside the textures", false, &|dir| put(dir, "sides/qa/textures/silk.txt", b"mine"), false, false),
         ("a list in a folder without textures", false, &|dir| put(dir, "common/textures/ktx2.json", b"{}"), false, false),
@@ -808,7 +819,7 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
             let rows = fields["outputs"]["side:qa"].as_array_mut().unwrap();
             rows.push(json!([PNG, 3]));
             if *listed {
-                rows.extend([json!([COPY, 4]), json!([LIST, 2])]);
+                rows.extend([json!([COPY, ktx2.len()]), json!([LIST, list.to_string().len()])]);
             }
         });
         put(&dir, PNG, b"png");
@@ -819,9 +830,83 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
             assert_eq!(again.is_empty(), *kept, "{what}: the tools would run {again:?} again");
         }
     }
+    // An unlisted list counts only when it is right about its folder, as the tools' prepare_server reads it.
+    let dir = swbf2_dir(&s.join("lists"));
+    tree(&dir, &game, |fields| fields["outputs"]["side:qa"].as_array_mut().unwrap().push(json!([PNG, 3])));
+    put(&dir, PNG, b"png");
+    copies(&dir);
+    let sound = |what: &str, whole: bool| {
+        assert_eq!(found(&dir, &game) == Swbf2Record::Complete, whole, "{what}: the client's check");
+        if let Some(python) = &python {
+            assert_eq!(tools_trust_the_list(python, &dir), whole, "{what}: the tools' check");
+        }
+    };
+    sound("as the encoder wrote it", true);
+    for (at, value) in [
+        ("/version", json!(2)),
+        ("/version", json!(true)),
+        ("/files", json!([])),
+        ("/files", json!(null)),
+        ("/files/silk.png", json!("silk.ktx2")),
+        ("/files/silk.png/ktx2", json!("../units.ktx2")),
+        ("/files/silk.png/bytes", json!(null)),
+        ("/files/silk.png/bytes", json!(ktx2.len() + 1)),
+        ("/files/silk.png/width", json!(8)),
+        ("/files/silk.png/sha1", json!(null)),
+        ("/files/silk.png/sha1", json!("0000000000000000000000000000000000000000")),
+        ("/skipped", json!(null)),
+        ("/skipped", json!({"silk.png": "twice"})),
+        ("/skipped/odd.png", json!(6)),
+    ] {
+        put_list(&dir, ktx2, &list_with(at, value.clone()));
+        sound(&format!("{at} = {value}"), false);
+    }
+    let absent = json!({"version": 1, "skipped": {}, "files": {"wool.png": list["files"]["silk.png"]}});
+    put_list(&dir, ktx2, &absent);
+    sound("a texture that is not there", false);
+    for text in ["{}", "[]", "["] {
+        put(&dir, LIST, text.as_bytes());
+        sound(text, false);
+    }
+    // Copies of the size the list gives that are no whole KTX2.
+    let mut foreign = ktx2.to_vec();
+    foreign[0] = b'P';
+    let mut beyond = ktx2.to_vec();
+    beyond[88..92].copy_from_slice(&1000_u32.to_le_bytes());
+    let mut endless = ktx2.to_vec();
+    endless[92] = 1;
+    let mut empty = ktx2.to_vec();
+    empty[40] = 0;
+    for (what, copy) in [("no KTX2", &foreign[..]), ("a level past the end", &beyond), ("a length past 4 GB", &endless), ("no level", &empty), ("one byte", b"x")] {
+        put_list(&dir, copy, &list_with("/files/silk.png/bytes", json!(copy.len())));
+        sound(what, false);
+    }
+    copies(&dir);
+    sound("put right", true);
+    put(&dir, PNG, b"PNG");
+    sound("a texture that changed", false);
     // The textures of an optional pack or of the first-person folder are not the step's.
     let listed = BTreeSet::from(["haze/zz1/textures/fog.png", "firstperson/textures/arm.png"]);
-    assert!(!texture_copy("haze/zz1/textures/fog.ktx2", &listed) && !texture_copy("firstperson/textures/arm.ktx2", &listed));
+    for path in ["haze/zz1/textures/fog.ktx2", "firstperson/textures/arm.ktx2"] {
+        assert!(!texture_copies::texture_copy(&Ops::REAL, &dir, path, &listed).ok().unwrap());
+    }
+}
+
+/// Whether the tools take the encoder's lists of the tree `dir` that its record lacks for right
+/// (`unproven_lists` in tools/zero_outputs2.py).
+fn tools_trust_the_list(python: &Path, dir: &Path) -> bool {
+    const SCRIPT: &str = r#"
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import zero_outputs2 as products
+root = Path(sys.argv[2])
+print(any(products.unproven_lists(root, rows, {}) for rows in products.inventory(root).values()))
+"#;
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+    let output = std::process::Command::new(python).args(["-B", "-c", SCRIPT]).arg(&tools).arg(dir).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim() == "False"
 }
 
 /// The tools' view of the optional packs of the tree `dir`: their list of pack folders and step
