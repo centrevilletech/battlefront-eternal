@@ -982,8 +982,9 @@ The 2004 control path, mixer, and movie muting are unchanged.
   track for the listener's admitted faction. Leaving the vehicle, dying or
   losing the matching vehicle generation clears that selection.
 - **Battle voices.** Mission broadcasts and hero spawn and defeat cues
-  follow battle events. Hero spawn, defeat and killer cues carry the hero's
-  world position so 3D-authored lines use their distance attenuation and
+  follow battle events. After Preview 508, hero spawn, defeat and killer cues
+  carry the hero's world position, in Classic and Enhanced and for every
+  listener, so 3D-authored lines use their distance attenuation and
   direction (and cull beyond `MuteDistance`), while 2D-authored announcements
   stay global. A credited local kill selects the defeated hero's
   `SndHeroKiller` once. With a known speaker, new AI contact and friendly

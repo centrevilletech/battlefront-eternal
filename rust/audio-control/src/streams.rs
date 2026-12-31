@@ -272,14 +272,10 @@ impl Streams {
         let kind = match options.ask.category { VOICE => 1.0, MUSIC => 2.0, _ => 0.0 };
         e.commands.extend_from_slice(&[render::STREAM_BIND as f64, id as f64, definition.channels as f64, kind, spatial as u8 as f64]);
         e.commands.extend_from_slice(&[render::STREAM_GAIN as f64, id as f64, 0.0, 0.0, e.now, 1.0]);
-        if mode3d {
+        if mode3d && e.swbf2_voice_scoring {
             if let Some(position) = options.ask.position {
                 let (distance, span, local) = e.listener.place(position);
-                let mut initial = self.level(e, id) * self.voices[id].placement.curve.gain(distance);
-                if spatial && !e.enhanced && !e.swbf2_voice_scoring {
-                    initial *= self.voices[id].placement.curve.openal(distance);
-                }
-                self.voices[id].target = Some(initial);
+                self.voices[id].target = Some(self.level(e, id) * self.voices[id].placement.curve.gain(distance));
                 if spatial {
                     Self::place(e, id, &mut self.voices[id].placement, local, span, crate::engine::Shape::default(), reverb);
                 }
