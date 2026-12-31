@@ -1221,6 +1221,20 @@ def _post_bleed(class_props, instance_props):
     return bleed
 
 
+def _defined_placed(records, classes_by_lower):
+    """The placed records whose class a loaded package defines, and the names
+    of the rest. A world object exists by its class: with no definition in
+    anything the battle loads the original makes nothing there, however its
+    model is spelled, so an undefined placement is neither drawn nor solid."""
+    kept, dropped = [], set()
+    for rec in records:
+        if rec["class"].lower() in classes_by_lower:
+            kept.append(rec)
+        else:
+            dropped.add(rec["class"].lower())
+    return kept, dropped
+
+
 def _summarize_placed_objects(records, classes_by_lower, locl, world_regions, animated_names):
     """Export every live/special placed instance (command posts, turrets,
     destructible systems, shields, vehicle spawns, flags, lights, doors,
@@ -1658,6 +1672,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     for _, wb, we in base_sec["worlds"]:
         base_records.extend(instance_records(data, wb, we, zero_swbf2.property_name))
         base_regions.extend(regions(data, wb, we))
+    base_records, undefined_placed = _defined_placed(base_records, classes_by_lower)
     chains = []
     index = None
     for manifest in manifests:
@@ -1770,7 +1785,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
     creatures.add(base_records, base_placed)
 
     # Export all packages, including unreferenced packages whose spelling did not survive.
-    all_class_names = {r["class"].lower() for r in base_records}
+    all_class_names = {r["class"].lower() for r in base_records} | undefined_placed
     layers_out = {}
     layers_dir = out / "layers"
     layer_index = {}
@@ -1793,9 +1808,11 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         for _, wb, we in lsec["worlds"]:
             l_records.extend(instance_records(data_l, wb, we, zero_swbf2.property_name))
             l_regions.extend(regions(data_l, wb, we))
+        l_records, l_undefined = _defined_placed(l_records, classes_by_lower)
         _mark_script_props(l_records, classes_by_lower, script_props)
         scenery_records.extend((lname, rec) for rec in l_records)
         all_class_names.update(r["class"].lower() for r in l_records)
+        all_class_names.update(l_undefined)
         l_lights = []
         for lrec in lsec["lights"]:
             l_lights.extend(lrec["lights"])

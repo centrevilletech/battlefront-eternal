@@ -19,6 +19,18 @@ fn text(v: Option<&Value>) -> &str {
 fn first(v: Option<&Value>) -> Option<&Value> {
     v.and_then(|v| if let Some(a) = v.as_array() { a.first() } else { Some(v) })
 }
+/// Each wire definition's fuse, by one-based id: a mine's `LifeSpan` where it
+/// has a finite, positive one, nothing else. The audio scene ticks a timed
+/// mine's `TickSound` away over it, in either game.
+pub(super) fn item_timers(registry: &bfe_content::registry::EntityRegistry) -> Vec<Option<f64>> {
+    std::iter::once(None).chain(registry.definitions().map(|(_, def)| {
+        (text(def.get("base")) == "mine")
+            .then(|| def.get("LifeSpan").and_then(Value::as_f64))
+            .flatten()
+            .filter(|span| span.is_finite() && *span > 0.)
+    })).collect()
+}
+
 /// How long a missile launcher takes to lock, or 0 for any other weapon: its
 /// charge sound plays while it locks and while the lock holds.
 pub(super) fn lock_time(record: &Value) -> f64 {
@@ -1164,12 +1176,7 @@ impl Prepared {
         // Combat definitions use their own one-based registry, independent
         // of weapon ids. Terminals carry this id after the projectile retires.
         let combat_classes = std::iter::once(usize::MAX).chain(defs.registry.definitions().map(|(name,def)|classes.get(text(def.get("class"))).or_else(||classes.get(name)).copied().unwrap_or(usize::MAX))).collect();
-        let item_timers = std::iter::once(None).chain(defs.registry.definitions().map(|(_, def)| {
-            (text(def.get("base")) == "mine")
-                .then(|| def.get("LifeSpan").and_then(Value::as_f64))
-                .flatten()
-                .filter(|span| span.is_finite() && *span > 0.)
-        })).collect();
+        let item_timers = item_timers(&defs.registry);
         let mut turret_fire = vec![usize::MAX; defs.registry.combat.len() + defs.registry.deployed.len() + 1];
         for (_, item) in defs.registry.definitions() {
             match text(item.get("base")) {

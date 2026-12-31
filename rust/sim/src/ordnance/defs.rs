@@ -261,6 +261,8 @@ pub struct ItemDef {
     pub explosion_expire: Field,
     pub trigger_radius: Field,
     pub suppress_radius: Field,
+    /// Whether an enemy touching the mine sets it off at once, still closing or not.
+    pub trigger_contact: Field,
     /// A 2005 power-up's other gifts, by [`GIFT_FIELDS`]: energy, and the offense and defense buffs.
     pub gifts: [Field; 5],
 }
@@ -284,6 +286,7 @@ impl ItemDef {
             explosion_expire: get("ExplosionExpire"),
             trigger_radius: get("TriggerRadius"),
             suppress_radius: get("SuppressRadius"),
+            trigger_contact: get("TriggerContact"),
             gifts: GIFT_FIELDS.map(&mut get),
         }
     }

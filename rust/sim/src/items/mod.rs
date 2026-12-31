@@ -1044,15 +1044,17 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
     }
 
     /// watch: a mine, set off by an enemy near enough and no longer
-    /// closing in, unless a friend is near.
+    /// closing in, unless a friend is near. A mine whose class says so
+    /// (`TriggerContact`) is set off by an enemy touching it too, still
+    /// closing or not: his sphere reaching the mine's own.
     fn watch(&mut self, r: Ref<Item>, targets: usize) {
-        let (landed, def, team, position, owner) = {
+        let (landed, def, team, position, owner, mine_radius) = {
             let i = self.item(r);
-            (i.landed, i.def, i.team, i.position, i.owner)
+            (i.landed, i.def, i.team, i.position, i.owner, i.radius)
         };
-        let (trigger, trigger_radius, suppress_radius) = {
+        let (trigger, trigger_radius, suppress_radius, trigger_contact) = {
             let d = self.item_def(def);
-            (d.explosion_trigger.clone(), d.trigger_radius.clone(), d.suppress_radius.clone())
+            (d.explosion_trigger.clone(), d.trigger_radius.clone(), d.suppress_radius.clone(), d.trigger_contact.clone())
         };
         if !landed || !trigger.truthy() || !trigger_radius.positive() {
             return;
@@ -1076,6 +1078,12 @@ impl<'a, W: World + ?Sized> Cx<'a, W> {
             let reach = trigger_radius.num() + target.radius;
             if gap < reach * reach && dot(target.velocity, toward) >= 0.0 {
                 fire = true;
+            }
+            if trigger_contact.truthy() {
+                let touch = mine_radius + target.radius;
+                if gap < touch * touch {
+                    fire = true;
+                }
             }
         }
         // The other stuck mines are about too, as in the 2004 game: an
@@ -1197,6 +1205,7 @@ mod tests {
     const TIME_BOMB: DefId = DefId(1);
     const POWERUP: DefId = DefId(2);
     const LANDMINE: DefId = DefId(3);
+    const CONTACT_MINE: DefId = DefId(4);
 
     struct Stand {
         store: Store,
@@ -1366,12 +1375,17 @@ mod tests {
             base: Field::Str(base.into()), gravity: num(1.0), rebound: num(0.0), friction: num(1.0),
             life_span, max_health: num(200.0), health_type: Field::Undefined,
             explosion_death: Field::Undefined, explosion_trigger: Field::Undefined, explosion_expire: Field::Undefined,
-            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined, gifts: Default::default(),
+            trigger_radius: Field::Undefined, suppress_radius: Field::Undefined, trigger_contact: Field::Undefined, gifts: Default::default(),
         };
         let mut landmine = item("mine", Field::Undefined);
         landmine.trigger_radius = num(1.0);
         landmine.explosion_trigger = num(1.0);
-        let defs = Defs { item: vec![item("mine", Field::Undefined), item("mine", num(5.0)), item("powerupitem", num(30.0)), landmine], ..Default::default() };
+        // A timed contact mine (a 2005 seismic charge's numbers): a 3 m watch, a 10 s life, and a touch sets it off.
+        let mut contact_mine = item("mine", num(10.0));
+        contact_mine.trigger_radius = num(3.0);
+        contact_mine.trigger_contact = num(1.0);
+        contact_mine.explosion_trigger = num(1.0);
+        let defs = Defs { item: vec![item("mine", Field::Undefined), item("mine", num(5.0)), item("powerupitem", num(30.0)), landmine, contact_mine], ..Default::default() };
         Stand { store, strings: Strings::default(), defs, soldier, deck, creature: false, target: None, explosions: Vec::new(),
             turrets: Vec::new(), blasts: Vec::new(), sights: 0, walled: false, wall: None, taker: None, taken: Vec::new() }
     }
@@ -1499,6 +1513,41 @@ mod tests {
         let mut w = deck(-1.0, [0.0; 3], "[]");
         let mine = lay(&mut w, [8.0, 0.5, 0.0], [0.0; 3]);
         assert!(at(&w, mine).landed && !went_off(&w, mine));
+    }
+
+    fn lay_def(w: &mut Stand, def: DefId, from: Vec3, velocity: Vec3) -> Ref<Item> {
+        let mut cx = Cx::new(w);
+        let mine = cx.spawn(def, from, velocity, 0.0, ItemOwner::Null, 1.0).expect("room for an item");
+        for _ in 0..120 { cx.items_update(1.0 / 60.0, 1); }
+        mine
+    }
+
+    #[test]
+    fn a_contact_mine_goes_off_on_an_enemy_still_closing_when_he_touches_it() {
+        const MODEL: &str = "[4.5, 0.5, 0, 1.6]";
+        const SPRING: &str = r#"[{"at": [6, 1, 0], "radius": 1.5}]"#;
+        let deck = |relation: f64, velocity: Vec3| {
+            let mut w = stand(false, true);
+            w.target = Some(Watch::Hull { relation, sphere: MODEL, springs: SPRING, velocity });
+            w
+        };
+        // Stuck to an enemy hull coming on at it: the touch sets a contact
+        // mine off at once, where a plain land mine rides on (above).
+        let mut w = deck(-1.0, [-3.0, 0.0, 0.0]);
+        let mine = lay_def(&mut w, CONTACT_MINE, [3.0, 2.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(went_off(&w, mine), "a contact mine on an advancing enemy hull");
+        // On a friend's hull the same touch never does.
+        let mut w = deck(1.0, [-3.0, 0.0, 0.0]);
+        let mine = lay_def(&mut w, CONTACT_MINE, [3.0, 2.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(!went_off(&w, mine), "a contact mine on a friendly hull");
+        // In watch reach (3 m + 3.08) but out of touch (3.08 + its own 0.2),
+        // an enemy still closing leaves it be; standing hull, it goes off.
+        let mut w = deck(-1.0, [3.0, 0.0, 0.0]);
+        let mine = lay_def(&mut w, CONTACT_MINE, [8.0, 0.5, 0.0], [0.0; 3]);
+        assert!(!went_off(&w, mine), "closing but not touching");
+        let mut w = deck(-1.0, [0.0; 3]);
+        let mine = lay_def(&mut w, CONTACT_MINE, [8.0, 0.5, 0.0], [0.0; 3]);
+        assert!(went_off(&w, mine), "in watch reach and no longer closing");
     }
 
     #[test]
