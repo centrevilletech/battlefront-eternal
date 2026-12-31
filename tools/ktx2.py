@@ -141,9 +141,22 @@ def shown(path):
 
 def png_size(data):
     """A PNG's (width, height) from its header, or None if it isn't a PNG."""
-    if data[:8] != PNG_SIGNATURE or data[12:16] != b"IHDR":
+    if len(data) < 24 or data[:8] != PNG_SIGNATURE or data[12:16] != b"IHDR":
         return None
     return struct.unpack(">II", data[16:24])
+
+
+def left_out(png, why):
+    """Whether why, a manifest's reason for a PNG without a KTX2, is still true of the PNG (left_out in
+    rust/bfe-desktop/src/swbf2_tree/texture_copies.rs). A failed encode is tried again whatever the PNG."""
+    if why.startswith("encode failed"):
+        return True
+    with open(png, "rb") as file:
+        size = png_size(file.read(24))
+    if size is None:
+        return why == "not a PNG"
+    width, height = size
+    return bool(width % 4 or height % 4) and why.startswith(f"{width}x{height}: ")
 
 
 def mip_chain(width, height):
@@ -174,7 +187,11 @@ def whole(path, size, width, height):
 @functools.lru_cache(maxsize=None)
 def _whole(path, size, _changed, width, height):
     with open(path, "rb") as file:
-        head = file.read(80 + 24 * 32)
+        return complete(file.read(80 + 24 * 32), size, width, height)
+
+
+def complete(head, size, width, height):
+    """whole, for a KTX2 of size bytes that starts with head."""
     if len(head) < 80 or not head.startswith(KTX2_IDENTIFIER):
         return False
     vk_format, _, *shape, levels, _ = struct.unpack_from("<9I", head, 12)
@@ -313,13 +330,13 @@ def shared_name(encoder, sha1):
     return f"{sha1}-{settings}.ktx2"
 
 
-def copy_shared(source, temporary):
+def copy_shared(source, temporary, width, height):
     """Copy a shared KTX2 to temporary; False (nothing left behind) when there is none or it is not whole."""
     try:
         data = source.read_bytes()
     except OSError:
         return False
-    if len(data) <= len(KTX2_IDENTIFIER) or not data.startswith(KTX2_IDENTIFIER):
+    if not complete(data, len(data), width, height):
         return False
     try:
         temporary.write_bytes(data)
@@ -368,7 +385,7 @@ def shared_lock(shared):
 
 def encode_or_copy(encoder, job, temporary, shared):
     """encode_one's work once it may use the shared copy `shared` (None: there is no shared folder)."""
-    if shared is not None and copy_shared(shared, temporary):
+    if shared is not None and copy_shared(shared, temporary, job.width, job.height):
         replace(temporary, job.target)
         job.copied = True
         return job, job.target.stat().st_size, None
@@ -382,6 +399,9 @@ def encode_or_copy(encoder, job, temporary, shared):
         temporary.unlink(missing_ok=True)
         lines = (run.stderr or run.stdout).strip().splitlines()
         return job, None, lines[-1] if lines else f"ktx exited with {run.returncode}"
+    if not whole(temporary, temporary.stat().st_size, job.width, job.height):
+        temporary.unlink()
+        return job, None, "ktx wrote no whole KTX2 of it"
     if shared is not None:
         keep_shared(temporary, shared)
     replace(temporary, job.target)

@@ -36,8 +36,8 @@ left out of the encoding too. The rows of a listed folder that is encoded
 again leave the saved receipt before its files change.
 
 A `ktx2.json` counts when it has the shape below, each PNG it names is there,
-and each copy it names is a whole KTX2 of the size it gives (by its header and
-level index). One that no receipt lists must also give the SHA-1 of the PNGs
+each copy it names is a whole KTX2 of the size it gives (by its header and
+level index), and each reason in `skipped` is true of its PNG. One that no receipt lists must also give the SHA-1 of the PNGs
 as they are. The tools (`tools/zero_outputs2.py`) and the client
 (`rust/bfe-desktop/src/swbf2_tree/texture_copies.rs`) follow the same rule. A
 list that does not count is moved to a backup in `.locks/retired-*`, and so is
@@ -192,8 +192,10 @@ reads:
     flags);
   - its KTX2 is missing, or its size differs from `bytes`;
   - `--force` is given.
-- KTX2s that no manifest entry owns are deleted. That covers a PNG that is
-  gone, a PNG that is now skipped, and a failed re-encode.
+- `tools/ktx2.py` deletes the KTX2s of the folder it encodes that no manifest
+  entry owns. That covers a PNG that is gone, a PNG that is now skipped, and a
+  failed re-encode. In a prepared 2005 library it works on a folder of its own:
+  there a KTX2 nothing accounts for is kept in a backup (see above).
 - Encodes go to `.<name>.ktx2.<pid>.tmp` and are renamed into place. The
   manifest is rewritten (atomically) only when it changes. A later run deletes
   temporaries left by an interrupted one.

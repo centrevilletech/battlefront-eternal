@@ -25,8 +25,15 @@ def png(seed, size=4):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def encoded(data):
+    """A whole KTX2 of one level, by its header, that says which PNG it is of."""
+    payload = hashlib.sha1(data).digest()
+    return (ktx2.KTX2_IDENTIFIER + struct.pack("<9I", 0, 1, *ktx2.png_size(data), 0, 0, 1, 1, 0) + bytes(32)
+            + struct.pack("<3Q", 104, len(payload), len(payload)) + payload)
+
+
 class SharedCopies(unittest.TestCase):
-    def run_encoder(self, folders, cache):
+    def run_encoder(self, folders, cache, make=encoded):
         """encode() over folders with a stand-in `ktx create` that writes a KTX2 made from its input's bytes;
         the PNG paths it was run on."""
         runs = []
@@ -34,7 +41,7 @@ class SharedCopies(unittest.TestCase):
         def fake_run(command, **_):
             source, target = Path(command[-2]), Path(command[-1])
             runs.append(source)
-            target.write_bytes(ktx2.KTX2_IDENTIFIER + hashlib.sha1(source.read_bytes()).digest())
+            target.write_bytes(make(source.read_bytes()))
             return subprocess.CompletedProcess(command, 0, "", "")
 
         encoder = ktx2.Encoder("ktx", "v4.4.2")
@@ -79,10 +86,43 @@ class SharedCopies(unittest.TestCase):
             (folder / "lone.png").write_bytes(png(3))
             encoder = ktx2.Encoder("ktx", "v4.4.2")
             cache.mkdir(parents=True)
-            sha1 = hashlib.sha1(png(3)).hexdigest()
-            (cache / ktx2.shared_name(encoder, sha1)).write_bytes(b"cut")
+            shared = cache / ktx2.shared_name(encoder, hashlib.sha1(png(3)).hexdigest())
+            whole = encoded(png(3))
+            for broken in (b"cut", ktx2.KTX2_IDENTIFIER + b"!", whole[:-1], encoded(png(3, size=8))):
+                with self.subTest(size=len(broken)):
+                    shared.write_bytes(broken)
+                    (folder / "lone.ktx2").unlink(missing_ok=True)
+                    self.assertEqual(self.run_encoder([folder], cache), [folder / "lone.png"])
+                    self.assertEqual((folder / "lone.ktx2").read_bytes(), whole)
+                    self.assertEqual(shared.read_bytes(), whole, "and the shared copy is put right")
+
+    def test_an_encoder_that_writes_no_whole_file_leaves_the_png(self):
+        with TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache"
+            folder = Path(tmp) / "pack" / "textures"
+            folder.mkdir(parents=True)
+            (folder / "lone.png").write_bytes(png(3))
+            for broken in (b"", ktx2.KTX2_IDENTIFIER + b"!", encoded(png(3))[:-1]):
+                self.run_encoder([folder], cache, lambda data: broken)
+                manifest = json.loads((folder / "ktx2.json").read_text())
+                self.assertEqual((manifest["files"], list(manifest["skipped"])), ({}, ["lone.png"]))
+                self.assertEqual(sorted(p.name for p in folder.iterdir()), ["ktx2.json", "lone.png"])
+                self.assertEqual(list(cache.glob("*")), [])
+            # And is tried again.
             self.assertEqual(self.run_encoder([folder], cache), [folder / "lone.png"])
-            self.assertTrue((folder / "lone.ktx2").read_bytes().startswith(ktx2.KTX2_IDENTIFIER))
+            self.assertTrue((folder / "lone.ktx2").is_file())
+
+    def test_a_reason_to_leave_a_texture_out_must_be_true_of_it(self):
+        with TemporaryDirectory() as tmp:
+            odd, even, other = (Path(tmp) / f"{name}.png" for name in ("odd", "even", "other"))
+            odd.write_bytes(png(1, size=6))
+            even.write_bytes(png(1, size=8))
+            other.write_bytes(ktx2.PNG_SIGNATURE)
+            true = {odd: "6x6: both sides", other: "not a PNG"}
+            for path in (odd, even, other):
+                self.assertTrue(ktx2.left_out(path, "encode failed: no memory"))
+                for why in ("6x6: both sides", "8x8: both sides", "not a PNG", "6x6", "no time"):
+                    self.assertEqual(ktx2.left_out(path, why), true.get(path) == why, (path.name, why))
 
     def test_a_settled_folder_is_not_read_again_and_a_changed_one_is(self):
         with TemporaryDirectory() as tmp:

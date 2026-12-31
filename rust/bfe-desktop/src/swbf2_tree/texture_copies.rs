@@ -35,8 +35,13 @@ pub(super) fn texture_copy(ops: &Ops, root: &Path, path: &str, listed: &BTreeSet
     let (Some(files), Some(skipped)) = (record["files"].as_object(), record["skipped"].as_object()) else {
         return Ok(false);
     };
-    if record["version"] != 1 || skipped.iter().any(|(png, why)| png.contains('/') || !why.is_string() || files.contains_key(png)) {
+    if record["version"] != 1 {
         return Ok(false);
+    }
+    for (png, why) in skipped {
+        if files.contains_key(png) || !left_out(ops, root, folder, png, why, listed)? {
+            return Ok(false);
+        }
     }
     for (png, copy) in files {
         if !copy_of(ops, root, folder, png, copy, listed)? {
@@ -44,6 +49,27 @@ pub(super) fn texture_copy(ops: &Ops, root: &Path, path: &str, listed: &BTreeSet
         }
     }
     Ok(true)
+}
+
+/// Whether `why`, a list's reason for the texture `png` to have no copy, is true of that PNG
+/// (`left_out` in tools/ktx2.py). A failed encode is tried again whatever the PNG.
+fn left_out(ops: &Ops, root: &Path, folder: &str, png: &str, why: &Value, listed: &BTreeSet<&str>) -> Checked<bool> {
+    let source = format!("{folder}/{png}");
+    let Some(why) = why.as_str() else { return Ok(false) };
+    if png.contains('/') || !png.ends_with(".png") || !listed.contains(source.as_str()) {
+        return Ok(false);
+    }
+    if why.starts_with("encode failed") {
+        return Ok(true);
+    }
+    let source = root.join(source);
+    let head = ops.head(&source, 24).map_err(io_failure("read", &source))?;
+    let word = |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    if head.len() < 24 || !head.starts_with(b"\x89PNG\r\n\x1a\n") || &head[12..16] != b"IHDR" {
+        return Ok(why == "not a PNG");
+    }
+    let (width, height) = (word(16), word(20));
+    Ok((width % 4 != 0 || height % 4 != 0) && why.starts_with(&format!("{width}x{height}: ")))
 }
 
 /// Whether `copy`, a list's entry of the texture `png`, names a whole KTX2 made from that PNG as it is.

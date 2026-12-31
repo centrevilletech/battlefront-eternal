@@ -1332,9 +1332,12 @@ def prepare_opening(args, *, initializing=False):
         def finish(item, result, started, *, conflict=None):
             key, phase, label, weight = item[:4]
             if result:
-                if phase == "extra":
-                    outputs[key] = []
-                state.mark(key)
+                # Together: the textures step saves the receipt meanwhile, and a list of a step that is not
+                # done is not of a finished library.
+                with state.lock:
+                    if phase == "extra":
+                        outputs[key] = []
+                    state.mark(key)
             elif (keep or key.startswith(OPTIONAL_KEYS)) and phase == "extra":
                 # Optional: the game keeps playing the Classic sound for it (or its world without
                 # the water, its units without pieces, or its energy materials without a pulse); the

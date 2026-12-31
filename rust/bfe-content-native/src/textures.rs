@@ -155,9 +155,11 @@ impl Library {
                     let manifest: Value = serde_json::from_slice(&bytes).unwrap_or_default();
                     match manifest["files"].as_object() {
                         Some(files) => entries.extend(files.iter().filter_map(|(png, record)| {
-                            // A twin is a file of the same folder.
-                            let twin = record["ktx2"].as_str().filter(|s| !s.is_empty() && !s.contains(['/', '\\']))?;
-                            (!png.to_ascii_lowercase().ends_with("_bump.png")).then(|| (png.clone(), twin.to_string()))
+                            // A twin is the file of the PNG's own name beside it.
+                            let twin = record["ktx2"].as_str()?;
+                            let name = png.to_ascii_lowercase();
+                            let stem = name.strip_suffix(".png").filter(|s| !s.ends_with("_bump") && !s.contains(['/', '\\']))?;
+                            twin.eq_ignore_ascii_case(&format!("{stem}.ktx2")).then(|| (png.clone(), twin.to_string()))
                         })),
                         None => eprintln!("{folder}/ktx2.json: not a list of KTX2 files, the PNGs are used"),
                     }

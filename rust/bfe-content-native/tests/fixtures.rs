@@ -200,17 +200,26 @@ fn an_unusable_ktx_or_list_leaves_the_texture_to_its_png() {
         let mut library = Library::new(&dir.0, true, 4096, 2).unwrap();
         library.load("images/opaque.png").map(|id| (library.images[id].path.clone(), library.images[id].format))
     };
-    put("cut.ktx2", &whole[..whole.len() - 40]);
-    put("byte.ktx2", b"x");
-    put("opaque.ktx2", whole);
+    let cut = &whole[..whole.len() - 40];
+    put("opaque.ktx2", cut);
+    put("other.ktx2", whole);
+    put("pixel.png", include_bytes!("../../../tests/fixtures/renderer-textures/alpha.png"));
     std::fs::write(dir.0.join("opaque.ktx2"), whole).unwrap();
     // Without a PNG there is nothing else to draw: the error names both files.
-    put("ktx2.json", br#"{"files":{"opaque.png":{"ktx2":"cut.ktx2"}}}"#);
+    put("ktx2.json", br#"{"files":{"opaque.png":{"ktx2":"opaque.ktx2"}}}"#);
     let error = load().unwrap_err();
-    assert!(error.contains("images/cut.ktx2") && error.contains("images/opaque.png"), "{error}");
+    assert!(error.contains("images/opaque.ktx2") && error.contains("images/opaque.png"), "{error}");
     put("opaque.png", include_bytes!("../../../tests/fixtures/renderer-textures/opaque.png"));
     let png = Ok(("images/opaque.png".to_string(), Format::Rgba));
-    for twin in ["missing.ktx2", "cut.ktx2", "byte.ktx2", "../opaque.ktx2", "..\\\\opaque.ktx2", ""] {
+    for copy in [cut, b"x", b"\xabKTX 20\xbb\r\n\x1a\n!"] {
+        put("opaque.ktx2", copy);
+        assert_eq!(load(), png, "{} bytes", copy.len());
+    }
+    std::fs::remove_file(dir.0.join("images/opaque.ktx2")).unwrap();
+    assert_eq!(load(), png, "no copy");
+    put("opaque.ktx2", whole);
+    // Only the file of the PNG's own name is its copy, whatever else is there.
+    for twin in ["other.ktx2", "pixel.png", "opaque.png", "../opaque.ktx2", "..\\\\opaque.ktx2", ""] {
         put("ktx2.json", format!(r#"{{"files":{{"opaque.png":{{"ktx2":"{twin}"}}}}}}"#).as_bytes());
         assert_eq!(load(), png, "{twin}");
     }

@@ -787,7 +787,13 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
     const COPY: &str = "sides/qa/textures/silk.ktx2";
     const LIST: &str = "sides/qa/textures/ktx2.json";
     let ktx2 = include_bytes!("../../../../tests/fixtures/renderer-textures/opaque.ktx2");
-    let list = json!({"version": 1, "encoder": "ktx", "skipped": {"odd.png": "6x6"}, "files": {"silk.png": {
+    const ODD: &str = "sides/qa/textures/odd.png";
+    let picture = |width: u8, height: u8| {
+        let mut head = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\0\0\0\0\0".to_vec();
+        (head[19], head[23]) = (width, height);
+        head
+    };
+    let list = json!({"version": 1, "encoder": "ktx", "skipped": {"odd.png": "6x6: both sides must be multiples of 4"}, "files": {"silk.png": {
         "ktx2": "silk.ktx2", "width": 16, "height": 8, "bytes": ktx2.len(),
         "sha1": "9040a7d6cdf7a0d6cab1823831c6ceb7d01af97f"}}});
     let list_with = |at: &str, value: Value| {
@@ -817,12 +823,13 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
         let dir = swbf2_dir(&s.join(&format!("tree-{number}")));
         tree(&dir, &game, |fields| {
             let rows = fields["outputs"]["side:qa"].as_array_mut().unwrap();
-            rows.push(json!([PNG, 3]));
+            rows.extend([json!([PNG, 3]), json!([ODD, 24])]);
             if *listed {
                 rows.extend([json!([COPY, ktx2.len()]), json!([LIST, list.to_string().len()])]);
             }
         });
         put(&dir, PNG, b"png");
+        put(&dir, ODD, &picture(6, 6));
         change(&dir);
         assert_eq!(found(&dir, &game) == Swbf2Record::Complete, *plays, "{what}: the client's check");
         if let Some(python) = &python {
@@ -832,8 +839,11 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
     }
     // An unlisted list counts only when it is right about its folder, as the tools' prepare_server reads it.
     let dir = swbf2_dir(&s.join("lists"));
-    tree(&dir, &game, |fields| fields["outputs"]["side:qa"].as_array_mut().unwrap().push(json!([PNG, 3])));
+    tree(&dir, &game, |fields| {
+        fields["outputs"]["side:qa"].as_array_mut().unwrap().extend([json!([PNG, 3]), json!([ODD, 24])]);
+    });
     put(&dir, PNG, b"png");
+    put(&dir, ODD, &picture(6, 6));
     copies(&dir);
     let sound = |what: &str, whole: bool| {
         assert_eq!(found(&dir, &game) == Swbf2Record::Complete, whole, "{what}: the client's check");
@@ -857,10 +867,37 @@ fn unlisted_texture_copies_keep_a_library_complete_on_either_side() {
         ("/skipped", json!(null)),
         ("/skipped", json!({"silk.png": "twice"})),
         ("/skipped/odd.png", json!(6)),
+        ("/skipped/odd.png", json!("6x6")),
+        ("/skipped/odd.png", json!("6x8: both sides must be multiples of 4")),
+        ("/skipped/odd.png", json!("not a PNG")),
+        ("/skipped/odd.png", json!("no time")),
+        ("/skipped", json!({"missing.png": "6x6: both sides must be multiples of 4"})),
+        ("/skipped", json!({"missing.png": "encode failed: no memory"})),
+        ("/skipped", json!({"../textures/odd.png": "6x6: both sides must be multiples of 4"})),
+        ("/skipped", json!({"..\\textures\\odd.png": "6x6: both sides must be multiples of 4"})),
+        ("/skipped", json!({"odd": "6x6: both sides must be multiples of 4"})),
     ] {
         put_list(&dir, ktx2, &list_with(at, value.clone()));
         sound(&format!("{at} = {value}"), false);
     }
+    // A list of nothing but a texture that is not there.
+    put_list(&dir, ktx2, &json!({"version": 1, "files": {}, "skipped": {"missing.png": "6x6"}}));
+    sound("only a missing texture", false);
+    // The reasons that are true of the PNG there now.
+    let because = |why: &str| list_with("/skipped/odd.png", json!(why));
+    for (picture, why, whole) in [
+        (picture(8, 6), "8x6: both sides must be multiples of 4", true),
+        (picture(8, 8), "8x8: both sides must be multiples of 4", false),
+        (picture(8, 8), "6x6: both sides must be multiples of 4", false),
+        (picture(8, 8), "encode failed: no memory", true),
+        (vec![b'x'; 24], "not a PNG", true),
+        (vec![b'x'; 24], "6x6: both sides must be multiples of 4", false),
+    ] {
+        put(&dir, ODD, &picture);
+        put_list(&dir, ktx2, &because(why));
+        sound(why, whole);
+    }
+    put(&dir, ODD, &picture(6, 6));
     let absent = json!({"version": 1, "skipped": {}, "files": {"wool.png": list["files"]["silk.png"]}});
     put_list(&dir, ktx2, &absent);
     sound("a texture that is not there", false);

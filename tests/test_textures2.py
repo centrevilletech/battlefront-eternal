@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -19,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ktx2
 import prepare_server
 import test_scripts2 as harness
+from test_ktx2_shared import encoded
 from test_scripts2 import archive, body, put_file, script, ucfb
 import zero_outputs2 as products
 import zero_textures2 as textures
@@ -30,13 +32,6 @@ def png(shade, size=4):
     rows = (b"\0" + bytes([shade, 2, 3, 255]) * size) * size
     return (ktx2.PNG_SIGNATURE + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
-
-
-def encoded(data):
-    """A whole KTX2 of one level, by its header, that says which PNG it is of."""
-    payload = hashlib.sha1(data).digest()
-    return (ktx2.KTX2_IDENTIFIER + struct.pack("<9I", 0, 1, *ktx2.png_size(data), 0, 0, 1, 1, 0) + bytes(32)
-            + struct.pack("<3Q", 104, len(payload), len(payload)) + payload)
 
 
 class TexturesStepTests(harness.TwoMapPreparation):
@@ -61,6 +56,7 @@ class TexturesStepTests(harness.TwoMapPreparation):
         self.encoder = True
         self.stop_after = None
         self.refused = set()
+        self.shared = None
 
     def ktx(self, command, **_):
         source, target = Path(command[-2]), Path(command[-1])
@@ -82,7 +78,7 @@ class TexturesStepTests(harness.TwoMapPreparation):
             return self.ktx(command) if command[0] == "ktx" else real(command, *args, **kwargs)
         with (mock.patch.dict(os.environ, environment), mock.patch.object(ktx2, "find_encoder", return_value=found),
               mock.patch.object(ktx2.subprocess, "run", run)):
-            os.environ.pop("BFE_KTX2_CACHE", None)
+            os.environ["BFE_KTX2_CACHE"] = str(self.shared or "")
             return super().prepare(self.game, self.root, **options)[0]
 
     def receipt(self):
@@ -243,6 +239,11 @@ class TexturesStepTests(harness.TwoMapPreparation):
                 (folder / "ktx2.json").write_text(json.dumps(record))
             return damage
 
+        def left_out(skipped):
+            def damage(folder):
+                (folder / "ktx2.json").write_text(json.dumps({"version": 1, "files": {}, "skipped": skipped}))
+            return damage
+
         def one_byte(folder):
             (folder / "silk.ktx2").write_bytes(b"x")
             edited(bytes=1)(folder)
@@ -257,6 +258,9 @@ class TexturesStepTests(harness.TwoMapPreparation):
             "no source": (edited(sha1=None), {listed}),
             "another source": (edited(sha1="0" * 40 + "\n"), {listed}),
             "another size": (edited(width=8), {listed}),
+            "a missing texture left out": (left_out({"missing.png": "6x6"}), {listed}),
+            "textures left out for no reason": (left_out({"silk.png": "6x6: both sides", "wool.png": "not a PNG"}), {listed}),
+            "a texture elsewhere left out": (left_out({"..\\textures\\silk.png": "encode failed: no"}), {listed}),
         }
         self.prepare()
         whole = self.root
@@ -374,6 +378,47 @@ class TexturesStepTests(harness.TwoMapPreparation):
         listed = [row[0] for rows in self.receipt()["outputs"].values() for row in rows]
         self.assertEqual(len([path for path in listed if path.endswith("ktx2.json")]), 1)
         self.check_receipt_is_of_the_files()
+
+    def test_a_cut_shared_copy_is_never_installed(self):
+        self.shared = self.game / "shared"
+        self.shared.mkdir()
+        encoder = ktx2.Encoder("ktx", "v4.4.2")
+        for data in (png(1), png(2)):
+            (self.shared / ktx2.shared_name(encoder, hashlib.sha1(data).hexdigest())).write_bytes(ktx2.KTX2_IDENTIFIER + b"!")
+        self.prepare(defer=True)
+        # A stop after the first folder: what it left must prove itself without a row.
+        self.stop_after = 1
+        self.prepare(keep=True, stop=("textures", None))
+        self.check_receipt_is_of_the_files()
+        self.stop_after = None
+        self.prepare(keep=True)
+        self.check_whole()
+        self.assertEqual(self.backups(), {})
+
+    def test_a_save_beside_a_step_that_ends_never_lists_a_step_that_is_not_done(self):
+        """The textures step saves the receipt from a thread of its own. It is given every chance to between the
+        two halves of another step's end."""
+        self.prepare(defer=True)
+        seen = []
+        real = products.Receipt.mark
+
+        def mark(state, key):
+            if key == "pieces:weave":
+                saving = threading.Thread(target=state.save)
+                saving.start()
+                saving.join(0.5)
+                receipt = self.receipt()
+                seen.append(receipt["complete"])
+                self.assertLessEqual(set(receipt["outputs"]) - set(receipt["plan"]) - {"*"}, set(receipt["done"]))
+                self.assertTrue(prepare_server.current(self.root))
+                real(state, key)
+                self.addCleanup(saving.join)
+            else:
+                real(state, key)
+        with mock.patch.object(products.Receipt, "mark", mark):
+            self.prepare(keep=True)
+        self.assertEqual(seen, [True])
+        self.check_whole()
 
     def test_the_encoder_is_not_looked_for_where_no_texture_is_encoded(self):
         with mock.patch.object(textures, "available", side_effect=AssertionError("looked for")):

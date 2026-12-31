@@ -407,11 +407,12 @@ def without_copies(rows):
 
 def _describes(root, folder, record, sizes):
     """Whether an encoder's list is well formed and its folder is as it says: each PNG it names is there, beside
-    a whole copy of its size. A list of another shape raises. The client's rule for a list no row names is the
+    a whole copy of its size or left out for a reason that is true of it. A list of another shape raises. The client's rule for a list no row names is the
     same (rust/bfe-desktop/src/swbf2_tree/texture_copies.rs)."""
     files, skipped = record["files"], record["skipped"]
     return (type(record["version"]) is int and record["version"] == 1 and not files.keys() & skipped.keys()
-            and all("/" not in png and isinstance(why, str) for png, why in skipped.items())
+            and all("/" not in png and png.endswith(".png") and f"{folder}/{png}" in sizes
+                    and ktx2.left_out(root / folder / png, why) for png, why in skipped.items())
             and all("/" not in png and png.endswith(".png") and f"{folder}/{png}" in sizes
                     and copy["ktx2"] == f"{png[:-4]}.ktx2" and re.fullmatch("[0-9a-f]{40}", copy["sha1"])
                     and all(type(copy[field]) is int for field in ("bytes", "width", "height"))
