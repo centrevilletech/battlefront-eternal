@@ -1,6 +1,6 @@
 //! Sample the poses bracketing the display clock, independently of packet and draw rates.
 use super::{
-    state::{Action, AimType, Air, Direction, Row, State, TumblePhase},
+    state::{Action, AimType, Air, Direction, Row, Sample, State, TumblePhase},
     Class, Local, Mask,
 };
 use three::{Matrix4, Quaternion, Vector3};
@@ -109,6 +109,92 @@ pub struct ClipFrame<'a> {
     pub shown: f64,
 }
 
+struct Step {
+    side: Direction,
+    elapsed: f64,
+    rate: f64,
+}
+
+#[derive(Default)]
+struct Feet {
+    step: Option<Step>,
+    crouched_since: Option<u32>,
+    /// An action playing on the legs too brings them round to the aim.
+    gathering: bool,
+}
+
+impl Feet {
+    /// How far the feet lie off the aim, the step that brings them back and
+    /// whether it is due. A quicker turn than the steps can follow drags them
+    /// along, or the thighs would wind round under the hips.
+    fn turned(offset: f64) -> (f64, Direction, bool) {
+        let yaw = super::state::wrapped(offset).clamp(-MAX_TRAVEL_TURN, MAX_TRAVEL_TURN);
+        let side = if yaw > 0. { Direction::Right } else { Direction::Left };
+        let turning = yaw > 0.25 * std::f64::consts::FRAC_PI_2
+            || yaw < -0.45 * std::f64::consts::FRAC_PI_2;
+        (yaw, side, turning)
+    }
+
+    /// A shot or reload fired from a stand plays on the legs as well, so no step
+    /// can. They stay where they are until the aim passes the limit, then come
+    /// round under the action.
+    fn hold(&mut self, c: &Class, s: &State, offset: f64, dt: f64) -> Option<f64> {
+        self.step = None;
+        self.crouched_since = None;
+        let (yaw, side, turning) = Self::turned(offset);
+        c.tables.step(&c.animation, s, side)?;
+        if !self.gathering && !turning {
+            return Some(yaw);
+        }
+        let yaw = yaw * (1. - (7.5 * dt).clamp(0., 1.));
+        self.gathering = yaw.abs() > 0.01;
+        Some(yaw)
+    }
+
+    /// At rest aim turns over planted feet. Once the limit is passed the foot
+    /// shuffle turns them a little past that aim, even if aim changes again.
+    fn plant(&mut self, c: &Class, s: &State, sample: &mut Sample, offset: f64, dt: f64) -> Option<f64> {
+        self.gathering = false;
+        let (mut yaw, side, turning) = Self::turned(offset);
+        let step = c.tables.step(&c.animation, s, self.step.as_ref().map_or(side, |t| t.side));
+        if let Some((row, duration)) = step {
+            if let Some(t) = &mut self.step {
+                let left = duration - t.elapsed;
+                if left > 0. {
+                    yaw += t.rate * if dt < left { dt } else { left };
+                }
+                t.elapsed += dt;
+                if t.elapsed + 1e-9 >= duration {
+                    self.step = None;
+                }
+            } else if turning {
+                let rate = (-yaw - yaw.signum() * 0.2) / duration;
+                self.step = Some(Step { side, elapsed: 0., rate });
+            }
+            if let Some(t) = &self.step {
+                sample.motion = row;
+                sample.motion_time = t.elapsed;
+                self.crouched_since = None;
+                return Some(yaw);
+            }
+        } else {
+            self.step = None;
+        }
+        if s.crouch {
+            let start = *self.crouched_since.get_or_insert(s.tick);
+            if s.tick - start > 60 {
+                if let Some(row) = c.tables.kneel(s) {
+                    sample.motion = row;
+                    sample.motion_time = f64::from(s.tick - start - 60) / 60.;
+                }
+            }
+        } else {
+            self.crouched_since = None;
+        }
+        step.map(|_| yaw)
+    }
+}
+
 #[derive(Default)]
 pub struct Player {
     newest: usize,
@@ -128,6 +214,7 @@ pub struct Player {
     phase: f64,
     backward: bool,
     striding: bool,
+    feet: Feet,
     jump_dir: Option<Option<Direction>>,
     jump_count: u32,
     jump_started_tick: u32,
@@ -158,6 +245,7 @@ impl Player {
         self.phase = 0.;
         self.backward = false;
         self.striding = false;
+        self.feet = Feet::default();
         self.jump_dir = None;
         self.jump_count = 0;
         self.jump_started_tick = 0;
@@ -294,7 +382,13 @@ impl Player {
         // standing still takes the gait as soon as the soldier moves.
         let continuing = !sample.combo_action
             && same_action_continues(self.key, s.weapon, sample.action, sample.action_time, self.last_action_time);
-        let upper_action = fresh_upper_action || (continuing && self.upper_action);
+        // Once down on a knee a shot or reload uses only the upper body.
+        let from_knee = s.crouch && sample.action.is_some() && !sample.combo_action
+            && s.action != Action::Death
+            && self.key.is_some_and(|(weapon, motion, _)| {
+                weapon == s.weapon && c.tables.kneel(&self.states[self.newest]) == Some(motion)
+            });
+        let upper_action = fresh_upper_action || (continuing && self.upper_action) || from_knee;
         // Gates every pitch of the body; the torso also needs a gun or an action that aims.
         let aims_gate = s.seat.is_none()
             && s.seat_clip.is_none()
@@ -304,6 +398,19 @@ impl Player {
             && s.action != Action::Death
             && !sample.combo_action;
         let torso_gate = c.tables.aims(s.weapon) || sample.action.is_some_and(|a| a.aims);
+        let planted = if aims_gate && s.air == Air::Ground && s.roll.is_none() && !self.striding && !s.sprint {
+            let offset = previous.map_or(0., |_| {
+                self.steering[self.newest] - (s.yaw - self.states[self.newest].yaw)
+            });
+            if sample.action.is_none() || upper_action {
+                self.feet.plant(c, &s, &mut sample, offset, advance)
+            } else {
+                self.feet.hold(c, &s, offset, advance)
+            }
+        } else {
+            self.feet = Feet::default();
+            None
+        };
         let tumble_spin_q = s
             .tumble
             .filter(|t| t.phase == TumblePhase::Thrown)
@@ -541,7 +648,8 @@ impl Player {
             (turn, turn)
         } else {
             (
-                toward(self.steering[self.newest], travel),
+                planted.filter(|_| !locks_body_yaw)
+                    .unwrap_or_else(|| toward(self.steering[self.newest], travel)),
                 toward(self.body_turn[self.newest], dive),
             )
         };
@@ -1749,6 +1857,13 @@ mod jump_tests {
         let mut clips = Vec::new();
         for (suffix, ys) in [
             ("stand_idle", vec![0., 0.]),
+            ("stand_turnleft", vec![0., 1., 0.]),
+            ("stand_turnright", vec![0., 2., 0.]),
+            ("crouch_idle", vec![0., 0.]),
+            ("crouch_turnleft", vec![0., 3., 0.]),
+            ("crouch_turnright", vec![0., 4., 0.]),
+            ("crouchalert_idle_takeknee", vec![-1., -1.]),
+            ("crouch_shoot", vec![0., 0.]),
             ("jump", vec![1., 2., 3.]),
             ("jump_left", vec![10., 11., 12.]),
             ("jump_right", vec![20., 21., 22.]),
@@ -1808,6 +1923,121 @@ mod jump_tests {
             animation,
             tables,
         }
+    }
+
+    #[test]
+    fn planted_feet_wait_for_each_turn_limit_then_step_past_the_aim() {
+        let class = jump_fixture(false);
+        let mut arena = Arena::new(1, 1).unwrap();
+        let mut pose = arena.slot(0, 1);
+        for crouch in [false, true] {
+            for (sign, limit, step) in [(1., 40.5, "turnleft"), (-1., 22.5, "turnright")] {
+                let mut player = Player::default();
+                let stance = if crouch { "crouch" } else { "stand" };
+                // Aim through the seam at +/- pi, including sparse publications.
+                let start = sign * 3.;
+                let mut show = |tick, degrees: f64, motion: &str, foot: f64| {
+                    let yaw = start + sign * degrees.to_radians();
+                    let s = State { tick, yaw: yaw.sin().atan2(yaw.cos()), crouch, ..State::default() };
+                    player.publish(&class, s, &mut pose);
+                    player.place_at(&class, tick.into(), false, &mut pose);
+                    assert_eq!(player.clip_at(&class, tick.into()).unwrap().name, format!("{stance}_{motion}"));
+                    let expected = start + sign * foot;
+                    let m = pose.world[0].elements;
+                    assert!((m[8] - expected.sin()).abs() < 1e-6 && (m[10] - expected.cos()).abs() < 1e-6);
+                };
+                show(0, 0., "idle", 0.);
+                show(3, limit - 0.1, "idle", 0.);
+                let angle = limit + 0.1;
+                show(6, angle, step, 0.);
+                // Two frame intervals at 4 fps. A further small aim adjustment cannot retarget this step.
+                let span = angle.to_radians() + 0.2;
+                show(21, angle + 5., step, span / 2.);
+                show(36, angle + 5., "idle", span);
+            }
+        }
+    }
+
+    #[test]
+    fn a_turn_quicker_than_the_steps_drags_the_feet_along() {
+        let class = jump_fixture(false);
+        let mut arena = Arena::new(1, 1).unwrap();
+        let mut pose = arena.slot(0, 1);
+        for side in [-1., 1.] {
+            let mut player = Player::default();
+            let mut feet = |tick, degrees: f64| {
+                let s = State { tick, yaw: (side * degrees).to_radians(), ..State::default() };
+                player.publish(&class, s, &mut pose);
+                player.place_at(&class, tick.into(), false, &mut pose);
+                let m = pose.world[0].elements;
+                side * m[8].atan2(m[10]).to_degrees()
+            };
+            assert!(feet(0, 0.).abs() < 1e-6);
+            assert!((feet(3, 170.) - 98.).abs() < 1e-6);
+            // The step still ends a little past the aim it started from.
+            let end = 170. + 0.2_f64.to_degrees();
+            assert!(((feet(33, 170.) - end + 180.).rem_euclid(360.) - 180.).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_shot_over_planted_feet_leaves_them_until_the_aim_passes_the_limit() {
+        let class = jump_fixture(false);
+        let mut arena = Arena::new(1, 1).unwrap();
+        let mut pose = arena.slot(0, 1);
+        let mut player = Player::default();
+        let mut feet = |tick, degrees: f64, action| {
+            let s = State { tick, yaw: degrees.to_radians(), crouch: true, action, ..State::default() };
+            player.publish(&class, s, &mut pose);
+            player.place_at(&class, tick.into(), false, &mut pose);
+            let m = pose.world[0].elements;
+            m[8].atan2(m[10]).to_degrees()
+        };
+        assert!(feet(0, 0., Action::None).abs() < 1e-6);
+        assert!(feet(3, 30., Action::None).abs() < 1e-6);
+        for tick in [6, 9, 12] {
+            assert!(feet(tick, 30., Action::Fire).abs() < 1e-6, "{tick}");
+        }
+        assert!(feet(15, 35., Action::None).abs() < 1e-6);
+        // Past the limit they come round under the shots, and stay with the aim they reached.
+        assert!((feet(18, 45., Action::Fire) - 16.875).abs() < 1e-6);
+        assert!((feet(21, 45., Action::Fire) - 27.421_875).abs() < 1e-6);
+        assert!((feet(81, 45., Action::Fire) - 45.).abs() < 1e-6);
+        assert!((feet(84, 50., Action::Fire) - 45.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn planted_crouch_takes_a_knee_until_a_step_stride_or_cut() {
+        let class = jump_fixture(false);
+        let mut arena = Arena::new(1, 1).unwrap();
+        let mut pose = arena.slot(0, 1);
+        let mut player = Player::default();
+        let mut show = |tick, yaw, action, speed, cut| {
+            let s = State {
+                tick, yaw, action, crouch: true, alert: true, velocity: [0., 0., speed],
+                discontinuity: cut, position: [f64::from(u8::from(cut)), 0., 0.], ..State::default()
+            };
+            player.publish(&class, s, &mut pose);
+            let frame = player.clip_at(&class, tick.into()).unwrap();
+            (frame.name, frame.action)
+        };
+        let idle = "crouch_idle";
+        let kneel = "crouchalert_idle_takeknee";
+        let none = Action::None;
+        for t in 0..=60 {
+            assert_eq!(show(t, f64::from(t) * 0.003, none, 0., false).0, idle);
+        }
+        assert_eq!(show(63, 0.2, none, 0., false).0, kneel);
+        assert_eq!(show(66, 0.2, Action::Fire, 0., false), (kneel, "crouch_shoot"));
+        assert_eq!(show(90, 0.2, none, 0., false).0, kneel);
+        assert_eq!(show(93, 0.9, none, 0., false).0, "crouch_turnleft");
+        assert_eq!(show(123, 0.9, none, 0., false).0, idle);
+        assert_eq!(show(160, 0.9, none, 0., false).0, idle);
+        assert_eq!(show(190, 0.9, none, 0., false).0, kneel);
+        show(191, 0.9, none, 2., false);
+        assert_eq!(show(192, 0.9, none, 0., false).0, idle);
+        assert_eq!(show(260, 0.9, none, 0., false).0, kneel);
+        assert_eq!(show(261, -1., none, 0., true).0, idle);
     }
 
     #[test]
@@ -3110,8 +3340,12 @@ mod jump_tests {
             "stand_shoot_full",
             "fall",
             "standalert_idle_full",
+            "crouch_idle_full",
+            "crouchalert_idle_full",
+            "crouch_idle_takeknee_lower",
         ] {
-            let tracks = if suffix == "stand_walkforward_full" {
+            let with_legs = matches!(suffix, "stand_walkforward_full" | "crouch_idle_takeknee_lower");
+            let tracks = if with_legs {
                 vec![rib.clone(), wep.clone(), thigh.clone()]
             } else {
                 vec![rib.clone(), wep.clone()]
@@ -3129,7 +3363,7 @@ mod jump_tests {
             for _ in 0..2 {
                 samples.extend([0f32, 0., 0., 1., 0., -0.05, 0.45]);
             }
-            if suffix == "stand_walkforward_full" {
+            if with_legs {
                 // Moving leg track so gait admission treats stand_walkforward as a stride clip.
                 samples.extend([0f32, 0., 0., 1., 0., -0.1, 0.0]);
                 samples.extend([0f32, 0., 0., 1., 0., -0.1, 0.05]);
@@ -3201,6 +3435,32 @@ mod jump_tests {
             model: String::new(),
             animation,
             tables,
+        }
+    }
+
+    #[test]
+    fn planted_knee_borrows_the_current_arms_and_missing_steps_leave_aim_free() {
+        let class = aim_modes_fixture(true, false);
+        let rig = &class.animation.rig;
+        let mut arena = Arena::new(1, rig.joints.len()).unwrap();
+        let mut pose = arena.slot(0, rig.joints.len());
+        let mut player = Player::default();
+        for tick in 0..=90 {
+            let s = State {
+                tick, yaw: f64::from(tick) / 60., crouch: true, alert: tick >= 75,
+                ..State::default()
+            };
+            player.publish(&class, s, &mut pose);
+            if tick > 60 {
+                let (_, motion, _) = player.key.unwrap();
+                assert_eq!(class.tables.clip_name(motion.lower.unwrap()), "crouch_idle_takeknee");
+                let expected = if s.alert { "crouchalert_idle" } else { "crouch_idle" };
+                assert_eq!(class.tables.clip_name(motion.upper.unwrap()), expected);
+                assert!(motion.inherited_gait);
+            }
+            player.place_at(&class, tick.into(), false, &mut pose);
+            let hips = pose.world[rig.joint("bone_pelvis").unwrap()].elements;
+            assert!((hips[8].atan2(hips[10]) - s.yaw).abs() < 1e-6);
         }
     }
 
