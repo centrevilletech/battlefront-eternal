@@ -704,6 +704,35 @@ in `.prepare.json`), says a game file is probably missing, changed or
 damaged, and points to Steam's and GOG Galaxy's repair, TRY AGAIN and
 CHOOSE FOLDER.
 
+### Playing before everything is finished
+
+A first preparation opens the menus as soon as the first game's maps,
+armies and menus are made (the core steps). The menus then prepare the
+second game's core, and after it the optional steps of both: Enhanced
+sound, the compressed textures, the scenery extras of Battlefront II. The
+main menu's update line shows it (PREPARING ..., ENHANCED SOUND: 12%,
+FINISHING UP). Until a battle's Enhanced sound is there, that battle plays
+the original sound.
+
+- The work runs at a low priority and only in the menus. A battle, its
+  loading, MODS, YOUR GAME CONTENT, a server hosted on this computer and an
+  update that is starting stop its tools. Every finished step is kept and the
+  menus go on from there, also after the game was closed.
+- A small computer finishes everything first and opens the menus after it,
+  with PLAY NOW on the preparing screen once the core is done. Small is two
+  cores or fewer, or 6 GiB of memory or less (or the limit the app runs in),
+  as the installation check reports it (`memory`). A computer whose memory is
+  unknown counts as small.
+- FINISH ENHANCED SOUND in YOUR GAME CONTENT finishes the optional work on
+  the preparing screen in one go.
+- An update of a finished library runs in full before the menus, as before.
+  A library that still had optional work to do gets its core updated first,
+  with its progress shown, and the rest in the menus. A second game that
+  already played is updated before the menus too.
+- A background run that fails is told once and tried again at the next
+  launch. Another game's work goes on. A folder still in use by tools that
+  are just closing is tried again for a minute.
+
 ### Managing prepared content (YOUR GAME CONTENT)
 
 **YOUR GAME CONTENT** is always reachable from **GAME CONTENT** on the main menu
@@ -736,7 +765,8 @@ thread (`rust/bfe-desktop/src/reprepare.rs`):
 - **ADD ENHANCED SOUND** appears whenever a playable game was prepared without
   Enhanced sound (turned off on first run or left out after repeated memory
   stops). It clears any saved `sound-stage.json` width record, enables
-  `enhancedSound` and runs only the missing sound steps in place.
+  `enhancedSound` and runs only the missing sound steps in place. While the
+  menus are still making that sound it reads **FINISH ENHANCED SOUND**.
 - **PREPARE 2004 AGAIN**, **PREPARE 2005 AGAIN** and **PREPARE BOTH AGAIN**
   show a confirmation screen before writing anything: what will be rebuilt, the
   pace-adjusted time estimate, the peak disk space needed alongside the drive's
