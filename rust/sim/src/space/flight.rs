@@ -2401,7 +2401,11 @@ impl SpaceFighter {
             }
             let at = [self.position[0] + dir[0] * reach, deck, self.position[2] + dir[2] * reach];
             let down = Ray { ox: at[0], oy: deck + EXIT_DECK_ABOVE, oz: at[2], dx: 0.0, dy: -1.0, dz: 0.0 };
-            let Some(floor) = collision.ray_hit(collision_world as u32, down, EXIT_DECK_ABOVE + below, ignore)
+            let reach = EXIT_DECK_ABOVE + below;
+            if !landed && collision.fixed_ray_hit(collision_world as u32, down, reach).is_none() {
+                continue;
+            }
+            let Some(floor) = collision.ray_hit(collision_world as u32, down, reach, ignore)
                 .filter(|(code, h)| *code != MISS && h.py.is_finite())
                 .map(|(_, h)| h.py)
             else {
@@ -2425,8 +2429,8 @@ impl SpaceFighter {
         let lowest = zone.floor_y.map_or(bottom, |y| v8math::min(y, bottom)) - EXIT_DECK_BELOW;
         let [ox, oy, oz] = self.position;
         let down = Ray { ox, oy, oz, dx: 0.0, dy: -1.0, dz: 0.0 };
-        let ignore = self.kernel_body.map_or(-1, |k| k as i32);
-        collision.ray_hit(collision_world as u32, down, oy - lowest, ignore)
+        // Moving hulls are no deck, and prediction need not have them.
+        collision.fixed_ray_hit(collision_world as u32, down, oy - lowest)
             .filter(|(code, h)| *code != MISS && h.py.is_finite())
             .map(|(_, h)| (h.py, lowest))
     }
@@ -5871,6 +5875,26 @@ mod tests {
             let notice = craft.step_tick(1.0 / 60.0, &profile, &pad, &bounds, &mut coll, world, &mut flags);
             assert_eq!((notice.dismounted_pilot.is_some(), craft.pilot.is_none()), (leaves, leaves), "at {y}");
         }
+    }
+
+    #[test]
+    fn a_passing_craft_cannot_supply_a_missing_hangar_deck() {
+        let (mut coll, world, bounds, _) = synthetic_world();
+        let (mut craft, _, _) = test_gunship("{}", true);
+        craft.kernel_body = None;
+        craft.position = [0., 8., 0.];
+        let (lo, hi) = ([-5., -1., -5.], [5., 0., 5.]);
+        let tree = install_bounds_box_tree(&mut coll, lo, hi);
+        let body = coll.body_new(tree, 1) as u32;
+        let hull = &mut coll.state.bodies[body as usize];
+        hull.bounds = [-5., -1., -5., 5., 0., 5.];
+        hull.matrix = Matrix4::default().elements;
+        hull.inverse = hull.matrix;
+        coll.state.worlds[world].order.push(body);
+        coll.state.worlds[world].version += 1;
+        coll.enable_body(body, true);
+        assert!(coll.ray_hit(world as u32, Ray { ox: 0., oy: 8., oz: 0., dx: 0., dy: -1., dz: 0. }, 10., -1).is_some());
+        assert!(craft.hangar_deck_below(&bounds, &mut coll, world).is_none());
     }
 
     // An empty craft parked off its own pad (its hull may reach over the next

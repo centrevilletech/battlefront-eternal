@@ -1106,8 +1106,15 @@ impl CollisionOwner {
         self.ray_hit_masked(id, ray, far, ignore, bfe_content::collision::mask::ALL)
     }
     pub fn ray_hit_masked(&mut self,id:u32,ray:Ray,far:f64,ignore:i32,category:u8)->Option<(i32,Hit)>{
+        self.cast_hit(id,ray,far,ignore,category,false)
+    }
+    /// A support query against the map and its fixed bodies only.
+    pub(crate) fn fixed_ray_hit(&mut self, id: u32, ray: Ray, far: f64) -> Option<(i32, Hit)> {
+        self.cast_hit(id, ray, far, -1, bfe_content::collision::mask::ALL, true)
+    }
+    fn cast_hit(&mut self,id:u32,ray:Ray,far:f64,ignore:i32,category:u8,static_only:bool)->Option<(i32,Hit)>{
         if id as usize>=self.state.worlds.len(){return None;}
-        let n=broad::world_candidates_near_into(&mut self.state,id as usize,&ray,far,ignore as i64,false,false,&mut self.candidates).min(MAX_BODIES);
+        let n=broad::world_candidates_near_into(&mut self.state,id as usize,&ray,far,ignore as i64,static_only,false,&mut self.candidates).min(MAX_BODIES);
         // Candidate indices are places in the live order. Enabled flags are
         // indexed by kernel, including bodies parked outside that order.
         let order = &self.state.worlds[id as usize].order;
