@@ -536,18 +536,22 @@ fn vote_reaches_playing_and_sitting_clients_and_follows_one_match() {
         client.lobby.voting.ballot.as_mut().unwrap().activate(set, slot, &mut client.endpoint);
     };
     wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 0);
-    receiver.voting.ballot.as_mut().unwrap().activate(1, OTHER, &mut player);
+    // Leave the playing client unanswered during the reconnect so its
+    // handshake need not fit in the short change-of-mind interval.
     second(&mut sitting, 1, OTHER);
-    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 2);
-    second(&mut sitting, 1, ABSTAIN);
     wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 1);
+    second(&mut sitting, 1, ABSTAIN);
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 0);
     second(&mut sitting, 1, OTHER);
-    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 2);
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 1);
     // Replacing the same signed identity cannot inherit a vote.
     drop(sitting);
     let mut sitting = join();
-    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 1);
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 0);
     assert_eq!(sitting.client.lobby.voting.ballot.as_ref().unwrap().counts.yours, Choice::Abstain);
+    receiver.voting.ballot.as_mut().unwrap().activate(1, OTHER, &mut player);
+    second(&mut sitting, 1, OTHER);
+    wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 2);
     // The fresh set gets a full clock even though everybody answered the first one.
     let start = first.udp.lock().unwrap().now_ms();
     let mut poll = Poll::start(&round, 2, Offer { refreshes: 0, ..offer }, start);

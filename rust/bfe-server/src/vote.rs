@@ -15,7 +15,7 @@ pub(crate) fn participants(udp: &UdpGameServer) -> Vec<String> {
 /// Count the same authenticated connections as the ballot, including those
 /// sitting out of this map. Do not wait for a closing session or a bot.
 pub fn has_voters(udp: &UdpGameServer) -> bool {
-    participants(udp).iter().any(|id| !udp.peers[id].session.closed)
+    udp.peers.values().any(|peer| !peer.session.closed)
 }
 
 struct Window {
@@ -233,6 +233,10 @@ mod tests {
         assert_eq!(click("round", 2, 3, Choice::Other, 20.), Choice::Other);
         assert_eq!(click("round", 2, 4, Choice::Abstain, 21.), Choice::Abstain);
         assert_eq!(click("round", 2, 5, first, f64::from(VOTE_MS)), Choice::Abstain);
+        session.vote.ends = 2_100.;
+        let late = Cast { round: "round".into(), set: 2, serial: 5, choice: first };
+        session.vote.cast(late, 2_100.);
+        assert_eq!(session.vote.serial, 4, "the shortened deadline also rejects late input");
         let replacement = GameSessionState::new("one".into(), 22.);
         assert!(replacement.vote.window.is_none());
     }

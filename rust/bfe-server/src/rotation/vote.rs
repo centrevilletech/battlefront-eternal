@@ -227,48 +227,6 @@ impl Voting {
         if config.map_vote == MapVote::Off {
             return Some(Decision::Scheduled);
         }
-        // An empty room needs neither a ballot nor the end-table delay.
-        // Keep a result that has already been announced if everyone leaves.
-        if self.election.as_ref().is_none_or(|e| e.winner.is_none())
-            && !has_voters(&*self.udp.lock().ok()?)
-        {
-            let len = config.rotation.len();
-            if len == 0 {
-                return Some(Decision::Scheduled);
-            }
-            return Some(Decision::Selected(super::present_from(config, (rotation.index + 1) % len)));
-        }
-        let round = &self.round;
-        if self.election.is_none() {
-            if self.reveal.is_none() {
-                let mods = config.mods_path();
-                let Some(deck) = Deck::new(config, rotation.index, |entry| {
-                    entry_has_content_with(&config.data, &mods, entry, &config.ai)
-                }) else {
-                    return Some(Decision::Scheduled);
-                };
-                let reveal = if self.family == bfe_family::GameFamily::Swbf2 {
-                    8_600
-                } else {
-                    0
-                };
-                self.reveal = Some((now + Duration::from_millis(reveal), deck));
-            }
-            if self.reveal.as_ref().is_some_and(|(at, _)| now < *at) {
-                return None;
-            }
-            let (_, mut deck) = self.reveal.take()?;
-            let offer = deck.deal();
-            let clock = self.udp.lock().ok()?.now_ms();
-            let poll = Poll::start(round, deck.set, offer, clock);
-            self.election = Some(Election {
-                deck,
-                poll,
-                winner: None,
-            });
-        }
-        let Election { deck, poll, winner } = self.election.as_mut()?;
-        let votes = poll.sync(&mut *self.udp.lock().ok()?);
         let playable = |entry: &Entry| {
             let battle = &config.rotation[entry.index];
             let mods = config.mods_path();
@@ -291,6 +249,47 @@ impl Voting {
             query == entry.card.battle
                 && (checked.fingerprint.is_some() || battle_digest(&checked.root, checked.family, &query).is_ok())
         };
+        let round = &self.round;
+        if self.election.is_none() && self.reveal.is_none() {
+            let mods = config.mods_path();
+            let Some(deck) = Deck::new(config, rotation.index, |entry| {
+                entry_has_content_with(&config.data, &mods, entry, &config.ai)
+            }) else {
+                return Some(Decision::Scheduled);
+            };
+            let delay = if self.family == bfe_family::GameFamily::Swbf2 {
+                8_600
+            } else {
+                0
+            };
+            self.reveal = Some((now + Duration::from_millis(delay), deck));
+        }
+        // Skip the vote and result delay when nobody can vote, but still
+        // validate the scheduled map. Keep a winner already announced.
+        if self.election.as_ref().is_none_or(|e| e.winner.is_none())
+            && !has_voters(&*self.udp.lock().ok()?)
+        {
+            let deck = self.election.as_ref().map(|e| &e.deck)
+                .or_else(|| self.reveal.as_ref().map(|(_, deck)| deck))?;
+            return Some(deck.resolve(Choice::Abstain, playable)
+                .map_or(Decision::Scheduled, |entry| Decision::Selected(entry.index)));
+        }
+        if self.election.is_none() {
+            if self.reveal.as_ref().is_some_and(|(at, _)| now < *at) {
+                return None;
+            }
+            let (_, mut deck) = self.reveal.take()?;
+            let offer = deck.deal();
+            let clock = self.udp.lock().ok()?.now_ms();
+            let poll = Poll::start(round, deck.set, offer, clock);
+            self.election = Some(Election {
+                deck,
+                poll,
+                winner: None,
+            });
+        }
+        let Election { deck, poll, winner } = self.election.as_mut()?;
+        let votes = poll.sync(&mut *self.udp.lock().ok()?);
         let entry = if let Some((index, until)) = *winner {
             if now < until {
                 return None;
@@ -366,13 +365,23 @@ mod tests {
         )
         .unwrap();
         let mut rotation = Rotation::default();
-        let mut vote = Voting::new(&local);
         // Bots alone never open a vote, even before the 2005 result fade.
         for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            let mut vote = Voting::new(&local);
             vote.family = family;
             assert!(matches!(vote.advance(&config, &rotation, Instant::now()), Some(Decision::Selected(1))));
-            assert!(vote.reveal.is_none() && vote.election.is_none());
+            assert!(vote.election.is_none());
         }
+        // Presence alone is insufficient. A broken scheduled map still
+        // exists on disk but cannot win by default in an empty room.
+        let map = later.join("maps/yard/map.json");
+        let original = std::fs::read(&map).unwrap();
+        std::fs::write(&map, b"{").unwrap();
+        assert!(entry_has_content_with(&config.data, &config.mods_path(), &config.rotation[1], &config.ai));
+        let mut empty = Voting::new(&local);
+        assert!(matches!(empty.advance(&config, &rotation, Instant::now()), Some(Decision::Selected(0))));
+        std::fs::write(map, original).unwrap();
+        let mut vote = Voting::new(&local);
         // A result already announced before the last player left is still
         // checked at the end of its reveal, just as for a populated room.
         let mut deck = Deck::new(&config, 0, |_| true).unwrap();
