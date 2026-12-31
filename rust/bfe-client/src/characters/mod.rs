@@ -1797,12 +1797,12 @@ impl Characters {
         let state = s.actor.state_at(clock_of(self.ahead, self.shown, s.id));
         Some(s.feet(&state))
     }
-    /// Heights above the displayed body origin, even when first person hides the body.
-    /// A rig without both feet uses the distance-based detector instead.
+    /// Heights above the displayed body origin. The player's own body in first person has none,
+    /// as in the 2005 game: he steps by distance then, and so does a rig without both feet.
     pub(crate) fn foot_heights(&mut self, id: (u32, u32)) -> Option<[f64; 2]> {
         let &i = self.leases.get(&id)?;
         let slot = &mut self.slots[i];
-        if slot.id != Some(id) || slot.seat.is_some() || slot.leaving.is_some() {
+        if self.hidden_own == Some(id) || slot.id != Some(id) || slot.seat.is_some() || slot.leaving.is_some() {
             return None;
         }
         let model = &self.models[slot.model];
@@ -3201,14 +3201,15 @@ mod thrown_tests {
     }
 
     #[test]
-    fn foot_heights_follow_the_body_above_the_ground_in_first_person_too() {
+    fn foot_heights_follow_the_shown_body_and_first_person_has_none() {
         let (mut chars, id) = flag_carrier();
-        chars.hidden_own = Some(id);
         chars.publish(id, 0, State { position: [5., 12., -2.], tick: 5, ..State::default() });
         chars.shown = 5.;
         let [left, right] = chars.foot_heights(id).unwrap();
         assert!((left - 0.1).abs() < 1e-5 && (right - 0.3).abs() < 1e-5, "{left} {right}");
         assert!(chars.foot_heights((id.0, id.1 + 1)).is_none());
+        chars.hidden_own = Some(id);
+        assert!(chars.foot_heights(id).is_none());
     }
 
     #[test]

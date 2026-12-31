@@ -908,8 +908,9 @@ The 2004 control path, mixer, and movie muting are unchanged.
   The result screen stops battle loops and script music while the victory
   or defeat track plays. A draw has no result track.
 - **Footsteps.** The player, other players and bots use the heights of the
-  two feet on their animated bodies, including the player's hidden body in
-  first person. Each soldier keeps a separate stride and surface. A missing
+  two feet on their animated bodies. In first person the player steps by the
+  distance travelled, as in the original game. Each soldier keeps a separate
+  stride and surface. A missing
   pose or a rig without both feet falls back to distance travelled. A
   craft's crew makes no steps. Steps
   follow the soldier's position and the sound's own distance limit.
