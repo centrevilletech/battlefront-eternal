@@ -1,7 +1,7 @@
-//! The work a PLAY NOW left for later: the optional steps (the Enhanced sound, the 2004 textures)
+//! Work left after a fresh preparation or PLAY NOW: optional sound, scenery and textures
 //! and, when the player chose both games, the second game's whole preparation.
 //!
-//! PLAY NOW records the finished core as complete and leaves the optional steps out; the record
+//! The foreground records the finished core as complete and leaves the optional steps out. The record
 //! here ([`FILE`] in the user data folder) says which games of which content folder still have
 //! them to do, and which games were queued after the one running ([`queue_game`]). While the
 //! player is in the menus, the menu runs those preparations in the background at a low priority
@@ -13,7 +13,7 @@
 //! closed mid-way) only records the core again ([`pending_for`], `PrepQueue::deferring`), and a
 //! queued game is not started in the foreground by itself ([`queued_for`]): the game opens in
 //! seconds and the menu carries on. A stage that was far too slow on this computer
-//! (`sound_stage::was_slow`) is not started by itself again; YOUR GAME CONTENT still adds it.
+//! (`sound_stage::peek`) is not started by itself again. YOUR GAME CONTENT still adds it.
 
 use bfe_desktop::prepare::{PrepareSession, PrepareSnapshot};
 use bfe_family::GameFamily;
@@ -138,7 +138,7 @@ pub fn anything_left(user_data: &Path, content: &Path) -> bool {
     !pending(user_data, content).is_empty() || !queued(user_data, content).is_empty()
 }
 
-/// PLAY NOW left the optional work of `family` in `content` for later.
+/// Leave the optional work of `family` in `content` for later.
 pub fn remember(user_data: &Path, content: &Path, family: GameFamily) {
     let mut record = record_for(user_data, content);
     if !record.families.iter().any(|f| f == family.as_str()) {
@@ -147,7 +147,7 @@ pub fn remember(user_data: &Path, content: &Path, family: GameFamily) {
     write(user_data, &record);
 }
 
-/// PLAY NOW left `family` (from the copy at `game`) to be prepared whole in the background.
+/// Leave `family` (from the copy at `game`) to be prepared in the background.
 pub fn queue_game(user_data: &Path, content: &Path, family: GameFamily, game: &Path) {
     let mut record = record_for(user_data, content);
     record.games.retain(|q| q.family != family.as_str());
@@ -535,10 +535,43 @@ pub fn attached_tried(user_data: &Path, content: &Path, generation: Option<u32>)
     write(user_data, &record);
 }
 
+/// A queued game needs its core first. Optional runs keep the core playable and respect
+/// both the current sound preference and any interrupted sound stage's backoff.
+pub fn configure(options: &mut bfe_desktop::prepare::PrepareSpawnOptions, user_data: &Path, whole: bool) -> super::sound_stage::Mark {
+    use super::sound_stage::{self, Next};
+    options.env.insert("BFE_LOW_PRIORITY".into(), "1".into());
+    if whole {
+        options.env.insert("BFE_DEFER_EXTRAS".into(), "1".into());
+        return sound_stage::Mark::default();
+    }
+    options.env.insert("BFE_KEEP_COMPLETE".into(), "1".into());
+    if options.enhanced_sound {
+        match sound_stage::peek(user_data) {
+            Next::Width(width) => {
+                if width < 1. {
+                    options.env.insert(sound_stage::WIDTH_ENV.into(), width.to_string());
+                }
+                return sound_stage::Mark::new(user_data, width);
+            }
+            Next::LeaveOut | Next::TooSlow => options.enhanced_sound = false,
+        }
+    }
+    sound_stage::Mark::default()
+}
+
+fn optional_note(snapshot: &PrepareSnapshot) -> String {
+    let sound = snapshot.steps.iter().any(|s| s.status == "running" && (s.id.starts_with("audio:") || s.id == "sound:enhanced"));
+    let what = if sound { "ENHANCED SOUND" } else { "FINISHING UP" };
+    // Final checks and receipt writing can outlast the last reported step.
+    let share = optional_share(snapshot).min(0.99);
+    if share > 0. { format!("{what}: {}%", (share * 100.).floor() as u32) } else { what.to_string() }
+}
+
 /// A background run owned by the menu: the optional work of a game, or a queued game's whole
 /// preparation (`whole`). Dropping it stops the tools.
 pub struct Later {
     pub session: PrepareSession,
+    pub sound: super::sound_stage::Mark,
     pub latest: PrepareSnapshot,
     pub family: GameFamily,
     pub content: PathBuf,
@@ -556,20 +589,14 @@ impl Later {
             let share = self.latest.percent.clamp(0., 0.99);
             return if share > 0. { format!("PREPARING {name}: {}%", (share * 100.).floor() as u32) } else { format!("PREPARING {name}") };
         }
-        // The Enhanced sound, the 2004 textures or both: one plain word for whichever is left.
-        let what = "FINISHING UP";
-        let share = optional_share(&self.latest);
-        if share > 0. {
-            format!("{what}: {}%", (share * 100.).floor() as u32)
-        } else {
-            what.to_string()
-        }
+        optional_note(&self.latest)
     }
 
     /// Takes the session's news; `Some(true)` once it finished complete, `Some(false)` once it
     /// ended otherwise (its tools have exited either way).
     pub fn poll(&mut self) -> Option<bool> {
         while let Ok(snapshot) = self.session.events.try_recv() {
+            self.sound.started(&snapshot.steps);
             self.latest = snapshot;
             self.heard = std::time::Instant::now();
         }
@@ -581,6 +608,18 @@ impl Later {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_banner_waits_for_sound_verification_and_the_final_receipt() {
+        let mut snap = bfe_desktop::prepare::create_snapshot();
+        let step = |key, status| serde_json::from_value(serde_json::json!({
+            "key": key, "phase": "extra", "status": status, "label": key
+        })).unwrap();
+        snap.steps = vec![step("textures", "off"), step("audio:tat1", "done"), step("sound:enhanced", "running")];
+        assert_eq!(optional_note(&snap), "ENHANCED SOUND: 50%");
+        snap.steps[2].status = "done".into();
+        assert_eq!(optional_note(&snap), "FINISHING UP: 99%");
+    }
 
     #[test]
     fn a_record_is_about_its_folder_however_the_system_spells_it() {

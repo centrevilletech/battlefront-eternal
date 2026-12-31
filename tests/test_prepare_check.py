@@ -380,6 +380,9 @@ class RunTests(unittest.TestCase):
         self.ran = []
         self.planned = []  # the battles each --plan-streams run named
         self.events = []
+        warmer = mock.patch.object(prepare, "prewarm_sound")
+        self.warm = warmer.start()
+        self.addCleanup(warmer.stop)
         for name, value in (("GAME", self.install.game), ("PUBLIC", self.out), ("run_tool", self.tool), ("emit", self.emit),
                             ("ffmpeg_ok", lambda: True), ("ktx_ok", lambda: True), ("has_modules", lambda *_: True)):
             patcher = mock.patch.object(prepare, name, value)
@@ -507,8 +510,31 @@ class RunTests(unittest.TestCase):
         self.assertTrue((self.out / "maps" / "abc1" / "map.json").exists())
         self.assertEqual(state["failed"], [])
 
+    def test_desktop_core_plan_defers_only_extras_and_the_menu_resumes_them_once(self):
+        with mock.patch.dict(os.environ, BFE_DEFER_EXTRAS="1"):
+            code, state = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertTrue(state["complete"])
+        self.assertFalse(state["extras"]["enhancedSound"])
+        self.assertIn("map:geo1", state["done"])
+        self.assertNotIn("textures", state["done"])
+        self.warm.assert_not_called()
+        plans = [event["steps"] for event in self.events if event["event"] == "plan"]
+        self.assertEqual(len(plans), 2)
+        for plan in plans:
+            self.assertEqual({s.get("status") for s in plan if s["key"].startswith(("audio:", "textures"))}, {"off"})
+        with mock.patch.dict(os.environ, BFE_KEEP_COMPLETE="1"):
+            code, state = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertTrue(state["complete"] and state["extras"]["enhancedSound"])
+        self.assertIn("textures", state["done"])
+        self.assertNotIn("map:geo1", self.ran)
+        self.warm.assert_called_once_with()
+        self.assertFalse((self.out / ".locks" / "pycache").exists())
+
     def test_enhanced_sound_left_out_by_choice_is_complete_and_can_be_added_later(self):
         _, state = self.run_main("--no-enhanced-sound")
+        self.warm.assert_not_called()
         self.assertEqual((state["complete"], state["failed"], state["skipped"]), (True, [], []))
         self.assertEqual(state["extras"], {"enhancedSound": False, "soundSteps": 3})
         self.assertFalse([key for key in state["done"] if key.startswith("audio:")])

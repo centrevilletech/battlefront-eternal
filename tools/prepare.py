@@ -1867,15 +1867,19 @@ def prepare_all(args, *, stream_session=None):
         # The plan itself says which steps an earlier run left done: a run that continues or updates
         # a library would else show every step as still to do until the catalog step has run. The
         # steps a later decision of this run can send round again are left unsaid.
-        def kept(key):
-            return (key not in ("catalog", "catalog-update", "environment", "textures")
-                    and state.done(key) and not needs_output_repair(key))
+        def planned_status(key, phase):
+            if (key not in ("catalog", "catalog-update", "environment", "textures")
+                    and state.done(key) and not needs_output_repair(key)):
+                return {"status": "done", "cached": True}
+            # The first plan lasts through catalog extraction. Don't count deferred work
+            # in its ETA while waiting for the second plan's individual step events.
+            return {"status": "off"} if phase == "extra" and deferring_extras() else {}
 
         # The sound upkeep the run ends with is in the plan from its start: the time left counts it.
         upkeep = planned_sound_upkeep(args, steps)
         emit("plan", total=sum(item[3] for item in steps) + sum(row["weight"] for row in upkeep), steps=[
             {"key": k, "phase": p, "label": l, "weight": w, "available": a,
-             **({"status": "done", "cached": True} if kept(k) else {})} for k, p, l, w, a, *_ in steps] + upkeep)
+             **planned_status(k, p)} for k, p, l, w, a, *_ in steps] + upkeep)
 
         def runnable(item):
             key, phase, label, weight, available, *_ = item

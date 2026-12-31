@@ -1264,10 +1264,7 @@ impl StandaloneWindowApp {
         }
     }
 
-    /// Cancels an active content preparation subprocess, deletes any staging
-    /// folder so the existing library remains playable, and returns to YOUR
-    /// GAME CONTENT or the Main Menu.
-    /// The optional work PLAY NOW left for later ([`optional_later`]): runs at a low priority while
+    /// Work left after a fresh preparation or PLAY NOW ([`optional_later`]) runs at a low priority while
     /// the player is in the menus, stops when they leave them (a battle, a replay, the start-up
     /// screens), and is told on the main menu's update line.
     fn step_optional_later(&mut self) {
@@ -1304,9 +1301,7 @@ impl StandaloneWindowApp {
                 if quiet >= first_run::STALL_SECONDS {
                     later.session.note(&format!("no progress reported for {quiet:.0} s: stopped; not started by itself again"));
                     eprintln!("optional work: {} reported nothing for {quiet:.0} s; stopped", later.family.as_str());
-                    if later.latest.steps.iter().any(|s| s.id.starts_with("audio:") && s.status == "running") {
-                        sound_stage::record_slow(&self.settings.paths.user_data);
-                    }
+                    later.sound.slow(&later.latest.steps);
                     self.later = None;
                     self.later_resting = true;
                 }
@@ -1386,19 +1381,13 @@ impl StandaloneWindowApp {
             (family, game, false)
         };
         let mut options = first_run::options_for(family, &game, &content, &self.settings, false);
-        // A sound stage that was far too slow here is not tried again by itself; the rest of the
-        // optional work (the 2004 textures) still is.
-        if !whole && sound_stage::was_slow(&user_data) {
-            options.enhanced_sound = false;
-        }
-        options.env.insert("BFE_LOW_PRIORITY".into(), "1".into());
-        options.env.insert(if whole { "BFE_DEFER_EXTRAS" } else { "BFE_KEEP_COMPLETE" }.into(), "1".into());
+        let sound = optional_later::configure(&mut options, &user_data, whole);
         let log = self.settings.paths.prepare_log_file.with_file_name(optional_later::LOG);
         match bfe_desktop::prepare::PrepareSession::start_with_timings(options, None, Some(log)) {
             Ok(session) => {
                 eprintln!("optional work: {} continues in the background{}", family.as_str(), if whole { " (whole game)" } else { "" });
                 let latest = bfe_desktop::prepare::create_snapshot();
-                self.later = Some(optional_later::Later { session, latest, family, content, heard: Instant::now(), whole });
+                self.later = Some(optional_later::Later { session, sound, latest, family, content, heard: Instant::now(), whole });
             }
             Err(error) => {
                 eprintln!("optional work: {} could not start: {error}", family.as_str());
@@ -3841,7 +3830,7 @@ impl StandaloneWindowApp {
                 // `BFE_GATE_PLAY_NOW=1`: PLAY NOW as soon as the core is done, as a player would.
                 let play_now = std::env::var("BFE_GATE_PLAY_NOW").is_ok_and(|v| v == "1")
                     && matches!(&self.state, AppState::StartupLoader(StartupContentState::Preparing { latest, queue, .. })
-                        if first_run::core_ready(latest) && !queue.play_now && !queue.deferring);
+                        if first_run::core_ready(latest) && !queue.starting(latest));
                 if play_now {
                     gate.save_shell_shot(shell, "00-first-run-play-now.png")?;
                     eprintln!("[gate] PLAY NOW at core done");

@@ -173,7 +173,7 @@ impl SlintHost {
             StartupContentState::Preparing { latest, queue, .. } => {
                 // Keep CANCEL unlit until hovered or focused, matching Transfer; PLAY NOW, once the
                 // core is done, is lit: it is the way on.
-                let lit = if (first_run::core_ready(latest) || first_run::earlier_game_ready(queue)) && !queue.play_now && !queue.deferring { 0 } else { NO_ACTION };
+                let lit = if (first_run::core_ready(latest) || first_run::earlier_game_ready(queue)) && !queue.starting(latest) { 0 } else { NO_ACTION };
                 (first_run::preparing_view(latest, queue), lit, None)
             }
             StartupContentState::UpdatingSound { latest, started_at, .. } => {
@@ -525,6 +525,7 @@ fn sync_view_to_model(
         let phases: Vec<SetupPhaseItem> = labels
             .iter()
             .enumerate()
+            .filter(|(i, _)| progress.phases[*i] != first_run::PHASE_LATER)
             .map(|(i, label)| SetupPhaseItem {
                 label: (*label).into(),
                 state: progress.phases[i] as i32,

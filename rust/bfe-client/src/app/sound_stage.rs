@@ -47,31 +47,19 @@ pub enum Next {
     TooSlow,
 }
 
-/// Records that a sound stage outside a preparation's screen (the menu's background run) was
-/// far too slow: it is not started by itself again, and the next preparation leaves it out.
-pub fn record_slow(user_data: &Path) {
-    if let Ok(body) = serde_json::to_vec(&Record { width: 1., slow: true }) {
-        let _ = std::fs::write(user_data.join(FILE), body);
-    }
-}
-
-/// Whether the record a stage left says it was too slow (read only, nothing removed): the menu
-/// does not start the optional work by itself then.
-pub fn was_slow(user_data: &Path) -> bool {
-    std::fs::read_to_string(user_data.join(FILE))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Record>(&text).ok())
-        .is_some_and(|record| record.slow)
-}
-
 /// Reads and removes the record a stage left: none (or one this client cannot read) is the full
 /// width; one is half its width, or [`Next::LeaveOut`] below [`FLOOR`].
 pub fn next(user_data: &Path) -> Next {
-    let path = user_data.join(FILE);
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let result = peek(user_data);
+    let _ = std::fs::remove_file(user_data.join(FILE));
+    result
+}
+
+/// The menu may pause before reaching sound. Keep the backoff until a stage actually starts.
+pub fn peek(user_data: &Path) -> Next {
+    let Ok(text) = std::fs::read_to_string(user_data.join(FILE)) else {
         return Next::Width(1.);
     };
-    let _ = std::fs::remove_file(&path);
     match serde_json::from_str::<Record>(&text) {
         Ok(record) if record.slow => Next::TooSlow,
         Ok(record) if record.width.is_finite() && record.width > 0. => {
@@ -237,7 +225,7 @@ mod tests {
         mark.slow(&running);
         mark.stop();
         drop(mark);
-        assert!(was_slow(dir.path()));
+        assert_eq!(peek(dir.path()), Next::TooSlow);
         assert_eq!(next(dir.path()), Next::TooSlow);
         assert!(!dir.path().join(FILE).exists());
         // Slow but the stage then ended by itself: no record.
@@ -245,7 +233,7 @@ mod tests {
         mark.started(&running);
         mark.slow(&running);
         mark.finish();
-        assert!(!was_slow(dir.path()));
+        assert_eq!(peek(dir.path()), Next::Width(1.));
         assert_eq!(next(dir.path()), Next::Width(1.));
         // Slow outside the sound stage (a map overran): nothing about the sound.
         let mut mark = Mark::new(dir.path(), 1.);
