@@ -139,7 +139,17 @@ const DETOUR_RAYS: u32 = 6;
 /// Whether the floor goes on along a sidestep without a ledge higher than a step, up or down. A platform's raised rim
 /// fails, and so does the slope below it.
 fn sidestep_level(world: &mut dyn Swbf2GotoWorld, at: Vec3, (dx, dz): (f64, f64)) -> bool {
-    floor_run(world, at, Vec3::new(at.x + DETOUR_LOOK * dx, at.y, at.z + DETOUR_LOOK * dz), f64::INFINITY, false).is_some()
+    let mut y = at.y;
+    for i in 1..=DETOUR_RAYS {
+        let distance = DETOUR_LOOK * f64::from(i) / f64::from(DETOUR_RAYS);
+        let point = Vec3::new(at.x + distance * dx, y, at.z + distance * dz);
+        let Some(floor) = world.corner_floor(point) else { return false };
+        if v8math::abs(floor.y - y) > crate::movement::soldier::STEP_HEIGHT {
+            return false;
+        }
+        y = floor.y;
+    }
+    true
 }
 
 /// How far a step round a wall's corner may go to either side of the way (tried in quarters of it), how far the way

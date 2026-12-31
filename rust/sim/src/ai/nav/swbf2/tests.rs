@@ -262,8 +262,11 @@ impl Swbf2GotoWorld for TestWorld {
         self.flag.then(|| crate::store::Ref::new(0, 0))
     }
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
-        if self.rims.is_some_and(|[north, south]| north && p.z > 1.5 || south && p.z < -1.5) {
-            return None;
+        if let Some([north, south]) = self.rims {
+            // This rim is within the ray's 0.65 m reach but above a soldier's step.
+            let y = if north && p.z > 1.5 || south && p.z < -1.5 { 0.6 } else { 0. };
+            return (self.on_deck(p.x, p.z) && y - p.y <= 0.65 && p.y - y <= 0.75)
+                .then_some(Vec3::new(p.x, y, p.z));
         }
         if let Some(height) = self.ledge {
             let down = if self.stairs { v8math::max(p.x - 2.5, 0.0) * 0.6 } else { 0.0 };
