@@ -1131,7 +1131,7 @@ fn same_animation(a: Option<&Clips>, b: Option<&Clips>) -> bool {
 }
 
 /// Debris declarations leave the pilot's control section active. Later classes
-/// can still set the view without making a chunk's geometry part of the hull.
+/// can still set the view and speeds without changing the hull's geometry.
 fn flyer_pilot_settings(unit: &Value, pairs: &[(String, String)], settings: &mut Object) {
     if !pairs.iter().any(|(k, _)| resolve(k) == "ChunkSection") {
         return;
@@ -1140,6 +1140,7 @@ fn flyer_pilot_settings(unit: &Value, pairs: &[(String, String)], settings: &mut
         if matches!(key.as_str(),
             "EyePointOffset" | "TrackCenter" | "TrackOffset" | "TiltValue" | "FirstPersonFOV" | "ThirdPersonFOV"
             | "AimTension" | "MoveTension" | "MoveTensionX" | "MoveTensionY" | "MoveTensionZ"
+            | "MinSpeed" | "MidSpeed" | "MaxSpeed" | "BoostSpeed" | "Acceleraton"
         ) {
             settings.set(Rc::from(key), text(value));
         }
@@ -1577,6 +1578,25 @@ mod tests {
         assert_eq!(view.get("MoveTensionZ").and_then(Value::as_str), Some("4.25"));
         assert_eq!(craft.get("model").and_then(Value::as_str), Some("craft"));
         assert_eq!(pilot.get("weapons").unwrap().as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_ground_flyers_body_speeds_survive_debris_without_turret_overrides() {
+        let unit = crate::json::parse(r#"{"base":"flyer","properties":[
+            ["4cbe283c","BODY"],["MaxSpeed","30"],["ChunkSection","wing"]
+        ],"vehicleSections":[
+            {"kind":"chassis","properties":[["MaxSpeed","30"],["ChunkSection","wing"]]},
+            {"kind":"chassis","properties":[["MinSpeed","12"],["MidSpeed","36"],["MaxSpeed","72"],
+                ["BoostSpeed","85"],["Acceleraton","30"]]},
+            {"kind":"seat","properties":[["MaxSpeed","10"],["BoostSpeed","11"]]}
+        ]}"#).unwrap();
+        let craft = class_record("craft", &unit, &Swbf2VehicleClass::default(), &Swbf2VehiclePack::default(),
+            None, None, &mut Vec::new(), true).unwrap().record;
+        let settings = craft.get("settings").unwrap();
+        for (key, value) in [("MinSpeed", "12"), ("MidSpeed", "36"), ("MaxSpeed", "72"),
+            ("BoostSpeed", "85"), ("Acceleraton", "30")] {
+            assert_eq!(settings.get(key).and_then(Value::as_str), Some(value), "{key}");
+        }
     }
 
     #[test]
