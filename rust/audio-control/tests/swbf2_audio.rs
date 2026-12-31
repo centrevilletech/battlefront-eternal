@@ -531,6 +531,7 @@ fn starfighter_boost_proximity_tricks_cockpit_chaingun_buildings_doors_and_scali
         pitch: 1.0,
         curve: None,
         protected: false,
+        yields: false,
     });
     let idx = (vid % audio_control::engine::CAPACITY as u64) as usize;
     rt.phase.engine.voices[idx].radial = 200.0;
@@ -2308,4 +2309,23 @@ fn a_new_life_does_not_finish_the_previous_soldiers_step() {
     assert!(!stepped(&rt, 1) && !stepped(&rt, 2));
     step_n(&mut rt, 11, t);
     assert!(stepped(&rt, 1) && stepped(&rt, 2));
+}
+
+#[test]
+fn a_class_steps_from_below_its_own_foot_height() {
+    for (limit, steps) in [(0.17, 0), (0.3, 1)] {
+        let mut rt = marching_pair();
+        rt.phase.swbf2_mut().unwrap().classes[0].min_foot_height = limit;
+        let mut t = 0.;
+        for height in [0.4, 0.3, 0.2, 0.25] {
+            for row in &mut rt.phase.emitters[1..=2] {
+                (row[emitter::FOOT0], row[emitter::FOOT1]) = (height, 0.5);
+            }
+            t = step_n(&mut rt, 1, t);
+        }
+        for id in [1, 2] {
+            let n = rt.phase.engine.voices.iter().filter(|v| !v.done && v.emitter == id && v.sound == 3).count();
+            assert_eq!(n, steps, "soldier {id}, limit {limit}");
+        }
+    }
 }

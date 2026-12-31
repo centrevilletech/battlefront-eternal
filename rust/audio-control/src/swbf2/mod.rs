@@ -151,6 +151,8 @@ pub struct Swbf2Class {
     pub hero_killer: usize,
     pub vo_unit_type: u32,
     pub vo_rules: Vec<VoRule>,
+    /// A foot rising from below this height above the soldier's origin has stepped (metres).
+    pub min_foot_height: f64,
     /// Linked ordnance class index resolved from `OrdnanceName` (`NONE` when absent).
     pub ordnance_class: usize,
     /// Linked explosion class index resolved from `ExplosionName` / `ExplosionDestruct` / `Explosion`.
@@ -195,6 +197,7 @@ impl Default for Swbf2Class {
             hero_killer: NONE,
             vo_unit_type: 0,
             vo_rules: Vec::new(),
+            min_foot_height: 0.17,
             ordnance_class: NONE,
             explosion_class: NONE,
             expire_explosion_class: NONE,

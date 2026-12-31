@@ -141,7 +141,7 @@ impl Phase {
                     self.engine.stats[5] += 1;
                     return SILENT;
                 }
-                let max_groups = if ask.protected { GROUPS } else { 64 };
+                let max_groups = if ask.protected { GROUPS } else if ask.yields { 32 } else { 64 };
                 return match self.layers.try_start(&mut self.engine, ask, false, max_groups) {
                     Some(handle) => handle,
                     None => {

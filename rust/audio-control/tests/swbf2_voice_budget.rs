@@ -7,7 +7,7 @@ use audio_control::engine::{
     WEAPONS,
 };
 use audio_control::layers::{Definition, Layer};
-use audio_control::layout::{class as c, emitter as e, frame as f};
+use audio_control::layout::{class as c, emitter as e, foley as fx, frame as f};
 use audio_control::phase::Phase;
 use audio_control::streams::{Options as StreamOptions, Segment, Stream};
 use audio_control::swbf2::powers::{
@@ -1321,4 +1321,51 @@ fn a_2005_fire_sound_plays_where_the_round_leaves_the_gun_not_at_the_shooters_fe
     phase.fire_weapon(0, false, true);
     step_tick(&mut phase, 2);
     assert!(phase.engine.voices.iter().any(|v| !v.done && v.sound == 5 && v.position == Some([3.0, 0.0, -2.0])));
+}
+
+/// Forty soldiers run right beside the listener while guns fire further off.
+#[test]
+fn swbf2_a_crowds_footsteps_give_way_to_all_but_far_quieter_sounds() {
+    let run = |walking: bool, shots_every: usize, distance: f64| {
+        let mut phase = setup_phase(GameFamily::Swbf2);
+        phase.engine.sounds.push(plain_3d_sound(0, 1.0, 10.0, 50.0, 50.0, false));
+        phase.layers.definitions.resize_with(6, || Definition { layers: Vec::new() });
+        phase.classes = vec![[-1.0; c::STRIDE]];
+        phase.swbf2_mut().unwrap().classes = vec![Swbf2Class::default()];
+        (phase.classes[0][c::RUSTLE], phase.classes[0][c::FOOTSTEP_STRIDE]) = (5.0, 1.75);
+        let mut foley = [-1.0; fx::STRIDE];
+        (foley[fx::CLASS], foley[fx::MATERIAL], foley[fx::LEFT], foley[fx::RIGHT]) = (0.0, 0.0, 5.0, 5.0);
+        phase.foley.push(foley);
+        phase.entity_count = 41;
+        for id in 1..=40usize {
+            let row = &mut phase.emitters[id];
+            (row[e::ID], row[e::KIND], row[e::ALIVE], row[e::GENERATION]) = (id as f64, 1.0, 1.0, 1.0);
+            (row[e::GROUNDED], row[e::Z], row[e::FOOT0], row[e::FOOT1]) = (1.0, -3.0, f64::NAN, f64::NAN);
+            row[e::VX] = if walking { 6.0 } else { 0.0 };
+        }
+        let (mut heard, mut steps) = (Vec::new(), 0);
+        for tick in 0..180 {
+            if tick % shots_every == 0 {
+                let mut ask = Ask::new(1, WEAPONS);
+                ask.position = Some([0.0, 0.0, -distance - tick as f64 * 0.1]);
+                phase.play(ask);
+            }
+            step_tick(&mut phase, tick);
+            let mut shots: Vec<_> = phase.engine.voices.iter().filter(|v| !v.done && v.real && v.sound == 1)
+                .map(|v| v.position.unwrap()[2].to_bits()).collect();
+            shots.sort_unstable();
+            heard.push(shots);
+            steps += phase.engine.voices.iter().filter(|v| !v.done && v.real && v.sound == 5).count();
+        }
+        (heard, steps)
+    };
+    // A shot lasts 90 ticks: 30 at once leave two of the 32 heard voices, 90 at once leave none.
+    // At 60 m a shot sounds at a third of a step's level, at 500 m at a fiftieth.
+    for (shots_every, distance, steps_heard) in [(3, 60.0, true), (1, 60.0, false), (1, 500.0, true)] {
+        let (quiet, none) = run(false, shots_every, distance);
+        let (crowd, steps) = run(true, shots_every, distance);
+        assert_eq!(none, 0);
+        assert_eq!(quiet == crowd, distance < 100.0, "a shot every {shots_every} ticks at {distance} m");
+        assert!(steps > 0 || !steps_heard, "a shot every {shots_every} ticks at {distance} m");
+    }
 }

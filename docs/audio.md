@@ -912,8 +912,11 @@ The 2004 control path, mixer, and movie muting are unchanged.
   distance travelled, as in the original game. Each soldier keeps a separate
   stride and surface. A missing
   pose or a rig without both feet falls back to distance travelled. A
-  craft's crew makes no steps. Steps
-  follow the soldier's position and the sound's own distance limit.
+  craft's crew makes no steps. A foot steps when it rises from under the
+  class's `MinFootHeight` (0.17 m unless set; the CIS officer has 0.3). Steps
+  follow the soldier's position and the sound's own distance limit. When the
+  voices run out, another soldier's steps give way to every sound that is not
+  at least 20 dB quieter.
 - **Stealth field.** Switching on a stealth field plays its weapon's
   `FireSound` at the soldier, together with the weapon's fire clip on his
   body and first-person arms. It makes no muzzle flash. The player's own
@@ -954,7 +957,10 @@ The 2004 control path, mixer, and movie muting are unchanged.
   of evicting close craft or hero sounds, local player weapon fire and hero
   power casts are protected from pool refusal, stealing, and real-slot
   demotion under saturation (a port rule rather than the 2005 game's, which
-  scores all emitters by distance gain and authored priority), 2005 loop
+  scores all emitters by distance gain and authored priority), other
+  soldiers' footsteps, clothing and carried-weapon movement compete at a tenth
+  of their score (another port rule: a crowd's steps would halve the shots
+  heard), 2005 loop
   controllers request playback on state change (entering range, starting
   fire/spin/turn/throw, or catching a saber) and recover refused or stolen
   loops immediately when free or silent pool capacity opens or on a bounded

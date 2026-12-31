@@ -96,17 +96,24 @@ impl Phase {
             if volume < size { size = volume; player.material = b.group; }
         }
     }
+    /// Another soldier's step gives way to all but far quieter sounds: a crowd of them would
+    /// otherwise take the voices of the shots and cries around it.
+    fn play_step(&mut self, sound: usize, owner: usize) -> u64 {
+        let mut ask = Ask::new(sound, FOLEY); ask.emitter = owner;
+        ask.yields = owner != index(self.frame[f::OWN]);
+        self.play(ask)
+    }
     /// ports PlayerSounds.foley. Weapon movement uses its separate handle,
     /// and a failed replacement retains the previous movement voice.
     fn foley(&mut self, player: &Footsteps, class: usize, key: usize, weapon_key: usize) {
         if let Some(row) = self.foley.iter().find(|row| index(row[fx::CLASS]) == class && row[fx::MATERIAL] as usize == player.material) {
-            let mut ask = Ask::new(index(row[key]), FOLEY); ask.emitter = player.owner; self.play(ask);
+            self.play_step(index(row[key]), player.owner);
         }
         if weapon_key == NONE { return; }
         let own = player.owner == index(self.frame[f::OWN]);
         let weapon = if own { self.current_weapon(player.owner, 0) } else { self.primaries[player.owner] };
         if weapon == NONE { return; }
-        let class = index(self.weapons[weapon][w::CLASS]); let handle = self.play_class(class, weapon_key, FOLEY, player.owner, None, None);
+        let class = index(self.weapons[weapon][w::CLASS]); let handle = self.play_step(self.sound(class, weapon_key), player.owner);
         if handle != SILENT {
             let state = if own { &mut self.player_weapon_state[weapon] } else { &mut self.weapon_state[weapon] };
             state.v2 = handle;
@@ -114,7 +121,7 @@ impl Phase {
         }
     }
     fn flag_foot(&mut self, player: &mut Footsteps, class: usize, foot: usize) {
-        player.flags[foot] = true; self.play_class(class, c::RUSTLE, FOLEY, player.owner, None, None);
+        player.flags[foot] = true; self.play_step(self.sound(class, c::RUSTLE), player.owner);
     }
     fn step_foot(&mut self, player: &mut Footsteps, class: usize, foot: usize, row: &[f64; e::STRIDE], collision: &mut impl Collision) {
         player.flags[foot] = false; self.surface(player, row, collision);
@@ -127,6 +134,7 @@ impl Phase {
         if self.engine.enhanced && (row[e::AIR] != 0.0 || row[e::GROUNDED] == 0.0) {
             player.flags = [false; 2]; player.previous = [None; 2]; player.stride = 0.0; player.idle = 0.0; return;
         }
+        let contact = self.swbf2().and_then(|s| s.classes.get(class)).map_or(0.17, |c| c.min_foot_height);
         let heights = [row[e::FOOT0], row[e::FOOT1]]; let mut planted = false;
         for (foot, &foot_y) in heights.iter().enumerate() {
             if foot_y.is_nan() { continue; }
@@ -136,7 +144,7 @@ impl Phase {
                 if !player.flags[foot] && height > player.rearm[foot] { self.flag_foot(player, class, foot); }
             } else if player.flags[foot] && height - prev > 0.3 * dt {
                 player.flags[foot] = false;
-                if prev < 0.17 { self.step_foot(player, class, foot, row, collision); player.rearm[foot] = prev + 0.05; planted = true; }
+                if prev < contact { self.step_foot(player, class, foot, row, collision); player.rearm[foot] = prev + 0.05; planted = true; }
             }
             if height > player.rearm[foot] + 0.05 { player.rearm[foot] = f64::NEG_INFINITY; }
         }
