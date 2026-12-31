@@ -5123,12 +5123,7 @@ echo '@@{"event":"finished"}'
         // A map or armies need updating. Both together get just one preparation.
         let mut map = listed[0].clone();
         map.record.addon_dirs.push("Pack".into());
-        assert_eq!(ctx.repairs_among(&[map.clone()]), ["kept"]);
-        map.record.game = GameFamily::Swbf1;
-        map.record.prepared_generation = Some(20);
-        assert!(map.record.gameplay_outdated(&ctx.mods_dir));
-        map.record.prepared_generation = Some(21);
-        assert!(!map.record.gameplay_outdated(&ctx.mods_dir));
+        assert_eq!(ctx.repairs_among(&[map]), ["kept"]);
         assert!(ctx.repairable().is_empty());
         fs::create_dir_all(receipt.with_file_name("sides")).unwrap();
         assert!(!ctx.list_installed().unwrap()[0].needs_prepare(), "it plays until then");
@@ -5627,6 +5622,16 @@ exit 1
         ctx.set_enabled(&installed.record.id, true).unwrap();
         assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "qq1", None, None), mod_root);
         assert_eq!(bfe_content::mods::battle_content_root(&ctx.mods_dir, &ctx.content_root, GameFamily::Swbf1, "stock", None, None), ctx.content_root);
+
+        // The previous map build still plays while the charged turret update waits.
+        let mut old = installed.record;
+        old.prepared_generation = Some(20);
+        fs::rename(&mod_root, old.prepared_dir(&ctx.mods_dir, 20)).unwrap();
+        write_mod_record(&installed.dir, &old).unwrap();
+        assert_eq!(ctx.repairable(), [old.id.clone()]);
+        ctx.prepare_mod(&old.id, &CancelToken::new(), |_| {}).unwrap();
+        assert!(mod_root.join("maps/qq1/map.json").is_file());
+        assert!(ctx.repairable().is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 
