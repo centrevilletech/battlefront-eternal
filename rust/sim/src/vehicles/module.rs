@@ -221,7 +221,10 @@ pub(crate) fn wire_seat_history_in(fleet:&Fleet, reference: Ref<Vehicle>, index:
 /// both interned strings, and the turn rate its hulls have (its seats' aim
 /// rates fall back on it).
 
-pub(crate) fn veh_class_in(world_ctx: &mut crate::world::owner::World, name: u32, json: u32, turn_rate: f64) { Fleet::veh_class(&world_ctx.sim.strings, &mut world_ctx.fleet.classes, name, json, turn_rate) }
+pub(crate) fn veh_class_in(world_ctx: &mut crate::world::owner::World, name: u32, json: u32, turn_rate: f64) {
+    let swbf2 = world_ctx.movement.family() == bfe_family::GameFamily::Swbf2;
+    Fleet::veh_class(&world_ctx.sim.strings, &mut world_ctx.fleet.classes, name, json, turn_rate, swbf2)
+}
 
 /// The map's data the hulls ask about, as JSON (`water`: its cell, offset,
 /// grid and the cell numbers its Set holds, or null; `deathRegions` and
@@ -1077,12 +1080,11 @@ impl FlightWorld for JsWorld<'_, '_> {
 }
 
 impl Fleet {
-    fn veh_class(strings: &crate::store::Strings, classes: &mut Option<HashMap<String, HullClass>>, name: u32, json: u32, turn_rate: f64) {
-
+    fn veh_class(strings: &crate::store::Strings, classes: &mut Option<HashMap<String, HullClass>>, name: u32, json: u32, turn_rate: f64, swbf2: bool) {
         let name = String::from_utf16_lossy(strings.units(StrId(name)));
         let text = String::from_utf16_lossy(strings.units(StrId(json)));
         let def = bfe_content::json::parse(&text).unwrap_or_else(|e| panic!("hull class {name}: {e:?}"));
-        classes.get_or_insert_with(HashMap::new).insert(name, HullClass::new(&def, turn_rate));
+        classes.get_or_insert_with(HashMap::new).insert(name, HullClass::for_game(&def, turn_rate, swbf2));
     }
     fn veh_map(strings: &crate::store::Strings, map: &mut Option<MapRules>, json: u32, kill_y: f64) {
 
@@ -1230,6 +1232,21 @@ mod edge_tests;
 #[cfg(test)]
 mod robustness_tests {
     use super::*;
+
+    #[test]
+    fn only_the_2005_game_lets_a_hover_ignore_water() {
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        for family in [Swbf1, Swbf2] {
+            let mut world = crate::world::owner::World::new();
+            world.movement.select_family(family).unwrap();
+            let name = world.sim.strings.intern_str("skimmer");
+            let key = bfe_content::odf::fnv("FloatsOnWater");
+            let def = world.sim.strings.intern_str(&format!(r#"{{"base":"hover","settings":{{"{key}":"0"}}}}"#));
+            veh_class_in(&mut world, name.0, def.0, 1.0);
+            let class = world.fleet.parity_class("skimmer").unwrap();
+            assert_eq!(class.hover.floats, family == Swbf1, "{family:?}");
+        }
+    }
 
     #[test]
     fn walker_driver_converges_on_the_first_surface_that_stops_the_bolt() {

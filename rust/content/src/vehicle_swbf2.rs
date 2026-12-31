@@ -1132,7 +1132,7 @@ fn same_animation(a: Option<&Clips>, b: Option<&Clips>) -> bool {
 
 /// A hull class's keys without its debris. A `ChunkSection` only says which piece the following `Chunk*` keys
 /// describe: every other key after it still belongs to the hull, or to its open section. Classes may name their
-/// speeds, handling, camera, weapons and gunner seats there.
+/// speeds, handling, camera, legs, weapons and gunner seats there.
 fn hull_keys(pairs: &[(String, String)]) -> Vec<(String, String)> {
     pairs.iter()
         .filter(|(key, _)| !resolve(key).get(..5).is_some_and(|start| start.eq_ignore_ascii_case("Chunk")))
@@ -1159,7 +1159,7 @@ fn class_record(
         _ => return None,
     };
     let written = pairs_of(unit);
-    let pairs = if base == "flyer" { hull_keys(&written) } else { written.clone() };
+    let pairs = hull_keys(&written);
     let seats = seats(&pairs);
     let body = seats.first()?;
     let model = class
@@ -1533,6 +1533,34 @@ mod tests {
     }
 
     #[test]
+    fn a_ground_hull_keeps_the_keys_it_names_after_its_debris() {
+        let unit = crate::json::parse(r#"{"base":"walker","properties":[
+            ["ControlSection","BODY"],["MaxHealth","900"],
+            ["CHUNKSECTION","CHUNK1"],["ChunkGeometryName","piece"],["ChunkSpeed","6"],
+            ["MaxSpeed","5"],["BoostSpeed","8"],["StoppedTurnSpeed","0.7"],["EyePointOffset","0 8 0"],["TrackCenter","0 9 -3"],
+            ["WeaponSection","1"],["WeaponName","gun"],["AimerNodeName","mount"],["FirePointName","hp_gun"],
+            ["CHUNKSECTION","CHUNK2"],["ChunkGeometryName","tail"],
+            ["WeaponSection","2"],["WeaponName","tube"],["WeaponAmmo","6"],
+            ["LegPair","only"],["TerrainLeft","p_left_pad"],["TerrainRight","p_right_pad"]
+        ],"weapons":[{"class":"gun"},{"class":"tube"}]}"#).unwrap();
+        let pack = Swbf2VehiclePack::from_value(&crate::json::parse(r#"{"version":1,"classes":{"strider":{"model":"rig"}},"models":{"rig":{
+            "skeleton":[{"name":"root"}],"primitives":[
+                {"name":"p_left_pad","joint":0,"kind":2,"size":[1,1,0]},{"name":"p_right_pad","joint":0,"kind":2,"size":[1,1,0]}
+            ]}}}"#).unwrap(), "test").unwrap();
+        let hull = class_record("strider", &unit, pack.class("strider").unwrap(), &pack, None, None, &mut Vec::new(), true).unwrap().record;
+        let body = hull.get("seats").unwrap().at(0).unwrap();
+        assert_eq!(body.get("weapons").unwrap().as_array().unwrap().len(), 2);
+        let view = body.get("settings").unwrap();
+        assert_eq!(view.get("EyePointOffset").and_then(Value::as_str), Some("0 8 0"));
+        assert_eq!(view.get("TrackCenter").and_then(Value::as_str), Some("0 9 -3"));
+        assert!(view.get("ChunkSpeed").is_none());
+        assert_eq!(hull.get("walk").unwrap().get("speed").and_then(Value::as_f64), Some(5.0));
+        assert_eq!(hull.get("boost").unwrap().get("speed").and_then(Value::as_f64), Some(8.0));
+        assert!(hull.get("fx").unwrap().get("legs").is_some());
+        assert_eq!(hull.get("chunks").and_then(Value::as_array).map(|c| c.len()), Some(2));
+    }
+
+    #[test]
     fn a_ground_flyers_pilot_camera_survives_debris_sections() {
         let unit = crate::json::parse(r#"{"base":"flyer","properties":[
             ["ControlSection","BODY"],["TrackCenter","0 1 0"],["WeaponName","gun"],
@@ -1746,7 +1774,7 @@ mod tests {
         let pack = Swbf2VehiclePack::from_value(&doc, "test").unwrap();
         let unit = crate::json::parse(&format!(r#"{{"base":"commandwalker","properties":[
             ["WalkerSection","BODY"],["TerrainCollision","PAD"],["{}","ball"],
-            ["StompEffect","dust"],["ChunkSection","wreck"],["TerrainCollision","wreck_part"],
+            ["StompEffect","dust"],["ChunkSection","wreck"],["ChunkTerrainCollisions","wreck_part"],
             ["StompDetectionType","1"],["StompThreshold","0.35"],["{}","0.75"],
             ["FootstepSound0","tap"],["{}","thud"]
         ]}}"#, fnv("TerrainCollision"), fnv("HydraulicSoundHeight"), fnv("FootstepSound1"))).unwrap();

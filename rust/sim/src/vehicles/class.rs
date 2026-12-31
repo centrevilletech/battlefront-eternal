@@ -91,6 +91,10 @@ impl HullClass {
     /// The class `def` (the vehicle pack's), for a hull whose own turn rate
     /// is `turn_rate`.
     pub fn new(def: &Value, turn_rate: f64) -> HullClass {
+        Self::for_game(def, turn_rate, true)
+    }
+
+    pub(super) fn for_game(def: &Value, turn_rate: f64, swbf2: bool) -> HullClass {
         let n = |name: &str, fallback: f64| num(class_setting(Some(def), name), fallback);
         let springs = def.get("springs").and_then(Value::as_array).unwrap_or(&[]);
         let hover = HoverClass {
@@ -101,14 +105,16 @@ impl HullClass {
             traction: n("Traction", 10.0),
             level_spring: n("LevelSpring", 10.0),
             level_damp: n("LevelDamp", 3.0),
-            velocity_spring: n("VelocitySpring", 0.0),
-            velocity_damp: n("VelocityDamp", 0.0),
-            omega_x_spring: n("OmegaXSpring", 0.0),
-            omega_x_damp: n("OmegaXDamp", 0.0),
-            omega_z_spring: n("OmegaZSpring", 0.0),
-            omega_z_damp: n("OmegaZDamp", 0.0),
+            // What the original gives a class that leaves one out (the AAC-1 names no OmegaZDamp).
+            velocity_spring: n("VelocitySpring", 15.0),
+            velocity_damp: n("VelocityDamp", 5.0),
+            omega_x_spring: n("OmegaXSpring", 3.0),
+            omega_x_damp: n("OmegaXDamp", 1.0),
+            omega_z_spring: n("OmegaZSpring", 3.0),
+            omega_z_damp: n("OmegaZDamp", 1.0),
             collision_threshold: crate::units::class::triple(class_setting(Some(def), "CollisionThreshold"), HOVER_COLLISION_THRESHOLD),
             collision_scale: crate::units::class::triple(class_setting(Some(def), "CollisionScale"), HOVER_COLLISION_SCALE),
+            floats: !swbf2 || n("FloatsOnWater", 1.0) != 0.0,
             springs: springs
                 .iter()
                 .take(super::hover::SPRINGS)
