@@ -118,6 +118,20 @@ alone.
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
 
+**Ground vehicles and riders after Preview 507.** These changes affect
+battle results. The wire layout stays the same.
+
+- Battlefront II hovers and walkers read settings written after a debris
+  section, including weapons, legs, cameras and the size bots use to find a path.
+- In both games each spring lifts a hover before the next one meets the water.
+  Once the hull stops sinking, the remaining springs apply no water drag.
+  Only Battlefront II honors `FloatsOnWater 0`.
+- Both games use the original defaults for omitted spring settings.
+  This restores roll damping on the AAC-1.
+- In both games the saddle carries the rider's root. The riding animation
+  raises the hips, changing where the rider can be hit and where the body
+  falls on death.
+
 **Orbital strike droids after Preview 506.** In `bfe-sim-69`, a Battlefront II
 droid's destruct weapon uses the rounds named by `StrikeOrdnanceName` when
 the battle defines them. Otherwise it still uses `OrdnanceName`. This can

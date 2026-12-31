@@ -115,9 +115,6 @@ impl Bindings {
             row[i::RIDER]=if current.shown&&(!turret||row[i::OWN]!=0.0||row[i::RIDER_LIVE]!=0.0){1.0}else{0.0};
             row[i::MOUNT_ENCLOSED]=if current.shown{0.0}else{1.0};
             row[i::RIDER_ANIMAL]=if current.animal{1.0}else{0.0};
-            // Preserve the whole hull turn for an animal's pelvis offset.
-            // Ordinary riders instead take the authored node matrix above.
-            row[i::RIDER_QUATERNION..i::RIDER_QUATERNION+4].copy_from_slice(&[current.quaternion.x,current.quaternion.y,current.quaternion.z,current.quaternion.w]);
             vector(row,i::RIDER_VELOCITY,current.velocity);row[i::RIDER_SPEED]=current.speed;
             row[i::RIDER_AGE]=current.age;row[i::RIDER_HOVER_PHASE]=current.hover_phase;
             row[i::RIDER_YAW_RATE]=if current.animal{current.hull_yaw_rate}else{current.yaw_rate};

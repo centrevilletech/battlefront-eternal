@@ -133,6 +133,39 @@ fn overfull_counts_and_unknown_ids_never_fail_a_frame() {
 
 }
 #[test]
+fn a_riding_animals_saddle_carries_the_root_and_the_clip_lifts_the_hips() {
+    let mut units = Units::new();
+    let skeleton = ["DummyRoot", "bone_root", "bone_pelvis", "bone_ribcage"];
+    let skeleton = skeleton.iter().enumerate().map(|(k, name)| bone(name, k as i32 - 1)).collect();
+    // The riding clip holds bone_root half a metre up.
+    let ride = ClipInput { data: (0..8).flat_map(|k| [0.0, 0.0, 0.0, 1.0, 0.0, if k / 2 == 1 { 0.5 } else { 0.1 }, 0.0]).collect(), ..clip() };
+    let content = units.load(Input { bones: skeleton, clips: vec![ride], tables: tables(), walker: None });
+    let identity = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    assert_eq!(units.actor(content, &[identity; 4]), 0);
+    units.input[f::VERSION] = VERSION as f64;
+    units.input[f::ACTORS] = 1.0;
+    units.input[f::DT] = 1.0 / 60.0;
+    units.input[f::FIRST_PERSON] = -1.0;
+    let mut hips = [0.0; 2];
+    for (animal, hips) in hips.iter_mut().enumerate() {
+        let input = &mut units.input[f::STRIDE..f::STRIDE + i::STRIDE];
+        for (at, value) in [(i::ID, 7.0), (i::GENERATION, 1.0 + animal as f64), (i::PRESENT, 1.0), (i::ALPHA, 1.0), (i::HELD_CLIP, -1.0),
+            (i::OWN, 1.0), (i::ROOT_QUATERNION + 3, 1.0), (i::DIVE_TIME, 0.6), (i::MOUNT_PRESENT, 1.0), (i::MOUNT_ALIVE, 1.0), (i::MOUNT_ID, 37.0), (i::SEAT, 1.0),
+            (i::RIDER_KIND, 1.0), (i::RIDER_RESET, 1.0), (i::RIDER, 1.0), (i::RIDER_CLIP, 0.0), (i::RIDER_ANIMAL, animal as f64)] {
+            input[at] = value;
+        }
+        let mut saddle = identity;
+        saddle[12..15].copy_from_slice(&[4.0, 2.2, -3.0]);
+        input[i::RIDER_MATRIX..i::RIDER_MATRIX + 16].copy_from_slice(&saddle);
+        for _ in 0..4 { units.pose_frame(); }
+        let (_, rig) = units.rider_source(0).unwrap();
+        let root = rig.tree.node(rig.root).position;
+        assert_eq!([root.x, root.y, root.z], [4.0, 2.2, -3.0], "animal {animal}");
+        *hips = rig.tree.node(rig.bones[2]).matrix_world.elements[13];
+    }
+    for hips in hips { assert!((hips - 2.9).abs() < 1e-6, "{hips}"); }
+}
+#[test]
 fn leaving_a_seat_gives_the_body_its_own_clips_back() {
     let mut units = Units::new();
     let content = units.load(Input {

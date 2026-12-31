@@ -39,7 +39,6 @@ pub(crate) fn f2_rider_birth_in(world_ctx: &mut crate::world::owner::World) {
 pub(crate) fn hull_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle>, write_body: bool) {
     let Some(v) = world_ctx.sim.store.vehicle.get(r) else { return };
     if !v.alive { return; }
-    let animal = super::live_seats::animal_in(&mut world_ctx.fleet, r);
     // aimTick/render already finished the world matrices for this pose.
     for index in 0..v.seats.len() {
         let p = world_ctx.fleet.poses[r.slot as usize].as_mut().unwrap();
@@ -63,8 +62,7 @@ pub(crate) fn hull_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle
             crate::vehicles::pose::nine_pose(view.pitch_limits, view.yaw_limits, view.wrap_yaw,
                 p.turn_rates[index], crate::vehicles::hull::angle(seat.aim_yaw - v.yaw), seat.pitch, sp.yaw_rate)
         };
-        let q = p.pose.rig.tree.node(p.pose.rig.root).quaternion;
-        world_ctx.fleet.riders.sample(&mut world_ctx.units,&world_ctx.sim.store, &world_ctx.pose.clips, unit, Some(r), None, index, node.is_some(), point, frame, animal.then_some(q), pitch, turn, p.pose.age);
+        world_ctx.fleet.riders.sample(&mut world_ctx.units,&world_ctx.sim.store, &world_ctx.pose.clips, unit, Some(r), None, index, node.is_some(), frame, pitch, turn, p.pose.age);
         // syncCrews writes bodies after hull firing, not at the earlier pose
         // sample. Keep tickCount in that slot: Unit.updateSpheres is lazy.
         if write_body && super::live_seats::has_actor_in(&mut world_ctx.fleet, unit) {
@@ -80,7 +78,7 @@ pub(crate) fn hull_in(world_ctx: &mut crate::world::owner::World, r: Ref<Vehicle
 
 pub(super) fn turret_sample(units:&mut crate::units::owner::Units,riders: &mut Riders, store: &Store, clips: &[crate::pose::Clip], unit: Ref<Unit>, turret: Ref<Turret>, show: bool, point: Vector3, turn: Quaternion, pitch: f64, yaw: f64) {
     let mut frame = Matrix4::default(); frame.compose(&point, &turn, &Vector3::new(1.0, 1.0, 1.0));
-    riders.sample(units,store, clips, unit, None, Some(turret), 0, show, point, frame, None, pitch, yaw, 0.0);
+    riders.sample(units,store, clips, unit, None, Some(turret), 0, show, frame, pitch, yaw, 0.0);
 }
 // Vehicles.vacate reads the last completed riderDropPoint. Looking it up
 // must not sample a newer pose or advance the unit's hit-shape cache.
@@ -180,11 +178,11 @@ impl Riders {
         // publication, so its first changed sample cannot grow the boundary.
         self.output.get_or_insert_with(Block::default).words.reserve(BlockHeader::WORDS + self.rows.len() * F2RiderOut::WORDS);
     }
-    // riderBody/riderHitShapes share the frame used for death drops. Animal
-    // clips put the pelvis on the saddle, leaving the root below.
+    // riderBody/riderHitShapes share the frame used for death drops. The body's
+    // root stands on the seat's node; its clip lifts the hips from there.
     #[allow(clippy::too_many_arguments)]
     fn sample(&mut self,units:&mut crate::units::owner::Units, store: &Store, clips: &[crate::pose::Clip], unit: Ref<Unit>, hull: Option<Ref<Vehicle>>, turret: Option<Ref<Turret>>, index: usize,
-        show: bool, point: Vector3, mut frame: Matrix4, animal: Option<Quaternion>, pitch: f64, turn: f64, time: f64) {
+        show: bool, frame: Matrix4, pitch: f64, turn: f64, time: f64) {
         let Some(row) = self.rows.get_mut(unit.slot as usize).and_then(Option::as_mut) else { return };
         let Some(u) = store.unit.get(unit) else { return };
         // Unit reuse must not attach the previous soldier's skeleton or clip.
@@ -201,13 +199,6 @@ impl Riders {
             let clip = &clips[binding.clip as usize];
             let sample = RiderSample { clip, pitch: row.out.pitch, turn: row.out.turn, time: row.out.time };
             if crate::units::live_pose::rider_points_in(units,unit, &sample, &mut row.points) {
-                // seatRider subtracts the animated pelvis on riding animals.
-                // Applying the root's height twice would lift the rider off it.
-                if let Some(q) = animal {
-                    let mut offset = row.points.pelvis; offset.apply_quaternion(&q);
-                    let mut origin = point; origin.sub(&offset);
-                    frame.compose(&origin, &q, &Vector3::new(1.0, 1.0, 1.0));
-                }
                 // riderDropPoint and riderHitShapes share this sample and frame.
                 // A synchronous death must fall from exactly the body just hit.
                 let mut drop = Vector3::default(); rider::rider_drop_point(&row.points, &mut drop); drop.apply_matrix4(&frame);

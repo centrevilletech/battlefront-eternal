@@ -128,15 +128,11 @@ fn overlay_swbf2_walker_cameras(pairs: &[(String, String)], class_json: &mut Val
     if seats.len() < 2 {
         return;
     }
-    let chunk_hash = bfe_content::odf::fnv("ChunkSection");
     let mut section: usize = 0;
     let mut turrets: usize = 0;
     let mut seen_walker = false;
     let mut per_seat: Vec<Vec<(&'static str, String)>> = vec![Vec::new(); seats.len()];
     for (key, value) in pairs {
-        if key.eq_ignore_ascii_case("ChunkSection") || key.eq_ignore_ascii_case(&chunk_hash) {
-            break;
-        }
         if key.eq_ignore_ascii_case("WalkerSection") {
             seen_walker = true;
             if value.eq_ignore_ascii_case("BODY") {
@@ -2235,9 +2231,8 @@ mod heading_tests {
             ("WALKERSECTION", "TURRET2"),
             ("ThirdPersonFOV", "55"),
             ("FirstPersonFOV", "52"),
-            (&force_hash, "1"),
             ("ChunkSection", "tail"),
-            ("ThirdPersonFOV", "99"),
+            (&force_hash, "1"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
