@@ -3409,6 +3409,7 @@ impl BattleController {
         let saved_upscaler = settings.interface.get_string("upscaler");
         let upscaler = saved_upscaler.as_str();
         if let Err(err)=self.scene.set_post_effects(settings.interface.get_bool("bloom"), settings.interface.get_bool("bloomSwbf2"), settings.interface.get_bool("softFocus"), upscaler){eprintln!("battle settings: post effects not applied: {err}");}
+        self.scene.set_lightning_flashes(settings.interface.get_bool("lightningFlashes"));
         self.scene.loading_step().await;
         if let Err(err)=self.scene.set_tree_detail(settings.interface.get_string("treeDetail")!="original"){eprintln!("battle settings: tree detail not applied: {err}");}
         if let Err(err)=self.scene.set_vehicle_blur(settings.interface.get_bool("vehicleMotionBlur")){eprintln!("battle settings: vehicle blur not applied: {err}");}
@@ -5017,9 +5018,9 @@ impl BattleController {
                 else if self.direct_allowed { Output::Direct }
                 else { Output::StereoCanvas };
             let mut view = view;
-            if let Some(thunder) = self.scene.lightning(&mut view).map(str::to_owned) {
+            for thunder in self.scene.lightning(&mut view).map(|name| name.map(str::to_owned)).into_iter().flatten() {
                 if let Some(replicas) = self.scene.online.as_mut() {
-                    replicas.sound.interface(&thunder);
+                    replicas.sound.thunder(&thunder);
                 }
             }
             graphics.draw_world(&mut self.scene, &view, output)?;

@@ -42,6 +42,9 @@ and the engine's rules are in docs/formats.md, "Sky and effects config"):
   `Effect("Lightning")` flashes the sun, the ambient light and the sky dome in
   short bursts with their thunder; between flashes only the dome is darker
   (docs/formats.md). The Enhanced storm sky keeps its own lightning.
+  LIGHTNING FLASHES (`lightningFlashes`, on by default, no quality preset
+  changes it) turns the flashes and bolts of both off in either game: the light
+  and the darker dome hold steady and the thunder is still heard.
 - **Placed effects** (`tools/zero_environment.py`, `rust/bfe-environment` (`environment`)):
   every effect a placed object's ODF attaches, on every map, not only
   Theed's fountains and Cloud City's steam. Geonosis's smoking Techno Union

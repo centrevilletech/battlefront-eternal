@@ -714,6 +714,11 @@ impl Sound {
         self.ui_event(event_kind::INTERFACE, name, 0., 0.);
     }
 
+    /// The map's thunder: heard everywhere alike, at the player's ambience volume.
+    pub fn thunder(&mut self, name: &str) {
+        self.ui_event(event_kind::INTERFACE, name, 1., 0.);
+    }
+
     // The 2005 game answers every new target, picked or switched to, on foot and
     // in a craft, with one interface sound. Losing one is silent.
     fn target_sound(&mut self, receiver: &Receiver) {

@@ -69,6 +69,8 @@ impl StormHost {
         self.enabled.then_some((self.wind, &mut self.storm))
     }
 
+    pub fn set_flashes(&mut self, on: bool) { self.storm.still = !on; }
+
     pub fn hide(&self, input: &mut [f64]) {
         input[self.sky.slot] = 0.;
         input[self.bolt] = 0.;

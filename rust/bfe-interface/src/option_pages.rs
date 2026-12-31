@@ -1944,7 +1944,8 @@ mod tests {
         let top = ctrl.stack.top().ok_or("missing options-video top")?;
         assert_eq!(top.id, "options-video");
         if let Some(Widget::Options(opts)) = top.widget("rows") {
-            assert_eq!(opts.items.len(), 47);
+            assert_eq!(opts.items.len(), 48);
+            assert!(opts.items.windows(2).any(|w| w[0].id == "rainEffects" && w[1].id == "lightningFlashes"));
             assert_eq!(opts.items[0].id, "performancePreset");
             assert_eq!(opts.items[1].id, "renderer");
             assert_eq!(opts.items[2].id, "fullscreen");
@@ -1957,9 +1958,9 @@ mod tests {
             assert_eq!(opts.items[12].id, FIELD_OF_VIEW_RESET);
             assert!(opts.items.windows(2).any(|w| w[0].id == "bloom" && w[1].id == "bloomSwbf2"));
             assert!(!opts.items.iter().any(|row| matches!(&*row.id, "exhaustEffects" | "rocketEffects" | "saberEffects")));
-            assert_eq!(opts.items[43].id, "footCamera");
-            assert_eq!(opts.items[44].id, "deathCamera");
-            assert_eq!(opts.items[45].id, "reticleEffects");
+            assert_eq!(opts.items[44].id, "footCamera");
+            assert_eq!(opts.items[45].id, "deathCamera");
+            assert_eq!(opts.items[46].id, "reticleEffects");
         } else {
             return Err("expected Options widget on videoPage".into());
         }

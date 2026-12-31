@@ -19,11 +19,12 @@ struct Settings {
     count: [f64; 2],
 }
 
-/// The thunder a new flash starts: the crack of a burst, or one of its later flashes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Thunder {
-    Crack,
-    Sub,
+/// The thunder a new flash starts: a burst's first flash cracks, and every flash
+/// with another one to follow rumbles, so a burst of two or more opens with both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Thunder {
+    pub crack: bool,
+    pub sub: bool,
 }
 
 /// The map's light during a flash, colours from 0 to 1.
@@ -43,6 +44,8 @@ pub struct Lightning {
     // The flash's strength this frame, None between flashes.
     flash: Option<f64>,
     started: bool,
+    /// The player turned flashes off: the thunder stays, the light holds as between flashes.
+    pub still: bool,
     pub sounds: [String; 2],
 }
 
@@ -82,34 +85,34 @@ impl Lightning {
             brightness: 0.,
             flash: None,
             started: false,
+            still: false,
             sounds: [name("SoundCrack"), name("SoundSubCrack")],
         })
     }
 
     /// Steps the frame's time and answers the thunder it starts. A stopped
-    /// battle passes no time, which holds the light as it is.
-    pub fn update(&mut self, dt: f64) -> Option<Thunder> {
+    /// battle passes no time, which holds the light as it is. However long the
+    /// frame, it starts one flash at most: a stall is not caught up.
+    pub fn update(&mut self, dt: f64) -> Thunder {
+        let mut thunder = Thunder::default();
         if !dt.is_finite() || dt <= 0. {
-            return None;
+            return thunder;
         }
         self.since += dt;
         self.started = true;
-        let mut thunder = None;
         if self.since > self.next {
             self.since = 0.;
             let s = &self.settings;
             if self.left == 0 {
                 self.left = (self.random.rand(s.count[0], s.count[1] + 1.).floor() as u32).clamp(1, 64);
-                thunder = Some(Thunder::Crack);
+                thunder.crack = true;
             }
             self.left -= 1;
             self.brightness = self.random.rand(s.brightness, 1.);
             // The burst's last flash waits for the next burst.
             let wait = if self.left == 0 { s.between } else { s.within };
             self.next = self.random.rand(wait[0], wait[1]);
-            if self.left > 0 {
-                thunder = thunder.or(Some(Thunder::Sub));
-            }
+            thunder.sub = self.left > 0;
         }
         self.flash = (self.since < self.settings.fade).then(|| {
             let e = (1. - self.since / self.settings.fade) * self.brightness;
@@ -118,11 +121,15 @@ impl Lightning {
         thunder
     }
 
+    fn shown(&self) -> Option<f64> {
+        self.flash.filter(|_| !self.still)
+    }
+
     /// The part of the dome's light that is taken away, 0 to 1: from the
     /// battle's first frame on, long before the first flash.
     pub fn dome_dark(&self) -> f64 {
         if self.started {
-            self.settings.dome_darken * (1. - self.flash.unwrap_or(0.))
+            self.settings.dome_darken * (1. - self.shown().unwrap_or(0.))
         } else {
             0.
         }
@@ -130,7 +137,7 @@ impl Lightning {
 
     /// The map's own light `own` during a flash; None leaves it alone.
     pub fn light(&self, own: &Lit) -> Option<Lit> {
-        let e = self.flash?;
+        let e = self.shown()?;
         let s = &self.settings;
         let peak = own.sun.iter().sum::<f64>() / 3.;
         let base = self.since / s.fade * peak;
@@ -174,8 +181,8 @@ mod tests {
         let mut longest = 0.0f64;
         for frame in 0..60 * 120 {
             let thunder = storm.update(1. / 60.);
-            cracks += usize::from(thunder == Some(Thunder::Crack));
-            subs += usize::from(thunder == Some(Thunder::Sub));
+            cracks += usize::from(thunder.crack);
+            subs += usize::from(thunder.sub);
             if let Some(light) = storm.light(&OWN) {
                 lit += 1;
                 quiet = 0.;
@@ -196,7 +203,7 @@ mod tests {
     #[test]
     fn a_flash_brightens_the_dome_and_fades_back() {
         let mut storm = storm();
-        while storm.update(1. / 60.).is_none() {}
+        while !storm.update(1. / 60.).crack {}
         assert!(storm.dome_dark() < 0.05, "{}", storm.dome_dark());
         // Half way through, the flash is well above the map's own sun.
         storm.since = 0.1;
@@ -207,12 +214,49 @@ mod tests {
     }
 
     #[test]
+    fn a_burst_opens_with_both_sounds_and_its_last_flash_is_silent() {
+        let mut storm = storm();
+        // Three flashes to every burst.
+        storm.settings.count = [3., 2.];
+        let heard: Vec<_> = (0..60 * 30).map(|_| storm.update(1. / 60.)).filter(|t| *t != Thunder::default()).collect();
+        let (both, sub) = (Thunder { crack: true, sub: true }, Thunder { crack: false, sub: true });
+        assert!(heard.len() >= 8, "{heard:?}");
+        assert!(heard.as_chunks::<2>().0.iter().all(|burst| *burst == [both, sub]), "{heard:?}");
+        // A burst of one flash only cracks.
+        storm.settings.count = [1., 0.];
+        while storm.left > 0 {
+            storm.update(1.);
+        }
+        assert_eq!(storm.update(10.), Thunder { crack: true, sub: false });
+    }
+
+    #[test]
+    fn a_stall_starts_one_flash_and_catches_nothing_up() {
+        let mut storm = storm();
+        assert!(storm.update(60.).crack);
+        assert!(storm.light(&OWN).is_some());
+        // Its burst goes on at its own pace.
+        assert_eq!(storm.update(0.001), Thunder::default());
+    }
+
+    #[test]
+    fn without_flashes_the_light_never_changes_and_the_thunder_stays() {
+        let (mut shown, mut still) = (storm(), storm());
+        still.still = true;
+        for _ in 0..60 * 30 {
+            assert_eq!(still.update(1. / 60.), shown.update(1. / 60.));
+            assert_eq!(still.light(&OWN), None);
+            assert_eq!(still.dome_dark(), 0.4);
+        }
+    }
+
+    #[test]
     fn a_stopped_battle_holds_the_light() {
         let mut storm = storm();
-        while storm.update(1. / 60.).is_none() {}
+        while !storm.update(1. / 60.).crack {}
         let held = storm.light(&OWN);
         for _ in 0..10 {
-            assert_eq!(storm.update(0.), None);
+            assert_eq!(storm.update(0.), Thunder::default());
             assert_eq!(storm.light(&OWN), held);
         }
     }
