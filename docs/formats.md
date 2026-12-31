@@ -2051,7 +2051,8 @@ with these definitions. Preparation checks the manifest version and referenced
 resources when resuming an interrupted installation.
 Soldier classes inherit shared effects for offense, defense, health regeneration
 and poison. A class can override or clear each effect. The caster's
-`PlayEffectOnOwner` ring is separate from each recipient's lasting effect.
+`PlayEffectOnOwner` ring is separate from each recipient's lasting effect. Every
+emitter that names one plays it once per cast, a push as well as an aura.
 The pack records its layout `version` (13). The client still loads a pack of
 another version and names it in its log, since bindings that layout lacks show nothing.
 

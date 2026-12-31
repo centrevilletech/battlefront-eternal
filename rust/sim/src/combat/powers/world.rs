@@ -240,7 +240,7 @@ struct LifeRow {
 #[derive(Debug, Default)]
 pub struct Powers {
     kits: Vec<(u32, PowerKit)>,
-    aura_effects: Vec<(u32, String)>,
+    owner_effects: Vec<(u32, String)>,
     lives: Vec<Option<LifeRow>>,
     regen_scratch: Vec<(LifeKey, f64)>,
     burn_scratch: Vec<(LifeKey, super::effects::Burn, bool)>,
@@ -442,7 +442,7 @@ impl Powers {
     /// per-life tables for `slots` unit slots.
     pub fn new<'a>(slots: usize, classes: impl IntoIterator<Item = (&'a str, &'a Value)>, explosion: impl Fn(&str) -> Option<Value>) -> Result<Self, PowerDefError> {
         let mut kits = Vec::new();
-        let mut aura_effects: Vec<(u32, String)> = Vec::new();
+        let mut owner_effects: Vec<(u32, String)> = Vec::new();
         for (name, record) in classes {
             let mut kit = PowerKit::default();
             for weapon in record.get("weapons").and_then(Value::as_array).unwrap_or(&[]) {
@@ -470,8 +470,8 @@ impl Powers {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    if !aura_effects.iter().any(|(w, _)| *w == def.weapon) {
-                        aura_effects.push((def.weapon, fx.to_string()));
+                    if !owner_effects.iter().any(|(w, _)| *w == def.weapon) {
+                        owner_effects.push((def.weapon, fx.to_string()));
                     }
                 }
                 let slot = weapon.get("slot").and_then(Value::as_f64).unwrap_or(0.0) as u32;
@@ -485,7 +485,7 @@ impl Powers {
         }
         Ok(Self {
             kits,
-            aura_effects,
+            owner_effects,
             lives: vec![None; slots],
             regen_scratch: Vec::with_capacity(slots),
             burn_scratch: Vec::with_capacity(slots),
@@ -679,6 +679,7 @@ impl Powers {
                         let human = w.sim.store.unit.get(caster).is_some_and(|u| u.human);
                         crate::units::f3::end_spawn_on_attack_in(&mut w.units, life.slot, human);
                         self.event(life, None, def.weapon, PowerEventKind::Cast, input.bot);
+                        self.show_on_owner(w, caster, def.weapon);
                         match def.effect {
                             Effect::Cone(cone) => self.strike(w, host, &row, &def, &cone, input.bot),
                             Effect::Aura(aura) => self.give(w, &row, &def, &aura, input.bot),
@@ -956,6 +957,13 @@ impl Powers {
         apply_push_in(w, host, target.key, velocity, strength)
     }
 
+    /// Play the effect an emitter names for its owner, at the caster's feet.
+    fn show_on_owner(&self, w: &mut World, caster: Ref<Unit>, weapon: u32) {
+        let Some((_, effect)) = self.owner_effects.iter().find(|(w, _)| *w == weapon) else { return };
+        let Some(feet) = w.sim.store.unit.get(caster).map(|u| u.position()).map(|p| [p.x, p.y, p.z]) else { return };
+        crate::units::f3::push_swbf2_effect_in(w, effect, feet, None, None, None);
+    }
+
     /// Give an aura's modifiers to everyone it accepts within its radius.
     fn give(&mut self, w: &mut World, row: &LifeRow, def: &PowerDef, aura: &Aura, bot: bool) {
         let Some(c) = caster_of(w, row.life.reference()) else { return };
@@ -967,14 +975,6 @@ impl Powers {
                 near.insert(distance, b);
             }
         });
-        let fx_name = self
-            .aura_effects
-            .iter()
-            .find(|(w, _)| *w == def.weapon)
-            .map(|(_, s)| s.clone());
-        if let Some(ref fx) = fx_name {
-            crate::units::f3::push_swbf2_effect_in(w, fx, feet, None, None, None);
-        }
         let mut any = false;
         let has_buff = aura.offense.is_some() || aura.defense.is_some() || aura.regen.is_some();
         for (_, b) in near.iter() {
