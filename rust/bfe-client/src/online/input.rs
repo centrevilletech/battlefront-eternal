@@ -735,6 +735,12 @@ impl Sender {
             }
         }
         self.edge_count = n;
+        // The server has the press after all: show what the hold fires.
+        for (trigger, press) in self.pressed.iter().enumerate() {
+            if receiver.received.values[..receiver.received.count].contains(&press.edge) {
+                self.history.recall_press(trigger, f64::from(press.sequence));
+            }
+        }
         self.measured = false;
         receiver.received.count = 0;
         match self.inputs.family {
@@ -762,13 +768,15 @@ impl Sender {
             self.pointer_count -= 1;
         }
     }
-    fn note_press(&mut self, trigger: usize, tick: f64, target: f64) {
+    fn note_press(&mut self, trigger: usize, tick: f64, target: f64, silent: bool) {
         if !self.history.on_foot { return; }
         self.pressed[trigger] = Press { edge: self.edge_id, sequence: self.sequence, retry_in: None };
         // A long gap can cap the stamp so far behind the intended tick that
         // replay would invent a burst or a charge while waiting for a reply.
         // This estimate affects display only. The server decides expiry.
-        if tick + PRESS_LASTS + STATE_TICKS + self.extra < target.floor() {
+        // While states arrive the intended tick says nothing: a server that
+        // stood still leaves it far ahead for seconds, and takes the press.
+        if silent && tick + PRESS_LASTS + STATE_TICKS + self.extra < target.floor() {
             self.history.forget_press(trigger, f64::from(self.sequence));
         }
     }
@@ -1145,7 +1153,7 @@ impl Sender {
                 edge[e::AIM_PITCH] = pitch;
                 self.record_fire_aim(tick, fire.button as u32, [yaw, pitch]);
                 self.fire_edges += 1;
-                if fire.pressed { self.note_press(fire.button as usize, tick, target); }
+                if fire.pressed { self.note_press(fire.button as usize, tick, target, receiver.silent_ticks(now) > PRESS_LASTS); }
             }
         }
     }
@@ -1544,7 +1552,7 @@ impl Sender {
                     edge[e::AIM_PITCH] = pitch;
                     self.record_fire_aim(tick, fire.button as u32, [yaw, pitch]);
                     self.fire_edges += 1;
-                    if fire.pressed { self.note_press(fire.button as usize, tick, target); }
+                    if fire.pressed { self.note_press(fire.button as usize, tick, target, receiver.silent_ticks(now) > PRESS_LASTS); }
                 }
             }
         }

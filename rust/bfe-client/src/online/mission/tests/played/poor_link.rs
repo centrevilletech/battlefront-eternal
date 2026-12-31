@@ -1131,3 +1131,47 @@ fn a_2004_timing_update_does_not_run_an_old_body_into_the_future() {
 fn a_2005_timing_update_does_not_run_an_old_body_into_the_future() {
     for pause in [60, 120, 180, 420] { resume_before_position(GameFamily::Swbf2, pause); }
 }
+
+/// The server stands still for two seconds and goes on where it was, so the tick the player estimates is far ahead for a
+/// while. It takes a press made meanwhile or soon after, and he is shown every round of that hold.
+fn stands_still(family: GameFamily) {
+    const STALL: (u32, u32) = (120, 240);
+    for from in [STALL.0 + 60, STALL.1 + 30, STALL.1 + 60] {
+        let (dir, mut battle) = begin(family, &format!("stands-still-{from}"), Arm::Automatic);
+        let (mut begun, mut before) = (None::<u32>, None::<Truth>);
+        let (mut fired, mut shown) = (Vec::new(), Vec::new());
+        for step in 0..4000 {
+            let t = begun.map_or(0, |begun| step - begun);
+            if t > STALL.1 + 300 { break; }
+            if begun.is_some() && (STALL.0..STALL.1).contains(&t) { battle.now += TICK_MS; } else { battle.step_host(Some(2. * WAY * TICK_MS)); }
+            let mut c = ClientCommand::default();
+            if begun.is_some() && t >= from { c.held = 1 << ClientHeld::Primary as u8; }
+            if begun.is_some() && t == from { (c.actions, c.primary_count) = (1 << ClientAction::FirePrimary as u8, 1); }
+            battle.step_clients(Some(2. * WAY * TICK_MS), |_, _| (c.clone(), ClientLook::default()));
+            let now = truth(&battle.host, battle.clients[0].receiver.own.id as u32);
+            let player = &mut battle.clients[0];
+            player.sender.preview(&player.receiver);
+            player.replay.frame(&player.receiver, &player.sender);
+            player.receiver.publications.clear();
+            if player.receiver.own.alive { begun.get_or_insert(step); }
+            shown.extend(player.replay.shots.iter().map(|shot| shot.tick as u32));
+            if let (Some(was), Some(now)) = (&before, &now) {
+                if now.rounds[0] < was.rounds[0] { fired.push(battle.host.tick); }
+            }
+            before = now;
+        }
+        let end = battle.host.tick;
+        drop(battle);
+        let _ = std::fs::remove_dir_all(&dir);
+        fired.retain(|tick| *tick + ROUND_TRIP < end);
+        println!("\ntest poor-link {} the server stood still, pressed at {from}: fired {fired:?} shown {shown:?}", family.as_str());
+        assert!(fired.len() > 5, "{family:?}, pressed at {from}: fired at {fired:?}");
+        // By number: the player's ticks run ahead of the server's until his estimate has caught up.
+        assert!(shown.len() >= fired.len(), "{family:?}, pressed at {from}: fired at {fired:?}, shown at {shown:?}");
+    }
+}
+
+#[test]
+fn a_2004_player_is_shown_his_rounds_after_the_server_stood_still() { stands_still(GameFamily::Swbf1); }
+#[test]
+fn a_2005_player_is_shown_his_rounds_after_the_server_stood_still() { stands_still(GameFamily::Swbf2); }

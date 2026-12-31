@@ -343,6 +343,10 @@ impl History {
     }
     /// The press of command `sequence` counts for nothing at the server, nor does an older one, until he presses again.
     pub(super) fn forget_press(&mut self, trigger: usize, sequence: f64) { self.void[trigger] = self.void[trigger].max(sequence); }
+    /// The server has the press of command `sequence`, which a guess had taken for lost.
+    pub(super) fn recall_press(&mut self, trigger: usize, sequence: f64) {
+        if self.void[trigger] == sequence { self.void[trigger] = f64::NEG_INFINITY; }
+    }
     /// For the acknowledged commands and then for each waiting one: whether each trigger is up at the server although he
     /// holds it, because it does not have the press that began the hold. Without this the replay would fire that hold from
     /// every state again. A press counts as missing too once a state is `ticks` past it without it. If it still arrives, a
