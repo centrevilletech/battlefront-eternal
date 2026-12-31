@@ -104,7 +104,8 @@ pub struct RiderSkeleton {
     shoulders: [usize; 2],
     elbows: [usize; 2],
     hands: [usize; 2],
-    bone_root: Option<usize>,
+    /// bone_root, or in a model without that bone the pelvis, which rests on it.
+    bone_root: usize,
     /// The animator's bind lengths by bone index (bindsOf): the bone's bind
     /// position where it is one of BIND_LENGTH's.
     pub binds: Vec<Option<Vector3>>,
@@ -169,7 +170,7 @@ impl RiderSkeleton {
             shoulders: [at("bone_l_upperarm"), at("bone_r_upperarm")],
             elbows: [at("bone_l_forearm"), at("bone_r_forearm")],
             hands: [at("bone_l_hand"), at("bone_r_hand")],
-            bone_root: by_name("bone_root"),
+            bone_root: by_name("bone_root").unwrap_or(at("bone_pelvis")),
             binds,
             root_bind,
         }
@@ -366,11 +367,7 @@ pub fn rider_points(
         }
     }
     if root {
-        // The JavaScript reads world.p[byName.bone_root]: a skeleton without
-        // one throws there. Every soldier's has it.
-        let r = skeleton
-            .bone_root
-            .expect("riderPoints: a held body's skeleton has no bone_root");
+        let r = skeleton.bone_root;
         out.root.copy(&wp[r]);
         out.root_turn.copy(&wq[r]);
     }
@@ -528,4 +525,47 @@ pub fn rider_drop_point(points: &RiderPoints, out: &mut Vector3) -> Vector3 {
         points.pelvis.z,
     );
     *out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rig::skeleton::BoneDesc;
+
+    /// A soldier who stands with his hips 1.2 m up, with bone_root between DummyRoot and them or not.
+    fn body(root: bool) -> Skeleton {
+        let mut bones: Vec<BoneDesc> = Vec::new();
+        let mut add = |name: &str, parent: i32, y: f64| {
+            let mut local = Matrix4::default().elements;
+            local[13] = y;
+            bones.push(BoneDesc { name: name.into(), parent, local });
+            bones.len() as i32 - 1
+        };
+        let mut hips = add("DummyRoot", -1, 0.);
+        if root { hips = add("bone_root", hips, 1.2); }
+        let pelvis = add("bone_pelvis", hips, if root { 0. } else { 1.2 });
+        let neck = add("bone_neck", pelvis, 0.4);
+        add("bone_head", neck, 0.1);
+        for side in ["l", "r"] {
+            let thigh = add(&format!("bone_{side}_thigh"), pelvis, 0.);
+            let calf = add(&format!("bone_{side}_calf"), thigh, -0.5);
+            add(&format!("bone_{side}_foot"), calf, -0.5);
+        }
+        Skeleton::new(&bones, false)
+    }
+
+    #[test]
+    fn a_held_soldier_without_a_root_bone_hangs_by_his_hips() {
+        for root in [true, false] {
+            let skeleton = body(root);
+            let rider = RiderSkeleton::new(&skeleton);
+            let (q, p): (Vec<_>, Vec<_>) = skeleton.bind.iter().map(|b| (b.quaternion, b.position)).unzip();
+            let clip = Clip { frames: 1, fps: 30., root_motion: false, tracks: Vec::new(), data: Vec::new() };
+            let sample = RiderSample { clip: &clip, pitch: 0., turn: 0., time: Some(0.) };
+            let (mut scratch, mut points) = (RiderScratch::new(&rider), RiderPoints::default());
+            assert!(rider_points(&rider, &q, &p, &sample, &mut scratch, &mut points, true));
+            assert_eq!((points.root.x, points.root.y, points.root.z), (0., 1.2, 0.), "with bone_root: {root}");
+            assert_eq!(points.root_turn, Quaternion::default());
+        }
+    }
 }

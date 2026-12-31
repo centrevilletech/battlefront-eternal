@@ -63,6 +63,15 @@ impl World {
         true
     }
 
+    /// Every animated prop that seizes: where its triggers feel for a body, and the soldier it holds.
+    pub fn probe_creatures(&self) -> Vec<(Vec<[f64; 3]>, Option<u32>)> {
+        use crate::battle::f4_live as live;
+        (0..live::wire_animation_count_in(&self.battle)).filter_map(|i| {
+            let state = live::wire_animation_in(&self.battle, i)?;
+            Some((live::animation_hotspots_in(&self.battle, i)?, (state[5] >= 0.).then_some(state[3] as u32)))
+        }).collect()
+    }
+
     /// The health of the soldier in `slot` and whether he lives.
     pub fn probe_health(&self, slot: u32) -> Option<(f64, bool)> {
         let r = self.sim.store.unit.reference(slot)?;

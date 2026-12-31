@@ -62,6 +62,8 @@ pub struct Animated {
     space_doors: Vec<super::space_doors::Door>,
     owner: Box<Props>,
     views: Vec<View>,
+    /// The view of each animated prop the server publishes, in its order.
+    published: Vec<Option<usize>>,
     traps: Vec<TrapView>,
     holds: Vec<Option<Holding>>,
     grab_clips: Vec<Vec<String>>,
@@ -246,6 +248,9 @@ impl Animated {
         let mut grab_clips = Vec::new();
         let is_swbf2 = content.content.battle.family == bfe_content::GameFamily::Swbf2;
         let mut swbf2_samples: Option<std::rc::Rc<[f32]>> = None;
+        // A 2005 map's other animated props play here alone; a creature is the server's.
+        let simulated = if is_swbf2 { bfe_sim::world::admit::rows::battle::animated::instances_swbf2(&content.content) } else { Vec::new() };
+        let mut published = vec![None; simulated.len()];
         let sources = [
             (false, content.content.battle.props.as_ref()),
             (true, is_swbf2.then(|| content.attached_props.as_ref().map(|a| &a.props)).flatten()),
@@ -275,7 +280,8 @@ impl Animated {
                 continue;
             };
             let def = bfe_pose::rig::content::hull_records(&Value::Null, model, &[], vec![], false);
-            let swbf2_loaded = if is_swbf2 {
+            let creature = (!is_attached).then(|| simulated.iter().position(|i| *i == source)).flatten();
+            let swbf2_loaded = if is_swbf2 && creature.is_none() {
                 let bone_names: Vec<String> = def.bones.iter().map(|b| b.name.clone()).collect();
                 let Some(loaded) = load_swbf2_prop_clips(content, desc, name, &bone_names, &mut swbf2_samples)? else {
                     continue;
@@ -429,7 +435,12 @@ impl Animated {
                 }
             }
             let index = views.len();
-            let phase = (((index as u64 + 1) * 2654435761) & 0xffff_ffff) as f64 / 4294967296.;
+            if let Some(place) = creature {
+                published[place] = Some(index);
+            } else if !is_swbf2 {
+                published.push(Some(index));
+            }
+            let phase = (((creature.unwrap_or(index) as u64 + 1) * 2654435761) & 0xffff_ffff) as f64 / 4294967296.;
             let time = if anim.get("fromStart").is_some_and(Value::truthy) {
                 0.
             } else {
@@ -529,7 +540,7 @@ impl Animated {
         }
         let holds = vec![None; views.len()];
         let held_clips = vec![None; views.len()];
-        Ok(Self { owner, space_doors, views, traps, holds, grab_clips, held_clips, riders: vec![], rider_clips: Default::default() })
+        Ok(Self { owner, space_doors, views, published, traps, holds, grab_clips, held_clips, riders: vec![], rider_clips: Default::default() })
     }
     pub fn bind_actor(&mut self, units: &bfe_presentation::units::Units, actor: usize, model: usize, names: &[(String, f64)]) {
         if self.grab_clips.iter().all(Vec::is_empty) { return; }
@@ -589,10 +600,7 @@ impl Animated {
                 continue;
             }
             if let Ok(s) = serde_json::from_slice::<[f64; 8]>(&field.bytes[..field.length]) {
-                let i = s[0] as usize;
-                if i >= self.views.len() {
-                    continue;
-                }
+                let Some(i) = self.published.get(s[0] as usize).copied().flatten() else { continue };
                 let a = &mut self.owner.prop_input[i * p::STRIDE..];
                 a[p::WORLD] = 1.;
                 a[p::SLOT] = s[1];

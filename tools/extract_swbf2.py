@@ -21,6 +21,7 @@ from portable_math import atan2, cos, sin
 from ucfb import child, chunks, cstr_at, iter_all_archives, named_subarchives, root_section
 from xform import IDENTITY, mat4, mul, transform_point
 import zero_addon
+import zero_anim
 import zero_reflections
 from zero_ai import world_navigation_records
 from zero_class_art2 import loose_textures, write_map_art
@@ -219,6 +220,107 @@ def _placed_attachments(records, classes_by_lower, skeletons_by_lower, folded_mo
                 continue
             found.append({"name": "", "class": kind, "xfrm": _upright_xfrm(m), "props": []})
     return found
+
+
+def _creature_animation(cls):
+    """The animation record (extract.animated_prop_animation) of an animated prop that seizes soldiers,
+    or None for any other class and for one whose settings do not read as numbers."""
+    from extract import animated_prop_animation
+    if ((cls or {}).get("base") or "").lower() != "animatedprop" or not _prop_list(cls, "AttachTrigger"):
+        return None
+    props = [(zero_swbf2.ODF_SPELLINGS.get(k.lower(), k), v) for k, v in cls["props"]]
+    try:
+        record = animated_prop_animation({"base": "animatedprop", "props": props})
+    except ValueError:
+        return None
+    for grab in (record or {}).get("attach", ()):
+        # The 2005 setting leaves out the soldiers' animation set, which has the clip once, with the rifle's.
+        if not grab["clip"].startswith("human_"):
+            grab["clip"] = "human_rifle_" + grab["clip"]
+    return record if record and record.get("attach") else None
+
+
+def _creature_clips(archives, cls, model, animation, skeleton, floats):
+    """A creature's own clips, bound to its model's bones, from the first bank of its name in anything the
+    map's missions load: often another archive than the creature's model. None without its first clip."""
+    names = {crc(clip): clip for clip in animation["clips"]}
+    bone_index = {crc(bone): i for i, bone in enumerate(skeleton["names"])}
+    root = bone_index.get(crc("DummyRoot"))
+    wanted = str(_prop(cls, "AnimationName") or model).strip().lower()
+    for data in archives:
+        for start, stop in iter_all_archives(data):
+            for tag, b, e in chunks(data, start, stop):
+                name = child(data, b, e, b"NAME") if tag == b"zaa_" else None
+                if not name or cstr_at(data, *name).lower() != wanted:
+                    continue
+                body = child(data, b, e, b"BIN_")
+                clips = {}
+                parsed, curves = zero_anim.parse_bank(data[body[0]:body[1]])
+                for name_crc, flags, frames, bones in parsed:
+                    clip = names.get(name_crc)
+                    if clip is None or clip in clips:
+                        continue
+                    # A bank can record a bone twice; the last record is the one that moves.
+                    tracks = dict(zero_anim.decode_clip(bones, frames, curves, bone_index))
+                    travel = [0.0, 0.0, 0.0]
+                    if flags & zero_anim.ROOT_MOTION and root in tracks:
+                        last = (frames - 1) * 7
+                        travel = [tracks[root][last + 4 + k] - tracks[root][4 + k] for k in range(3)]
+                    clips[clip] = {"frames": frames, "flags": flags, "offset": len(floats),
+                                   "tracks": list(tracks), "travel": travel}
+                    for samples in tracks.values():
+                        floats.extend(samples)
+                if animation["clips"][0] not in clips:
+                    return None
+                return {"fps": zero_anim.FPS, "bones": skeleton["names"], "clips": clips}
+    return None
+
+
+class _Creatures:
+    """The animated props of a map that seize soldiers, with their clips. The game hangs most on another
+    prop's hardpoint (AttachOdf), so the world never places them itself."""
+
+    def __init__(self, classes, skeletons, models, archives):
+        self.classes, self.skeletons, self.models, self.archives = classes, skeletons, models, archives
+        self.animations, self.floats = {}, array.array("f")
+
+    def _record(self, kind):
+        cls = self.classes.get(kind.lower())
+        record = _creature_animation(cls)
+        if not record:
+            return None, None
+        model = str(_prop(cls, "GeometryName", kind)).lower()
+        model = model if model in self.models else kind.lower()
+        if model not in self.animations:
+            skeleton = self.skeletons.get(model)
+            self.animations[model] = skeleton and _creature_clips(
+                self.archives, cls, model, record, skeleton, self.floats)
+        return (model, record) if self.animations[model] else (None, None)
+
+    def add(self, records, placed):
+        """Give the placed creatures their animation, and add the hung ones after the map's own objects."""
+        for entry in placed:
+            model, record = self._record(entry["class"])
+            if record:
+                entry.update(model=model, animation=record)
+        for rec in _placed_attachments(records, self.classes, self.skeletons, self.models):
+            model, record = self._record(rec["class"])
+            if record:
+                matrix = mat4(rec["xfrm"])
+                placed.append({"name": "", "class": rec["class"], "base": "animatedprop", "matrix": matrix,
+                               "position": [round(v, 4) for v in matrix[12:15]], "properties": [],
+                               "model": model, "animation": record})
+
+    def write(self, out):
+        animations = {model: meta for model, meta in self.animations.items() if meta}
+        path = out / "props_anims.bin"
+        if animations:
+            if sys.byteorder != "little":
+                self.floats.byteswap()
+            path.write_bytes(self.floats.tobytes())
+        else:
+            path.unlink(missing_ok=True)
+        return {"animations": animations} if animations else {}
 
 
 def _update_bounds(bounds, point):
@@ -1656,6 +1758,10 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
 
     locl = zero_addon.localization(GAME, first=True)
     base_posts, base_placed = _summarize_placed_objects(base_records, classes_by_lower, locl, base_regions, animated_names)
+    creatures = _Creatures(classes_by_lower, skeletons_by_lower, folded_models, [
+        *(d for d, _ in sources),
+        *(read_archive(path) for path in map(side_archive, dict.fromkeys([*sides, *assets["sides"]])) if path.exists())])
+    creatures.add(base_records, base_placed)
 
     # Export all packages, including unreferenced packages whose spelling did not survive.
     all_class_names = {r["class"].lower() for r in base_records}
@@ -1723,6 +1829,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
             l_coll_file = f"layers/{folder}/collision.bin"
 
         l_posts, l_placed = _summarize_placed_objects(l_records, classes_by_lower, locl, base_regions + l_regions, animated_names)
+        creatures.add(l_records, l_placed)
         # Resolve spawn paths referenced by layer command posts (against base + layer paths)
         combined_paths = {**world_paths, **lsec["paths"]}
         path_lookup = {k.lower(): v for k, v in combined_paths.items()}
@@ -1901,6 +2008,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         **prop_attributes,
         "collision": prop_coll,
         "instances": base_placed,
+        **creatures.write(out),
     }))
 
     sky_texture = next((m["texture"] for m in meshes if m.get("sky") and m.get("texture")), None)

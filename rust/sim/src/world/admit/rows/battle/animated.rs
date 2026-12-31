@@ -19,7 +19,7 @@ fn error(message: impl Into<String>) -> AdmitError { AdmitError::Content { stage
 /// `animatedprop` and `door` bases whose model exists (props.js 1053).
 pub fn instances(cx: &Cx) -> Vec<usize> {
     if cx.battle.family == bfe_content::GameFamily::Swbf2 {
-        return instances_swbf2(cx);
+        return instances_swbf2(cx.content);
     }
     instances_swbf1(cx)
 }
@@ -34,8 +34,11 @@ fn instances_swbf1(cx: &Cx) -> Vec<usize> {
     }).map(|(i, _)| i).collect()
 }
 
-fn instances_swbf2(cx: &Cx) -> Vec<usize> {
-    let Some(data) = cx.battle.props.as_ref() else { return Vec::new() };
+/// A 2005 map's: those with a rig and clips of their own. The client asks
+/// for the same list, as the published states name an animated prop by its
+/// place in it.
+pub fn instances_swbf2(content: &bfe_content::content::Content) -> Vec<usize> {
+    let Some(data) = content.battle.props.as_ref() else { return Vec::new() };
     let models = data.get("models");
     data.get("instances").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate().filter(|(_, desc)| {
         if !matches!(desc.get("base").and_then(Value::as_str), Some("animatedprop" | "door")) {
@@ -46,7 +49,7 @@ fn instances_swbf2(cx: &Cx) -> Vec<usize> {
         };
         let has_bones = model.get("bones").and_then(Value::as_array).is_some_and(|b| !b.is_empty());
         let name = desc.get("model").and_then(Value::as_str).unwrap_or("");
-        let has_clips = cx.content.prop_clips.iter().any(|(m, c)| m == name && c.as_ref().is_some_and(|c| !c.list.is_empty()));
+        let has_clips = content.prop_clips.iter().any(|(m, c)| m == name && c.as_ref().is_some_and(|c| !c.list.is_empty()));
         has_bones && has_clips
     }).map(|(i, _)| i).collect()
 }
