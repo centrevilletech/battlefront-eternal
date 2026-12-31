@@ -111,6 +111,12 @@ class PreparationStepTests(unittest.TestCase):
 
 
 class ScriptChainTests(unittest.TestCase):
+    def test_the_menus_music_and_movies_come_before_the_other_optional_steps(self):
+        from zero_mission2 import menu_first
+        steps = [(key,) for key in ("water:loom", "pieces:rep", "movies:shell", "reticles:hud", "music:shell", "audio:loom")]
+        self.assertEqual([key for key, in menu_first(steps)],
+                         ["movies:shell", "music:shell", "water:loom", "pieces:rep", "reticles:hud", "audio:loom"])
+
     def test_order_case_shared_bytes_and_missing_request(self):
         chain = script_chain("loom", recording(), script_index(archive()))
         records = chain.record()["scripts"]

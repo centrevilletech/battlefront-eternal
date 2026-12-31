@@ -729,6 +729,12 @@ def music_cached(root, recorded, game):
         and t["file"][1:] in files and files[t["file"][1:]][1] > 0 for t in tracks)
 
 
+def menu_first(extras):
+    """The optional steps with the menu's own music and movies first: a library of this game alone
+    has opened its menu by now, and it stays silent until they are there."""
+    return sorted(extras, key=lambda item: not item[0].startswith(("music:", "movies:")))
+
+
 def prepare_opening(args, *, initializing=False):
     """Prepare every listed mission together so an army shared by several has every roster."""
     from prepare import (Ran, SoundStage, cause, clear_stream_sessions, deferring_extras, emit, ffmpeg_ok,
@@ -1431,7 +1437,7 @@ def prepare_opening(args, *, initializing=False):
             if ready and not errors:
                 from zero_sound2 import prepare_voices
                 prepare_voices(GAME, PUBLIC / "audio")
-        run_steps([s for s in pending if s[1] == "extra"], args.jobs, finish, workers=2)
+        run_steps(menu_first([s for s in pending if s[1] == "extra"]), args.jobs, finish, workers=2)
     if keep:
         # Optional steps whose tools this computer lacks leave the sound Classic, not the game unprepared.
         skipped = [key for key in skipped if not key.startswith("audio:")]
