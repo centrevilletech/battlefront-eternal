@@ -823,6 +823,8 @@ pub struct Scene {
     profile_start: Option<std::time::Instant>,
     /// This frame's last passes draw into the window itself, not the canvas (see `set_direct`).
     pub direct: bool,
+    /// The last drawn frame's `direct`: that one is cleared before each battle step.
+    drawn_direct: bool,
     /// The battle is the spawn stage's backdrop this frame: the command posts' holograms stay
     /// out of it (the picked post's one stood in the screen's middle, behind the soldier).
     pub stage_backdrop: bool,
@@ -2780,7 +2782,7 @@ impl Scene {
                 depth_target,
                 depth_source, depth_color_source, depth_sample, depth_color,
                 render_scale: 1., render_size: size, adaptive_scale:1., resolution_target:0.,resolution_limit:0.,resolution_configured:false,resolution_last_frame:None, resolution:bfe_sim::client::timing::Timing::new(), resolution_fence:None,resolution_queries:None,resolution_query_active:false,modern_resolution:None,resolution_gpu_ms:f64::NAN,resolution_scene_ms:f64::NAN,resolution_cpu_ms:f64::NAN,resolution_cpu_sample:None,resolution_timestamps:None,
-                profile_start: None, profile_rss_after: false, direct: false, stage_backdrop: false,
+                profile_start: None, profile_rss_after: false, direct: false, drawn_direct: false, stage_backdrop: false,
                 post_images, post_mode: 0, aa_wanted: -1, upscaler_wanted: 0, temporal_refused: false, temporal_motion:None, blur_downsize:content.map["post"]["blur"]["downsize"].as_f64().filter(|v|v.is_finite()&&*v>0.).unwrap_or(0.25), bloom_downsize: hdr.map_or(0.25, |h| h.downsize), bloom: false, mod_post: ModPost { bloom: look.as_ref().is_some_and(|l| !l.game_bloom) }, look, soft_focus: false, vehicle_blur:false,vehicle_speed:0.,
                 reduced_far_terrain: false, shadows_enabled: shadow_count>0, shadow_bones:bones, shadow_groups, shadow_size, features, bump_mapping: true, terrain_detail: true, mod_own,
                 depth_texture,
@@ -2861,9 +2863,10 @@ impl Scene {
     /// otherwise copy into the window: one window-sized copy less a frame, plus the
     /// interface's own clear and draw. Only a frame whose scene has its own target
     /// (nothing reads the canvas back); the caller asks only when no interface is shown
-    /// over the battle. Returns whether the frame draws direct.
+    /// over the battle, and `draws_into_window` keeps the temporal picture on the canvas.
+    /// Returns whether the frame draws direct.
     pub fn set_direct(&mut self, wanted: bool) -> bool {
-        self.direct = wanted && self.frame.is_some();
+        self.direct = targets::draws_into_window(wanted, self.frame.is_some(), self.post_mode, self.look.is_some());
         let target = if self.direct { None } else { Some(self.canvas.framebuffer) };
         self.resources.canvas = target;
         self.bridge.r.core.canvas_framebuffer = target;
@@ -4456,6 +4459,7 @@ impl Scene {
                 .frame_error_frame()
                 .unwrap_or("native map frame failed".into()));
         }
+        self.drawn_direct = self.direct;
         self.draws += self
             .bridge
             .r

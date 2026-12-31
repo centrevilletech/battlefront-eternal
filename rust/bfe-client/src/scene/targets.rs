@@ -6,6 +6,27 @@ use super::{
     scene_image, Scene, L,
 };
 
+/// Whether a frame draws its last pass into the window itself: when no page is
+/// over the battle (`wanted`), the scene has its own target and the picture is
+/// finished in a way that may. Only the passes the two lowest presets use do: the
+/// plain copy, the composite, FXAA and the bilinear stretch, which read their
+/// source at an interpolated coordinate. The temporal, spatial and mod look
+/// passes read whole pixels at the window's own fragment position, and a
+/// player's battle was black exactly while the temporal one drew into the
+/// window. Those finish on the canvas, whose copy into the window is the way
+/// every menu is shown.
+pub(super) fn draws_into_window(wanted: bool, own_target: bool, mode: usize, look: bool) -> bool {
+    use bfe_render::post_chain::layout::mode as m;
+    wanted && own_target && !look && matches!(mode, m::OFF | m::BILINEAR)
+}
+
+/// Where the last frame's last pass went, for a battle report. A canvas still
+/// holds the finished picture with its HUD, as it is copied into the window; a
+/// frame drawn into the window itself is gone after the swap.
+fn last_pass(window: bool, canvas: impl FnOnce() -> String) -> String {
+    if window { ", last pass into the window".into() } else { format!(", last pass into the canvas, canvas {}", canvas()) }
+}
+
 impl Scene {
     /// The pause screenshot shows the output. Sample the same horizontal
     /// line before and after temporal reconstruction to locate a dark frame.
@@ -31,7 +52,10 @@ impl Scene {
             near[stats::WORLD_DRAWS], near[stats::INSTANCES], chain.state[state::STEPS], chain.input[f::BLOOM] != 0.,
         );
         if temporal {
-            report.push_str(&format!(", eye {:.2?}, look {:.3?}",
+            use bfe_render::motion::{IN_CURRENT, IN_PREVIOUS};
+            let camera = &renderer.motion.input;
+            let still = camera[IN_CURRENT..][..16] == camera[IN_PREVIOUS..][..16];
+            report.push_str(&format!(", still {still}, eye {:.2?}, look {:.3?}",
                 &chain.state[state::LAST_EYE..][..3], &chain.state[state::LAST_LOOK..][..3]));
         }
         let scene = self.resources.framebuffer(frame.target, false, 0)
@@ -40,7 +64,17 @@ impl Scene {
         report.push_str(&format!(", center row scene {scene}"));
         if temporal {
             let read = r::HISTORY0 + chain.state[state::READ] as usize;
-            for (name, slot, wide) in [("composite", r::POST, false), ("resolve", read, true)] {
+            for (name, slot, wide) in [
+                ("composite", r::POST, false),
+                ("velocity", r::VELOCITY, true),
+                ("motion", r::MOTION, true),
+                ("resolve", read, true),
+            ] {
+                // At native size the resolve reconstructs motion itself.
+                if slot == r::MOTION && chain.input[f::INPUT_WIDTH] >= chain.input[f::OUTPUT_WIDTH]
+                    && chain.input[f::INPUT_HEIGHT] >= chain.input[f::OUTPUT_HEIGHT] {
+                    continue;
+                }
                 if slot == read && chain.state[state::VALID] == 0. {
                     report.push_str(", history invalid");
                     break;
@@ -55,6 +89,7 @@ impl Scene {
                 report.push_str(&format!(", {name} {}", sample_row(gl, fb, size, wide)));
             }
         }
+        report.push_str(&last_pass(self.drawn_direct, || sample_row(gl, self.canvas.framebuffer, self.size, false)));
         report
     }
 
@@ -220,6 +255,57 @@ mod tests {
         post_chain::layout::{aa, facts as f, program as p, resource as r, state},
         renderer::Renderer,
     };
+
+    // The window's last pass never reads its source at gl_FragCoord. Every
+    // mode, antialiasing, size and look is planned as a frame plans it.
+    #[test]
+    fn only_interpolated_passes_draw_into_the_window() {
+        use bfe_render::{post_chain::{layout::mode, PostChain}, programs::spec};
+        let finals = [
+            (p::COMPOSITE, "composite"), (p::FXAA, "fxaa"), (p::FXAA_FAST, "fxaa-fast"), (p::BILINEAR, "bilinear"),
+            (p::SPATIAL, "spatial"), (p::SHARPEN, "sharpen"), (p::LOOK_FINISH, "look-finish"),
+        ];
+        let reads_pixels = |name: &str| {
+            spec(&format!("post-hud/{name}")).unwrap().fragment.concat().contains("gl_FragCoord")
+        };
+        let mut window = std::collections::BTreeSet::new();
+        for mode in [mode::OFF, mode::BILINEAR, mode::SPATIAL, mode::TEMPORAL] {
+            for aa in [aa::OFF, aa::FAST, aa::FXAA] {
+                for (input, bloom, look) in [(400., 0., 0.), (800., 1., 0.), (1600., 0., 0.), (400., 1., 1.), (800., 0., 1.)] {
+                    let mut chain = PostChain::default();
+                    for program in 0..p::COUNT { chain.input[f::PROGRAMS + program] = program as f64; }
+                    for (at, value) in [
+                        (f::MODE, mode as f64), (f::AA, aa as f64), (f::BLOOM, bloom), (f::LOOK, look),
+                        (f::INPUT_WIDTH, input), (f::INPUT_HEIGHT, input / 2.), (f::OUTPUT_WIDTH, 800.), (f::OUTPUT_HEIGHT, 400.),
+                        (f::CANVAS_WIDTH, 800.), (f::CANVAS_HEIGHT, 400.),
+                    ] {
+                        chain.input[at] = value;
+                    }
+                    chain.begin();
+                    let mut steps = vec![0.; post::MAX_STEPS * post::STEP];
+                    let count = chain.plan(&mut steps);
+                    let last = &steps[(count - 1) * post::STEP..][..post::STEP];
+                    assert_eq!(last[post::STEP_TARGET], post::TARGET_CANVAS);
+                    let name = finals.iter().find(|(id, _)| *id == last[post::STEP_PROGRAM] as usize).unwrap().1;
+                    if super::draws_into_window(true, true, mode, look != 0.) {
+                        assert!(!reads_pixels(name), "{name} draws into the window");
+                        window.insert(name);
+                    }
+                }
+            }
+        }
+        assert_eq!(window.into_iter().collect::<Vec<_>>(), ["bilinear", "composite", "fxaa", "fxaa-fast"]);
+        assert!(reads_pixels("sharpen") && reads_pixels("spatial") && reads_pixels("look-finish"));
+        assert!(!super::draws_into_window(true, true, mode::TEMPORAL, false));
+        assert!(!super::draws_into_window(false, true, mode::BILINEAR, false), "a page is over the battle");
+        assert!(!super::draws_into_window(true, false, mode::BILINEAR, false), "the canvas is the scene's own target");
+    }
+
+    #[test]
+    fn a_report_names_the_last_pass_and_measures_a_kept_canvas() {
+        assert_eq!(super::last_pass(true, || unreachable!()), ", last pass into the window");
+        assert_eq!(super::last_pass(false, || "mean 0.0".into()), ", last pass into the canvas, canvas mean 0.0");
+    }
 
     #[test]
     #[ignore = "requires a headless OpenGL or GLES context"]

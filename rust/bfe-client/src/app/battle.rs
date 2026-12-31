@@ -3595,7 +3595,10 @@ impl BattleController {
             camera[1],
             camera[2],
         );
-        super::bug_report::Moment { battle, player, controls: self.input.controls_line(), title: format!("{game} {map} {}", self.authority.mode()) }
+        // Pause draws another world frame before the screenshot. Sample the
+        // retained targets now, while they still contain the playing frame.
+        let playing = if self.frames > 0 { self.scene.frame_report() } else { String::new() };
+        super::bug_report::Moment { battle, player, playing, controls: self.input.controls_line(), title: format!("{game} {map} {}", self.authority.mode()) }
     }
 
     /// Either report text field is ready for keyboard or controller input.
