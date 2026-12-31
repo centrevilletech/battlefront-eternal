@@ -388,6 +388,27 @@ fn blocked(w: &mut World, from: V3, to: V3) -> bool {
         .is_some_and(|hit| hit.distance < span - 0.05)
 }
 
+/// Whether anything stands between an aura's caster and the middle of `target`, as the original
+/// tests it: what a shot meets of the ground, the scenery and the craft, and every other soldier
+/// on foot. The craft `target` rides does not hide it, and shields and water never do.
+fn aura_blocked(w: &mut World, caster: Ref<Unit>, from: V3, target: &Body) -> bool {
+    let delta = om::sub(target.center, from);
+    let span = om::length(delta);
+    if span < 1e-3 {
+        return false;
+    }
+    let dir = om::divide(delta, span);
+    let ride = crate::ai::owned::sight::ridden_body(w, target.reference);
+    let world = crate::units::f3::collision_world_in(&w.units);
+    if world < w.collision.state.worlds.len()
+        && crate::units::native::ordnance_cast_in(w, world, from, dir, span, ride, false, false).is_some_and(|hit| hit.distance < span - 0.05)
+    {
+        return true;
+    }
+    let pair = [Member::Unit(caster), Member::Unit(target.reference)];
+    crate::units::f3::raycast_in(w, from, dir, span, crate::units::registry::Exclude::Many(&pair), false, false).is_some()
+}
+
 fn live_bodies(w: &World, skip: Ref<Unit>, mut visit: impl FnMut(Body, &Unit)) {
     for member in &w.sim.store.units.list {
         let Member::Unit(r) = *member else { continue };
@@ -978,7 +999,7 @@ impl Powers {
         let mut any = false;
         let has_buff = aura.offense.is_some() || aura.defense.is_some() || aura.regen.is_some();
         for (_, b) in near.iter() {
-            if blocked(w, c.origin, b.center) {
+            if aura_blocked(w, c.reference, c.origin, &b) {
                 continue;
             }
             let mut took = w.combat.power_effects.give(b.key, aura.offense, aura.defense, aura.regen);
@@ -1168,7 +1189,7 @@ impl Powers {
                     near.insert(distance, b);
                 }
             });
-            let in_sight = near.iter().any(|(_, b)| !blocked(w, c.origin, b.center));
+            let in_sight = near.iter().any(|(_, b)| !aura_blocked(w, c.reference, c.origin, &b));
             if in_sight && ai_combat.is_none() {
                 threat = true;
             }
@@ -1189,8 +1210,9 @@ impl Powers {
         if !threat {
             return false;
         }
-        let friends = 1 + near.iter().filter(|(_, b)| !blocked(w, c.origin, b.center)).count();
-        friends >= BOT_AURA_MIN_FRIENDS
+        // The caster is one of them. Stop looking once there are enough.
+        let others = BOT_AURA_MIN_FRIENDS - 1;
+        near.iter().filter(|(_, b)| !aura_blocked(w, c.reference, c.origin, b)).take(others).count() == others
     }
 
     /// Count down every timer and restore health under regeneration.

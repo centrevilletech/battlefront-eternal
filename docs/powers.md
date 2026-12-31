@@ -84,8 +84,11 @@ read the one trigger:
   target, then the nearest, skip bodies behind static geometry, keep at most
   `MaxTargets` (never more than four) and check every third of a second that
   each one is still inside.
-- **Auras** take every accepted soldier within `Radius` and line of sight of
-  the caster, skipping bodies behind static geometry. With
+- **Auras** take every accepted soldier within `Radius` whom a straight line
+  from the caster's aim point to the middle of the body reaches (changed after
+  Preview 508). The ground, scenery and craft stop the line where they stop a
+  shot, and so does another soldier on foot. The craft the target rides,
+  shields and water do not. Poison and every buff follow the same rule. With
   `ApplyOnOwnerIfOnOthers` the caster shares the effect when it reached
   anyone.
 
