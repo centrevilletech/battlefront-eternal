@@ -1073,6 +1073,21 @@ fn mod_maps_show_their_mods_full_name_in_the_picker() {
                 }
                 ia.set_setup_playlist(playlist(pack));
             }
+            // Readable at full size, and the longest name a record can bring ends inside its own row.
+            let blank = |badge: &str, below: &str| {
+                ia.set_setup_maps(ModelRc::new(VecModel::from(vec![badged(&["Mos Eisley"], badge), cells(&[below])])));
+                stage.render(w, h)
+            };
+            let name = diff_bounds(&frame, &blank(" ", "Death Star"), w).expect("the mod's name is drawn");
+            if w == 1920 && name.max_y - name.min_y < 7 {
+                failures.push(format!("{case}: the mod's name is only {} px tall", name.max_y - name.min_y + 1));
+            }
+            let below = diff_bounds(&frame, &blank(pack, " "), w).expect("the stock map's name is drawn");
+            let long = "Star Wars Battlefront Conversion Pack with every other map of the galaxy added t\u{2026}";
+            let long = diff_bounds(&blank(long, "Death Star"), &blank(" ", "Death Star"), w).expect("a long name is drawn");
+            if long.max_y >= below.min_y {
+                failures.push(format!("{case}: a long mod name runs to {} into the next row at {}", long.max_y, below.min_y));
+            }
             // No mod on a stock map stays unbadged: blanking the stock row's name is the only change.
             ia.set_setup_maps(ModelRc::new(VecModel::from(vec![badged(&["Mos Eisley"], pack), cells(&["Death Staq"])])));
             if diff_bounds(&frame, &stage.render(w, h), w).is_none() {

@@ -452,15 +452,13 @@ fn sync_setup(ia: &IaModel, models: &IaModels, app: &ShellApp, pictures: &mut As
     }
 }
 
-/// The badge of a mod's map in the list: its mod's own name from its installed
-/// record (its authors are in the description below), so its maps can be told
+/// The badge of a mod's map, in the map list and in the playlist: its mod's own name from its
+/// installed record on one line (its authors are in the description below), so its maps can be told
 /// from the game's and from another mod's; nothing for the game's own maps.
-fn mod_badge(map: &picker::PickMap) -> String {
-    match &map.mod_name {
-        Some(name) if !name.trim().is_empty() => name.clone(),
-        Some(_) => "MOD".to_string(),
-        None => String::new(),
-    }
+pub(super) fn mod_badge(map: &picker::PickMap) -> String {
+    let Some(name) = &map.mod_name else { return String::new() };
+    let name = bfe_online::text::display_text(name, 80);
+    if name.is_empty() { "MOD".to_string() } else { name }
 }
 
 /// Both pickers show the same map labels. Preserve unchanged delegates across frames,
@@ -511,6 +509,8 @@ fn a_mod_maps_badge_is_its_mods_own_name() {
     };
     assert_eq!(mod_badge(&map(Some("Star Wars Battlefront Conversion Pack"))), "Star Wars Battlefront Conversion Pack");
     assert_eq!(mod_badge(&map(Some("  "))), "MOD");
+    assert_eq!(mod_badge(&map(Some("Two\r\nLines\u{202e} Pack"))), "Two Lines Pack");
+    assert_eq!(mod_badge(&map(Some(&"Long ".repeat(60)))).chars().count(), 80);
     assert_eq!(mod_badge(&map(None)), "");
 }
 

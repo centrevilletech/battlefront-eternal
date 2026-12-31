@@ -52,7 +52,9 @@ export component PageListRow inherits Interaction {
             animate opacity { duration: Theme.row-duration; }
         }
         if root.stacked: Rectangle {
-            x: 6px; y: 0px; width: max(0px, parent.width - 12px); height: parent.height;
+            // In a wide list it starts on the same line as the rows in columns around it.
+            x: root.width < 24 * Theme.list-font-size ? 6px : Theme.label-inset - 4px;
+            y: 0px; width: max(0px, parent.width - 2 * self.x); height: parent.height;
             Text {
                 x: 0px; y: 1px; width: parent.width; height: parent.height * 0.56;
                 text: root.uppercase ? root.cells[1].to-uppercase() : root.cells[1];
@@ -94,22 +96,28 @@ export component PageListRow inherits Interaction {
                 visible: false;
                 text: root.badge.to-uppercase();
                 font-family: Theme.font-family;
-                font-size: max(6px, min(8px, parent.height * 0.2));
+                font-size: 0.68 * Theme.list-font-size;
                 font-weight: 700;
             }
+            // On one line at its full size, or in two smaller lines where that is larger.
+            property <float> badge-fit: self.width / max(1px, badge-natural.preferred-width);
             Text {
-                x: 0px; y: parent.height * 0.44; width: parent.width; height: parent.height * 0.56;
+                // Tall enough for two small lines with their spacing, never for a third.
+                x: 0px; y: parent.height * 0.44; width: parent.width; height: parent.height * 0.65;
                 text: badge-natural.text;
                 font-family: Theme.font-family;
                 // A mod's name wraps under the map's name (in two lines in a small
-                // window) before any letter of it is cut.
-                font-size: min(badge-natural.font-size, max(6px, badge-natural.font-size * (self.width / max(1px, badge-natural.preferred-width / 2))));
+                // window) before any letter of it is cut; a longer one ends in dots
+                // and never runs into the next row.
+                font-size: max(badge-natural.font-size * min(1, parent.badge-fit * 0.98),
+                    max(6px, min(min(8px, root.height * 0.2), badge-natural.font-size * parent.badge-fit * 2)));
                 font-weight: 700;
                 letter-spacing: 0px;
                 color: root.row-ink;
                 opacity: 0.78;
                 vertical-alignment: top;
                 wrap: word-wrap;
+                overflow: elide;
             }
         }
         // A row sits 4px inside its list's border; its words start on the same line as the

@@ -439,7 +439,7 @@ pub(super) fn playlist_rows(data: &bfe_shell::data::ShellData, playlist: &[bfe_s
                 .and_then(|m| m.modes.iter().find(|mode| mode.code == entry.mode))
                 .map_or_else(|| entry.mode.to_uppercase(), |mode| mode.label.clone());
             let era = host::era_short(entry.era.as_deref().unwrap_or("cw")).to_string();
-            let badge = map.and_then(|m| m.mod_name.clone()).unwrap_or_default();
+            let badge = map.map(super::slint_ia::mod_badge).unwrap_or_default();
             (vec![game.to_string(), browser_label(&name).to_string(), browser_label(&mode).to_string(), era], badge)
         })
         .collect()
