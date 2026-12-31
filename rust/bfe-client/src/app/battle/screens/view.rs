@@ -1634,6 +1634,8 @@ mod tests {
 
         let mut hud = Hud::empty_for_test();
         hud.set_map_icon_for_test(4, "turret_icon", 1.0);
+        // Under his reticle and marked: a local of a team of its own that the mission allies with his.
+        hud.set_shielded_ally_for_test(3);
         let names = Names {
             profile: "Pilot".into(),
             buildings: Vec::new(),
@@ -1779,6 +1781,10 @@ mod tests {
                     |_, _| false,
                     |view| {
                         assert_eq!((view.tick, view.health_tick), (43, Some(40)));
+                        for target in [view.target, view.locked].map(Option::unwrap) {
+                            assert_eq!((target.team, target.relation, target.shielded), (3, AimRelation::Friendly, true));
+                            assert_eq!(target.health.map(|h| h.fill(0.)), Some(0.5));
+                        }
                         let contact = view
                             .contacts
                             .iter()

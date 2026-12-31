@@ -523,7 +523,6 @@ pub struct Prepared {
     craft_classes: Vec<(u32, usize)>,
     target_icons: Vec<u32>,
     turrets: Vec<(usize, [f64; 3], f64)>,
-    building_bounds: Vec<super::hud_target::BuildingBound>,
     shield_max: Vec<f64>,
     shield_icon: u32,
     buildings: Vec<(f64, u32)>,
@@ -909,7 +908,6 @@ impl Prepared {
             craft_classes: vec![],
             target_icons: vec![],
             turrets: vec![],
-            building_bounds: vec![],
             shield_max: vec![],
             shield_icon: 0,
             buildings: vec![],
@@ -1188,33 +1186,6 @@ impl Prepared {
             result.buildings[building] = (bfe_content::odf::num(settings.get("MaxHealth"), f64::INFINITY), icon);
             if let (Some(label), Some(class)) = (result.building_classes.get_mut(building), prop.class) {
                 *label = (defs.names.text(class).to_owned(), bfe_content::odf::num(prop.record.get("team"), 0.) as u8);
-            }
-        }
-        // A placed destructible building as the reticle's search sees it (2005): every
-        // live building with a finite MaxHealth that is not already a turret, by the
-        // sphere of its model where it stands, with its authored team.
-        if content.family == bfe_family::GameFamily::Swbf2 {
-            for prop in &defs.props {
-                let Some(building) = buildings.iter().position(|source| *source == prop.index) else {
-                    continue;
-                };
-                if prop.base.map(|name| defs.names.text(name)) == Some("armedbuilding")
-                    || !result.buildings[building].0.is_finite()
-                {
-                    continue;
-                }
-                let model_box = prop
-                    .record
-                    .get("model")
-                    .and_then(bfe_content::Value::as_str)
-                    .and_then(|model| content.content.battle.props.as_ref()?.get("models")?.get(model)?.get("box"));
-                let mut matrix = [0.; 16];
-                for (at, value) in matrix.iter_mut().enumerate() {
-                    *value = prop.record.get("matrix").and_then(|m| m.at(at)).and_then(bfe_content::Value::as_f64).unwrap_or(0.);
-                }
-                let (center, radius) = super::hud_target::turret_sphere(model_box, &matrix);
-                let team = result.building_classes.get(building).map_or(0, |label| label.1);
-                result.building_bounds.push((building, team, center, radius));
             }
         }
         // A droideka's shield is its weapon of base "shield": the bar is
@@ -1717,7 +1688,7 @@ impl Prepared {
             feed,
             team_names: self.team_names,
             post_changes: Vec::new(),
-            targets: super::hud_target::Targets::with_buildings(self.target_classes, self.turrets, self.building_bounds),
+            targets: super::hud_target::Targets::new(self.target_classes, self.turrets),
             reticles: self.reticles,
             target_icons: self.target_icons,
             aimed: [None; 2],
@@ -2055,6 +2026,15 @@ impl Hud {
         }
         self.map_icons[class] = icon.to_owned();
         self.unit_defs[class][U::SCALE] = scale;
+    }
+
+    /// A droideka of `team`, a friend with half its shield left, both aimed at and marked.
+    #[cfg(test)]
+    pub(crate) fn set_shielded_ally_for_test(&mut self, team: u8) {
+        self.shield_max = vec![3000.];
+        let target = Hovered { key: (31, 2), kind: k::DROIDEKA, source: 0, team, health: 550., relation: 1., shield: Some(1500.) };
+        self.hover_target = Some(target);
+        self.marked = Some(super::hud_target::Marked { target, point: [0.; 3], radius: 1., max_health: Some(600.) });
     }
 
     /// A class's CollisionRootScale as the reticle's targets take it (1 for one it does not know).
@@ -2746,6 +2726,17 @@ impl Hud {
         x[H::RETICLE] = receiver.own.alive as u8 as f64;
     }
 
+    /// The live building a sight line meets as a target: one that can be hurt and still stands,
+    /// for the team its last state gives it. A turret has a unit record of its own.
+    fn struck(&self, building: usize, point: [f64; 3]) -> Option<super::hud_target::Struck> {
+        if !self.buildings.get(building)?.0.is_finite() || self.turret_bounds(building).is_some() {
+            return None;
+        }
+        let health = self.feed.building_health(building).filter(|health| health.is_finite() && *health > 0.)?;
+        let team = self.feed.building_team(building).or_else(|| Some(self.building_classes.get(building)?.1))?;
+        Some(super::hud_target::Struck { building, team, health, point })
+    }
+
     /// Whether a correction has come since the last target search. A soldier can board a
     /// craft by a snapshot between two: what he left under the reticle goes at once.
     fn target_due(&mut self, receiver: &Receiver, input: &mut [f64]) -> bool {
@@ -2803,7 +2794,12 @@ impl Hud {
                 );
             }
             let craft = super::space_hulls::shown_craft(receiver, prediction.space.as_ref().map(|space| &*space.meta));
-            self.targets.find(receiver, &self.radar, &prediction.fleet.bodies, &mut collision, prediction.world, ray, viewer, weapons, &craft, self.feed.building_healths())
+            // In Space the direct sighting names a building (`panel_hover`).
+            let struck = (receiver.control_family == bfe_family::GameFamily::Swbf2 && receiver.space.is_none())
+                .then(|| building_body(&mut collision, prediction.world, ray))
+                .flatten()
+                .and_then(|(body, point)| self.struck(prediction.props().building_for_body(body)?, point));
+            self.targets.find(receiver, &self.radar, &prediction.fleet.bodies, &mut collision, prediction.world, ray, viewer, weapons, &craft, struck)
         });
         self.enterable_mount = enterable;
         let x = &mut bridge.hud_model.input;
@@ -3548,6 +3544,19 @@ mod spawn_countdown_tests {
     }
 }
 
+/// The first body a round along `ray` would meet, and where.
+fn building_body(collision: &mut bfe_sim::collision::CollisionOwner, world: u32, (from, dir): ([f64; 3], [f64; 3])) -> Option<(u32, [f64; 3])> {
+    let length = dir[0].hypot(dir[1]).hypot(dir[2]);
+    if !length.is_finite() || length <= f64::EPSILON {
+        return None;
+    }
+    let [dx, dy, dz] = dir.map(|v| v / length);
+    let ray = bfe_sim::collision::Ray { ox: from[0], oy: from[1], oz: from[2], dx, dy, dz };
+    // As far as the reticle's point; the search holds it to the weapon's own range.
+    let (body, hit) = collision.ray_hit_masked(world, ray, 1024., -1, bfe_content::collision::mask::ORDNANCE)?;
+    Some((u32::try_from(body).ok()?, [hit.px, hit.py, hit.pz]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3643,6 +3652,80 @@ mod tests {
         let defs = content.defs().unwrap();
         let id = defs.registry.classes.iter().position(|name| name.eq_ignore_ascii_case("cis_inf_droideka")).unwrap() + 1;
         assert_eq!(hud.shield_max[id], 3000., "the shield weapon's MaxShield");
+    }
+
+    /// Kashyyyk's Wookiees fight on a team of their own that the mission allies with one side.
+    /// A joined player sees the same sides as one whose own computer runs the battle.
+    #[test]
+    #[ignore = "requires prepared 2005 Kashyyyk content in BFE_SWBF2_PREPARED"]
+    fn prepared_allied_locals_are_friends_of_one_side_only() {
+        use bfe_sim::world::admit::mission::{admit_developer_mission, MissionPreferences, MissionSelection};
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("prepared 2005 content folder"));
+        let map = std::env::var("BFE_ALLIED_LOCALS_MAP").unwrap_or_else(|_| "kas2".into());
+        let query = format!("?map={map}&era=cw&mode=con&seed=1");
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let joined = crate::scene::Scene::online_content_swbf2(&root, &map, &query, textures, None).unwrap();
+        let family = bfe_family::GameFamily::Swbf2;
+        let selection = MissionSelection { family, map: map.clone(), era: "cw".into(), mode: "con".into(), seed: 1 };
+        let options = bfe_sim::world::admit::Options {
+            family, map: map.clone(), mode: "con".into(), side: "rep".into(), seed: 1, ..Default::default()
+        };
+        let files = bfe_content::files::DirFiles::from_resolved_root(&root, family);
+        let mut world = bfe_sim::world::owner::World::new();
+        let (_, journal, _) = admit_developer_mission(&mut world, &files, &options, &selection, MissionPreferences::default()).unwrap();
+        let mut loader = bfe_content_native::Loader::from_resolved_root(&root, family);
+        loader.compressed = false;
+        let local = loader.load_scripted_mission(&map, &journal.resources.query, &journal.resources.mission_json).unwrap();
+        let sides = [&joined, &local].map(|content| {
+            let teams = super::super::radar::Teams::new(content);
+            [1, 2].map(|viewer| std::array::from_fn::<_, 5, _>(|team| (teams.relation(viewer, team), teams.color_relation(viewer, team))))
+        });
+        eprintln!("{map} sides, joined then local: {sides:?}");
+        assert_eq!(sides[0], sides[1]);
+        let relation = |viewer: usize, team: usize| sides[0][viewer - 1][team].0;
+        assert_eq!([relation(1, 1), relation(1, 2), relation(2, 1), relation(2, 2)], [1., -1., -1., 1.]);
+        assert!((3..5).any(|locals| relation(1, locals) * relation(2, locals) < 0.), "locals allied to one side");
+    }
+
+    /// The line that names a destructible building meets its own body in real content, and
+    /// passes a building it goes beside although it is inside the ball round it.
+    #[test]
+    #[ignore = "requires prepared 2005 Hoth content in BFE_SWBF2_PREPARED"]
+    fn prepared_destructible_buildings_are_met_on_their_own_surface() {
+        let root = std::path::PathBuf::from(std::env::var_os("BFE_SWBF2_PREPARED").expect("prepared 2005 content folder"));
+        let textures = crate::scene::TextureOptions { compressed: false, max_size: 4096, capabilities: 0 };
+        let mut content = crate::scene::Scene::online_content_swbf2(&root, "hot1", "?map=hot1&era=gcw&mode=con&seed=1", textures, None).unwrap();
+        let hud = Prepared::new(&mut content).unwrap();
+        let replay = Replay::new(&content).unwrap();
+        let models = content.content.battle.props.as_ref().unwrap().get("models").unwrap().clone();
+        let sources = bfe_sim::world::admit::rows::props::live_sources(&content.content.battle);
+        let defs = content.defs().unwrap();
+        let mut met = std::collections::BTreeMap::<String, [usize; 3]>::new();
+        for prop in &defs.props {
+            let Some(building) = sources.iter().position(|source| *source == prop.index) else { continue };
+            if !hud.buildings[building].0.is_finite() || hud.turrets.iter().any(|t| t.0 == building) { continue; }
+            let model = prop.record.get("model").and_then(bfe_content::Value::as_str).unwrap();
+            let matrix: [f64; 16] = std::array::from_fn(|i| prop.record.get("matrix").unwrap().at(i).unwrap().as_f64().unwrap());
+            let (center, radius) = super::super::hud_target::turret_sphere(models.get(model).and_then(|m| m.get("box")), &matrix);
+            let hits = |from: [f64; 3], to: [f64; 3]| {
+                let ray = (from, std::array::from_fn(|i| to[i] - from[i]));
+                building_body(&mut replay.collision.borrow_mut(), replay.world, ray)
+                    .is_some_and(|(body, _)| replay.props().building_for_body(body) == Some(building))
+            };
+            let row = met.entry(hud.building_classes[building].0.clone()).or_default();
+            let around = (0..16).map(|i| (f64::from(i) * std::f64::consts::TAU / 16.).sin_cos());
+            let at = |(sin, cos): (f64, f64), side: f64, y: f64| [center[0] + sin * (radius + 3.) + cos * side, center[1] + y, center[2] + cos * (radius + 3.) - sin * side];
+            row[0] += 1;
+            row[1] += usize::from(around.clone().any(|a| hits(at(a, 0., 0.5), center)));
+            // High over it, still inside the ball.
+            let high = radius * 0.95;
+            row[2] += around.clone().filter(|&a| { let from = at(a, 0., high); hits(from, [center[0], from[1], center[2]]) }).count();
+        }
+        eprintln!("buildings [placed, met, met high over them]: {met:?}");
+        for class in ["hoth_bldg_shieldgenerator", "com_item_healthrecharge"] {
+            let [placed, seen, over] = met[class];
+            assert!(placed > 0 && seen == placed && over == 0, "{class}: {:?}", met[class]);
+        }
     }
 
     #[test]
@@ -4308,6 +4391,36 @@ pub(super) mod heading_tests {
         assert_eq!(hud.target_max_health(&receiver, target(k::VEHICLE, 1)), Some(320.));
         assert_eq!(hud.target_max_health(&receiver, target(k::TURRET, 0)), None);
         assert_eq!(hud.target_max_health(&receiver, target(k::TURRET, 2)), None);
+    }
+
+    #[test]
+    fn a_struck_building_has_its_current_team_and_health() {
+        use super::Receiver;
+        let mut hud = empty_hud();
+        hud.buildings = vec![(20_000., 0), (f64::INFINITY, 0)];
+        hud.building_classes = vec![("post".to_owned(), 2), ("scenery".to_owned(), 0)];
+        assert!(hud.struck(0, [0.; 3]).is_none(), "no state yet");
+        let mut receiver = Receiver::new(serde_json::Value::Null);
+        let mut sink = bfe_render::hud_model::HudModel::new();
+        let mut told = |hud: &mut super::Hud, id: usize, state: &[u8]| {
+            use bfe_presentation::network_layout::net_record as r;
+            let mut row = [0.; r::STRIDE];
+            row[r::KIND] = f64::from(super::k::SUMMARY);
+            row[r::ID] = f64::from(super::super::hud_feed::BUILDING_STATE_ID) + id as f64;
+            row[r::SCHEMA] = 7.;
+            receiver.publications.clear();
+            receiver.publications.push(&row, state);
+            hud.feed.frame(&mut sink, &receiver, &super::super::radar::Teams::default());
+        };
+        let read = |hud: &super::Hud, at| hud.struck(at, [0.; 3]).map(|s| (s.team, s.health));
+        told(&mut hud, 0, br#"[0,"built",12000,2,null,0,0,0,0,false,false]"#);
+        assert_eq!(read(&hud, 0), Some((2, 12_000.)));
+        told(&mut hud, 0, br#"[0,"built",11000,1,null,0,0,0,0,false,false]"#);
+        assert_eq!(read(&hud, 0), Some((1, 11_000.)), "the mission gave it to the other side");
+        told(&mut hud, 0, br#"[0,"destroyed",0,1,null,0,0,0,0,false,false]"#);
+        assert_eq!(read(&hud, 0), None, "wreck");
+        told(&mut hud, 1, br#"[1,"built",null,0,null,0,0,0,0,false,false]"#);
+        assert_eq!(read(&hud, 1), None, "cannot be hurt");
     }
 
     #[test]

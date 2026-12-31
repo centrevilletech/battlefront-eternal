@@ -1329,6 +1329,7 @@ impl Scene {
         let setup = Self::online_mission_setup(root, map, query, pinned.as_deref())?;
         let mut shots = None;
         let mut bird_flock = None;
+        let mut team_sides = None;
         if let Some(setup) = setup {
             loader.skin_requests = Some(setup.skin_requests);
             loader.side_reads = Some(setup.side_reads);
@@ -1336,6 +1337,7 @@ impl Scene {
             loader.vehicle_teams = Some(bfe_content::vehicle_swbf2::TeamSetup { factions: setup.factions });
             shots = Some(setup.camera_shots);
             bird_flock = setup.bird_flock;
+            team_sides = Some(setup.team_sides);
         } else {
             // A joined battle without a verified setup cannot claim any scripted looks.
             loader.skin_requests = Some(Vec::new());
@@ -1344,6 +1346,7 @@ impl Scene {
         let mut content = loader.load_for_family(bfe_family::GameFamily::Swbf2, map, query)?;
         content.mission_camera_shots = shots;
         content.mission_bird_flock = bird_flock;
+        content.mission_team_sides = team_sides;
         Ok(content)
     }
     /// Joined play reads the mission's factions and deployment shots from the files used for admission.

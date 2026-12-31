@@ -149,13 +149,13 @@ fn repair_lock(key: &[u8]) -> Option<RepairLock> {
 
 // A building's persistent state (captureWorldPresentation,
 // src/runtime/entity-world-state.js): its number, its look and its health
-// (null for one that cannot be hurt), then eight facts the HUD does not read.
+// (null for one that cannot be hurt), its team, then seven facts the HUD does not read.
 #[derive(serde::Deserialize)]
 struct BuildingState<'a>(
     usize,
     &'a str,
     Option<f64>,
-    serde::de::IgnoredAny,
+    Option<f64>,
     serde::de::IgnoredAny,
     serde::de::IgnoredAny,
     serde::de::IgnoredAny,
@@ -385,6 +385,7 @@ pub struct Feed {
     repair: Option<((u32, u32), RepairLock)>,
     // Each building's health by its number (NaN until its state arrives).
     buildings: Vec<f64>,
+    building_teams: Vec<Option<u8>>,
     // BFE_HUD_TRACE names each hit, arc, kill line and message on stderr as
     // it is raised, for checking a battle's HUD against its log.
     trace: bool,
@@ -421,6 +422,7 @@ impl Feed {
             epoch: f64::NAN,
             repair: None,
             buildings: Vec::with_capacity(256),
+            building_teams: Vec::with_capacity(256),
             trace: std::env::var_os("BFE_HUD_TRACE").is_some(),
             trace_tick: [0.; 2],
             squads: true,
@@ -441,6 +443,7 @@ impl Feed {
             self.read = 0;
             self.repair = None;
             self.buildings.clear();
+            self.building_teams.clear();
         }
     }
 
@@ -618,10 +621,9 @@ impl Feed {
         self.buildings.get(building).copied().filter(|health| !health.is_nan())
     }
 
-    /// Every building's last health by its number (NaN before any state), for the
-    /// reticle's target search.
-    pub fn building_healths(&self) -> &[f64] {
-        &self.buildings
+    /// A building's team as its last state gave it: a mission can hand it to the other side.
+    pub fn building_team(&self, building: usize) -> Option<u8> {
+        self.building_teams.get(building).copied().flatten()
     }
 
     /// The post label of a command vehicle class, empty for any other.
@@ -667,8 +669,10 @@ impl Feed {
                     if field.row[r::ID] == f64::from(BUILDING_STATE_ID) + state.0 as f64 && state.0 < 65536 && !state.1.is_empty() {
                         if self.buildings.len() <= state.0 {
                             self.buildings.resize(state.0 + 1, f64::NAN);
+                            self.building_teams.resize(state.0 + 1, None);
                         }
                         self.buildings[state.0] = state.2.unwrap_or(f64::INFINITY);
+                        self.building_teams[state.0] = state.3.filter(|team| (0. ..=255.).contains(team)).map(|team| team as u8);
                     }
                 }
             } else if kind == k::COMBAT && (schema == 3. || schema == 4.) {

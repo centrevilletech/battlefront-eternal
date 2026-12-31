@@ -326,25 +326,29 @@ struct SightLine<'a> {
     craft: &'a [Ship<'a>],
 }
 
-/// A placed destructible building as a target: its place among the live buildings,
-/// its team, and the sphere of its model where it stands.
-pub type BuildingBound = (usize, u8, [f64; 3], f64);
+/// The destructible building the reticle's own line meets first: its place among the live
+/// buildings, its team and health now, and where the line meets it.
+#[derive(Clone, Copy, Debug)]
+pub struct Struck {
+    pub building: usize,
+    pub team: u8,
+    pub health: f64,
+    pub point: [f64; 3],
+}
+
+/// How far round the point it is met at a building reaches as a target.
+const STRUCK_RADIUS: f64 = 0.5;
 
 pub struct Targets {
     query: Box<Query>,
     classes: Vec<Class>,
     turrets: Vec<(usize, [f64; 3], f64)>,
-    buildings: Vec<BuildingBound>,
     sights: Vec<Sight>,
 }
 
 impl Targets {
     pub fn new(classes: Vec<Class>, turrets: Vec<(usize, [f64; 3], f64)>) -> Self {
-        Self { query: Box::new(Query::new()), classes, turrets, buildings: Vec::new(), sights: Vec::with_capacity(TARGETS) }
-    }
-
-    pub fn with_buildings(classes: Vec<Class>, turrets: Vec<(usize, [f64; 3], f64)>, buildings: Vec<BuildingBound>) -> Self {
-        Self { query: Box::new(Query::new()), classes, turrets, buildings, sights: Vec::with_capacity(TARGETS) }
+        Self { query: Box::new(Query::new()), classes, turrets, sights: Vec::with_capacity(TARGETS) }
     }
     /// A class as a target (`scale` 1 and a person for a class it does not know).
     pub fn class(&self, id: usize) -> Class {
@@ -375,7 +379,8 @@ impl Targets {
     /// and which way it looks; `viewer`: the unit he controls (his own, or
     /// the vehicle or turret he sits in), which is never its own target;
     /// `weapons`: channel 0's weapon and, in a vehicle seat, channel 1's;
-    /// `craft`: the craft of a Space battle that may stand between.
+    /// `craft`: the craft of a Space battle that may stand between;
+    /// `struck`: the destructible building the line meets first.
     #[allow(clippy::too_many_arguments)]
     pub fn find(
         &mut self,
@@ -388,9 +393,9 @@ impl Targets {
         viewer: (u32, u32),
         weapons: [Option<Aimed>; 2],
         craft: &[Ship<'_>],
-        building_healths: &[f64],
+        struck: Option<Struck>,
     ) -> Found {
-        self.rows(receiver, teams, bodies, viewer, building_healths);
+        self.rows(receiver, teams, bodies, viewer, struck);
         let mut line = SightLine { receiver, hulls: bodies.kernels(), collision, world, ray, craft };
         let mut found = Found { relations: [NOTHING; 2], hover: None };
         for (channel, aimed) in weapons.iter().enumerate() {
@@ -422,7 +427,7 @@ impl Targets {
 
     // The registry as findReticleTarget walks it: one row a unit, with the
     // facts its eligibility, cone test and ranking read.
-    fn rows(&mut self, receiver: &Receiver, teams: &Teams, bodies: &Bodies, viewer: (u32, u32), building_healths: &[f64]) {
+    fn rows(&mut self, receiver: &Receiver, teams: &Teams, bodies: &Bodies, viewer: (u32, u32), struck: Option<Struck>) {
         self.sights.clear();
         for fact in receiver.active() {
             if self.sights.len() == TARGETS {
@@ -515,30 +520,21 @@ impl Targets {
             row.put(&mut self.query.rows[at..at + R::WORDS], &mut Vec::new());
             self.sights.push(sight);
         }
-        // A placed destructible building has no unit record: it enters the search
-        // as a turret does, by its sphere, with the health its last state gave it.
-        // A wreck (no health left) and one no state has reached yet stay out.
-        for &(building, team, center, radius) in &self.buildings {
-            if self.sights.len() == TARGETS {
-                break;
-            }
-            let Some(&health) = building_healths.get(building).filter(|h| h.is_finite() && **h > 0.) else {
-                continue;
-            };
-            let Ok(number) = u32::try_from(building) else { continue };
-            let Some(id) = super::hud_feed::BUILDING_STATE_ID.checked_add(number) else {
-                continue;
-            };
+        // A placed destructible building has no unit record. A ball round a large one (a
+        // landed ship, a door in a wall) holds everything beside it and behind its walls, so
+        // it is a target only where the reticle's own line meets it.
+        if let Some(Struck { building, team, health, point }) = struck.filter(|s| s.health > 0. && self.sights.len() < TARGETS) {
+            let Some(id) = u32::try_from(building).ok().and_then(|n| super::hud_feed::BUILDING_STATE_ID.checked_add(n)) else { return };
             let relation = teams.relation(receiver.own.team, usize::from(team));
             let row = R {
                 alive: true,
                 health,
                 relation,
                 category: 4,
-                point: center,
-                center,
-                radius,
-                box_radius: radius,
+                point,
+                center: point,
+                radius: STRUCK_RADIUS,
+                box_radius: STRUCK_RADIUS,
                 ..Default::default()
             };
             let at = self.sights.len() * R::WORDS;
@@ -551,7 +547,7 @@ impl Targets {
                 alive: true,
                 relation,
                 key: (id, 0),
-                reach: radius,
+                reach: STRUCK_RADIUS,
                 ..Default::default()
             });
         }
@@ -701,7 +697,7 @@ mod tests {
             let mut look = |ray, health: f64| {
                 row[r::HEALTH] = health;
                 receiver.set_test_row(1, row);
-                targets.find(&receiver, &teams, &bodies, &mut collision, world, ray, (0, 1), [Some(aimed), None], &[], &[])
+                targets.find(&receiver, &teams, &bodies, &mut collision, world, ray, (0, 1), [Some(aimed), None], &[], None)
             };
             let chest = ([1.5, 1., 10.], [0., 0., -1.]);
             let head = ([1.41, 1.65, 10.], [0., 0., -1.]);
@@ -729,7 +725,7 @@ mod tests {
                 // still identifies him outside the fresh search cone.
                 let stale = Aimed { lock: (3., 0.), ..aimed };
                 let kept = targets.find(&receiver, &teams, &bodies, &mut collision, world,
-                    (opening, [0., 0., -1.]), (0, 1), [Some(aimed), Some(stale)], &[], &[]);
+                    (opening, [0., 0., -1.]), (0, 1), [Some(aimed), Some(stale)], &[], None);
                 assert_eq!(kept.relations, [relation, NOTHING]);
             }
         }
@@ -783,7 +779,7 @@ mod tests {
         let mut look = |row: [f64; r::STRIDE]| {
             receiver.set_test_row(1, row);
             targets.find(&receiver, &teams, &bodies, &mut collision, world,
-                ([0., 1., 10.], [0., 0., -1.]), (0, 1), [Some(aimed), None], &[], &[])
+                ([0., 1., 10.], [0., 0., -1.]), (0, 1), [Some(aimed), None], &[], None)
                 .hover.map(|h| (h.health, h.shield))
         };
         (row[r::SHIELD], row[r::SHIELD_ON]) = (1500., 1.);
@@ -795,8 +791,9 @@ mod tests {
     }
 
     #[test]
-    fn a_destructible_building_enters_the_search_by_its_last_health() {
+    fn a_struck_building_is_a_target_and_a_nearer_soldier_wins() {
         let mut collision = Box::new(CollisionOwner::new());
+        // The wall is the building's own surface: the line ends on it.
         let (_tree, world) = low_wall(&mut collision, [2., 2.]);
         let bodies = Bodies::new(&mut collision, world, &[], 0);
         let mut relations = [[0.; 8]; 8];
@@ -806,30 +803,24 @@ mod tests {
         let mut receiver = Box::new(Receiver::new(serde_json::Value::Null));
         receiver.own.team = 1;
         receiver.control_family = bfe_family::GameFamily::Swbf2;
-        // Building 2 (the enemy post ahead) and building 5 (a friendly one beside it).
-        let mut targets = Targets::with_buildings(vec![], vec![],
-            vec![(2, 2, [0., 10., -30.], 12.), (5, 1, [30., 10., -30.], 12.)]);
-        let def = bfe_content::json::parse(r#"{"ReticleRange":200,"TargetFriendly":1}"#).unwrap();
+        let mut targets = Targets::new(vec![], vec![]);
+        let def = bfe_content::json::parse(r#"{"ReticleRange":200}"#).unwrap();
         let aimed = Aimed { reticle: Reticle::new_for_family(bfe_family::GameFamily::Swbf2, &def), lock: (-1., 0.) };
-        let look = |targets: &mut Targets, collision: &mut CollisionOwner, dir, healths: &[f64]| {
-            targets.find(&receiver, &teams, &bodies, collision, world,
-                ([0., 10., 10.], dir), (0, 1), [Some(aimed), None], &[], healths)
+        let mut look = |receiver: &Receiver, struck| {
+            let found = targets.find(receiver, &teams, &bodies, &mut collision, world,
+                ([0., 1., 10.], [0., 0., -1.]), (0, 1), [Some(aimed), None], &[], struck);
+            (found.relations[0], found.hover.map(|h| (h.kind, h.source, h.team, h.health, h.relation)))
         };
-        let mut healths = vec![f64::NAN; 6];
-        healths[2] = 12_000.;
-        healths[5] = 30_000.;
-        let found = look(&mut targets, &mut collision, [0., 0., -1.], &healths);
-        assert_eq!(found.hover.map(|h| (h.kind, h.source, h.team, h.health, h.relation)),
-            Some((k::TURRET, 2, 2, 12_000., 2.)));
-        assert_eq!(found.relations, [2., NOTHING]);
-        // A wreck leaves the search, and so does a building no state has reached.
-        healths[2] = 0.;
-        assert!(look(&mut targets, &mut collision, [0., 0., -1.], &healths).hover.is_none(), "wreck");
-        healths[2] = f64::NAN;
-        assert!(look(&mut targets, &mut collision, [0., 0., -1.], &healths).hover.is_none(), "no state yet");
-        // The friendly post beside it reads friendly to a weapon that targets friends.
-        let friendly = look(&mut targets, &mut collision, [30., 0., -40.], &healths);
-        assert_eq!(friendly.hover.map(|h| (h.source, h.relation)), Some((5, 1.)));
+        let post = Struck { building: 2, team: 2, health: 12_000., point: [0., 1., 0.] };
+        assert_eq!(look(&receiver, Some(post)), (2., Some((k::TURRET, 2, 2, 12_000., 2.))));
+        assert_eq!(look(&receiver, Some(Struck { team: 1, ..post })), (1., Some((k::TURRET, 2, 1, 12_000., 1.))));
+        assert_eq!(look(&receiver, Some(Struck { health: 0., ..post })), (NOTHING, None), "wreck");
+        assert_eq!(look(&receiver, None), (NOTHING, None), "beside it");
+        let mut row = [0.; r::STRIDE];
+        (row[r::KIND], row[r::ID], row[r::GENERATION], row[r::TEAM], row[r::HEALTH]) = (k::SOLDIER as f64, 3., 1., 2., 80.);
+        row[r::POSITION + 2] = 5.;
+        receiver.set_test_row(1, row);
+        assert_eq!(look(&receiver, Some(post)).1.map(|h| h.0), Some(k::SOLDIER));
     }
 
     fn low_wall(collision: &mut CollisionOwner, [left, right]: [f32; 2]) -> (u32, u32) {
@@ -1014,7 +1005,7 @@ mod tests {
         // Seen afresh, then through a lock kept from before he boarded.
         let mut look = |receiver: &Receiver| [(-1., 0.), (3., 1.)].map(|lock| {
             let found = targets.find(receiver, &teams, &bodies, &mut collision, world, (eye, [0., 0., -1.]),
-                (0, 1), [Some(Aimed { reticle, lock }), None], &ships, &[]);
+                (0, 1), [Some(Aimed { reticle, lock }), None], &ships, None);
             (found.relations[0], found.hover.map(|h| h.key))
         });
         let (seen, gone) = ([(2., Some((3, 1))); 2], [(NOTHING, None); 2]);
@@ -1144,7 +1135,7 @@ mod tests {
             receiver.control_family = family;
             let reticle = Reticle::new_for_family(family, &def);
             let mut look = |collision: &mut CollisionOwner, lock| {
-                targets.find(&receiver, &teams, &bodies, collision, world, ray, (0, 1), [Some(Aimed { reticle, lock }), None], &[], &[])
+                targets.find(&receiver, &teams, &bodies, collision, world, ray, (0, 1), [Some(Aimed { reticle, lock }), None], &[], None)
             };
             // Each ray qualifies for the search when the wall only blocks movement.
             collision.tree_masks(tree, &[mask::SOLDIER; 2]);
@@ -1214,7 +1205,7 @@ mod tests {
             row[r::MODE] = mode;
             droid.set_test_row(1, row);
             let found = targets.find(&droid, &teams, &bodies, &mut collision, world,
-                ([0., 1.65, 10.], [0., 0., -1.]), (0, 1), [Some(aimed), None], &[], &[]);
+                ([0., 1.65, 10.], [0., 0., -1.]), (0, 1), [Some(aimed), None], &[], None);
             assert_eq!(found.hover.is_some(), exposed);
         }
     }
@@ -1288,7 +1279,7 @@ mod tests {
                     sender.preview(&receiver);
                     let drawn = (receiver.own.position, sender.yaw, sender.pitch, 0, false);
                     let ray = crosshair_ray(drawn, first, 1., (!first).then_some(&sections));
-                    let found = targets.find(&receiver, &teams, &bodies, &mut collision.borrow_mut(), world, ray, (0, 1), [Some(aimed), None], &[], &[]);
+                    let found = targets.find(&receiver, &teams, &bodies, &mut collision.borrow_mut(), world, ray, (0, 1), [Some(aimed), None], &[], None);
                     assert_eq!(found.hover.map(|h| h.key), on.then_some((3, 1)), "first {first} alpha {alpha} frame {frame}");
                     let (aim, _, struck) = scene.borrow().sample(&receiver.own, sender.yaw, sender.pitch, first, 1.);
                     assert_eq!(struck, on.then_some(3), "first {first} alpha {alpha} frame {frame}");
@@ -1388,7 +1379,7 @@ mod tests {
         let aimed = Aimed { reticle: Reticle::new_for_family(bfe_family::GameFamily::Swbf2, &def), lock: (-1., 0.) };
         let mut targets = Targets::new(vec![], vec![]);
         let mut on_him = |craft: &[Ship<'_>]| targets.find(&receiver, &Teams::default(), &bodies, &mut collision, world,
-            ([0., 1., 0.], [0., 0., -1.]), (0, 0), [Some(aimed), None], craft, &[]).hover.is_some_and(|h| h.key == (3, 1));
+            ([0., 1., 0.], [0., 0., -1.]), (0, 0), [Some(aimed), None], craft, None).hover.is_some_and(|h| h.key == (3, 1));
         assert!(on_him(&[]), "nothing between");
         assert!(!on_him(&[Ship::new(&hull, &profile, 1.)]), "behind the hull");
         assert!(on_him(&[Ship::new(&hull, &open, 1.)]), "through the opening rounds pass");
@@ -1502,7 +1493,7 @@ mod tests {
         let world = collision.world(tree, -1, -1);
         let bodies = Bodies::new(&mut collision, world, &[], 0);
         let mut targets = Targets::new(Vec::new(), Vec::new());
-        targets.rows(&receiver, &teams, &bodies, (0, 1), &[]);
+        targets.rows(&receiver, &teams, &bodies, (0, 1), None);
         assert!(targets.unit((4, 2)).is_none(), "stealthed enemy omitted from reticle & hover");
         assert!(targets.unit((5, 2)).is_some(), "stealthed teammate remains visible");
     }

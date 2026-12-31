@@ -26,7 +26,12 @@ impl Teams {
     pub fn new(content: &BattleContent) -> Self {
         // Use the simulation's mission parser so authored alliances and local
         // factions agree with the battle, including asymmetric relationships.
-        let (_, calls) = bfe_sim::world::admit::rows::ai::mission_calls(&content.content.battle);
+        use bfe_sim::world::admit::rows::ai;
+        let calls = match &content.mission_team_sides {
+            // A joined battle's world does not hold what its script declared.
+            Some(sides) => ai::calls_from_map_mission(Some(sides)),
+            None => ai::mission_calls(&content.content.battle).1,
+        };
         let calls: Vec<_> = calls
             .iter()
             .map(|call| Call {

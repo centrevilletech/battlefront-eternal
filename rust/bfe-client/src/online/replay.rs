@@ -1699,9 +1699,8 @@ fn look_zoom(predicted: Option<f64>, server: f64) -> f64 {
 fn body_air(output: &[f64], result: &ClientResult) -> bool {
     output.get(result.actor_at as usize..).is_some_and(|row| row.len() >= Soldier::WORDS && Soldier::take(row, &[]).air.is_some())
 }
-#[cfg(test)]
 impl Replay {
-    /// The placed buildings' bodies in the own collision world, for tests.
+    /// The placed buildings' bodies in the own collision world.
     pub(crate) fn props(&self) -> &super::props::Props {
         &self.props
     }
