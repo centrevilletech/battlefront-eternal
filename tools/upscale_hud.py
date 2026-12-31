@@ -56,7 +56,7 @@ def make(common, output, name, relative, scale, before):
         image = original.convert("RGBA")
     result = enlarge(image, scale)
     part = output / f".{filename}.{os.getpid()}.tmp"
-    result.save(part, "WEBP", lossless=True, exact=True, method=6)
+    result.save(part, "WEBP", lossless=True, exact=True, method=4)
     replace(part, output / filename)
     return relative, {"file": filename, "width": image.width, "height": image.height, "sha256": digest}
 
