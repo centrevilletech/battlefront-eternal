@@ -98,6 +98,8 @@ pub struct Swbf2Arc {
     pub degenerate: bool,
     pub blocked_by_group: bool,
     pub blocked_manual: bool,
+    /// Size masks whose walkers find it shut by barriers and have another way (`Swbf2Graph::shut_arc`).
+    pub shut: u32,
 }
 
 impl Swbf2Arc {
@@ -115,6 +117,10 @@ impl Swbf2Arc {
 
     pub fn is_blocked(&self) -> bool {
         self.blocked_by_group || self.blocked_manual
+    }
+
+    fn closed_for(&self, mask: u32) -> bool {
+        self.is_blocked() || self.shut & mask != 0
     }
 
     pub fn other_end(&self, hub: usize) -> usize {
@@ -329,6 +335,8 @@ pub struct Swbf2Graph {
     pub group_state: u32,
     deltas: Vec<Option<Vec<u8>>>,
     manual_block_count: usize,
+    /// By routing word: the authored weights can lead over a shut arc from here. Empty while none is shut.
+    pub(super) past_shut: Vec<bool>,
     has_jet_arcs: bool,
     apsp_ground: [Option<ApspTable>; TABLE_COUNT],
     apsp_jet: [Option<ApspTable>; TABLE_COUNT],
@@ -344,6 +352,7 @@ impl Swbf2Graph {
     /// Room for every hub in the candidate list (a cloned graph's list starts empty), so ranking hubs never
     /// allocates during a battle.
     pub(crate) fn prepare_scratch(&mut self) {
+        self.past_shut.reserve_exact(self.words.len());
         let wanted = self.hubs.len().saturating_sub(self.scratch.candidates.len());
         self.scratch.candidates.reserve(wanted);
     }
@@ -431,6 +440,7 @@ impl Swbf2Graph {
                     degenerate: true,
                     blocked_by_group: false,
                     blocked_manual: false,
+                    shut: 0,
                 });
                 continue;
             }
@@ -466,6 +476,7 @@ impl Swbf2Graph {
                 degenerate,
                 blocked_by_group: false,
                 blocked_manual: false,
+                shut: 0,
             });
         }
 
@@ -613,6 +624,7 @@ impl Swbf2Graph {
             group_state: 0,
             deltas,
             manual_block_count: 0,
+            past_shut: Vec::new(),
             has_jet_arcs,
             apsp_ground: std::array::from_fn(|_| None),
             apsp_jet: std::array::from_fn(|_| None),
@@ -710,7 +722,7 @@ impl Swbf2Graph {
 
     fn arc_usable(&self, arc: &Swbf2Arc, mask: u32, can_jet: bool) -> bool {
         !arc.degenerate
-            && !arc.is_blocked()
+            && !arc.closed_for(mask)
             && (arc.filter_flags & mask) != 0
             && (!arc.jet_jump() || can_jet)
     }
@@ -1155,7 +1167,7 @@ impl Swbf2Graph {
         let Some(arc) = self.arcs.get(arc_idx) else {
             return false;
         };
-        if self.table(mask) == NO_TABLE || arc.degenerate || arc.is_blocked() || (arc.filter_flags & mask) == 0 {
+        if self.table(mask) == NO_TABLE || arc.degenerate || arc.closed_for(mask) || (arc.filter_flags & mask) == 0 {
             return false;
         }
         if arc.jet_jump() && !can_jet {
@@ -1424,8 +1436,9 @@ impl Swbf2Graph {
             return None;
         }
         let n = self.hubs.len();
-        let word = self.words[(from * TABLE_COUNT + t) * n + to];
-        if word == 0 {
+        let cell = (from * TABLE_COUNT + t) * n + to;
+        let word = self.words[cell];
+        if word == 0 || self.past_shut.get(cell).is_some_and(|&past| past) {
             return None;
         }
 
@@ -1608,30 +1621,35 @@ impl Swbf2Graph {
             return;
         }
         for t in 0..self.branch_count {
-            let mask = 1u32 << t;
-            let any_hub = self.hubs.iter().any(|h| h.valid && (h.mask & mask) != 0);
-            if !any_hub {
-                self.apsp_ground[t] = None;
-                self.apsp_jet[t] = None;
-                continue;
-            }
-            let mut ground = self.apsp_ground[t].take().unwrap_or_else(|| ApspTable {
+            self.rebuild_table(t);
+        }
+    }
+
+    pub(super) fn rebuild_table(&mut self, t: usize) {
+        let n = self.hubs.len();
+        let mask = 1u32 << t;
+        let any_hub = self.hubs.iter().any(|h| h.valid && (h.mask & mask) != 0);
+        if !any_hub {
+            self.apsp_ground[t] = None;
+            self.apsp_jet[t] = None;
+            return;
+        }
+        let mut ground = self.apsp_ground[t].take().unwrap_or_else(|| ApspTable {
+            dist: vec![f32::INFINITY; n * n],
+            hops: vec![0; n * n],
+        });
+        self.fill_apsp_table(&mut ground, mask, false);
+        self.apsp_ground[t] = Some(ground);
+
+        if self.has_jet_arcs {
+            let mut jet = self.apsp_jet[t].take().unwrap_or_else(|| ApspTable {
                 dist: vec![f32::INFINITY; n * n],
                 hops: vec![0; n * n],
             });
-            self.fill_apsp_table(&mut ground, mask, false);
-            self.apsp_ground[t] = Some(ground);
-
-            if self.has_jet_arcs {
-                let mut jet = self.apsp_jet[t].take().unwrap_or_else(|| ApspTable {
-                    dist: vec![f32::INFINITY; n * n],
-                    hops: vec![0; n * n],
-                });
-                self.fill_apsp_table(&mut jet, mask, true);
-                self.apsp_jet[t] = Some(jet);
-            } else {
-                self.apsp_jet[t] = None;
-            }
+            self.fill_apsp_table(&mut jet, mask, true);
+            self.apsp_jet[t] = Some(jet);
+        } else {
+            self.apsp_jet[t] = None;
         }
     }
 

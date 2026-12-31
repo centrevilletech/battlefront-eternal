@@ -12,6 +12,7 @@ pub mod goto;
 pub mod graph;
 pub mod load;
 pub(crate) mod records;
+mod shut;
 #[cfg(test)]
 pub(super) mod tests;
 pub(crate) mod walk;
@@ -131,9 +132,19 @@ pub struct Swbf2Nav {
     pub(crate) wall_press: Vec<WallPress>,
     /// Dedicated pre-sized corner search for live 2005 leg barrier detours.
     pub(crate) barrier_search: super::search::BarrierSearch,
+    /// By arc: the size masks for which a walker already asked whether barriers shut it.
+    shut_asked: Vec<u32>,
+    pub(crate) shut_search: super::search::BarrierSearch,
     pub(super) exits: exits::Exits,
     /// Extra barrier tests shared by soldiers leaving a hub this tick.
     exit_work: super::barriers::Work,
+    /// Who carries the flags, as the goal bots' last pass saw it. The battle's own flags are out of
+    /// reach while that pass plans its walks.
+    pub(crate) carriers: [Option<crate::store::Ref<crate::gen::Character>>; 4],
+    /// The battle has flags to carry, by that same pass.
+    pub(crate) flag_battle: bool,
+    /// Barrier tests left this tick for soldiers who carry a flag.
+    carrier_work: super::barriers::Work,
     /// Ground routes that found no way, by why: an observation for tests and
     /// tools; nothing in the battle reads it.
     pub refusals: RouteRefusals,
@@ -173,6 +184,7 @@ impl Swbf2Nav {
         barrier_toggles: BarrierToggles,
         boundary_polygon_count: usize,
     ) -> Self {
+        let arcs = graph.as_ref().map_or(0, |g| g.arcs.len());
         Self {
             graph,
             clearance: Default::default(),
@@ -200,6 +212,8 @@ impl Swbf2Nav {
             held: Vec::new(),
             orders: Vec::new(),
             wall_press: Vec::new(),
+            shut_asked: vec![0; arcs],
+            shut_search: super::search::BarrierSearch::new(None, None),
             barrier_search: {
                 let mut s = super::search::BarrierSearch::new(Some(128.0), Some(128.0));
                 s.reserve();
@@ -209,6 +223,12 @@ impl Swbf2Nav {
             exit_work: super::barriers::Work {
                 count: 0.0,
                 cap: goto::EXIT_WORK_PER_TICK,
+            },
+            carriers: [None; 4],
+            flag_battle: false,
+            carrier_work: super::barriers::Work {
+                count: 0.0,
+                cap: goto::CARRIER_WORK_PER_TICK,
             },
             refusals: RouteRefusals::default(),
         }
@@ -229,6 +249,7 @@ impl Swbf2Nav {
         if self.query_tick != Some(tick) {
             self.query_tick = Some(tick);
             self.exits.begin_tick(tick, &mut self.exit_work);
+            self.carrier_work.count = 0.0;
             self.route_starts[1] = self.route_starts[1].max(self.route_starts[0]);
             self.route_starts[0] = 0;
             #[cfg(test)]

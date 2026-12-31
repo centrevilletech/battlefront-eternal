@@ -54,6 +54,11 @@ pub(in crate::ai::nav) struct TestWorld {
     /// end), each sample a drop off the deck or over a pit.
     walk_drops: bool,
     ledge: Option<f64>,
+    /// The soldier carries a flag.
+    flag: bool,
+    shut_arcs: bool,
+    /// Whether a rim too high to step onto stands to the north and to the south, for a walker who keeps off ledges.
+    rims: Option<[bool; 2]>,
     carrier: bool,
     landing: Option<f64>,
     pursuit: bool,
@@ -87,6 +92,9 @@ impl TestWorld {
             deck: None,
             walk_drops: false,
             ledge: None,
+            flag: false,
+            shut_arcs: false,
+            rims: None,
             carrier: false,
             landing: None,
             pursuit: false,
@@ -223,6 +231,12 @@ impl Swbf2GotoWorld for TestWorld {
     fn enemy_has_flag(&self, _unit: &NavUnit) -> bool {
         self.pursuit
     }
+    fn avoids_shut_arcs(&self, _unit: &NavUnit) -> bool {
+        self.shut_arcs
+    }
+    fn keeps_off_ledges(&self, _unit: &NavUnit) -> bool {
+        self.rims.is_some()
+    }
     fn can_jump_ledge(&self, _unit: &NavUnit) -> bool {
         self.carrier
     }
@@ -244,12 +258,29 @@ impl Swbf2GotoWorld for TestWorld {
         if let Some(left) = &mut self.exit_rays { *left -= 1; }
         self.wall_between(from, to, within)
     }
+    fn character(&self, _unit: &NavUnit) -> Option<crate::store::Ref<crate::gen::Character>> {
+        self.flag.then(|| crate::store::Ref::new(0, 0))
+    }
     fn corner_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        if self.rims.is_some_and(|[north, south]| north && p.z > 1.5 || south && p.z < -1.5) {
+            return None;
+        }
         if let Some(height) = self.ledge {
             let down = if self.stairs { v8math::max(p.x - 2.5, 0.0) * 0.6 } else { 0.0 };
-            return self.on_deck(p.x, p.z).then_some(Vec3::new(p.x, if p.x > 0.7 { height - down } else { 0.0 }, p.z));
+            let y = if p.x > 0.7 { height - down } else { 0.0 };
+            return (self.on_deck(p.x, p.z) && y - p.y <= 0.65 && p.y - y <= 0.75)
+                .then_some(Vec3::new(p.x, y, p.z));
         }
         self.step_floor(p)
+    }
+    fn ledge_floor(&mut self, p: Vec3) -> Option<Vec3> {
+        if let Some(height) = self.ledge {
+            let down = if self.stairs { v8math::max(p.x - 2.5, 0.0) * 0.6 } else { 0.0 };
+            let y = if p.x > 0.7 { height - down } else { 0.0 };
+            return (self.on_deck(p.x, p.z) && y - p.y <= 1.25 && p.y - y <= 0.75)
+                .then_some(Vec3::new(p.x, y, p.z));
+        }
+        self.corner_floor(p)
     }
     fn step_floor(&mut self, p: Vec3) -> Option<Vec3> {
         if self.landing.is_some() && p.x > 5.0 {
@@ -1846,6 +1877,167 @@ fn a_queued_post_walk_needs_both_eligibility_and_exit_work() {
         nav.swbf2_ground_tick(&mut walk, &mut unit, &mut world, dt);
         assert_eq!(nav.swbf2.as_ref().unwrap().route_starts[2], 2);
     }
+}
+
+/// A soldier walks to the middle of a room whose only door is on the far side of it. Whether he gets
+/// there within twenty seconds, and whether he stayed on the floor.
+fn walks_into_the_room(world: &mut TestWorld) -> (bool, bool) {
+    let mut panels = Vec::new();
+    let mut panel = |x: f64, z: f64, hx: f64, hz: f64| {
+        panels.push(serde_json::json!({"sourceIndex": panels.len(), "enabled": true, "flags": 1,
+            "xfrm": [1,0,0,0,1,0,0,0,-1,x,0,-z], "size": [hx,2,hz]}));
+    };
+    // Every wall is four panels, so the search has many corners to try.
+    for side in [1., -1.] {
+        for near in [2., 6.] {
+            panel(side * near, 8., 2.1, 0.6);
+            panel(side * 8., near, 0.6, 2.1);
+            panel(side * 8., -near, 0.6, 2.1);
+        }
+        panel(side * 3.5, -8., 1.6, 0.6);
+        panel(side * 6.5, -8., 1.6, 0.6);
+    }
+    let data = serde_json::json!({"schema": 2, "plan": {
+        "hubs": [{"position":[0,0,60],"radius":3}, {"position":[0,0,36],"radius":3}, {"position":[0,0,0],"radius":16}],
+        "arcs": [{"start":0,"end":1,"filterFlags":1}, {"start":1,"end":2,"filterFlags":1}]
+    }, "barriers": panels});
+    let data = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    nav.swbf2.as_mut().unwrap().carriers[1] = Some(crate::store::Ref::new(0, 0));
+    let mut unit = make_soldier(1, Vec3::new(0., 0., 60.), false);
+    let mut walk = Swbf2GroundGoto::new(nav.new_control());
+    let dt = 1. / 60.;
+    let mut on_floor = true;
+    for tick in 1..1200 {
+        nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        world.time += dt;
+        if walk.cursor.is_none() {
+            nav.swbf2_ground_goto(&mut walk, &mut unit, world, Vec3::default(), GotoMode::Route);
+        }
+        nav.swbf2_ground_tick(&mut walk, &mut unit, world, dt);
+        nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, world);
+        let (p, target) = (unit.position, nav.controls[walk.control].request.steering_target);
+        let (dx, dz) = (target.x - p.x, target.z - p.z);
+        let scale = 0.1 / v8math::max(0.1, v8math::hypot(dx, dz));
+        let next = Vec3::new(p.x + dx * scale, 0., p.z + dz * scale);
+        // The panels stand for walls: a body does not enter one.
+        if nav.barriers.point_clear(next, 0.3, 1).0 {
+            unit.position = next;
+        }
+        on_floor &= !world.over_pit(p, unit.position);
+        if v8math::hypot(unit.position.x, unit.position.z) < 2. {
+            return (true, on_floor);
+        }
+    }
+    (false, on_floor)
+}
+
+#[test]
+fn a_flag_carrier_finds_the_door_on_the_far_side_of_a_room() {
+    let mut world = TestWorld::new(7);
+    world.deck = Some([-70., -70., 70., 70.]);
+    assert!(!walks_into_the_room(&mut world).0, "one leg's allowance finds the door: the room tests nothing");
+    world.flag = true;
+    assert_eq!(walks_into_the_room(&mut world), (true, true));
+}
+
+#[test]
+fn a_flag_carrier_does_not_take_a_way_over_a_drop() {
+    let mut world = TestWorld::new(7);
+    world.deck = Some([-70., -70., 70., 70.]);
+    world.flag = true;
+    world.pits.push([-30., -30., 30., -8.7]);
+    assert_eq!(walks_into_the_room(&mut world), (false, true));
+}
+
+/// Four hubs in a row, the last two in a room of barriers. The arc into it crosses the barrier over its gate. `side`
+/// leaves out the wall on one side, and `round` adds the way by a fifth hub, from where a jump leads into the room. The
+/// authored weights know only the gate.
+fn gate(side: bool, round: bool) -> MapNavigation {
+    let walls: &[[f64; 4]] = &[[0., 30., 23., 3.], [-20., -15., 3., 48.], [0., -60., 23., 3.], [20., -15., 3., 48.]];
+    let walls: Vec<_> = walls[..if side { 3 } else { 4 }].iter().enumerate().map(|(i, [x, z, hx, hz])| serde_json::json!({
+        "sourceIndex": i, "name": if i == 0 { "gate" } else { "wall" }, "enabled": true, "flags": 1,
+        "xfrm": [1,0,0,0,1,0,0,0,-1,x,0,-z], "size": [hx,2,hz]})).collect();
+    let mut arcs = vec![serde_json::json!({"start":0,"end":1,"filterFlags":1}), serde_json::json!({"start":2,"end":0,"filterFlags":1}),
+        serde_json::json!({"start":1,"end":3,"filterFlags":1})];
+    if round {
+        arcs.push(serde_json::json!({"start":0,"end":4,"filterFlags":1}));
+        arcs.push(serde_json::json!({"start":4,"end":1,"filterFlags":1,"jump":true}));
+    }
+    let hub = |x: i32, z: i32, slots: [u8; 3], weights: [u8; 5]| serde_json::json!({"position":[x,0,z],"radius":3,
+        "slots":[slots[0],slots[1],slots[2],255,255,255,255,255], "weightCounts":[1,0,0,0,0], "weights":weights});
+    let ahead = pack_byte(0, 10);
+    let data = serde_json::json!({"schema": 2, "plan": {
+        "hubs": [hub(0, 60, [0, 1, 3], [0, ahead, 0, ahead, 0]), hub(0, 0, [0, 2, 4], [0; 5]),
+            hub(0, 90, [1, 255, 255], [ahead, ahead, 0, ahead, 0]), hub(0, -30, [2, 255, 255], [0; 5]),
+            hub(-40, 60, [3, 4, 255], [0; 5])],
+        "arcs": arcs
+    }, "barriers": walls});
+    let data = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    nav.prepare_owned();
+    nav
+}
+
+/// Whether a soldier walks from the first hub to the last of [`gate`], and whether he crossed the barrier of its gate.
+fn walks_into_the_gated_room(world: &mut TestWorld, mut nav: MapNavigation, flags: bool) -> (bool, bool) {
+    nav.swbf2.as_mut().unwrap().flag_battle = flags;
+    let mut unit = make_soldier(1, Vec3::new(1., 0., 89.), false);
+    let mut walk = Swbf2GroundGoto::new(nav.new_control());
+    let dt = 1. / 60.;
+    let mut crossed = false;
+    nav.swbf2_ground_goto(&mut walk, &mut unit, world, Vec3::new(0., 0., -30.), GotoMode::Route);
+    for tick in 1..3600 {
+        nav.swbf2.as_mut().unwrap().begin_tick(tick);
+        world.time += dt;
+        nav.swbf2_ground_tick(&mut walk, &mut unit, world, dt);
+        nav.swbf2_navigation_input(walk.control, &mut unit, dt, None, true, world);
+        let (p, target) = (unit.position, nav.controls[walk.control].request.steering_target);
+        let (dx, dz) = (target.x - p.x, target.z - p.z);
+        let scale = 0.1 / v8math::max(0.1, v8math::hypot(dx, dz));
+        unit.position = Vec3::new(p.x + dx * scale, 0., p.z + dz * scale);
+        crossed |= v8math::abs(unit.position.x) < 17. && v8math::abs(unit.position.z - 30.) < 3.;
+        if walk.failed || nav.swbf2_ground_arrived(&walk) {
+            break;
+        }
+    }
+    (nav.swbf2_ground_arrived(&walk) && v8math::hypot(unit.position.x, unit.position.z + 30.) < 2., crossed)
+}
+
+#[test]
+fn a_soldier_takes_the_other_way_when_barriers_shut_an_open_arc() {
+    let mut world = TestWorld::new(7);
+    assert_eq!(walks_into_the_gated_room(&mut world, gate(false, true), true), (false, false), "Classic: turned back, as in the original game");
+    world.shut_arcs = true;
+    assert_eq!(walks_into_the_gated_room(&mut world, gate(false, true), true), (true, false));
+    assert_eq!(walks_into_the_gated_room(&mut world, gate(false, true), false), (false, false), "no flags in the battle");
+    assert_eq!(walks_into_the_gated_room(&mut world, gate(false, false), true), (false, false), "no other way: the barrier still holds");
+}
+
+#[test]
+fn only_a_shut_arc_with_another_way_leaves_the_routes() {
+    let shuts = |nav: &mut MapNavigation| nav.swbf2.as_mut().unwrap().shuts_arc(&mut nav.common.barriers, 0, 1);
+    // The arc a walker takes next from a hub toward the last one, by the authored weights where they still count.
+    let next = |nav: &mut MapNavigation, from: usize| nav.swbf2.as_mut().unwrap().graph.as_mut().unwrap()
+        .next_arc(None, None, from, 3, 1, false, false, &mut ClassicRandom::new(7.0));
+    assert!(!shuts(&mut gate(true, true)), "a search finds the way in at the side");
+    let mut nav = gate(false, false);
+    assert!(!shuts(&mut nav), "no other way");
+    assert_eq!(next(&mut nav, 0), Some(0));
+    let mut nav = gate(false, true);
+    assert_eq!([2, 0].map(|hub| next(&mut nav, hub)), [Some(1), Some(0)]);
+    assert!(shuts(&mut nav));
+    assert!(!shuts(&mut nav), "asked once");
+    assert_eq!([2, 0, 4].map(|hub| next(&mut nav, hub)), [Some(1), Some(3), Some(4)]);
+    let graph = nav.swbf2.as_ref().unwrap().graph.as_ref().unwrap();
+    assert!(graph.arc_traversable(1, 2, 1, false) && !graph.arc_traversable(0, 0, 1, false));
+    // A mission can switch the barrier off, and on again.
+    assert!(nav.set_barriers_enabled("gate", false));
+    assert_eq!(next(&mut nav, 0), Some(0));
+    assert!(!shuts(&mut nav));
+    assert!(nav.set_barriers_enabled("gate", true));
+    assert!(shuts(&mut nav));
 }
 
 #[test]
@@ -4290,6 +4482,33 @@ fn a_sidestep_keeps_off_a_drop_and_the_walk_plans_again_after_it() {
     assert!(!h.failed && !nav.swbf2.as_ref().unwrap().wall_press[h.control].rejoin);
 }
 
+/// On Kamino soldiers who pressed on a wall by a platform's edge stepped over its rim, onto a slope no route leads from.
+#[test]
+fn an_enhanced_sidestep_keeps_off_a_raised_rim() {
+    let side = |rims, pits: Vec<[f64; 4]>| {
+        let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(71);
+        world.rims = rims;
+        world.pits = pits;
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Route);
+        (0..40).find_map(|_| {
+            unit.soldier.as_mut().unwrap().avoidance = Some(Vec3::new(-1., 0., 0.));
+            world.time += 1. / 60.;
+            nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world);
+            let target = nav.controls[h.control].request.steering_target;
+            (target.x < -0.5 && v8math::abs(target.z) > 1.).then(|| target.z.signum())
+        })
+    };
+    assert_eq!(side(None, vec![]), Some(1.), "Classic looks for drops only");
+    assert_eq!(side(Some([false, false]), vec![]), Some(1.));
+    assert_eq!(side(Some([true, false]), vec![]), Some(-1.), "a rim to the north: the step goes south");
+    assert_eq!(side(Some([true, true]), vec![]), Some(1.), "rims on both sides: a step is better than none");
+    assert_eq!(side(Some([true, false]), vec![[-10., -10., 10., -1.]]), Some(1.), "a rim is better than a drop");
+}
+
 /// A rule of ours: a fight's straight slide (a direct walk) that would take a soldier off a drop is not made; the
 /// move that asked for it picks again. From the Death Star's CP3 bridge, slides toward a target took soldiers into
 /// the pit.
@@ -4474,6 +4693,60 @@ fn reissuing_follow_for_the_same_live_target_preserves_the_walk_and_stall_clock(
     }
     assert!(h.failed, "repeated follow for the same live target must not reset the stall clock");
     assert_eq!(nav.control_status(h.control, Some(&unit)), 1.0);
+}
+
+#[test]
+fn an_enhanced_soldier_jumps_a_higher_or_sloped_foot_parapet_while_classic_does_not() {
+    let jumps = |enhanced: bool, height: f64, wall_contact: bool, pit: bool, stairs: bool| {
+        let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+        let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+        let mut world = TestWorld::new(81);
+        world.carrier = enhanced;
+        world.ledge = Some(height);
+        world.stairs = stairs;
+        let mut unit = make_soldier(1, Vec3::default(), false);
+        let mut h = Swbf2GroundGoto::new(nav.new_control());
+        nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(10., 0., 0.), GotoMode::Route);
+        if pit {
+            world.pits.push([3.5, -1., 5.5, 1.]);
+        }
+        (0..30).any(|_| {
+            unit.soldier.as_mut().unwrap().avoidance = if wall_contact {
+                Some(Vec3::new(-1., 0., 0.))
+            } else {
+                None
+            };
+            unit.velocity = Vec3::new(0.4, 0.5, 0.0);
+            world.time += 1. / 60.;
+            nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world).jump
+        })
+    };
+    // Sloped-foot stall (no horizontal avoidance normal) before a parapet with stairs behind.
+    assert!(jumps(true, 0.6, false, false, true), "Enhanced jumps a sloped-foot parapet");
+    assert!(!jumps(false, 0.6, false, false, true), "Classic keeps sloped-foot courtyards");
+    assert!(!jumps(true, 0.6, false, true, true), "never jumps into a pit");
+    // Higher parapet (1.0 m > 0.65 m step probe, within jump height).
+    assert!(jumps(true, 1.0, true, false, true), "Enhanced jumps a 1.0 m parapet");
+    assert!(jumps(true, 1.0, false, false, true), "Enhanced jumps a 1.0 m sloped-foot parapet");
+    assert!(!jumps(false, 1.0, true, false, true), "Classic does not jump a 1.0 m parapet");
+}
+
+#[test]
+fn a_short_waypoint_does_not_hide_a_drop_beyond_a_parapet() {
+    let data = json::parse_bytes(br#"{"schema":2}"#).unwrap();
+    let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
+    let mut world = TestWorld::new(84);
+    world.carrier = true;
+    world.ledge = Some(1.0);
+    let mut unit = make_soldier(1, Vec3::default(), false);
+    let mut h = Swbf2GroundGoto::new(nav.new_control());
+    nav.swbf2_ground_goto(&mut h, &mut unit, &mut world, Vec3::new(2.5, 0., 0.), GotoMode::Route);
+    assert!(nav.control_following(h.control));
+    world.pits.push([3.5, -1., 8., 1.]);
+    for _ in 0..30 {
+        world.time += 1. / 60.;
+        assert!(!nav.swbf2_navigation_input(h.control, &mut unit, 1. / 60., None, true, &mut world).jump);
+    }
 }
 
 #[test]
