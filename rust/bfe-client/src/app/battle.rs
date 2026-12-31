@@ -2163,12 +2163,11 @@ impl BattleController {
         let source = bfe_content::json::parse_bytes(&bytes).map_err(|e| format!("maps/{map_id}/map.json: {e}"))?;
         let policy = initial_policy(&source, &era);
         let (side, unit) = (policy.side, policy.class_name);
-        let population = swbf1_population(
-            bfe_sim::world::admit::Bots {
-                friendly_fire: bots.friendly_fire,
-                ..bfe_sim::world::admit::Bots::read(&bots.mode, &bots.difficulty, &bots.size)
-            },
-            request.ai.as_ref().and_then(|ai| ai.units_per_team),
+        let population = swbf1_instant_action_bots(
+            bots,
+            request.ai.as_ref(),
+            &mode,
+            super::bench::reinforcement_percent(),
         );
 
         // The world thread admits the battle while this worker reads the
@@ -5140,7 +5139,19 @@ impl BattleController {
                 false,
                 &mut self.scene.bridge.hud_model.input,
             );
-            if self.page_battle.spawn {super::page_battle::PageBattle::map_team(&mut self.scene.bridge.hud_model,self.spawn_ctrl.model.team);}
+            if self.page_battle.spawn {
+                let team = self.spawn_ctrl.model.team;
+                if let Some(replicas) = self.scene.online.as_ref() {
+                    super::page_battle::PageBattle::map_team_with(
+                        &mut self.scene.bridge.hud_model,
+                        team,
+                        |other| replicas.hud.team_relation(team, other),
+                        |other| replicas.hud.color_relation(team, other),
+                    );
+                } else {
+                    super::page_battle::PageBattle::map_team(&mut self.scene.bridge.hud_model, team);
+                }
+            }
             self.scene.bridge.hud_model_update();
             // Put away for the wave: only the page's count (Slint) shows over the battle, no HUD of the page.
             if self.page_battle.spawn && !self.spawn_page_shown() {
@@ -6947,12 +6958,37 @@ pub(super) fn ai_words_of(options: &bfe_sim::world::admit::Options) -> String {
 
 /// A 2004 battle's bots with Instant Action's AI units per team: a share of the
 /// map's own count (the game's 16 is all of it; a 2004 map fields no more than
-/// its own), else the Options screen's battle size.
+/// its own), else the Options screen's battle size. Zero fields no bots.
 fn swbf1_population(bots: bfe_sim::world::admit::Bots, units_per_team: Option<u32>) -> bfe_sim::world::admit::Bots {
     match units_per_team {
+        Some(0) => bfe_sim::world::admit::Bots { fielded: false, ..bots },
         Some(units) => bfe_sim::world::admit::Bots { scale_percent: (units.min(16) * 100 / 16).max(1) as u8, ..bots },
         None => bots,
     }
+}
+
+/// Builds the 2004 Instant Action `Bots` settings from the player's options,
+/// Global AI settings, and Conquest mode rules (`conAiUnits`, `conReinforcements`).
+fn swbf1_instant_action_bots(
+    bots: &BotSettings,
+    chosen: Option<&bfe_shell::launch::BattleAi>,
+    mode: &str,
+    bench_reinforcements: Option<u32>,
+) -> bfe_sim::world::admit::Bots {
+    let rules = chosen
+        .map(|ai| bfe_shell::screens::ia_setup::mode_rules(&ai.rules, mode))
+        .unwrap_or_default();
+    let units = rules.units_per_team.or_else(|| chosen.and_then(|ai| ai.units_per_team));
+    let mut population = swbf1_population(
+        bfe_sim::world::admit::Bots {
+            friendly_fire: bots.friendly_fire,
+            ..bfe_sim::world::admit::Bots::read(&bots.mode, &bots.difficulty, &bots.size)
+        },
+        units,
+    );
+    population.reinforcement_percent =
+        bfe_sim::world::admit::normalize_reinforcement_percent(bench_reinforcements.or(rules.reinforcement_percent));
+    population
 }
 
 /// The bot settings of a battle: the Options screen's, with the AI type and
@@ -7018,6 +7054,38 @@ mod ai_units_tests {
         assert_eq!(super::swbf2_ai_units_per_team(&off, None), Some(0));
         assert_eq!(super::swbf2_ai_units_per_team(&on, Some(12)), Some(12));
         assert_eq!(super::swbf2_ai_units_per_team(&on, None), None);
+    }
+
+    #[test]
+    fn a_2004_instant_action_battle_applies_conquest_reinforcements_and_keeps_them_across_playlists() {
+        let options = super::BotSettings {
+            mode: "enhanced".into(),
+            difficulty: "hard".into(),
+            heroes: false,
+            size: "full".into(),
+            friendly_fire: true,
+        };
+        for (pct, expected) in [(50, Some(50)), (100, None), (200, Some(200))] {
+            let mut rules = bfe_shell::screens::match_pages::Values::new();
+            bfe_shell::screens::match_pages::set(&mut rules, "conReinforcements", pct);
+            bfe_shell::screens::match_pages::set(&mut rules, "conAiUnits", 8);
+            let ai = bfe_shell::launch::BattleAi {
+                mode: "enhanced".into(),
+                difficulty: "hard".into(),
+                units_per_team: None,
+                rules,
+            };
+            let entries = bfe_shell::launch::parse_rotation(Some("end1:gcw,nab2:cw"));
+            let mut req = bfe_shell::launch::BattleRequest::launch(&entries, false, || 0.5).unwrap();
+            req.ai = Some(ai);
+            for round in 0..3 {
+                let planned = req.battle_at(req.playlist.as_ref().unwrap().round);
+                let bots = super::swbf1_instant_action_bots(&options, req.ai.as_ref(), planned.mode, None);
+                assert_eq!(bots.reinforcement_percent, expected, "pct={pct} round={round}");
+                assert_eq!(bots.scale_percent, 50, "conAiUnits applied round={round}");
+                req = super::advance_instant_action_request(&req, || 0.5, || round as u32 + 10);
+            }
+        }
     }
 }
 

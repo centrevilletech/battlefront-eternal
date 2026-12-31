@@ -92,6 +92,12 @@ Campaign missions do not have it. The wire layout is unchanged.
 server sends one notice for all pellets of an infantry blast, and a copy in a
 later packet when there is room. The record layout is unchanged.
 
+**Conquest reinforcements in Battlefront after Preview 506.** From `bfe-sim-69`,
+Conquest Reinforcements also scales what both armies of a Battlefront (2004)
+battle start with, in Instant Action and on a server. At 100 percent the battle
+is as before, and its query leaves `reinf` out. The server owns the counts and
+clients show what it sends. No layout changed.
+
 **The Battlefront II squad button after Preview 506.** In `bfe-sim-69`, the
 `squadFollow` action calls the one friendly soldier in the player's sights, or
 dismisses him if he already follows that player. `squadAtEase` dismisses all of

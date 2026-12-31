@@ -1233,6 +1233,7 @@ pub fn parse_admit_options(query: &str, fallback_map: &str) -> AdmitOptions {
     let (mut mode, mut tier, mut size) = ("classic", "medium", "full");
     let mut friendly_fire = true;
     let mut spawn_protection = 0u8;
+    let mut reinforcement_percent = None;
     for pair in query.trim_start_matches('?').split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             match k {
@@ -1253,6 +1254,7 @@ pub fn parse_admit_options(query: &str, fallback_map: &str) -> AdmitOptions {
                 "unit" if !v.is_empty() => unit = Some(v.to_string()),
                 "ff" => friendly_fire = !(v == "0" || v == "false"),
                 "sp" => spawn_protection = v.parse::<u8>().map_or(0, |s| s.min(bfe_sim::units::spawn_protection::MAX_SECONDS)),
+                "reinf" => reinforcement_percent = bfe_sim::world::admit::normalize_reinforcement_percent(v.parse::<u32>().ok()),
                 _ => {}
             }
         }
@@ -1268,7 +1270,12 @@ pub fn parse_admit_options(query: &str, fallback_map: &str) -> AdmitOptions {
         unit,
         practice_target: None,
         name: None,
-        bots: bfe_sim::world::admit::Bots { friendly_fire, spawn_protection, ..bfe_sim::world::admit::Bots::read(mode, tier, size) },
+        bots: bfe_sim::world::admit::Bots {
+            friendly_fire,
+            spawn_protection,
+            reinforcement_percent,
+            ..bfe_sim::world::admit::Bots::read(mode, tier, size)
+        },
     }
 }
 
@@ -3502,6 +3509,26 @@ mod friendly_fire_tests {
         assert_eq!(super::parse_admit_options(plain, "nab2").bots.spawn_protection, 0);
         for (query, seconds) in [("&sp=5", 5), ("&sp=0", 0), ("&sp=99", 10), ("&sp=x", 0)] {
             assert_eq!(super::parse_admit_options(&format!("{plain}{query}"), "nab2").bots.spawn_protection, seconds, "{query}");
+        }
+    }
+
+    #[test]
+    fn the_battle_query_carries_conquest_reinforcement_percent_into_2004_admission() {
+        let plain = "?map=end1&side=all&ai=enhanced&seed=1";
+        assert_eq!(super::parse_admit_options(plain, "end1").bots.reinforcement_percent, None);
+        for (query, expected) in [
+            ("&reinf=50", Some(50)),
+            ("&reinf=100", None),
+            ("&reinf=200", Some(200)),
+            ("&reinf=0", None),
+            ("&reinf=1001", None),
+            ("&reinf=bad", None),
+        ] {
+            assert_eq!(
+                super::parse_admit_options(&format!("{plain}{query}"), "end1").bots.reinforcement_percent,
+                expected,
+                "{query}"
+            );
         }
     }
 

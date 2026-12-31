@@ -718,6 +718,7 @@ fn sync_spawn_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &BattleCo
     bm.set_map_y(layout.map[1] as f32);
     bm.set_map_w((layout.map[2] - layout.map[0]) as f32);
     bm.set_map_h((layout.map[3] - layout.map[1]) as f32);
+    bm.set_friendly_blue(battle.authority.family() == bfe_family::GameFamily::Swbf2);
 
     // The labels keep the places the page chose for this view of the map and
     // ride the disc (page_battle/labels.rs).

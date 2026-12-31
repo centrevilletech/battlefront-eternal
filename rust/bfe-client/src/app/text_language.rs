@@ -164,6 +164,18 @@ mod tests {
         }
     }
 
+    // The Host page is left out: most of its own help has no translation yet.
+    #[test]
+    fn every_battle_setting_help_line_is_translated_in_both_catalogues() {
+        use bfe_shell::screens::match_pages::{Page, CONTROLS};
+        for raw in [include_str!("catalogue-de.json"), include_str!("catalogue-fr.json")] {
+            let map: Dictionary = serde_json::from_str(raw).unwrap();
+            for control in CONTROLS.iter().filter(|control| control.page != Page::Host) {
+                assert!(map.get(control.help).is_some_and(|v| !v.is_empty()), "missing translation for {}", control.help);
+            }
+        }
+    }
+
     #[test]
     fn kill_feed_and_chat_duration_captions_are_translated_in_both_catalogues() {
         for raw in [include_str!("catalogue-de.json"), include_str!("catalogue-fr.json")] {
