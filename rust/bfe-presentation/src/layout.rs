@@ -171,6 +171,7 @@ pub mod unit_input {
     pub const RIDER_YAW_RATE: usize = 97;
     pub const RIDER_AGE: usize = 98;
     pub const RIDER_HOVER_PHASE: usize = 99;
+    pub const RIDER_QUATERNION: usize = 100;
     pub const ROOT_QUATERNION: usize = 104;
     pub const DEATH_CLIP: usize = 108;
     pub const RIDER_RESET: usize = 109;
