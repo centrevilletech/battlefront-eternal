@@ -127,7 +127,7 @@ pub fn library_root(data: &str) -> PathBuf {
 }
 
 /// Prefer `$BFE_TOOLS_ROOT`, then the desktop bundle or standalone server, then a checkout.
-fn toolchain() -> Option<bfe_desktop::prepare::ToolchainOptions> {
+pub(crate) fn toolchain() -> Option<bfe_desktop::prepare::ToolchainOptions> {
     let override_dir = std::env::var_os("BFE_TOOLS_ROOT").map(PathBuf::from);
     let exe = std::env::current_exe().ok();
     find_toolchain(override_dir.as_deref(), exe.as_deref().and_then(Path::parent))

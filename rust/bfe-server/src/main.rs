@@ -37,6 +37,8 @@ struct ServiceControl {
     started_at: u64,
     status: RwLock<String>,
     error: RwLock<Option<String>>,
+    /// Game data and mods an older version prepared.
+    warnings: RwLock<Vec<String>>,
     local: Mutex<Option<LocalDedicatedServer>>,
     online: Mutex<Option<Arc<OnlineServer>>>,
     restart_requested: AtomicBool,
@@ -109,6 +111,10 @@ impl OperatorControl for ServiceControl {
     /// Returns the latest startup or online registration error (`lastError`).
     fn error(&self) -> Option<String> {
         self.error.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        self.warnings.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Reports `multiplayerReady` for `GET /healthz`.
@@ -882,6 +888,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
         started_at,
         status: RwLock::new("setup".to_string()),
         error: RwLock::new(None),
+        warnings: RwLock::default(),
         local: Mutex::new(None),
         online: Mutex::new(None),
         restart_requested: AtomicBool::new(false),
@@ -902,6 +909,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     if not_started.is_none() {
         rotation::randomize_order(&mut config, rotation::random_below);
         rotation::skip_missing_first(&mut config);
+        *control.warnings.write().unwrap_or_else(|e| e.into_inner()) = bfe_server::stale_data::warn(&config);
     }
     control.battles().config = config.clone();
     if let Some((status, why)) = not_started {
@@ -970,6 +978,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 // As at startup: the random order, then an initial entry with content.
                 rotation::randomize_order(&mut saved, rotation::random_below);
                 rotation::skip_missing_first(&mut saved);
+                *control.warnings.write().unwrap_or_else(|e| e.into_inner()) = bfe_server::stale_data::warn(&saved);
                 if !saved.record_players {
                     bfe_server::players::close(players_handle.take());
                 } else if players_handle.is_none() && bfe_server::players::wanted(true, saved.record_players, operator.is_open()) {
@@ -1222,6 +1231,8 @@ fn check_saved_content(directory: &Path) -> Result<(), String> {
     let mut config = ServerConfig::load_for_data(directory, std::env::var("BFE_DATA_DIR").ok())?;
     apply_environment(&mut config)?;
     rotation::skip_missing_first(&mut config);
+    // Before the check: older data can be why it fails. The data still plays, so the answer stays the same.
+    bfe_server::stale_data::warn(&config);
     let checked = config.check()?;
     let mods = config.mods_path();
     for (index, (entry, query)) in checked.rotation.iter().zip(&checked.queries).enumerate() {
@@ -1477,6 +1488,7 @@ mod tests {
             started_at: 0,
             status: RwLock::new("running".to_string()),
             error: RwLock::new(None),
+            warnings: RwLock::default(),
             local: Mutex::new(None),
             online: Mutex::new(None),
             restart_requested: AtomicBool::new(false),

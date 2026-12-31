@@ -189,6 +189,11 @@ If an existing Battlefront II server has `.prepare-swbf2.json` directly in
 for `--game`. The tool updates the standalone library in place and leaves
 `<data>/mods` alone. To prepare both games, choose a separate library folder.
 
+After Preview 508 the server warns at start, and in `--check-content`, when its
+data or an enabled mod was prepared by an older version, and prints the command
+above filled in for that server. Stop the server before running it. A server
+kept up to date by the updater or a hosting egg gets new data by itself.
+
 After a change to the Battlefront II preparation tools, finish preparing
 the library before rebuilding each installed mod. Run
 `bfeserver mods prepare <id> --game <path-to-Battlefront-II>` with the
