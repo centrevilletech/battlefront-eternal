@@ -140,7 +140,7 @@ pub struct Swbf2Nav {
     exit_work: super::barriers::Work,
     /// Who carries the flags, as the goal bots' last pass saw it. The battle's own flags are out of
     /// reach while that pass plans its walks.
-    pub(crate) carriers: [Option<crate::store::Ref<crate::gen::Character>>; 4],
+    pub(crate) carriers: Vec<crate::store::Ref<crate::gen::Character>>,
     /// The battle has flags to carry, by that same pass.
     pub(crate) flag_battle: bool,
     /// Barrier tests left this tick for soldiers who carry a flag.
@@ -224,7 +224,7 @@ impl Swbf2Nav {
                 count: 0.0,
                 cap: goto::EXIT_WORK_PER_TICK,
             },
-            carriers: [None; 4],
+            carriers: Vec::new(),
             flag_battle: false,
             carrier_work: super::barriers::Work {
                 count: 0.0,
@@ -519,6 +519,7 @@ impl Swbf2Nav {
             self.order_stamps.resize(capacity, 0);
             self.wall_press.resize(capacity, WallPress::default());
         }
+        self.carriers.reserve(capacity.saturating_sub(self.carriers.len()));
         // Room in the line of waiting walks for every control's one request.
         self.exits.reserve_controls(capacity);
         if self.waiting_walks.capacity() < capacity && self.waiting_walks.is_empty() {

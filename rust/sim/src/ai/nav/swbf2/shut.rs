@@ -105,7 +105,7 @@ impl Swbf2Nav {
     }
 
     /// The mission switched a barrier or an arc: ask again about every arc.
-    pub(in crate::ai::nav) fn forget_shut_arcs(&mut self) {
+    pub(in crate::ai) fn forget_shut_arcs(&mut self) {
         self.shut_asked.fill(0);
         if let Some(graph) = self.graph.as_mut() {
             graph.open_shut_arcs();

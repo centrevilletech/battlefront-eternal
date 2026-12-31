@@ -2872,7 +2872,7 @@ impl super::super::route::MapNavigation {
         let margin = traversal_radius(unit) + 0.5;
         // The search may have begun a short step out of a barrier's margin, which the leg then begins with.
         let step = h2(from.x, from.z, search.start.x, search.start.z);
-        let carries = world.character(unit).is_some_and(|c| state.carriers.contains(&Some(c)));
+        let carries = world.character(unit).is_some_and(|c| state.carriers.contains(&c));
         if search.finished || unit.kind != kind::SOLDIER || step > margin * margin || !carries {
             return None;
         }

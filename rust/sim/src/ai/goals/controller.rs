@@ -566,8 +566,17 @@ impl GoalController {
         let characters = core.characters();
         debug_assert!(characters <= self.capacity);
         if let Some(nav) = world.rows.state.navigation.nav.swbf2.as_deref_mut() {
-            nav.carriers = std::array::from_fn(|flag| self.flags.get(flag)?.carrier);
-            nav.flag_battle = !self.flags.is_empty();
+            // Removed flags keep their script indices, so the carriers need not be in the first slots.
+            nav.carriers.clear();
+            let mut active = false;
+            for flag in self.flags.iter().filter(|flag| !flag.removed) {
+                active = true;
+                nav.carriers.extend(flag.carrier);
+            }
+            if nav.flag_battle && !active {
+                nav.forget_shut_arcs();
+            }
+            nav.flag_battle = active;
         }
         self.since_resolve = self.since_resolve.saturating_add(1);
         if self.revision != Some(table.revision()) {

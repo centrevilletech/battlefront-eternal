@@ -1904,7 +1904,7 @@ fn walks_into_the_room(world: &mut TestWorld) -> (bool, bool) {
     let data = json::parse_bytes(&serde_json::to_vec(&data).unwrap()).unwrap();
     let mut nav = MapNavigation::new_swbf2(&data, None, None, Default::default()).unwrap();
     nav.prepare_owned();
-    nav.swbf2.as_mut().unwrap().carriers[1] = Some(crate::store::Ref::new(0, 0));
+    nav.swbf2.as_mut().unwrap().carriers.push(crate::store::Ref::new(0, 0));
     let mut unit = make_soldier(1, Vec3::new(0., 0., 60.), false);
     let mut walk = Swbf2GroundGoto::new(nav.new_control());
     let dt = 1. / 60.;
