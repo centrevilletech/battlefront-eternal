@@ -277,10 +277,10 @@ export component MatchSetup inherits Rectangle {
     property <length> desc-h: min(max(92px, 15 * Theme.vh), root.height * 0.24);
     property <length> btn-h: Theme.button-small-height;
     property <length> panels-h: max(0px, root.height - root.desc-h - root.btn-h - 2 * root.v-gap);
-    // SHUFFLE takes a second button row under the playlist, out of the picker's height
-    // (the three words together are too long for one row at the smallest window).
-    property <length> picker-h: root.show-shuffle ? max(0px, root.panels-h - root.btn-h - root.v-gap) : root.panels-h;
-    property <length> map-w: (root.area-w - 2 * root.gap) * 0.245;
+    // At small windows the map column takes a little of the mode and playlist
+    // columns' width, so a mod's name fits under a map (the playlist stacks
+    // its rows there and keeps its names).
+    property <length> map-w: (root.area-w - 2 * root.gap) * (root.width < 900px ? 0.285 : 0.245);
     property <length> mode-w: (root.area-w - 2 * root.gap) * 0.215;
     property <length> list-w: root.area-w - 2 * root.gap - root.map-w - root.mode-w;
     property <length> field-gap: 0.8 * Theme.vh;
@@ -351,9 +351,10 @@ export component MatchSetup inherits Rectangle {
             x: 0px;
             y: Theme.field-height + root.field-gap + Theme.field-height + root.field-gap;
             width: parent.width;
-            height: max(0px, root.picker-h - self.y);
+            height: max(0px, root.panels-h - self.y);
             entries: root.maps;
             columns: [2.0, 1];
+            badge-line: true;
             panel-surface: true;
             model-focus: true;
             disabled: root.disabled || picker-box.leaving;
@@ -364,7 +365,7 @@ export component MatchSetup inherits Rectangle {
         }
         PageButton {
             x: (parent.width - self.width) / 2;
-            y: root.picker-h + root.v-gap;
+            y: root.panels-h + root.v-gap;
             min-btn-width: min(Theme.button-small-min-width, parent.width);
             width: min(self.preferred-width, parent.width);
             variant: ButtonVariant.small;
@@ -394,7 +395,7 @@ export component MatchSetup inherits Rectangle {
     // MODE and ERA of the highlighted map(s): tick what to add.
     Rectangle {
         x: root.map-w + root.gap; y: 0px; width: root.mode-w; height: parent.height;
-        property <length> boxes-avail: max(0px, root.picker-h - 2 * Theme.field-height - 3 * root.field-gap);
+        property <length> boxes-avail: max(0px, root.panels-h - 2 * Theme.field-height - 3 * root.field-gap);
         property <length> era-need: root.eras.length * Theme.list-row-height + 8px;
         property <length> era-h: min(self.boxes-avail * 0.45, max(self.boxes-avail * 0.4, self.era-need));
         property <length> mode-h: max(0px, self.boxes-avail - self.era-h);
@@ -431,7 +432,7 @@ export component MatchSetup inherits Rectangle {
             x: 0px;
             y: 2 * Theme.field-height + 3 * root.field-gap + parent.mode-h;
             width: parent.width;
-            height: max(0px, root.picker-h - self.y);
+            height: max(0px, root.panels-h - self.y);
             background: Theme.bfe-panel-bg;
             border-width: Theme.bfe-panel-border.width;
             border-color: Theme.bfe-panel-border.color;
@@ -455,7 +456,7 @@ export component MatchSetup inherits Rectangle {
         }
         PageButton {
             x: (parent.width - self.width) / 2;
-            y: root.picker-h + root.v-gap;
+            y: root.panels-h + root.v-gap;
             min-btn-width: min(Theme.button-small-min-width, parent.width);
             width: min(self.preferred-width, parent.width);
             variant: ButtonVariant.small;
@@ -477,10 +478,11 @@ export component MatchSetup inherits Rectangle {
             x: 0px;
             y: Theme.field-height + root.field-gap;
             width: parent.width;
-            height: max(0px, root.picker-h - self.y - Theme.field-height - root.field-gap);
+            height: max(0px, root.panels-h - self.y - Theme.field-height - root.field-gap);
             entries: root.playlist;
             columns: [0.44, 2.86, 1.28, 0.42];
             stack-narrow: true;
+            badge-line: true;
             panel-surface: true;
             model-focus: true;
             disabled: root.disabled || picker-box.leaving;
@@ -489,44 +491,46 @@ export component MatchSetup inherits Rectangle {
             row-selected(index) => { root.entry-selected(index); }
         }
         property <length> b-gap: max(4px, min(8px, 0.5 * Theme.vw));
-        // The arrows are narrower than tall, so REMOVE and REMOVE ALL keep every
-        // letter of their longest words (German) at the smallest window.
-        property <length> arrow-w: max(22px, 0.72 * root.btn-h);
+        // The arrows are narrower than tall, so the word buttons keep every letter
+        // of their longest words (German) at the smallest window. With SHUFFLE the
+        // same row is split three ways by those words' lengths.
+        property <length> arrow-w: max(20px, 0.6 * root.btn-h);
         property <length> b-w: max(0px, (self.width - 2 * self.arrow-w - 3 * self.b-gap) / 2);
+        property <length> b-unit: root.show-shuffle ? max(0px, 2 * self.b-w - self.b-gap) / 2.92 : self.b-w;
         PageButton {
-            x: 0px; y: root.picker-h + root.v-gap; width: parent.b-w * 0.78;
+            x: 0px; y: root.panels-h + root.v-gap; width: parent.b-unit * 0.82;
             min-btn-width: 0px;
             variant: ButtonVariant.small; label: "REMOVE"; focus-on-hover: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.remove(); }
         }
         PageButton {
-            x: parent.b-w * 0.78 + parent.b-gap; y: root.picker-h + root.v-gap; width: parent.b-w * 1.22;
+            x: parent.b-unit * 0.82 + parent.b-gap; y: root.panels-h + root.v-gap; width: parent.b-unit * 1.18;
             min-btn-width: 0px;
             variant: ButtonVariant.small; label: "REMOVE ALL"; focus-on-hover: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.remove-all(); }
         }
         if root.show-shuffle: PageButton {
-            x: 0px; y: root.picker-h + 2 * root.v-gap + root.btn-h; width: parent.b-w * 1.22;
+            x: parent.b-unit * 2.0 + 2 * parent.b-gap; y: root.panels-h + root.v-gap; width: parent.b-unit * 0.92;
             min-btn-width: 0px;
             variant: ButtonVariant.small; label: "SHUFFLE"; focus-on-hover: false;
             disabled: root.disabled || picker-box.leaving || root.playlist.length < 2;
             activated => { root.shuffle(); }
         }
         ArrowButton {
-            x: parent.width - 2 * parent.arrow-w - parent.b-gap; y: root.picker-h + root.v-gap;
+            x: parent.width - 2 * parent.arrow-w - parent.b-gap; y: root.panels-h + root.v-gap;
             width: parent.arrow-w; height: root.btn-h;
             up: true; disabled: root.disabled || picker-box.leaving;
             activated => { root.move(-1); }
         }
         ArrowButton {
-            x: parent.width - parent.arrow-w; y: root.picker-h + root.v-gap;
+            x: parent.width - parent.arrow-w; y: root.panels-h + root.v-gap;
             width: parent.arrow-w; height: root.btn-h;
             up: false; disabled: root.disabled || picker-box.leaving;
             activated => { root.move(1); }
         }
         SelectField {
             x: 0px;
-            y: root.picker-h - Theme.field-height;
+            y: root.panels-h - Theme.field-height;
             width: parent.width;
             height: Theme.field-height;
             popup-width: self.width;

@@ -4374,7 +4374,7 @@ mod multiplayer_form_tests {
         let note = |family: GameFamily, id: &str| {
             map_note(&app, Some(&bfe_shell::screens::picker::PickMap {
                 family, id: id.into(), name: String::new(), label_color: None, title: String::new(), line: String::new(),
-                eras: Vec::new(), modes: Vec::new(), picture: None,
+                eras: Vec::new(), modes: Vec::new(), mod_name: None, picture: None,
             }))
         };
         let expected = super::super::text_language::caption(
@@ -4396,7 +4396,7 @@ mod multiplayer_form_tests {
         }
         let mut map = PickMap {
             family: GameFamily::Swbf2, id: "qq3".into(), name: String::new(), label_color: None,
-            title: String::new(), line: String::new(), picture: None,
+            title: String::new(), line: String::new(), mod_name: None, picture: None,
             eras: vec![("k".into(), "K".into())], modes: Vec::new(),
         };
         for (code, label) in [("con", "CON"), ("ctf", "Flags {mod}")] {

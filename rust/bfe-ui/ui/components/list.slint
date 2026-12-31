@@ -16,6 +16,9 @@ export component PageListRow inherits Interaction {
     // Narrow 4-column playlist rows put the entry name across the top line
     // and its game, mode and era below so the name is never squeezed to dots.
     in property <bool> stack-narrow: false;
+    // The map list puts a map's mod (its badge) on its own line under the
+    // map's name, so a mod's full name fits instead of squeezing the name.
+    in property <bool> badge-line: false;
     focus-on-hover: false;
     accept-sound: MenuSound.select;
     property <bool> dual-badge: root.badge == "REP|CIS" || root.badge == "CIS|REP"
@@ -31,7 +34,9 @@ export component PageListRow inherits Interaction {
         : root.badge == "IMP|REB" ? "REB" : "";
     property <color> row-ink: root.selected-row && root.visual-state == ControlState.focused ? Theme.bfe-accent-ink : Theme.bfe-text;
     property <bool> compact: root.stack-narrow || (root.cells.length > 2 && root.width < 34 * Theme.list-font-size);
-    property <bool> stacked: root.stack-narrow && root.cells.length == 4 && root.width < 24 * Theme.list-font-size;
+    property <bool> stacked: root.cells.length == 4 && ((root.stack-narrow && root.width < 24 * Theme.list-font-size)
+        || (root.badge-line && root.badge != "" && !root.dual-badge));
+    property <bool> show-badge-line: root.badge-line && root.badge != "" && !root.dual-badge && root.cells.length >= 1 && !root.stacked;
     preferred-height: Theme.list-row-height;
     height: self.preferred-height;
     opacity: root.visual-state == ControlState.disabled ? 0.4 : 1;
@@ -61,7 +66,7 @@ export component PageListRow inherits Interaction {
             }
             Text {
                 x: 0px; y: parent.height * 0.54; width: parent.width; height: parent.height * 0.44;
-                text: (root.cells[0] + " · " + root.cells[2] + " · " + root.cells[3]).to-uppercase();
+                text: (root.cells[0] + " · " + root.cells[2] + " · " + root.cells[3] + (root.badge != "" ? " · " + root.badge : "")).to-uppercase();
                 font-family: Theme.font-family;
                 font-size: max(8px, parent.height * 0.28);
                 font-weight: 700;
@@ -72,9 +77,44 @@ export component PageListRow inherits Interaction {
                 overflow: elide;
             }
         }
+        if root.show-badge-line: Rectangle {
+            x: Theme.label-inset - 4px; y: 0px; width: max(0px, parent.width - (Theme.label-inset - 4px) - 4px); height: parent.height;
+            Text {
+                x: 0px; y: 0px; width: parent.width; height: parent.height * 0.44;
+                text: (root.cells[0] + (root.cells.length > 1 ? "  " + root.cells[1] : "")).to-uppercase();
+                font-family: Theme.font-family;
+                font-size: min(Theme.list-font-size, max(9px, parent.height * 0.32));
+                font-weight: 700;
+                letter-spacing: 0.02 * self.font-size;
+                color: root.label-color != transparent ? (root.selected-row ? #c80000 : root.label-color) : root.row-ink;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            badge-natural := Text {
+                visible: false;
+                text: root.badge.to-uppercase();
+                font-family: Theme.font-family;
+                font-size: max(6px, min(8px, parent.height * 0.2));
+                font-weight: 700;
+            }
+            Text {
+                x: 0px; y: parent.height * 0.44; width: parent.width; height: parent.height * 0.56;
+                text: badge-natural.text;
+                font-family: Theme.font-family;
+                // A mod's name wraps under the map's name (in two lines in a small
+                // window) before any letter of it is cut.
+                font-size: min(badge-natural.font-size, max(6px, badge-natural.font-size * (self.width / max(1px, badge-natural.preferred-width / 2))));
+                font-weight: 700;
+                letter-spacing: 0px;
+                color: root.row-ink;
+                opacity: 0.78;
+                vertical-alignment: top;
+                wrap: word-wrap;
+            }
+        }
         // A row sits 4px inside its list's border; its words start on the same line as the
         // heading strip and dropdown above the list.
-        if !root.stacked: HorizontalLayout {
+        if !root.stacked && !root.show-badge-line: HorizontalLayout {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             padding-left: Theme.label-inset - 4px;
             padding-right: Theme.label-inset - 4px;
@@ -99,7 +139,7 @@ export component PageListRow inherits Interaction {
                 spacing: 0.4 * Theme.list-font-size;
                 alignment: center;
                 Rectangle {
-                    width: badge1.preferred-width + Theme.list-font-size;
+                    width: min(badge1.preferred-width + Theme.list-font-size, max(0px, root.width * 0.4));
                     height: Theme.list-font-size * 1.1;
                     y: (parent.height - self.height) / 2;
                     border-width: 1px;
@@ -107,6 +147,7 @@ export component PageListRow inherits Interaction {
                     opacity: 0.85;
                     badge1 := Text {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
+                        overflow: elide;
                         text: root.badge-first.to-uppercase();
                         font-family: Theme.font-family;
                         font-size: 0.72 * Theme.list-font-size;
@@ -212,6 +253,7 @@ export component PageList inherits FocusScope {
     // The screen's model owns which control is focused (its keys do not reach this list), so Slint's own focus is ignored.
     in property <bool> model-focus: false;
     in property <bool> stack-narrow: false;
+    in property <bool> badge-line: false;
     in property <length> row-spacing: 0px;
     in-out property <int> selected-index: -1;
     callback chosen(int);
@@ -265,6 +307,7 @@ export component PageList inherits FocusScope {
                 badge: entry.badge;
                 label-color: entry.label-color;
                 stack-narrow: root.stack-narrow;
+                badge-line: root.badge-line;
                 disabled: entry.disabled || root.disabled;
                 selected-row: index == root.selected-index;
                 visual-state: self.disabled ? ControlState.disabled : (root.model-focus ? root.list-focused : (root.has-focus || root.list-focused)) && self.selected-row ? ControlState.focused

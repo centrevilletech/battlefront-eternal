@@ -1013,3 +1013,72 @@ fn instant_action_shuffle_button_fits_and_answers() {
     }
     assert!(failures.is_empty(), "Instant Action shuffle failures:\n{}", failures.join("\n"));
 }
+
+// A mod's map in the Instant Action picker carries its mod's full name under its own
+// name (the longest installed record's, the Conversion Pack's), whole at the smallest
+// and a full size in every look; its playlist entry keeps the name at full size.
+#[test]
+fn mod_maps_show_their_mods_full_name_in_the_picker() {
+    let stage = Stage::new();
+    stage.ui.set_shell_visible(true);
+    stage.ui.set_gameplay(false);
+    stage.ui.set_active_screen("ia".into());
+    let ia = stage.ui.global::<IaModel>();
+    ia.set_setup_page_index(-1);
+    ia.set_setup_games(ModelRc::new(VecModel::from(vec![SharedString::from("Battlefront II")])));
+    ia.set_setup_modes(ModelRc::new(VecModel::from(vec![PickTick { label: "Conquest".into(), ticked: true, playable: true }])));
+    ia.set_setup_eras(ModelRc::new(VecModel::from(vec![PickTick { label: "Clone Wars".into(), ticked: true, playable: true }])));
+    ia.set_setup_pages(ModelRc::new(VecModel::from(vec![SharedString::from("GLOBAL")])));
+    let badged = |items: &[&str], badge: &str| ListEntry { badge: badge.into(), ..cells(items) };
+    let pack = "Star Wars Battlefront Conversion Pack";
+    let maps = |name: &str, badge: &str| {
+        ModelRc::new(VecModel::from(vec![badged(&[name], badge), cells(&["Death Star"])]))
+    };
+    let playlist = |badge: &str| {
+        ModelRc::new(VecModel::from(vec![
+            badged(&["BFII", "Mos Eisley", "Conquest", "GCW"], badge),
+            cells(&["BFII", "Death Star", "Conquest", "GCW"]),
+        ]))
+    };
+    let mutated = |word: &str| {
+        let mut word = word.to_string();
+        word.pop();
+        word.push('Q');
+        word
+    };
+    ia.set_setup_playlist(playlist(pack));
+    let mut failures = Vec::new();
+    for &(w, h) in &[(640u32, 360u32), (1920, 1080)] {
+        for look in ["eternal", "bf1", "bf2"] {
+            stage.set_env(w, h, look, 0);
+            ia.set_setup_maps(maps("Mos Eisley", pack));
+            ia.set_setup_playlist(playlist(pack));
+            stage.settle();
+            let frame = stage.render(w, h);
+            save_ppm(&format!("ia_modmap_{look}_en_{w}x{h}"), w, h, &frame);
+            let case = format!("mod map {look} {w}x{h}");
+            ia.set_setup_maps(maps("Mos Eisley", &mutated(pack)));
+            if diff_bounds(&frame, &stage.render(w, h), w).is_none() {
+                failures.push(format!("{case}: the last letter of the mod's name is cut off in the map list"));
+            }
+            ia.set_setup_maps(maps(&mutated("Mos Eisley"), pack));
+            if diff_bounds(&frame, &stage.render(w, h), w).is_none() {
+                failures.push(format!("{case}: the last letter of the map's name is cut off beside its mod"));
+            }
+            ia.set_setup_maps(maps("Mos Eisley", pack));
+            if w == 1920 {
+                ia.set_setup_playlist(playlist(&mutated(pack)));
+                if diff_bounds(&frame, &stage.render(w, h), w).is_none() {
+                    failures.push(format!("{case}: the last letter of the mod's name is cut off in the playlist"));
+                }
+                ia.set_setup_playlist(playlist(pack));
+            }
+            // No mod on a stock map stays unbadged: blanking the stock row's name is the only change.
+            ia.set_setup_maps(ModelRc::new(VecModel::from(vec![badged(&["Mos Eisley"], pack), cells(&["Death Staq"])])));
+            if diff_bounds(&frame, &stage.render(w, h), w).is_none() {
+                failures.push(format!("{case}: the stock map's name is not drawn"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "Mod map name failures:\n{}", failures.join("\n"));
+}

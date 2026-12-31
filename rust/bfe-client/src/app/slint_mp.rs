@@ -335,6 +335,32 @@ pub(super) fn sync_cells(model: &VecModel<ListEntry>, shown: &std::cell::RefCell
     *shown = next;
 }
 
+/// As [`sync_cells`], with a badge on each row (a playlist entry's mod).
+pub(super) fn sync_cells_badged(
+    model: &VecModel<ListEntry>,
+    shown: &std::cell::RefCell<Vec<(Vec<String>, String)>>,
+    next: Vec<(Vec<String>, String)>,
+) {
+    let mut shown = shown.borrow_mut();
+    let entry = |(cells, badge): &(Vec<String>, String)| ListEntry {
+        cells: ModelRc::new(VecModel::from(cells.iter().map(|c| SharedString::from(c.as_str())).collect::<Vec<_>>())),
+        label_color: Default::default(),
+        badge: badge.as_str().into(),
+        disabled: false,
+    };
+    for (row, cells) in next.iter().enumerate() {
+        match shown.get(row) {
+            Some(old) if old == cells => {}
+            Some(_) => model.set_row_data(row, entry(cells)),
+            None => model.push(entry(cells)),
+        }
+    }
+    for row in (next.len()..shown.len()).rev() {
+        model.remove(row);
+    }
+    *shown = next;
+}
+
 /// Labels of a `host_choices` list as Slint strings.
 fn choice_labels(choices: &[(String, String)]) -> Vec<SharedString> {
     choices
@@ -390,6 +416,12 @@ fn still_source(
 /// A playlist's rows as the shared picker shows them: the game, the map's
 /// name, the mode and the era, both games in one list.
 pub(super) fn playlist_cells(data: &bfe_shell::data::ShellData, playlist: &[bfe_shell::launch::PlaylistEntry]) -> Vec<Vec<String>> {
+    playlist_rows(data, playlist).into_iter().map(|(cells, _)| cells).collect()
+}
+
+/// As [`playlist_cells`], each row with the name of the mod its map came from
+/// (empty for the game's own maps), so a playlist entry keeps its source.
+pub(super) fn playlist_rows(data: &bfe_shell::data::ShellData, playlist: &[bfe_shell::launch::PlaylistEntry]) -> Vec<(Vec<String>, String)> {
     let known: Vec<picker::PickMap> = [bfe_family::GameFamily::Swbf1, bfe_family::GameFamily::Swbf2]
         .into_iter()
         .flat_map(|family| picker::maps_of(data, family))
@@ -407,7 +439,8 @@ pub(super) fn playlist_cells(data: &bfe_shell::data::ShellData, playlist: &[bfe_
                 .and_then(|m| m.modes.iter().find(|mode| mode.code == entry.mode))
                 .map_or_else(|| entry.mode.to_uppercase(), |mode| mode.label.clone());
             let era = host::era_short(entry.era.as_deref().unwrap_or("cw")).to_string();
-            vec![game.to_string(), browser_label(&name).to_string(), browser_label(&mode).to_string(), era]
+            let badge = map.and_then(|m| m.mod_name.clone()).unwrap_or_default();
+            (vec![game.to_string(), browser_label(&name).to_string(), browser_label(&mode).to_string(), era], badge)
         })
         .collect()
 }
