@@ -172,15 +172,23 @@ pub fn unqueue(user_data: &Path, content: &Path, family: GameFamily) {
     }
 }
 
-/// The share of a snapshot's optional steps that are finished.
+/// Count work left to this run. A resumed library can have hundreds of cached
+/// scenery packs beside a single, long texture step that has barely begun.
 pub fn optional_share(snapshot: &PrepareSnapshot) -> f64 {
-    let optional: Vec<_> = snapshot.steps.iter().filter(|s| s.kind == "extra").collect();
-    let counted: Vec<_> = optional.iter().filter(|s| !matches!(s.status.as_str(), "off" | "unavailable")).collect();
-    if counted.is_empty() {
-        return 0.;
+    let mut count = 0.;
+    let mut done = 0.;
+    for step in &snapshot.steps {
+        if step.kind != "extra" || step.cached || matches!(step.status.as_str(), "off" | "unavailable") {
+            continue;
+        }
+        count += 1.;
+        done += match step.status.as_str() {
+            "done" | "failed" | "left-out" => 1.,
+            "running" => step.progress.unwrap_or_default().clamp(0., 1.),
+            _ => 0.,
+        };
     }
-    let done = counted.iter().filter(|s| matches!(s.status.as_str(), "done" | "failed" | "left-out")).count();
-    done as f64 / counted.len() as f64
+    if count > 0. { done / count } else { 0. }
 }
 
 /// Whether a prepared 2005 tree in `content` has a map without the water record of its optional
@@ -665,7 +673,8 @@ impl MenuMedia {
 
 fn optional_note(snapshot: &PrepareSnapshot) -> String {
     let sound = snapshot.steps.iter().any(|s| s.status == "running" && (s.id.starts_with("audio:") || s.id == "sound:enhanced"));
-    let what = caption(if sound { "ENHANCED SOUND" } else { "FINISHING UP" });
+    let textures = snapshot.steps.iter().any(|s| s.status == "running" && s.id == "textures");
+    let what = caption(if sound { "ENHANCED SOUND" } else if textures { "COMPRESSING TEXTURES" } else { "FINISHING UP" });
     // Final checks and receipt writing can outlast the last reported step.
     let share = optional_share(snapshot).min(0.99);
     if share > 0. { format!("{what}: {}%", (share * 100.).floor() as u32) } else { what.to_string() }
@@ -788,6 +797,22 @@ mod tests {
         news = MenuMedia::default();
         news.observe(&music, &music);
         assert!(!news.movies && !news.music);
+    }
+
+    #[test]
+    fn the_banner_shows_the_progress_of_textures_after_a_pause() {
+        use bfe_desktop::prepare::{apply_event, create_snapshot};
+        use serde_json::json;
+        let mut snap = create_snapshot();
+        apply_event(&mut snap, &json!({"event":"plan", "steps":[
+            {"key":"water:qa", "phase":"extra", "status":"done", "cached":true},
+            {"key":"audio:qa", "phase":"extra", "status":"off"},
+            {"key":"textures", "phase":"extra"}
+        ]}), 0);
+        for (now, progress, expected) in [(1, 0.25, "COMPRESSING TEXTURES: 25%"), (2, 0.75, "COMPRESSING TEXTURES: 75%")] {
+            apply_event(&mut snap, &json!({"event":"step", "key":"textures", "status":"running", "progress":progress}), now);
+            assert_eq!(optional_note(&snap), expected);
+        }
     }
 
     #[test]

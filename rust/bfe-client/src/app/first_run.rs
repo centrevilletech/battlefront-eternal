@@ -2193,8 +2193,10 @@ fn phase(key: &str) -> &str {
         "armies"
     } else if key.starts_with("map:") || key.starts_with("effects:") {
         "maps"
-    } else if key.starts_with("audio:") {
+    } else if key.starts_with("audio:") || key == "sound:enhanced" {
         "audio"
+    } else if key.starts_with("movies:") {
+        "movies"
     } else if key == "catalog-update" {
         "catalog"
     } else if ["hud", "environment"].contains(&key) {
