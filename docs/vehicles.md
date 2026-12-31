@@ -1078,10 +1078,10 @@ and samples (the AT-ST's and AT-AT's head cannon `FireSound` among them).
   its `ChunkLifetime`, and fades out over the last 2 s. The original lets
   pieces with `ChunkKeepSoldierCollision` bounce off objects; the port does
   not. A soldier's or droid's pieces keep the rule below.
-- A destructible building with chunks (`destructablebuilding`: a Space
-  battle's frigate) throws them when the server destroys it, from where it was
-  last drawn (`Pieces` in `Buildings`). One that was already gone when the
-  player joined throws nothing.
+- In a 2005 Space battle a destructible building with chunks (a frigate)
+  throws them when the server destroys it, from where it was last drawn
+  (`Pieces` in `Buildings`). One already gone when the player joined throws
+  nothing. Ground buildings keep their existing destruction effects.
 - Nearly every hull's chunks name no node: each is modelled in the hull's
   frame, metres from its origin. The port carries each one by its own
   middle (`Debris`, `centre`): it flies out from the hull along the way to

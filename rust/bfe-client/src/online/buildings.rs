@@ -84,6 +84,13 @@ struct Pieces {
     // player joins throws nothing.
     heard: bool,
 }
+impl Pieces {
+    fn new(class: usize, record: &bfe_content::Value, look: &Look, map: &serde_json::Value) -> Option<Self> {
+        if !crate::scene::space_scene(map) { return None; }
+        let effects = ClassFx::pieces(class, record, look.names.clone())?;
+        Some(Self { effects, body: Body::default(), heard: false })
+    }
+}
 fn clip(source: &bfe_content::clips::Clip) -> bfe_pose::Clip {
     bfe_pose::Clip { frames: source.frames_f64() as usize, fps: source.fps,
         root_motion: source.root_motion, tracks: source.tracks.iter().map(|n| *n as i32).collect(), data: source.data().to_vec() }
@@ -585,8 +592,7 @@ impl Buildings {
                 })
             } else { None };
             let pieces = looks[0].as_ref().filter(|_| base == "destructablebuilding")
-                .and_then(|look| ClassFx::pieces(class_base + source, desc, look.names.clone()))
-                .map(|effects| Pieces { effects, body: Body::default(), heard: false });
+                .and_then(|look| Pieces::new(class_base + source, desc, look, &content.map));
             let bounds_model = desc.get("destroyed").and_then(|d| d.get("model"))
                 .or_else(|| desc.get("model")).and_then(bfe_content::Value::as_str)
                 .and_then(|name| data.get("models").and_then(|m| m.get(name)));
@@ -1500,6 +1506,16 @@ mod tests {
             }), None, None],
             ..test_turret(0, 0, [0., 0., -200.])
         }
+    }
+
+    #[test]
+    fn a_destructible_building_only_starts_ship_pieces_in_space() {
+        let record = bfe_content::json::parse(r#"{"fx":{"chunks":[{"ChunkGeometryName":"panel"}]}}"#).unwrap();
+        let ship = test_ship();
+        let look = ship.looks[0].as_ref().unwrap();
+        let pieces = |end| Pieces::new(1, &record, look, &serde_json::json!({"distance":{"nearScene":[0,0,0,end]}}));
+        assert!(pieces(1600).is_some());
+        assert!(pieces(400).is_none(), "a ground building keeps its usual destruction effects");
     }
 
     #[test]
