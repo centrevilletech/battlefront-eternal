@@ -37,6 +37,7 @@ POSIX_ONLY = {
         "it expects the spelling on disk of a folder asked for by another spelling; Windows answers to both",
     "test_outputs2.InventoryTests.test_an_owned_tree_with_an_unreadable_product_reports_a_competing_writer":
         "it makes a file unreadable with POSIX permission bits",
+    "test_extract_swbf2.ExtractSwbf2Tests.test_a_placed_object_whose_class_no_loaded_package_defines_is_not_made": MAPPED_INPUT,
     "test_extract_swbf2.ExtractSwbf2Tests.test_a_mods_melee_weapon_plays_moves_from_the_banks_it_names": MAPPED_INPUT,
     "test_extract_swbf2.ExtractSwbf2Tests.test_extract_map_base_layers_lights_paths_portals_bounds": MAPPED_INPUT,
     "test_extract_swbf2.ExtractSwbf2Tests.test_extract_map_loads_the_other_worlds_a_mods_missions_read_beside_its_own":
