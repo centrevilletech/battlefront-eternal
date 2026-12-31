@@ -206,7 +206,7 @@ pub(super) fn rig_records(
     t: &bfe_content::content::VehicleTemplate, class: &bfe_content::defs::VehicleClassDef, class_json: Value,
 ) -> Result<Value, String> {
     let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
-    let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
+    let (lo, hi) = bfe_sim::vehicles::build::hull_bounds(t);
     let row = json!({"class":class_json,"rig":authored_json(&t.rig),"muzzleTips":t.muzzle_tips,"animated":animated_bones(t.clips_of(&class.record).as_ref()),
         "hasClips":t.clips.is_some(),"turnRate":motion.turn_rate,"wheelRadii":t.wheel_radii,"bounds":[lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]]});
     let bytes = bfe_pose::rig::construction::vehicle(&serde_json::to_vec(&integers(row)).map_err(|e| e.to_string())?)?;
@@ -586,7 +586,7 @@ impl Hulls {
             let clips = t.clips_of(&class.record);
             let bone_count = bfe_content::derived::rig_bones(&t.rig).len();
             let motion = bfe_sim::vehicles::build::ground_motion(&class.record, t.clips.as_ref());
-            let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
+            let (lo, hi) = bfe_sim::vehicles::build::hull_bounds(t);
             let mut class_json = authored_json(&class.record);
             let pairs = swbf2_unit_pairs(content, defs.names.text(class.name)).unwrap_or_default();
             overlay_swbf2_walker_cameras(&pairs, &mut class_json);

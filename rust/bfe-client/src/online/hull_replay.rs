@@ -145,7 +145,7 @@ impl Fleet {
             // triangles by authored polygon when the player touches a hull.
             collision.state.trees[tree as usize].polygons.extend_from_slice(&t.shape.polygons);
             let kernel = collision.body_new(tree, 1) as u32;
-            let (lo, hi) = bfe_sim::vehicles::build::local_bounds(&t.shape.positions, &t.shape.indices);
+            let (lo, hi) = bfe_sim::vehicles::build::hull_bounds(t);
             let bounds = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
             let matrix = Matrix4::default().elements;
             let io = collision.io_mut();

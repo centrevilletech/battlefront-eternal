@@ -27,7 +27,7 @@ struct Body {
 /// heading, then its pitch and roll for a hull on the ground) and as the hull
 /// is drawn. A ground hull's quaternion is its heading alone; its lean comes
 /// in the record's tilt and roll codes.
-fn hull_rotation(fact: &[f64], leans: bool) -> Quaternion {
+pub(super) fn hull_rotation(fact: &[f64], leans: bool) -> Quaternion {
     let q = r::QUATERNION;
     let mut rotation = Quaternion::new(fact[q], fact[q + 1], fact[q + 2], fact[q + 3]);
     if leans {
@@ -47,8 +47,9 @@ pub struct Bodies {
 impl Bodies {
     pub fn new(collision: &mut CollisionOwner, world: u32, classes: &[Geometry], first: u32) -> Self {
         let mut rows = Vec::new();
+        let per_class = (64 / classes.len().max(1)).max(12);
         for g in classes {
-            for _ in 0..(64 / classes.len().max(1)).max(1) {
+            for _ in 0..per_class {
                 let kernel = collision.body_new(g.tree, 1) as u32;
                 let body = first + rows.len() as u32;
                 collision.state.worlds[world as usize].order.push(kernel);
@@ -60,13 +61,18 @@ impl Bodies {
         let flags = vec![0.; collision.state.worlds[world as usize].order.len()];
         // Only the occupants change. Reuse this list for every 2004 reticle sight line.
         let kernels = rows.iter().map(|row| row.kernel).collect();
-        Self { rows, kernels, bound: Index::new(128), flags, refused: 0 }
+        let capacity = rows.len().max(128);
+        Self { rows, kernels, bound: Index::new(capacity), flags, refused: 0 }
     }
     /// A hull this client has a body for: the body's slot in the collision
     /// world and the class's collision box in the hull's own frame.
     pub fn hull(&self, key: (u32, u32)) -> Option<(u32, [f64; 6])> {
         let row = &self.rows[*self.bound.get(&key)?];
         Some((row.kernel, row.bounds))
+    }
+    /// Whether this hull tilts and rolls its collision box to match the ground.
+    pub fn leans(&self, key: (u32, u32)) -> bool {
+        self.bound.get(&key).is_some_and(|&slot| self.rows[slot].leans)
     }
     /// Every hull's body.
     pub fn kernels(&self) -> &[u32] {
