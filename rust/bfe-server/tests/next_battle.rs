@@ -294,7 +294,10 @@ fn a_broken_later_entry_does_not_keep_the_battle_in_its_place_from_loading() {
     // The next battle's mission is gone. The one played instead is followed by it again.
     std::fs::remove_file(service.dir.join("content/swbf2/.content/maps/yard/scripts/gcw-eli.json")).unwrap();
     let ended = results(&mut [&mut one], &service, 1);
-    until(10, &mut [&mut one], &service, "another battle", |p| p[0].last("match").unwrap()["query"].as_str().unwrap().contains("era=cw").then_some(()));
+    until(10, &mut [&mut one], &service, "another battle", |p| {
+        let query = p[0].last("match")?["query"].as_str()?;
+        (bfe_content::mission::Query::parse(query).get("side") == "rep").then_some(())
+    });
     let took = next_runs(&mut [&mut one], &service, ended);
     assert!((9.5..13.).contains(&took), "{took}");
 }
