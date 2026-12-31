@@ -275,7 +275,8 @@ def keep_audio_pairs(root, base, same):
 
 def shared_files(manifest):
     """The places of the streams an Enhanced manifest names among those its folder's banks share."""
-    streams = (_read_json(manifest) or {}).get("streams")
+    data = _read_json(manifest)
+    streams = data.get("streams") if isinstance(data, dict) else None
     for segments in streams.values() if isinstance(streams, dict) else ():
         for report in segments.values() if isinstance(segments, dict) else ():
             files = report.get("files") if isinstance(report, dict) else None

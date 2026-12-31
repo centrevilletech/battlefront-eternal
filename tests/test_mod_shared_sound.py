@@ -474,7 +474,7 @@ class EnhancedTests(SharedSoundCase):
                     shutil.move(made / bank, ready / bank)
                 prune(root, library)
                 self.assertEqual(sorted(contents(root)), ["audio/enhanced/changed/manifest.json", "audio/enhanced/streams/era/a.opus"])
-        for text in (b"{", b"[]", b'{"streams":5}', b'{"streams":{"a":[],"b":{"c":4,"d":{"files":[]},"e":{"files":{"f":7}}}}}'):
+        for text in (b"{", b"[]", b"[1]", b"5", b'"x"', b"true", b'{"streams":5}', b'{"streams":{"a":[],"b":{"c":4,"d":{"files":[]},"e":{"files":{"f":7}}}}}'):
             self.assertEqual(list(zero_mod_sound.shared_files(touch(self.tmp / "odd/manifest.json", text))), [])
 
     def test_two_banks_copies_of_one_size_and_time_are_each_compared(self):

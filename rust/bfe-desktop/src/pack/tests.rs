@@ -620,6 +620,54 @@ fn hostile_packs_are_refused_before_anything_is_written() {
     }
 }
 
+/// The note that says whose the record of verified sound is (`sound_health`) names one of the computer
+/// it was written on: an archive that brings one is refused, as a stored file, as an alias or as what
+/// an alias is of, in any spelling a file system takes for it.
+#[test]
+fn an_archive_cannot_bring_a_note_of_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tools = tools_dir(&tmp.path().join("tools"), 8);
+    let places = ["audio/enhanced/.sound-record.json", "Audio/ENHANCED/.Sound-Record.JSON", "audio/enhanced/.sound-record.json/x"];
+    for (family, format) in [(GameFamily::Swbf1, ARCHIVE_FORMAT), (GameFamily::Swbf2, crate::archive::ARCHIVE_FORMAT_SWBF2)] {
+        for (number, note) in places.into_iter().enumerate() {
+            let alias = |path: &str, to: &str| json!({"path": path, "size": MAP.len(), "linkTo": to, "hardlink": true, "sha256": sha(MAP)});
+            let plain = "maps/qq7/map.json";
+            for (kind, stored, extra) in [
+                ("stored", vec![plain, note], vec![]),
+                ("alias", vec![plain], vec![alias(note, plain)]),
+                ("target", vec![plain, note], vec![alias("maps/qq7/other.json", note)]),
+                ("unlisted", vec![plain], vec![]),
+            ] {
+                let name = format!("{}-{number}-{kind}", family.as_str());
+                let mut files: Vec<(&str, &[u8])> = vec![("common/common.json", COMMON)];
+                files.extend(stored.iter().map(|path| (*path, MAP)));
+                let mut manifest: Value = serde_json::from_slice(&classic_manifest(&files, extra.clone())).unwrap();
+                manifest["format"] = json!(format);
+                if kind == "unlisted" {
+                    files.push((note, MAP));
+                }
+                let manifest = serde_json::to_vec(&manifest).unwrap();
+                let bytes: usize = files.iter().map(|(_, bytes)| bytes.len()).sum();
+                let games = json!([{"family": family.as_str(), "files": files.len() + extra.len(),
+                                    "bytes": bytes + extra.len() * MAP.len(), "stored": bytes}]);
+                // Alone, as one game's archive, and in a pack.
+                let mut alone = vec![(MANIFEST_NAME.to_string(), manifest)];
+                alone.extend(files.iter().map(|(path, bytes)| (path.to_string(), bytes.to_vec())));
+                let inner: Vec<(String, Vec<u8>)> = alone.iter().map(|(path, bytes)| (format!("{}/{path}", family.as_str()), bytes.clone())).collect();
+                let inner: Vec<(&str, Vec<u8>)> = inner.iter().map(|(path, bytes)| (path.as_str(), bytes.clone())).collect();
+                let error = refused(tmp.path(), &name, pack_of(games, &inner));
+                assert!(error.contains("Not prepared game content"), "{name} in a pack: {error}");
+                let path = tmp.path().join(format!("{name}.alone"));
+                write_zip(&path, &alone.iter().map(|(path, bytes)| (path.as_str(), bytes.clone())).collect::<Vec<_>>());
+                let dest = tmp.path().join(format!("{name}-dest"));
+                let error = import_content_for(&path, family, &dest, Some(&tools)).unwrap_err();
+                assert!(error.contains("Not prepared game content"), "{name}: {error}");
+                assert!(names(&dest).is_empty(), "{name}: nothing is written");
+            }
+        }
+    }
+}
+
 #[test]
 fn an_entry_claiming_an_absurd_size_is_refused_before_anything_is_written() {
     let tmp = tempfile::tempdir().unwrap();

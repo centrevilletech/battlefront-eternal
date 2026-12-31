@@ -1757,7 +1757,11 @@ fn commit_staged_with_record(
 ) -> Result<(), String> {
     let live = family_dir(content_root, family);
     // Noted in the staged folder, so it holds from the moment that is the library.
-    let note = records.and_then(|_| sound_health::offer(&family_dir(stage_dir, family)));
+    let note = match records {
+        Some(_) => sound_health::offer(&family_dir(stage_dir, family))
+            .map_err(|e| format!("Could not note the prepared content's sound record ({e}). Your existing library was kept."))?,
+        None => None,
+    };
     // A record the library now replaced was itself still to be given.
     let unfinished = sound_health::offered(&live);
     match family {
@@ -2385,6 +2389,50 @@ mod tests {
         let _ = fs::remove_dir_all(&outer);
     }
 
+    /// A rebuild whose note cannot be written is not moved into place, with Enhanced sound or without.
+    /// It is kept, and goes in once the note can be.
+    #[test]
+    fn a_rebuild_that_cannot_have_its_note_leaves_the_library_and_is_kept_for_another_try() {
+        let ver = checkout_content_version().unwrap();
+        let tools = swbf2_tree::swbf2_tools(None).unwrap();
+        for (family, enhanced) in [(GameFamily::Swbf1, true), (GameFamily::Swbf1, false), (GameFamily::Swbf2, true), (GameFamily::Swbf2, false)] {
+            let case = format!("{family:?}, enhanced {enhanced}");
+            // A file that moves with the library and that no check of it asks about.
+            let name = if family == GameFamily::Swbf1 { "maps/whose/name" } else { "water/whose" };
+            let outer = temp_root("no-note");
+            let (live, records) = (outer.join("game-data"), outer.join("records"));
+            fs::create_dir_all(&records).unwrap();
+            let stage = create_staging_dir(&live, family).unwrap();
+            for (root, whose) in [(&live, "old"), (&stage, "new")] {
+                match family {
+                    GameFamily::Swbf1 => write_invented_swbf1(root, &ver, enhanced),
+                    GameFamily::Swbf2 => write_invented_swbf2(root, &tools, tools.generation, enhanced),
+                }
+                fs::create_dir_all(family_dir(root, family).join(name).parent().unwrap()).unwrap();
+                fs::write(family_dir(root, family).join(name), whose).unwrap();
+            }
+            mark_core_done(&stage, family, &outer.join("game"), &live).unwrap();
+            let whose = |root: &Path| fs::read_to_string(family_dir(root, family).join(name)).unwrap();
+            let (of_live, of_stage) = [&live, &stage].map(|root| records.join(format!("{}.json", sound_health::key(&family_dir(root, family)).unwrap()))).into();
+            fs::write(&of_live, r#"{"version":2,"whose":"old"}"#).unwrap();
+            fs::write(&of_stage, r#"{"version":2,"whose":"new"}"#).unwrap();
+            // Something that cannot be replaced has the note's place.
+            let taken = family_dir(&stage, family).join(if enhanced { sound_health::SOUND_NOTE } else { ".locks/.sound-record.json" });
+            fs::create_dir_all(taken.join("held")).unwrap();
+            let commit = || commit_staged_with_record(&stage, &live, family, None, Some(&records));
+            let error = commit().unwrap_err();
+            assert!(error.contains("Your existing library was kept"), "{case}: {error}");
+            assert_eq!((whose(&live), whose(&stage)), ("old".into(), "new".into()), "{case}");
+            assert_eq!(fs::read_to_string(&of_live).unwrap(), r#"{"version":2,"whose":"old"}"#, "{case}");
+            assert!(!discard_staging(&stage) && of_stage.is_file(), "{case}");
+            fs::remove_dir_all(&taken).unwrap();
+            commit().unwrap();
+            assert_eq!(whose(&live), "new", "{case}");
+            assert!(fs::read_to_string(&of_live).unwrap().contains("new") && !stage.exists(), "{case}");
+            let _ = fs::remove_dir_all(&outer);
+        }
+    }
+
     /// The 2004 swap moves one folder at a time. Wherever it stops, the sound that is in the
     /// library's place has its own note there: the old library's or the rebuilt one's.
     #[test]
@@ -2399,7 +2447,7 @@ mod tests {
                 write_invented_swbf1(root, &ver, enhanced);
                 fs::create_dir_all(root.join("audio")).unwrap();
                 fs::write(root.join("audio/whose"), name).unwrap();
-                notes.push((name.to_string(), sound_health::offer(root).unwrap()));
+                notes.push((name.to_string(), sound_health::offer(root).unwrap().unwrap()));
             }
             let check = |step: &str| {
                 let Ok(whose) = fs::read_to_string(live.join("audio/whose")) else { return false };

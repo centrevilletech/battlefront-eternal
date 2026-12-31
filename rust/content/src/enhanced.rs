@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// One name of a path that means the same file on every system: no separator, drive, wildcard or
@@ -134,12 +134,23 @@ impl LinkFolder {
     }
 
     /// Puts `bytes` in the place of the file `rel` ([`Self::existing`]), which can be a hard link: the
-    /// other names of the old file keep it.
+    /// other names of the old file keep it. They are written to a new file first, never to one that is
+    /// there or that a link leads to.
     pub fn replace(&self, rel: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.existing(rel)?.ok_or(io::ErrorKind::NotFound)?;
-        let part = path.with_extension(format!("{}.part", std::process::id()));
-        fs::write(&part, bytes)?;
-        fs::rename(&part, &path).inspect_err(|_| drop(fs::remove_file(&part)))
+        let mut number = 0u32;
+        let (part, mut file) = loop {
+            let part = path.with_extension(format!("{}-{number}.part", std::process::id()));
+            match fs::OpenOptions::new().write(true).create_new(true).open(&part) {
+                Ok(file) => break (part, file),
+                // Something has the name. Windows says of a folder that it may not be opened.
+                Err(_) if number < 1000 && fs::symlink_metadata(&part).is_ok() => number += 1,
+                Err(error) => return Err(error),
+            }
+        };
+        let written = file.write_all(bytes);
+        drop(file);
+        written.and_then(|()| fs::rename(&part, &path)).inspect_err(|_| drop(fs::remove_file(&part)))
     }
 
     /// The place for a new file `rel`, its folder made. An error when a link on the way leads out of
@@ -317,6 +328,21 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("bank/manifest.json")).unwrap(), "new");
         assert_eq!(fs::read_to_string(dir.join("library.json")).unwrap(), "x", "the library's name of the file keeps it");
         assert_eq!(fs::read_dir(root.join("bank")).unwrap().count(), 1);
+        // The names it would write to first are links: to a file elsewhere, to a folder, to nothing.
+        let part = |number: u32| root.join(format!("bank/manifest.{}-{number}.part", std::process::id()));
+        fs::hard_link(outside.join("manifest.json"), part(0)).unwrap();
+        link_folder(&outside, &part(1));
+        #[cfg(unix)]
+        for (number, to) in [(2, outside.join("manifest.json")), (3, outside.join("absent.json"))] {
+            std::os::unix::fs::symlink(to, part(number)).unwrap();
+        }
+        let planted = fs::read_dir(root.join("bank")).unwrap().count();
+        links.replace("bank/manifest.json", b"newer").unwrap();
+        assert_eq!(fs::read_to_string(root.join("bank/manifest.json")).unwrap(), "newer");
+        assert_eq!(fs::read_to_string(part(0)).unwrap(), "x");
+        assert_eq!(fs::read_to_string(outside.join("manifest.json")).unwrap(), "x");
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 1, "nothing is made where they lead");
+        assert_eq!(fs::read_dir(root.join("bank")).unwrap().count(), planted, "and its own is gone");
         assert_eq!(links.existing("bank/other.json").unwrap(), None);
         assert!(links.replace("bank/other.json", b"new").is_err());
         assert!(links.existing("../outside/manifest.json").is_err() && links.existing("bank").is_err());

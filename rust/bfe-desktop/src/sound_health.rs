@@ -35,8 +35,13 @@ use crate::{archive::hex_encode, busy};
 /// The note, in a prepared folder: with its Enhanced sound, or where there is none in the folder that
 /// is moved before the rest of the sound (`reprepare::SWBF1_ENTRIES`).
 const NOTES: [&str; 2] = [SOUND_NOTE, ".locks/.sound-record.json"];
-/// No export has it: it names a record of this computer.
 pub(crate) const SOUND_NOTE: &str = "audio/enhanced/.sound-record.json";
+
+/// Whether `path`, in a content archive, is [`SOUND_NOTE`] or in it, on any file system. The note names
+/// a record of one computer: no archive is made with it, and one that has it is refused.
+pub(crate) fn is_sound_note(path: &str) -> bool {
+    path.to_uppercase().strip_prefix(&SOUND_NOTE.to_uppercase()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Handoff {
@@ -110,7 +115,8 @@ fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let mut part = path.as_os_str().to_owned();
     part.push(".handover.part");
     let part = PathBuf::from(part);
-    let mut file = fs::File::create(&part)?;
+    remove(&part);
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&part)?;
     let written = serde_json::to_vec(value).map_err(io::Error::other).and_then(|bytes| {
         file.write_all(&bytes)?;
         file.sync_all()
@@ -137,17 +143,15 @@ fn write_note(root: &Path, note: &Handoff) -> io::Result<()> {
     write(&path, note)
 }
 
-/// Before the swap: notes in the staged folder `root` which record in `records` is its own. None
-/// when that cannot be told. A note that cannot be written costs what an interruption would leave.
-pub(crate) fn offer(root: &Path) -> Option<Handoff> {
+/// Before the swap: notes in the staged folder `root` which record is its own. None when it has none.
+/// An error when the note cannot be written: the folder must not be moved into place without it.
+pub(crate) fn offer(root: &Path) -> io::Result<Option<Handoff>> {
     static MOVES: AtomicU32 = AtomicU32::new(0);
-    let record = key(root)?;
+    let Some(record) = key(root) else { return Ok(None) };
     let this = format!("{record} {:?} {} {}", SystemTime::now(), std::process::id(), MOVES.fetch_add(1, Ordering::Relaxed));
     let note = Handoff { record, id: hex_encode(&Sha256::digest(this)) };
-    if let Err(error) = write_note(root, &note) {
-        eprintln!("game content: could not note the rebuilt library's sound record ({error})");
-    }
-    Some(note)
+    write_note(root, &note)?;
+    Ok(Some(note))
 }
 
 /// After the swap: gives the folder `root` the record `note` names, or an empty one when none was
@@ -331,7 +335,7 @@ pub(crate) mod tests {
                 }
                 keys.push(key);
             }
-            let note = offer(&stage).unwrap();
+            let note = offer(&stage).unwrap().unwrap();
             assert_eq!(offered(&stage).as_ref(), Some(&note));
             fs::remove_dir_all(&live).unwrap();
             fs::rename(&stage, &live).unwrap();
@@ -505,14 +509,20 @@ pub(crate) mod tests {
     #[test]
     fn each_move_has_its_own_note() {
         let tmp = tempfile::tempdir().unwrap();
-        let notes = [offer(tmp.path()).unwrap(), offer(tmp.path()).unwrap()];
+        let notes = [offer(tmp.path()).unwrap().unwrap(), offer(tmp.path()).unwrap().unwrap()];
         assert_ne!(notes[0].id, notes[1].id);
         assert_eq!(offered(tmp.path()).as_ref(), Some(&notes[1]));
         assert!(tmp.path().join(NOTES[1]).is_file() && !tmp.path().join("audio").exists());
         fs::create_dir_all(tmp.path().join("audio/enhanced")).unwrap();
-        let with_sound = offer(tmp.path()).unwrap();
+        let with_sound = offer(tmp.path()).unwrap().unwrap();
         assert_eq!(offered(tmp.path()), Some(with_sound));
         assert_eq!(fs::read_dir(tmp.path().join("audio/enhanced")).unwrap().count(), 1);
+        // The name it is written under first is another name of some file: that file stays as it is.
+        let other = tmp.path().join("other");
+        fs::write(&other, "x").unwrap();
+        fs::hard_link(&other, tmp.path().join(format!("{SOUND_NOTE}.handover.part"))).unwrap();
+        let last = offer(tmp.path()).unwrap().unwrap();
+        assert_eq!((offered(tmp.path()), fs::read_to_string(&other).unwrap()), (Some(last), "x".to_string()));
     }
 
     #[test]
