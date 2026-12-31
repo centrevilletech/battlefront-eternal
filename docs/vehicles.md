@@ -457,10 +457,10 @@ through `Vehicles.board` and his seat lease) and the bots (the Classic AI's
   his feet.
 - Who may board (`boardingSeat`, as the original's eligibility test has it,
   docs/ai-vehicles.md): a hull anyone holds, in any seat, takes only that
-  crew's friends (team relation above 0). An empty hull of either team takes a
-  person. A bot boards only an empty hull of its own side's pad or one its own
-  side holds, and only a free seat. A
-  person takes his last seat when it is free, else the earliest seat that is free
+  crew's friends (team relation above 0). An empty hull takes any person, from
+  either side's pad, unless it is somebody's: an empty mobile command post takes
+  only its own side's. A bot boards only an empty hull of its own side's pad or
+  one its own side holds, and only a free seat. A person takes his last seat when it is free, else the earliest seat that is free
   or a bot holds; the bot moves on to the next free seat or gets out. Nobody
   takes a seat another person holds.
 - Seat keys (`switchSeat`): on to the next seat that way that no other person

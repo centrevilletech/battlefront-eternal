@@ -108,6 +108,10 @@ pub fn boarding_seat_with(relation:&mut impl FnMut(f64,f64)->f64,st:&Store,v:&Ve
         }
         return first_free_seat(v);
     }
+    // An empty vehicle that is somebody's, as a mobile command post is, takes only his friends.
+    if v.seats.iter().all(|seat| seat.lease.is_none()) && v.team.is_some_and(|own| own > 0.0 && !(relation(team, own) > 0.0)) {
+        return -1;
+    }
     if preferred >= 0 && seat_free(v, preferred as usize) {
         return preferred;
     }

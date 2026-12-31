@@ -148,27 +148,39 @@ fn a_scripts_side_holds_until_somebody_boards() {
     tick(&mut f.w, 1. / 60.);
     live_seats::latch_in(&mut f.w, 1., None);
     assert_eq!(f.side(), 1.);
-    let owner = f.driver;
-    f.board(owner, 0.);
-    assert_eq!(f.side(), 2.);
-    f.leave(owner);
+    let (owner, friend) = (f.driver, f.thief);
+    assert!(!f.command(F2SeatOp::Board, owner, 0.), "it is the other side's now");
+    f.board(friend, 0.);
+    assert_eq!(f.side(), 1.);
+    f.leave(friend);
     assert_eq!(f.side(), 0.);
+}
+
+/// A person takes any vehicle that is nobody's, but not the other side's empty command post.
+#[test]
+fn a_person_may_not_take_the_enemys_empty_command_post() {
+    for (neutral, seats) in [(true, [0, 0]), (false, [-1, 0])] {
+        let mut f = field(neutral, false);
+        assert_eq!([1., 2.].map(|team| seat(&mut f, team, true)), seats, "neutral: {neutral}");
+    }
+}
+
+/// The seat somebody of `team` would get.
+fn seat(f: &mut Field, team: f64, person: bool) -> i32 {
+    let hulls = &f.w.fleet.seats_owner().hulls.hulls;
+    let side = hulls.iter().find(|h| h.vehicle == f.hull).unwrap();
+    let store = &f.w.sim.store;
+    crate::seats::boarding::boarding_seat_with(&mut crate::seats::boarding::team_relation, store, store.vehicle.get(f.hull).unwrap(), side, team, person, -1)
 }
 
 /// Bots go by the pad's side while it stands empty, and by its crew's while somebody is in it.
 #[test]
 fn bots_take_an_empty_vehicle_of_their_own_pad_only() {
     let mut f = field(true, false);
-    let seat = |f: &mut Field, team| {
-        let hulls = &f.w.fleet.seats_owner().hulls.hulls;
-        let side = hulls.iter().find(|h| h.vehicle == f.hull).unwrap();
-        let store = &f.w.sim.store;
-        crate::seats::boarding::boarding_seat_with(&mut crate::seats::boarding::team_relation, store, store.vehicle.get(f.hull).unwrap(), side, team, false, -1)
-    };
-    assert_eq!([1., 2.].map(|team| seat(&mut f, team)), [-1, 0]);
+    assert_eq!([1., 2.].map(|team| seat(&mut f, team, false)), [-1, 0]);
     let thief = f.thief;
     f.board(thief, 0.);
-    assert_eq!([1., 2.].map(|team| seat(&mut f, team)), [1, -1]);
+    assert_eq!([1., 2.].map(|team| seat(&mut f, team, false)), [1, -1]);
     f.leave(thief);
-    assert_eq!([1., 2.].map(|team| seat(&mut f, team)), [-1, 0]);
+    assert_eq!([1., 2.].map(|team| seat(&mut f, team, false)), [-1, 0]);
 }
