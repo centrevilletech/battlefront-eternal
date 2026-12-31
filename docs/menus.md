@@ -304,7 +304,8 @@ existing flight command. The 2005 game is currently gated.
 On a gun that turns in Battlefront II, on the ground or worked from a chair
 aboard a ship, press Zoom (Z or middle mouse by default) to look through the
 gun's sight: the view moves to the gun, its sight picture (the weapon's
-`ScopeTexture`) covers the screen and your aim slows. On an adjustable sight,
+`ScopeTexture`, or `weapon_scope` for a weapon that names none) covers the
+screen and your aim slows. On an adjustable sight,
 hold Zoom in (W) or Zoom out (S) to change magnification between the weapon's
 `ZoomMin` and `ZoomMax`. Press Zoom again to return to the view you had. A gun
 with no magnification has no sight. Leaving the gun resets its sight and keeps

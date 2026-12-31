@@ -12,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import zero_addon
+import zero_battle_ui2
 import zero_hud2
 import zero_mission2
 import zero_mod2
@@ -357,6 +358,30 @@ class InterfaceAddonTests(unittest.TestCase):
             self.assertEqual(extras, [("addon/starhud/localize_main.lvl", custom_ui.resolve() / "localize_main.lvl")])
             with mock.patch.dict(os.environ, {"BFE_INTERFACE_ADDON_DIR": str(found)}, clear=False):
                 self.assertEqual(zero_hud2.companion_hud_archive(game_lvl_pc).name, "wide_hud.lvl")
+
+
+class BattleInterfaceTests(unittest.TestCase):
+    def test_the_plain_scope_is_published_for_weapons_that_name_none(self):
+        def chunk(tag, body):
+            return tag + struct.pack("<I", len(body)) + body + bytes(-len(body) % 4)
+
+        def picture(name):
+            level = chunk(b"LVL_", chunk(b"INFO", bytes(8)) + chunk(b"BODY", bytes([1, 2, 3, 255])))
+            info = struct.pack("<IHHHHI", 21, 1, 1, 1, 1, 1)
+            return chunk(b"tex_", chunk(b"NAME", name.encode() + b"\0")
+                         + chunk(b"FMT_", chunk(b"INFO", info) + chunk(b"FACE", level)))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lvl_pc, out = Path(tmp) / "_lvl_pc", Path(tmp) / "out"
+            lvl_pc.mkdir()
+            for stem in ("core", "common"):
+                (lvl_pc / f"{stem}.lvl").write_bytes(chunk(b"ucfb", b""))
+            (lvl_pc / "ingame.lvl").write_bytes(chunk(b"ucfb", picture("weapon_scope") + picture("unused_art")))
+            huds = {name: {"file": name, "entries": []} for name in ("1playerhud", "hudtransforms")}
+            with mock.patch.object(zero_battle_ui2, "_language_data", return_value=({}, {})):
+                catalog = zero_battle_ui2.write_battle_interface(lvl_pc, out, huds=huds)
+            self.assertEqual(list(catalog["textures"]), ["weapon_scope"])
+            self.assertTrue((out / "common/hud" / catalog["textures"]["weapon_scope"]).is_file())
 
 
 class ModAssetToleranceTests(unittest.TestCase):
