@@ -174,6 +174,11 @@ keeps its active walk when asked again to follow the same live target. It
 still checks the target's position every half second. Battlefront (2004)
 and the wire format are unchanged.
 
+**Battlefront II bots without a goal after Preview 506.** From `bfe-sim-69`,
+bots of a Battlefront II team whose mission gives them no goal they can use go
+looking for the enemy, as in the original game. Before, they stayed where they
+appeared. Battlefront (2004) and the wire layout are unchanged.
+
 **Battlefront II ground movement after Preview 506.** In `bfe-sim-69`, Enhanced
 soldiers heading for a distant command post can use the shared barrier search
 allowance to find a way around an obstacle on the next leg. They wait

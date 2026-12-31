@@ -672,6 +672,48 @@ fn hero_buttons_change_once_per_tick() {
     }
 }
 
+/// How far each of `bots` got from where it stood within `ticks`.
+fn walked(arena: &mut Arena, bots: &[usize], ticks: u32) -> Vec<f64> {
+    let from: Vec<_> = bots.iter().map(|&i| arena.unit_pos(i)).collect();
+    let mut far = vec![0.0f64; bots.len()];
+    for _ in 0..ticks {
+        arena.step_one();
+        for (k, &i) in bots.iter().enumerate() {
+            let p = arena.unit_pos(i);
+            let gone = v8math::hypot(p[0] - from[k][0], p[2] - from[k][2]);
+            if gone > far[k] { far[k] = gone; }
+        }
+    }
+    far
+}
+
+/// Battlefront II: a mission that gives its two armies no goal at all, one that gives a goal only to a third team, one
+/// whose flag goals name a region the map does not have, and one that clears its goals during the battle.
+#[test]
+fn armies_without_a_usable_goal_look_for_the_enemy() {
+    let missing = |team| Op::Add {
+        team, kind: "CTFOffense", weight: 100.0, target: StoredArg::Name(b"nowhere"[..].into()), extra: StoredArg::None,
+    };
+    for goals in [Vec::new(), vec![deathmatch(3, 100.0)], vec![missing(1), missing(2)]] {
+        let mut arena = Arena::build_ai(&facing_away(), ArenaRules::Goals(goals), false, 3.0);
+        arena.activate();
+        let far = walked(&mut arena, &[0, 1, 2, 3, 4, 5], 600);
+        assert!(far.iter().all(|&far| far > 3.0), "every bot sets out: {far:?}");
+    }
+    let mut arena = Arena::build_ai(&facing_away(), two_deathmatch_teams(), false, 3.0);
+    arena.activate();
+    arena.run(120);
+    arena.ops.borrow_mut().push(Op::Clear { team: 1 });
+    arena.step_one();
+    assert!(arena.bots().unwrap().goal_of(0).is_none());
+    let far = walked(&mut arena, &[0, 2, 4], 300);
+    assert!(far.iter().all(|&far| far > 3.0), "they go on fighting: {far:?}");
+    // The neutral team has nobody to fight.
+    let mut arena = Arena::build_ai(&[bystander(0.0, 0.0), rifle(1.0, 140.0, 140.0, 0.0)], ArenaRules::Goals(Vec::new()), false, 3.0);
+    arena.activate();
+    assert!(walked(&mut arena, &[0], 300)[0] < 1.0);
+}
+
 #[test]
 fn clearing_a_team_frees_its_bots_and_they_stand() {
     let mut arena = Arena::build(&facing_away(), None, 99, two_deathmatch_teams());

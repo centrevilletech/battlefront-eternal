@@ -733,6 +733,7 @@ impl GoalController {
             self.core = Some(core.identity());
             match (link, self.bots[character].team) {
                 (Some(link), Some(team)) => self.goal(core, world, character, view, team, link, now, dt),
+                (None, Some(team)) if team != 0 && core.swbf2() => self.without_goal(core, world, character, view, team, now, dt),
                 _ => self.hold(core, world, character, view),
             }
         }
@@ -775,15 +776,8 @@ impl GoalController {
     ) {
         let goal = *self.assignments.goal(link.slot).expect("assigned goal");
         self.change_goal(core, world, character, view, Some(link), now);
-        if core.swbf2_enhanced() && world.rows.w.space().is_some() {
-            let eligible = goal.kind == GoalKind::Deathmatch && !view.mounted
-                && world.rows.state.navigation.nav.swbf2.is_some()
-                && ships::free_pilot(world, view, team);
-            if core.station_duty(view.ci, eligible) {
-                self.bots[character].plan = Plan::Idle;
-                self.bots[character].next_pick = now;
-                return;
-            }
+        if self.on_station_duty(core, world, character, view, team, goal.kind, now) {
+            return;
         }
         if goal.kind == GoalKind::Conquest && !view.mounted {
             if let Some(to) = self.bots[character].approach {
@@ -820,18 +814,8 @@ impl GoalController {
         let position = world.unit_scalars(view.unit).position;
         let subject = self.subjects[usize::from(link.slot)];
         match goal.kind {
-            GoalKind::Deathmatch if world.rows.state.navigation.nav.swbf2.is_some() => {
-                let flies = matches!(world.rows.state.entities.get(view.unit), Some(Entity::Unit(body)) if world.rows.w.in_space_craft(body));
-                if core.swbf2_enhanced() && !self.ships.is_empty() && !view.mounted && !flies
-                    && self.raid(core, world, character, view, team, position, now) {
-                    // As for the game's destroy order (GoalKind::Destroy below): no fight on the way, shots on the move.
-                    self.bots[character].holds = true;
-                    self.bots[character].aims = true;
-                    return;
-                }
-                self.deathmatch(core, world, character, view, team, position, now)
-            }
-            GoalKind::Conquest | GoalKind::Deathmatch => self.hunt(core, world, character, view, team, position, now, dt),
+            GoalKind::Deathmatch => self.roam(core, world, character, view, team, position, now, dt),
+            GoalKind::Conquest => self.hunt(core, world, character, view, team, position, now, dt),
             GoalKind::Defend => self.guard(core, world, character, view, subject, position, now),
             // A flag defense guards its flag where it is now: at home, lying, or on the run with its carrier.
             GoalKind::CtfDefense => {
@@ -899,6 +883,63 @@ impl GoalController {
                 },
             },
         }
+    }
+
+    /// Battlefront II: a bot whose team has no goal for it. The game gives every bot left without an order the order of a Deathmatch
+    /// goal, so a mission that sets no goal for a team, or whose goals name things the map does not have, still has
+    /// its bots fight.
+    #[allow(clippy::too_many_arguments)]
+    fn without_goal<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
+        &mut self, core: &mut GoalCore<'_>, world: &mut World<'_, '_, C, M, S>, character: usize, view: BotView, team: u8,
+        now: f64, dt: f64,
+    ) {
+        self.change_goal(core, world, character, view, None, now);
+        if self.on_station_duty(core, world, character, view, team, GoalKind::Deathmatch, now) {
+            return;
+        }
+        core.set_base(view.ci, Base::Wait);
+        let position = world.unit_scalars(view.unit).position;
+        self.roam(core, world, character, view, team, position, now, dt);
+    }
+
+    /// Enhanced Space Assault: whether a free pilot on Deathmatch orders is at a wrecked station instead.
+    #[allow(clippy::too_many_arguments)]
+    fn on_station_duty<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
+        &mut self, core: &mut GoalCore<'_>, world: &World<'_, '_, C, M, S>, character: usize, view: BotView, team: u8,
+        kind: GoalKind, now: f64,
+    ) -> bool {
+        if !core.swbf2_enhanced() || world.rows.w.space().is_none() {
+            return false;
+        }
+        let eligible = kind == GoalKind::Deathmatch && !view.mounted
+            && world.rows.state.navigation.nav.swbf2.is_some()
+            && ships::free_pilot(world, view, team);
+        let on_duty = core.station_duty(view.ci, eligible);
+        if on_duty {
+            self.bots[character].plan = Plan::Idle;
+            self.bots[character].next_pick = now;
+        }
+        on_duty
+    }
+
+    /// Deathmatch orders.
+    #[allow(clippy::too_many_arguments)]
+    fn roam<C: Changes + ?Sized, M: Mounted, S: Services<C, M>>(
+        &mut self, core: &mut GoalCore<'_>, world: &mut World<'_, '_, C, M, S>, character: usize, view: BotView, team: u8,
+        position: Vec3, now: f64, dt: f64,
+    ) {
+        if world.rows.state.navigation.nav.swbf2.is_none() {
+            return self.hunt(core, world, character, view, team, position, now, dt);
+        }
+        let flies = matches!(world.rows.state.entities.get(view.unit), Some(Entity::Unit(body)) if world.rows.w.in_space_craft(body));
+        if core.swbf2_enhanced() && !self.ships.is_empty() && !view.mounted && !flies
+            && self.raid(core, world, character, view, team, position, now) {
+            // As for the game's destroy order (GoalKind::Destroy above): no fight on the way, shots on the move.
+            self.bots[character].holds = true;
+            self.bots[character].aims = true;
+            return;
+        }
+        self.deathmatch(core, world, character, view, team, position, now);
     }
 
     /// The game's flag offense: take a lying flag, carry it to the goal's
