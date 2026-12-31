@@ -1706,6 +1706,16 @@ impl ServerConfig {
         check_content_held(&self.data, &self.mods_path(), &self.rotation, &self.ai, self.gate)
     }
 
+    /// [`Self::check_held`] of the first battle alone: a later entry that broke is found when its
+    /// own turn comes, and does not keep this one from being played.
+    pub fn check_first_held(&self) -> Result<(CheckedContent, Option<bfe_content::mods::OverlayHold>), String> {
+        let first = self.rotation.iter().take(1).cloned().collect();
+        let alone = Self { rotation: first, scenarios: Default::default(), ..self.clone() };
+        let (mut checked, hold) = alone.check_held()?;
+        checked.rotation = self.rotation.iter().map(|entry| played_entry(&self.data, entry)).collect();
+        Ok((checked, hold))
+    }
+
     /// Whether this server can play `entry` now, checked as the start of its battle checks it.
     pub fn check_entry(&self, entry: &str) -> Result<(), String> {
         if !valid_playlist_entry(entry) {

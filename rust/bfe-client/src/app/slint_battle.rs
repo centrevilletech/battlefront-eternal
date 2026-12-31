@@ -960,9 +960,21 @@ fn sync_scoreboard_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut
     let is_table = model.page == BoardPage::Table;
     let done = is_end && is_table;
     bm.set_score_show_left_foot(!done || port.can_restart());
-    bm.set_score_left_foot_label(if done { "DONE" } else { "BACK" }.into());
+    let next = port.next().filter(|_| is_end);
+    bm.set_score_left_foot_label(match next {
+        Some(next) if done => next.label.as_str(),
+        _ if done => "DONE",
+        _ => "BACK",
+    }.into());
+    set_next_status(bm, next);
     bm.set_score_show_mid_foot(is_table);
     bm.set_score_show_right_foot(is_end && is_table);
+}
+
+/// The line of an online battle's results on who is ready for the next one, and when it comes.
+pub(super) fn set_next_status(bm: &BattleModel<'_>, next: Option<&bfe_battle_ui::scoreboard::NextFoot>) {
+    let text = next.map_or("", |next| next.text.as_str());
+    if bm.get_score_next_status().as_str() != text { bm.set_score_next_status(text.into()); }
 }
 
 fn sync_pause_model(bm: &BattleModel<'_>, lists: &BattleLists, battle: &mut BattleController) {
