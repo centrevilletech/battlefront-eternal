@@ -264,8 +264,9 @@ impl Hulls {
         let keep = side.keeps_gun(v, index, self.level_seat_pitch);
         let seat = &mut v.seats[index];
         seat.lease = Some(r);
+        // The hull follows its driver's aim. A new driver has not asked for a turn yet.
+        if !keep || index == 0 && (hover || !network) { seat.aim_yaw = rest; }
         if !keep {
-            seat.aim_yaw = rest;
             seat.pitch = if index == 0 && !flying && !self.level_seat_pitch && (!hover || network) { -0.12 } else { 0.0 };
         }
         seat.look_yaw = None;
@@ -514,6 +515,8 @@ impl Hulls {
         if self.hulls[hull].keeps_gun(v, index, self.level_seat_pitch) {
             v.seats[index].look_yaw = None;
             v.seats[index].look_pitch = None;
+            // As on boarding: the last driver's look must not turn the hull.
+            if index == 0 && (self.hulls[hull].hover || !human && !network) { v.seats[0].aim_yaw = v.yaw; }
         }
         if self.level_seat_pitch && !v.flying && from != index && (from == 0 || index == 0) {
             release_driver(v, &self.hulls[hull]);

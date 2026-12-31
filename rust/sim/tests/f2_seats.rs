@@ -740,12 +740,18 @@ fn changing_seats_keeps_each_ground_gun_but_releases_the_drivers_controls() {
         assert_eq!(aim(&st, 1), [-0.7, 0.2]);
         assert_eq!(aim(&st, 0), [0.25, -0.1]);
         assert_eq!(st.vehicle.get(h.vehicle).unwrap().seats[0].look_yaw, None);
+        // The guns keep their elevation. The hull steers to its driver's
+        // heading, so whoever takes the controls starts along it.
         assert!(p.cycle(&mut st, &mut w, player, -1));
-        assert_eq!(aim(&st, 0), [0.25, -0.1]);
+        let yaw = st.vehicle.get(h.vehicle).unwrap().yaw;
+        assert_eq!(aim(&st, 0), [yaw, -0.1]);
+        let left = &mut st.vehicle.get_mut(h.vehicle).unwrap().seats[0];
+        (left.aim_yaw, left.look_yaw) = (2.5, Some(2.5));
         assert!(p.unboard(&mut st, &mut w, player, Vacate { placement: false, ..Vacate::default() }));
         let other = unit(&mut st, 2, true);
+        assert_eq!(aim(&st, 0), [2.5, -0.1]);
         assert!(p.board(&mut st, &mut w, other, h, 0));
-        assert_eq!(aim(&st, 0), [0.25, -0.1]);
+        assert_eq!(aim(&st, 0), [yaw, -0.1]);
         assert!(p.cycle(&mut st, &mut w, other, 1));
         assert_eq!(aim(&st, 1), [-0.7, 0.2]);
     }
