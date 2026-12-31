@@ -109,6 +109,12 @@ fn empty_aim(aim: [f64; 2], recorded: [f64; 3], drawn: [f64; 3]) -> [f64; 2] {
     turn.multiply(frame(recorded).invert());
     bfe_sim::vehicles::hull::turned_aim(aim, &turn)
 }
+
+/// Every clip keeps its own frame count: the samples lie one track after another.
+fn load_clip(owner: &mut Vehicles, c: &bfe_content::clips::Clip, root_motion: bool) -> u32 {
+    owner.load_clip(c.frames_f64() as usize, c.fps, root_motion, c.tracks.iter().map(|n| *n as i32).collect(), c.data().to_vec())
+}
+
 fn array<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, String> {
     serde_json::from_value(v.clone()).map_err(|e| e.to_string())
 }
@@ -747,13 +753,7 @@ impl Hulls {
                 ("takeoff", "takeoff"),
             ] {
                 descriptor[key] = if let Some(c) = clips.as_ref().and_then(|c| c.get(name)) {
-                    let handle = owner.load_clip(
-                        c.frames_f64() as usize,
-                        c.fps,
-                        c.root_motion,
-                        c.tracks.iter().map(|n| *n as i32).collect(),
-                        c.data().to_vec(),
-                    );
+                    let handle = load_clip(&mut owner, c, c.root_motion);
                     json!({"handle":handle,"duration":c.duration})
                 } else {
                     Value::Null
@@ -761,7 +761,7 @@ impl Hulls {
             }
             if base == "hover" && content.family == bfe_family::GameFamily::Swbf2 {
                 if let Some(c) = bfe_content::vehicle_swbf2::hover_fins(&content.content.battle, defs.names.text(class.name), &t.rig) {
-                    let handle = owner.load_clip(9, c.fps, false, c.tracks.iter().map(|n| *n as i32).collect(), c.data().to_vec());
+                    let handle = load_clip(&mut owner, &c, false);
                     descriptor["fins"] = json!({"handle":handle, "forward":motion.speed, "reverse":motion.reverse_speed,
                         "strafe":motion.strafe_speed, "turn":motion.turn_rate});
                 }
@@ -1966,6 +1966,19 @@ fn walker_feet(
 #[cfg(test)]
 mod heading_tests {
     use super::*;
+
+    #[test]
+    fn a_clip_goes_to_the_pose_owner_with_its_own_frame_count() {
+        // The owner refuses samples that do not fill the frames of every track.
+        for frames in [9, 10] {
+            let clip = bfe_content::clips::Clip {
+                name: "fins".into(), fps: 30., frames: bfe_content::Value::Number(frames as f64), tracks: vec![1., 2.],
+                floats: vec![0.; 2 * frames * 7].into(), start: 0, end: 2 * frames * 7,
+                duration: 1., root_motion: false, stride: 0., speed: 0.,
+            };
+            load_clip(&mut Vehicles::new(), &clip, false);
+        }
+    }
 
     #[test]
     fn other_pilots_gear_follows_the_replicated_flight_state() {

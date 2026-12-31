@@ -693,10 +693,15 @@ fn an_empty_gun_has_the_same_pose_for_watchers_late_joiners_and_reused_rigs() {
 
 #[test]
 fn a_hover_blends_the_fin_grid_while_moving_turning_and_stopping() {
+    // A bank can hold its last pose twice.
+    for frames in [9, 10] { fin_grid(frames); }
+}
+
+fn fin_grid(frames: usize) {
     let mut v = Vehicles::new();
     // The local height of a single unarmed fin identifies the sampled frame.
-    let data = (0..9).flat_map(|i| [0., 0., 0., 1., 0., i as f32, 0.]).collect();
-    let handle = v.load_clip(9, 30., false, vec![1], data);
+    let data = (0..frames).flat_map(|i| [0., 0., 0., 1., 0., i.min(8) as f32, 0.]).collect();
+    let handle = v.load_clip(frames, 30., false, vec![1], data);
     let mut d = rig(false, 0);
     d["fins"] = serde_json::json!({"handle":handle,"forward":10.,"reverse":5.,"strafe":4.,"turn":1.});
     d["seats"] = serde_json::json!([]);

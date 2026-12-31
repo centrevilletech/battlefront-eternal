@@ -562,6 +562,7 @@ impl Vehicles {
     }
     /// A clip, loaded once (its frames for the sampler). Returns its handle.
     pub fn load_clip(&mut self, frames: usize, fps: f64, root_motion: bool, tracks: Vec<i32>, data: Vec<f32>) -> u32 {
+        assert_eq!(data.len(), frames * tracks.len() * 7, "samples of a clip");
         self.clips.push(Clip { frames, fps, root_motion, tracks, data });
         (self.clips.len() - 1) as u32
     }
@@ -1144,12 +1145,12 @@ fn apply(pose: &mut Pose, tree: &mut TransformTree, bones: &[NodeId]) {
     }
 }
 
-/// The rows of the nine poses are forward, neutral and reverse. Across
+/// The rows of the nine poses are forward, neutral and reverse (a tenth frame repeats the last). Across
 /// each row are left, centred and right. Remote drivers publish motion
 /// only, so use the same drawn velocity and heading for every viewer.
 fn pose_fins(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64]) {
     let Some(f) = r.fins else { return };
-    let Some(c) = clips.get(f.handle as usize).filter(|c| c.frames == 9 && c.fps > 0.) else { return };
+    let Some(c) = clips.get(f.handle as usize).filter(|c| c.frames >= 9 && c.fps > 0.) else { return };
     let dt = x[ve::DT];
     let yaw = r.tree.node_mut(r.root).rotation().y;
     let v = v3(&x[ve::VELOCITY..]);

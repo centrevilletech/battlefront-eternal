@@ -24,8 +24,8 @@ is manned.
 
 ## Hover fins
 
-A Battlefront II hover with a nine-frame `FinAnimation` uses the clip in
-its side's animation bank. Its forward and reverse motion selects a row
+A Battlefront II hover with a `FinAnimation` of nine poses uses the clip in
+its side's animation bank. A clip can hold its last pose twice. Its forward and reverse motion selects a row
 either side of neutral. Strafing and turning blend the poses across the
 row. The client estimates both inputs from motion so passengers and
 observers can see the same response. The fin clip leaves gun and barrel

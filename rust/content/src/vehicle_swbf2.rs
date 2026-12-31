@@ -1314,7 +1314,8 @@ fn find_unit<'a>(battle: &'a Battle, class: &str) -> Option<(&'a str, &'a Value)
     })
 }
 
-/// Bind a hover's optional nine poses to the hull actually drawn. Keep this
+/// Bind a hover's optional nine poses to the hull actually drawn. A tenth
+/// frame only repeats the last pose. Keep this
 /// cosmetic clip out of the simulation's walk and gear animation set.
 pub fn hover_fins(battle: &Battle, class: &str, rig: &Value) -> Option<crate::clips::Clip> {
     let (side, unit) = find_unit(battle, class)?;
@@ -1330,7 +1331,7 @@ pub fn hover_fins(battle: &Battle, class: &str, rig: &Value) -> Option<crate::cl
 fn fin_clip(meta: &Value, floats: &Rc<[f32]>, bank: &str, name: &str, bones: &[String], aimed: &[String]) -> Option<crate::clips::Clip> {
     let names = HashMap::from([(zero_hash::crc_hex(name), vec![name.to_string()])]);
     let (clips, _) = load_clips_by_crc(meta, floats, &[bank.to_string()], bones, &names).ok()?;
-    let mut clip = clips.list.into_iter().find(|c| c.name == name && c.frames_f64() == 9.)?;
+    let mut clip = clips.list.into_iter().find(|c| c.name == name && c.frames_f64() >= 9.)?;
     for track in &mut clip.tracks {
         if *track >= 0. && bones.get(*track as usize).is_some_and(|n| n == "dummyroot" || aimed.contains(n)) {
             *track = -1.;
@@ -2208,15 +2209,24 @@ mod tests {
 
     #[test]
     fn the_hover_fin_bank_binds_by_name_and_leaves_the_gun_alone() {
+        // One stock hover's bank ends with its last pose twice.
+        for (frames, bound) in [(9, true), (10, true), (8, false)] {
+            fin_bank(frames, bound);
+        }
+    }
+
+    fn fin_bank(frames: usize, bound: bool) {
         let meta = crate::json::parse(&format!(
-            r#"{{"fps":30,"banks":{{"body":{{"clips":[{{"crc":"{}","frames":9,"offset":0,"flags":0,"tracks":["{}","{}"]}}]}}}}}}"#,
+            r#"{{"fps":30,"banks":{{"body":{{"clips":[{{"crc":"{}","frames":{frames},"offset":0,"flags":0,"tracks":["{}","{}"]}}]}}}}}}"#,
             zero_hash::crc_hex("steer"), zero_hash::crc_hex("fin"), zero_hash::crc_hex("gun"))).unwrap();
-        let floats: Rc<[f32]> = Rc::from(vec![0.; 9 * 2 * 7]);
+        let floats: Rc<[f32]> = Rc::from(vec![0.; frames * 2 * 7]);
         let bones = ["gun".into(), "fin".into()];
         let aimed = ["gun".into()];
         let pairs = vec![(fnv("FinAnimation"), "steer".to_string())];
         let name = property(&pairs, "FinAnimation").unwrap();
-        let clip = fin_clip(&meta, &floats, "body", name, &bones, &aimed).unwrap();
+        let clip = fin_clip(&meta, &floats, "body", name, &bones, &aimed);
+        assert_eq!(clip.is_some(), bound);
+        let Some(clip) = clip else { return };
         assert_eq!(clip.tracks, [1., -1.]);
         assert!(fin_clip(&meta, &floats, "body", "other", &bones, &aimed).is_none());
     }
