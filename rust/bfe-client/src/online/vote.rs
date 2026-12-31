@@ -311,15 +311,15 @@ mod tests {
         counts.votes[0] = 1;
         voting.receive(&event(1, None, counts), 3000.);
         let b = voting.ballot.as_mut().unwrap();
-        assert_eq!((b.focus, b.counts.yours, b.seconds(3000.)), (3, Choice::Entry(11), 12));
-        assert!(b.command(1, 15_000.).is_none());
+        assert_eq!((b.focus, b.counts.yours, b.seconds(3000.)), (3, Choice::Entry(11), 5));
+        assert!(b.command(1, f64::from(VOTE_MS)).is_none());
         assert!(b.key("Tab", true, 3, &mut endpoint) && b.scores);
         assert!(!b.key("Enter", true, 3, &mut endpoint));
         assert!(b.key("Tab", true, 3, &mut endpoint) && !b.scores);
         let (_, allocations) = bfe_test_alloc::measure_thread(|| {
             for _ in 0..120 {
                 b.navigate("ArrowRight", 3);
-                assert_eq!(b.seconds(4000.), 11);
+                assert_eq!(b.seconds(4000.), 4);
             }
         });
         assert_eq!(allocations, 0);

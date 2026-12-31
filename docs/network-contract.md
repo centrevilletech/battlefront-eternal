@@ -77,7 +77,10 @@ Clients send nothing until they have received an offer and the player acts.
   `id`, a display-only battle query and `labels`. The nine `counts.votes`
   slots are six cards, Other Scenarios, Play Again and Random.
   `counts.yours` acknowledges only the recipient's choice. The server
-  coalesces changes at 100 ms intervals. A `winner` card closes the poll.
+  coalesces changes at 100 ms intervals. A set lasts up to eight seconds.
+  Once all connected humans have answered, the server reduces `left` to
+  at most two seconds, even when abstentions leave the counts unchanged.
+  A `winner` card closes the poll.
   Updates are bounded to 24 KiB. No images or voter lists cross the wire.
 - `map-vote` from the player carries `round`, `set`, an increasing positive
   `serial` and `choice` (for example `{"entry":2}`, `"other"`, `"again"`,

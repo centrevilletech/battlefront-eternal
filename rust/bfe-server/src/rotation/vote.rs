@@ -13,7 +13,7 @@ use bfe_server::{
     lobby::match_token,
     local_server::LocalDedicatedServer,
     udp_server::UdpGameServer,
-    vote::Poll,
+    vote::{has_voters, Poll},
 };
 use std::{
     collections::BTreeSet,
@@ -227,6 +227,17 @@ impl Voting {
         if config.map_vote == MapVote::Off {
             return Some(Decision::Scheduled);
         }
+        // An empty room needs neither a ballot nor the end-table delay.
+        // Keep a result that has already been announced if everyone leaves.
+        if self.election.as_ref().is_none_or(|e| e.winner.is_none())
+            && !has_voters(&*self.udp.lock().ok()?)
+        {
+            let len = config.rotation.len();
+            if len == 0 {
+                return Some(Decision::Scheduled);
+            }
+            return Some(Decision::Selected(super::present_from(config, (rotation.index + 1) % len)));
+        }
         let round = &self.round;
         if self.election.is_none() {
             if self.reveal.is_none() {
@@ -312,7 +323,7 @@ impl Voting {
         };
         poll.finish(entry.card.clone());
         poll.sync(&mut *self.udp.lock().ok()?);
-        *winner = Some((entry.index, Instant::now() + Duration::from_secs(4)));
+        *winner = Some((entry.index, Instant::now() + Duration::from_secs(2)));
         None
     }
 }
@@ -356,17 +367,23 @@ mod tests {
         .unwrap();
         let mut rotation = Rotation::default();
         let mut vote = Voting::new(&local);
-        assert!(vote.advance(&config, &rotation, Instant::now()).is_none());
-        let election = vote.election.as_mut().unwrap();
-        let offer = election.poll.offer().clone();
+        // Bots alone never open a vote, even before the 2005 result fade.
+        for family in [GameFamily::Swbf1, GameFamily::Swbf2] {
+            vote.family = family;
+            assert!(matches!(vote.advance(&config, &rotation, Instant::now()), Some(Decision::Selected(1))));
+            assert!(vote.reveal.is_none() && vote.election.is_none());
+        }
+        // A result already announced before the last player left is still
+        // checked at the end of its reveal, just as for a populated room.
+        let mut deck = Deck::new(&config, 0, |_| true).unwrap();
+        let offer = deck.deal();
         assert_eq!(offer.cards.len(), 1);
         assert!(offer.again.is_some());
-        // End the real server window without waiting 15 seconds. An empty
-        // roster must select the scheduled map, never a vote from a bot.
-        election.poll = Poll::start(&token, 1, offer, -f64::from(bfe_online::vote::VOTE_MS));
+        let mut poll = Poll::start(&token, deck.set, offer, 0.);
+        poll.finish(deck.entries[0].card.clone());
+        let until = Instant::now() + Duration::from_secs(2);
+        vote.election = Some(Election { deck, poll, winner: Some((1, until)) });
         assert!(vote.advance(&config, &rotation, Instant::now()).is_none());
-        let (index, until) = vote.election.as_ref().unwrap().winner.unwrap();
-        assert_eq!(index, 1);
         assert!(!rotation.pending());
         std::fs::remove_file(later.join("maps/yard/map.json")).unwrap();
         assert!(vote.advance(&config, &rotation, until).is_none());

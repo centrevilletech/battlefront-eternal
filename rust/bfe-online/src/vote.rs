@@ -9,7 +9,7 @@ pub const AGAIN: usize = OTHER + 1;
 pub const RANDOM: usize = AGAIN + 1;
 pub const SLOTS: usize = RANDOM + 1;
 pub const REFRESHES: u8 = 2;
-pub const VOTE_MS: u32 = 15_000;
+pub const VOTE_MS: u32 = 8_000;
 pub const MAX_BYTES: usize = 24 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

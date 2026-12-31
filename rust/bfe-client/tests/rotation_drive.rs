@@ -469,7 +469,7 @@ fn a_2005_join_has_the_signed_answer_before_any_message_of_the_match() {
 #[test]
 fn vote_reaches_playing_and_sitting_clients_and_follows_one_match() {
     use bfe_client::online::vote::{Voting, ABSTAIN};
-    use bfe_online::{scenario::Labels, vote::{Card, Choice, Offer, OTHER, VOTE_MS}};
+    use bfe_online::{scenario::Labels, vote::{Card, Choice, Offer, OTHER}};
     use bfe_server::vote::Poll;
     use serde_json::json;
     let dir = scratch("vote");
@@ -548,10 +548,22 @@ fn vote_reaches_playing_and_sitting_clients_and_follows_one_match() {
     let mut sitting = join();
     wait(&mut poll, &mut player, &mut receiver, &mut sitting, 1, OTHER, 1);
     assert_eq!(sitting.client.lobby.voting.ballot.as_ref().unwrap().counts.yours, Choice::Abstain);
-    // Exercise the actual closing clock without waiting a full break in CI.
-    let start = first.udp.lock().unwrap().now_ms() - f64::from(VOTE_MS) + 2_500.;
+    // The fresh set gets a full clock even though everybody answered the first one.
+    let start = first.udp.lock().unwrap().now_ms();
     let mut poll = Poll::start(&round, 2, Offer { refreshes: 0, ..offer }, start);
     wait(&mut poll, &mut player, &mut receiver, &mut sitting, 2, OTHER, 0);
+    assert!(receiver.voting.ballot.as_ref().unwrap().seconds(player.now()) > 2);
+    // An explicit abstention is an answer even though the counts stay at zero.
+    // Both players need the shorter deadline, and both can change their minds.
+    receiver.voting.ballot.as_mut().unwrap().activate(2, ABSTAIN, &mut player);
+    second(&mut sitting, 2, ABSTAIN);
+    until(3, "both clients received the shorter clock", || {
+        assert!(poll.sync(&mut first.udp.lock().unwrap()).is_none());
+        pump(&mut player, &mut receiver, &mut sitting);
+        let one = receiver.voting.ballot.as_ref()?.seconds(player.now());
+        let two = sitting.client.lobby.voting.ballot.as_ref()?.seconds(sitting.client.endpoint.now());
+        ((1..=2).contains(&one) && (1..=2).contains(&two)).then_some(())
+    });
     let delayed = json!({"type":"map-vote","vote":{"round":round,"set":1,"serial":10,"choice":"again"}});
     assert!(player.send(Lane::Events, true, delayed.to_string().as_bytes()).unwrap());
     receiver.voting.ballot.as_mut().unwrap().activate(2, 0, &mut player);

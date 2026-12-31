@@ -148,20 +148,23 @@ name doesn't add a choice. Different hero settings or score limits do.
 Entries without saved IDs get temporary IDs. Voting leaves the saved
 playlist untouched.
 
-Each set has up to six cards and a 15-second clock. Battlefront II shows
-the result and fade first. **Other Scenarios** appears when there are
+An empty server skips the vote. Each set has up to six cards and an
+eight-second clock. Once everyone has answered, at most two seconds
+remain to change your mind. **Abstain** counts as an answer. Joining or
+changing a vote never extends the clock. Battlefront II shows the result
+and fade first. **Other Scenarios** appears when there are
 unseen choices. If it wins, everyone gets a fresh clock and an empty tally.
 Unseen battles come first, then earlier cards fill any spare places.
 There can be at most two refreshes.
 
-Every connected human, including someone sitting out, can change or
-withdraw their vote. Disconnecting withdraws it. Rejoining gives a fresh
+Every connected human can vote, including spectators and players sitting
+out. You can change or withdraw your vote. Disconnecting withdraws it. Rejoining gives a fresh
 ballot for the remaining time. Bots never vote. The most votes wins.
 Ties go to a displayed battle in scheduled order, then Play Again,
 Other Scenarios and Random, in that order. No votes means the scheduled
 next battle, even after a refresh.
 
-The server shows the winner for four seconds and gives clients one second
+The server shows the winner for two seconds and gives clients one second
 to prepare for the normal handover. These intervals replace the normal
 rotation delay when a vote runs. If a battle becomes unavailable, the
 server checks the schedule for a playable replacement and announces it.
