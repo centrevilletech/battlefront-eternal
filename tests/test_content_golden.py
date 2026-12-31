@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
@@ -125,6 +126,18 @@ GOLDEN_SWBF2 = (26, "c89bc8451a9cf4e8b4224daf5fdcad38164159ce9c6a830c6b0739eb144
 
 
 class ContentGoldenTests(unittest.TestCase):
+    def test_swbf1_map_generation_keeps_turret_charge_steps(self):
+        archive = {
+            b"wpnc": {"gun": {"base": "cannon", "props": [("OrdnanceName", "shot")]}},
+            b"ordc": {"shot": {"base": "bolt", "props": [
+                ("Damage", "12"), ("NextCharge", "0.5"), ("Damage", "24")]}},
+            b"expc": {},
+        }
+        with patch.object(zero_weapons, "classes", lambda data, tag: data[tag]):
+            bolt = zero_weapons.weapon_chain([archive], "gun", turret=True)["ordnance"]
+        levels = [(step["at"], step["Damage"]) for step in bolt["chargeLevels"]]
+        self.assertEqual((_content_version()["maps"], levels), (21, [(0, 12), (0.5, 24)]))
+
     def test_swbf1_extractor_golden_matches_content_version(self):
         ver = _content_version()
         snap = _swbf1_invented_snapshot()

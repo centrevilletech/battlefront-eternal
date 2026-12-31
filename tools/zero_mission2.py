@@ -75,7 +75,7 @@ GENERATION_RULES = {
     MOD_SIDES_VERSION: "mod sides and missions, plus shared data with missing font pages (checked by catalog)",
     HUD_POSE_VERSION: "shared HUD and map overrides with unposed weapon art (checked by catalog)",
     DEBUFF_EFFECTS_VERSION: "mission effects with soldier poison (checked by zero_fx2.pack_current)",
-    MOD_SOLDIERS_VERSION: "mod armies and first-person arms only (keep every stock step)",
+    MOD_SOLDIERS_VERSION: "ground maps (path collisions), mod armies and first-person arms",
     BUFF_EFFECTS_VERSION: "mission effects with soldier buff glows (checked by zero_fx2.pack_current)",
 }
 
@@ -130,6 +130,9 @@ def still_done(done, version):
     again = {f"map:{map_id}" for map_id in STOCK_SPACE_MAPS} if version < OWN_SOUND_VERSION else set()
     if version < SCRIPTED_FIELDS_VERSION <= PREPARED_VERSION:
         again.update(f"{step}:{m}" for m in STOCK_SPACE_MAPS for step in ("map", "effects"))
+    if version < MOD_SOLDIERS_VERSION <= PREPARED_VERSION:
+        # The same release adds collision along ground paths. Space maps have no such barriers.
+        again.update(key for key in done if key.startswith("map:") and key[4:] not in STOCK_SPACE_MAPS)
     return [key for key in done if not key.startswith(tuple(prefixes)) and key not in again]
 # The two battles proven first; they are prepared before the rest of the game's list.
 OPENING_MISSIONS = {"tat2": "tat2g_eli", "spa6": "spa6c_ass"}

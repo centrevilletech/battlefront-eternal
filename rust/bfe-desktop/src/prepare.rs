@@ -1498,11 +1498,11 @@ pub fn resolve_startup_content(
 
     if stale_content.is_some() {
         // Without the original installation, a complete 2004 library from before
-        // missile targets or fish still plays. Keep the normal update path above when
+        // missile targets, fish or charged turret bolts still plays. Keep the normal update path above when
         // the installation is available, and keep every other receipt check.
         let playable = prepare_state.as_ref().is_some_and(|state| {
-            let Some(maps @ 17..=19) = state.map_import_version else { return false };
-            content_version.maps == 20
+            let Some(maps @ 17..=20) = state.map_import_version else { return false };
+            content_version.maps == 21
                 && record_family(state).is_none_or(|name| name == family.as_str())
                 && prepared_content_current(Some(state), &ContentVersion { maps, ..content_version })
         });

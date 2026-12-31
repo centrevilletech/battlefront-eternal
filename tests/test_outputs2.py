@@ -363,6 +363,7 @@ class InventoryTests(unittest.TestCase):
             index.unlink()
             self.assertFalse(products.first_person_complete(root, products.inventory(root)["common"]))
 
+    @mock.patch("zero_mission2.PREPARED_VERSION", 21)
     def test_remaster_generation_refreshes_all_related_products_together(self):
         from zero_mission2 import still_done, REMASTER_VERSION
         keep = ["audio:voice", "movies:shell", "reticles:hud"]
@@ -372,6 +373,7 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(still_done(done, previous), keep)
         self.assertEqual(still_done(done, REMASTER_VERSION), done)
 
+    @mock.patch("zero_mission2.PREPARED_VERSION", 23)
     def test_mod_sides_refresh_keeps_stock_and_repairs_old_font_exports_once(self):
         from zero_battle_ui2 import EQUIPMENT_ART, LANGUAGE_TABLES
         from zero_font import HUD_FONT_ROLES
@@ -394,6 +396,7 @@ class InventoryTests(unittest.TestCase):
             path.write_text(json.dumps(dict(common, fontCatalogVersion=1)))
             self.assertTrue(interface_current(root))
 
+    @mock.patch("zero_mission2.PREPARED_VERSION", 22)
     def test_scripted_fields_refresh_space_maps_and_their_effects_once(self):
         from zero_mission2 import REMASTER_VERSION, SCRIPTED_FIELDS_VERSION, still_done
         keep = ["map:geo1", "effects:geo1", "map:spa10", "side:all", "common",
@@ -426,11 +429,13 @@ class InventoryTests(unittest.TestCase):
         if PREPARED_VERSION == MOD_MISSIONS_VERSION:
             self.assertEqual(still_done(done, CYLINDERS_VERSION), done)
 
-    def test_the_mod_soldiers_generation_keeps_every_stock_step(self):
+    def test_path_collisions_refresh_only_ground_maps_once(self):
         from zero_mission2 import DEBUFF_EFFECTS_VERSION, MOD_SOLDIERS_VERSION, still_done
-        done = ["map:alpha", "map:spa6", "side:north", "effects:alpha", "common", "audio:alphabank"]
+        keep = ["map:spa6", "side:north", "effects:alpha", "common", "audio:alphabank", "movies:shell"]
+        done = ["map:alpha", "map:beta"] + keep
         self.assertEqual(MOD_SOLDIERS_VERSION, DEBUFF_EFFECTS_VERSION + 1)
-        self.assertEqual(still_done(done, DEBUFF_EFFECTS_VERSION), done)
+        self.assertEqual(still_done(done, DEBUFF_EFFECTS_VERSION), keep)
+        self.assertEqual(still_done(done, MOD_SOLDIERS_VERSION), done)
 
     def test_every_generation_the_tools_step_to_names_its_rule(self):
         import zero_mission2
