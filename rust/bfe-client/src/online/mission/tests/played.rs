@@ -4343,5 +4343,6 @@ mod poor_link;
 mod poses;
 mod repair;
 mod saber_trail;
+mod shipguns;
 mod spacesnap;
 mod stealth;

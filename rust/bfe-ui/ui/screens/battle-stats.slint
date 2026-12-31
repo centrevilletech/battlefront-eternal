@@ -677,6 +677,7 @@ export component BattleStats2Screen inherits Rectangle {
     in property <string> page: "table"; // "table" | "details" | "players"
     in property <bool> is-end: false;
     in property <bool> network: false;
+    in property <bool> next-banner: false;
     in property <[BattleStatLineModel]> detail-lines: [];
     in property <string> left-foot-label: Theme.localized("BACK");
     in property <bool> show-left-foot: true;
@@ -707,7 +708,7 @@ export component BattleStats2Screen inherits Rectangle {
 
     PageTitle {
         x: (parent.width - self.width) * 0.5;
-        y: 5.0 * Theme.vh;
+        y: root.next-banner ? 5.6 * Theme.vh : 5.0 * Theme.vh;
         title: Stats2Model.title;
     }
 

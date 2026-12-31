@@ -1692,10 +1692,31 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
     let bh = (h * 0.056).clamp(38., 56.);
     let gap = (h * 0.011).clamp(8., 14.);
     let heading_h = (h * 0.046).clamp(26., 50.);
-    let pad_top = h * 0.07;
-    let pad_bottom = h * 0.06 + (h * 0.046).clamp(34., 46.);
-    let avail_h = (h - pad_top - pad_bottom).max(0.);
     let head_gap = h * 0.05;
+    // The row layout PauseMainBody and PauseOptionsBody share in battle.slint:
+    // the first row's top, the row height and the gap for `n` rows.
+    let rows_layout = |n: usize| {
+        let n = n.max(1);
+        let pad_top = (h * 0.07).max(44.);
+        let pad_hint_h = (h * 0.025).max(16.);
+        let footer_bottom = (h * 0.03).max(pad_hint_h + 3.);
+        let pad_bottom = footer_bottom + (h * 0.046).clamp(34., 46.) + h * 0.03;
+        let avail_h = (h - pad_top - pad_bottom).max(0.);
+        let natural_rows_h = n as f64 * bh + n.saturating_sub(1) as f64 * gap + 8.;
+        let tight = heading_h + head_gap + natural_rows_h > avail_h;
+        let head_gap = if tight { (h * 0.022).max(6.) } else { head_gap };
+        let gap = if tight { (h * 0.0085).max(3.) } else { gap };
+        let bh = if tight {
+            ((avail_h - heading_h - head_gap - 8. - n.saturating_sub(1) as f64 * gap) / n as f64)
+                .max(16.)
+                .min(bh)
+        } else {
+            bh
+        };
+        let rows_h = (n as f64 * bh + n.saturating_sub(1) as f64 * gap + 8.).max(0.);
+        let heading_y = pad_top.max(pad_top + (avail_h - (heading_h + head_gap + rows_h)) * 0.5);
+        (heading_y + heading_h + head_gap + 4., bh, gap)
+    };
     let confirm = matches!(battle.pause_menu.top(), Some(PauseScreenState::Confirm { .. }));
 
     if matches!(
@@ -1719,10 +1740,8 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
                 bfe_battle_ui::pause::PauseRestartMode::Hidden
             )) + usize::from(battle.pause_menu.show_player_list) + usize::from(battle.pause_menu.show_manage)
         };
-        let (bh, gap) = if n >= 8 && h < 560. { (h * 0.065, h * 0.01) } else { (bh, gap) };
-        let rows_h = (n as f64 * bh + n.saturating_sub(1) as f64 * gap + 8.).max(0.);
-        let heading_y = pad_top + (avail_h - (heading_h + head_gap + rows_h)) * 0.5;
-        let top = heading_y + heading_h + head_gap + 4.;
+        let (top, bh, gap) = rows_layout(n);
+        let n = n.max(1);
         for i in 0..n {
             let y = top + i as f64 * (bh + gap);
             let r = [(w - bw) * 0.5, y, (w + bw) * 0.5, y + bh];
@@ -1733,9 +1752,7 @@ pub(super) fn sync_pause_hotspots(battle: &mut BattleController) {
         Some(PauseScreenState::Options { .. })
     ) {
         let n = 5usize;
-        let rows_h = n as f64 * bh + (n - 1) as f64 * gap + 8.;
-        let heading_y = pad_top + (avail_h - (heading_h + head_gap + rows_h)) * 0.5;
-        let top = heading_y + heading_h + head_gap + 4.;
+        let (top, bh, gap) = rows_layout(n);
         for i in 0..n {
             let y = top + i as f64 * (bh + gap);
             let r = [(w - bw) * 0.5, y, (w + bw) * 0.5, y + bh];
