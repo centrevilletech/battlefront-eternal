@@ -183,6 +183,8 @@ impl Walker {
 #[derive(Default)]
 pub struct Ctf {
     pub regions: Vec<Region>,
+    /// Short names available to Enhanced scripts, until first requested.
+    aliases: Vec<Region>,
     pub flags: Vec<Flag>,
     pub gameplay: Gameplay,
     /// A space battle: a craft takes a flag by touching it.
@@ -232,7 +234,7 @@ impl Ctf {
                 stand_rise: f.stand_rise.max(0.0),
             })
             .collect();
-        Ctf { regions, flags, gameplay: Gameplay::None, space: false, report_leaves: false, walkers: Vec::new() }
+        Ctf { regions, flags, ..Default::default() }
     }
 
     /// A character as the last tick saw him.
@@ -278,6 +280,41 @@ impl Ctf {
     /// A region by its name, ignoring ASCII case.
     pub fn region(&self, name: &[u8]) -> Option<u32> {
         self.regions.iter().position(|r| r.name.as_bytes().eq_ignore_ascii_case(name)).map(|i| i as u32)
+    }
+
+    /// Some flag scripts omit the mode prefix, even before setting the flag
+    /// gameplay type. Only offer unambiguous names from the selected mode.
+    pub(crate) fn prepare_short_names(&mut self, mode: &str) -> &[Region] {
+        let prefix = match mode {
+            "ctf" => "2flag",
+            "1flag" => "1flag",
+            _ => return &[],
+        };
+        let mut counts = std::collections::BTreeMap::new();
+        for r in &self.regions {
+            *counts.entry(r.name.to_ascii_lowercase()).or_insert(0) += 1;
+        }
+        for r in &self.regions {
+            let Some((tag, name)) = r.name.split_once('_') else { continue };
+            if !tag.eq_ignore_ascii_case(prefix) || name.is_empty()
+                || counts[&r.name.to_ascii_lowercase()] != 1 || counts.contains_key(&name.to_ascii_lowercase()) {
+                continue;
+            }
+            self.aliases.push(Region {
+                name: name.into(), centre: r.centre, built: r.built.clone(), active: false, inside: Vec::new(),
+            });
+        }
+        self.regions.reserve(self.aliases.len());
+        &self.aliases
+    }
+
+    /// A listener may compare GetRegionName with its own spelling. Give a
+    /// requested short name its own handle, leaving authored handles intact.
+    pub(crate) fn script_region(&mut self, name: &[u8]) -> Option<u32> {
+        if let Some(index) = self.region(name) { return Some(index); }
+        let i = self.aliases.iter().position(|r| r.name.as_bytes().eq_ignore_ascii_case(name))?;
+        self.regions.push(self.aliases.swap_remove(i));
+        Some((self.regions.len() - 1) as u32)
     }
 
     /// A flag by its name, ignoring ASCII case.

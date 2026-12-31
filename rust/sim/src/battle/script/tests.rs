@@ -5053,3 +5053,47 @@ fn a_script_extensions_functions_do_nothing_and_the_battle_goes_on() {
         assert_eq!(every.unbound_calls.get(*function), Some(&1), "{function} is served: take it off the list");
     }
 }
+
+#[test]
+fn enhanced_flag_regions_answer_the_script_and_its_bots_by_the_same_short_name() {
+    use crate::battle::ctf::FlagHome;
+    use crate::world::admit::rows::battle::rule_selection;
+    // The banner script looks up North_Gate, then compares GetRegionName with
+    // north_gate when a carrier arrives. A successful lookup alone cannot score.
+    let play = |mode: &str, enhanced: bool, extra: &str| {
+        let mut w = synthetic_world();
+        let (runner, _) = spawn_soldier(&mut w, 1., false);
+        let params = ModeParameters { command_limit: DEFAULT_SCRIPT_COMMAND_LIMIT, timer_limit: DEFAULT_SCRIPT_TIMER_LIMIT,
+            score_limit: None, time_limit: None };
+        let chain = probe_chain("banner", include_bytes!("../../../tests/lua/26_banner.luac"));
+        let mut script = ScriptRules::with_goal_handles(chain, Default::default(), w.goal_handles()).unwrap();
+        apply_load_setup_to_world(script.run_load().unwrap(), &mut w);
+        w.prepare_script_rules(mode, params, script).unwrap();
+        prepare_mission_tail(&mut w);
+        f4_tail::set_enhanced(&mut w.battle, enhanced);
+        let request = rules::Selection { family: GameFamily::Swbf2, mode: mode.into(), parameters: params };
+        let regions = bfe_content::json::parse(&format!(r#"[
+            {{"name":"2FLAG_north_gate","center":[30,0,0],"size":[3]}},
+            {{"name":"1flag_north_gate","center":[60,0,0],"size":[3]}},
+            {{"name":"south_gate","center":[-30,0,0],"size":[3]}}{extra}]"#)).unwrap();
+        let flag = FlagHome { name: "banner".into(), team: 2., home: [-30., 0., 0.], ..Default::default() };
+        let objects = vec![NamedObject { object: ObjectHandle::Flag(0), name: Some(flag.name.clone()), class: None }];
+        let call = rule_selection::encode(&request, objects, regions.as_array(), &[("banner".into(), flag)], false,
+            |_, name| w.sim.strings.intern_str(name));
+        rule_selection::apply(&mut w, &call).unwrap();
+        tick_world(&mut w, 0.);
+        let goal = w.battle.map_goal_regions.as_ref().unwrap().find(b"north_gate").map(|p| p.x);
+        for x in [-30., 30.] {
+            if let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(runner).unwrap().soldier {
+                body.position = [x, 0., 0.];
+            }
+            for _ in 0..3 { tick_world(&mut w, 0.5); }
+        }
+        (goal, w.event_rules().unwrap().team_points()[1])
+    };
+    assert_eq!(play("ctf", false, ""), (None, 0));
+    assert_eq!(play("ctf", true, ""), (Some(30.), 1));
+    assert_eq!(play("1flag", true, ""), (Some(60.), 0));
+    assert_eq!(play("ctf", true, r#",{"name":"north_gate","center":[90,0,0],"size":[3]}"#), (Some(90.), 0));
+    assert_eq!(play("ctf", true, r#",{"name":"2flag_NORTH_GATE","center":[90,0,0],"size":[3]}"#), (None, 0));
+}

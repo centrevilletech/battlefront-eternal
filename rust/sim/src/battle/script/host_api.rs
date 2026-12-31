@@ -2594,7 +2594,7 @@ fn arg_region(ctx: &ScriptCallCtx<'_, HostState>, idx: usize) -> Option<u32> {
         }
         ScriptValue::String(sid) => {
             let name = ctx.vm().string_bytes(sid)?;
-            with_actions(|a| a.ctf().and_then(|c| c.region(name))).flatten()
+            with_actions(|a| a.ctf_mut().and_then(|c| c.script_region(name))).flatten()
         }
         _ => None,
     }
