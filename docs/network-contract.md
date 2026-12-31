@@ -71,6 +71,20 @@ Preview 506 already reads this key, but requires a different
 simulation revision. A 506 client and a 507 server, or the reverse, cannot
 play together, whether the rule is on or off.
 
+NEXT on the results adds one optional message each way on the reliable
+`events` lane. After the `match` event of a battle that ended, and whenever the
+count changes, the server sends each player
+`{"type":"next-battle","match":TOKEN,"ready":1,"players":2,"counted":true,"pressed":false,"delayMs":9000,"loading":false}`:
+how many of the players waited for are ready, whether this player is one of
+them and has pressed, and whether the wait is over with the battle still
+loading. A client offers NEXT only after it has had one. It answers
+`{"type":"next-battle","match":TOKEN}`; the server ignores a press for any
+other match, a repeated one, and one from a player it does not wait for. When
+everyone is ready the server sends the same `match` event again with
+`delayMs` 3000, which clients already take as a shorter wait. A client or
+server without these messages ignores them, and changes battles on `match`
+alone.
+
 ## Simulation revisions
 
 Each revision is a mandatory contract change: clients that cannot run it must
@@ -91,6 +105,12 @@ Campaign missions do not have it. The wire layout is unchanged.
 **Shot notices after Preview 506.** From `bfe-sim-69`, a dedicated Battlefront II
 server sends one notice for all pellets of an infantry blast, and a copy in a
 later packet when there is room. The record layout is unchanged.
+
+**Conquest reinforcements in Battlefront after Preview 506.** From `bfe-sim-69`,
+Conquest Reinforcements also scales what both armies of a Battlefront (2004)
+battle start with, in Instant Action and on a server. At 100 percent the battle
+is as before, and its query leaves `reinf` out. The server owns the counts and
+clients show what it sends. No layout changed.
 
 **The Battlefront II squad button after Preview 506.** In `bfe-sim-69`, the
 `squadFollow` action calls the one friendly soldier in the player's sights, or
@@ -127,6 +147,40 @@ there, as flag games do on capture. The wire layout is unchanged.
 the host blends direct damage across a turret bolt's charge steps and
 uses the blast of the step reached on release. Reprepare the maps so
 both ends have the same round definitions. The wire layout is unchanged.
+
+**Enhanced attacks after Preview 506.** Revision `bfe-sim-69` also changes how
+Enhanced bots attack a command post, in both games:
+- When enemies stop soldiers on the usual way to a post, a small group goes
+  round by another way if the map has a reachable one worth the walk. The others
+  stay in front.
+- With one way in, soldiers gather short of it and push in together.
+- A post taken past an enemy keeps a few soldiers for 25 seconds while the
+  others go on. A post nobody is seen to defend draws fewer of the team.
+
+Bots use only what soldiers of their own side saw. Classic play, mission
+rules on who takes posts, player orders and the wire layout are unchanged.
+
+**Mission setup errors after Preview 506.** From `bfe-sim-69`, a script error
+while a Battlefront II mission sets up ends that setup function only, and the
+mission goes on with what it had set up ([scripts.md](scripts.md)). Before, it
+ended in a draw. The wire layout is unchanged.
+
+**Players a script brings in after Preview 506.** From `bfe-sim-69`, a
+Battlefront II mission script can bring in a player who has chosen his class and
+waits, at a point of its own, as it could a bot. Before, it could not, and he
+waited forever where his team had no post. The wire layout is unchanged.
+
+**Captured posts in scripts after Preview 506.** From `bfe-sim-69`, a
+Battlefront II mission script learns of a captured or neutralized command post
+by the post's name, as in the original game, and can compare it with the post
+it chose. Before, it received an object, and a mission that made the comparison
+never counted a capture. The wire layout is unchanged.
+
+**Soldiers at damage regions after Preview 506.** From `bfe-sim-69`, a
+Battlefront II damage region tests a soldier as a sphere about the middle of his
+body, as in the original game: it reaches 0.46 m under the feet of a standing
+soldier. Before, the sphere was about his feet and reached 1.3 m under them,
+through the floor above a region. The wire layout is unchanged.
 
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II

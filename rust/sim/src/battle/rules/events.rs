@@ -679,7 +679,7 @@ impl EventDriven {
             self.script_picks.clear();
             let mut actions = Actions {
                 script_picks: &mut self.script_picks,
-                waves: self.waves.as_ref(),
+                waves: self.waves.as_mut(),
                 s,
                 world,
                 scores: &mut self.scores,
@@ -775,7 +775,7 @@ impl EventDriven {
 
 struct Actions<'a, W: ?Sized> {
     script_picks: &'a mut Vec<ScriptPick>,
-    waves: Option<&'a crate::battle::spawning::mission::Waves>,
+    waves: Option<&'a mut crate::battle::spawning::mission::Waves>,
     s: &'a mut Store,
     world: &'a mut W,
     scores: &'a mut [u32],
@@ -807,6 +807,18 @@ pub(crate) fn queued_bot(s: &Store, who: Ref<Character>) -> RuleResult<usize> {
     if !script_member(c, c.team) || c.human || c.hero == Some(true) || c.unit.is_some()
         || !s.spawning.teams.get(team).is_some_and(|t| t.characters.contains(&who))
     {
+        return Err(RuleError::StaleHandle);
+    }
+    Ok(team)
+}
+
+/// Whom a script may put into the world at a point of its own: a bot of the
+/// queue, or a player who has chosen his class and waits to come in.
+pub(crate) fn queued_for_script(s: &Store, who: Ref<Character>) -> RuleResult<usize> {
+    let c = s.character.get(who).ok_or(RuleError::StaleHandle)?;
+    if !crate::battle::spawning::chosen_human(c) { return queued_bot(s, who); }
+    let team = score_slot(c.team).ok_or(RuleError::InvalidValue)?;
+    if c.network_dormant == Some(true) || !s.spawning.teams.get(team).is_some_and(|t| t.characters.contains(&who)) {
         return Err(RuleError::StaleHandle);
     }
     Ok(team)
@@ -1047,7 +1059,7 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     fn spawn_scripted(&mut self, who: Ref<Character>, point: [f64; 4]) -> RuleResult<bool> {
         self.command()?;
         if !point.iter().all(|x| x.is_finite()) { return Err(RuleError::InvalidValue); }
-        let team = queued_bot(self.s, who)?;
+        let team = queued_for_script(self.s, who)?;
         let pick = if let Some(i) = self.script_picks.iter().position(|p| p.who == who) {
             let pick = self.script_picks.swap_remove(i);
             if pick.team != team { return Err(RuleError::StaleHandle); }
@@ -1059,10 +1071,24 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         } else {
             None
         };
-        if self.waves.is_some_and(|waves| !waves.can_spawn_scripted(self.s, team, pick)) {
+        // A script supplies the place and time. Recheck a player's tickets and
+        // class just as at a post, since either may have run out while he waited.
+        let c = self.s.character.get(who).ok_or(RuleError::StaleHandle)?;
+        let human = c.human;
+        if human {
+            let Some(class) = c.class_name else { return Ok(false) };
+            if self.s.battle.over || self.s.battle.reinforcements.at(c.team) == Some(0.)
+                || self.waves.as_ref().is_some_and(|waves| !waves.can_choose(self.s, team, class, who, self.personal)) {
+                return Ok(false);
+            }
+        } else if self.waves.as_ref().is_some_and(|waves| !waves.can_spawn_scripted(self.s, team, pick)) {
             return Ok(false);
         }
-        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.spawn_scripted(self.s, who, point, pick)
+        let spawned = self.world.rule_objects().ok_or(RuleError::NotAvailable)?.spawn_scripted(self.s, who, point, pick)?;
+        if human && spawned {
+            if let Some(waves) = &mut self.waves { waves.forget(who); }
+        }
+        Ok(spawned)
     }
     fn pilot_craft(&mut self, who: Ref<Character>) -> Option<(u32, u32, bool)> {
         self.world.rule_objects()?.pilot_craft(self.s, who)

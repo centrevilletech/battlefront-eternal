@@ -1249,6 +1249,7 @@ pub fn with_ai_settings(query: &str, config: &ServerConfig) -> String {
     }
     let (time, limit, reinforcements) = match mode {
         Some("con" | "conquest") => (rules.conquest_timer, None, rules.conquest_reinforcements.filter(|pct| *pct != 100)),
+        None => (None, None, rules.conquest_reinforcements.filter(|pct| *pct != 100)),
         Some("ctf" | "1flag") => (rules.ctf_timer, rules.ctf_score, None),
         Some("eli") => (None, rules.hero_assault_score, None),
         Some("xl") => (None, rules.xl_score, None),
@@ -1705,6 +1706,16 @@ impl ServerConfig {
         check_content_held(&self.data, &self.mods_path(), &self.rotation, &self.ai, self.gate)
     }
 
+    /// [`Self::check_held`] of the first battle alone: a later entry that broke is found when its
+    /// own turn comes, and does not keep this one from being played.
+    pub fn check_first_held(&self) -> Result<(CheckedContent, Option<bfe_content::mods::OverlayHold>), String> {
+        let first = self.rotation.iter().take(1).cloned().collect();
+        let alone = Self { rotation: first, scenarios: Default::default(), ..self.clone() };
+        let (mut checked, hold) = alone.check_held()?;
+        checked.rotation = self.rotation.iter().map(|entry| played_entry(&self.data, entry)).collect();
+        Ok((checked, hold))
+    }
+
     /// Whether this server can play `entry` now, checked as the start of its battle checks it.
     pub fn check_entry(&self, entry: &str) -> Result<(), String> {
         if !valid_playlist_entry(entry) {
@@ -2019,13 +2030,14 @@ mod tests {
         }})).unwrap();
         assert_eq!(ServerConfig::from_json_value(&config.to_json_value()).unwrap().mode_rules, config.mode_rules);
         let q = |query: &str| with_ai_settings(query, &config);
-        assert_eq!(q("?map=nab2&side=rep&ai=enhanced&seed=1"), "?map=nab2&side=rep&ai=enhanced&seed=1&bots=12");
+        assert_eq!(q("?map=nab2&side=rep&ai=enhanced&seed=1"), "?map=nab2&side=rep&ai=enhanced&seed=1&bots=12&reinf=150");
         assert_eq!(q("?map=swbf2/kas2&side=rep&ai=enhanced&seed=1&mode=con"), "?map=swbf2/kas2&side=rep&ai=enhanced&seed=1&mode=con&bots=20&time=15&reinf=150");
         assert_eq!(q("?map=swbf2/spa6&side=rep&ai=enhanced&seed=1&mode=ass"), "?map=swbf2/spa6&side=rep&ai=enhanced&seed=1&mode=ass&bots=12&limit=250");
         assert_eq!(q("?map=swbf2/geo1&side=rep&ai=enhanced&seed=1&mode=hunt"), "?map=swbf2/geo1&side=rep&ai=enhanced&seed=1&mode=hunt&bots=12&time=5&limit=40");
         assert_eq!(q("?map=swbf2/tat2&side=all&ai=enhanced&seed=1&mode=eli"), "?map=swbf2/tat2&side=all&ai=enhanced&seed=1&mode=eli&bots=12");
-        // The battle's own count (100 %) writes nothing; a bad value is refused.
+        // The battle's own count (100 %) writes nothing in either game; a bad value is refused.
         let own = ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"conquestReinforcements": 100}})).unwrap();
+        assert_eq!(with_ai_settings("?map=nab2&side=rep&ai=enhanced&seed=1", &own), "?map=nab2&side=rep&ai=enhanced&seed=1");
         assert_eq!(with_ai_settings("?map=swbf2/kas2&mode=con", &own), "?map=swbf2/kas2&mode=con");
         assert!(ServerConfig::from_json_value(&serde_json::json!({"modeRules": {"huntScore": 0}})).is_err());
         assert!(ServerConfig::from_json_value(&serde_json::json!({"modeRules": 3})).is_err());

@@ -264,7 +264,7 @@ pub(crate) fn spawned(
     character: Ref<Character>,
     unit: Ref<Unit>,
     class: StrId,
-    post: StrId,
+    post: Option<StrId>,
 ) {
     let connections = w.battle.connections.as_mut();
     let Some(entry) = connections.and_then(|s| s.rows.get_mut(character.slot as usize)?.as_mut()) else {
@@ -275,7 +275,7 @@ pub(crate) fn spawned(
     };
     entry.view.unit = Some(unit);
     entry.view.class_name = Some(class);
-    entry.view.post = Some(post);
+    if post.is_some() { entry.view.post = post; }
     entry.view.phase = HumanPhase::Alive;
     entry.view.dead_time = 0.;
     entry.view.spawned_once = true;

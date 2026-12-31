@@ -150,6 +150,10 @@ pub(in crate::app::battle) fn phase(
     }
 }
 
+/// The shortest wait for an online server's next battle that leaves the statistics time enough
+/// after the game's own 8.6 s of result.
+const FULL_RESULT_WAIT_MS: f64 = 20_000.;
+
 /// The end display of a decided battle: the player's result and the seconds since the battle tick
 /// `decided` (the earliest one that showed the result) at `fraction` of the next tick.
 pub(in crate::app::battle) fn end_show(
@@ -169,7 +173,8 @@ pub(in crate::app::battle) fn end_show(
     };
     let fraction = if fraction.is_finite() { fraction.clamp(0., 1.) } else { 0. };
     let age = (observed.tick.saturating_sub(decided) as f32 + fraction) / 60.;
-    Some(EndShow { won, age })
+    let short = receiver.next_match.as_ref().is_some_and(|next| next.wait < FULL_RESULT_WAIT_MS);
+    Some(EndShow { won, age, short })
 }
 
 fn audience(team: Option<i32>) -> Audience {

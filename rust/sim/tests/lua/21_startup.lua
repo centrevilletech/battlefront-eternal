@@ -13,6 +13,6 @@ function ScriptPostLoad()
     if count == 2 or count == 16 then
         SetTeamPoints(1, 3)
         MissionVictory(1)
-        error("attendance list closed")
+        while true do end
     end
 end

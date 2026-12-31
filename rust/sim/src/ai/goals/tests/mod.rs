@@ -9,6 +9,7 @@ use crate::ai::control::goal_orders::{free_for_posts, is_goal_base, publish_base
 use crate::ai::nav::math::Vec3;
 
 pub(crate) mod arena;
+mod assault;
 mod bits;
 mod cost;
 mod disposal;

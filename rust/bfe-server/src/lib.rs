@@ -34,6 +34,7 @@ pub mod local_moderation;
 mod replay;
 pub mod master_client;
 pub mod net_metrics;
+pub mod next_battle;
 pub mod network_contract;
 pub mod notices;
 pub mod online_server;

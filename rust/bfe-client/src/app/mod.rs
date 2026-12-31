@@ -66,6 +66,7 @@ mod slint_mp;
 mod slint_mods;
 mod mods_manager;
 mod moved;
+mod next_battle;
 mod renderer_restart;
 pub mod script;
 pub mod settings;

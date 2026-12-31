@@ -88,10 +88,29 @@ pub struct Bots {
     /// default, is none, and is left out of a written record so one stays as it was.
     #[serde(default, skip_serializing_if = "no_spawn_protection")]
     pub spawn_protection: u8,
+    /// A Conquest battle's starting reinforcements as a percentage of the map's
+    /// own count (1..=1000). `None` (and 100%) keeps the map's authored count
+    /// and is omitted when serialized so default records stay identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reinforcement_percent: Option<u32>,
 }
 fn no_spawn_protection(seconds: &u8) -> bool { *seconds == 0 }
+/// Normalizes a Conquest reinforcement percentage: values outside 1..=1000 or
+/// equal to the default 100% map to `None`.
+pub fn normalize_reinforcement_percent(percent: Option<u32>) -> Option<u32> {
+    percent.filter(|pct| (1..=1000).contains(pct) && *pct != 100)
+}
 impl Default for Bots {
-    fn default() -> Self { Self { fielded: true, tier: 2, scale_percent: 100, friendly_fire: true, spawn_protection: 0 } }
+    fn default() -> Self {
+        Self {
+            fielded: true,
+            tier: 2,
+            scale_percent: 100,
+            friendly_fire: true,
+            spawn_protection: 0,
+            reinforcement_percent: None,
+        }
+    }
 }
 impl Bots {
     /// SetUnitCount's multiplier: none at all when no bots are fielded.
@@ -106,7 +125,14 @@ impl Bots {
     pub fn read(mode: &str, difficulty: &str, size: &str) -> Self {
         let tier = match difficulty.to_ascii_lowercase().as_str() { "easy" => 1, "hard" => 3, _ => 2 };
         let scale_percent = match size { "large" => 75, "small" => 50, _ => 100 };
-        Self { fielded: mode != "off", tier, scale_percent, friendly_fire: true, spawn_protection: 0 }
+        Self {
+            fielded: mode != "off",
+            tier,
+            scale_percent,
+            friendly_fire: true,
+            spawn_protection: 0,
+            reinforcement_percent: None,
+        }
     }
 }
 /// Whether a battle's query names one whose parked craft stop rounds where they are drawn: its bots

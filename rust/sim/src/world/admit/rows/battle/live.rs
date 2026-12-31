@@ -185,9 +185,23 @@ fn side_definitions(cx: &Cx) -> Vec<Value> {
 /// the store when no earlier owner wrote them. The roster's Characters
 /// stay what the AI's construction committed.
 fn ensure_battle(world: &mut World, cx: &Cx) -> Result<(), AdmitError> {
-    if !world.sim.store.battle.team_ids.is_empty() { return Ok(()); }
-    let characters = world.sim.store.battle.characters.clone();
-    world.sim.store.battle = super::initial(cx.battle, characters)?;
+    let percent = (cx.battle.family == bfe_family::GameFamily::Swbf1)
+        .then_some(cx.options.bots.reinforcement_percent)
+        .flatten();
+    if world.sim.store.battle.team_ids.is_empty() {
+        let characters = world.sim.store.battle.characters.clone();
+        world.sim.store.battle = super::initial_with_percent(cx.battle, characters, percent)?;
+    }
+    if percent.is_some() {
+        for team in [1usize, 2] {
+            if let (Some(count), Some(slot)) = (
+                world.sim.store.battle.reinforcements.at(team as f64),
+                world.sim.store.spawning.teams.get_mut(team),
+            ) {
+                slot.tickets = count;
+            }
+        }
+    }
     Ok(())
 }
 

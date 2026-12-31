@@ -687,7 +687,11 @@ pub(super) fn sync(
     let table = model.page == BoardPage::Table;
     let done = end && table;
     bm.set_score_show_left_foot(!done || port.can_restart());
-    bm.set_score_left_foot_label(if done {
+    let next = port.next().filter(|_| end);
+    super::slint_battle::set_next_status(&bm, next);
+    bm.set_score_left_foot_label(if let Some(next) = next.filter(|_| done) {
+        next.label.as_str().into()
+    } else if done {
         art.word("ifs.stats.done", "Done")
     } else {
         art.word("common.back", "Back")

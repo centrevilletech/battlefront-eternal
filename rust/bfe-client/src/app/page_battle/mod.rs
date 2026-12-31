@@ -229,35 +229,80 @@ impl PageBattle {
     /// The map is drawn as the selected team sees it. These UI relations
     /// are refreshed from authority facts before the next ordinary HUD frame.
     pub fn map_team(hud: &mut bfe_render::hud_model::HudModel, team: u8) {
+        let locals: [bool; bfe_render::hud_model::MAX_TEAMS] = std::array::from_fn(|other| {
+            hud.input[bfe_render::hud_model::TEAMS
+                + other * bfe_render::hud_model::layout::HudTeam::WORDS
+                + bfe_render::hud_model::layout::HudTeam::LOCALS]
+                != 0.
+        });
+        Self::map_team_with(
+            hud,
+            team,
+            |other| {
+                if other == 0 || (other != usize::from(team) && locals.get(other).copied().unwrap_or(false)) {
+                    0.
+                } else if other == usize::from(team) {
+                    1.
+                } else {
+                    -1.
+                }
+            },
+            |other| {
+                if other == 0 {
+                    0.
+                } else if other != usize::from(team) && locals.get(other).copied().unwrap_or(false) {
+                    3.
+                } else if other == usize::from(team) {
+                    1.
+                } else {
+                    2.
+                }
+            },
+        );
+    }
+
+    /// Rewrites the HUD model's team and post relations for `team` on the selection map:
+    /// `signed` supplies the radar's signed team relation (+1 friend, 0 neutral, -1 enemy),
+    /// while `color` supplies the post color code (0 neutral, 1 friendly, 2 enemy, 3 locals).
+    pub fn map_team_with(
+        hud: &mut bfe_render::hud_model::HudModel,
+        team: u8,
+        signed: impl Fn(usize) -> f64,
+        color: impl Fn(usize) -> f64,
+    ) {
         use bfe_render::hud_model::{
             layout::{HudFrame as H, HudPost as P, HudPostCount as PC, HudTeam as T},
             MAX_POSTS, MAX_TEAMS, POSTS, TEAMS,
         };
         let input = &mut hud.input;
         input[H::VIEWER_TEAM] = team as f64;
-        // The HUD's relation words are 0 neutral, 1 friendly and 2 enemy (radar.rs color_relation); the
-        // map icons are tinted by index, so an enemy post must read 2 to come out red.
-        let relation = |other: f64| {
-            if other == 0. {
-                0.
-            } else if other == team as f64 {
-                1.
-            } else {
-                2.
-            }
-        };
         for other in 0..MAX_TEAMS {
-            input[TEAMS + other * T::WORDS + T::RELATION] = relation(other as f64);
+            input[TEAMS + other * T::WORDS + T::RELATION] = signed(other);
         }
         for index in 0..(input[H::POSTS] as usize).min(MAX_POSTS) {
             let at = POSTS + index * P::WORDS;
-            input[at + P::RELATION] = relation(input[at + P::TEAM]);
-            input[at + P::TOWARD_RELATION] = relation(input[at + P::TOWARD]);
+            input[at + P::RELATION] = color(input[at + P::TEAM] as usize);
+            input[at + P::TOWARD_RELATION] = color(input[at + P::TOWARD] as usize);
             let first = input[at + P::COUNTS] as usize;
             for i in 0..(input[at + P::COUNTS_LENGTH] as usize).min(MAX_TEAMS) {
                 let at = first + i * PC::WORDS;
-                input[at + PC::RELATION] = relation(input[at + PC::TEAM]);
+                input[at + PC::RELATION] = color(input[at + PC::TEAM] as usize);
             }
+        }
+    }
+
+    /// RGB color for a command post hologram pin on the selection map.
+    pub fn pin_color(swbf2: bool, owner: u8, team: u8) -> [f64; 3] {
+        if owner == team {
+            if swbf2 {
+                [1. / 255., 86. / 255., 213. / 255.]
+            } else {
+                [32. / 255., 223. / 255., 32. / 255.]
+            }
+        } else if owner == 0 {
+            [192. / 255., 192. / 255., 192. / 255.]
+        } else {
+            [223. / 255., 32. / 255., 32. / 255.]
         }
     }
     pub fn turned(&self) -> bool {
@@ -686,15 +731,8 @@ impl PageBattle {
                 scale: self.map_metrics.pin_scale,
                 picked,
                 wave: self.pin_waves[index],
-                // The HUD's relation colours (GREEN, RED, LIGHT_GRAY), as the pins take
-                // them from hud.postColor.
-                color: if own {
-                    [32. / 255., 223. / 255., 32. / 255.]
-                } else if post.owner == 0 {
-                    [192. / 255., 192. / 255., 192. / 255.]
-                } else {
-                    [223. / 255., 32. / 255., 32. / 255.]
-                },
+                // Friendly blue in Battlefront II, green in Battlefront (2004); red for enemies, gray for neutral.
+                color: Self::pin_color(!self.room, post.owner, model.team),
             });
         }
         gpu.map(
@@ -781,5 +819,82 @@ mod tests {
         assert!(!super::page_view("eternal", "classic"));
         assert!(super::page_view("classic", "page"));
         assert!(!super::page_view("eternal", "unknown"));
+    }
+
+    #[test]
+    fn selection_map_team_relations_and_pin_colors_match_each_game() {
+        use bfe_render::hud_model::{
+            layout::{HudFrame as H, HudPost as P, HudTeam as T, HudUnit as U},
+            HudModel, BLUE, GREEN, POSTS, RED, TEAMS, UNITS, YELLOW,
+        };
+        let mut hud = HudModel::new();
+        hud.friendly_blue = true;
+        for (id, asset) in hud.assets.iter_mut().enumerate() {
+            asset.texture = id as i32;
+            asset.ready = true;
+            asset.width = 32.;
+            asset.height = 32.;
+        }
+        hud.input[H::HEIGHT] = 768.;
+        hud.input[H::MAP] = 1.;
+        hud.input[H::MAP_HALF] = 100.;
+        hud.input[H::MAP_SCALE] = 2.5;
+        hud.input[H::MAP_IMAGE] = 40.;
+        hud.input[H::HAS_VIEWER] = 1.;
+        hud.input[H::HAS_CONTROL] = 1.;
+        hud.input[H::CONTROL_SCAN] = 100.;
+        hud.input[TEAMS + 3 * T::WORDS + T::LOCALS] = 1.;
+        for (slot, team) in [(0, 1.), (1, 2.), (2, 3.)] {
+            let o = UNITS + slot * U::WORDS;
+            hud.input[o + U::ID] = (slot + 1) as f64;
+            hud.input[o + U::GENERATION] = 1.;
+            hud.input[o + U::TEAM] = team;
+            hud.input[o + U::ALIVE] = 1.;
+            hud.input[o + U::HAS_POSITION] = 1.;
+            hud.input[o + U::SOLDIER] = 1.;
+            hud.input[o + U::HAS_MAP_TEXTURE] = 1.;
+            hud.input[o + U::TEXTURE] = 50. + slot as f64;
+            hud.input[o + U::SCALE] = 1.;
+            hud.input[o + U::X] = 10. * (slot as f64 + 1.);
+            hud.input[o + U::VISUAL_X] = 10. * (slot as f64 + 1.);
+            hud.input[TEAMS + team as usize * T::WORDS + T::TICKETS] = 100.;
+            hud.input[TEAMS + team as usize * T::WORDS + T::LIVING] = f64::NAN;
+        }
+        hud.input[H::UNITS] = 3.;
+        for (idx, team) in [1., 2., 0.].into_iter().enumerate() {
+            let o = POSTS + idx * P::WORDS;
+            hud.input[o + P::MAPPED] = 1.;
+            hud.input[o + P::ACTIVE] = 1.;
+            hud.input[o + P::TEAM] = team;
+        }
+        hud.input[H::POSTS] = 3.;
+        for viewer in [1u8, 2u8] {
+            super::PageBattle::map_team(&mut hud, viewer);
+            let enemy = if viewer == 1 { 2 } else { 1 };
+            // Radar reads signed relations (+1 friend, -1 enemy, 0 neutral); writing 2 would mark enemies friendly.
+            assert_eq!(hud.input[TEAMS + usize::from(viewer) * T::WORDS + T::RELATION], 1.);
+            assert_eq!(hud.input[TEAMS + enemy * T::WORDS + T::RELATION], -1.);
+            assert_eq!(hud.input[TEAMS + 3 * T::WORDS + T::RELATION], 0.);
+            assert_eq!(hud.input[POSTS + (usize::from(viewer) - 1) * P::WORDS + P::RELATION], 1.);
+            assert_eq!(hud.input[POSTS + (enemy - 1) * P::WORDS + P::RELATION], 2.);
+            assert_eq!(hud.input[POSTS + 2 * P::WORDS + P::RELATION], 0.);
+            hud.input[H::LAYER] = 1.;
+            hud.input[H::SPAWN_MAP] = 1.;
+            hud.update();
+            hud.build(0);
+            let tint = |tex: u32| {
+                let d = hud.batch.draws.iter().find(|d| d.texture == tex).unwrap();
+                let q = d.first / 6;
+                [hud.batch.tint[q * 16], hud.batch.tint[q * 16 + 1], hud.batch.tint[q * 16 + 2], hud.batch.tint[q * 16 + 3]]
+            };
+            let (ally_tex, foe_tex) = if viewer == 1 { (50, 51) } else { (51, 50) };
+            assert_eq!(tint(ally_tex), BLUE.map(|v| v as f32));
+            assert_eq!(tint(foe_tex), RED.map(|v| v as f32));
+            assert_eq!(tint(52), YELLOW.map(|v| v as f32));
+        }
+        assert_eq!(super::PageBattle::pin_color(true, 2, 2), [BLUE[0], BLUE[1], BLUE[2]]);
+        assert_eq!(super::PageBattle::pin_color(false, 2, 2), [GREEN[0], GREEN[1], GREEN[2]]);
+        assert_eq!(super::PageBattle::pin_color(true, 1, 2), [RED[0], RED[1], RED[2]]);
+        assert_eq!(super::PageBattle::pin_color(true, 0, 2), [192. / 255.; 3]);
     }
 }

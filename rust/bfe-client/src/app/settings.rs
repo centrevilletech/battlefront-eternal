@@ -249,6 +249,8 @@ pub enum CareerRecord {
     /// Not added: no frame has shown the local player with a medal yet.
     #[default]
     Pending,
+    /// Fake Console supplies were requested. This match never writes medals.
+    Assisted,
     /// Added; the profile not yet written (tried again after `wait` frames).
     Unsaved { wait: u16 },
     Saved,
