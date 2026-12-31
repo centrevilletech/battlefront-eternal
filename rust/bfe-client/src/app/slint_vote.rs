@@ -87,8 +87,9 @@ impl VoteUi {
             if offer.refreshes != 0 {
                 button(
                     OTHER,
+                    // Keep the count and its word together when the label wraps.
                     format!(
-                        "{} ({} {})",
+                        "{} ({}\u{a0}{})",
                         caption("Other Scenarios"),
                         offer.refreshes,
                         caption("left")

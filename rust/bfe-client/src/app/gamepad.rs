@@ -108,14 +108,20 @@ impl Key {
         })
     }
 
-    // Start and South both mean Enter in a menu. Only the confirm
-    // button is a vote. The shoulders remain scoreboard controls.
-    fn vote_key(self) -> Option<&'static str> {
+    // Start and South both mean Enter in a menu. Only the confirm button is a
+    // vote. West, which neither game's results use, turns between the ballot and
+    // the results. Every other button belongs to the results when they show.
+    fn vote_key(self) -> &'static str {
         match self {
-            Self::South => Some("PadConfirm"),
-            Self::Start => Some("PadStart"),
-            Self::North | Self::East | Self::Back | Self::Up | Self::Down | Self::Left | Self::Right => self.menu(),
-            _ => None,
+            Self::South => "PadConfirm",
+            Self::Start => "PadStart",
+            Self::West => "KeyV",
+            Self::East | Self::Back => "Escape",
+            Self::Up => "ArrowUp",
+            Self::Down => "ArrowDown",
+            Self::Left => "ArrowLeft",
+            Self::Right => "ArrowRight",
+            _ => "PadOther",
         }
     }
 
@@ -1082,11 +1088,9 @@ impl StandaloneWindowApp {
             return;
         }
         if !(down && self.pad.pointer && menu_key == Key::South) {
-            if let Some(code) = menu_key.vote_key() {
-                if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, code, down)) {
-                    self.pad.pointer = false;
-                    return;
-                }
+            if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, menu_key.vote_key(), down)) {
+                self.pad.pointer = false;
+                return;
             }
         }
         if down && key == Key::Start && self.pad_can_edit() && !self.pad_theme_open() {
@@ -1677,7 +1681,7 @@ impl StandaloneWindowApp {
         if self.pad.last_hint != Some(stamp) {
             ui.controller_confirm(a);
             slint::ComponentHandle::global::<super::slint_ui::VoteModel>(&ui.root)
-                .set_pad_toggle(settings::glyph(Key::North, self.pad.face()).into());
+                .set_pad_toggle(settings::glyph(Key::West, self.pad.face()).into());
             ui.controller_back(b);
             let start = settings::glyph(Key::Start, self.pad.face());
             let shoulder = settings::glyph(Key::Rb, self.pad.face());
@@ -1788,11 +1792,34 @@ mod tests {
     #[test]
     fn vote_uses_the_confirm_button_but_never_start_or_shoulder_shortcuts() {
         assert_eq!(Key::Start.menu(), Some("Enter"));
-        assert_eq!(Key::Start.vote_key(), Some("PadStart"));
-        assert_eq!(Key::South.vote_key(), Some("PadConfirm"));
-        assert_eq!(Key::North.vote_key(), Some("Tab"));
-        assert_eq!(Key::Rb.vote_key(), None);
-        assert_eq!(Key::Lb.vote_key(), None);
+        assert_eq!(Key::Start.vote_key(), "PadStart");
+        assert_eq!(Key::South.vote_key(), "PadConfirm");
+        for (key, code) in [(Key::Up, "ArrowUp"), (Key::Down, "ArrowDown"), (Key::Left, "ArrowLeft"), (Key::Right, "ArrowRight")] {
+            assert_eq!(key.vote_key(), code);
+        }
+        for key in [Key::North, Key::Lb, Key::Rb, Key::Lt, Key::Rt, Key::Ls, Key::Rs] {
+            assert_eq!(key.vote_key(), "PadOther", "{key:?}");
+        }
+    }
+
+    // The results keep the top face button (Details in the 2004 game) and West, which
+    // they leave unused, returns to the ballot, with either MENU CONFIRM choice.
+    #[test]
+    fn vote_returns_on_its_own_button_and_leaves_details_to_the_results() {
+        for swap in [false, true] {
+            assert_eq!(menu_key_for(Key::North, swap).vote_key(), "PadOther");
+            assert_eq!(menu_key_for(Key::West, swap).vote_key(), "KeyV");
+            let toggles = [Key::South, Key::East, Key::West, Key::North]
+                .into_iter().filter(|&key| menu_key_for(key, swap).vote_key() == "KeyV").count();
+            assert_eq!(toggles, 1);
+        }
+        for (face, back, details) in [
+            (Face::Xbox, "X", "Y"), (Face::PlayStation, "□", "△"),
+            (Face::Nintendo, "Y", "X"), (Face::Generic, "West", "North"),
+        ] {
+            assert_eq!(settings::glyph(Key::West, face), back);
+            assert_eq!(settings::glyph(Key::North, face), details);
+        }
     }
 
     #[test]

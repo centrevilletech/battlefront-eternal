@@ -15,11 +15,45 @@ export global VoteModel {
     in property <int> seconds;
     in property <int> ballot;
     in property <int> cursor;
-    in property <string> pad-toggle: "Y";
+    in property <string> pad-toggle: "X";
     in property <int> recorded: -1;
     in property <[VoteCard]> cards;
     in property <[VoteButton]> buttons;
     callback activate(int, int);
+}
+
+// Text that is measured before it is drawn. It takes a second line, then a
+// smaller size, before anything is replaced by an ellipsis.
+component FitText inherits Rectangle {
+    in property <string> text;
+    in property <color> ink: Theme.bfe-text;
+    in property <int> weight: 600;
+    in property <length> tracking: 0px;
+    in property <TextHorizontalAlignment> align: left;
+    // The size asked for, and the largest it can be in this place.
+    in property <length> size;
+    in property <length> largest: self.size;
+    in property <int> most-lines: 1;
+    out property <int> lines: root.most-lines > 1 && root.wide-at(root.largest) > root.width * 0.97 ? 2 : 1;
+    // Two lines never fill completely: a word can move to the second one.
+    property <float> room: root.lines > 1 ? 1.6 : 0.97;
+    property <length> fitted: min(root.size, max(8px, root.size * (root.width * root.room / max(1px, root.wide-at(root.size)))));
+    pure function wide-at(size: length) -> length { return ruler.preferred-width * (size / 20px); }
+    ruler := PageText {
+        visible: false;
+        text: root.text; font-size: 20px; font-weight: root.weight;
+        letter-spacing: root.size > 0px ? root.tracking * (20px / root.size) : 0px;
+    }
+    PageText {
+        width: root.width; height: root.height;
+        text: root.text; color: root.ink; font-weight: root.weight;
+        font-size: root.fitted; letter-spacing: root.tracking;
+        horizontal-alignment: root.align;
+        wrap: root.lines > 1 ? word-wrap : no-wrap;
+        // Slightly under half the height, so rounding never drops the second line.
+        line-height-factor: root.lines > 1 ? min(1, root.height * 0.485 / (root.fitted * Theme.font-natural-line)) : 1;
+        overflow: elide;
+    }
 }
 
 // Used both in the playlist editor and on the end table. Keep the text
@@ -41,11 +75,13 @@ export component ScenarioCard inherits Rectangle {
     border-width: root.focused ? 3px : 1px;
     border-color: root.focused ? Theme.bfe-value-focus : Theme.bfe-panel-border.color;
     property <length> inset: min(Theme.label-inset, self.width * 0.035);
-    // Give long names a second line on narrow cards, borrowing that space
-    // from the picture. Keep the rule and host label in their own rows.
-    property <bool> wide-title: self.width < Theme.label-font-size * 28;
-    property <length> line-h: min((self.height - 10px) / (self.wide-title ? 6 : 5), Theme.label-font-size * 1.4);
-    property <length> picture-h: max(0px, self.height - (self.wide-title ? 5 : 4) * self.line-h - 9px);
+    // Long names, rules and labels each take a second line, borrowing that
+    // space from the picture. Lines get smaller only once the picture is gone.
+    property <length> top-line: Theme.label-font-size * 1.4;
+    property <int> strip: root.votes >= 0 ? 1 : 0;
+    property <int> text-lines: title-text.lines + battle-text.lines + rule-text.lines + label-text.lines;
+    property <length> line-h: min((self.height - 10px) / max(5, root.text-lines + root.strip), root.top-line);
+    property <length> picture-h: max(0px, self.height - root.text-lines * root.line-h - 9px);
     if root.has-picture: Image {
         x: 3px; y: 3px; width: parent.width - 6px; height: root.picture-h;
         source: root.picture;
@@ -61,32 +97,47 @@ export component ScenarioCard inherits Rectangle {
     if root.votes >= 0: Rectangle {
         x: 3px; y: 3px; width: parent.width - 6px; height: root.line-h;
         background: root.recorded ? Theme.bfe-accent-fill : #070d19e6;
-        PageText {
+        FitText {
             x: root.inset; width: parent.width * 0.61 - self.x; height: parent.height;
-            font-size: min(root.line-h * 0.68, parent.width / 15); letter-spacing: 0px;
-            color: root.recorded ? Theme.bfe-accent-ink : Theme.bfe-text;
+            size: min(root.line-h * 0.68, parent.width / 15); weight: 700;
+            ink: root.recorded ? Theme.bfe-accent-ink : Theme.bfe-text;
             text: root.number + (root.recorded ? "   " + Theme.localized("YOUR VOTE") : "");
-            overflow: elide;
         }
-        PageText {
+        FitText {
             x: parent.width * 0.61; width: parent.width - self.x - root.inset; height: parent.height;
-            font-size: min(root.line-h * 0.68, parent.width / 15); letter-spacing: 0px;
-            horizontal-alignment: right; overflow: elide;
-            color: root.recorded ? Theme.bfe-accent-ink : Theme.bfe-text;
+            size: min(root.line-h * 0.68, parent.width / 15); weight: 700;
+            align: right;
+            ink: root.recorded ? Theme.bfe-accent-ink : Theme.bfe-text;
             text: root.votes + " " + Theme.localized(root.votes == 1 ? "vote" : "votes");
         }
     }
-    for line[i] in [root.title, root.battle, root.rule, root.label]: PageText {
+    title-text := FitText {
         x: root.inset; width: parent.width - 2 * self.x;
-        y: root.picture-h + 5px + (i + (i > 0 && root.wide-title ? 1 : 0)) * root.line-h;
-        height: i == 0 && root.wide-title ? 2 * root.line-h : root.line-h;
-        wrap: i == 0 && root.wide-title ? word-wrap : no-wrap;
-        font-size: min(root.line-h * (i == 0 ? 0.8 : 0.7), parent.width / (i == 0 ? 14 : 17));
-        font-weight: i == 0 ? 800 : 600; letter-spacing: 0px;
-        color: i == 2 ? Theme.bfe-note : i == 3 ? Theme.bfe-text-dim : Theme.bfe-text;
-        horizontal-alignment: left;
-        overflow: elide;
-        text: line;
+        y: root.picture-h + 5px; height: self.lines * root.line-h;
+        size: min(root.line-h * 0.8, parent.width / 14); largest: min(root.top-line * 0.8, parent.width / 14);
+        most-lines: 2; weight: 800;
+        text: root.title;
+    }
+    battle-text := FitText {
+        x: root.inset; width: parent.width - 2 * self.x;
+        y: title-text.y + title-text.height; height: self.lines * root.line-h;
+        size: min(root.line-h * 0.7, parent.width / 17); largest: min(root.top-line * 0.7, parent.width / 17);
+        most-lines: 2;
+        text: root.battle;
+    }
+    rule-text := FitText {
+        x: root.inset; width: parent.width - 2 * self.x;
+        y: battle-text.y + battle-text.height; height: self.lines * root.line-h;
+        size: battle-text.size; largest: battle-text.largest;
+        most-lines: 2; ink: Theme.bfe-note;
+        text: root.rule;
+    }
+    label-text := FitText {
+        x: root.inset; width: parent.width - 2 * self.x;
+        y: rule-text.y + rule-text.height; height: self.lines * root.line-h;
+        size: battle-text.size; largest: battle-text.largest;
+        most-lines: 2; ink: Theme.bfe-text-dim;
+        text: root.label;
     }
 }
 
@@ -120,10 +171,9 @@ export component VotePanel inherits Rectangle {
     if !VoteModel.scores: Rectangle {
         background: transparent;
         TouchArea {}
-        PageText {
+        FitText {
             x: root.edge; y: 0px; height: root.height * 0.11; width: root.span * 0.83;
-            font-size: min(root.line * 1.32, root.span / 21); letter-spacing: 1px; font-weight: 800;
-            color: Theme.bfe-text; overflow: elide;
+            size: min(root.line * 1.32, root.span / 21); tracking: 1px; weight: 800;
             text: Theme.localized(VoteModel.won ? "NEXT BATTLE" : "Vote for next map");
         }
         if !VoteModel.won: PageText {
@@ -156,18 +206,18 @@ export component VotePanel inherits Rectangle {
             background: self.recorded ? Theme.bfe-accent-fill : Theme.bfe-panel-bg;
             border-width: self.focused ? 3px : 1px;
             border-color: self.focused ? Theme.bfe-value-focus : Theme.bfe-panel-border.color;
-            PageText {
+            FitText {
                 x: 4px; width: parent.width - 8px; height: button.votes < 0 && !parent.recorded ? parent.height : parent.height * 0.62;
-                font-size: min(root.line * 0.66, root.span / 59);
-                color: parent.recorded ? Theme.bfe-accent-ink : Theme.bfe-text;
-                horizontal-alignment: center; letter-spacing: 0px; wrap: word-wrap; overflow: elide;
+                size: min(root.line * 0.66, root.span / 59); most-lines: 2; weight: 700;
+                ink: parent.recorded ? Theme.bfe-accent-ink : Theme.bfe-text;
+                align: center;
                 text: button.label;
             }
-            PageText {
+            FitText {
                 x: 4px; width: parent.width - 8px; y: parent.height * 0.57; height: parent.height * 0.39;
-                color: parent.recorded ? Theme.bfe-accent-ink : Theme.bfe-text-dim;
-                horizontal-alignment: center; letter-spacing: 0px;
-                font-size: min(root.line * 0.56, root.span / 67); overflow: elide;
+                ink: parent.recorded ? Theme.bfe-accent-ink : Theme.bfe-text-dim;
+                align: center; weight: 700;
+                size: min(root.line * 0.56, root.span / 67);
                 text: (parent.recorded ? Theme.localized("YOUR VOTE") + "  " : "")
                     + (button.votes < 0 ? "" : button.votes + " " + Theme.localized(button.votes == 1 ? "vote" : "votes"));
             }
@@ -177,14 +227,14 @@ export component VotePanel inherits Rectangle {
                 accessible-label: button.label + (button.votes >= 0 ? " " + button.votes : "") + (parent.recorded ? " " + Theme.localized("YOUR VOTE") : "");
             }
         }
-        if !VoteModel.won: PageText {
+        if !VoteModel.won: FitText {
             x: root.edge; y: root.height * 0.925; height: root.height * 0.07; width: root.span;
-            color: Theme.bfe-text-dim; letter-spacing: 0px; horizontal-alignment: center;
-            font-size: min(root.line * 0.62, root.span / 46); overflow: elide;
+            ink: Theme.bfe-text-dim; align: center; weight: 700;
+            size: min(root.line * 0.62, root.span / 46);
             text: VoteModel.failed ? Theme.localized("Vote not sent. Try again.") :
                 Theme.controller-confirm == ""
                     ? Theme.localized("Arrows") + "   " + Theme.localized("Move")
-                        + "       Enter   " + Theme.localized("Vote") + "       Tab   " + Theme.localized("Scoreboard")
+                        + "       Enter   " + Theme.localized("Vote") + "       V   " + Theme.localized("Scoreboard")
                     : "D-pad   " + Theme.localized("Move") + "       " + Theme.controller-confirm + "   " + Theme.localized("Vote")
                         + "       " + VoteModel.pad-toggle + "   " + Theme.localized("Scoreboard");
         }
@@ -192,11 +242,12 @@ export component VotePanel inherits Rectangle {
     if VoteModel.scores: Rectangle {
         x: 0px; y: 0px; width: root.width * 0.33; height: root.height * 0.075;
         background: Theme.bfe-accent-fill;
-        PageText {
-            color: Theme.bfe-accent-ink; letter-spacing: 0px;
-            font-size: min(root.line * 0.67, parent.width / 19); horizontal-alignment: center;
-            text: Theme.localized(VoteModel.won ? "NEXT BATTLE" : "Vote for next map") + "   [" + (Theme.controller-confirm == "" ? "Tab" : VoteModel.pad-toggle) + "]" + (VoteModel.won ? "" : "   " + VoteModel.seconds + "s");
-            overflow: elide;
+        // The table keeps its own keys, Tab and the top face button included.
+        FitText {
+            x: 4px; width: parent.width - 8px; height: parent.height;
+            ink: Theme.bfe-accent-ink; align: center; weight: 700;
+            size: min(root.line * 0.67, parent.width / 19);
+            text: Theme.localized(VoteModel.won ? "NEXT BATTLE" : "Vote for next map") + "   [" + (Theme.controller-confirm == "" ? "V" : VoteModel.pad-toggle) + "]" + (VoteModel.won ? "" : "   " + VoteModel.seconds + "s");
         }
         VoteTarget { slot: 10; accessible-label: Theme.localized("Vote for next map"); }
     }

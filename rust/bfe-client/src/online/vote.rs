@@ -205,7 +205,9 @@ impl Ballot {
             self.activate(self.set, slot, endpoint);
             return true;
         }
-        if code == "Tab" || code == "KeyV" || (!self.scores && code == "Escape") {
+        // The table keeps its own keys, so only V (West on a controller) leads
+        // back. Tab turns the 2005 results' pages, as the top face button does.
+        if code == "KeyV" || (!self.scores && matches!(code, "Tab" | "Escape")) {
             self.pressed = None;
             self.scores = !self.scores;
             return true;
@@ -219,6 +221,8 @@ impl Ballot {
             "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6" => {
                 self.pressed = Some((code, usize::from(code.as_bytes()[5] - b'1')));
             }
+            // A button the ballot has no use for must not turn the hidden table.
+            "PadOther" => {}
             _ => return false,
         }
         true
@@ -315,7 +319,7 @@ mod tests {
         assert!(b.command(1, f64::from(VOTE_MS)).is_none());
         assert!(b.key("Tab", true, 3, &mut endpoint) && b.scores);
         assert!(!b.key("Enter", true, 3, &mut endpoint));
-        assert!(b.key("Tab", true, 3, &mut endpoint) && !b.scores);
+        assert!(b.key("KeyV", true, 3, &mut endpoint) && !b.scores);
         let (_, allocations) = bfe_test_alloc::measure_thread(|| {
             for _ in 0..120 {
                 b.navigate("ArrowRight", 3);
@@ -356,6 +360,37 @@ mod tests {
         assert!(b.scores);
         assert!(!b.key("PadStart", true, 3, &mut endpoint));
         assert_eq!(b.serial, 0);
+    }
+
+    #[test]
+    fn vote_leaves_the_results_their_own_keys_and_returns_on_v_or_a_click() {
+        let mut voting = Voting::new(&round());
+        let mut endpoint = Endpoint::detached();
+        voting.receive(&event(1, Some(offer()), Counts::default()), 0.);
+        let b = voting.ballot.as_mut().unwrap();
+        // The top face button and shoulders cannot open Details behind the ballot.
+        // A release still reaches the table, which may have seen the press.
+        assert!(b.key("PadOther", true, 3, &mut endpoint) && !b.scores);
+        assert!(!b.key("PadOther", false, 3, &mut endpoint));
+        for open in ["KeyV", "Tab", "Escape"] {
+            assert!(b.key(open, true, 3, &mut endpoint) && b.scores, "{open} shows the results");
+            assert!(!b.key(open, false, 3, &mut endpoint));
+            for own in ["PadOther", "Tab", "Escape", "PadConfirm", "Enter", "ArrowUp", "ArrowDown", "Digit1"] {
+                assert!(!b.key(own, true, 3, &mut endpoint) && b.scores, "{own} is the results' own");
+                assert!(!b.key(own, false, 3, &mut endpoint) && b.scores);
+            }
+            assert!(b.key("KeyV", true, 3, &mut endpoint) && !b.scores);
+            assert!(!b.key("KeyV", false, 3, &mut endpoint) && !b.scores);
+        }
+        b.activate(1, SCORE, &mut endpoint);
+        assert!(b.scores);
+        b.activate(1, SCORE, &mut endpoint);
+        assert!(!b.scores);
+        // A press begun on the ballot is not a vote once the results were opened.
+        assert!(b.key("PadConfirm", true, 3, &mut endpoint));
+        assert!(b.key("KeyV", true, 3, &mut endpoint) && b.scores);
+        assert!(!b.key("PadConfirm", false, 3, &mut endpoint));
+        assert_eq!((b.serial, b.focus), (0, 0));
     }
 
     #[test]
