@@ -1161,8 +1161,8 @@ fn pose_fins(r: &mut Rig, slot: usize, clips: &[Clip], x: &[f64]) {
     let last = state.yaw.replace(yaw).unwrap_or(yaw);
     if dt > 0. {
         let steer = scaled(angle(last - yaw), dt * f.turn);
-        let side = clamp(scaled(across, f.strafe) + steer, -1., 1.);
-        state.side = lerp(state.side, side, v8math::min(1., dt * 10.));
+        let side = clamp(scaled(across, f.strafe) * 0.5 + steer, -1., 1.);
+        state.side = lerp(state.side, side, v8math::min(1., dt * 5.));
     }
     r.gear.clear();
     let row = if drive > 0. { 1. } else { 7. };

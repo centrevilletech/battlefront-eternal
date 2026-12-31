@@ -713,9 +713,10 @@ fn a_hover_blends_the_fin_grid_while_moving_turning_and_stopping() {
     };
     show(&mut v, 0., 0., 0., 4.);
     show(&mut v, 0., 0., 10., 1.);
-    show(&mut v, 0., 2., -2.5, 5.);
-    show(&mut v, -0.1, 0., 0., 5.);
-    show(&mut v, 0., 0., 0., 3.);
+    // Half the strafe and all of the turn, half of the way there in a tenth of a second.
+    show(&mut v, 0., 2., -2.5, 5.375);
+    show(&mut v, -0.1, 0., 0., 4.4375);
+    show(&mut v, 0., 0., 0., 3.71875);
     v.unbind_rig(r);
     show(&mut v, 3., 0., 0., 4.);
 }
