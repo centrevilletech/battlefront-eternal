@@ -259,7 +259,7 @@ impl SlintHost {
         }
     }
 
-    pub(super) fn vote_key(&mut self, state: &mut AppState, code: &'static str, down: bool) -> bool {
+    pub(super) fn vote_key(&mut self, state: &mut AppState, code: &'static str, down: bool, repeat: bool) -> bool {
         let Some((b, endpoint)) = session(state) else {
             return false;
         };
@@ -267,6 +267,9 @@ impl SlintHost {
         // Accept neither half of a key press until this set is on screen.
         if !self.root.global::<VoteModel>().get_active() || b.set != self.vote.set || b.round != self.vote.round {
             return true;
+        }
+        if repeat {
+            return b.blocks_repeat(code);
         }
         if b.key(code, down, self.root.get_vote_columns() as usize, endpoint) {
             self.set_keyboard_nav(true);

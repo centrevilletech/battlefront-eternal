@@ -2897,10 +2897,10 @@ impl ApplicationHandler for StandaloneWindowApp {
                     }
                     return;
                 }
-                if !event.repeat && !is_synthetic {
+                if !is_synthetic {
                     if let PhysicalKey::Code(code) = event.physical_key {
                         if let Some(key) = keycode_to_dom_code(code) {
-                            if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, key, down)) {
+                            if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, key, down, event.repeat)) {
                                 return;
                             }
                         }

@@ -192,6 +192,14 @@ impl Ballot {
         }
     }
 
+    // Holding a ballot key cannot move the hidden results table, confirm
+    // another choice, or toggle between the two views a second time.
+    pub fn blocks_repeat(&self, code: &str) -> bool {
+        code == "KeyV" || (!self.scores && matches!(code,
+            "Tab" | "Escape" | "PageUp" | "PageDown" | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight"
+            | "Enter" | "NumpadEnter" | "Space" | "Digit1" | "Digit2" | "Digit3" | "Digit4" | "Digit5" | "Digit6"))
+    }
+
     pub fn key(&mut self, code: &'static str, down: bool, columns: usize, endpoint: &mut Endpoint) -> bool {
         // In an online 2004 battle Start becomes Escape on the end table,
         // which leaves the server. Only pass it on when the table is visible.
@@ -222,7 +230,7 @@ impl Ballot {
                 self.pressed = Some((code, usize::from(code.as_bytes()[5] - b'1')));
             }
             // A button the ballot has no use for must not turn the hidden table.
-            "PadOther" => {}
+            "PadOther" | "PageUp" | "PageDown" => {}
             _ => return false,
         }
         true
@@ -372,10 +380,19 @@ mod tests {
         // A release still reaches the table, which may have seen the press.
         assert!(b.key("PadOther", true, 3, &mut endpoint) && !b.scores);
         assert!(!b.key("PadOther", false, 3, &mut endpoint));
+        for key in ["PageUp", "PageDown"] {
+            assert!(b.key(key, true, 3, &mut endpoint) && !b.scores);
+        }
+        for key in ["KeyV", "PageUp", "PageDown", "ArrowDown", "Enter", "Tab"] {
+            assert!(b.blocks_repeat(key));
+        }
+        assert!(!b.blocks_repeat("KeyT"));
         for open in ["KeyV", "Tab", "Escape"] {
             assert!(b.key(open, true, 3, &mut endpoint) && b.scores, "{open} shows the results");
             assert!(!b.key(open, false, 3, &mut endpoint));
-            for own in ["PadOther", "Tab", "Escape", "PadConfirm", "Enter", "ArrowUp", "ArrowDown", "Digit1"] {
+            assert!(b.blocks_repeat("KeyV"));
+            assert!(!b.blocks_repeat("ArrowDown"));
+            for own in ["PadOther", "Tab", "Escape", "PadConfirm", "Enter", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Digit1"] {
                 assert!(!b.key(own, true, 3, &mut endpoint) && b.scores, "{own} is the results' own");
                 assert!(!b.key(own, false, 3, &mut endpoint) && b.scores);
             }

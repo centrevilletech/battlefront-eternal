@@ -1088,7 +1088,7 @@ impl StandaloneWindowApp {
             return;
         }
         if !(down && self.pad.pointer && menu_key == Key::South) {
-            if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, menu_key.vote_key(), down)) {
+            if self.slint_ui.as_mut().is_some_and(|ui| ui.vote_key(&mut self.state, menu_key.vote_key(), down, false)) {
                 self.pad.pointer = false;
                 return;
             }
