@@ -810,13 +810,13 @@ fn check_expected_bytes(family: GameFamily, check: Option<&Value>, enhanced_soun
 }
 
 fn sound_status(enhanced: bool, pending: bool) -> &'static str {
-    if enhanced {
+    super::text_language::caption(if enhanced {
         "Enhanced Sound on"
     } else if pending {
         "Enhanced Sound pending"
     } else {
         "Classic Sound only"
-    }
+    })
 }
 
 fn swbf1_status_line(
