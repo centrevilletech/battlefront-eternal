@@ -658,8 +658,8 @@ fn launch_match(
     control: &Arc<ServiceControl>,
     started_at: u64,
     start: bfe_server::local_server::MatchStart<'_>,
-    port: Option<bfe_server::local_server::GamePort>,
-    prepared: Option<PreparedBattle>,
+    // What the ended battle left: its game port, and this one if it was loaded meanwhile.
+    (port, prepared): (Option<bfe_server::local_server::GamePort>, Option<PreparedBattle>),
 ) -> Result<(), String> {
     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
     let identity = ServerIdentity::load(directory)?;
@@ -899,7 +899,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
         *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(why.clone());
         eprintln!("bfeserver: not hosting a match: {why}");
     } else if let Err(err) =
-        launch_match(directory, &config, &operator, &control, started_at, bfe_server::local_server::MatchStart::New(None), None, None)
+        launch_match(directory, &config, &operator, &control, started_at, bfe_server::local_server::MatchStart::New(None), (None, None))
     {
         *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".to_string();
         *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
@@ -935,7 +935,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 eprintln!("bfeserver: battle stopped unexpectedly; restarting with a fresh world and sessions");
                 *control.error.write().unwrap_or_else(|e| e.into_inner()) = None;
                 if let Err(err) = launch_match(directory, &active_config, &operator, &control, started_at,
-                    bfe_server::local_server::MatchStart::New(None), None, None) {
+                    bfe_server::local_server::MatchStart::New(None), (None, None)) {
                     eprintln!("bfeserver: battle recovery failed: {err}");
                     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".into();
                     *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err);
@@ -962,7 +962,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                     players_handle = bfe_server::players::install(directory);
                 }
                 launch_match(directory, &saved, &operator, &control, started_at,
-                    bfe_server::local_server::MatchStart::New(None), None, None)?;
+                    bfe_server::local_server::MatchStart::New(None), (None, None))?;
                 *control.battles() = Battles { config: saved.clone(), rotation: Default::default() };
                 active_config = saved;
                 Ok(())
@@ -1097,8 +1097,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 bfe_server::local_server::MatchStart::Announced {
                     family: next.family, token: &next.token, query: &next.query,
                 },
-                port,
-                prepared,
+                (port, prepared),
             ) {
                 Ok(()) => {
                     control.battles().rotation.take_ready(now);
