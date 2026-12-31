@@ -39,6 +39,10 @@ pub fn swbf2_prepared_generation() -> u32 {
 /// Generation 24 changed only the pictures of the weapons on the HUD.
 pub const SWBF2_LAYOUT_GENERATION: u32 = 23;
 
+/// The 2005 generation that corrected how a mod's soldiers are prepared (their weapon slots, the saber moves
+/// they borrow and their first-person arms). A mod with armies from before plays on, and is prepared again.
+pub const SWBF2_MOD_SOLDIERS_GENERATION: u32 = 26;
+
 /// Whether 2005 files prepared at `generation` can share buffers with the current one's.
 pub fn swbf2_layout_matches(generation: u32) -> bool {
     (SWBF2_LAYOUT_GENERATION..=swbf2_prepared_generation()).contains(&generation)
@@ -578,6 +582,18 @@ impl ModRecord {
         self.game == GameFamily::Swbf2
             && self.installed_at.is_some()
             && self.prepared_generation.is_some_and(|generation| !swbf2_layout_matches(generation))
+    }
+
+    /// Whether this 2005 mod plays, but its armies were prepared before [`SWBF2_MOD_SOLDIERS_GENERATION`].
+    /// A mod without armies of its own (maps, pictures) has nothing to gain from preparing again.
+    pub fn soldiers_outdated(&self, mods_dir: &Path) -> bool {
+        self.game == GameFamily::Swbf2
+            && self.installed_at.is_some()
+            && !self.needs_swbf2_refresh()
+            && self.prepared_generation.is_some_and(|generation| {
+                generation < SWBF2_MOD_SOLDIERS_GENERATION
+                    && crate::layout::family_dir(&self.prepared_dir(mods_dir, generation), self.game).join("sides").is_dir()
+            })
     }
 
     /// Directory holding this mod's currently recorded prepared generation, if any.

@@ -406,10 +406,22 @@ says how much is needed.
 
 Mod receipt 14 separates banks when Battlefront II mod maps use the same
 name for different sound archives. The game's own prepared files do not
-change, so the library keeps generation 25 and is not prepared again.
+change, so this needs no new generation and the library is not prepared again.
 Existing compatible mods keep playing. For older packs with several
 missions or add-ons, the mod manager suggests **Prepare Again** if any units
 have missing sounds. This rebuilds the pack from its source files.
+
+Battlefront II generation 26 corrects how a mod's soldiers are prepared.
+A class that names a weapon slot its parent filled replaces that weapon.
+A melee weapon can play moves from a bank that another army of the same
+battle carries, or from the stance its own is built on. First-person arms
+can come from the mod's side file when it has no archive under `fpm/`.
+The game's own armies come out the same, so every step of the library is
+kept. A mod with armies prepared by generation 23 to 25 keeps playing. The
+main menu names it, and the Mods screen prepares it again by itself. A mod
+without armies is not prepared again. On a dedicated server, run
+`bfeserver mods prepare <id>`, so its battles agree with players whose copy
+was prepared again.
 
 Battlefront II generation 24 corrects the weapon pictures on the battle
 display. Nothing a map borrows changed, so mods prepared with generation 23

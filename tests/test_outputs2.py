@@ -426,6 +426,12 @@ class InventoryTests(unittest.TestCase):
         if PREPARED_VERSION == MOD_MISSIONS_VERSION:
             self.assertEqual(still_done(done, CYLINDERS_VERSION), done)
 
+    def test_the_mod_soldiers_generation_keeps_every_stock_step(self):
+        from zero_mission2 import DEBUFF_EFFECTS_VERSION, MOD_SOLDIERS_VERSION, still_done
+        done = ["map:alpha", "map:spa6", "side:north", "effects:alpha", "common", "audio:alphabank"]
+        self.assertEqual(MOD_SOLDIERS_VERSION, DEBUFF_EFFECTS_VERSION + 1)
+        self.assertEqual(still_done(done, DEBUFF_EFFECTS_VERSION), done)
+
     def test_every_generation_the_tools_step_to_names_its_rule(self):
         import zero_mission2
         self.assertEqual(zero_mission2.unruled_generations(), [], "a generation step needs a rule in GENERATION_RULES")

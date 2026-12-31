@@ -285,6 +285,49 @@ class ExtractSwbf2Tests(unittest.TestCase):
         self.assertEqual(b["clipTiming"]["swing"], {**clip("human_sabre_swing_full", 7), "bank": "human_sabre", "fps": 30})
         self.assertEqual(b["unresolvedAnimations"], [])
 
+    def test_a_mods_melee_weapon_plays_moves_from_the_banks_it_names(self):
+        from extract_swbf2 import _combo_bindings, borrowed_banks, shared_combo_banks
+        from zero_hash import crc
+        def clip(name, frames):
+            return {"crc": f"{crc(name):08x}", "frames": frames}
+        def bank(name):
+            return chunk(b"zaa_", chunk(b"NAME", name + b"\0"))
+        # A staff's stance is built on the saber's: its own bank first, then its parent stance's.
+        weapon = {"properties": [("ComboAnimationBank", "human_staff sabre example")]}
+        tree = {"animations": [], "offhandAnimations": [], "throwAnimations": [],
+                "states": [{"name": "GO", "children": [{"key": "Animation", "values": [name]}
+                                                       for name in ("spin", "throw", "own", "lost")]}]}
+        army = {"human_staff": {"clips": [clip("human_staff_spin_full", 4)]},
+                "human_sabre": {"clips": [clip("human_sabre_spin_full", 5), clip("human_sabre_throw_full", 6),
+                                          clip("human_sabre_own_full", 8)]},
+                "other": {"clips": [clip("other_sabre_lost_full", 9)]}}
+        with mock.patch("zero_addon.is_mod_run", return_value=False):
+            self.assertEqual(shared_combo_banks(weapon, army), {})
+        with mock.patch("zero_addon.is_mod_run", return_value=True):
+            shared = shared_combo_banks(weapon, army)
+        self.assertEqual(set(shared), {"human_staff", "human_sabre"})
+        hero = {"hero": {"clips": [clip("hero_sabre_own_full", 7)]}}
+        b, = _combo_bindings(weapon, {f"{fnv1a('example'):08x}": tree}, {**hero, **shared}, 30, "hero")
+        self.assertEqual({name: b["clipTiming"][name] and (b["clipTiming"][name]["bank"], b["clipTiming"][name]["frames"])
+                          for name in ("spin", "throw", "own", "lost")},
+                         {"spin": ("human_staff", 4), "throw": ("human_sabre", 6), "own": ("hero", 7), "lost": None})
+        # Only another army of the same battle holds the bank: it is read from there.
+        def record(tag, name, base, *props):
+            return chunk(tag, chunk(b"BASE", base + b"\0") + chunk(b"TYPE", name + b"\0") + b"".join(
+                chunk(b"PROP", struct.pack("<I", fnv1a(key)) + value.encode() + b"\0") for key, value in props))
+        own = ucfb(record(b"entc", b"reed_hero", b"soldier", ("WeaponName1", "reed_blade")),
+                   record(b"wpnc", b"reed_blade", b"melee", ("ComboAnimationBank", "human_sabre melee example")))
+        sections = [(8, len(own))]
+        classes = zero_swbf2.class_catalog([(own, sections)])
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory) / "blue.lvl"
+            parent.write_bytes(ucfb(bank(b"human_sabre") + bank(b"unasked")))
+            with mock.patch.dict(os.environ, {"BFE_MOD_PARENTS": str(parent)}):
+                (data, spans), = borrowed_banks(own, sections, ["reed_hero"], classes)
+            self.assertEqual(len(spans), 1)
+            self.assertIn(b"human_sabre", bytes(data[slice(*spans[0])]))
+            del data
+
     def test_hilts_keep_each_mount_and_socket_with_its_own_visible_blades(self):
         from zero_hash import crc
         from zero_saber import saber_hilts

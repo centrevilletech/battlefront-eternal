@@ -1925,7 +1925,9 @@ The `clips` table includes every named state animation and directional
 `DeflectAnimation` as well as the root actions. Its candidate records keep
 their original order and shape. Look up **this unit's weapon binding** and
 its `clipTiming[action]` for the chosen `{bank,crc,frames,fps}`. Each clip
-must resolve inside that character's own animation package. Different
+must resolve inside that character's own animation package, or in a bank the
+weapon names itself (`ComboAnimationBank`, then its parent stance's bank): the
+game keeps one table of the banks a battle loaded. Different
 characters can use the same action name with different frame counts.
 The archive stores the frame count. Playback runs at 30 Hz and spans
 `(frames - 1) / 30` seconds from the first to the last sample. One frame

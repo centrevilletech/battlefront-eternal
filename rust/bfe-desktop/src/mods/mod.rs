@@ -1748,15 +1748,16 @@ impl ModContext {
         let damaged = |p: &str| p.starts_with(DAMAGED_FILE) && p.ends_with(SKIPPED_FOR_NOW);
         let mut found: Vec<_> = installed.iter()
             .filter(|m| {
+                let soldiers = m.record.soldiers_outdated(&self.mods_dir);
                 let mut failures = m.record.problems.iter().filter_map(|p| p.strip_prefix(PREPARATION_FAILED)).peekable();
                 let to_repair = match m.record.prepared_generation {
-                    Some(_) if m.record.needs_swbf2_refresh() => failures.peek().is_none(),
+                    Some(_) if m.record.needs_swbf2_refresh() || soldiers => failures.peek().is_none(),
                     Some(_) => failures.peek().is_some() && failures.all(damaged),
                     None => failures.peek().is_none() && self.finished_but_never_landed(m),
                 };
                 m.enabled
                     && to_repair
-                    && m.needs_prepare()
+                    && (m.needs_prepare() || soldiers)
                     && m.release_conflict().is_none()
                     && m.missing_parts.is_empty()
                     && prepared[usize::from(m.record.game == GameFamily::Swbf2)]
@@ -5112,6 +5113,14 @@ echo '@@{"event":"finished"}'
 
         let listed = ctx.list_installed().unwrap();
         assert!(!listed[0].needs_prepare() && !listed[0].record.needs_swbf2_refresh(), "{:?}", listed[0].record.problems);
+        assert_eq!(bfe_content::mods::enabled_prepared(&ctx.mods_dir, GameFamily::Swbf2, None).len(), 1);
+        // One without armies has nothing to gain; one with them is prepared again by itself, and only once.
+        assert!(ctx.repairable().is_empty());
+        fs::create_dir_all(receipt.with_file_name("sides")).unwrap();
+        assert!(!ctx.list_installed().unwrap()[0].needs_prepare(), "it plays until then");
+        assert_eq!(ctx.repairable(), ["kept"]);
+        ctx.prepare_mod("kept", &CancelToken::new(), |_| {}).unwrap();
+        assert_eq!(read_mod_record(&dir).unwrap().prepared_generation, Some(generation));
         assert!(ctx.repairable().is_empty());
         assert_eq!(bfe_content::mods::enabled_prepared(&ctx.mods_dir, GameFamily::Swbf2, None).len(), 1);
         let _ = fs::remove_dir_all(&root);

@@ -55,6 +55,9 @@ SCRIPTED_FIELDS_VERSION = 22
 MOD_SIDES_VERSION = 23
 HUD_POSE_VERSION = 24
 DEBUFF_EFFECTS_VERSION = 25
+# A mod's soldiers keep one weapon in each slot, borrow the saber moves another army carries and take their
+# first-person arms from their own side file. The game's own armies come out the same, so none is prepared again.
+MOD_SOLDIERS_VERSION = 26
 # Every generation since the first prepared files that still play (OLDEST_RULED), each with the rule
 # still_done applies for it. A generation step (content-version.json "swbf2") with no rule here stops the
 # preparation instead of keeping every step of an older tree and calling it the new generation.
@@ -72,6 +75,7 @@ GENERATION_RULES = {
     MOD_SIDES_VERSION: "mod sides and missions, plus shared data with missing font pages (checked by catalog)",
     HUD_POSE_VERSION: "shared HUD and map overrides with unposed weapon art (checked by catalog)",
     DEBUFF_EFFECTS_VERSION: "mission effects with soldier poison (checked by zero_fx2.pack_current)",
+    MOD_SOLDIERS_VERSION: "mod armies and first-person arms only (keep every stock step)",
     BUFF_EFFECTS_VERSION: "mission effects with soldier buff glows (checked by zero_fx2.pack_current)",
 }
 
