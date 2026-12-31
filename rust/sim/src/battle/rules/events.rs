@@ -679,7 +679,7 @@ impl EventDriven {
             self.script_picks.clear();
             let mut actions = Actions {
                 script_picks: &mut self.script_picks,
-                waves: self.waves.as_ref(),
+                waves: self.waves.as_mut(),
                 s,
                 world,
                 scores: &mut self.scores,
@@ -775,7 +775,7 @@ impl EventDriven {
 
 struct Actions<'a, W: ?Sized> {
     script_picks: &'a mut Vec<ScriptPick>,
-    waves: Option<&'a crate::battle::spawning::mission::Waves>,
+    waves: Option<&'a mut crate::battle::spawning::mission::Waves>,
     s: &'a mut Store,
     world: &'a mut W,
     scores: &'a mut [u32],
@@ -1071,12 +1071,24 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
         } else {
             None
         };
-        // A player keeps the class he chose. The limits on living bots are not his.
-        let human = self.s.character.get(who).is_some_and(|c| c.human);
-        if !human && self.waves.is_some_and(|waves| !waves.can_spawn_scripted(self.s, team, pick)) {
+        // A script supplies the place and time. Recheck a player's tickets and
+        // class just as at a post, since either may have run out while he waited.
+        let c = self.s.character.get(who).ok_or(RuleError::StaleHandle)?;
+        let human = c.human;
+        if human {
+            let Some(class) = c.class_name else { return Ok(false) };
+            if self.s.battle.over || self.s.battle.reinforcements.at(c.team) == Some(0.)
+                || self.waves.as_ref().is_some_and(|waves| !waves.can_choose(self.s, team, class, who, self.personal)) {
+                return Ok(false);
+            }
+        } else if self.waves.as_ref().is_some_and(|waves| !waves.can_spawn_scripted(self.s, team, pick)) {
             return Ok(false);
         }
-        self.world.rule_objects().ok_or(RuleError::NotAvailable)?.spawn_scripted(self.s, who, point, pick)
+        let spawned = self.world.rule_objects().ok_or(RuleError::NotAvailable)?.spawn_scripted(self.s, who, point, pick)?;
+        if human && spawned {
+            if let Some(waves) = &mut self.waves { waves.forget(who); }
+        }
+        Ok(spawned)
     }
     fn pilot_craft(&mut self, who: Ref<Character>) -> Option<(u32, u32, bool)> {
         self.world.rule_objects()?.pilot_craft(self.s, who)

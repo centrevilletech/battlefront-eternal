@@ -160,7 +160,9 @@ deployed life. A player waiting at the class screen can therefore leave a
 human-triggered objective pending while bots deploy. A mission can use
 `GetPathPoint` and `SpawnCharacter` to deploy an admitted bot, or a player who
 has chosen a class and waits to come in, at an authored spawn point. The player
-comes in as the class he chose. The first Kamino objective uses both mechanisms.
+comes in as the class he chose if he still qualifies, the class has room and
+his team has tickets or unlimited reinforcements. The first Kamino objective
+uses both mechanisms.
 
 Before running the script, the host collects the base map’s spawn paths
 and those from the selected mission layers, in read order. The first path

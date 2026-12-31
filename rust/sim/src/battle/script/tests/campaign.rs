@@ -1159,3 +1159,26 @@ fn a_script_leads_in_the_player_who_chose_his_class() {
     assert_eq!(host.scores()[1], 1, "one spawn, one event");
     assert_eq!(bots(&w), 2);
 }
+
+#[test]
+fn a_script_rechecks_a_waiting_players_choice_tickets_and_class() {
+    use crate::battle::{f4_connections, f4_tail, spawning::mission::Waves};
+    let (files, options, selection) = flat_files(FlatMission { entry: "29_led_outside", ..FlatMission::invented() }, 11, false);
+    for case in 0..3 {
+        let (mut w, units, mut clock, player) = admit_campaign(&files, &options, &selection, Some(3));
+        for tick in 1..=300 { flat_step(&mut w, units, &mut clock, tick); }
+        deploy(&mut w, player);
+        let who = f4_connections::local_mission(&w.battle).unwrap();
+        match case {
+            0 => assert!(f4_connections::mission::cancel(&mut w, who)),
+            1 => w.sim.store.battle.reinforcements.set(1., 0.),
+            _ => {
+                let mut teams = w.mission_state().unwrap().0.host.setup.teams.clone();
+                for class in &mut teams.get_mut(&1).unwrap().classes { class.points_to_unlock = 12; }
+                f4_tail::event_rules_mut(&mut w).unwrap().waves = Some(Waves::new(10., 0.5, false, &teams));
+            }
+        }
+        for tick in 301..=480 { flat_step(&mut w, units, &mut clock, tick); }
+        assert!(w.sim.store.character.get(who).unwrap().unit.is_none(), "case {case}");
+    }
+}
