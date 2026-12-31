@@ -1081,8 +1081,8 @@ fn prepared_kamino_campaign() {
     panic!("spawn {spawned:?}, objectives {:?}, diagnostics {:?}", host.objectives, host.diagnostics);
 }
 
-#[test]
-fn killing_a_placed_flag_removes_it_from_play_and_publication() {
+/// A script kills a placed flag at the start, with a soldier standing on it.
+fn kill_placed_flag(gameplay: crate::battle::ctf::Gameplay, home_region: Option<u32>) -> (Box<Root>, Ref<Character>) {
     use crate::battle::ctf::{Ctf, FlagHome};
     let ret = abc(27, 0, 1, 0);
     let setup = chunk(&[abx(5, 0, 0), abx(1, 1, 1), abc(25, 0, 2, 1), ret],
@@ -1093,7 +1093,9 @@ fn killing_a_placed_flag_removes_it_from_play_and_publication() {
     if let UnitBody::Soldier(body) = &mut w.sim.store.unit.get_mut(unit).unwrap().soldier {
         body.position = [0.; 3];
     }
-    let ctf = Ctf::new(vec![], vec![FlagHome { name: "banner".into(), team: 2., ..Default::default() }]);
+    let mut ctf = Ctf::new(vec![], vec![FlagHome { name: "banner".into(), team: 2., ..Default::default() }]);
+    ctf.gameplay = gameplay;
+    ctf.flags[0].home_region = home_region;
     let objects = vec![NamedObject { object: ObjectHandle::Flag(0), name: Some("banner".into()), class: None }];
     let params = ModeParameters { command_limit: DEFAULT_SCRIPT_COMMAND_LIMIT, timer_limit: DEFAULT_SCRIPT_TIMER_LIMIT,
         score_limit: None, time_limit: None };
@@ -1105,9 +1107,27 @@ fn killing_a_placed_flag_removes_it_from_play_and_publication() {
     f4_tail::select_rules_with_ctf(&mut w, GameFamily::Swbf2, "con", params, objects, Some(Box::new(ctf))).unwrap();
     tick_world(&mut w, 0.);
     tick_world(&mut w, 0.5);
-    let mut sights = Vec::new();
-    w.flag_sights(&mut sights);
-    assert!(sights.is_empty(), "{sights:?}");
-    assert_flags_on_the_wire(&w, &[]);
-    assert_eq!(w.event_rules().unwrap().ctf().unwrap().carried_by(soldier), None);
+    (w, soldier)
+}
+
+#[test]
+fn killing_a_flag_without_a_home_region_removes_it_in_every_mode() {
+    use crate::battle::ctf::Gameplay::{Campaign, None as NoFlags, OneFlag, TwoFlag};
+    for gameplay in [NoFlags, Campaign, OneFlag, TwoFlag] {
+        let (w, soldier) = kill_placed_flag(gameplay, None);
+        let mut sights = Vec::new();
+        w.flag_sights(&mut sights);
+        assert!(sights.is_empty(), "{gameplay:?}: {sights:?}");
+        assert_flags_on_the_wire(&w, &[]);
+        assert_eq!(w.event_rules().unwrap().ctf().unwrap().carried_by(soldier), None);
+    }
+}
+
+#[test]
+fn killing_a_flag_with_a_home_region_only_returns_it() {
+    use crate::battle::ctf::Gameplay::{None as NoFlags, OneFlag};
+    for gameplay in [NoFlags, OneFlag] {
+        let (w, soldier) = kill_placed_flag(gameplay, Some(0));
+        assert_eq!(w.event_rules().unwrap().ctf().unwrap().carried_by(soldier), Some(0), "{gameplay:?}");
+    }
 }

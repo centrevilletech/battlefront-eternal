@@ -1210,9 +1210,9 @@ impl<W: RulesWorld + ?Sized> RuleActions for Actions<'_, W> {
     }
     fn kill_object(&mut self, object: &ObjectHandle) -> RuleResult<()> {
         match object {
-            // Flag modes kill the flag to return it after a capture. With
-            // no flag game, a script can instead remove a shared map object.
-            ObjectHandle::Flag(i) if self.ctf().is_some_and(|c| c.gameplay == crate::battle::ctf::Gameplay::None) => {
+            // A killed flag goes back to its home region. One without such a
+            // region leaves play for good, whatever the mode.
+            ObjectHandle::Flag(i) if self.ctf().and_then(|c| c.flags.get(*i as usize)).is_some_and(|f| f.home_region.is_none()) => {
                 self.command()?;
                 let flag = self.ctf_mut().and_then(|c| c.flags.get_mut(*i as usize)).ok_or(RuleError::StaleHandle)?;
                 flag.removed = true;
