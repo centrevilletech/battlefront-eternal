@@ -231,7 +231,7 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
         };
         for (w, h, look) in [
             (640u32, 360u32, "eternal"), (640, 360, "bf1"), (640, 360, "bf2"),
-            (640, 720, "eternal"), (1280, 720, "eternal"), (1280, 720, "bf2"),
+            (640, 720, "eternal"), (1280, 720, "eternal"), (1280, 720, "bf2"), (1920, 1080, "eternal"),
         ] {
             ui.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
             window.set_size(PhysicalSize::new(w, h));
@@ -296,6 +296,19 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
             save_picture(&format!("return-{name}-{w}x{h}-{look}"), w, h, &pad);
             vote.set_pad_toggle("Y".into());
             verify("return hint", &pad, &render(), [0., 0., width * 0.33, height * 0.075]);
+            // The winner, and under it how long it still takes.
+            vote.set_scores(false);
+            vote.set_won(true);
+            vote.set_cards(ModelRc::new(VecModel::from(vec![VoteCard {
+                title: "Freight yard at night".into(), battle: "BFII · GCW · Conquest".into(), votes: -1, ..Default::default()
+            }])));
+            let status = format!("{} 3", say("NEXT BATTLE IN"));
+            vote.set_next_status(status.as_str().into());
+            let won = render();
+            save_picture(&format!("won-{name}-{w}x{h}-{look}"), w, h, &won);
+            vote.set_next_status(other_end(&status).as_str().into());
+            verify("the winner's countdown", &won, &render(), [0., height * 0.92, width, height * 0.08]);
+            vote.set_won(false);
         }
     }
     let faults = faults.into_inner();
