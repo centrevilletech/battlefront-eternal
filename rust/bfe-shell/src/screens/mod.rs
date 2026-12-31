@@ -1570,8 +1570,17 @@ mod tests {
         };
         assert_eq!(sorted(&app.ia_entries), sorted(&before), "every entry stays, the repeat too");
         // The button and S reach the same shuffle; under two entries neither does anything.
-        app.ia_setup_key("s");
-        assert_eq!(sorted(&app.ia_entries), sorted(&before), "S shuffles the same entries");
+        // (Both draw from the clock, so a press may land on the same order: some press changes it.)
+        let press = |app: &mut ShellApp, key: bool| {
+            let shown = app.ia_entries.clone();
+            (0..64).any(|_| {
+                if key { app.ia_setup_key("s") } else { app.ia_control(IaControl::Shuffle) };
+                app.ia_entries != shown
+            })
+        };
+        assert!(press(&mut app, true), "S shuffles");
+        assert!(press(&mut app, false), "the button shuffles");
+        assert_eq!(sorted(&app.ia_entries), sorted(&before), "both keep the same entries");
         app.ia_entries.truncate(1);
         let one = app.ia_entries.clone();
         app.ia_control(IaControl::Shuffle);
