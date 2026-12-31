@@ -112,6 +112,12 @@ impl OrientedRegion {
             && local.z.abs() <= self.half_extents[2]
     }
 
+    /// The height of the box's lowest corner.
+    pub(super) fn lowest_y(&self) -> f64 {
+        let (m, h) = (&self.matrix, self.half_extents);
+        self.center[1] - (m[1] * h[0]).abs() - (m[5] * h[1]).abs() - (m[9] * h[2]).abs()
+    }
+
     /// Mission region tests exclude points exactly on a face.
     pub(crate) fn strictly_contains(&self, point: [f64; 3]) -> bool {
         let p = self.local_point(point);

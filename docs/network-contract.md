@@ -209,6 +209,14 @@ fire, repair, the hit marker, medals and scripts go by the same value, so
 results change and both ends need the same simulation revision. No record or
 packet layout changed.
 
+**Leaving a fighter in the air after Preview 508.** In both modes of
+Battlefront II Space Assault, holding the exit in flight puts a person out only
+when the hangar's deck is under the craft and under the place he steps to. He
+stands on that deck, or falls to it. Under or beside the hangar he stays aboard.
+Before, a banked craft low over the deck could put him under it, onto the
+ship's lower hull. Host and prediction use the same test. A landed craft and
+the wire layout are unchanged.
+
 **Battlefront II droideka bots after Preview 507.** From `bfe-sim-70`, a
 Battlefront II droideka bot sets out rolled up, as in the original game. Before,
 it walked deployed until its first fight was over. Battlefront (2004) and the

@@ -3600,6 +3600,8 @@ fn a_gunner_takes_the_stick_on_ejection_inside_a_landing_zone() {
     let (mut w, keys) = crewed_by_a_person([0., 6., 0.], false);
     let m = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 6., 0., 1.];
     let zone = crate::space::bounds::OrientedRegion::from_matrix(String::from("deck"), 1, m, [80., 10., 80.], Some(0.));
+    let coll = w.space().unwrap().collision_world;
+    add_synthetic_box(&mut w, coll, [-60., -1., -60.], [60., 0., 60.], true);
     let space = w.space_mut().unwrap();
     space.bounds.landing_zones.push(zone);
     space.profiles[0].time_required_to_eject = SPACE_FIXED_DT;
