@@ -12,19 +12,31 @@ use crate::layout::{class as c, emitter as e, frame as f, weapon as w, foley as 
 #[derive(Clone, Copy)]
 pub struct Player {
     pub voice: u64,
-    pub owner: usize, selected: [f64; 2], selection_seen: bool, held: [bool; 2], zoom_shown: bool, zoom_level: f64,
+    feet: Footsteps, selected: [f64; 2], selection_seen: bool, held: [bool; 2], zoom_shown: bool, zoom_level: f64,
     moves_seen: bool, air: f64, posture: f64, dive: bool,
-    flags: [bool; 2], previous: [Option<f64>; 2], next: usize, stride: f64, rearm: [f64; 2], idle: f64,
     jet: u64, jet_present: bool, jet_speed: f64, jet_off: Option<f64>,
     engine: u64, engine_present: bool, engine_speed: f64, engine_off: Option<f64>, legs: [Option<f64>; 3], shield: bool,
-    pub material: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Footsteps {
+    owner: usize, material: usize,
+    flags: [bool; 2], previous: [Option<f64>; 2], next: usize, stride: f64, rearm: [f64; 2], idle: f64,
+}
+impl Default for Footsteps {
+    fn default() -> Self {
+        Self {
+            owner: NONE, material: 0, flags: [false; 2], previous: [None; 2], next: 1, stride: 0.,
+            rearm: [f64::NEG_INFINITY; 2], idle: 0.,
+        }
+    }
 }
 impl Default for Player {
     fn default() -> Self {
-        Self { voice: SILENT, owner: NONE, selected: [0.0; 2], selection_seen: false, held: [false; 2], zoom_shown: false, zoom_level: 0.0,
-            moves_seen: false, air: 0.0, posture: 0.0, dive: false, flags: [false; 2], previous: [None; 2], next: 1, stride: 0.0,
-            rearm: [f64::NEG_INFINITY; 2], idle: 0.0, jet: SILENT, jet_present: false, jet_speed: 0.0, jet_off: None,
-            engine: SILENT, engine_present: false, engine_speed: 0.0, engine_off: None, legs: [None; 3], shield: false, material: 0 }
+        Self { voice: SILENT, feet: Footsteps::default(), selected: [0.0; 2], selection_seen: false, held: [false; 2], zoom_shown: false, zoom_level: 0.0,
+            moves_seen: false, air: 0.0, posture: 0.0, dive: false,
+            jet: SILENT, jet_present: false, jet_speed: 0.0, jet_off: None,
+            engine: SILENT, engine_present: false, engine_speed: 0.0, engine_off: None, legs: [None; 3], shield: false }
     }
 }
 
@@ -43,11 +55,19 @@ impl Water {
 }
 
 impl Phase {
+    pub(crate) fn reset_soldier_feet(&mut self, id: usize) {
+        if let Some(sw) = self.swbf2_mut() {
+            sw.footsteps[id] = Footsteps::default();
+            if self.player.feet.owner == id {
+                self.player.feet = Footsteps { owner: id, ..Footsteps::default() };
+            }
+        }
+    }
     pub fn retarget_player(&mut self, own: usize) {
-        if self.player.owner == own { return; }
+        if self.player.feet.owner == own { return; }
         self.stop(self.player.jet, 0.05); self.stop(self.player.engine, 0.1);
         for id in 0..self.weapon_count { if self.player_weapon_state[id].seen { self.quiet_own_weapon(id); self.player_weapon_state[id] = Default::default(); } }
-        self.player = Player { owner: own, ..Default::default() };
+        self.player = Player { feet: Footsteps { owner: own, ..Default::default() }, ..Default::default() };
     }
     pub fn current_weapon(&self, owner: usize, channel: usize) -> usize {
         (0..self.weapon_count).find(|&id| index(self.weapons[id][w::OWNER]) == owner && self.weapons[id][w::SELECTED] as u32 & (1 << channel) != 0).unwrap_or(NONE)
@@ -64,7 +84,7 @@ impl Phase {
     }
     /// ports PlayerSounds.surface and GameAudio.materialAt. A hit without
     /// a material box preserves the previous surface rather than resetting it.
-    fn surface(&self, player: &mut Player, row: &[f64; e::STRIDE], collision: &mut impl Collision) {
+    fn surface(&self, player: &mut Footsteps, row: &[f64; e::STRIDE], collision: &mut impl Collision) {
         let p = [row[e::X], row[e::Y], row[e::Z]];
         if self.frame[f::WATER_LEVEL] > p[1] && self.water.over(p) { player.material = 1; return; }
         let Some(hit) = collision.cast([p[0], p[1] + 0.3, p[2]], [0.0, -1.0, 0.0], 1.2) else { return; };
@@ -78,25 +98,31 @@ impl Phase {
     }
     /// ports PlayerSounds.foley. Weapon movement uses its separate handle,
     /// and a failed replacement retains the previous movement voice.
-    fn foley(&mut self, player: &Player, class: usize, key: usize, weapon_key: usize) {
+    fn foley(&mut self, player: &Footsteps, class: usize, key: usize, weapon_key: usize) {
         if let Some(row) = self.foley.iter().find(|row| index(row[fx::CLASS]) == class && row[fx::MATERIAL] as usize == player.material) {
             let mut ask = Ask::new(index(row[key]), FOLEY); ask.emitter = player.owner; self.play(ask);
         }
         if weapon_key == NONE { return; }
-        let weapon = self.current_weapon(player.owner, 0); if weapon == NONE { return; }
+        let own = player.owner == index(self.frame[f::OWN]);
+        let weapon = if own { self.current_weapon(player.owner, 0) } else { self.primaries[player.owner] };
+        if weapon == NONE { return; }
         let class = index(self.weapons[weapon][w::CLASS]); let handle = self.play_class(class, weapon_key, FOLEY, player.owner, None, None);
-        if handle != SILENT { self.player_weapon_state[weapon].v2 = handle; self.player_weapon_state[weapon].seen = true; }
+        if handle != SILENT {
+            let state = if own { &mut self.player_weapon_state[weapon] } else { &mut self.weapon_state[weapon] };
+            state.v2 = handle;
+            state.seen = true;
+        }
     }
-    fn flag_foot(&mut self, player: &mut Player, class: usize, foot: usize) {
+    fn flag_foot(&mut self, player: &mut Footsteps, class: usize, foot: usize) {
         player.flags[foot] = true; self.play_class(class, c::RUSTLE, FOLEY, player.owner, None, None);
     }
-    fn step_foot(&mut self, player: &mut Player, class: usize, foot: usize, row: &[f64; e::STRIDE], collision: &mut impl Collision) {
+    fn step_foot(&mut self, player: &mut Footsteps, class: usize, foot: usize, row: &[f64; e::STRIDE], collision: &mut impl Collision) {
         player.flags[foot] = false; self.surface(player, row, collision);
         self.foley(player, class, if foot == 0 { fx::LEFT } else { fx::RIGHT }, if foot == 0 { c::WEAPON_LEFT } else { c::WEAPON_RIGHT });
     }
     /// ports PlayerSounds.updateFeet. Both detectors share flags; the stride
     /// counts full 3D speed, including Classic jumps and jetpack flight.
-    fn player_feet(&mut self, player: &mut Player, row: &[f64; e::STRIDE], class: usize, dt: f64, collision: &mut impl Collision) {
+    fn player_feet(&mut self, player: &mut Footsteps, row: &[f64; e::STRIDE], class: usize, dt: f64, collision: &mut impl Collision) {
         if row[e::ALIVE] == 0.0 || dt <= 0.0 || row[e::DIVE] != 0.0 || row[e::MOUNTED] != 0.0 { return; }
         if self.engine.enhanced && (row[e::AIR] != 0.0 || row[e::GROUNDED] == 0.0) {
             player.flags = [false; 2]; player.previous = [None; 2]; player.stride = 0.0; player.idle = 0.0; return;
@@ -124,6 +150,25 @@ impl Phase {
             if player.stride > stride || (stopped && player.stride > 0.0001) { player.stride = if stopped { 0.0 } else { player.stride - stride }; self.step_foot(player, class, foot, row, collision); }
         } else if player.stride > stride / 2.0 { self.flag_foot(player, class, player.next); player.next = 1 - player.next; }
     }
+    /// The 2005 game also plays the other soldiers' steps. Use the weapon
+    /// index built by scene and the same ground query as for our own feet.
+    pub(crate) fn soldier_feet(&mut self, own: usize, dt: f64, collision: &mut impl Collision) {
+        if dt <= 0. { return; }
+        for id in 0..self.entity_count {
+            let row = &self.emitters[id];
+            if id == own || row[e::KIND] != 1. { continue; }
+            let mut feet = self.swbf2().unwrap().footsteps[id];
+            if row[e::ALIVE] == 0. || row[e::REMOVED] != 0. || row[e::MOUNTED] != 0. || row[e::AIR] != 0. {
+                feet = Footsteps::default();
+            } else {
+                let class = index(row[e::CLASS]);
+                feet.owner = id;
+                let row = *row;
+                self.player_feet(&mut feet, &row, class, dt, collision);
+            }
+            self.swbf2_mut().unwrap().footsteps[id] = feet;
+        }
+    }
     /// ports PlayerSounds.updateJet/updateDroideka's parameter setters. The
     /// acceleration expression deliberately keeps its original precedence.
     fn player_engine_inputs(&mut self, handle: u64, row: &[f64; e::STRIDE], previous_speed: f64, dt: f64) -> f64 {
@@ -137,10 +182,10 @@ impl Phase {
     pub fn player(&mut self, own: usize, dt: f64, collision: &mut impl Collision) {
         if own >= self.entity_count { return; }
         let row = self.emitters[own]; let class = index(row[e::CLASS]); let mut p = self.player;
-        if p.owner != own {
+        if p.feet.owner != own {
             self.stop(p.jet, 0.05); self.stop(p.engine, 0.1);
             for id in 0..self.weapon_count { if self.player_weapon_state[id].seen { self.quiet_own_weapon(id); self.player_weapon_state[id] = Default::default(); } }
-            p = Player { owner: own, ..Player::default() };
+            p = Player { feet: Footsteps { owner: own, ..Default::default() }, ..Player::default() };
         }
         for id in 0..self.weapon_count { if index(self.weapons[id][w::OWNER]) == own { self.update_weapon(id, true); } }
         let selected = [row[e::SELECTED0], row[e::SELECTED1]];
@@ -165,17 +210,17 @@ impl Phase {
         if row[e::KIND] != 2.0 {
             let air = row[e::AIR]; let posture = row[e::POSTURE]; let dive = row[e::DIVE] != 0.0;
             if p.moves_seen && row[e::ALIVE] != 0.0 {
-                if air != p.air || posture != p.posture || dive != p.dive { self.surface(&mut p, &row, collision); }
-                if air == 1.0 && p.air != 1.0 { self.foley(&p, class, fx::JUMP, c::JUMP); }
-                if air == 0.0 && p.air == 2.0 { self.foley(&p, class, fx::BODYFALL, NONE); }
-                else if air == 0.0 && p.air != 0.0 { self.foley(&p, class, fx::LAND, c::LAND); }
-                if dive && !p.dive { self.foley(&p, class, fx::ROLL, c::ROLL); }
+                if air != p.air || posture != p.posture || dive != p.dive { self.surface(&mut p.feet, &row, collision); }
+                if air == 1.0 && p.air != 1.0 { self.foley(&p.feet, class, fx::JUMP, c::JUMP); }
+                if air == 0.0 && p.air == 2.0 { self.foley(&p.feet, class, fx::BODYFALL, NONE); }
+                else if air == 0.0 && p.air != 0.0 { self.foley(&p.feet, class, fx::LAND, c::LAND); }
+                if dive && !p.dive { self.foley(&p.feet, class, fx::ROLL, c::ROLL); }
                 if air == 0.0 && p.air == 0.0 && !dive && !p.dive && posture != p.posture {
-                    let (key, weapon) = if posture == 1.0 { (fx::SQUAT, c::SQUAT) } else if posture == 2.0 { (fx::PRONE, c::PRONE) } else { (fx::STAND, c::STAND) }; self.foley(&p, class, key, weapon);
+                    let (key, weapon) = if posture == 1.0 { (fx::SQUAT, c::SQUAT) } else if posture == 2.0 { (fx::PRONE, c::PRONE) } else { (fx::STAND, c::STAND) }; self.foley(&p.feet, class, key, weapon);
                 }
             }
             p.moves_seen = true; p.air = air; p.posture = posture; p.dive = dive;
-            self.player_feet(&mut p, &row, class, dt, collision);
+            self.player_feet(&mut p.feet, &row, class, dt, collision);
         }
         let droideka = row[e::KIND] == 2.0;
         let on = if droideka { row[e::MODE] == 11.0 || row[e::MODE] == 12.0 } else { row[e::AIR] == 3.0 && row[e::ALIVE] != 0.0 };
