@@ -846,6 +846,8 @@ mod body_links {
             joint("bone_r_clavicle", "bone_ribcage", 0.25, 0.),
             joint("bone_neck", "bone_ribcage", 0., 0.25),
             joint("bone_a_spine", "bone_root", 0., 0.125),
+            joint("bone_l_thigh", "bone_pelvis", -0.125, -0.5),
+            joint("bone_r_thigh", "bone_pelvis", 0.125, -0.5),
             joint("bone_pelvis", "bone_root", 0., 0.),
             joint("bone_root", "DummyRoot", 0., 1.),
         ];
@@ -869,6 +871,7 @@ mod body_links {
         };
         add("rest", &[]);
         add("root", &[("bone_root", [0., 0., 0., 1., 0.25, 1., 0.])]);
+        add("hips", &[("bone_pelvis", turn)]);
         add("shoulders", &[("bone_l_clavicle", turn), ("bone_r_clavicle", turn)]);
         add("swing", &[("bone_r_upperarm", turn)]);
         add("reed_test_standalert_runforward_full", &[("bone_l_thigh", turn)]);
@@ -925,6 +928,67 @@ mod body_links {
                 assert!((f64::from(*a) - b).abs() < 1e-6, "{}", bone.name);
             }
         }
+    }
+
+    #[test]
+    fn a_thigh_attached_above_the_pelvis_follows_the_same_motion_as_a_complete_rig() {
+        let (_, reference) = fixture(body(), true).unwrap();
+        let mut bones = body();
+        // Same rest pose, but the mesh hangs one thigh directly from the root.
+        bones[8] = bone("bone_r_thigh", 0, 0.125, 0.5);
+        let (actor, class) = fixture(bones, true).unwrap();
+        check_bind(&actor, &class);
+        for name in ["root", "hips"] {
+            let (world, palette) = frame(&class, clip(&class, name));
+            let (expected, skin) = frame(&reference, clip(&reference, name));
+            assert_eq!(world[8], expected[8]);
+            assert_eq!(palette, skin);
+        }
+    }
+
+    // The mesh parents of a body whose skeleton files declare `links`, one file each.
+    fn sibling_parents(bones: Vec<Value>, links: &[(&str, &str)]) -> Result<Vec<Option<usize>>, String> {
+        let mesh = json!({"bones":bones, "parts":[]});
+        let actor = build_actor(&json::parse(&mesh.to_string()).unwrap(), &[])?;
+        let names: Vec<_> = (0..links.len()).map(|i| format!("part{i}")).collect();
+        let files: serde_json::Map<_, _> = names.iter().zip(links).map(|(name, (joint, parent))| {
+            (name.clone(), json!({"joints":[{
+                "boneCrc":zero_hash::crc_hex(joint), "parentCrc":zero_hash::crc_hex(parent),
+                "position":[0,0,0], "rotation":[0,0,0,1]
+            }]}))
+        }).collect();
+        let meta = json!({"fps":30, "skeletons":files,
+            "packages":{zero_hash::fnv1a_hex("guard"):{"skeletons":names}}});
+        let meta = json::parse(&meta.to_string()).unwrap();
+        let archive = Archive::new(&meta, &[])?;
+        let body = Character::bind("guard", &bfe_content::Value::Null, &[], &actor, &archive, &archive)?;
+        Ok(body.rig.joints.iter().map(|j| j.parent).collect())
+    }
+
+    #[test]
+    fn siblings_that_cannot_be_linked_keep_their_mesh_parents() {
+        let body = || vec![
+            bone("DummyRoot", -1, 0., 0.),
+            bone("bone_pelvis", 0, 0., 1.),
+            bone("bone_l_thigh", 0, -0.125, 0.5),
+            bone("bone_r_thigh", 0, 0.125, 0.5),
+            bone("hp_belt", 0, 0., 1.),
+        ];
+        let kept = vec![None, Some(0), Some(0), Some(0), Some(0)];
+        let link = ("bone_r_thigh", "bone_pelvis");
+        assert_eq!(sibling_parents(body(), &[link]).unwrap()[3], Some(1));
+        // Only body joints are linked, never a socket or to one.
+        assert_eq!(sibling_parents(body(), &[("hp_belt", "bone_pelvis")]).unwrap(), kept);
+        assert_eq!(sibling_parents(body(), &[("bone_pelvis", "hp_belt")]).unwrap(), kept);
+        // Files that disagree must not tie the joints in a loop.
+        assert_eq!(sibling_parents(body(), &[link, ("bone_pelvis", "bone_r_thigh")]).unwrap(), kept);
+        let round = [link, ("bone_pelvis", "bone_l_thigh"), ("bone_l_thigh", "bone_r_thigh")];
+        assert_eq!(sibling_parents(body(), &round).unwrap(), kept);
+        // A stretched pelvis would shear a turned thigh.
+        let mut stretched = body();
+        stretched[1]["local"][5] = json!(2);
+        stretched[3]["local"] = json!([0.8,0.6,0,0,-0.6,0.8,0,0,0,0,1,0,0.125,0.5,0,1]);
+        assert_eq!(sibling_parents(stretched, &[link]).unwrap(), kept);
     }
 
     #[test]
