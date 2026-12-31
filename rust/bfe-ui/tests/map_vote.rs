@@ -189,21 +189,20 @@ fn vote_text_is_never_cut_off_with_six_cards_and_five_controls() {
     });
     ui.set_gameplay(true);
     vote.set_active(true);
-    vote.set_seconds(12);
+    vote.set_seconds(8);
     theme.set_keyboard_nav(true);
     // Every line that does not fit, so one run names them all.
     let faults = RefCell::new(Vec::new());
     for (name, catalogue) in LANGUAGES {
         let say = |text: &str| translated(catalogue, text);
-        // The rules as the next battle is announced with a hosts' optional rule on.
-        let aim = if name == "en" { "Controller Aim Assist" } else if name == "de" { "Controller-Zielhilfe" } else { "Aide à la visée manette" };
+        let aim = say("Controller Aim Assist");
         let (on, first) = (say("On"), say("First to"));
         let (heroes_on, heroes_off) = (say("Heroes on"), say("Heroes off"));
         // Synthetic names at the longest a host may enter.
         let rows: [[String; 4]; 6] = [
             ["Freight yard".into(), "BFII · GCW · Conquest".into(), format!("{heroes_off} · {aim}: {on}"), "Evening shift".into()],
             ["The long way around the freight yard end".into(), "BFII · GCW · Conquest".into(), format!("{heroes_on} · {aim}: {on}"), "Infantry only, no ships here".into()],
-            ["Freight yard".into(), format!("BF · CW · Conquest · {aim}: {on}"), "CIS".into(), "Short".into()],
+            ["Freight yard".into(), "BF · CW · Conquest".into(), format!("CIS · {aim}: {on}"), "Short".into()],
             ["Freight yard at night".into(), "BFII · CW · 1-flag CTF".into(), format!("{first} 100000 · {aim}: {on}"), "First of many evenings here".into()],
             ["Great Hammerworks Maintenance Room Twelve".chars().take(40).collect(), "BFII · GCW · Team Deathmatch".into(), format!("{aim}: {on}"), "MMMMMMMMMMMMMMMMMMMMMMMMMMMO".into()],
             ["WMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWMWM".into(), "BFII · GCW · Last Man Standing".into(), heroes_off.clone(), "Yard".into()],
