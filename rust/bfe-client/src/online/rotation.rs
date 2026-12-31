@@ -28,6 +28,8 @@ pub struct NextMatch {
     pub wait: f64,
     pub scenario: Option<ScenarioCaption>,
     pub tally: Tally,
+    /// The server is being asked whether it runs this battle.
+    pub asked: bool,
 }
 
 /// Who is ready for the next battle, as the server last told it (`next-battle`). A server that
@@ -75,6 +77,7 @@ impl NextMatch {
             wait: delay,
             scenario: None,
             tally: Tally::default(),
+            asked: false,
         })
     }
 
@@ -177,7 +180,7 @@ impl NextMatch {
             // A later notice may shorten the wait but cannot keep renewing it.
             next.ready_at = next.ready_at.min(previous.ready_at);
             if next.query == previous.query {
-                (next.wait, next.tally) = (previous.wait, previous.tally);
+                (next.wait, next.tally, next.asked) = (previous.wait, previous.tally, previous.asked);
             }
         }
         *pending = Some(next);

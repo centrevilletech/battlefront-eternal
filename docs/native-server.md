@@ -222,7 +222,9 @@ listeners to IPv4 loopback and disables LAN discovery.
   says so if the wait ends first. It loads after the old battle instead, as
   every other battle change does, when no one is connected or when the
   computer (or its container) has less memory free than the server uses. A next
-  battle that fails to load is tried once more after the old one closes.
+  battle that fails to load during the results gives way to the one after it,
+  which is announced in its place; with no other to play it is tried once more
+  after the old one closes.
 
 - **Admission and sessions**: `ServerEndpoint` validates `INITIATION` and
   `CONFIRM` handshakes, issues stateless HMAC-SHA256 `RETRY` cookies under load,

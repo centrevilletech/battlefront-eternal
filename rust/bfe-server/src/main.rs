@@ -913,6 +913,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
     let mut last_recovery = None;
     // The announced battle, loading while the results of the one before are up.
     let mut preparing: Option<Preparing> = None;
+    let mut prepared: Option<(String, PreparedBattle)> = None;
     while !SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
         let now = std::time::Instant::now();
         let restart = control.restart_requested.swap(false, Ordering::AcqRel);
@@ -922,7 +923,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
             if let Some(online) = online { online.close(); }
             let previous = control.local.lock().unwrap_or_else(|e| e.into_inner()).take();
             drop(previous);
-            preparing = None;
+            (preparing, prepared) = (None, None);
             control.battles().rotation.abandon();
             control.rotating.store(false, Ordering::Release);
             if last_recovery.is_some_and(|at| now.duration_since(at) < Duration::from_secs(60)) {
@@ -1029,6 +1030,22 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 }
             }
         }
+        if let Some(done) = preparing.take_if(|p| p.done()) {
+            let token = done.token.clone();
+            match done.take() {
+                Ok(battle) => prepared = Some((token, battle)),
+                Err(err) => {
+                    eprintln!("battle rotation: the next battle did not load during the results: {err}");
+                    // The old battle is still up: the one after it is announced instead. With no
+                    // other the start below tries it once more.
+                    if let (Some(next), Some(local)) = (rotation.pass_over(config, now), control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref()) {
+                        next.announce(local);
+                        eprintln!("battle rotation: {} comes instead, delayMs={}", next.query, next.delay_ms);
+                        preparing = Preparing::start(&next.config, next.family, &next.token, &next.query).ok();
+                    }
+                }
+            }
+        }
         // A mod of the next battle updated and not prepared again yet holds that battle back (the
         // one ending keeps the game port and shows its end) until it is prepared, rather than
         // closing the port on a refused start.
@@ -1045,11 +1062,11 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                 }
                 rotation.postpone(now + Duration::from_secs(10));
                 // It was loaded, if at all, from the files before the update.
-                preparing = None;
+                (preparing, prepared) = (None, None);
                 None
             }
             // Its world is still loading: the ended battle keeps the port and its results stay up.
-            None if rotation.ready(now).is_some() && preparing.as_ref().is_some_and(|p| !p.done()) => {
+            None if rotation.ready(now).is_some() && preparing.is_some() => {
                 if let Some(local) = control.local.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                     local.next_battle_loading();
                 }
@@ -1059,10 +1076,7 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
         };
         drop(battles);
         if let Some(next) = ready {
-            let prepared = preparing.take().filter(|p| p.token == next.token).and_then(|p| {
-                // The ordinary start below tries once more and reports what is wrong.
-                p.take().map_err(|err| eprintln!("battle rotation: the next battle did not load during the results: {err}")).ok()
-            });
+            let prepared = prepared.take().filter(|(token, _)| *token == next.token).map(|(_, battle)| battle);
             *control.status.write().unwrap_or_else(|e| e.into_inner()) = "loading".to_string();
             // No old snapshot baseline or own-player mapping crosses rounds, but the game port
             // outlives the battle (the next battle takes it over), and so do the online

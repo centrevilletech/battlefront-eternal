@@ -36,6 +36,14 @@ impl Tally {
         }
     }
 
+    /// Another battle, `token`, comes in the announced one's place: the same players are waited
+    /// for, and who was ready still is.
+    pub fn instead(&mut self, token: &str) {
+        self.token = token.to_owned();
+        self.loading = false;
+        self.changed = true;
+    }
+
     /// `id` is ready for the battle `token`. A press for another battle, by someone not waited
     /// for, or a second one changes nothing.
     pub fn press(&mut self, id: &str, session: u32, token: &str) -> bool {
@@ -152,6 +160,11 @@ mod tests {
         for _ in 0..1000 { assert!(!t.press("ann", 1, "next"), "a repeat counts once"); }
         assert_eq!((t.ready(), t.everyone()), (1, false));
         assert!(t.press("bo", 2, "next") && t.everyone());
+        // The announced battle would not load: they need not press again for the one after it.
+        let mut t = tally(&["ann", "bo"]);
+        t.press("ann", 1, "next");
+        t.instead("later");
+        assert!((t.ready(), t.players()) == (1, 2) && !t.press("bo", 2, "next") && t.press("bo", 2, "later"));
     }
 
     #[test]

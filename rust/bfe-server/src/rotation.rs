@@ -92,6 +92,8 @@ pub struct Rotation {
     next: Option<PendingMatch>,
     queued: Option<String>,
     played: Vec<Place>,
+    /// Entries that would not load as the next battle, passed over until one starts.
+    failed: Vec<usize>,
 }
 
 /// The rotation as the operator sees it: entries as the rotation writes them.
@@ -186,6 +188,7 @@ impl Rotation {
     /// Drops an announced battle that will not start: the battle running stays the current one.
     pub fn abandon(&mut self) {
         self.next = None;
+        self.failed.clear();
     }
 
     pub fn outlook(&self, config: &ServerConfig) -> Outlook {
@@ -245,6 +248,10 @@ impl Rotation {
         let mut place = self.place(config, &step)?;
         if place.once.is_none() {
             place.index = present_from(config, place.index);
+            for _ in 0..self.failed.len() {
+                if !self.failed.contains(&place.index) { break; }
+                place.index = present_from(config, (place.index + 1) % config.rotation.len());
+            }
         }
         let mut active = config.clone();
         if let Some(entry) = &place.once {
@@ -309,12 +316,32 @@ impl Rotation {
         if matches!(next.step, Step::End | Step::Skip) {
             self.queued = None;
         }
+        self.failed.clear();
         Some(next)
     }
 
     /// The battle after an ended one comes at `at`, if that is sooner than announced. Whether it is.
     pub fn hasten(&mut self, at: Instant) -> bool {
         self.next.as_mut().filter(|next| next.after_a_battle() && at < next.at).map(|next| next.at = at).is_some()
+    }
+
+    /// The battle announced after an ended one would not load: plans the one after it in its
+    /// place, at the same time but at least `READY_DELAY_MS` away. None, with the plan as it was,
+    /// when there is no other or it only waits for a mod to be prepared.
+    pub fn pass_over(&mut self, config: &ServerConfig, now: Instant) -> Option<&PendingMatch> {
+        let failed = self.next.take_if(|next| next.after_a_battle() && next.config.unprepared_update().is_none())?;
+        let queued = self.queued.clone();
+        if failed.place.once.is_some() { self.queued = None; } else { self.failed.push(failed.place.index); }
+        let other = self.plan(config, Step::End, now).is_ok()
+            && self.next.as_ref().is_some_and(|next| next.place.once.is_some() || !self.failed.contains(&next.place.index));
+        if !other {
+            (self.next, self.queued) = (Some(failed), queued);
+            return None;
+        }
+        let next = self.next.as_mut()?;
+        next.at = failed.at.max(now + Duration::from_millis(bfe_server::next_battle::READY_DELAY_MS.into()));
+        next.delay_ms = u64::try_from(next.at.duration_since(now).as_millis()).unwrap_or(next.delay_ms);
+        Some(next)
     }
 
     /// Holds the announced battle back until `at` (it cannot start yet).
@@ -584,6 +611,35 @@ mod tests {
         rotation.take_ready(at(3)).unwrap();
         rotation.plan(&config, Step::Skip, now).unwrap();
         assert!(!rotation.hasten(at(1)), "the operator's own change keeps its wait");
+    }
+
+    #[test]
+    fn a_next_battle_that_would_not_load_is_passed_over_until_one_does() {
+        let mut config = ServerConfig { rotation: ["a", "b", "c"].map(|map| format!("swbf1/{map}:rep:conquest")).into(), ..ServerConfig::default() };
+        let now = Instant::now();
+        let mut rotation = Rotation::default();
+        rotation.queue("swbf1/d:rep:conquest".into());
+        assert!(rotation.pass_over(&config, now).is_none(), "nothing is announced");
+        let first = rotation.plan(&config, Step::End, now).unwrap().token.clone();
+        let mut names = Vec::new();
+        for _ in 0..3 {
+            let next = rotation.pass_over(&config, now + Duration::from_secs(1)).unwrap();
+            assert!(next.token != first && next.delay_ms == 9_000, "{}", next.delay_ms);
+            names.push(next.config.rotation[0].clone());
+        }
+        // The operator's choice, then the rest of the rotation, last the battle just played.
+        assert_eq!(names, ["swbf1/b:rep:conquest", "swbf1/c:rep:conquest", "swbf1/a:rep:conquest"]);
+        assert!(rotation.pass_over(&config, now).is_none() && rotation.pending(), "none is left: the last one is tried as before");
+        rotation.take_ready(now + Duration::from_secs(10)).unwrap();
+        // They are tried again the next time round, with never less than three seconds' notice.
+        assert_eq!(rotation.plan(&config, Step::End, now).unwrap().config.rotation[0], "swbf1/b:rep:conquest");
+        let late = now + Duration::from_secs(12);
+        let next = rotation.pass_over(&config, late).unwrap();
+        assert_eq!((next.delay_ms, next.at), (3_000, late + Duration::from_secs(3)));
+        rotation.abandon();
+        config.rotation.truncate(1);
+        rotation.plan(&config, Step::End, now).unwrap();
+        assert!(rotation.pass_over(&config, now).is_none() && rotation.pending(), "a rotation of one");
     }
 
     fn play(rotation: &mut Rotation, config: &ServerConfig, step: Step) -> String {

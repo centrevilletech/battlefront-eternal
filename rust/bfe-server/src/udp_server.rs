@@ -1727,6 +1727,10 @@ impl UdpGameServer {
     /// Opens the wait for NEXT on the results of the ended battle: for each player who was in it.
     /// Spectators and players sitting it out are told the tally but not waited for.
     pub fn await_next_battle(&mut self, token: &str) {
+        if let Some(tally) = &mut self.next_battle {
+            tally.instead(token);
+            return;
+        }
         let played = self.peers.iter()
             .filter(|(_, p)| p.session.started && !p.watching && p.sitting_out.is_none())
             .map(|(id, p)| (id.clone(), p.peer.session_id));

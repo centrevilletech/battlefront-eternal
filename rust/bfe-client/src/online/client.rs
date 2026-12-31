@@ -32,7 +32,7 @@ fn a_slow_first_draw_waits_for_both_authentication_and_the_welcome_or_rotation()
     r.welcomed = false;
     r.next_match = Some(super::rotation::NextMatch {
         query: String::new(), family: bfe_family::GameFamily::Swbf1, map: "kas2".into(),
-        side: "rep".into(), era: "cw".into(), ready_at: 1000., wait: 1000., scenario: None, tally: Default::default(),
+        side: "rep".into(), era: "cw".into(), ready_at: 1000., wait: 1000., scenario: None, tally: Default::default(), asked: false,
     });
     assert!(!admitted(false, &r));
     assert!(admitted(true, &r));
@@ -485,8 +485,10 @@ impl Client {
     // probing. Starting one worker is a cold match-boundary operation.
     pub fn poll_rotation(&mut self) {
         if self.rotation_ready { return; }
-        if let Some(next) = &self.receiver.next_match {
-            if self.rotation_probe.is_none() && self.endpoint.now() >= next.ready_at {
+        if let Some(next) = &mut self.receiver.next_match {
+            // Asked anew when the server announces another battle in this one's place.
+            if !next.asked && self.endpoint.now() >= next.ready_at {
+                next.asked = true;
                 self.rotation_probe = Some(super::rotation::Probe::start(self.target.clone(), next.query.clone()));
             }
         }

@@ -263,6 +263,24 @@ fn the_operators_skip_during_the_results_is_next_for_everyone() {
     assert!((2.5..7.).contains(&took), "{took}");
 }
 
+#[test]
+fn a_next_battle_that_does_not_load_gives_way_to_the_one_after_it() {
+    let service = Service::start("broken", &[YARD, "swbf1/nab2:rep:conquest", YARD]);
+    let mut one = service.join(&mut []);
+    // The map breaks while the battle before it is played.
+    std::fs::write(service.dir.join("content/maps/nab2/map.json"), "{").unwrap();
+    let ended = results(&mut [&mut one], &service, 1);
+    let announced = |p: &Player, map: &str| p.last("match").unwrap()["query"].as_str().unwrap().contains(map);
+    one.press();
+    until(10, &mut [&mut one], &service, "another battle", |p| announced(p[0], "swbf2/yard").then_some(()));
+    until(5, &mut [&mut one], &service, "the press kept", |p| (p[0].last("next-battle").unwrap()["match"] == p[0].next() && p[0].tally() == Some((1, 1))).then_some(()));
+    let took = next_runs(&mut [&mut one], &service, ended);
+    println!("the battle after a broken one {took:.1} s after the end");
+    assert!(took < 13., "{took}");
+    let mut again = service.join(&mut []);
+    until(10, &mut [&mut again], &service, "the welcome", |p| p[0].last("welcome").map(|_| ()));
+}
+
 /// Not a check: the time from a battle's end to both players in the next one, and the server's
 /// memory and pace meanwhile, on real prepared data. `BFE_MEASURE` names the rotation (commas),
 /// `BFE_MEASURE_PRESS` how many of the two press NEXT, `BFE_MEASURE_BINARY` another server's.
