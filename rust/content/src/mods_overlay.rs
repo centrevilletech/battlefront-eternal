@@ -3209,6 +3209,11 @@ fn apply_merged_manifest(rel: &str, src: &Path, dest: &Path, stock: Option<&Path
     let Ok(mut over @ Value::Object(_)) = serde_json::from_slice::<Value>(&over_bytes) else {
         return Ok(Merged::Whole);
     };
+    // A mod prepared over a library that had lost its menu music copied the empty lists. They
+    // name nothing of the mod's, and must not silence the library's once it has them again.
+    if let Some(over) = over.as_object_mut().filter(|_| rel == "common/shell/shell.json") {
+        over.retain(|key, value| !matches!(key.as_str(), "music" | "whooshes") || value.as_array().is_none_or(|rows| !rows.is_empty()));
+    }
     if let Some(stock) = stock.and_then(|path| read_file(path, MAX_MANIFEST_BYTES).ok()) {
         if let Ok(stock) = serde_json::from_slice::<Value>(&stock) {
             over = manifest_delta(rel, over, &stock);

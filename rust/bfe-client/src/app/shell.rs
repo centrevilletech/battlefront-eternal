@@ -1539,6 +1539,12 @@ impl ShellHost {
         if self.mod_maps.ready.is_none() && self.mod_maps.waited.is_none() {
             self.mod_maps.invalidate();
             self.mod_maps.changed = false;
+            // Before the mods' menus are composed from the library's.
+            match bfe_desktop::menu_music::restore_menu_music(content_dir) {
+                Ok(true) => eprintln!("game content: listed the menu music again, which an earlier preparation had lost"),
+                Ok(false) => {}
+                Err(error) => eprintln!("game content: the menu music could not be listed again: {error}"),
+            }
             // Without a state file there are no enabled mods. Load the library just once.
             if self.mod_maps.active.is_none() && !settings.paths.user_data.join("mods").join(bfe_content::mods::MOD_STATE_FILE).is_file() {
                 self.mod_maps.dirty = false;
