@@ -1109,6 +1109,10 @@ fn serve(directory: &Path, operator_port: u16, rules: &cli::RuleFlags) -> Result
                     }
                 }
                 Err(err) => {
+                    // The handover closed the old battle. Its registration still owns the
+                    // game socket, which a restart from fault must be able to bind again.
+                    let online = control.online.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some(online) = online { online.close(); }
                     *control.status.write().unwrap_or_else(|e| e.into_inner()) = "fault".to_string();
                     *control.error.write().unwrap_or_else(|e| e.into_inner()) = Some(err.clone());
                     control.battles().rotation.abandon();

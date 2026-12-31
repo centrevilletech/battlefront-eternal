@@ -24,6 +24,10 @@ struct Service {
 
 impl Service {
     fn start(name: &str, rotation: &[&str]) -> Self {
+        Self::with_settings(name, rotation, ServerConfig::default())
+    }
+
+    fn with_settings(name: &str, rotation: &[&str], settings: ServerConfig) -> Self {
         let dir = std::env::temp_dir().join(format!("bfe-next-battle-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -33,7 +37,7 @@ impl Service {
             ai: "off".into(),
             // Forty points every second and a half: won six seconds in.
             mode_rules: bfe_server::config::ModeRules { hero_assault_score: Some(160), ..Default::default() },
-            ..Default::default()
+            ..settings
         }, env!("CARGO_BIN_EXE_bfeserver").as_ref())
     }
 
@@ -46,7 +50,9 @@ impl Service {
             rotation: rotation.iter().map(|entry| entry.to_string()).collect(),
             game_port: Some(game.port()),
             discovery: false,
-            master: String::new(),
+            // Even an online test stays on this computer.
+            master: format!("http://{}:1", Ipv4Addr::LOCALHOST),
+            stun: Some(format!("{}:1", Ipv4Addr::LOCALHOST)),
             ..config
         }
         .save_to_dir(&dir)
@@ -291,6 +297,30 @@ fn a_broken_later_entry_does_not_keep_the_battle_in_its_place_from_loading() {
     until(10, &mut [&mut one], &service, "another battle", |p| p[0].last("match").unwrap()["query"].as_str().unwrap().contains("era=cw").then_some(()));
     let took = next_runs(&mut [&mut one], &service, ended);
     assert!((9.5..13.).contains(&took), "{took}");
+}
+
+#[test]
+fn an_online_restart_can_reuse_the_port_after_every_battle_failed() {
+    let service = Service::with_settings("all-broken", &[YARD, YARD], ServerConfig {
+        online_notice_accepted: true,
+        honor_global_bans: false,
+        relay_policy: "never".into(),
+        rotation_delay_ms: Some(3_000),
+        ..Default::default()
+    });
+    let mut player = service.join(&mut []);
+    let root = bfe_family::GameFamily::Swbf2.content_dir(&service.dir.join("content"));
+    std::fs::write(root.join("maps/yard/map.json"), "{").unwrap();
+    results(&mut [&mut player], &service, 1);
+    until(15, &mut [&mut player], &service, "admission failure", |_| {
+        service.log().contains("battle rotation admission failed").then_some(())
+    });
+    assert!(service.log().contains("Online server identity"));
+    assert!(service.log().matches("the next battle did not load").count() <= 2);
+    common::invented_mission(&root, &["cw", "gcw"]);
+    operator_request(&service.dir, &json!({"action":"restart"}), service.admin).unwrap();
+    let mut again = service.join(&mut []);
+    until(5, &mut [&mut again], &service, "a fresh welcome", |p| p[0].last("welcome").map(|_| ()));
 }
 
 /// Not a check: the time from a battle's end to both players in the next one, and the server's
