@@ -354,8 +354,10 @@ class ScriptChainTests(unittest.TestCase):
                                          BFE_STANDALONE_SERVER_DIR=str(root)),
                           mock.patch.object(sys, "argv", ["prepare.py", "--jobs", "1"]),
                           mock.patch("prepare.GAME", game), mock.patch("prepare.PUBLIC", root),
+                          mock.patch("prepare.prewarm_sound") as prewarm,
                           mock.patch("prepare.describe_computer"), mock.patch("prepare.say")):
                         self.assertEqual(prepare.main(), 0)
+                        prewarm.assert_not_called()
                     self.assertEqual(ran, [])
                     self.assertTrue(prepare_server.current(root))
                     self.assertFalse(json.loads(receipt.read_bytes())["extras"]["enhancedSound"])

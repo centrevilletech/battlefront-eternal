@@ -1503,6 +1503,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn polling_a_finished_core_opens_it_and_queues_the_second_game() {
+        use super::super::{first_run::PrepQueue, optional_later};
+        use bfe_desktop::paths::{resolve_desktop_paths, DesktopPathsOptions};
+        use bfe_family::GameFamily::{Swbf1, Swbf2};
+        use std::fs;
+        let root = env::temp_dir().join(format!("bfe-poll-core-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let paths = resolve_desktop_paths(&DesktopPathsOptions {
+            home: Some(root.clone()), project_root: root.clone(), ..Default::default()
+        });
+        let mut store = AppSettingsStore::load(paths);
+        let game = root.join("game");
+        let lvl = game.join("GameData/Data/_LVL_PC");
+        fs::create_dir_all(lvl.join("SIDE")).unwrap();
+        fs::create_dir_all(lvl.join("Common/ENG")).unwrap();
+        fs::write(lvl.join("Common/ENG/common.lvl"), b"fixture").unwrap();
+        let tools = root.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        fs::write(tools.join("content-version.json"), include_str!("../../../../tools/content-version.json")).unwrap();
+        fs::write(tools.join("prepare.py"), r#"import json, os, pathlib
+assert os.environ["BFE_DEFER_EXTRAS"] == "1"
+v = json.loads(pathlib.Path(__file__).with_name("content-version.json").read_text())
+root = pathlib.Path(os.environ["BFE_CONTENT_DIR"])
+(root / "common").mkdir(parents=True, exist_ok=True)
+(root / "common/common.json").write_text("{}")
+(root / ".prepare.json").write_text(json.dumps(dict(version=v["state"], mapImportVersion=v["maps"],
+    muzzleVersion=v["sides"], commonVersion=v["common"], complete=True, failed=[], skipped=[])))
+print('@@{"event":"finished","complete":true,"playable":true}', flush=True)
+"#).unwrap();
+        let library = root.join("library");
+        let second = root.join("game2");
+        let queue = PrepQueue { running: Swbf1, next: vec![(Swbf2, second.clone(), 20.)], ..Default::default() };
+        let mut state = StartupContentState::start_games(queue, &game, &library, &mut store).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while state.poll(&mut store).is_none() {
+            assert!(matches!(state, StartupContentState::Preparing { .. }) && Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(state, StartupContentState::Ready(dir) if dir == library));
+        let data = &store.paths.user_data;
+        assert_eq!(optional_later::pending(data, &library), vec![Swbf1]);
+        assert_eq!(optional_later::queued(data, &library), vec![(Swbf2, second)]);
+        assert!(store.desktop.preparing_content_dir.is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn fresh_games_open_after_the_core_and_leave_sound_to_the_menu_at_the_selected_width() {
         use super::super::{first_run, optional_later, sound_stage};
         use bfe_desktop::paths::{resolve_desktop_paths, DesktopPathsOptions};
@@ -1534,7 +1581,8 @@ mod tests {
             for preference in [None, Some(false), Some(true)] {
                 store.desktop.enhanced_sound = preference;
                 let mut options = first_run::options_for(running, &game, &library, &store, false);
-                optional_later::configure(&mut options, &data, false);
+                let (_, reason) = optional_later::configure(&mut options, &data, false);
+                assert_eq!(reason, None);
                 assert_eq!(options.env["BFE_KEEP_COMPLETE"], "1");
                 assert_eq!(options.enhanced_sound, preference != Some(false));
                 if options.enhanced_sound {
@@ -1542,10 +1590,16 @@ mod tests {
                 }
             }
             assert!(data.join(sound_stage::FILE).exists(), "a pause before sound keeps the record");
-            std::fs::write(data.join(sound_stage::FILE), br#"{"width":0.25}"#).unwrap();
-            let mut options = first_run::options_for(running, &game, &library, &store, false);
-            optional_later::configure(&mut options, &data, false);
-            assert!(!options.enhanced_sound);
+            for (record, message) in [
+                (br#"{"width":0.25}"#.as_slice(), sound_stage::LEFT_OUT),
+                (br#"{"width":1,"slow":true}"#.as_slice(), sound_stage::LEFT_OUT_SLOW),
+            ] {
+                std::fs::write(data.join(sound_stage::FILE), record).unwrap();
+                let mut options = first_run::options_for(running, &game, &library, &store, false);
+                let (_, reason) = optional_later::configure(&mut options, &data, false);
+                assert!(!options.enhanced_sound);
+                assert_eq!(reason, Some(message));
+            }
         }
         std::fs::remove_dir_all(root).unwrap();
     }

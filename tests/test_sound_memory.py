@@ -315,6 +315,20 @@ class RunGroupsTests(unittest.TestCase):
 
 
 class MemoryFactsTests(unittest.TestCase):
+    def test_windows_limits_free_ram_by_remaining_commit(self):
+        import ctypes
+
+        for available, commit in [(40, 6), (12, 36), (40, 0)]:
+            def report(status):
+                status._obj.ullTotalPhys = 64 * GB
+                status._obj.ullAvailPhys = available * GB
+                status._obj.ullAvailPageFile = commit * GB
+                return 1
+
+            with mock.patch.object(ctypes, "windll", create=True) as windll:
+                windll.kernel32.GlobalMemoryStatusEx.side_effect = report
+                self.assertEqual(zero_memory._windows(), (64 * GB, min(available, commit) * GB))
+
     def test_the_tightest_cgroup_limit_counts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "cgroup"

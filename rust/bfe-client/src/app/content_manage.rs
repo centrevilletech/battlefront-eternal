@@ -99,6 +99,8 @@ pub struct ContentManager {
     pub confirm: Option<ReprepareTarget>,
     /// One-line notice (for example after cancelling a beside-and-swap rebuild).
     pub notice: Option<String>,
+    /// Sound jobs that resume when this screen closes.
+    pub pending_sound: Vec<GameFamily>,
 }
 
 impl ContentManager {
@@ -115,6 +117,7 @@ impl ContentManager {
             verified_by_user: false,
             confirm: None,
             notice: None,
+            pending_sound: Vec::new(),
         };
         mgr.spawn_inspect();
         mgr
@@ -138,6 +141,7 @@ impl ContentManager {
             verified_by_user: false,
             confirm: None,
             notice: None,
+            pending_sound: Vec::new(),
         }
     }
 
@@ -255,12 +259,14 @@ impl ContentManager {
         };
         let mut out = Vec::new();
         if health.swbf1.enhanced_sound_off()
+            && !self.pending_sound.contains(&GameFamily::Swbf1)
             && self.runnable_copy(setup, GameFamily::Swbf1).is_some()
         {
             out.push(GameFamily::Swbf1);
         }
         if setup.two_games
             && health.swbf2.enhanced_sound_off()
+            && !self.pending_sound.contains(&GameFamily::Swbf2)
             && self.runnable_copy(setup, GameFamily::Swbf2).is_some()
         {
             out.push(GameFamily::Swbf2);
@@ -488,7 +494,8 @@ impl ContentManager {
 
         // Fact rows for each game.
         if let Some(health) = &self.health {
-            let (val1, st1) = swbf1_status_line(&health.swbf1, setup.copies.get(setup.selected), &setup.check);
+            let (val1, st1) = swbf1_status_line(&health.swbf1, setup.copies.get(setup.selected), &setup.check,
+                self.pending_sound.contains(&GameFamily::Swbf1));
             v.facts.push(SetupFact {
                 name: game_name(GameFamily::Swbf1).to_uppercase(),
                 value: val1,
@@ -506,7 +513,8 @@ impl ContentManager {
 
             if setup.two_games {
                 let (val2, st2) =
-                    swbf2_status_line(&health.swbf2, setup.copies2.first(), &setup.check2);
+                    swbf2_status_line(&health.swbf2, setup.copies2.first(), &setup.check2,
+                        self.pending_sound.contains(&GameFamily::Swbf2));
                 v.facts.push(SetupFact {
                     name: game_name(GameFamily::Swbf2).to_uppercase(),
                     value: val2,
@@ -801,10 +809,21 @@ fn check_expected_bytes(family: GameFamily, check: Option<&Value>, enhanced_soun
     }
 }
 
+fn sound_status(enhanced: bool, pending: bool) -> &'static str {
+    if enhanced {
+        "Enhanced Sound on"
+    } else if pending {
+        "Enhanced Sound pending"
+    } else {
+        "Classic sound only"
+    }
+}
+
 fn swbf1_status_line(
     state: &Swbf1ContentState,
     copy: Option<&bfe_desktop::discover::GameInstall>,
     check: &Option<Value>,
+    pending: bool,
 ) -> (String, &'static str) {
     let copy_part = copy_note(copy, check);
     match state {
@@ -813,11 +832,7 @@ fn swbf1_status_line(
             add_on_failures,
             ..
         } => {
-            let sound = if *enhanced_sound {
-                "Enhanced Sound on"
-            } else {
-                "Classic sound only"
-            };
+            let sound = sound_status(*enhanced_sound, pending);
             let addon = if *add_on_failures > 0 {
                 format!(", {add_on_failures} add-on map(s) left out")
             } else {
@@ -843,6 +858,7 @@ fn swbf2_status_line(
     health: &bfe_desktop::reprepare::Swbf2ContentHealth,
     copy: Option<&bfe_desktop::discover::GameInstall>,
     check: &Option<Value>,
+    pending: bool,
 ) -> (String, &'static str) {
     let copy_part = copy_note(copy, check);
     match &health.record {
@@ -854,11 +870,7 @@ fn swbf2_status_line(
             "bad",
         ),
         Swbf2Record::Complete => {
-            let sound = if health.enhanced_sound {
-                "Enhanced Sound on"
-            } else {
-                "Classic sound only"
-            };
+            let sound = sound_status(health.enhanced_sound, pending);
             let count = if health.verified_files > 0 {
                 format!("{} files verified, ", health.verified_files)
             } else {
@@ -986,6 +998,21 @@ mod tests {
         assert!(view.actions.contains(&"PREPARE 2005 AGAIN".to_string()));
         assert!(view.actions.contains(&"PREPARE BOTH AGAIN".to_string()));
         assert!(view.actions.contains(&"BACK TO MENU".to_string()));
+    }
+
+    #[test]
+    fn pending_sound_resumes_in_the_menu_without_a_duplicate_add_action() {
+        let health = LibraryHealth {
+            swbf1: complete_swbf1(false),
+            swbf2: swbf2_health(Swbf2Record::Complete, false),
+        };
+        let mut setup = setup_with(health, 20.0, true, true);
+        setup.manage.as_mut().unwrap().pending_sound = vec![GameFamily::Swbf1, GameFamily::Swbf2];
+        let view = setup.view();
+        assert_eq!(view.facts.iter().filter(|row| row.value.contains("Enhanced Sound pending")).count(), 2);
+        assert!(!view.actions.iter().any(|action| action == "ADD ENHANCED SOUND"));
+        setup.manage.as_mut().unwrap().pending_sound.pop();
+        assert_eq!(setup.manage.as_ref().unwrap().sound_addable_families(&setup), vec![GameFamily::Swbf2]);
     }
 
     #[test]

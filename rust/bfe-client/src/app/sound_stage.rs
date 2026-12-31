@@ -4,12 +4,10 @@
 //! free (`tools/zero_memory.py`), but a computer can still run short (the player starts a game
 //! beside it, a memory daemon judges by pressure), and a system that ends the app for memory ends
 //! this client with it: nothing here sees the stage fail. So while the stage runs, a record in the
-//! user data folder says so ([`Mark`]); this client removes it whenever a preparation ends or the
-//! app closes, so only a run the system ended leaves it. The next preparation then runs the stage
-//! at half the width the record names ([`next`], passed to the tools as `BFE_SOUND_WIDTH`), and
-//! below [`FLOOR`] it leaves the Enhanced sound out for now: the setting is turned off, the game
-//! plays the Classic sound, and YOUR GAME CONTENT offers to add it later, as when the player
-//! turns it off. Enhanced sound is optional by design; a game nobody can start is not.
+//! user data folder says so ([`Mark`]). A pause restores the previous record. A stage that ends
+//! by itself clears it. After a system kill the next preparation runs at half the recorded width
+//! ([`peek`], passed to the tools as `BFE_SOUND_WIDTH`). Below [`FLOOR`] the game uses Classic
+//! sound and YOUR GAME CONTENT offers to add Enhanced Sound later.
 
 use std::path::{Path, PathBuf};
 
@@ -74,13 +72,13 @@ pub fn peek(user_data: &Path) -> Next {
     }
 }
 
-/// The record of one preparation's sound stage: written when the stage starts, removed when the
-/// preparation ends ([`Mark::finish`]) or this mark is dropped (the app closing).
+/// A running stage temporarily replaces the last interrupted stage's record.
 #[derive(Debug, Default)]
 pub struct Mark {
     path: Option<PathBuf>,
     width: f64,
     written: bool,
+    previous: Option<Vec<u8>>,
     /// The stage was judged far too slow ([`Mark::slow`]): its record outlives a cancel or the
     /// app closing.
     slow: bool,
@@ -89,11 +87,14 @@ pub struct Mark {
 impl Mark {
     /// The mark of a preparation whose sound stage runs at `width`; nothing is written yet.
     pub fn new(user_data: &Path, width: f64) -> Self {
-        Self { path: Some(user_data.join(FILE)), width, written: false, slow: false }
+        Self { path: Some(user_data.join(FILE)), width, written: false, previous: None, slow: false }
     }
 
     fn write(&mut self) -> bool {
         let Some(path) = &self.path else { return false };
+        if !self.written {
+            self.previous = std::fs::read(path).ok();
+        }
         serde_json::to_vec(&Record { width: self.width, slow: self.slow })
             .is_ok_and(|body| std::fs::write(path, body).is_ok())
     }
@@ -120,18 +121,22 @@ impl Mark {
     /// The preparation ended by itself (done or failed) with this client watching: no record.
     pub fn finish(&mut self) {
         self.slow = false;
+        self.previous = None;
         self.stop();
     }
 
-    /// The player stopped the preparation, or the app closes: no record, unless the stage was
-    /// far too slow ([`Mark::slow`]).
+    /// A pause preserves the prior backoff unless the new stage was far too slow.
     pub fn stop(&mut self) {
         if self.slow {
             return;
         }
         if std::mem::take(&mut self.written) {
             if let Some(path) = &self.path {
-                let _ = std::fs::remove_file(path);
+                if let Some(previous) = self.previous.take() {
+                    let _ = std::fs::write(path, previous);
+                } else {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         }
     }
@@ -198,6 +203,24 @@ mod tests {
             }
         }
         assert!(!dir.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn pausing_a_narrower_stage_keeps_its_backoff_until_it_finishes() {
+        let dir = Scratch::new("pause");
+        let running = [step("audio:kam1cw", "running")];
+        std::fs::write(dir.path().join(FILE), br#"{"width":1.0}"#).unwrap();
+        assert_eq!(peek(dir.path()), Next::Width(0.5));
+        {
+            let mut mark = Mark::new(dir.path(), 0.5);
+            mark.started(&running);
+            assert_eq!(peek(dir.path()), Next::Width(0.25));
+        }
+        assert_eq!(peek(dir.path()), Next::Width(0.5));
+        let mut resumed = Mark::new(dir.path(), 0.5);
+        resumed.started(&running);
+        resumed.finish();
+        assert_eq!(peek(dir.path()), Next::Width(1.));
     }
 
     #[test]

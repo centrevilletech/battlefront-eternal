@@ -498,7 +498,7 @@ pub fn run_standalone_game(opts: StandaloneOptions, with_audio: bool) -> Result<
         sound_session: None,
         additions: Default::default(),
         later: None,
-        later_resting: false,
+        later_session: optional_later::Session::default(),
         later_reload: None,
         sound_content: None,
         sound_left: Vec::new(),
@@ -681,9 +681,8 @@ struct StandaloneWindowApp {
     additions: content_additions::Additions,
     /// The optional work PLAY NOW left for later, running while the player is in the menus.
     later: Option<optional_later::Later>,
-    /// The optional work ended without finishing this session (or was far too slow before): the
-    /// menu does not start it again until the next start.
-    later_resting: bool,
+    /// Failed background jobs and notices awaiting a free menu.
+    later_session: optional_later::Session,
     /// A game prepared in the background is in: the menu reloads with it once, at the main menu.
     later_reload: Option<PathBuf>,
     sound_content: Option<PathBuf>,
@@ -1231,6 +1230,13 @@ impl StandaloneWindowApp {
         };
         let mut setup =
             first_run::Setup::manage_content(content.clone(), copies, copies2, &self.settings, notice);
+        let user_data = &self.settings.paths.user_data;
+        if setup.enhanced_sound && matches!(sound_stage::peek(user_data), sound_stage::Next::Width(_)) {
+            if let Some(manager) = &mut setup.manage {
+                manager.pending_sound = optional_later::pending(user_data, &content).into_iter()
+                    .filter(|family| self.later_session.can_run(&content, *family)).collect();
+            }
+        }
         let tools = games::tools_dir(&self.settings);
         let prepared = games::prepared_games(&content, tools.as_deref());
         let has_playable =
@@ -1294,7 +1300,17 @@ impl StandaloneWindowApp {
             }
         }
         if let Some(later) = &mut self.later {
-            let Some(finished) = later.poll() else {
+            let mut media = optional_later::MenuMedia::default();
+            let result = later.poll(&mut media);
+            if let Some(shell) = self.shell.as_mut() {
+                if media.movies {
+                    shell.refresh_backdrop(&self.settings);
+                }
+                if media.music {
+                    shell.refresh_menu_music();
+                }
+            }
+            let Some(finished) = result else {
                 // Silent as long as a stalled preparation: stopped, and not started by itself
                 // again (the sound stage's record says it was far too slow).
                 let quiet = later.heard.elapsed().as_secs_f64();
@@ -1302,8 +1318,8 @@ impl StandaloneWindowApp {
                     later.session.note(&format!("no progress reported for {quiet:.0} s: stopped; not started by itself again"));
                     eprintln!("optional work: {} reported nothing for {quiet:.0} s; stopped", later.family.as_str());
                     later.sound.slow(&later.latest.steps);
+                    self.later_session.fail(&later.content, later.family, later.whole);
                     self.later = None;
-                    self.later_resting = true;
                 }
                 return;
             };
@@ -1331,7 +1347,9 @@ impl StandaloneWindowApp {
                     let music_ready = optional_later::music_tried(&self.settings.paths.user_data, &folder, generation);
                     // The menu's movies follow what is prepared now, without a restart.
                     if let Some(shell) = self.shell.as_mut() {
-                        shell.refresh_backdrop(&self.settings);
+                        if !media.movies {
+                            shell.refresh_backdrop(&self.settings);
+                        }
                         // Its music too, where the 2005 game's is the only one: read with the menu.
                         if music_ready && shell.app.data.missing && shell.app.data.music.is_empty() {
                             self.later_reload = Some(folder.clone());
@@ -1341,7 +1359,7 @@ impl StandaloneWindowApp {
                 startup::record_sound_update(&folder, &self.settings);
             } else {
                 eprintln!("optional work: {} ended without finishing; tried again next start", family.as_str());
-                self.later_resting = true;
+                self.later_session.fail(&folder, family, whole);
             }
             return;
         }
@@ -1362,26 +1380,24 @@ impl StandaloneWindowApp {
             }
             return;
         }
-        if self.later_resting {
-            return;
-        }
         let user_data = self.settings.paths.user_data.clone();
-        // A queued game first (the player chose it), its core only; then the optional work of a game:
-        // every optional step not done yet: the Enhanced sound, the 2004 textures.
-        let (family, game, whole) = if let Some((family, game)) = optional_later::queued(&user_data, &content).first().cloned() {
-            (family, game, true)
-        } else {
-            let Some(family) = optional_later::pending(&user_data, &content).first().copied() else {
-                return;
-            };
-            let Some(game) = self.settings.desktop.game_dir_for(family).map(PathBuf::from) else {
-                self.later_resting = true;
-                return;
-            };
-            (family, game, false)
+        let Some((family, copy)) = self.later_session.next(&user_data, &content) else {
+            return;
+        };
+        let whole = copy.is_some();
+        let Some(game) = copy.or_else(|| self.settings.desktop.game_dir_for(family).map(PathBuf::from)) else {
+            self.later_session.fail(&content, family, whole);
+            return;
         };
         let mut options = first_run::options_for(family, &game, &content, &self.settings, false);
-        let sound = optional_later::configure(&mut options, &user_data, whole);
+        let (sound, left_out) = optional_later::configure(&mut options, &user_data, whole);
+        if let Some(reason) = left_out {
+            self.later_session.notices.push_back(reason.into());
+            self.settings.desktop.enhanced_sound = Some(false);
+            if self.settings.save_desktop().is_ok() {
+                let _ = std::fs::remove_file(user_data.join(sound_stage::FILE));
+            }
+        }
         let log = self.settings.paths.prepare_log_file.with_file_name(optional_later::LOG);
         match bfe_desktop::prepare::PrepareSession::start_with_timings(options, None, Some(log)) {
             Ok(session) => {
@@ -1391,7 +1407,7 @@ impl StandaloneWindowApp {
             }
             Err(error) => {
                 eprintln!("optional work: {} could not start: {error}", family.as_str());
-                self.later_resting = true;
+                self.later_session.fail(&content, family, whole);
             }
         }
     }
@@ -3977,6 +3993,10 @@ impl StandaloneWindowApp {
                                 );
                             if let Some(popup) = self.updates.dialog_due(free) {
                                 shell.app.popup = Some(popup);
+                            } else if free {
+                                if let Some(message) = self.later_session.notices.pop_front() {
+                                    shell.app.popup = Some(PopupState::Notice { message });
+                                }
                             }
                             shell.show_mod_refresh_notice();
                             if let Some(request) = shell.update_request.take() {
