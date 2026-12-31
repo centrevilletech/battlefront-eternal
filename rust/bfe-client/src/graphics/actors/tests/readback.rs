@@ -1354,6 +1354,41 @@ fn empty_paint_uses_the_overview_and_painted_ground_fades_to_it() {
 
 #[test]
 #[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
+fn the_far_ground_of_a_2005_map_takes_the_near_grounds_light() {
+    use bfe_render::shader;
+    let (device, queue) = gpu();
+    let pipeline = Pipeline::new(&device);
+    let target = Target::new(&device, [SIZE; 2]);
+    let render = |sun_dynamic: f64, fade: [f64; 2]| {
+        let mut view = View { values: input(&[])[..frame::LEN].try_into().unwrap() };
+        view.values[frame::FADE..][..2].copy_from_slice(&fade);
+        view.values[frame::SUN_DIRECTION..][..3].copy_from_slice(&[0., -1., 0.]);
+        view.values[frame::SUN_COLOR..][..3].fill(0.25);
+        let mut lights = [0.; shader::LIGHT2_FLOATS];
+        lights[shader::LIGHT2_META + 1] = 1.;
+        lights[shader::LIGHT2_TERRAIN_LIGHT..][..4].copy_from_slice(&[sun_dynamic, 0., 0., -1.]);
+        let mut world = World::new(Map {
+            meshes: vec![test_ground(Some(1), 255, 1.)],
+            textures: vec![Image::rgba(1, 1, vec![255; 4]), Image::rgba(1, 1, vec![255; 4])],
+            ..Default::default()
+        });
+        world.options.terrain_detail = false;
+        world.set_sun(&view, 0, 1024, None, Some(&lights));
+        let mut actors = Actors::default();
+        let resident = world.prepare(&device, &queue, &pipeline, &mut actors).unwrap();
+        pipeline.draw(&device, &queue, resident, &view, &target);
+        read_pixels(&device, &queue, &target.color)[0]
+    };
+    // A static sun is in the vertex colours: half stays half. Another sun is added
+    // once: three quarters, multiplied as the game's two passes do.
+    for (sun_dynamic, expected) in [(0., 128), (1., 143)] {
+        let [near, far] = [[2., 3.], [0., 0.25]].map(|fade| render(sun_dynamic, fade));
+        assert!(near.abs_diff(expected) <= 1 && far.abs_diff(near) <= 1, "{near} near, {far} far, not {expected}");
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan or Metal adapter, including software Vulkan"]
 fn extended_view_keeps_the_fogged_terrain_outside_the_battlefield() {
     use bfe_render::static_world::{Level, Terrain};
     use three::{CoordinateSystem, Matrix4};
