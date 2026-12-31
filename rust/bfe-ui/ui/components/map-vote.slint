@@ -1,0 +1,263 @@
+import { Theme, MenuSound } from "../theme.slint";
+import { PageText } from "typography.slint";
+
+export struct VoteCard {
+    title: string, battle: string, rule: string, label: string,
+    picture: image, has-picture: bool, votes: int,
+}
+export struct VoteButton { slot: int, label: string, votes: int }
+
+export global VoteModel {
+    in property <bool> active;
+    in property <bool> scores;
+    in property <bool> won;
+    in property <bool> failed;
+    in property <int> seconds;
+    // Once a battle is announced: the time left, then that it is loading.
+    in property <string> next-status;
+    in property <int> ballot;
+    in property <int> cursor;
+    in property <string> pad-toggle: "X";
+    in property <int> recorded: -1;
+    in property <[VoteCard]> cards;
+    in property <[VoteButton]> buttons;
+    callback activate(int, int);
+}
+
+// Text that is measured before it is drawn. It takes a second line, then a
+// smaller size, before anything is replaced by an ellipsis.
+component FitText inherits Rectangle {
+    in property <string> text;
+    in property <color> ink: Theme.bfe-text;
+    in property <int> weight: 600;
+    in property <length> tracking: 0px;
+    in property <TextHorizontalAlignment> align: left;
+    // The size asked for, and the largest it can be in this place.
+    in property <length> size;
+    in property <length> largest: self.size;
+    in property <int> most-lines: 1;
+    out property <int> lines: root.most-lines > 1 && root.wide-at(root.largest) > root.width * 0.97 ? 2 : 1;
+    // Two lines never fill completely: a word can move to the second one.
+    property <float> room: root.lines > 1 ? 1.6 : 0.97;
+    property <length> fitted: min(root.size, root.height * 0.96 / (root.lines * Theme.font-natural-line),
+        max(8px, root.size * (root.width * root.room / max(1px, root.wide-at(root.size)))));
+    pure function wide-at(size: length) -> length { return ruler.preferred-width * (size / 20px); }
+    ruler := PageText {
+        visible: false;
+        text: root.text; font-size: 20px; font-weight: root.weight;
+        // By the largest size: the drawn one can depend on this measurement.
+        letter-spacing: root.tracking * (20px / max(1px, root.largest));
+    }
+    PageText {
+        width: root.width; height: root.height;
+        text: root.text; color: root.ink; font-weight: root.weight;
+        font-size: root.fitted; letter-spacing: root.tracking;
+        horizontal-alignment: root.align;
+        wrap: root.lines > 1 ? word-wrap : no-wrap;
+        overflow: root.lines > 1 ? clip : elide;
+    }
+}
+
+// Used both in the playlist editor and on the end table. Keep the text
+// outside the image and surrender picture height first as text grows.
+export component ScenarioCard inherits Rectangle {
+    in property <string> title;
+    in property <string> battle;
+    in property <string> rule;
+    in property <string> label;
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <string> placeholder;
+    in property <bool> focused;
+    in property <bool> recorded;
+    in property <int> votes: -1;
+    in property <int> number;
+    clip: true;
+    background: Theme.bfe-panel-bg;
+    border-width: root.focused ? 3px : 1px;
+    border-color: root.focused ? Theme.bfe-value-focus : Theme.bfe-panel-border.color;
+    property <length> inset: min(Theme.label-inset, self.width * 0.035);
+    // Long names, rules and labels each take a second line, borrowing that
+    // space from the picture. Lines get smaller only once the picture is gone.
+    property <length> top-line: Theme.label-font-size * 1.4;
+    property <int> strip: root.votes >= 0 ? 1 : 0;
+    property <int> text-lines: title-text.lines + battle-text.lines + rule-text.lines + label-text.lines;
+    property <length> line-h: min((self.height - 10px) / max(5, root.text-lines + root.strip), root.top-line);
+    property <length> picture-h: max(0px, self.height - root.text-lines * root.line-h - 9px);
+    if root.has-picture: Image {
+        x: 3px; y: 3px; width: parent.width - 6px; height: root.picture-h;
+        source: root.picture;
+        image-fit: cover;
+    }
+    if !root.has-picture && root.votes < 0: PageText {
+        x: root.inset; y: 3px; width: parent.width - 2 * self.x; height: root.picture-h;
+        color: Theme.bfe-text-dim;
+        overflow: elide;
+        horizontal-alignment: center;
+        text: root.placeholder;
+    }
+    if root.votes >= 0: Rectangle {
+        x: 3px; y: 3px; width: parent.width - 6px; height: root.line-h;
+        background: root.recorded ? Theme.bfe-accent-fill : #070d19e6;
+        FitText {
+            x: root.inset; width: parent.width * 0.61 - self.x; height: parent.height;
+            size: min(root.line-h * 0.68, parent.width / 15); weight: 700;
+            ink: root.recorded ? Theme.bfe-accent-ink : Theme.bfe-text;
+            text: root.number + (root.recorded ? "   " + Theme.localized("YOUR VOTE") : "");
+        }
+        FitText {
+            x: parent.width * 0.61; width: parent.width - self.x - root.inset; height: parent.height;
+            size: min(root.line-h * 0.68, parent.width / 15); weight: 700;
+            align: right;
+            ink: root.recorded ? Theme.bfe-accent-ink : Theme.bfe-text;
+            text: root.votes + " " + Theme.localized(root.votes == 1 ? "vote" : "votes");
+        }
+    }
+    title-text := FitText {
+        x: root.inset; width: parent.width - 2 * self.x;
+        y: root.picture-h + 5px; height: self.lines * root.line-h;
+        size: min(root.line-h * 0.8, parent.width / 14); largest: min(root.top-line * 0.8, parent.width / 14);
+        most-lines: 2; weight: 800;
+        text: root.title;
+    }
+    battle-text := FitText {
+        x: root.inset; width: parent.width - 2 * self.x;
+        y: title-text.y + title-text.height; height: self.lines * root.line-h;
+        size: min(root.line-h * 0.7, parent.width / 17); largest: min(root.top-line * 0.7, parent.width / 17);
+        most-lines: 2;
+        text: root.battle;
+    }
+    rule-text := FitText {
+        x: root.inset; width: parent.width - 2 * self.x;
+        y: battle-text.y + battle-text.height; height: self.lines * root.line-h;
+        size: battle-text.size; largest: battle-text.largest;
+        most-lines: 2; ink: Theme.bfe-note;
+        text: root.rule;
+    }
+    label-text := FitText {
+        x: root.inset; width: parent.width - 2 * self.x;
+        y: rule-text.y + rule-text.height; height: self.lines * root.line-h;
+        size: battle-text.size; largest: battle-text.largest;
+        most-lines: 2; ink: Theme.bfe-text-dim;
+        text: root.label;
+    }
+}
+
+component VoteTarget inherits TouchArea {
+    in property <int> slot;
+    private property <int> pressed-set: -1;
+    accessible-role: button;
+    accessible-action-default => { VoteModel.activate(VoteModel.ballot, root.slot); }
+    mouse-cursor: pointer;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down) { root.pressed-set = VoteModel.ballot; }
+    }
+    clicked => {
+        if (root.pressed-set == VoteModel.ballot) {
+            VoteModel.activate(root.pressed-set, root.slot);
+            Theme.sound-requested(MenuSound.accept);
+        }
+    }
+}
+
+export component VotePanel inherits Rectangle {
+    in property <int> columns;
+    background: VoteModel.scores ? transparent : #060c18f5;
+    property <length> gap: min(Theme.bfe-gap, self.height * 0.012);
+    property <length> span: min(self.width * 0.94, self.height * 1.85);
+    property <length> edge: (self.width - self.span) / 2;
+    property <length> line: min(self.height * 0.047, Theme.label-font-size * 1.6);
+    property <int> rows: max(1, ceil(VoteModel.cards.length / root.columns));
+    property <length> card-w: VoteModel.won ? min(self.span, self.height * 0.95) : (self.span - (self.columns - 1) * self.gap) / self.columns;
+    property <length> card-h: (self.height * 0.66 - (self.rows - 1) * self.gap) / self.rows;
+    if !VoteModel.scores: Rectangle {
+        background: transparent;
+        TouchArea {}
+        FitText {
+            x: root.edge; y: 0px; height: root.height * 0.11; width: root.span * 0.83;
+            size: min(root.line * 1.32, root.span / 21); tracking: 1px; weight: 800;
+            text: Theme.localized(VoteModel.won ? "NEXT BATTLE" : "Vote for next map");
+        }
+        if !VoteModel.won: PageText {
+            x: root.edge; y: 0px; height: root.height * 0.11; width: root.span;
+            font-size: root.line * 1.15; letter-spacing: 0px;
+            color: Theme.bfe-note; horizontal-alignment: right;
+            text: VoteModel.seconds + "s";
+        }
+        for card[i] in VoteModel.cards: ScenarioCard {
+            x: VoteModel.won ? (root.width - self.width) / 2 : root.edge + mod(i, root.columns) * (self.width + root.gap);
+            y: root.height * 0.11 + floor(i / root.columns) * (self.height + root.gap);
+            width: root.card-w; height: root.card-h;
+            picture: card.picture; has-picture: card.has-picture;
+            title: card.title; battle: card.battle; rule: card.rule; label: card.label;
+            number: i + 1; votes: VoteModel.won ? -1 : card.votes;
+            recorded: VoteModel.recorded == i;
+            focused: !VoteModel.won && (Theme.keyboard-nav ? VoteModel.cursor == i : hit.has-hover);
+            hit := VoteTarget {
+                slot: i; enabled: !VoteModel.won && VoteModel.seconds > 0;
+                accessible-label: card.title + " " + card.battle + " " + card.rule + " " + card.label
+                    + " " + card.votes + " " + Theme.localized("votes") + (parent.recorded ? " " + Theme.localized("YOUR VOTE") : "");
+            }
+        }
+        for button[i] in VoteModel.buttons: Rectangle {
+            x: root.edge + i * (self.width + root.gap); y: root.height * 0.79;
+            width: (root.span + root.gap) / max(1, VoteModel.buttons.length) - root.gap;
+            height: root.height * 0.13;
+            property <bool> recorded: VoteModel.recorded == button.slot;
+            property <bool> focused: Theme.keyboard-nav ? VoteModel.cursor == button.slot : action.has-hover;
+            background: self.recorded ? Theme.bfe-accent-fill : Theme.bfe-panel-bg;
+            border-width: self.focused ? 3px : 1px;
+            border-color: self.focused ? Theme.bfe-value-focus : Theme.bfe-panel-border.color;
+            FitText {
+                x: 4px; y: 1px; width: parent.width - 8px;
+                height: button.votes < 0 && !parent.recorded ? parent.height - 2px : parent.height * 0.62;
+                size: min(root.line * 0.66, root.span / 59); most-lines: 2; weight: 700;
+                ink: parent.recorded ? Theme.bfe-accent-ink : Theme.bfe-text;
+                align: center;
+                text: button.label;
+            }
+            FitText {
+                x: 4px; width: parent.width - 8px; y: parent.height * 0.63; height: parent.height * 0.34;
+                ink: parent.recorded ? Theme.bfe-accent-ink : Theme.bfe-text-dim;
+                align: center; weight: 700;
+                size: min(root.line * 0.56, root.span / 67);
+                text: parent.recorded ? Theme.localized("YOUR VOTE") + (button.votes < 0 ? "" : " · " + button.votes)
+                    : button.votes < 0 ? "" : button.votes + " " + Theme.localized(button.votes == 1 ? "vote" : "votes");
+            }
+            action := VoteTarget {
+                slot: button.slot;
+                enabled: button.slot == 10 || VoteModel.seconds > 0;
+                accessible-label: button.label + (button.votes >= 0 ? " " + button.votes : "") + (parent.recorded ? " " + Theme.localized("YOUR VOTE") : "");
+            }
+        }
+        if VoteModel.won: FitText {
+            x: root.edge; y: root.height * 0.925; height: root.height * 0.07; width: root.span;
+            ink: Theme.bfe-note; align: center; weight: 700;
+            size: min(root.line * 0.8, root.span / 40);
+            text: VoteModel.next-status;
+        }
+        if !VoteModel.won: FitText {
+            x: root.edge; y: root.height * 0.925; height: root.height * 0.07; width: root.span;
+            ink: Theme.bfe-text-dim; align: center; weight: 700;
+            size: min(root.line * 0.62, root.span / 46);
+            text: VoteModel.failed ? Theme.localized("Vote not sent. Try again.") :
+                Theme.controller-confirm == ""
+                    ? Theme.localized("Arrows") + "   " + Theme.localized("Move")
+                        + "       Enter   " + Theme.localized("Vote") + "       V   " + Theme.localized("Scoreboard")
+                    : "D-pad   " + Theme.localized("Move") + "       " + Theme.controller-confirm + "   " + Theme.localized("Vote")
+                        + "       " + VoteModel.pad-toggle + "   " + Theme.localized("Scoreboard");
+        }
+    }
+    if VoteModel.scores: Rectangle {
+        x: 0px; y: 0px; width: root.width * 0.33; height: root.height * 0.075;
+        background: Theme.bfe-accent-fill;
+        // The table keeps its own keys, Tab and the top face button included.
+        FitText {
+            x: 4px; width: parent.width - 8px; height: parent.height;
+            ink: Theme.bfe-accent-ink; align: center; weight: 700;
+            size: min(root.line * 0.67, parent.width / 19);
+            text: Theme.localized(VoteModel.won ? "NEXT BATTLE" : "Vote for next map") + "   [" + (Theme.controller-confirm == "" ? "V" : VoteModel.pad-toggle) + "]" + (VoteModel.won ? "" : "   " + VoteModel.seconds + "s");
+        }
+        VoteTarget { slot: 10; accessible-label: Theme.localized("Vote for next map"); }
+    }
+}

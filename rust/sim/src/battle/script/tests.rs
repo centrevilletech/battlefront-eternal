@@ -25,7 +25,9 @@ mod campaign;
 mod dispenser_life;
 mod flight_approaches;
 mod flight_sorties;
+mod hazards;
 mod selection;
+mod setup_errors;
 
 const FIXTURE_ARENA_ROSTER: &[u8] = include_bytes!("../../../tests/lua/01_arena_roster.luac");
 const FIXTURE_ARENA_MATCH: &[u8] = include_bytes!("../../../tests/lua/01_arena_match.luac");
@@ -1616,6 +1618,8 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
         let fixture = match (mission.mode, mission.entry) {
             ("c", _) => Some(campaign::fixture()),
             (_, "large_armies") => Some(large_armies_fixture()),
+            (_, "28_setup_errors") => Some(include_bytes!("../../../tests/lua/28_setup_errors.luac").to_vec()),
+            (_, "29_led_outside") => Some(include_bytes!("../../../tests/lua/29_led_outside.luac").to_vec()),
             _ => None,
         };
         let entry = fixture.as_deref().unwrap_or(FIXTURE_ARENA_MATCH);
@@ -1757,6 +1761,7 @@ fn flat_files(mission: FlatMission, seed: u32, wall: bool)
             scale_percent: 100,
             friendly_fire: true,
             spawn_protection: 0,
+            reinforcement_percent: None,
         },
     };
 
@@ -1914,7 +1919,7 @@ fn prepared_world_with_options(files: &dyn bfe_content::files::Files, mission: F
     -> (Box<Root>, crate::world::admit::Admitted, ScriptTelemetryHandle) {
     use crate::world::admit::{mission::*, Bots, Options};
     let options = Options { family: GameFamily::Swbf2, mode: mission.mode.into(), practice_target: None, map:mission.map.into(), side:if mission.era=="gcw" { "all" } else {"rep"}.into(),
-        enhanced,seed,heroes,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0} };
+        enhanced,seed,heroes,unit:None,name:None,bots:Bots {fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0,reinforcement_percent:None} };
     let selection = MissionSelection {family:GameFamily::Swbf2,map:options.map.clone(),era:mission.era.into(),mode:mission.mode.into(),seed};
     let mut world = Root::new();
     let (admitted,journal,tel) = admit_developer_mission(&mut world,files,&options,&selection,MissionPreferences {bots_per_team:Some(bots),direct_spawn:true,..Default::default()}).unwrap();
@@ -3455,7 +3460,7 @@ fn prepared_hero_rosters_and_offline_and_network_waves() {
     let files=bfe_content::files::DirFiles::from_resolved_root(prepared_root(), bfe_family::GameFamily::Swbf2);
     let ctx=crate::abi::context::Context::new();
     let opt=Options{family:GameFamily::Swbf2, mode:m.mode.into(), practice_target:None, map:m.map.into(),side:"all".into(),enhanced:false,seed:321,heroes:false,unit:None,name:None,
-        bots:Bots{fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0}};
+        bots:Bots{fielded:true,tier:3,scale_percent:100,friendly_fire:true,spawn_protection:0,reinforcement_percent:None}};
     let selection=MissionSelection{map:m.map.into(),era:m.era.into(),mode:m.mode.into(),family:GameFamily::Swbf2,seed:opt.seed};
     let receipt=ctx.world_network_admit_mission(&files,&opt,&selection,MissionPreferences{bots_per_team:Some(10),..Default::default()}).unwrap();
     ctx.world_step_init(receipt.setup).unwrap();
@@ -4457,7 +4462,7 @@ fn target_and_degraded_deadlines_use_authority_ticks_and_standings() {
 }
 
 #[test]
-fn failing_setup_commits_a_draw_even_after_scoring_and_declaring_victory() {
+fn a_script_error_in_the_setup_keeps_the_victory_the_mission_declared() {
     use rules::events::{EventQueue, EventRules, Outcome, RuleActions, RuleResult};
     #[derive(Default)]
     struct Match { score: u32, result: Option<Outcome> }
@@ -4471,22 +4476,18 @@ fn failing_setup_commits_a_draw_even_after_scoring_and_declaring_victory() {
             Ok(())
         }
     }
-    for (case, phase) in [(1, ScriptPhase::Init), (2, ScriptPhase::PostLoad), (3, ScriptPhase::PostLoad)] {
+    for (case, phase) in [(1, Some(ScriptPhase::Init)), (2, Some(ScriptPhase::PostLoad)), (3, None)] {
         let mut actions = Match::default();
         let fixture = include_bytes!("../../../tests/lua/20_setup_result.luac");
         let mut rules = ScriptRules::new(probe_chain("register", fixture), ScriptRulesConfig {
-            assault_num_bots: Some(case), ..ScriptRulesConfig::strict(13)
+            assault_num_bots: Some(case), ..Default::default()
         }).unwrap();
         rules.tick(0.0, &EventQueue::new(0), &mut actions);
-        if case == 3 {
-            assert_eq!(actions.result, Some(Outcome::Winner(1.0)));
-            assert!(rules.setup_failure().is_none());
-            continue;
-        }
-        assert_eq!(actions.result, Some(Outcome::Draw));
-        assert_eq!(rules.host.outcome, Some(BattleOutcome::FaultedDraw));
-        assert_eq!(rules.setup_failure(), Some("The selected mission could not start. The battle ended in a draw."));
-        assert_eq!(rules.host.diagnostics.errors.len(), 1);
+        assert_eq!(actions.result, Some(Outcome::Winner(1.0)));
+        assert_eq!(rules.host.outcome, Some(BattleOutcome::Victory(1)));
+        assert!(rules.setup_failure().is_none() && !rules.host.diagnostics.faulted);
+        assert_eq!(rules.host.diagnostics.errors.len(), usize::from(phase.is_some()));
+        let Some(phase) = phase else { continue };
         let err = &rules.host.diagnostics.errors[0];
         assert_eq!(err.phase, phase);
         assert!(err.message.contains("register function") && err.message.contains("instruction"));
@@ -5029,22 +5030,24 @@ fn set_property_passes_capture_region_names_to_the_named_post() {
 /// (`bfe_script::recorder::extension`), which players are told from, names only what is not served.
 #[test]
 fn a_script_extensions_functions_do_nothing_and_the_battle_goes_on() {
-    let run = |name: &str, bytes: &[u8], plays: bool| {
+    let run = |name: &str, bytes: &[u8]| {
         let chain = ScriptChain::new(name, vec![ScriptChunk { name: name.to_string(), bytes: bytes.into() }]);
         let mut w = synthetic_world();
         let (_, telemetry, inspector) = admit_test_script(
             &mut w, chain, ScriptRulesConfig::default(), "extension", None, Vec::new());
-        assert_eq!((telemetry.read().faulted, w.sim.store.battle.over), (!plays, !plays), "{name}");
+        assert_eq!((telemetry.read().faulted, w.sim.store.battle.over), (false, false), "{name}");
         inspector.snapshot().diagnostics
     };
-    let required = run("32_extension_required", include_bytes!("../../../../bfe-script/tests/lua/32_extension_required.luac"), true);
+    let required = run("32_extension_required", include_bytes!("../../../../bfe-script/tests/lua/32_extension_required.luac"));
     let made: Vec<_> = required.unbound_calls.keys().map(String::as_str).collect();
     assert_eq!(made, ["GetWeaponAmmo", "SetLoadDisplayLevel", "SetWorldKillBounds"]);
     assert!(required.errors.is_empty());
-    let optional = run("32_extension_optional", include_bytes!("../../../../bfe-script/tests/lua/32_extension_optional.luac"), true);
+    let optional = run("32_extension_optional", include_bytes!("../../../../bfe-script/tests/lua/32_extension_optional.luac"));
     assert!(optional.unbound_calls.is_empty() && optional.errors.is_empty());
-    run("32_extension_table", include_bytes!("../../../../bfe-script/tests/lua/32_extension_table.luac"), false);
-    let every = run("32_extension_every", include_bytes!("../../../../bfe-script/tests/lua/32_extension_every.luac"), true);
+    // Reading a table of the extension's own is an error, which ends that call alone.
+    let table = run("32_extension_table", include_bytes!("../../../../bfe-script/tests/lua/32_extension_table.luac"));
+    assert!(matches!(table.errors.as_slice(), [e] if e.phase == ScriptPhase::PostLoad && e.kind == DiagnosticKind::RuntimeError), "{:?}", table.errors);
+    let every = run("32_extension_every", include_bytes!("../../../../bfe-script/tests/lua/32_extension_every.luac"));
     for (function, _) in bfe_script::recorder::extension::FUNCTIONS {
         assert_eq!(every.unbound_calls.get(*function), Some(&1), "{function} is served: take it off the list");
     }

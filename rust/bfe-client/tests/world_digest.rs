@@ -152,6 +152,9 @@ fn world_digest() {
 #[path = "world_digest/fight.rs"]
 mod fight;
 
+#[path = "world_digest/attacks.rs"]
+mod attacks;
+
 #[path = "world_digest/roster.rs"]
 mod roster;
 

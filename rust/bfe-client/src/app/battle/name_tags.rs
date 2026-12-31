@@ -359,6 +359,21 @@ mod tests {
         bytes[6] = 0;
         receiver.roster.receive(4, 70000, &bytes).unwrap();
         assert!(participant(&receiver, &row, 0).is_none(), "slot reclaimed by AI");
+        // Spectator switch (team 0) clears the tag for both allies and enemies,
+        // and a thrown corpse (state 8) or dead droideka flag clears it too.
+        bytes[6] = 1;
+        bytes[5] = 0;
+        receiver.roster.receive(4, 70000, &bytes).unwrap();
+        assert!(participant(&receiver, &row, 0).is_none(), "remote player became spectator");
+        bytes[5] = 1;
+        receiver.roster.receive(4, 70000, &bytes).unwrap();
+        row[r::TEAM] = 1.;
+        assert!(participant(&receiver, &row, 0).is_some(), "friendly player alive");
+        row[r::STATE] = 8.;
+        assert!(participant(&receiver, &row, 0).is_none(), "thrown corpse");
+        row[r::STATE] = 0.;
+        row[r::DEAD] = 1.;
+        assert!(participant(&receiver, &row, 0).is_none(), "dead body flag");
     }
 
     #[test]

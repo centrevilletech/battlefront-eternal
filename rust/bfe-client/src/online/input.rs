@@ -731,6 +731,7 @@ impl Sender {
         let mut ignored = [0.; 2];
         let _ = self.owner.run(op::OUTBOUND_ACK, &mut Words::new(&[receiver.ack]), &mut Output { values: &mut ignored, at: 0 });
         self.history.acknowledge(receiver.corrected_sequence);
+        self.history.corrected_tick = receiver.own.tick;
         while self.pointer_count != 0 && self.pointers[self.pointer_at].sequence <= receiver.corrected_sequence {
             self.pointer_at = (self.pointer_at + 1) % 128;
             self.pointer_count -= 1;

@@ -64,7 +64,8 @@ configured, `fault` when `config.json` cannot be read or admission fails.
 | `discoveryPort` | `18452` | UDP port for `BFE-LAN/1` discovery (`BFE_DISCOVERY_PORT` overrides) |
 | `stun` | `["stun.cloudflare.com:3478"]` | STUN servers for reflexive address discovery |
 | `rotationScenarios` | omitted | Optional names, labels and rules for individual [playlist entries](#playlist-scenarios) |
-| `rotationDelayMs` | `10000` after a Battlefront battle, `38600` after a Battlefront II battle | Delay before advancing to the next rotation entry after victory (Battlefront II: its result and fade, then 30 s of statistics) |
+| `mapVote` | `"off"` | [End-of-round voting](#voting-for-the-next-map) with `"maps"`, `"playAgain"`, `"random"` or `"both"` |
+| `rotationDelayMs` | `10000` | The longest wait for the next rotation entry after a battle of either game (`300..=60000`). Everyone pressing NEXT on the results ends it sooner ([The next battle](#the-next-battle)). With a wait under 20 s a Battlefront II battle shows its result for 3.5 s instead of 8.6 s, so its statistics can be read |
 | `description`, `sponsor`, `location` | omitted | Sanitized metadata for the server list. `sponsor`: `{ name, url, logo, logoFile }`; `logoFile` (a PNG, at most 256 KB and 1024x512, relative to the state folder or absolute) or else `logo` (an `https:` address fetched once at start) is the logo a sponsored server shows ([server-browser.md](server-browser.md#sponsor-logos)) |
 
 The battle rules can also be given on the command line with `--serve`, over
@@ -165,7 +166,82 @@ missions installed on the server in both places.
   this feature ignore the extra text. Older servers ignore the entire
   setting, including the rule overrides.
 
-Playlist labels were suggested by Valzhar.
+## Voting for the next map
+
+On **Host a Server**, choose **Host** and set **Next Map Vote**. On a
+dedicated server, add `"mapVote": "both"` alongside `rotation` in
+`config.json` to enable all choices. The setting belongs to that server.
+
+| Host option | Server value | Choices |
+| --- | --- | --- |
+| Off | `"off"` or omitted | Normal rotation and delay |
+| Maps | `"maps"` | Playable battles after the current one, in scheduled order |
+| Maps + Play Again | `"playAgain"` | Also offer the exact current battle |
+| Maps + Random | `"random"` | Also let the server draw one of the displayed cards |
+| Maps + Both | `"both"` | Offer both extra choices |
+
+The server skips voting if there are fewer than two distinct battles,
+counting Play Again when enabled. Repeating a battle under a different
+name doesn't add a choice. Different hero settings or score limits do.
+Entries without saved IDs get temporary IDs. Voting leaves the saved
+playlist untouched.
+
+An empty server skips the vote. Each set has up to six cards and a
+six-second clock. Once every player who was in the battle has answered, at
+most two seconds remain to change your mind. **Abstain** counts as an
+answer. Joining or changing a vote never extends the clock. Battlefront II
+shows its short result and fade (3.5 s) first. **Other Scenarios** appears
+when there are unseen choices. If it wins, everyone gets a fresh clock and
+an empty tally. Unseen battles come first, then earlier cards fill any
+spare places. There can be at most two refreshes.
+
+Every human who was there at the end can vote, including spectators and
+players sitting out. You can change or withdraw your vote. Disconnecting
+withdraws it.
+Someone who joins or comes back during a vote waits for its winner and goes
+straight there; only players sitting out get the cards. Bots never vote.
+Press **V** or the left face button (**X** on Xbox, **Square** on
+PlayStation) to switch between the ballot and the results. The top face
+button still opens Details on the Battlefront (2004) results table.
+
+The most votes wins.
+Ties go to a displayed battle in scheduled order, then Play Again,
+Other Scenarios and Random, in that order. No votes means the scheduled
+next battle, even after a refresh.
+
+The winner is announced three seconds before it starts and loads during that
+time, like any [next battle](#the-next-battle). If loading takes longer, the
+results stay up and say so. If the winner cannot start, the server announces
+the next scheduled entry that does, with its saved rules, and rotation goes
+on from there. A vote replaces `rotationDelayMs` and NEXT: answering is how
+players say they are ready. Without another vote set, the next battle comes
+at most nine seconds after a Battlefront battle and 12.5 seconds after a
+Battlefront II battle, plus any loading that is left. **Skip** closes an open
+vote with the choice so far. A battle the operator queued comes without a
+vote, and an admin restart overrides an open one.
+
+Valzhar suggested playlist labels and voting for the next map.
+
+### Checking a vote
+
+From `rust/`, run `cargo test --locked -p bfe-client --test rotation_drive vote`
+for a loopback server with one playing client and one sitting out.
+It uses invented data and separate test identities. It checks the live
+counts, a withdrawal, a reconnect, a new set, a delayed vote and the
+handover on the same port. Run `cargo test --locked -p bfe-server vote`
+for selection and timing, `cargo test --locked -p bfe-server --test next_battle vote`
+for the whole sequence, refused and missing winners included, and
+`cargo test --locked -p bfe-ui --features game --test map_vote` for
+offscreen input at different sizes.
+
+To check both hosting paths in play, use the same playlist on a player
+host and on a dedicated server. Include two Conquest variants with opposite
+hero settings and seven more battles across both games. Join with two
+players and enable bots. Switch votes between variants and compare the
+totals on both screens. Split the votes and check the earlier scheduled
+variant wins. On the next round vote together for **Other Scenarios**.
+Choose a new card and check that its rules load once. During another vote,
+request an admin restart and check both clients follow the restart.
 
 ## Identity and bans across servers
 
@@ -210,6 +286,22 @@ listeners to IPv4 loopback and disables LAN discovery.
   loads (as at the end table) and `loadingMap` its map; a client joining waits
   for that battle instead of loading the one before. `/healthz` on the admin
   port says not ready meanwhile. A running battle's answer has no `state`.
+
+  <a id="the-next-battle"></a>
+- **The next battle**: when a battle ends, the next one is announced for
+  `rotationDelayMs` later. Each player who played it to the end can press NEXT
+  on the results; once all of them have, it comes 3 s later. Bots, spectators,
+  players sitting the battle out, players who left and players who came in
+  during the results are not waited for. The host's SKIP TO NEXT MAP during
+  the results does the same at once. Meanwhile the server loads the next
+  battle beside the finished one, whose results stay up until it is ready, and
+  says so if the wait ends first. It loads after the old battle instead, as
+  every other battle change does, when no one is connected or when the
+  computer (or its container) has less memory free than the server uses; on
+  Windows and macOS the server cannot tell, and loads it beside. A next
+  battle that fails to load during the results gives way to the one after it,
+  which is announced in its place; with no other to play it is tried once more
+  after the old one closes.
 
 - **Admission and sessions**: `ServerEndpoint` validates `INITIATION` and
   `CONFIRM` handshakes, issues stateless HMAC-SHA256 `RETRY` cookies under load,

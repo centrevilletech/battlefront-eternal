@@ -27,8 +27,13 @@ for the launcher and reports when it is missing.
 3. Supply your own game files. With SFTP, leave the Steam fields blank and
    upload the full `GameData` folder under `game/`. For both games, use
    `game/swbf1/GameData` and `game/swbf2/GameData`. The egg also recognises
-   `retail/` and checks it first. Set **Retail Directory** to select a
-   different installation or a folder containing both. Alternatively, on
+   `retail/` and checks it first when **Retail Directory** is blank.
+   For `retail/<game name>/GameData`, set **Retail Directory** to `retail`
+   (`BFE_RETAIL_DIR=retail`). A value that selects the server root itself
+   (`.` or its full path) checks the server root and its
+   immediate children first. Only if no game is found there does the
+   updater also check the folders in `retail/`. Other explicit paths
+   select just that installation or the folder containing both. Alternatively, on
    x86_64 select **Steam Games** and supply the credentials of an account
    that owns those games for installation. Clear the Steam fields afterwards.
 4. Start the server. Preparation runs automatically, one job at a time.

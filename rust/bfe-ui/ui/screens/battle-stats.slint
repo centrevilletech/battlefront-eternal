@@ -5,7 +5,7 @@
 import { Theme } from "../theme.slint";
 import { PageButton, ButtonVariant } from "../components/button.slint";
 import { PageTab, TabStrip } from "../components/tab.slint";
-import { PageTitle } from "../components/typography.slint";
+import { PageText, PageTitle, TextRole } from "../components/typography.slint";
 import { Surface } from "../components/surface.slint";
 import { BoardBar, ScoreSignalMeter, ScoreStatSheet, BattleStatLineModel } from "../components/battle-widgets.slint";
 
@@ -677,9 +677,11 @@ export component BattleStats2Screen inherits Rectangle {
     in property <string> page: "table"; // "table" | "details" | "players"
     in property <bool> is-end: false;
     in property <bool> network: false;
+    in property <bool> next-banner: false;
     in property <[BattleStatLineModel]> detail-lines: [];
     in property <string> left-foot-label: Theme.localized("BACK");
     in property <bool> show-left-foot: true;
+    in property <string> next-status;
     callback select-page(string);
     callback sort(string);
     callback row-clicked(int, int);
@@ -707,7 +709,7 @@ export component BattleStats2Screen inherits Rectangle {
 
     PageTitle {
         x: (parent.width - self.width) * 0.5;
-        y: 5.0 * Theme.vh;
+        y: root.next-banner ? 5.6 * Theme.vh : 5.0 * Theme.vh;
         title: Stats2Model.title;
     }
 
@@ -806,6 +808,20 @@ export component BattleStats2Screen inherits Rectangle {
         variant: ButtonVariant.small;
         label: root.left-foot-label;
         activated => { root.left-foot(); }
+    }
+    if root.next-status != "" : PageText {
+        x: root.plan.left-foot.x + (root.show-left-foot ? root.plan.left-foot.w + Theme.bfe-gap : 0px);
+        y: root.plan.left-foot.y;
+        width: root.plan.right-foot.x - self.x - Theme.bfe-gap;
+        height: root.plan.left-foot.h;
+        role: TextRole.note;
+        text: root.next-status;
+        font-size: min(20px, max(Theme.note-font-size, 2 * Theme.vh));
+        letter-spacing: 0.04 * self.font-size;
+        horizontal-alignment: left;
+        wrap: word-wrap;
+        overflow: elide;
+        color: Theme.bfe-text;
     }
     if Stats2Model.mid-foot-label != "" : PageButton {
         x: root.plan.mid-foot.x;

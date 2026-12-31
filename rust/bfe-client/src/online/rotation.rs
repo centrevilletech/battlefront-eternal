@@ -16,6 +16,13 @@ pub struct ScenarioCaption {
     pub detail: String,
 }
 
+pub(crate) struct CardText {
+    pub title: String,
+    pub label: String,
+    pub battle: String,
+    pub rule: String,
+}
+
 #[derive(Debug)]
 pub struct NextMatch {
     pub query: String,
@@ -24,7 +31,25 @@ pub struct NextMatch {
     pub side: String,
     pub era: String,
     pub ready_at: f64,
+    /// The wait first announced, in milliseconds.
+    pub wait: f64,
     pub scenario: Option<ScenarioCaption>,
+    pub tally: Tally,
+    /// The server is being asked whether it runs this battle.
+    pub asked: bool,
+}
+
+/// Who is ready for the next battle, as the server last told it (`next-battle`). A server that
+/// does not take NEXT never does, and it stays empty.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub ready: u16,
+    pub players: u16,
+    /// This player is one of those waited for.
+    pub counted: bool,
+    pub pressed: bool,
+    /// The wait is over and the server is still loading the battle.
+    pub loading: bool,
 }
 impl NextMatch {
     // NetworkSession.receive clamps the server's delay and requires a fresh
@@ -56,15 +81,17 @@ impl NextMatch {
             side: next.side,
             era: next.era,
             ready_at: now + delay,
+            wait: delay,
             scenario: None,
+            tally: Tally::default(),
+            asked: false,
         })
     }
 
     /// Descriptive text is optional. An invalid extension cannot refuse a valid battle or
     /// substitute the server's actual game, era, mode or rule.
     pub(super) fn read_scenario(&mut self, bytes: &[u8]) {
-        use crate::app::text_language::{caption, gameplay_rules, scenario_rule};
-        use bfe_online::{scenario::{Labels, LABEL_LENGTH, TITLE_LENGTH}, text::display_text};
+        use bfe_online::scenario::Labels;
         #[derive(serde::Deserialize)]
         struct Announcement {
             scenario: Labels,
@@ -75,11 +102,30 @@ impl NextMatch {
             return;
         }
         let Ok(Announcement { scenario }) = serde_json::from_slice(bytes) else { return };
-        let fields = bfe_content::mission::Query::parse(&self.query);
-        let second = self.family == bfe_family::GameFamily::Swbf2;
+        let CardText { title, label, battle: mut detail, rule } =
+            Self::caption(&self.query, self.family, &self.map, &self.side, &self.era, &scenario);
+        if !rule.is_empty() {
+            detail.push_str(" · ");
+            detail.push_str(&rule);
+        }
+        self.scenario = Some(ScenarioCaption { title, label, detail });
+    }
+
+    pub(crate) fn caption(
+        query: &str,
+        family: bfe_family::GameFamily,
+        map: &str,
+        side: &str,
+        era: &str,
+        scenario: &bfe_online::scenario::Labels,
+    ) -> CardText {
+        use crate::app::text_language::{caption, gameplay_rules, scenario_rule};
+        use bfe_online::{scenario::{LABEL_LENGTH, TITLE_LENGTH}, text::display_text};
+        let fields = bfe_content::mission::Query::parse(query);
+        let second = family == bfe_family::GameFamily::Swbf2;
         let game = if second { "BFII" } else { "BF" };
-        let era = match self.era.as_str() {
-            "" if matches!(self.side.as_str(), "rep" | "cis") => "CW",
+        let era = match era {
+            "" if matches!(side, "rep" | "cis") => "CW",
             "" => "GCW",
             era => era,
         };
@@ -92,7 +138,9 @@ impl NextMatch {
             .then(|| matches!(fields.get("heroes"), "1" | "true"));
         let captures = fields.get("limit").parse().ok()
             .filter(|n| matches!(mode, "ctf" | "1flag") && (1..=100_000).contains(n));
-        let rule = scenario_rule(heroes, captures);
+        let on = bfe_online::gameplay_rules::in_query(query);
+        let rule = [scenario_rule(heroes, captures), gameplay_rules(on.into_iter().map(|rule| (rule, true)))]
+            .into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
         let localized = |text: &str| {
             let upper = text.to_uppercase();
             let translated = caption(&upper);
@@ -100,19 +148,57 @@ impl NextMatch {
         };
         let mut name = bfe_online::scenario::display_title(&scenario.display_name);
         if name.is_empty() {
-            let default = if second { bfe_family::swbf2::map_title(&self.map) } else { bfe_family::swbf1::map_title(&self.map) };
-            name = display_text(&default.map_or_else(|| self.map.clone(), localized), TITLE_LENGTH);
+            let default = if second { bfe_family::swbf2::map_title(map) } else { bfe_family::swbf1::map_title(map) };
+            name = display_text(&default.map_or_else(|| map.to_string(), localized), TITLE_LENGTH);
         }
         let label = display_text(&scenario.label, LABEL_LENGTH);
-        let mut detail = format!("{game} · {} · {}", display_text(era, 12).to_uppercase(), display_text(&localized(mode_name), 36));
-        let on = bfe_online::gameplay_rules::in_query(&self.query);
-        for rule in [rule, gameplay_rules(on.into_iter().map(|rule| (rule, true)))] {
-            if !rule.is_empty() {
-                detail.push_str(" · ");
-                detail.push_str(&rule);
-            }
+        let battle = format!("{game} · {} · {}", display_text(era, 12).to_uppercase(), display_text(&localized(mode_name), 36));
+        CardText { title: name, label, battle, rule }
+    }
+
+    /// The announced battle's match token.
+    pub fn token(&self) -> String {
+        bfe_content::mission::Query::parse(&self.query).get("match").to_string()
+    }
+
+    /// Whether the server is to be asked now, once for each battle: its wait is over.
+    pub fn ask(&mut self, now: f64) -> bool {
+        let due = !self.asked && now >= self.ready_at;
+        self.asked |= due;
+        due
+    }
+
+    /// The battle's name: the host's for it, or its map's.
+    pub fn title(&self) -> String {
+        use crate::app::text_language::caption;
+        if let Some(scenario) = &self.scenario { return scenario.title.clone(); }
+        let title = if self.family == bfe_family::GameFamily::Swbf2 { bfe_family::swbf2::map_title(&self.map) } else { bfe_family::swbf1::map_title(&self.map) };
+        title.map_or_else(|| self.map.clone(), |title| {
+            let upper = title.to_uppercase();
+            let translated = caption(&upper);
+            if translated == upper { caption(title).to_string() } else { translated.to_string() }
+        })
+    }
+
+    /// Takes the server's tally for this battle; one for another battle, or malformed, is ignored.
+    pub(super) fn read_tally(&mut self, bytes: &[u8]) {
+        #[derive(serde::Deserialize)]
+        struct Told {
+            #[serde(rename = "match")]
+            token: String,
+            ready: u16,
+            players: u16,
+            #[serde(default)]
+            counted: bool,
+            #[serde(default)]
+            pressed: bool,
+            #[serde(default)]
+            loading: bool,
         }
-        self.scenario = Some(ScenarioCaption { title: name, label, detail });
+        if bytes.len() > 1024 { return; }
+        let Ok(told) = serde_json::from_slice::<Told>(bytes) else { return };
+        if told.token != self.token() || told.ready > told.players { return; }
+        self.tally = Tally { ready: told.ready, players: told.players, counted: told.counted, pressed: told.pressed, loading: told.loading };
     }
 
     pub(super) fn announce(pending: &mut Option<Self>, query: String, delay: Option<f64>, now: f64) -> Result<(), &'static str> {
@@ -120,6 +206,9 @@ impl NextMatch {
         if let Some(previous) = pending {
             // A later notice may shorten the wait but cannot keep renewing it.
             next.ready_at = next.ready_at.min(previous.ready_at);
+            if next.query == previous.query {
+                (next.wait, next.tally, next.asked) = (previous.wait, previous.tally, previous.asked);
+            }
         }
         *pending = Some(next);
         Ok(())
@@ -186,7 +275,8 @@ impl Probe {
         let between = Arc::new(AtomicBool::new(false));
         let waiting = between.clone();
         std::thread::spawn(move || {
-            for _ in 0..120 {
+            let since = std::time::Instant::now();
+            while since.elapsed() < Duration::from_secs(120) {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -205,7 +295,9 @@ impl Probe {
                     }
                     Err(_) => {}
                 }
-                std::thread::sleep(Duration::from_secs(1));
+                // The next battle is mostly up within seconds of its time: ask often at first.
+                let pause = if since.elapsed() < Duration::from_secs(20) { 250 } else { 1000 };
+                std::thread::sleep(Duration::from_millis(pause));
             }
         });
         Self {
@@ -324,6 +416,35 @@ mod tests {
         assert_eq!(pending.as_ref().unwrap().ready_at, 3010.);
         NextMatch::announce(&mut pending, query.into(), Some(0.), 2500.).unwrap();
         assert_eq!(pending.unwrap().ready_at, 2500.);
+    }
+    #[test]
+    fn a_tally_belongs_to_the_announced_battle_and_outlives_a_shorter_wait() {
+        let mut receiver = crate::online::receiver::Receiver::new(serde_json::Value::Null);
+        let query = "?map=yard&side=rep&match=0123456789abcdef0123456789abcdef";
+        let tally = |token: &str, ready: u32| serde_json::json!({"type": "next-battle", "match": token, "ready": ready,
+            "players": 2, "counted": true, "pressed": false, "delayMs": 9000, "loading": false}).to_string();
+        receiver.message(true, tally("0123456789abcdef0123456789abcdef", 1).as_bytes(), 0.);
+        assert!(receiver.next_match.is_none() && receiver.error().is_none(), "nothing is announced yet");
+        let mut say = |text: String, now: f64| {
+            receiver.message(true, text.as_bytes(), now);
+            assert!(receiver.error().is_none());
+            let next = receiver.next_match.as_ref().unwrap();
+            (next.tally.ready, next.ready_at, next.wait)
+        };
+        let announced = |delay: u32| serde_json::json!({"type": "match", "query": query, "delayMs": delay}).to_string();
+        assert_eq!(say(announced(10_000), 0.), (0, 10_000., 10_000.));
+        assert_eq!(say(tally("0123456789abcdef0123456789abcdef", 1), 10.).0, 1);
+        assert_eq!(say(tally("1123456789abcdef0123456789abcdef", 2), 20.).0, 1, "another battle's");
+        assert_eq!(say(tally("0123456789abcdef0123456789abcdef", 3), 20.).0, 1, "more ready than there are");
+        assert_eq!(say("{\"type\":\"next-battle\",\"ready\":\"x\"}".into(), 20.).0, 1);
+        assert_eq!(say(announced(3_000), 2_000.), (1, 5_000., 10_000.));
+        let next = receiver.next_match.as_mut().unwrap();
+        assert!(!next.ask(4_999.) && next.ask(5_000.) && !next.ask(5_001.), "asked once");
+        // Told again the same battle is not asked about anew; another in its place is.
+        receiver.message(true, announced(3_000).as_bytes(), 6_000.);
+        assert!(!receiver.next_match.as_mut().unwrap().ask(6_000.));
+        receiver.message(true, announced(3_000).replace("0123", "1123").as_bytes(), 6_000.);
+        assert!(receiver.next_match.as_mut().unwrap().ask(6_000.));
     }
     #[test]
     fn readiness_ignores_the_previous_match() {

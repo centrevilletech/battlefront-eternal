@@ -54,13 +54,41 @@ adds an optional `scenario` object to the existing reliable `match` event.
 It holds only `displayName` and `label` strings, both optional. Joining
 during the results screen gets the same object with the remaining delay.
 An empty object requests the standard map name and rule summary. Plain
-rotations omit the object. Players still need matching simulation revisions.
+rotations without voting omit the object. Players still need matching simulation revisions.
 Protocol 5 readers that ignore unknown fields continue to follow `query`
 and `delayMs`. On a valid match event the client skips the caption if its
 fields are malformed or the event exceeds 4 KiB. The usual message size
 limit still applies. The existing `heroes` and
 `limit` query fields carry the effective Battlefront II overrides. There
 is no change to the handshake, match token, simulation or player input.
+
+### Optional map votes
+
+[Voting](native-server.md#voting-for-the-next-map) uses reliable, ordered
+Events JSON. Both messages have a `type` and a `vote` object. Neither changes
+admission, the simulation revision or any binary packet. Older readers
+ignore unknown events and still follow the single `match` announcement.
+Clients send nothing until they have received an offer and the player acts.
+
+- `map-ballot` from the authority carries the current match token in
+  `round`, a one-based `set`, milliseconds `left` and `counts`. The first
+  update per connection and set includes `offer` with `cards`, optional
+  `again`, `random` and remaining `refreshes`. Each card carries an entry
+  `id`, a display-only battle query and `labels`. The nine `counts.votes`
+  slots are six cards, Other Scenarios, Play Again and Random.
+  `counts.yours` acknowledges only the recipient's choice. The server
+  coalesces changes at 100 ms intervals. A set lasts up to six seconds.
+  A client accepts up to sixty.
+  Once every player NEXT would wait for has answered, the server reduces `left` to
+  at most two seconds, even when abstentions leave the counts unchanged.
+  The `match` event closes the poll and names the winner.
+  Updates are bounded to 24 KiB. No images or voter lists cross the wire.
+- `map-vote` from the player carries `round`, `set`, an increasing positive
+  `serial` and `choice` (for example `{"entry":2}`, `"other"`, `"again"`,
+  `"random"` or `"abstain"`). The server ignores commands over 256 bytes,
+  unavailable choices, expired votes, old sets and superseded serials.
+  Each vote belongs to its authenticated connection. The server selects
+  the actual query and rules from its own rotation.
 
 The [optional gameplay rules](native-server.md#optional-gameplay-rules) that
 are on travel in the same query, one `<name>=1` each, in `/info`, the LAN reply,
@@ -71,10 +99,30 @@ Preview 506 already reads this key, but requires a different
 simulation revision. A 506 client and a 507 server, or the reverse, cannot
 play together, whether the rule is on or off.
 
+NEXT on the results adds one optional message each way on the reliable
+`events` lane. After the `match` event of a battle that ended, and whenever the
+count changes, the server sends each player
+`{"type":"next-battle","match":TOKEN,"ready":1,"players":2,"counted":true,"pressed":false,"delayMs":9000,"loading":false}`:
+how many of the players waited for are ready, whether this player is one of
+them and has pressed, and whether the wait is over with the battle still
+loading. A client offers NEXT only after it has had one. It answers
+`{"type":"next-battle","match":TOKEN}`; the server ignores a press for any
+other match, a repeated one, and one from a player it does not wait for. When
+everyone is ready the server sends the same `match` event again with
+`delayMs` 3000, which clients already take as a shorter wait. A client or
+server without these messages ignores them, and changes battles on `match`
+alone.
+
 ## Simulation revisions
 
 Each revision is a mandatory contract change: clients that cannot run it must
 update before joining.
+
+**Orbital strike droids after Preview 506.** In `bfe-sim-69`, a Battlefront II
+droid's destruct weapon uses the rounds named by `StrikeOrdnanceName` when
+the battle defines them. Otherwise it still uses `OrdnanceName`. This can
+change a mod's deployed weapon numbering and battle results. The stock
+droids and the wire layout are unchanged.
 
 **Space flags in a hangar after Preview 506.** In `bfe-sim-69`, in a Battlefront II space
 battle, a flag carried or dropped inside a hangar's landing region goes home
@@ -85,6 +133,12 @@ Campaign missions do not have it. The wire layout is unchanged.
 **Shot notices after Preview 506.** From `bfe-sim-69`, a dedicated Battlefront II
 server sends one notice for all pellets of an infantry blast, and a copy in a
 later packet when there is room. The record layout is unchanged.
+
+**Conquest reinforcements in Battlefront after Preview 506.** From `bfe-sim-69`,
+Conquest Reinforcements also scales what both armies of a Battlefront (2004)
+battle start with, in Instant Action and on a server. At 100 percent the battle
+is as before, and its query leaves `reinf` out. The server owns the counts and
+clients show what it sends. No layout changed.
 
 **The Battlefront II squad button after Preview 506.** In `bfe-sim-69`, the
 `squadFollow` action calls the one friendly soldier in the player's sights, or
@@ -106,6 +160,55 @@ soldiers heading for a distant command post can use the shared barrier search
 allowance to find a way around an obstacle on the next leg. They wait
 in order for unfinished searches and check the detour for walls and drops.
 Classic, Battlefront (2004) and the wire layout are unchanged.
+
+**Battlefront II perimeter props after Preview 506.** In `bfe-sim-69`, the
+static collision shared by clients and the host includes the shapes of
+props placed along paths. Reprepare the maps on both ends. The authored
+collision masks apply. The wire layout is unchanged.
+
+**Mission flags after Preview 506.** In `bfe-sim-69`, when a Battlefront II
+script kills a flag that has no home region, it leaves play and the host
+stops publishing it, in every mode. A flag with a home region goes back
+there, as flag games do on capture. The wire layout is unchanged.
+
+**Battlefront (2004) turret bolts after Preview 506.** In `bfe-sim-69`,
+the host blends direct damage across a turret bolt's charge steps and
+uses the blast of the step reached on release. Reprepare the maps so
+both ends have the same round definitions. The wire layout is unchanged.
+
+**Enhanced attacks after Preview 506.** Revision `bfe-sim-69` also changes how
+Enhanced bots attack a command post, in both games:
+- When enemies stop soldiers on the usual way to a post, a small group goes
+  round by another way if the map has a reachable one worth the walk. The others
+  stay in front.
+- With one way in, soldiers gather short of it and push in together.
+- A post taken past an enemy keeps a few soldiers for 25 seconds while the
+  others go on. A post nobody is seen to defend draws fewer of the team.
+
+Bots use only what soldiers of their own side saw. Classic play, mission
+rules on who takes posts, player orders and the wire layout are unchanged.
+
+**Mission setup errors after Preview 506.** From `bfe-sim-69`, a script error
+while a Battlefront II mission sets up ends that setup function only, and the
+mission goes on with what it had set up ([scripts.md](scripts.md)). Before, it
+ended in a draw. The wire layout is unchanged.
+
+**Players a script brings in after Preview 506.** From `bfe-sim-69`, a
+Battlefront II mission script can bring in a player who has chosen his class and
+waits, at a point of its own, as it could a bot. Before, it could not, and he
+waited forever where his team had no post. The wire layout is unchanged.
+
+**Captured posts in scripts after Preview 506.** From `bfe-sim-69`, a
+Battlefront II mission script learns of a captured or neutralized command post
+by the post's name, as in the original game, and can compare it with the post
+it chose. Before, it received an object, and a mission that made the comparison
+never counted a capture. The wire layout is unchanged.
+
+**Soldiers at damage regions after Preview 506.** From `bfe-sim-69`, a
+Battlefront II damage region tests a soldier as a sphere about the middle of his
+body, as in the original game: it reaches 0.46 m under the feet of a standing
+soldier. Before, the sphere was about his feet and reached 1.3 m under them,
+through the floor above a region. The wire layout is unchanged.
 
 **Infantry rockets after Preview 505.** In `bfe-sim-68`, Enhanced soldiers
 in both games can prefer a missile launcher against a vehicle. Battlefront II

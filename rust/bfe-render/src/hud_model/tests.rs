@@ -1007,3 +1007,93 @@ fn the_squad_menu_follows_the_seat_and_the_language() {
     h.squad_texts[1][2] = h.add_text("MONTEZ TOUS", true) as usize;
     assert_eq!(letters(&mut h, 3., 1.), lit(&["", "", "MONTEZ TOUS", "EVERYONE OUT"], 3));
 }
+
+#[test]
+fn battlefront_ii_selection_map_draws_allies_and_friendly_posts_in_blue() {
+    let setup = |friendly_blue: bool, viewer: f64| {
+        let mut h = model();
+        h.friendly_blue = friendly_blue;
+        h.input[H::MAP] = 1.;
+        h.input[H::MAP_HALF] = 100.;
+        h.input[H::MAP_SCALE] = 2.5;
+        h.input[H::MAP_IMAGE] = 40.;
+        h.input[H::VIEWER_TEAM] = viewer;
+        h.input[H::HAS_VIEWER] = 1.;
+        h.input[H::HAS_CONTROL] = 1.;
+        h.input[H::CONTROL_SCAN] = 100.;
+        // Team 1 and Team 2 are enemies; Team 3 are locals (yellow).
+        let (r1, r2) = if viewer == 1. { (1., -1.) } else { (-1., 1.) };
+        h.input[TEAMS + T::WORDS + T::RELATION] = r1;
+        h.input[TEAMS + 2 * T::WORDS + T::RELATION] = r2;
+        h.input[TEAMS + 3 * T::WORDS + T::LOCALS] = 1.;
+        h.input[TEAMS + 3 * T::WORDS + T::RELATION] = 0.;
+        // Units: team 1, team 2, team 3 (local).
+        for (slot, team) in [(0, 1.), (1, 2.), (2, 3.)] {
+            let x = (slot as f64 + 1.) * 10.;
+            unit(&mut h, slot, x, 0., team);
+            let o = UNITS + slot * U::WORDS;
+            h.input[o + U::HAS_MAP_TEXTURE] = 1.;
+            h.input[o + U::TEXTURE] = 50. + slot as f64;
+        }
+        h.input[H::UNITS] = 3.;
+        // Posts: friendly, enemy, neutral.
+        let (p1_rel, p2_rel) = if viewer == 1. { (1., 2.) } else { (2., 1.) };
+        for (idx, (team, rel)) in [(1., p1_rel), (2., p2_rel), (0., 0.)].into_iter().enumerate() {
+            let o = POSTS + idx * P::WORDS;
+            h.input[o + P::MAPPED] = 1.;
+            h.input[o + P::ACTIVE] = 1.;
+            h.input[o + P::TEAM] = team;
+            h.input[o + P::RELATION] = rel;
+            h.input[o + P::X] = -20. + idx as f64 * 20.;
+        }
+        h.input[H::POSTS] = 3.;
+        // Selected post ring.
+        h.input[MAP_DRAW + M::RINGS] = 1.;
+        h.input[RINGS + R::SIZE] = 15.;
+        h.input[RINGS + R::ALPHA] = 1.;
+        h.input[H::LAYER] = 1.;
+        h.input[H::SPAWN_MAP] = 1.;
+        h.update_radar(0.);
+        h.build(0);
+        h
+    };
+    let quad_tint = |h: &HudModel, tex: u32| {
+        h.batch.draws.iter().find(|d| d.texture == tex).map(|d| {
+            let q = d.first / 6;
+            [h.batch.tint[q * 16], h.batch.tint[q * 16 + 1], h.batch.tint[q * 16 + 2], h.batch.tint[q * 16 + 3]]
+        })
+    };
+    let as_f32 = |c: Color| c.map(|v| v as f32);
+    for (friendly_blue, friendly) in [(false, GREEN), (true, BLUE)] {
+        for viewer in [1., 2.] {
+            let mut h = setup(friendly_blue, viewer);
+            let (ally_tex, foe_tex) = if viewer == 1. { (50, 51) } else { (51, 50) };
+            for mode in [0u32, 2u32] {
+                if mode == 2 {
+                    h.input[MAP_DRAW + M::MATRIX..MAP_DRAW + M::MATRIX + 16].copy_from_slice(&IDENTITY);
+                    h.input[MAP_DRAW + M::SIZE] = 400.;
+                    h.input[MAP_DRAW + M::SPAWN] = 1.;
+                    h.build(2);
+                }
+                assert_eq!(quad_tint(&h, ally_tex), Some(as_f32(friendly)), "ally unit mode={mode} blue={friendly_blue} viewer={viewer}");
+                assert_eq!(quad_tint(&h, foe_tex), Some(as_f32(RED)), "enemy unit mode={mode} blue={friendly_blue} viewer={viewer}");
+                assert_eq!(quad_tint(&h, 52), Some(as_f32(YELLOW)), "local unit mode={mode} blue={friendly_blue} viewer={viewer}");
+                // Post flags: first is team 1, second is team 2, third is neutral.
+                let flag_draw = h.batch.draws.iter().find(|d| d.texture == FLAG).unwrap();
+                let base_q = flag_draw.first / 6;
+                let flag_tints: Vec<[f32; 4]> = (0..3).map(|i| {
+                    let q = base_q + i;
+                    [h.batch.tint[q * 16], h.batch.tint[q * 16 + 1], h.batch.tint[q * 16 + 2], h.batch.tint[q * 16 + 3]]
+                }).collect();
+                let expected_posts = if viewer == 1. {
+                    vec![as_f32(friendly), as_f32(RED), as_f32(GRAY)]
+                } else {
+                    vec![as_f32(RED), as_f32(friendly), as_f32(GRAY)]
+                };
+                assert_eq!(flag_tints, expected_posts, "posts mode={mode} blue={friendly_blue} viewer={viewer}");
+                // Selection ring uses SOLID texture and friendly color.
+                assert_eq!(quad_tint(&h, SOLID), Some(as_f32(friendly)), "ring mode={mode} blue={friendly_blue} viewer={viewer}");
+            }
+        }
+    }
+}

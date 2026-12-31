@@ -1709,10 +1709,10 @@ fn a_draw_says_how_dark_the_end_fade_was() {
     assert!(screens.messages_drawn && screens.end_darkness == 0.);
     // The result shows, then the fade darkens everything drawn: what draws over the battle
     // afterwards (the shared chat box) must darken with it.
-    screens.end = Some(super::EndShow { won: Some(true), age: 1. });
+    screens.end = Some(super::EndShow { won: Some(true), age: 1., short: false });
     draws(&mut screens, &v, 0.);
     assert!(screens.end_darkness == 0.);
-    screens.end = Some(super::EndShow { won: Some(true), age: super::end::SHOWN + 0.5 });
+    screens.end = Some(super::EndShow { won: Some(true), age: super::end::SHOWN + 0.5, short: false });
     draws(&mut screens, &v, 0.);
     assert!((screens.end_darkness - 0.5).abs() < 1e-5);
     // The spawn launcher's frames darken too.
@@ -1721,7 +1721,7 @@ fn a_draw_says_how_dark_the_end_fade_was() {
     assert!((screens.end_darkness - 0.5).abs() < 1e-5);
     // The statistics come up on black, drawn over the fade.
     v.phase = Phase::Ended(Outcome::Draw);
-    screens.end = Some(super::EndShow { won: Some(true), age: 9. });
+    screens.end = Some(super::EndShow { won: Some(true), age: 9., short: false });
     draws(&mut screens, &v, 0.);
     assert!(!screens.messages_drawn && screens.end_darkness == 0.);
 }

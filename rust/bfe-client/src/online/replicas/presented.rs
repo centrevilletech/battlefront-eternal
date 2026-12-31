@@ -201,7 +201,7 @@ struct Input<'a> {
     #[serde(default)]
     hit_kind: Option<&'a str>,
 }
-// The animation banks a charge doesn't put on alert.
+// The animation banks a charge or a zoom doesn't put on alert.
 const UNALERTED_BANKS: [&str; 4] = ["tool", "lightsabre", "sabre", "gam"];
 /// A 2005 droid the Enhanced destruction tracks while it shorts out: its bones as posed this
 /// frame (the characters presenter draws it, not the replica bodies).
@@ -333,6 +333,12 @@ impl Presented {
             ),
             shown: [0; SHOWN.len()],
         }
+    }
+    /// Whether a charge or a zoom with this weapon keeps the soldier's aim up.
+    fn holds_alert(&self, weapon: usize) -> bool {
+        self.weapons.get(weapon).copied().flatten().is_some_and(|(bank, thrown)| {
+            !thrown && !UNALERTED_BANKS.contains(&self.banks[bank].0.as_str())
+        })
     }
     // SoldierAnimator.weaponAction's clip for every bank, posture and action
     // of one body: the bank's named clip (else the rifle's name for it), else
@@ -621,6 +627,7 @@ impl Replicas {
             .restored_repair(&receiver.own)
             .and_then(|index| self.presented.definitions.get(index).copied())
             .map(|(bank, _, id)| (bank, id));
+        let own_zoomed = prediction.zoomed_on_foot(&receiver.own);
         for at in 0..self.slots.len() {
             let slot = &mut self.slots[at];
             if !slot.active {
@@ -681,12 +688,12 @@ impl Replicas {
             }
             // PlayerCombat.presentCharge: a gun held at a charge keeps the
             // soldier in the alert stance, aim up, every frame it is held
-            // (but for the banks a charge doesn't put on alert).
-            if let Some((weapon, _, _)) = self.charge(at, own, prediction) {
-                let alert = self.presented.weapons.get(weapon).copied().flatten().is_some_and(|(bank, thrown)| {
-                    !thrown && !UNALERTED_BANKS.contains(&self.presented.banks[bank].0.as_str())
-                });
-                if alert {
+            // (but for the banks a charge doesn't put on alert). So does
+            // looking through a zoomed weapon; only the player's own zoom is known.
+            let slot = &self.slots[at];
+            let zoomed = (own_zoomed && slot.identity == Some(own) && !slot.dead && slot.mount.is_none()).then_some(slot.primary);
+            if let Some(weapon) = self.charge(at, own, prediction).map(|(weapon, _, _)| weapon).or(zoomed) {
+                if self.presented.holds_alert(weapon) {
                     self.command(actor, kind::HOLD_ALERT);
                 }
             }
@@ -1298,6 +1305,13 @@ mod tests {
         assert_eq!(presented.repair_weapons, [false, false, false, false, true]);
         assert_eq!(presented.repair_delays, [0., 0., 0., 0., 0.5]);
         assert_eq!(presented.muzzle_effects, [None, None, None, None, Some(7)]);
+    }
+    #[test]
+    fn a_charge_or_zoom_raises_guns_but_not_tools_sabers_or_thrown_weapons() {
+        let weapons = [(1, "rifle", "cannon", None, 0.), (2, "bazooka", "launcher", None, 0.), (3, "grenade", "grenade", None, 0.),
+            (4, "tool", "repair", None, 0.), (5, "sabre", "melee", None, 0.)];
+        let presented = Presented::new(None, weapons.into_iter(), 5, &[]);
+        assert_eq!([0, 1, 2, 3, 4, 5, 6].map(|weapon| presented.holds_alert(weapon)), [false, true, true, false, false, false, false]);
     }
     #[test]
     fn weapon_clips_follow_the_animator_fallbacks() {

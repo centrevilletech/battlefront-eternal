@@ -648,13 +648,13 @@ pub use crate::particle_worker::install as set_particle_loading_context;
 pub(crate) struct FlightChart {
     half_turn: bool,
     pub symbols: std::collections::BTreeMap<u32, String>,
-    pub path: String,
+    pub path: Option<String>,
     pub center: [f64; 2],
     pub half: [f64; 2],
 }
 
 impl FlightChart {
-    fn frame(world: &bfe_content::Value) -> Option<([f64; 2], [f64; 2])> {
+    fn frame(world: &bfe_content::Value, has_picture: bool) -> Option<([f64; 2], [f64; 2])> {
         if let Some(frame) = Self::bounds(world) {
             return Some(frame);
         }
@@ -672,7 +672,11 @@ impl FlightChart {
             }
         }
         let center = [0, 1].map(|i| (low[i] + high[i]) * 0.5);
-        let half = (high[0] - low[0]).max(high[1] - low[1]) * 0.5 + 100.;
+        let [width, depth] = [0, 1].map(|i| high[i] - low[i]);
+        // Keep the authored picture's scale. On a blank hologram, fit
+        // even the corner posts inside the round mask.
+        let span = if has_picture { width.max(depth) } else { width.hypot(depth) };
+        let half = span * 0.5 + 100.;
         (half.is_finite() && center.iter().all(|v| v.is_finite())).then_some((center, [half; 2]))
     }
 
@@ -691,29 +695,33 @@ impl FlightChart {
         Some((center, half))
     }
 
+    fn projection(map: &serde_json::Value, mission: &bfe_content::Value) -> Option<Self> {
+        let world = map["world"].as_str()?;
+        let path = map["textures"].get(format!("{world}_map")).and_then(serde_json::Value::as_str).map(str::to_owned);
+        let (center, half) = Self::frame(mission, path.is_some())?;
+        Some(Self { path, center, half, symbols: Default::default(), half_turn: false })
+    }
+
     fn read(content: &bfe_content_native::BattleContent) -> Option<Self> {
-        let world = content.map["world"].as_str()?;
-        let path = content.map["textures"].get(format!("{world}_map"))?.as_str()?;
-        let (center, half) = Self::frame(&content.content.battle.world)?;
-        let mut symbols = std::collections::BTreeMap::new();
+        let mut chart = Self::projection(&content.map, &content.content.battle.world)?;
         for side in &content.content.battle.sides {
             let Some(units) = side.units.as_object() else { continue };
             for (name, unit) in units.entries() {
                 if matches!(unit.get("base").and_then(bfe_content::Value::as_str), Some("flyer" | "commandflyer")) {
                     if let Some(symbol) = unit.get("MapTexture").and_then(bfe_content::Value::as_str) {
-                        symbols.insert(audio_control::swbf2::zero_hash(name), symbol.to_ascii_lowercase());
+                        chart.symbols.insert(audio_control::swbf2::zero_hash(name), symbol.to_ascii_lowercase());
                     }
                 }
             }
         }
-        let half_turn = chart::turned(content).unwrap_or(false);
-        Some(Self { path: path.to_owned(), center, half, symbols, half_turn })
+        chart.half_turn = chart::turned(content).unwrap_or(false);
+        Some(chart)
     }
 }
 
 #[test]
 fn chart_without_bounds_uses_the_placed_posts_in_the_selected_layers() {
-    let frame = |json: &str| FlightChart::frame(&bfe_content::json::parse(json).unwrap());
+    let frame = |json: &str| FlightChart::frame(&bfe_content::json::parse(json).unwrap(), true);
     let posts = r#""commandPosts":[
         {"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,-480,0,90,1]},
         {"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,-410,50,290,1]},
@@ -721,6 +729,15 @@ fn chart_without_bounds_uses_the_placed_posts_in_the_selected_layers() {
     ]"#;
     let world = |regions| frame(&format!("{{{posts}, \"regions\":{regions}}}"));
     assert_eq!(world("[]"), Some(([-435., 190.], [200.; 2])));
+    let mission = bfe_content::json::parse(&format!("{{{posts}}}")).unwrap();
+    for textures in [serde_json::json!({}), serde_json::json!({"test_map":"paper.png"})] {
+        let map = serde_json::json!({"world":"test", "textures":textures});
+        let chart = FlightChart::projection(&map, &mission).expect("a frame even without a picture");
+        assert_eq!(chart.path.as_deref(), map["textures"]["test_map"].as_str());
+        assert_eq!(chart.center, [-435., 190.]);
+        let half = if chart.path.is_some() { 200. } else { 45_f64.hypot(100.) + 100. };
+        assert_eq!(chart.half, [half; 2]);
+    }
     let bounds = r#"[{"name":"MapBounds","type":"box","position":[1,0,2],"size":[220,1,110]}]"#;
     assert_eq!(world(bounds), Some(([1., 2.], [220., 110.])));
     assert_eq!(frame(r#"{"regions":[],"commandPosts":[]}"#), None);
@@ -4366,7 +4383,7 @@ impl Scene {
             motion.input[M::IN_PROJECTION..M::IN_PROJECTION+16].copy_from_slice(&view.values[..16]);motion.input[M::IN_VIEW..M::IN_VIEW+16].copy_from_slice(&view.values[16..32]);
             motion.input[M::IN_VIEW_VIEW..M::IN_VIEW_VIEW+16].copy_from_slice(&view.values[16..32]);
             motion.input[M::IN_CURRENT..M::IN_CURRENT+16].copy_from_slice(&state[ps::CURRENT..ps::CURRENT+16]);motion.input[M::IN_PREVIOUS..M::IN_PREVIOUS+16].copy_from_slice(&state[ps::PREVIOUS..ps::PREVIOUS+16]);
-            motion.input[M::IN_RANGE..M::IN_RANGE+2].copy_from_slice(&[0.,1.]);motion.input[M::IN_TARGET]=f[pf::RESOURCES+pr::VELOCITY*pr::STRIDE+pr::TEXTURE];motion.input[M::IN_SIZE..M::IN_SIZE+2].copy_from_slice(&self.render_size.map(|v|v as f64));motion.input[M::IN_DEPTH]=self.depth_texture as f64;motion.input[M::IN_CLEAR]=1.;
+            motion.input[M::IN_TARGET]=f[pf::RESOURCES+pr::VELOCITY*pr::STRIDE+pr::TEXTURE];motion.input[M::IN_SIZE..M::IN_SIZE+2].copy_from_slice(&self.render_size.map(|v|v as f64));motion.input[M::IN_DEPTH]=self.depth_texture as f64;motion.input[M::IN_CLEAR]=1.;
             let dropped_motion = native.prepare(&self.bridge.r.core,motion,records,state[ps::VALID]!=0.);
             if dropped_motion > 0 {
                 self.bridge.r.instances.overflow.note_motion_drop(dropped_motion);

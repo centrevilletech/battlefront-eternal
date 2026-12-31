@@ -73,6 +73,11 @@ A successful run requires:
   The 2004 game's program under the 2005 game's light stays black: that was the
   mistake that drew the 2005 game's droidekas black, and the stage keeps it on
   record.
+- A body that moved leaves its motion in the velocity image. `render-smoke`
+  moves a rigid and a skinned body and reports the stage `body-motion`: the
+  motion is there where the scene's depth shows the body, and absent where it
+  shows something nearer. Without it the temporal upscaler takes a moving body
+  for a part of the standing world.
 
 ### The unit parade on a real game library
 

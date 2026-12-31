@@ -163,7 +163,7 @@ pub fn combat_registry_split(content: &Value) -> Result<(Vec<(String, Value)>, u
                 _ => unreachable!(),
             };
             path.push(key);
-            if matches!(value, Value::Object(_)) && path.last().is_some_and(|k| k == "awardWeapons") {
+            if matches!(value, Value::Object(_)) && path.last().is_some_and(|k| k == "awardWeapons" || k == "chargeLevels") {
                 if let Some(list) = deferred.as_deref_mut() {
                     list.push((path.clone(), child));
                     path.pop();
@@ -176,8 +176,18 @@ pub fn combat_registry_split(content: &Value) -> Result<(Vec<(String, Value)>, u
         Ok(())
     }
     visit(content, &mut Vec::new(), &mut seen, &mut out, Some(&mut deferred))?;
-    let base = out.len();
+    // A turret's extra bolts must not renumber shots from unrelated guns.
+    // Unlike award weapons, they are part of the required map content.
+    let mut awards = Vec::new();
     for (mut path, child) in deferred {
+        if path.last().is_some_and(|k| k == "chargeLevels") {
+            visit(&child, &mut path, &mut seen, &mut out, None)?;
+        } else {
+            awards.push((path, child));
+        }
+    }
+    let base = out.len();
+    for (mut path, child) in awards {
         visit(&child, &mut path, &mut seen, &mut out, None)?;
     }
     Ok((out, base))
@@ -415,6 +425,19 @@ pub fn entity_registry(c: &Content) -> Result<EntityRegistry, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turret_charge_steps_follow_existing_rounds_in_the_required_registry() {
+        let data = crate::json::parse(r#"{
+            "props": {"ordnance": {"Velocity": 5, "LifeSpan": 2,
+                "chargeLevels": [{"Velocity": 5, "LifeSpan": 2, "ExplosionImpact": {"base":"explosion"}}]}},
+            "sides": {"ordnance": {"Velocity": 10, "LifeSpan": 1}}
+        }"#).unwrap();
+        let (rows, required) = combat_registry_split(&data).unwrap();
+        assert_eq!(required, 4);
+        assert_eq!(rows[1].0, r#"["sides","ordnance"]"#);
+        assert_eq!(rows[2].0, r#"["props","ordnance","chargeLevels","0"]"#);
+    }
 
     #[test]
     fn award_weapons_append_after_base_combat_definitions_without_shifting_base_ids() {

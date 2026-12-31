@@ -149,7 +149,8 @@ As the original's mission loop runs it:
    **goes on to the next map** of the Instant Action playlist, which wraps
    round for ever (`BattleRequest::next` in `rust/bfe-shell` (`launch`);
    [shell.md](shell.md#after-a-battle)). A battle opened without a playlist
-   starts again.
+   starts again. Online DONE is NEXT, which only says the player is ready
+   ([menus.md](menus.md)); the server's own wait replaces the idle clock.
 
 **The picture** comes from the copy's shared archive
 (`Common/<language>/common.lvl`, `tools/zero_end_picture.py`) and is

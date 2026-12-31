@@ -43,6 +43,21 @@ class WeaponPatterns(unittest.TestCase):
         self.assertEqual(shrapnel['ShotPatternPitchYaw'], [[-0.1, -0.8], [0.8, 0.0]])
         self.assertEqual(shrapnel['charges'][0]['ShotPatternPitchYaw'], [])
 
+    def test_charged_bolt_preserves_each_impact_explosion(self):
+        archive = {
+            b'wpnc': {'gun': {'base': 'cannon', 'props': [('MaxPressedTime', '2'), ('OrdnanceName', 'shot')]}},
+            b'ordc': {'shot': {'base': 'bolt', 'props': [
+                ('Damage', '10'), ('ExplosionName', 'low'), ('NextCharge', '0.7'),
+                ('MaxDamage', '30'), ('ExplosionImpact', 'high')]}},
+            b'expc': {name: {'base': 'explosion', 'props': [('Damage', damage)]}
+                      for name, damage in [('low', '5'), ('high', '12')]},
+        }
+        with patch.object(zero_weapons, 'classes', lambda data, tag: data[tag]):
+            self.assertNotIn('chargeLevels', zero_weapons.weapon_chain([archive], 'gun')['ordnance'])
+            bolt = zero_weapons.weapon_chain([archive], 'gun', turret=True)['ordnance']
+        self.assertEqual([(v['at'], v['Damage'], v['ExplosionImpact']['Damage'])
+                          for v in bolt.get('chargeLevels', [])], [(0, 10, 5), (0.7, 30, 12)])
+
 
 if __name__ == '__main__':
     unittest.main()

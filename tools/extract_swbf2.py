@@ -997,6 +997,7 @@ def _build_geometry_and_collision(
     p_shapes,
     bounds,
     animated_names,
+    border_props=(),
 ):
     """Bucket static geometry and build world-space collision for a list of
     instance records. Returns (buckets, far_buckets, polys, stats, missing)."""
@@ -1008,6 +1009,14 @@ def _build_geometry_and_collision(
     missing = {}
     placed_visual = 0
     placed_coll = 0
+
+    def add_collision(key, geom, matrix, cls):
+        model = geom if geom in c_meshes or geom in p_shapes else key
+        if model not in c_meshes and model not in p_shapes:
+            return 0
+        before = len(polys["idx"])
+        _place_collision(model, matrix, c_meshes, p_shapes, skeletons_by_lower.get(model), polys, cls)
+        return int(len(polys["idx"]) > before)
 
     for rec in records:
         cls = classes_by_lower.get(rec["class"].lower())
@@ -1045,13 +1054,13 @@ def _build_geometry_and_collision(
         # Collision: static geometry goes into world collision; live objects keep their
         # own collision ranges / models so destructible systems and shields can toggle.
         if not is_live:
-            coll_key = geom.lower() if (geom.lower() in c_meshes or geom.lower() in p_shapes) else rec["class"].lower()
-            if coll_key in c_meshes or coll_key in p_shapes:
-                skel = skeletons_by_lower.get(coll_key)
-                before = len(polys["idx"])
-                _place_collision(coll_key, matrix, c_meshes, p_shapes, skel, polys, cls)
-                if len(polys["idx"]) > before:
-                    placed_coll += 1
+            placed_coll += add_collision(rec["class"].lower(), geom.lower(), matrix, cls)
+
+    # TreeLine placements are fixed by their path. Use the very same transforms
+    # as the baked scenery, without including randomly painted foliage.
+    for key, raw in border_props:
+        cls = classes_by_lower.get(key)
+        placed_coll += add_collision(key, _prop(cls, "GeometryName", key).lower(), mat4(raw), cls)
 
     for point in struct.iter_unpack("<3f", polys["pos"]):
         _update_bounds(bounds, point)
@@ -1567,6 +1576,7 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
                 _update_bounds(bounds, (pos[0] + hw, pos[1] + hh, pos[2] + hw))
 
     base_planning = _write_planning(out, data, base_sec, bounds)
+    border_props = tree_lines(data, classes_by_lower, base_sec["paths"])
     buckets, far_buckets, base_polys, base_stats, missing = _build_geometry_and_collision(
         base_records,
         classes_by_lower,
@@ -1577,10 +1587,11 @@ def extract_map_swbf2(name, shared, sides=(), sky_sub=None, manifest=None, manif
         p_shapes,
         bounds,
         animated_names,
+        border_props,
     )
 
     painted, scenery, paint_layers = _painted_scenery(data, terrain, classes_by_lower, folded_models)
-    scenery.extend(tree_lines(data, classes_by_lower, base_sec["paths"]))
+    scenery.extend(border_props)
     _bake_scenery(scenery, classes_by_lower, folded_models, folded_far_models, buckets, far_buckets)
     extra = list(far_buckets.values())
     if terrain:
