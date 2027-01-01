@@ -18,6 +18,12 @@ GATE = Path(__file__).resolve().parent / "rustc-gate.sh"
 FAKE = r'''
 import os, subprocess, sys, time
 args = sys.argv[1:]
+if args == ["--print", "sysroot"]:
+    print(os.environ["FAKE_SYSROOT"])
+    sys.exit(0)
+if os.environ.get("FAKE_ARGS_LOG"):
+    with open(os.environ["FAKE_ARGS_LOG"], "a") as stream:
+        stream.write(" ".join(args) + "\n")
 name = args[args.index("--crate-name") + 1]
 log = os.environ["FAKE_LOG"]
 def note(what):
@@ -281,6 +287,63 @@ class GateTests(unittest.TestCase):
             self.assertEqual(proc.wait(timeout=10), 2)
         self.procs = []
         self.assertFalse(self.log.exists())
+
+    def test_arm64_linux_uses_lld_for_every_test_binary_only(self):
+        sysroot = self.dir / "sysroot"
+        lld_dir = sysroot / "lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
+        lld_dir.mkdir(parents=True)
+        lld = lld_dir / "ld.lld"
+        lld.write_text("#!/bin/sh\n")
+        lld.chmod(0o755)
+        args_log = self.dir / "args.log"
+        arm_env = dict(
+            self.env,
+            FAKE_SYSROOT=str(sysroot),
+            FAKE_ARGS_LOG=str(args_log),
+            FAKE_SLEEP="0",
+            RUNNER_OS="Linux",
+            RUNNER_ARCH="ARM64",
+        )
+        want = ["-C", f"link-arg=-B{lld_dir}/", "-C", "link-arg=-fuse-ld=lld"]
+
+        def run_case(extra_args, env_override=None):
+            if args_log.exists():
+                args_log.unlink()
+            env = dict(arm_env, **(env_override or {}))
+            proc = subprocess.run(
+                ["bash", str(GATE), str(self.rustc), *extra_args],
+                env=env,
+                check=True,
+            )
+            self.assertEqual(proc.returncode, 0)
+            return args_log.read_text().strip().split()
+
+        # Unweighted and weighted test binaries both get LLD on ARM64 Linux.
+        for crate in ("small_test", "bfe_sim"):
+            got = run_case(["--crate-name", crate, "--edition=2021", "--emit=dep-info,link", "--test"])
+            self.assertEqual(got[-4:], want, crate)
+
+        # Shipped binaries (no --test), checks (no link emit), and x64 do not.
+        for extra, override in [
+            (["--crate-name", "bfe_server", "--edition=2021", "--emit=dep-info,link"], None),
+            (["--crate-name", "small_test", "--edition=2021", "--emit=metadata", "--test"], None),
+            (["--crate-name", "small_test", "--edition=2021", "--emit=dep-info,link", "--test"], {"RUNNER_ARCH": "X64"}),
+        ]:
+            got = run_case(extra, override)
+            self.assertNotIn("link-arg=-fuse-ld=lld", got)
+
+        # An unweighted ARM64 test still bypasses the memory gate.
+        self.step("bfe_ui", FAKE_SLEEP="2")
+        time.sleep(0.5)
+        began = time.monotonic()
+        subprocess.run(
+            ["bash", str(GATE), str(self.rustc), "--crate-name", "small_test",
+             "--edition=2021", "--emit=dep-info,link", "--test"],
+            env=arm_env,
+            check=True,
+        )
+        self.assertLess(time.monotonic() - began, 1.5)
+        self.finish()
 
 
 if __name__ == "__main__":

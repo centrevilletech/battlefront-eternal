@@ -65,18 +65,14 @@ case "${crate}:${harness}" in
   *) if [[ "${client_program}" == 1 ]]; then weight=2048; fi ;;
 esac
 # A check (clippy, the budgets) writes no machine code and needs little.
-if [[ "${weight}" == 0 || "${links}" != 1 ]]; then
+if [[ "${links}" != 1 ]]; then
   exec "${rustc}" "$@"
 fi
-large_link=0
-case "${crate}" in
-  bfe_client | bfe_client_core | bfe_ui | bfe_sim) ;;
-  *) large_link="${client_program}" ;;
-esac
 
-# The ARM64 Linux runner spends many minutes in GNU ld on these test binaries.
-# Ask the system compiler driver to use the pinned Rust toolchain's LLD. Keep
-# the normal linker for shipped programs and the memory gate for both linkers.
+# The ARM64 Linux runner spends many minutes in GNU ld on test binaries.
+# Ask the system compiler driver to use the pinned Rust toolchain's LLD for
+# every test binary (not only the memory-gated ones), keeping the normal
+# linker for shipped programs and the memory gate for both linkers.
 if [[ "${harness}" == 1 && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == ARM64 ]]; then
   sysroot="$("${rustc}" --print sysroot)" || exit 1
   lld="${sysroot}/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
@@ -84,6 +80,15 @@ if [[ "${harness}" == 1 && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == AR
     set -- "$@" -C "link-arg=-B${lld}/" -C link-arg=-fuse-ld=lld
   fi
 fi
+
+if [[ "${weight}" == 0 ]]; then
+  exec "${rustc}" "$@"
+fi
+large_link=0
+case "${crate}" in
+  bfe_client | bfe_client_core | bfe_ui | bfe_sim) ;;
+  *) large_link="${client_program}" ;;
+esac
 
 # The memory this build may use, in MB: the smallest control group limit above this process, or
 # the machine's memory.
