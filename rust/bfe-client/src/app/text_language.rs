@@ -70,7 +70,10 @@ pub(crate) fn gameplay_rules(rules: impl IntoIterator<Item = (Rule, bool)>) -> S
 /// The keys of a binding as the player's keyboard prints them ("KEY: SPACE" in a catalogue, since
 /// "SPACE" alone is also where battles are fought). A letter is its own name.
 pub(super) fn binding_keys(keys: &str) -> String {
-    let lang = language::active();
+    binding_keys_in(language::active(), keys)
+}
+
+fn binding_keys_in(lang: language::Language, keys: &str) -> String {
     if lang.code() == "en" { return keys.to_owned(); }
     keys.split(", ").map(|key| {
         let plain = match key { "PAGEUP" => "PAGE UP", "PAGEDOWN" => "PAGE DOWN", "RETURN" | "KP_ENTER" => "ENTER", other => other };
@@ -124,10 +127,10 @@ mod tests {
 
     #[test]
     fn keys_carry_the_names_of_the_players_keyboard() {
-        let _view = language::preview(language::ALL[2]);
-        assert_eq!(language::active().code(), "de");
-        assert_eq!(binding_keys("SPACE, W, PAGEUP, MOUSE BUTTON 1"), "LEERTASTE, W, BILD AUF, LINKE MAUSTASTE");
-        assert_eq!(caption("SPACE"), "WELTRAUM");
+        let german = language::ALL[2];
+        assert_eq!(german.code(), "de");
+        assert_eq!(binding_keys_in(german, "SPACE, W, PAGEUP, MOUSE BUTTON 1"), "LEERTASTE, W, BILD AUF, LINKE MAUSTASTE");
+        assert_eq!(translated_for(german, "SPACE"), "WELTRAUM");
     }
 
     #[test]
