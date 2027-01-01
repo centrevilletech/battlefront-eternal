@@ -4,6 +4,29 @@
 use crate::{gen::*};
 use super::{codec::Result, journal::Events, cosmetics::{View, Owner}};
 const CAPACITY: usize = 4096;
+
+// Only beams use both endpoints. Old grenade samples repeat the world point.
+// A carried grenade instead names the vehicle and its contact in vehicle
+// space. Each 128 m interval in X and Y holds one id or generation, with a
+// metre to spare at each edge after f32 rounding. Keep the ordinary sample
+// for contacts outside that range. Older clients ignore the second endpoint.
+fn grenade_end(id: f64, life: f64, [x, y, z]: [f64; 3]) -> Option<[f64; 3]> {
+    if !(0. ..4096.).contains(&id) || !(0. ..4096.).contains(&life) || x.abs() > 63. || y.abs() > 63. {
+        return None;
+    }
+    Some([(id + 1.) * 128. + x, (life + 1.) * 128. + y, z])
+}
+
+/// Decode a grenade's distinct second endpoint. Zero is a local prediction.
+pub fn grenade_contact([x, y, z]: [f64; 3]) -> Option<((u32, u32), [f64; 3])> {
+    let id = jsrt::js_round(x / 128.);
+    let life = jsrt::js_round(y / 128.);
+    if !(1. ..=4096.).contains(&id) || !(1. ..=4096.).contains(&life) {
+        return None;
+    }
+    Some(((id as u32 - 1, life as u32 - 1), [x - id * 128., y - life * 128., z]))
+}
+
 #[derive(Clone, Copy)]
 pub struct Sample { pub definition: crate::store::DefId, pub owner: OrdnanceOwner, pub channel: f64, kind: u8, slot: u32, generation: u32, position: [f64; 3], velocity: [f64; 3], quaternion: [f64; 4], end: [f64; 3], life: f64 }
 pub struct Capture { pub facts: Vec<WireDynamicFact>, lookup: Vec<usize>, seen: [bool; CAPACITY], pub retired: Vec<u32>, pub created: Vec<WireDynamicFact>, pub unknown: u64, pub malformed: u64, pub error: Option<&'static str>, pruned: bool }
@@ -71,8 +94,11 @@ impl Capture {
         // it. Match the old gone/life filter before marking its identity live.
         for &r in &store.ordnance.grenades {
             let Some(p) = store.grenade.get(r).filter(|p| p.gone != Some(true)) else { continue };
+            let end = p.carrier.and_then(|r| store.vehicle.get(r))
+                .filter(|v| v.alive && v.target_generation == p.carrier_life)
+                .and_then(|v| grenade_end(v.target_id, p.carrier_life, p.carried)).unwrap_or(p.position);
             if !self.sample(tick, Sample { definition: p.def, owner: p.owner, channel: p.network_fire_channel, kind: 0, slot: r.slot, generation: r.gen, position: p.position, velocity: p.velocity,
-                quaternion: p.quaternion, end: p.position, life: p.fuse.unwrap_or(0.).max(0.) }, events, &mut identify) { return; }
+                quaternion: p.quaternion, end, life: p.fuse.unwrap_or(0.).max(0.) }, events, &mut identify) { return; }
         }
         for &r in &store.ordnance.rounds {
             let Some(p) = store.round.get(r).filter(|p| p.gone != Some(true)) else { continue };
@@ -124,4 +150,20 @@ fn payload(tick: f64, fact: &WireDynamicFact, sample: Option<Sample>) -> Result<
     }
     for n in [fact.id, fact.generation, tick] { if !n.is_finite() || n.fract() != 0. || n < 0. || n > u32::MAX as f64 { return Err("invalid projectile integer"); } }
     Ok(out.value)
+}
+
+#[test]
+fn grenade_contact_survives_the_wire_without_aliasing_another_life() {
+    for (id, life) in [(0, 0), (127, 12), (4095, 4095)] {
+        let local = [-4.31, 1.23, 0.55];
+        let end = grenade_end(id.into(), life.into(), local).unwrap().map(|n| n as f32 as f64);
+        let (key, decoded) = grenade_contact(end).unwrap();
+        assert_eq!(key, (id, life));
+        for (a, b) in local.into_iter().zip(decoded) {
+            assert!((a - b).abs() < 0.032);
+        }
+    }
+    assert_eq!(grenade_contact([0.; 3]), None);
+    assert_eq!(grenade_end(1., 4096., [0.; 3]), None);
+    assert_eq!(grenade_end(2., 1., [64., 0., 0.]), None);
 }
