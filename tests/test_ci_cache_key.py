@@ -95,9 +95,9 @@ class DigestTest(unittest.TestCase):
                 self.tree.digest({name: str(wrapper)})
         for place in ("rust/.cargo", ".cargo", "cargo-home"):
             for file in ("config.toml", "config"):
-                for text in (f'[build]\nrustc-wrapper = "{wrapper}"\n', f'[build]\nrustc = "{wrapper}"\n',
-                             f'[build]\nrustc-workspace-wrapper = "{wrapper}"\n',
-                             f'[target.x86_64-unknown-linux-gnu]\nlinker = "{wrapper}"\n'):
+                for text in (f'[build]\nrustc-wrapper = "{wrapper.as_posix()}"\n', f'[build]\nrustc = "{wrapper.as_posix()}"\n',
+                             f'[build]\nrustc-workspace-wrapper = "{wrapper.as_posix()}"\n',
+                             f'[target.x86_64-unknown-linux-gnu]\nlinker = "{wrapper.as_posix()}"\n'):
                     config = self.tree.write(f"{place}/{file}", text)
                     with self.assertRaises(cache_key.Doubt, msg=f"{place}/{file}: {text}"):
                         self.tree.digest()
