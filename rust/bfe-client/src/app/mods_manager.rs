@@ -249,7 +249,7 @@ fn fact(label: &str, value: impl Into<String>) -> Fact {
 /// The file and instructions are shared by Featured, the Downloads watch and Get and Join.
 fn zip_guide(entry: &CatalogueEntry, pick: &str) -> Option<String> {
     let (file, _) = entry.main_zip()?;
-    Some(format!("{}\n{file}\n{} Keep it zipped. {pick}", entry.version, entry.description))
+    Some(format!("{}\n{file}\n{} {} {}", entry.version, entry.description, super::text_language::caption("Keep it zipped."), super::text_language::caption(pick)))
 }
 
 pub(super) fn featured_guide(entry: &CatalogueEntry) -> Option<String> {
@@ -286,7 +286,7 @@ pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::M
         }
     }
     let mut line = if found.is_empty() {
-        "No package parts recognized.".to_string()
+        super::text_language::caption("No package parts recognized.").to_string()
     } else {
         say!("Found {names}.", names = found.join(", "))
     };
@@ -295,7 +295,8 @@ pub(super) fn package_fact(entry: &CatalogueEntry, parts: &[bfe_desktop::mods::M
     }
     let warn = !missing.is_empty() || releases.len() != 1 || !releases.contains(expected);
     if releases.len() > 1 {
-        line.push_str(" Main parts are from different releases. Preparation waits until they match.");
+        line.push(' ');
+        line.push_str(super::text_language::caption("Main parts are from different releases. Preparation waits until they match."));
     } else if let Some(other) = releases.first().filter(|v| **v != expected) {
         line.push(' ');
         line.push_str(&if other.is_empty() {
@@ -1352,13 +1353,13 @@ impl ModsManager {
             (false, false) => "Drop the ZIP here or select it in ADD A MOD.",
         };
         if let Some(text) = zip_guide(&w.entry, pick) {
-            return Some(("WAITING FOR THE MAIN ZIP".to_string(), text));
+            return Some((super::text_language::caption("WAITING FOR THE MAIN ZIP").to_string(), text));
         }
         let name = entry_display_name(&w.entry);
         let title = say!("WAITING FOR {name}", name = name.to_uppercase());
         let text = match &w.watch {
-            Some(_) => "Its page is open in your browser: download it there. It is picked up from your Downloads folder the moment it lands, or drop the file onto this window.".to_string(),
-            None => "Its page is open in your browser: download it there, then drop the file onto this window or choose it on ADD A MOD.".to_string(),
+            Some(_) => super::text_language::caption("Its page is open in your browser: download it there. It is picked up from your Downloads folder the moment it lands, or drop the file onto this window.").to_string(),
+            None => super::text_language::caption("Its page is open in your browser: download it there, then drop the file onto this window or choose it on ADD A MOD.").to_string(),
         };
         Some((title, text))
     }
@@ -1802,7 +1803,7 @@ impl ModsManager {
                             p.fraction = 1.0;
                             p.indeterminate = false;
                             p.eta = None;
-                            p.title = "INSTALLED".to_string();
+                            p.title = super::text_language::caption("INSTALLED").to_string();
                             let incomplete = current.release_conflict().is_some() || !current.missing_parts.is_empty();
                             let package = self.catalogue.iter().find(|entry| incomplete && entry.id == id)
                                 .and_then(|entry| package_fact(entry, &current.record.parts));
@@ -1820,10 +1821,9 @@ impl ModsManager {
                                 say!("{name} is installed and on.", name)
                             };
                             let lost = current.record.problems.iter().filter(|p| p.starts_with(bfe_desktop::mods::MAP_LEFT_OUT)).count();
-                            match lost {
-                                0 => {}
-                                1 => p.detail.push_str(" 1 map was left out. See NOTES."),
-                                _ => p.detail.push_str(&format!(" {}", counted!("{n} maps were left out. See NOTES.", "{n} map was left out. See NOTES.", lost))),
+                            if lost > 0 {
+                                let note = counted!("{n} maps were left out. See NOTES.", "{n} map was left out. See NOTES.", lost);
+                                p.detail = bfe_render::hud_model2::message::sentences([&p.detail, &note]);
                             }
                             p.outcome = Some(Ok(name));
                             p.installed_id = Some(id.clone());
@@ -1904,7 +1904,7 @@ impl ModsManager {
                                     .unwrap_or_default(),
                             };
                             if let Some(Sheet::Progress(p)) = &mut self.sheet {
-                                p.title = "INSTALL STOPPED".to_string();
+                                p.title = super::text_language::caption("INSTALL STOPPED").to_string();
                                 let text = failure_text(&headline, kept.is_some(), p.nothing_to_prepare);
                                 // Headline first, then what it needs, then the reasons: the
                                 // sheet shows the first few of these and counts the rest.
@@ -2002,7 +2002,7 @@ impl ModsManager {
             let incomplete = inspection.warnings.iter().any(|warning| bfe_desktop::mods::is_failure(warning));
             let line = match (&installed.record.package_version, inspection.release.clone().filter(|_| !incomplete)) {
                 (Some(old), Some(new)) if old != &new => say!("Replaces the installed release ({old}) with release {new}.", old, new),
-                _ => "Replaces the copy installed now.".to_string(),
+                _ => super::text_language::caption("Replaces the copy installed now.").to_string(),
             };
             facts.push(fact("UPDATE", format!("{line} {}", super::text_language::caption("Your choices for it are kept."))));
         }
@@ -2023,7 +2023,7 @@ impl ModsManager {
         facts.push(fact("SIZE", counted!("{size} in {n} files", "{size} in {n} file", inspection.file_count, size = size_text(inspection.total_bytes))));
         let needs = self.ctx.install_needs(inspection);
         if let Some(needs) = &needs {
-            facts.push(fact("NEEDS", needs.text()));
+            facts.push(fact("NEEDS", super::text_language::told(&needs.text())));
         }
         let authors: &[String] = catalogue_entry
             .as_ref()
@@ -2034,7 +2034,7 @@ impl ModsManager {
         if !authors.is_empty() {
             facts.push(fact("AUTHORS", authors.join(", ")));
         } else {
-            facts.push(fact("AUTHORS", "Not named in its files"));
+            facts.push(fact("AUTHORS", super::text_language::caption("Not named in its files")));
         }
         let from = match source {
             Source::Path(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -2044,7 +2044,7 @@ impl ModsManager {
             facts.push(fact("FROM", from));
         }
         if inspection.impact == ModImpact::SimulationAffecting {
-            facts.push(fact("ONLINE", "Changes what a battle plays: on servers without it, it is turned off for you there."));
+            facts.push(fact("ONLINE", super::text_language::caption("Changes what a battle plays: on servers without it, it is turned off for you there.")));
         }
         warnings.extend(package_notes(&inspection.warnings, guided).cloned());
         if !inspection.left_out.is_empty() {
@@ -2064,7 +2064,7 @@ impl ModsManager {
     fn show_refusal(&mut self, reason: &str) {
         self.sheet = Some(Sheet::Message {
             eyebrow: "CAN'T ADD THIS".to_string(),
-            title: "This can't be installed".to_string(),
+            title: super::text_language::caption("This can't be installed").to_string(),
             text: reason.to_string(),
             error: true,
         });
@@ -2134,7 +2134,7 @@ impl ModsManager {
         // A direct link starts its own install, separate from any page download.
         self.stop_waiting();
         self.add_note = None;
-        let mut progress = Progress::new("DOWNLOADING".to_string(), url.clone(), true);
+        let mut progress = Progress::new(super::text_language::caption("DOWNLOADING").to_string(), url.clone(), true);
         progress.mark = "\u{2913}".to_string();
         self.sheet = Some(Sheet::Progress(progress));
         let (tx, rx) = mpsc::channel();
@@ -3195,7 +3195,10 @@ fn plain_reason(reason: &str) -> String {
     let say = |text: &str, name: &str| super::text_language::caption(text).replace("{name}", name);
     if let Some((script, rest)) = reason.split_once(": listed by ") {
         if let Some((mod_folder, _)) = rest.split_once(" but not in its mission.lvl") {
-            return say("{name} is listed by {mod} but is missing from the mod's battle files.", script).replace("{mod}", mod_folder);
+            return bfe_render::hud_model2::message::message(
+                "{name} is listed by {mod} but is missing from the mod's battle files.",
+                &[("name", &script), ("mod", &mod_folder)],
+            );
         }
     }
     const COMMON: [(&str, &str); 5] = [
@@ -4089,6 +4092,13 @@ mod tests {
 
     #[test]
     fn a_partial_install_names_the_loss_on_the_finished_sheet() {
+        partial_install_detail("1 map was left out. See NOTES.");
+        crate::app::text_language::in_german(|| {
+            partial_install_detail("1 Karte wurde ausgelassen. Siehe HINWEISE.");
+        });
+    }
+
+    fn partial_install_detail(expected: &str) {
         let dir = temp_profile("partial-install");
         let ctx = ModContext::new(&dir, &dir.join("content"));
         let mut pack = record("ridge", "Ridge", GameFamily::Swbf2, &[]);
@@ -4098,7 +4108,9 @@ mod tests {
         let installed = manager.installed[0].clone();
         manager.sheet = Some(Sheet::Progress(Progress::new("INSTALLING".into(), "Ridge".into(), false)));
         manager.job_event(JobEvent::Installed(Ok(Box::new(installed))));
-        assert!(matches!(manager.sheet, Some(Sheet::Progress(ref p)) if p.detail.ends_with("1 map was left out. See NOTES.")));
+        let Some(Sheet::Progress(progress)) = &manager.sheet else { panic!("finished install") };
+        assert_eq!(progress.title, crate::app::text_language::caption("INSTALLED"));
+        assert!(progress.detail.ends_with(expected), "{}", progress.detail);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4736,5 +4748,11 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_script_name_can_contain_the_mod_placeholder() {
+        let shown = plain_reason("East. {mod}: listed by West but not in its mission.lvl");
+        assert!(shown.starts_with("East. {mod} is listed by West"), "{shown}");
     }
 }

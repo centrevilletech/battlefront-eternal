@@ -32,7 +32,7 @@ pub(super) fn load(content_dir: &Path) -> HashMap<String, String> {
     } else { None };
     // Another language than the tables' has its words in the catalogue, by our own English.
     let english = language::active().code() == "en";
-    let lookup = |key: &str| localized.as_ref().and_then(|table| table.localized(key))
+    let lookup = |key: &str| localized.as_ref().and_then(|table| table.preferred(key))
         .or_else(|| pack.strings.get(&bfe_content::odf::fnv(key)).filter(|_| english).map(String::as_str))
         .map(str::trim).map(str::to_owned);
     let page_keys = [
@@ -139,5 +139,21 @@ mod tests {
         std::fs::remove_dir_all(&game).unwrap();
         assert!(load(&root).is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_fallback_english_table_does_not_name_the_german_space_bar() {
+        crate::app::text_language::in_german(|| {
+            let root = std::env::temp_dir().join(format!("control-fallback-{}", std::process::id()));
+            let folder = root.join("common/hud");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(root.join("common/common.json"), r#"{"family":"swbf2","strings":{}}"#).unwrap();
+            std::fs::write(folder.join("presentation.json"), r#"{"languages":{"english":"en.json"}}"#).unwrap();
+            let hash = bfe_content::odf::fnv("ifs.controls.space");
+            std::fs::write(folder.join("en.json"), serde_json::json!({(&hash):"SPACEBAR"}).to_string()).unwrap();
+            let labels = load(&root);
+            std::fs::remove_dir_all(&root).unwrap();
+            assert!(!labels.contains_key("Space"), "{labels:?}");
+        });
     }
 }

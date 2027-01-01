@@ -317,6 +317,37 @@ pub(super) enum UiAction {
     Mp(MpAction),
 }
 
+/// A shell label that only needs translating when its source or language changes.
+#[derive(Default)]
+struct LabelSource {
+    language: Option<usize>,
+    text: String,
+}
+
+impl LabelSource {
+    fn changed(&mut self, text: &str) -> bool {
+        let language = Some(bfe_render::hud_model2::language::active().index());
+        if self.language == language && self.text == text { return false; }
+        self.language = language;
+        text.clone_into(&mut self.text);
+        true
+    }
+}
+
+#[test]
+fn still_labels_only_refresh_on_a_change_of_text_or_language() {
+    super::text_language::in_german(|| {
+        use bfe_render::hud_model2::language;
+        let mut label = LabelSource::default();
+        assert!(label.changed("Preview 1"));
+        assert!(!label.changed("Preview 1"));
+        assert!(label.changed("Preview 2"));
+        language::preview(language::ALL[0]);
+        assert!(label.changed("Preview 2"));
+        assert!(!label.changed("Preview 2"));
+    });
+}
+
 pub(super) struct SlintHost {
     pub(super) root: GameUi,
     pub(super) setup: super::slint_setup::SetupHostState,
@@ -335,6 +366,10 @@ pub(super) struct SlintHost {
     was_profile_editing: bool,
     /// `BFE_UI_TRACE`: the shell's state as last logged (a scripted walk of the menus reads it).
     ui_trace: Option<(std::time::Instant, String)>,
+    version_source: LabelSource,
+    update_source: LabelSource,
+    profile_source: LabelSource,
+    replay_source: LabelSource,
     last_shell_dropdown: bool,
     pub(super) mp_models: super::slint_mp::MpModels,
     pub(super) pictures: super::slint_pictures::AsyncPictureCache,
@@ -577,6 +612,10 @@ impl SlintHost {
             mods_ui,
             was_profile_editing: false,
             ui_trace: std::env::var_os("BFE_UI_TRACE").map(|_| (std::time::Instant::now(), String::new())),
+            version_source: LabelSource::default(),
+            update_source: LabelSource::default(),
+            profile_source: LabelSource::default(),
+            replay_source: LabelSource::default(),
             last_shell_dropdown: false,
             mp_models,
             pictures,
@@ -740,7 +779,9 @@ impl SlintHost {
             self.root.set_replay_page(page as i32);
             self.root.set_replay_pages(pages as i32);
             self.root.set_replay_recording(browser.recording);
-            self.root.set_replay_note(super::text_language::told(&browser.note).into());
+            if self.replay_source.changed(&browser.note) {
+                self.root.set_replay_note(super::text_language::told(&browser.note).into());
+            }
         }
         if let Some((started, last)) = &mut self.ui_trace {
             let now = ui_state(shell);
@@ -822,8 +863,8 @@ impl SlintHost {
             self.root.set_prompt_opacity(pulse as f32);
         }
         // Its parts stand apart with three spaces, each a text of its own.
-        let version = shell.app.version_text.split("   ").map(super::text_language::told).collect::<Vec<_>>().join("   ");
-        if self.root.get_version_text().as_str() != version {
+        if self.version_source.changed(&shell.app.version_text) {
+            let version = shell.app.version_text.split("   ").map(super::text_language::told).collect::<Vec<_>>().join("   ");
             self.root.set_version_text(version.into());
         }
         // The update line, else why there is no sound when the output device did not open.
@@ -837,9 +878,8 @@ impl SlintHost {
         } else {
             shell.update_line.as_str()
         };
-        let update_text = super::text_language::told(update_text);
-        if self.root.get_update_text().as_str() != update_text {
-            self.root.set_update_text(update_text.into());
+        if self.update_source.changed(update_text) {
+            self.root.set_update_text(super::text_language::told(update_text).into());
         }
 
         if matches!(id, ScreenId::Main | ScreenId::Profile) {
@@ -885,8 +925,9 @@ impl SlintHost {
         self.root.set_mod_wait_skip(shell.can_skip_mods(id));
         let editing = shell.app.profile.editing;
         self.root.set_profile_editing(editing);
-        self.root
-            .set_profile_note(super::text_language::told(&shell.app.profile.message).into());
+        if self.profile_source.changed(&shell.app.profile.message) {
+            self.root.set_profile_note(super::text_language::told(&shell.app.profile.message).into());
+        }
         if editing && !self.was_profile_editing {
             self.root
                 .set_profile_draft(shell.app.profile.draft.as_str().into());

@@ -20,6 +20,35 @@ pub(super) fn browser_label(text: &str) -> SharedString {
     text.split(", ").map(caption).collect::<Vec<_>>().join(", ").into()
 }
 
+/// Custom titles and map descriptions belong to their authors.
+pub(super) fn map_label(text: &str, custom: bool) -> SharedString {
+    if custom { text.into() } else { browser_label(text) }
+}
+
+pub(super) fn map_description(state: &picker::PickerState, maps: &[picker::PickMap]) -> (SharedString, String) {
+    let (title, line) = if maps.is_empty() {
+        (host::game_name(state.family).to_string(), host::catalog_note(state.family).to_string())
+    } else {
+        picker::description(state, maps)
+    };
+    let custom = !state.all && state.help_mode.is_none() && maps.get(state.map).is_some_and(|m| m.mod_name.is_some());
+    (map_label(&title, custom), if custom && state.family == bfe_family::GameFamily::Swbf2 { line } else { browser_label(&line).to_string() })
+}
+
+/// Only a known stock title may be translated when a server publishes its own map name.
+fn battle_label(data: &bfe_shell::data::ShellData, id: &str, published: &str, text: &str) -> SharedString {
+    if let Some(map) = data.maps.iter().find(|m| m.has_browser_id(id)) {
+        if map.mod_id.is_some() || map.name.eq_ignore_ascii_case(text) {
+            return map_label(text, map.mod_id.is_some());
+        }
+    }
+    let stock = bfe_family::swbf2::bare_map(id).and_then(bfe_family::swbf2::map_title)
+        .or_else(|| bfe_family::swbf1::map_title(id));
+    let custom = !published.trim().is_empty() && published.trim() == text.trim()
+        && !stock.is_some_and(|name| name.eq_ignore_ascii_case(text));
+    map_label(text, custom)
+}
+
 use super::{
     slint_models::sync_rows,
     slint_pictures::PictureLookup,
@@ -69,7 +98,7 @@ pub(super) struct MpModels {
     pub(super) preview_still: Option<(String, bool)>,
     /// Map count the filter's map options were built for: the extracted-map list only changes
     /// with the content index, so it is rebuilt when that count changes, not every frame.
-    pub(super) map_options_key: Option<(usize, Option<String>)>,
+    pub(super) map_options_key: Option<(usize, usize)>,
     /// Sponsored servers' logos, loaded off the interface thread.
     pub(super) logos: std::cell::RefCell<SponsorLogos>,
 }
@@ -296,7 +325,7 @@ pub(super) fn playlist_rows(data: &bfe_shell::data::ShellData, playlist: &[bfe_s
                 .map_or_else(|| entry.mode.to_uppercase(), |mode| mode.label.clone());
             let era = browser_label(&host::era_short(entry.era.as_deref().unwrap_or("cw"))).to_string();
             let badge = map.map(super::slint_ia::mod_badge).unwrap_or_default();
-            (vec![game.to_string(), browser_label(&name).to_string(), browser_label(&mode).to_string(), era], badge)
+            (vec![game.to_string(), map_label(&name, map.is_some_and(|m| m.mod_name.is_some())).to_string(), browser_label(&mode).to_string(), era], badge)
         })
         .collect()
 }
@@ -987,7 +1016,7 @@ impl SlintHost {
         let map_idx = extracted()
             .position(|m| m.has_browser_id(&filters.map))
             .map_or(0, |at| at + 1);
-        if self.mp_models.map_options_key != Some((shell.app.data.maps.len(), bfe_render::hud_model2::catalog::message_locale())) {
+        if self.mp_models.map_options_key != Some((shell.app.data.maps.len(), bfe_render::hud_model2::language::active().index())) {
             let choices = |labels: &[&str]| -> ModelRc<SharedString> {
                 ModelRc::new(VecModel::from(labels.iter().map(|label| browser_label(label)).collect::<Vec<_>>()))
             };
@@ -996,10 +1025,10 @@ impl SlintHost {
             mp.set_era_options(choices(&["ALL ERAS", "CLONE WARS", "GALACTIC CIVIL WAR"]));
             mp.set_ping_options(choices(&["ANY PING", "UNDER 50 MS", "UNDER 100 MS", "UNDER 150 MS"]));
             let labels: Vec<SharedString> = std::iter::once(browser_label("ALL MAPS"))
-                .chain(extracted().map(|m| browser_label(&m.name.to_uppercase())))
+                .chain(extracted().map(|m| map_label(&m.name.to_uppercase(), m.mod_id.is_some())))
                 .collect();
             sync_rows(&self.mp_models.map_options, &labels);
-            self.mp_models.map_options_key = Some((shell.app.data.maps.len(), bfe_render::hud_model2::catalog::message_locale()));
+            self.mp_models.map_options_key = Some((shell.app.data.maps.len(), bfe_render::hud_model2::language::active().index()));
         }
         mp.set_map_index(map_idx as i32);
 
@@ -1143,7 +1172,7 @@ impl SlintHost {
                 name: shown_name(&s.name).into(),
                 players_text: format!("{}/{}", s.players, s.max_players).into(),
                 fill_ratio: fill,
-                map_name: browser_label(&map_name_str),
+                map_name: b.map_or_else(|| map_name_str.as_str().into(), |v| battle_label(&shell.app.data, &v.map, &v.map_name, &map_name_str)),
                 mode_label: browser_label(&mode_str),
                 era_label: browser_label(&era_str),
                 ping_text,
@@ -1201,7 +1230,10 @@ impl SlintHost {
         if let Some(selected) = browser.selected() {
             let info = browser.describe(selected, &catalog);
             mp.set_has_selected_server(true);
-            mp.set_preview_caption(browser_label(&info.preview_caption));
+            mp.set_preview_caption(selected.battle.as_ref().map_or_else(
+                || info.preview_caption.as_str().into(),
+                |v| battle_label(&shell.app.data, &v.map, &v.map_name, &info.preview_caption),
+            ));
             mp.set_info_name(shown_name(&selected.name).into());
             // Which games its playlist needs, and, when that limits this player's
             // join, why, in one sentence before the server's own description.
@@ -1240,7 +1272,7 @@ impl SlintHost {
                 .iter()
                 .map(|(k, v)| FactItem {
                     label: caption_in("SERVER", k).into(),
-                    value: browser_label(v),
+                    value: if *k == "LOCATION" && !selected.location.trim().is_empty() { v.as_str().into() } else { browser_label(v) },
                 })
                 .collect();
             sync_rows(&self.mp_models.info_facts, &facts);
@@ -1435,13 +1467,8 @@ impl SlintHost {
             .map(|(code, label, playable)| PickTick { ticked: picker.era_ticked(&maps, &code), label: browser_label(&label), playable })
             .collect();
         sync_rows(&self.mp_models.host_eras, &eras);
-        let (title, line) = if maps.is_empty() {
-            (host::game_name(picker.family).to_string(), host::catalog_note(picker.family).to_string())
-        } else {
-            picker::description(picker, &maps)
-        };
-        mp.set_host_desc_title(browser_label(&title));
-        let mut line = browser_label(&line).to_string();
+        let (title, mut line) = map_description(picker, &maps);
+        mp.set_host_desc_title(title);
         if let Some(note) = super::shell::map_note(app, maps.get(picker.map).filter(|_| !picker.all)) {
             line = format!("{note} {line}");
         }
@@ -1915,6 +1942,19 @@ mod tests {
             let choice = |label: &str| (String::new(), label.to_owned());
             let shown = super::choice_labels(&[choice("BATTLEFRONT (2004)"), choice("A mod of someone's")]);
             assert_eq!(shown, ["배틀프론트(2004)", "A mod of someone's"]);
+        });
+    }
+
+    #[test]
+    fn hosts_can_name_servers_and_scenarios_after_messages() {
+        crate::app::text_language::in_german(|| {
+            for name in ["SPACE", "Archive is truncated. {name}", "A. B. Keep it zipped."] {
+                assert_eq!(super::shown_name(name), name);
+                assert_eq!(playlist_scenario_cell(name, "", "{map}"), format!("{name} · {{map}}"));
+                assert_eq!(super::map_label(name, true).as_str(), name);
+                let question = bfe_render::say!("{server} asks for a password.", server = name);
+                assert!(question.contains(name));
+            }
         });
     }
 

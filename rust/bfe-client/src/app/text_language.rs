@@ -104,8 +104,13 @@ pub(crate) fn table_words<'a>(catalog: &'a Catalog, key: &str) -> Option<&'a str
 fn binding_keys_in(lang: language::Language, keys: &str) -> String {
     if lang.code() == "en" { return keys.to_owned(); }
     keys.split(", ").map(|key| {
-        let plain = match key { "PAGEUP" => "PAGE UP", "PAGEDOWN" => "PAGE DOWN", "RETURN" | "KP_ENTER" => "ENTER", other => other };
+        let plain = match key { "PAGEUP" => "PAGE UP", "PAGEDOWN" => "PAGE DOWN", "RETURN" => "ENTER", other => other };
         let name = |key: &str| lang.lookup(&format!("KEY: {key}")).map(str::to_owned);
+        // Keep the same keypad marker as KP_1 to KP_9 so Return and
+        // keypad Enter never acquire the same name in the controls list.
+        if key == "KP_ENTER" {
+            return name("ENTER").map_or_else(|| key.to_owned(), |enter| format!("KP_{enter}"));
+        }
         // The two of a pair: "LEFT ALT".
         let side = |start: &str, both: &str| {
             let key = name(plain.strip_prefix(start)?)?;
@@ -114,6 +119,21 @@ fn binding_keys_in(lang: language::Language, keys: &str) -> String {
         name(plain).or_else(|| side("LEFT ", "LEFT {key}")).or_else(|| side("RIGHT ", "RIGHT {key}"))
             .unwrap_or_else(|| if key.len() == 1 { key } else { translated_for(lang, key) }.to_owned())
     }).collect::<Vec<_>>().join(", ")
+}
+
+/// The display language is process-wide. Run a live language change away from
+/// the other tests, which expect their menus to stay in English.
+#[cfg(test)]
+pub(super) fn in_german(check: impl FnOnce()) {
+    if std::env::var_os("BFE_TEST_GERMAN_MENU").is_some() {
+        language::preview(language::ALL[2]);
+        check();
+    } else {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact").arg(std::thread::current().name().unwrap())
+            .env("BFE_TEST_GERMAN_MENU", "1").status().unwrap();
+        assert!(status.success());
+    }
 }
 
 #[cfg(test)]
@@ -250,6 +270,13 @@ mod tests {
                 assert_ne!(translated(index, text), text, "missing translation for {text}");
             }
         }
+    }
+
+    #[test]
+    fn keypad_enter_must_not_look_like_return() {
+        let de = language::ALL[2];
+        assert_ne!(binding_keys_in(de, "RETURN"), binding_keys_in(de, "KP_ENTER"));
+        assert!(binding_keys_in(de, "KP_ENTER").contains("EINGABE"));
     }
 
     #[test]

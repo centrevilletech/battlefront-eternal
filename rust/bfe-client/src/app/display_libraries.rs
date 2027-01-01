@@ -64,7 +64,7 @@ pub fn decide(
             }
             let files: Vec<&str> = missing.iter().map(|(file, _)| *file).collect();
             let packages: Vec<&str> = missing.iter().map(|(_, package)| *package).collect();
-            Err(say!("Battlefront Eternal cannot open its window: the system is missing {names}.\nInstall what is missing with your package manager (on Debian and Ubuntu: sudo apt install {packages}) and start the game again.", names = files.join(", "), packages = packages.join(" ")))
+            Err(format!("Battlefront Eternal cannot open its window: the system is missing {names}.\nInstall what is missing with your package manager (on Debian and Ubuntu: sudo apt install {packages}) and start the game again.", names = files.join(", "), packages = packages.join(" ")))
         }
     }
 }
@@ -98,6 +98,17 @@ mod tests {
 
     const XKB_X11: Needed = ("libxkbcommon-x11.so.0", "libxkbcommon-x11-0");
     const WL: Needed = ("libwayland-client.so.0", "libwayland-client0");
+
+    #[test]
+    fn the_log_keeps_the_english_error_and_the_dialog_keeps_the_command() {
+        crate::app::text_language::in_german(|| {
+            let text = decide(false, true, &[], &[XKB_X11]).unwrap_err();
+            assert!(text.starts_with("Battlefront Eternal cannot open"));
+            let shown = crate::app::text_language::told(&text);
+            assert_ne!(shown, text);
+            assert!(shown.contains("sudo apt install libxkbcommon-x11-0"));
+        });
+    }
 
     #[test]
     fn a_missing_library_picks_the_other_session_or_names_the_package() {
