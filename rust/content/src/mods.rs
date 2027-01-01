@@ -278,6 +278,10 @@ pub struct ModOptionChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModOptionGroup {
+    /// Only the game's detectors can supply translatable option text. A manifest
+    /// and an older record without a known origin keep their own wording.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated: bool,
     /// Stable lowercase identifier (e.g. `"sound-effects"`, `"clone-voice-over"`).
     pub id: String,
     /// Plain player-facing label (e.g. `"Sound effects"`).
@@ -1984,6 +1988,7 @@ mod tests {
 
     fn option_group(id: &str, default: &str, choices: Vec<ModOptionChoice>) -> ModOptionGroup {
         ModOptionGroup {
+            generated: false,
             id: id.to_string(),
             label: id.to_string(),
             section: String::new(),
@@ -3057,6 +3062,7 @@ mod tests {
         let mod_root = mods_dir.join("own");
         let game = mod_root.join("prepared/14/swbf2/.content");
         let music = |omit: Vec<String>| ModOptionGroup {
+            generated: false,
             id: "music".into(),
             label: "Music".into(),
             section: String::new(),
@@ -3202,6 +3208,7 @@ mod tests {
             conditional_overlays: Vec::new(),
         };
         ModOptionGroup {
+            generated: false,
             id: SHADER_PATCH_LOOK_OPTION.into(),
             label: "Look".into(),
             section: "Visuals".into(),
@@ -4848,6 +4855,7 @@ mod tests {
 
         vec![
             ModOptionGroup {
+                generated: false,
                 id: "sound-effects".into(),
                 label: "Sound effects".into(),
                 section: "Audio".into(),
@@ -4890,6 +4898,7 @@ mod tests {
                 ],
             },
             ModOptionGroup {
+                generated: false,
                 id: "voice-over".into(),
                 label: "Voice-over".into(),
                 section: "Audio".into(),
@@ -4936,6 +4945,7 @@ mod tests {
                 ],
             },
             ModOptionGroup {
+                generated: false,
                 id: "hud-layout".into(),
                 label: "HUD layout".into(),
                 section: "Interface".into(),
@@ -4977,6 +4987,7 @@ mod tests {
                 ],
             },
             ModOptionGroup {
+                generated: false,
                 id: "bonus-script".into(),
                 label: "Bonus script".into(),
                 section: "Gameplay".into(),
@@ -5014,6 +5025,7 @@ mod tests {
                 ],
             },
             ModOptionGroup {
+                generated: false,
                 id: "unit-skin".into(),
                 label: "Trooper skin".into(),
                 section: "Skins".into(),

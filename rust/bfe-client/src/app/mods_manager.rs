@@ -435,14 +435,19 @@ impl Progress {
 
 /// A text of a mod's option: a mod's author wrote it, unless it is one this program gives the group.
 fn option_text(group: &ModOptionGroup, text: &str) -> String {
-    if built_in_text(&group.id, text) { told(text) } else { text.to_string() }
+    if group.generated && built_in_text(&group.id, text) { told(text) } else { text.to_string() }
+}
+
+fn option_label(group: &ModOptionGroup) -> String {
+    // A detected flag's name is supplied by the mod, even one named On or Off.
+    if flag_description(group).is_some() { group.label.clone() } else { option_text(group, &group.label) }
 }
 
 /// The name of the option `id` of a mod and of its choice `value`, as the rows show them.
 fn needed_option(record: &ModRecord, id: &str, value: &str) -> Option<(String, String)> {
     let group = record.options.iter().find(|g| g.id == id)?;
     let choice = group.choices.iter().find(|c| c.id == value);
-    Some((option_text(group, &group.label), choice.map_or_else(|| value.to_string(), |c| option_text(group, &c.label))))
+    Some((option_label(group), choice.map_or_else(|| value.to_string(), |c| option_text(group, &c.label))))
 }
 
 #[derive(Clone, Debug)]
@@ -1088,7 +1093,7 @@ impl ModsManager {
                     .as_ref()
                     .and_then(|(req_id, req_val)| {
                         let (option, value) = needed_option(record, req_id, req_val)?;
-                        Some(say!("Set {option} to {value} to change {name}.", option, value, name = option_text(group, &group.label)))
+                        Some(say!("Set {option} to {value} to change {name}.", option, value, name = option_label(group)))
                     })
                     .unwrap_or_else(|| caption("This option depends on another setting above.").to_string())
             } else {
@@ -1105,8 +1110,8 @@ impl ModsManager {
                 }
             };
             out.push(OptionRowState {
-                section: if built_in_text(&group.id, group.section.trim()) { caption(&section).to_string() } else { section },
-                label: option_text(group, &group.label),
+                section: if group.generated && built_in_text(&group.id, group.section.trim()) { caption(&section).to_string() } else { section },
+                label: option_label(group),
                 value: option_text(group, &choice.label),
                 note,
                 changed,
@@ -1180,11 +1185,11 @@ impl ModsManager {
                         let (option, value) = needed_option(record, req_id, req_val)?;
                         Some(say!("Set {option} to {value} first.", option, value))
                     })
-                    .unwrap_or_else(|| say!("{name} is currently disabled.", name = option_text(group, &group.label)));
+                    .unwrap_or_else(|| say!("{name} is currently disabled.", name = option_label(group)));
                 (
                     record.id.clone(),
                     group.id.clone(),
-                    option_text(group, &group.label),
+                    option_label(group),
                     group.scope,
                     String::new(),
                     String::new(),
@@ -1211,7 +1216,7 @@ impl ModsManager {
                 (
                     record.id.clone(),
                     group.id.clone(),
-                    option_text(group, &group.label),
+                    option_label(group),
                     group.scope,
                     next.id.clone(),
                     option_text(group, &next.label),
@@ -4621,6 +4626,7 @@ mod tests {
             conditional_overlays: Vec::new(),
         };
         let group = |id: &str, label: &str| ModOptionGroup {
+            generated: false,
             id: id.into(),
             label: label.into(),
             section: "Audio".into(),
@@ -4669,6 +4675,7 @@ mod tests {
         };
         rec.options = vec![
             ModOptionGroup {
+                generated: false,
                 id: "sound-effects".into(),
                 label: "Sound effects".into(),
                 section: "Audio".into(),
@@ -4682,6 +4689,7 @@ mod tests {
                 ],
             },
             ModOptionGroup {
+                generated: false,
                 id: "extra-script".into(),
                 label: "Extra script".into(),
                 section: "Scripts".into(),
@@ -4692,6 +4700,7 @@ mod tests {
                 choices: vec![opt_choice("on", "On"), opt_choice("off", "Off")],
             },
             ModOptionGroup {
+                generated: false,
                 id: "unit-skin".into(),
                 label: "Trooper skin".into(),
                 section: "Skins".into(),
@@ -4779,11 +4788,30 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_can_reuse_a_detected_option_id_and_its_words() {
+        crate::app::text_language::in_german(|| {
+            use bfe_desktop::mods::options::{detect_mod_options, OPTIONS_MANIFEST};
+            let dir = temp_profile("option-manifest");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(OPTIONS_MANIFEST), br#"[{
+                "id":"hero-voice-over", "label":"Hero voice-over", "generated":true,
+                "default":"on", "choices":[{"id":"on","label":"On"}]
+            }]"#).unwrap();
+            let groups = detect_mod_options(&dir, GameFamily::Swbf2).unwrap();
+            let group = &groups[0];
+            assert_eq!(option_label(group), "Hero voice-over");
+            assert_eq!(option_text(group, &group.choices[0].label), "On");
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[test]
     fn only_options_of_this_program_are_translated() {
         crate::app::text_language::in_german(|| {
             use bfe_desktop::mods::ModOptionChoice;
             let authored = "Archive is truncated. Keep it zipped.";
             let group = |id: &str, label: &str, section: &str, description: &str, value: &str| ModOptionGroup {
+                generated: true,
                 id: id.into(),
                 label: label.into(),
                 section: section.into(),
@@ -4809,6 +4837,7 @@ mod tests {
                 group("battles", "SPACE", "Audio", authored, "Original 2005"),
                 group("hero-voice-over", "Hero voice-over", "Battle", "Play hero voice lines during battle.", "On"),
                 group("skin-flag-space", "SPACE", "Skins", "Toggle the SPACE skin flag. Server decides online.", "Off"),
+                group("skin-flag-on", "On", "Skins", "Toggle the On skin flag. Server decides online.", "On"),
             ];
             install_record(&ctx, &rec);
             let mut manager = ModsManager::new(ctx, [true, true]);
@@ -4822,6 +4851,8 @@ mod tests {
             assert_eq!(rows[1].note, format!("{} {server}", caption("Play hero voice lines during battle.")));
             assert_ne!(rows[1].label, "Hero voice-over");
             assert_eq!(rows[2].label, "SPACE");
+            assert_eq!(rows[3].label, "On");
+            assert_eq!(rows[3].value, caption("On"));
             assert_eq!(rows[2].value, caption("Off"));
             assert!(rows[2].note.contains("SPACE") && !rows[2].note.contains("Toggle"), "{}", rows[2].note);
 
